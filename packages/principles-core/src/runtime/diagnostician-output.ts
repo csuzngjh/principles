@@ -173,6 +173,14 @@ export const DiagnosticianOutputV2Schema = Type.Object({
   // recommendation so the decision is explicit and reviewable, not silent.
   recommendations: Type.Array(DiagnosticianRecommendationV2Schema, { minItems: 1 }),
   confidence: Type.Number({ minimum: 0, maximum: 1, description: 'A number between 0.0 and 1.0 (NOT a string, NOT a percentage)' }),
+  /**
+   * PRI-1319 / SPEC v1.1 §6: the parallel confidence vector preserved from
+   * Stage B. OPTIONAL and additive: absent on legacy outputs, never mixed
+   * into the legacy `confidence` (the 0.5 admission gate reads ONLY the
+   * legacy field). Model evaluation scores, NOT calibrated probabilities.
+   */
+  principleQualityConfidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+  transferabilityConfidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
   ambiguityNotes: Type.Optional(Type.Array(Type.String())),
   /**
    * PRI-468: Optional intent tension passed through from Stage A.

@@ -45,6 +45,10 @@ export * from './governance-observation-store.js';
 // PRI-1265: the governance-observation-backed TrajectoryTurnReader injected by
 // pd-cli diagnose/pain retry and the Codex/WorkBuddy workers.
 export * from './governance-trajectory-turn-reader.js';
+// PRI-1319: read-only access to the OpenClaw plugin's own user_turns/
+// assistant_turns tables (same canonical workspace trajectory.db) — closes
+// the audit's B-2 read gap for CLI/worker diagnosis paths.
+export * from './plugin-trajectory-turn-store.js';
 // SPEC-PD-TR-001: trajectory retention I/O boundary (lock + marker + export
 // list + explicit VACUUM). The policy/batch engine is pure and lives in
 // `@principles/core/runtime`.

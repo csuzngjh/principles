@@ -36,7 +36,7 @@
  */
 import * as path from 'node:path';
 import { loadPdConfigForPlugin } from '@principles/host-runtime/pd-config';
-import { listGovernanceConversationTextsForHostTurn, listGovernanceTurnTexts, readSourceMaterialAuthorization } from '@principles/host-runtime';
+import { listGovernanceConversationTextsForHostTurn, listGovernanceTurnTexts, readSourceMaterialAuthorization, hasPluginUserTurns } from '@principles/host-runtime';
 import {
   computeFeatureFlagsFromConfig,
   hostSessionClaimConflictsWithContext,
@@ -209,6 +209,18 @@ export function assembleSubmitCapability(
       const userTurns = listGovernanceTurnTexts({ workspaceDir, kind: 'user_turn', sessionId: candidate, hostKind: host, limit: 1 });
       if (userTurns.ok && userTurns.turns.length > 0) {
         return { status: 'verified', sessionId: candidate };
+      }
+      // PRI-1319 (audit B-1): OpenClaw's verbatim turns live in the plugin's
+      // OWN user_turns table inside the SAME workspace trajectory.db — a
+      // surface the governance query above cannot see. The plugin (not the
+      // model) recorded those rows, so a session present there is exactly as
+      // trustworthy as one present in governance observations. Same consent
+      // gate, same exact-session match, distinct failure shape.
+      if (host === 'openclaw') {
+        const pluginTurns = hasPluginUserTurns({ workspaceDir, sessionId: candidate });
+        if (pluginTurns.ok && pluginTurns.present) {
+          return { status: 'verified', sessionId: candidate };
+        }
       }
     }
     return { status: 'unverified', detail: 'host_session_not_in_workspace_trajectory' };

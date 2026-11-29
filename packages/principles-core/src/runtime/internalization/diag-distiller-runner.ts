@@ -128,6 +128,14 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
     return new Set(['storage_unavailable', 'workspace_invalid', 'capability_missing', 'cancelled', 'input_invalid']);
   }
 
+  /**
+   * PRI-1319 (SPEC v1.1 §8.1): the exact prompt message of the in-flight
+   * invocation, persisted to runs.input_payload by BasePeerRunner so the
+   * Stage B model input is auditable verbatim. Freshness (rc-7): set
+   * immediately before startRun, read in the same runInternal pass.
+   */
+  private lastInvocationMessage: string | undefined = undefined;
+
   async buildContext(taskId: string): Promise<DiagDistillerContext> {
     const task = await this.stateManager.getTask(taskId);
     if (!task) {
@@ -250,6 +258,8 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
       promptOptions,
     );
 
+    // PRI-1319: capture the exact input for the run-row persistence hook.
+    this.lastInvocationMessage = message;
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
@@ -310,6 +320,11 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
       errorCategory: result.errorCategory as PDErrorCategory | undefined,
       warnings: result.warnings,
     };
+  }
+
+  /** PRI-1319 (SPEC v1.1 §8.1): Stage B input auditability via runs.input_payload. */
+  protected override getInvocationInputPayload(_context: DiagDistillerContext): string | undefined {
+    return this.lastInvocationMessage;
   }
 
   // eslint-disable-next-line @typescript-eslint/max-params

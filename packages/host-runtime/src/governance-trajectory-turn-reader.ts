@@ -36,6 +36,7 @@ import {
   type SourceMaterialHostKind,
 } from '@principles/core/runtime';
 import { listGovernanceConversationTextsForHostTurn, listGovernanceTurnTexts, type GovernanceTurnTextRow } from './governance-observation-store.js';
+import { listPluginTurnTexts } from './plugin-trajectory-turn-store.js';
 
 /** Bound on turns per list call — the assembler bounds the window again. */
 const MAX_TURNS_PER_SESSION = 200;
@@ -52,26 +53,69 @@ export interface GovernanceTrajectoryTurnReaderArgs {
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
-function readTurnRows(
-  workspaceDir: string,
-  kind: 'user_turn' | 'assistant_turn',
-  query: { sessionId: string; port: SourceMaterialAuthorizationPort },
-): readonly GovernanceTurnTextRow[] {
-  const { sessionId, port } = query;
-  if (sessionId.trim().length === 0) return [];
-  const authorizedHostKinds = GOVERNANCE_TURN_HOSTS.filter(
-    (host) => port.isHostSourceMaterialAuthorized(host).authorized,
-  );
-  const result = listGovernanceTurnTexts({
-    workspaceDir,
-    kind,
-    sessionId,
-    authorizedHostKinds,
-    limit: MAX_TURNS_PER_SESSION,
-  });
+/** Map a plugin-store row into the governance row shape the reader serves. */
+function pluginRowToGovernanceRow(row: {
+  id: number;
+  kind: 'user_turn' | 'assistant_turn';
+  text: string;
+  textSource: 'inline' | 'excerpt';
+  observedAt: string;
+}): GovernanceTurnTextRow {
+  return { id: row.id, sourceOrdinal: -1, visibleText: row.text, observedAt: row.observedAt };
+}
+
+function readGovernanceRows(input: {
+  readonly workspaceDir: string;
+  readonly kind: 'user_turn' | 'assistant_turn';
+  readonly sessionId: string;
+  readonly hostFilter: { hostKind: SourceMaterialHostKind } | { authorizedHostKinds: readonly SourceMaterialHostKind[] };
+}): readonly GovernanceTurnTextRow[] {
+  const { workspaceDir, kind, sessionId, hostFilter } = input;
+  const result = 'hostKind' in hostFilter
+    ? listGovernanceTurnTexts({ workspaceDir, kind, sessionId, hostKind: hostFilter.hostKind, limit: MAX_TURNS_PER_SESSION })
+    : listGovernanceTurnTexts({ workspaceDir, kind, sessionId, authorizedHostKinds: hostFilter.authorizedHostKinds, limit: MAX_TURNS_PER_SESSION });
   // Unreadable store: the empty result surfaces as an assembler ambiguity
   // note ("no turns found"), never as a fabricated window.
   return result.ok ? result.turns : [];
+}
+
+/**
+ * PRI-1319: read turn rows for one session. `hostKind` scopes the read:
+ *   - codex/workbuddy → governance rows of THAT host only (unchanged legacy
+ *     behavior when hostKind is omitted: all authorized governance hosts);
+ *   - openclaw → the named host's governance rows (live target-turn capture)
+ *     first, then the plugin's OWN user_turns/assistant_turns tables in the
+ *     SAME workspace trajectory.db (audit B-2: verbatim turns the CLI reader
+ *     could never see). Both surfaces sit behind the SAME openclaw consent
+ *     decision; no other host's session can ever match.
+ */
+function readTurnRows(
+  workspaceDir: string,
+  kind: 'user_turn' | 'assistant_turn',
+  query: { sessionId: string; port: SourceMaterialAuthorizationPort; hostKind?: 'openclaw' | 'codex' | 'workbuddy' },
+): readonly GovernanceTurnTextRow[] {
+  const { sessionId, port } = query;
+  if (sessionId.trim().length === 0) return [];
+  if (query.hostKind !== undefined) {
+    if (!port.isHostSourceMaterialAuthorized(query.hostKind).authorized) {
+      // Consent-blocked host: zero rows, and the caller's rc-9 note covers
+      // the degradation — consent text must never enter the window.
+      return [];
+    }
+    const governanceRows = readGovernanceRows({ workspaceDir, kind, sessionId, hostFilter: { hostKind: query.hostKind } });
+    if (query.hostKind !== 'openclaw' || governanceRows.length > 0) return governanceRows;
+    const pluginResult = listPluginTurnTexts({ workspaceDir, kind, sessionId, limit: MAX_TURNS_PER_SESSION });
+    if (pluginResult.ok) return pluginResult.turns.map(pluginRowToGovernanceRow);
+    // Plugin store unreadable: surface the failure shape through the same
+    // empty-row channel the assembler annotates — a query failure is never
+    // fabricated into a successful empty window at THIS layer either, so
+    // callers that need the distinction can consult the store directly.
+    return [];
+  }
+  const authorizedHostKinds = GOVERNANCE_TURN_HOSTS.filter(
+    (host) => port.isHostSourceMaterialAuthorized(host).authorized,
+  );
+  return readGovernanceRows({ workspaceDir, kind, sessionId, hostFilter: { authorizedHostKinds } });
 }
 
 /**
@@ -85,8 +129,8 @@ function readTurnRows(
 export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryTurnReaderArgs): TrajectoryTurnReader {
   const port = args.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   return {
-    listUserTurnsForSession(sessionId: string): TrajectoryUserTurn[] {
-      return readTurnRows(args.workspaceDir, 'user_turn', { sessionId, port }).map((row, index) => ({
+    listUserTurnsForSession(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryUserTurn[] {
+      return readTurnRows(args.workspaceDir, 'user_turn', { sessionId, port, ...(hostKind !== undefined ? { hostKind } : {}) }).map((row, index) => ({
         id: row.id,
         turnIndex: row.sourceOrdinal >= 0 ? row.sourceOrdinal : index,
         rawExcerpt: row.visibleText,
@@ -95,8 +139,8 @@ export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryT
         createdAt: row.observedAt,
       }));
     },
-    listAssistantTurns(sessionId: string): TrajectoryAssistantTurn[] {
-      return readTurnRows(args.workspaceDir, 'assistant_turn', { sessionId, port }).map((row) => ({
+    listAssistantTurns(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryAssistantTurn[] {
+      return readTurnRows(args.workspaceDir, 'assistant_turn', { sessionId, port, ...(hostKind !== undefined ? { hostKind } : {}) }).map((row) => ({
         id: row.id,
         sessionId,
         runId: '',
@@ -124,12 +168,17 @@ export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryT
         return { userTurns: [], assistantTurns: [] };
       }
       // Exact-turn reads are a separate entry point from the session-level
-      // list methods above. Require an explicit supported host and consult
+      // reads above. Require an explicit supported host and consult
       // the latest consent decision on EVERY call before opening the store.
       // An omitted/unsupported host must never become an unscoped read.
-      const authorizedHostKind = GOVERNANCE_TURN_HOSTS.find((candidate) => candidate === hostKind);
-      if (authorizedHostKind === undefined
-        || !port.isHostSourceMaterialAuthorized(authorizedHostKind).authorized) {
+      // PRI-1319: openclaw joins the supported set — its consent decision is
+      // consulted the same way, and its turns may live in governance
+      // observations (live capture) OR the plugin's own tables.
+      const supportedHost = hostKind !== undefined
+        && (hostKind === 'openclaw' || (GOVERNANCE_TURN_HOSTS as readonly string[]).includes(hostKind))
+        ? hostKind
+        : undefined;
+      if (supportedHost === undefined || !port.isHostSourceMaterialAuthorized(supportedHost).authorized) {
         return { userTurns: [], assistantTurns: [] };
       }
       // PRI-1273 (devin BUG_0002): the shared exact-turn selection rule —
@@ -139,12 +188,40 @@ export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryT
       // old generic `ORDER BY id LIMIT 64` window cut it).
       const result = listGovernanceConversationTextsForHostTurn({
         workspaceDir: args.workspaceDir,
-        hostKind: authorizedHostKind,
+        hostKind: supportedHost,
         rolloutIdentity: sessionId,
         hostTurnId,
         limit: 32,
       });
       if (!result.ok) return { userTurns: [], assistantTurns: [] };
+      // PRI-1319: an openclaw target turn the live capture did not mirror
+      // into governance observations may still exist as the plugin's own
+      // user_turns row (the capture's fallback identity is literally
+      // `user-turn-row:<rowid>`). Read THAT exact row — never a nearby one.
+      const emptyResult = result.rows.length === 0;
+      if (emptyResult && supportedHost === 'openclaw' && hostTurnId.startsWith('user-turn-row:')) {
+        const rowIdText = hostTurnId.slice('user-turn-row:'.length).trim();
+        const rowId = Number.parseInt(rowIdText, 10);
+        if (Number.isInteger(rowId) && rowId > 0) {
+          const pluginResult = listPluginTurnTexts({ workspaceDir: args.workspaceDir, kind: 'user_turn', sessionId, limit: MAX_TURNS_PER_SESSION });
+          if (pluginResult.ok) {
+            const matched = pluginResult.turns.find((turn) => turn.id === rowId);
+            if (matched !== undefined) {
+              return {
+                userTurns: [{
+                  id: matched.id,
+                  turnIndex: matched.id,
+                  rawExcerpt: matched.text,
+                  correctionDetected: matched.correctionDetected,
+                  correctionCue: null,
+                  createdAt: matched.observedAt,
+                }],
+                assistantTurns: [],
+              };
+            }
+          }
+        }
+      }
       return {
         userTurns: result.rows.flatMap((row, index) => row.kind === 'user_turn' ? [{
           id: row.id,

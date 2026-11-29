@@ -215,7 +215,26 @@ export async function resolveSourcePainIdFromDiagnostician(
         !Object.hasOwn(routerOutput, 'diagnosisId')) return null;
     const diagnosisId = Reflect.get(routerOutput, 'diagnosisId');
     if (typeof diagnosisId !== 'string' || diagnosisId.trim() === '') return null;
-    diagTask = await stateManager.getTask(diagnosisId.trim());
+    const referenced = await stateManager.getTask(diagnosisId.trim());
+    if (referenced !== null && referenced.taskKind === 'diagnostician') {
+      diagTask = referenced;
+    } else {
+      // PRI-1319 real-pipeline finding (RUN 20261129T114522Z): Stage A seeds
+      // `diagnosisId` with the SOURCE PAIN id (e.g. `mcp_…`), not the parent
+      // diagnostician task id — the referenced lookup never resolves, and
+      // every split-pipeline MCP candidate was refused internalization with
+      // "Cannot resolve sourcePainId". Fall back to the ONE unambiguous
+      // parent the diag_router subtask itself names via its task id prefix
+      // (`diag_router-<parentTaskId>`); the parent is still verified to be a
+      // diagnostician task below before any trust.
+      const parentTaskId = candidateTaskId.startsWith('diag_router-')
+        ? candidateTaskId.slice('diag_router-'.length).trim()
+        : '';
+      if (parentTaskId.length === 0) return null;
+      const parent = await stateManager.getTask(parentTaskId);
+      if (!parent || parent.taskKind !== 'diagnostician') return null;
+      diagTask = parent;
+    }
   }
 
   // Reject every non-canonical task kind to prevent cross-chain lineage

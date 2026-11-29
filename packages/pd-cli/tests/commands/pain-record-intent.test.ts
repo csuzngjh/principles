@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { handlePainRecord } from '../../src/commands/pain-record.js';
 import { PiAiRuntimeAdapter, RuntimeStateManager, computeIntentContentHash, invalidatePainSignalBridge } from '@principles/core/runtime';
-import { resetHostIntentDocCacheForTest } from '@principles/host-runtime';
+import { recordConversationIngestionConsent, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
 // Shared data authority (same copy TestDoubleRuntimeAdapter serves) — REAL
 // cached LLM outputs, imported cross-package like cross-package-acceptance does.
 import {
@@ -119,6 +119,15 @@ function writeTrajectory(workspaceDir: string): void {
   } finally {
     db.close();
   }
+  // PRI-1319: openclaw window material is consent-governed at the model
+  // boundary; grant the consent the production entry requires.
+  const granted = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+    decision: 'granted',
+    decidedVia: 'pd_codex_setup',
+    decidedAt: new Date().toISOString(),
+    disclosureVersion: 'g2b-2026-11-12',
+  });
+  if (!granted.ok) throw new Error(granted.reason);
 }
 
 /**

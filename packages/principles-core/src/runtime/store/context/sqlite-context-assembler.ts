@@ -546,8 +546,12 @@ export class SqliteContextAssembler implements ContextAssembler {
       return entries;
     }
 
-    const userTurns = reader.listUserTurnsForSession(sessionId);
-    const assistantTurns = reader.listAssistantTurns(sessionId);
+    // PRI-1319: scope the session-level read to the pain's own host when the
+    // pain named one — a reader that serves several stores must never return
+    // another host's turns for the same session id. Legacy readers that
+    // ignore the parameter behave exactly as before.
+    const userTurns = reader.listUserTurnsForSession(sessionId, target?.hostKind);
+    const assistantTurns = reader.listAssistantTurns(sessionId, target?.hostKind);
 
     const entries: HistoryQueryEntry[] = [];
 

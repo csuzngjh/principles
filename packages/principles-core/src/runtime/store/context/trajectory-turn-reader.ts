@@ -29,8 +29,17 @@ export interface TrajectoryAssistantTurn {
 }
 
 export interface TrajectoryTurnReader {
-  listUserTurnsForSession(sessionId: string): TrajectoryUserTurn[];
-  listAssistantTurns(sessionId: string): TrajectoryAssistantTurn[];
+  /**
+   * PRI-1319: optional host scoping for session-level reads. When the
+   * diagnosis knows the pain's hostKind, it passes it through so a reader
+   * that serves several stores cannot return ANOTHER host's turns for the
+   * same session id. Implementations may ignore the parameter (legacy
+   * adapters do); the governance reader uses it to include the OpenClaw
+   * plugin's own user_turns/assistant_turns tables ONLY for openclaw
+   * sessions (the audit's B-2 gap), never for codex/workbuddy ones.
+   */
+  listUserTurnsForSession(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryUserTurn[];
+  listAssistantTurns(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryAssistantTurn[];
   /**
    * PRI-1274 (B1 / P1-3): EXACT (host, session, host turn id) read for
    * submissions that named a target turn. Optional — readers over stores
