@@ -998,6 +998,13 @@ export class SignalCollectorHost {
         return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
       }
       // See round 4 note above: the terminal state is already committed.
+      // Review round 5: the FALSE-POSITIVE feedback must still fire — the
+      // early return here used to skip it, so a batch-rejected signal with
+      // verified keywords never reached recordFalsePositive and the keyword
+      // kept its stale FP count/weight forever (the row never re-enters the
+      // queue). The commit FAILURE (lost-race) branch above stays
+      // feedback-free: purged material must not feed keyword statistics.
+      this.emitCueFeedback(correctionTerms, false);
       return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
     this.emitCueFeedback(correctionTerms, false);

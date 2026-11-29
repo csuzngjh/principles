@@ -999,6 +999,47 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
     expect(recorder).toHaveBeenLastCalledWith(['不对'], false);
   });
 
+  it('review r5: batch rejection with a REAL queue-item id still records keyword false-positive feedback', async () => {
+    const wctx = makeMockWctx();
+    const recorder = vi.fn();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: true, turnUpdated: false });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    // The observer ALWAYS passes the queue-row id (review round 3+); a
+    // batch-rejected signal with VERIFIED keywords used to return before the
+    // false-positive feedback, leaving the keyword's FP count and weight
+    // stale forever (the row never re-enters the queue).
+    const batchItem = { id: 'sq_test123', sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', excerpt: '这个不对', terms: ['不对'], termsVerified: true };
+
+    const result = await host.confirmPendingSignal(batchItem, async () => ({
+      is_feedback: false, type: 'none', confidence: 1, reason: 'none',
+    }));
+
+    // Terminal state committed behind the pending guard …
+    expect(trajectory.confirmSignalAndMarkTurn).toHaveBeenCalledWith(expect.objectContaining({ id: 'sq_test123', status: 'rejected' }));
+    expect(result.terminalCommitted).toBe(true);
+    // … and the false-positive feedback STILL fired after the commit.
+    expect(recorder).toHaveBeenCalledWith(['不对'], false);
+    expect(recorder).toHaveBeenLastCalledWith(['不对'], false);
+  });
+
+  it('review r5: a LOST-RACE rejection feeds NO keyword feedback (purged material stays out of the stats)', async () => {
+    const wctx = makeMockWctx();
+    const recorder = vi.fn();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: false, turnUpdated: false });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    const batchItem = { id: 'sq_swept', sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', excerpt: '这个不对', terms: ['不对'], termsVerified: true };
+
+    const result = await host.confirmPendingSignal(batchItem, async () => ({
+      is_feedback: false, type: 'none', confidence: 1, reason: 'none',
+    }));
+
+    expect(result.detail).toBe('signal_no_longer_pending_after_revocation');
+    expect(result.terminalCommitted).toBe(true);
+    expect(recorder).not.toHaveBeenCalled();
+  });
+
   it('recorder throwing does not block routing (SIGNAL_CUE_FEEDBACK_FAIL)', async () => {
     const wctx = makeMockWctx();
     (wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>).recordUserTurn =
