@@ -735,6 +735,18 @@
       ],
       "whyNotInternal": "Both production repair seeders must preserve identical legacy throw semantics for the same Repair Creation Authority outcome. Keeping this pure mapping core-internal forces host-runtime and pd-cli to duplicate exact error-string branching, recreating the parity drift P2 is required to eliminate.",
       "alternativeConsidered": "Contract tests alone were rejected because they detect drift only after it is written; a narrow host-runtime helper was rejected because pd-cli would depend on an unrelated host factory merely to reuse error text. The mapping is semantic authority output, not host I/O."
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "recordEnvironmentSnapshot",
+      "kind": "value",
+      "addedIn": "PRI-1323",
+      "expiresAt": "2027-11-29",
+      "consumers": [
+        "packages/host-runtime/src/production-pain-evidence.ts"
+      ],
+      "whyNotInternal": "PD Phase 1.5 forward environment evidence (SPEC R10) is written by the shared host-runtime production after-tool-call handler, which owns the raw trajectory.db open paths for all three hosts. Keeping the allow-listed writer core-internal would force host-runtime to duplicate the payload allow-list, the sha256 binding, and the rc-3 validation — exactly the second-writer divergence the single schema authority exists to prevent.",
+      "alternativeConsidered": "Exporting from the runtime barrel was rejected (the export-surface gate preference for narrow subpaths; the barrel has no consumer for this symbol). A host-local reimplementation was rejected because the payload allow-list is the secret-exclusion contract itself and must live with the DDL owner."
     }
   ],
   "removals": [

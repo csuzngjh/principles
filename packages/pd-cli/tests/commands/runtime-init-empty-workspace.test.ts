@@ -72,6 +72,8 @@ const EXPECTED_TRAJECTORY_TABLES = [
   'principle_events', 'task_outcomes', 'correction_samples', 'sample_reviews',
   // PRI-790 G2: Stage2 待确认信号的持久队列（observer 周期批量确认的输入）。
   'signal_confirmations',
+  // PD Phase 1.5 (PRI-1323): forward environment evidence (SPEC R10).
+  'environment_snapshots',
   'exports_audit',
 ];
 
@@ -82,6 +84,9 @@ const EXPECTED_TRAJECTORY_INDEXES = [
   'idx_user_turns_session_id',
   'idx_tool_calls_session_id',
   'idx_tool_calls_created_at',
+  // PD Phase 1.5 (PRI-1323): forward-evidence schema.
+  'idx_tool_calls_session_turn_id',
+  'idx_environment_snapshots_session',
   'idx_pain_events_session_id',
   'idx_pain_events_canonical_pain_id',
   'idx_correction_samples_review_status',
@@ -125,7 +130,7 @@ describe('pd runtime init — empty workspace integration', () => {
       }
     });
 
-    it('creates trajectory.db with all 15 expected tables', () => {
+    it('creates trajectory.db with all 16 expected tables', () => {
       buildRuntimeInitOutput(tmpDir, true);
       const trajDbPath = path.join(tmpDir, '.state', 'trajectory.db');
       expect(fs.existsSync(trajDbPath)).toBe(true);

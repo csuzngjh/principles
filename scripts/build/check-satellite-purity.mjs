@@ -50,7 +50,15 @@ export const SIZE_BUDGETS = {
     development: { baseline: 693112, max: 866390 },
   },
   'rulehost-evidence.js': {
-    production: { baseline: 67422, max: 74164 },
+    // Rebaselined 2026-11-29 (PD Phase 1.5 / PRI-1323): the shared evidence
+    // writer this satellite bundles gains the forward-evidence contract —
+    // tool_calls.turn_id (exact Turn→ToolCall join) + environment_snapshots
+    // (allow-listed writer, additive schema ensures on the raw open paths,
+    // the plugin writer's local guard) plus the core trajectory-schema dist
+    // that now carries them. Production measured 74,568 (Windows local and
+    // CI Linux); development measured 636,207 (Windows local, inline
+    // sourcemaps) — the +10% max follows the governance-audit precedent.
+    production: { baseline: 74568, max: 82025 },
     // Rebaselined 2026-11-02: Windows PowerShell read-only query cmdlets
     // (Get-Content / Get-ChildItem / Select-String / …) are classified by the
     // shared bash-risk classifier this satellite bundles. Production measured
@@ -65,7 +73,7 @@ export const SIZE_BUDGETS = {
     // change, 559,348 without this commit's share of it. Follow-up candidate:
     // the revision operation is Console-only and should not need to travel
     // here at all — narrowing the barrel would pay this back.
-    development: { baseline: 570388, max: 712985 },
+    development: { baseline: 636207, max: 712985 },
   },
 };
 

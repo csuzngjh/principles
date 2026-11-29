@@ -1031,22 +1031,43 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
     return 'created';
   };
   const trajState = placeAtomic(path.join('.state', 'trajectory.db'), (t) => fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
-  // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm starts from the
+  // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm STARTS from the
   // SAME controlled snapshot for BOTH databases. The old behavior left
   // .pd/state.db to be created empty by the runtime on first use, so the arm
   // carried NO historical runs while the trajectory side replayed history —
-  // a silent half-replay. HISTORICAL_REPLAY semantics: copy the snapshot's
-  // state.db through the same provenance-backed atomic placement; the
-  // original snapshot stays untouched and both initial digests are recorded
-  // by the provenance file-identity records. A snapshot without state.db
-  // refuses here (a bare trajectory.db cannot back a historical replay) —
-  // there is deliberately no silent CLEAN_START fallback.
+  // a silent half-replay.
+  //
+  // SEMANTICS — SEED, not freeze: unlike trajectory.db (whose workspace copy
+  // is provenance-identity-verified on reuse because the harness treats it as
+  // replay evidence), state.db is a LIVE runtime database the arm legitimately
+  // mutates from the moment the run starts (schema convergence, task/run
+  // writes, fixture schema init). Seeding it through placeAtomic's
+  // identity-verified reuse contract would make every legitimate run write a
+  // "tampering" refusal on re-materialize. So: seed ONCE when absent (fresh
+  // shard) or when the provenance records no seed; on reuse, keep the mutated
+  // live file untouched and re-record nothing. The seed digest is recorded
+  // under the provenance key as its own record shape ({ seeded: true }) —
+  // distinctly NOT a placeAtomic file-identity record, so nothing downstream
+  // compares it as one.
+  const stateDbRel = path.join('.pd', 'state.db');
   const snapshotStateDb = path.join(snapshotDir(), 'state.db');
   if (!fs.existsSync(snapshotStateDb)) {
     throw new Error('the configured snapshot does not contain state.db — a historical-replay arm needs BOTH databases from the same controlled snapshot '
       + '(phase=materialize:state-db) [nextAction: re-take the snapshot with the pd-lab snapshot tool, or declare CLEAN_START explicitly in the experiment design before changing this contract]');
   }
-  const stateState = placeAtomic(path.join('.pd', 'state.db'), (t) => fs.copyFileSync(snapshotStateDb, t));
+  const stateDbTarget = path.join(ws, stateDbRel);
+  let stateState;
+  if (fs.existsSync(stateDbTarget)) {
+    // Reuse: the live runtime database stays as the run left it.
+    stateState = 'reused';
+  } else {
+    const tmp = `${stateDbTarget}.${process.pid}.tmp`;
+    fs.copyFileSync(snapshotStateDb, tmp);
+    fs.renameSync(tmp, stateDbTarget); // same-volume atomic placement, same discipline as placeAtomic
+    provenance[stateDbRel] = { seeded: true, sha256: sha256File(stateDbTarget), seededFrom: path.basename(snapshotStateDb) };
+    provenanceDirty = true;
+    stateState = 'created';
+  }
   const cfgText = deriveExperimentConfig(ws, arm);
   // PRI-1254 r2 (review 0003): the config artifact is derived from the ARM +
   // CURRENT config, but the workspace path is NOT config-derived — a reused

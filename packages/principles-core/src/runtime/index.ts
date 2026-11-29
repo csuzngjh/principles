@@ -1881,13 +1881,11 @@ export {
   migrateLegacyGfiSchema,
   TRAJECTORY_SCHEMA_VERSION,
   TRAJECTORY_TABLES,
-  recordEnvironmentSnapshot,
 } from './trajectory-schema.js';
 
 export type {
   TrajectorySchemaApplyOptions,
   TrajectorySchemaApplyResult,
-  TrajectoryEnvironmentSnapshotInput,
 } from './trajectory-schema.js';
 
 // ── Trajectory Retention (SPEC-PD-TR-001) ──────────────────────────────────

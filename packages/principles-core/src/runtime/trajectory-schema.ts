@@ -379,8 +379,13 @@ export function applyTrajectorySchemaBase(
  * `captureSchemaVersion` pins the field vocabulary so a future reader knows
  * which contract a row was written under; `payloadSha256` binds the row to
  * its exact content (integrity, like every other evidence artifact).
+ *
+ * Deliberately module-internal (export-surface admission discipline): the
+ * only cross-package consumer (host-runtime) names it structurally via
+ * `typeof recordEnvironmentSnapshot`; exporting an unused named type would
+ * widen the surface for nothing.
  */
-export interface TrajectoryEnvironmentSnapshotInput {
+interface TrajectoryEnvironmentSnapshotInput {
   sessionId: string | null;
   captureKind: string;
   hostKind?: string | null;
