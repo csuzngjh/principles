@@ -197,10 +197,18 @@ export function isOwnerExplicitStatementReason(reason: unknown): boolean {
     && !AGENT_DERIVED_REASON_QUALIFIERS.some((qualifier) => reason.includes(qualifier));
 }
 
-/** logicalKey host prefixes, as produced by the codex/workbuddy adapters. */
+/** logicalKey host prefixes, as produced by the codex/workbuddy/openclaw producers. */
 const GOVERNANCE_LOGICAL_KEY_HOST_PREFIXES: ReadonlyMap<string, SourceMaterialHostKind> = new Map([
   ['codex|', 'codex'],
   ['wb|', 'workbuddy'],
+  // PRI-1319: the OpenClaw plugin's live target-turn capture writes
+  // `logicalObservationKey = openclaw|<sessionId>|<turnId>|user` (see the
+  // openclaw-target-turn-capture hook). Without this entry every openclaw
+  // governance sourceRef was "unattributable" and denied wholesale — the
+  // consent ledger's openclaw gate could never govern it. Attribution here
+  // routes the ref under the SAME openclaw consent decision; it bypasses
+  // no gate.
+  ['openclaw|', 'openclaw'],
 ]);
 
 export function isGovernanceSourceRef(sourceRef: string): boolean {
