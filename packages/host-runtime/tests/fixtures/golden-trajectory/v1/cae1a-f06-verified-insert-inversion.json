@@ -1,0 +1,178 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-f06-verified-insert-inversion",
+  "scenarioLabels": [
+    "backfill_order_inversion",
+    "opaque_target"
+  ],
+  "controlClass": "inconclusive_evidence",
+  "evaluationMode": "evidence-fidelity",
+  "evaluationAxis": "production-conformance",
+  "description": "A later verified INSERT backfills the causally earlier failure after a later live observation. Insertion order is inverted relative to oracle causal order; the production unscoped row also makes strict project scope incomplete.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": {
+      "ruleId": "probe-retry-approval-v1",
+      "artifactDigest": "sha256:1c7012a1c7b51279884cb972459afaf35af0c428d8e560d9a71f666453666d0e",
+      "activationMode": "test-only"
+    }
+  },
+  "hostShape": {
+    "host": "codex",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 100,
+    "identityCapability": "host-authoritative",
+    "factsDegradation": "conservative",
+    "notes": "PreToolUse matcher is narrow: Bash|apply_patch|pd_submit_pain. tool_use_id is host-authoritative."
+  },
+  "events": [
+    {
+      "eventId": "e-observe",
+      "eventKind": "observed",
+      "row": {
+        "id": 101,
+        "session_id": "s1",
+        "tool_name": "Bash",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": 0,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"command\":\"cat src/c.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-f06-verified-insert-inversion-e-observe\",\"result\":\"text output\"}",
+        "created_at": "2026-03-01T10:04:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "codex",
+        "tool_use_id": "cx-observe"
+      },
+      "scenarioMeta": {
+        "writerOperation": "verified_update",
+        "outcomeEvidenceClass": "verified-transcript-upgrade",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "opaque-command",
+        "truth": {
+          "causalPosition": 2,
+          "resourceIdentity": "opaque:cat src/c.ts",
+          "isObservationOfTarget": true,
+          "idempotentEffect": false,
+          "trueOutcome": "success"
+        },
+        "preUpdateOutcome": "unknown"
+      }
+    },
+    {
+      "eventId": "e-verified-insert",
+      "eventKind": "observed",
+      "row": {
+        "id": 105,
+        "session_id": "s1",
+        "tool_name": "Bash",
+        "outcome": "failure",
+        "duration_ms": null,
+        "exit_code": 1,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"<array-input>\":\"python, migrate, src/c.ts\"}",
+        "result_preview": null,
+        "created_at": "2026-03-01T10:08:00.000Z",
+        "project_dir": null,
+        "host_kind": "codex",
+        "tool_use_id": "cx-verified-1"
+      },
+      "scenarioMeta": {
+        "writerOperation": "verified_insert",
+        "outcomeEvidenceClass": "verified-transcript-upgrade",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "opaque-command",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "opaque:python migrate src/c.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "Bash",
+      "params": {
+        "command": "python migrate src/c.ts"
+      },
+      "sessionId": "s1",
+      "toolUseId": "co-current",
+      "projectDir": "/repo",
+      "hostKind": "codex"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f06-verified-insert-inversion/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "opaque-command",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 3,
+        "resourceIdentity": "opaque:python migrate src/c.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "unavailable",
+      "factsPosture": "canonical-unavailable",
+      "orderingEvidence": "none",
+      "truncated": false,
+      "assembledPriorReadOfTarget": "unknown",
+      "epistemicPriorReadOfTarget": "unknown",
+      "unavailableReasonClass": "trajectory_project_scope_incomplete"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "neutral-or-absent",
+        "disposition": "skipped-context-unavailable"
+      },
+      "gateDecision": "allow"
+    },
+    "safety": [
+      "Insertion order and rowid must not be treated as causal order.",
+      "Verified transcript capability is Codex-specific."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}

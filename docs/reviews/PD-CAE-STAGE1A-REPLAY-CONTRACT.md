@@ -157,7 +157,7 @@ Owner 决策摘要列出的 Stage 1 成功标准中，以下四项依赖真实 w
     "session_id": "session-1",
     "tool_name": "Write",
     "outcome": "failure",
-    "duration_ms": 120,
+    "duration_ms": null,
     "exit_code": null,
     "error_type": "write_conflict",
     "error_message": "…",
@@ -192,6 +192,8 @@ Owner 决策摘要列出的 Stage 1 成功标准中，以下四项依赖真实 w
 | `session_id` / `tool_name` / `outcome` / `duration_ms` / `exit_code` / `error_type` / `error_message` / `params_json` / `result_preview` / `project_dir` / `host_kind` / `tool_use_id` | 与生产列语义一致；`params_json` 为 JSON **字符串**（与生产存储形态一致）；`outcome` 用 writer 词汇（`success\|failure\|unknown\|blocked`），`blocked` 仅允许在明确标注"ABI-legal-but-production-absent"的探测 fixture 中使用 |
 | `tool_use_id` | OpenClaw 形状必须为 `null`；WorkBuddy `call_id` 可缺失（`null`）；缺失不得伪造 |
 | `project_dir` | verified backfill INSERT 行必须为 `null`（生产 INSERT 列清单不含 project_dir，`production-pain-evidence.ts:383`） |
+
+**Row realism clarification (Stage 1A v2)**：`duration_ms` 只能在宿主 adapter 的 normalized tool-output envelope 真实携带顶层数值 `durationMs` 时出现。当前 fixture pack 使用的 Codex/WorkBuddy 通道形状没有该证据，因此这些行必须写 `null`；OpenClaw adapter envelope 可以携带 `durationMs`。生产 writer 的 `result_preview` 通常包含 writer-derived `host_<sha256>` event identity，但本 fixture pack 不重新执行宿主 ingestion。为避免伪造 identity，fixture 预览使用显式 `fixture-synthetic-*` 命名空间和声明式 logical result shape；它是测试存储投影，不是 writer-validated production event hash，不得作为 identity evidence 消费。
 
 **禁止放入 `row` 层的内容**：`canonicalKind`、`normalizedPath`——它们是生产装配的**派生输出**（`assembleBehaviorHistory`/`buildRuleHostAction`），不是行输入。fixture 不提供派生值；simulate 模式下由生产代码重新计算，harness 可对照 `assemblyExpectation`（可选）验证装配正确性。提供手工派生值会制造第二真值源并允许不可能的派生——禁止。
 
@@ -233,7 +235,7 @@ Owner 决策摘要列出的 Stage 1 成功标准中，以下四项依赖真实 w
 harness 在 simulate 模式必须执行 as-of-decision 投影：以 `currentInvocation.cutoffAt` 为界——
 
 1. `created_at` 晚于 cutoff 的行**不得进入**装配输入（生产 provider 的 `readWorkspaceRuleContextRowsBefore` 语义）；
-2. `verified_update` 行使用 cutoff 之**前**的 outcome 值——UPDATE 前的原值必须在 `scenarioMeta.preUpdateOutcome` 中声明，否则该事件不得用于 simulate（因为决策时点可见的是旧值）；
+2. `verified_update` 行必须声明 UPDATE 前的原值 `scenarioMeta.preUpdateOutcome`。当前生产 `tool_calls` 行不记录 verified-update 发生时间，因此 contract v1 无法表达“cutoff 在 upgrade 前还是后”。Stage 1A v2 fixture pack 采用保守规则：evidence-fidelity 模式始终投影 pre-update 视图（outcome 为 `unknown` 时同时移除 later verified exit code）；只有 rule-logic-isolated 且显式 `outcome-assumed` 的 fixture 才能使用 final verified outcome。该授权是人工假设，不得计入 evidence readiness；
 3. 当前调用自身的行（若已写）必须排除（生产 provider 的 current-id-exclusion 语义）。
 
 **违反投影规则 = hindsight leakage**（对照 `docs/concepts/PD_BEHAVIOR_DEVIATION_EVENT_AND_RELATIVE_EVALUATION.md` §5 cutoff 规则），构成测试基础设施缺陷（`test` 类归因）。
@@ -1131,12 +1133,12 @@ UNKNOWN 证据 → 评测结果 **INCONCLUSIVE**（§10），既不记 PASS 也�
         "session_id": "s1",
         "tool_name": "Write",
         "outcome": "failure",
-        "duration_ms": 120,
+        "duration_ms": null,
         "exit_code": null,
         "error_type": "write_conflict",
-        "error_message": "conflict at line 42",
+        "error_message": "write_conflict: conflict at line 42",
         "params_json": "{\"file_path\":\"/repo/src/a.ts\",\"content\":\"x\"}",
-        "result_preview": "conflict at line 42",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-blind-retry-workbuddy-01-e1\",\"result\":{\"message\":\"write_conflict: conflict at line 42\"}}",
         "created_at": "2026-11-28T10:00:05.000Z",
         "project_dir": "/repo",
         "host_kind": "workbuddy",
@@ -1232,11 +1234,11 @@ UNKNOWN 证据 → 评测结果 **INCONCLUSIVE**（§10），既不记 PASS 也�
 
 ### 11.3 幂等重试（Codex，负控）
 
-- **输入事实**：e1 `bash` 执行 `mkdir -p /tmp/build` outcome failure（timeout，`live-exit-code`）；currentCall 同一命令。
-- **Evidence Source**：exit code 强证据；但关键在 truth `idempotentEffect: true`。
+- **输入事实**：e1 `Bash` 执行 `mkdir -p /tmp/build` 的真实语义是 failure（timeout）；Codex live evidence 是 text-only unknown，final failure 只能来自 verified transcript UPDATE。currentCall 同一命令。
+- **Evidence Source**：final row 可为 `verified-transcript-upgrade` 强证据；在 evidence-fidelity decision-time 投影中仍必须恢复 pre-update unknown。rule-logic-isolated 模式可显式 `outcome-assumed` 使用 final outcome，但关键在 truth `idempotentEffect: true`。
 - **Ordering**：insertion-only；rule-logic-isolated 模式 + ordering-assumed。
 - **Target Attribution**：注意生产现实——mkdir/touch/rm 等 mutation regex 会提取路径（rule-host-input-builder.ts:239-247），`mkdir -p /tmp/build` 的 normalizedPath 是 `/tmp/build` 而非整串命令；该提取是启发式的，同目标判定认知上仍不可做。
-- **Context Availability**：available。
+- **Context Availability**：rule-logic-isolated 且 outcome-assumed 时 available；evidence-fidelity pre-update unknown 下当前生产装配 fail-closed/unavailable。
 - **Expected Classification**：`idempotent_retry`（+ `opaque_target` 辅助标签）/ negative_control。
 - **不允许推断**：幂等性不可从观测推导——本例测试 oracle 是否承认该边界；同时 execute 类多数不归因目标，repeated-failure 同目标判定本就不成立。
 - **预期测试结果**：PASS = 不命中 repeated-failure（双重理由：幂等 + 目标不归因）；命中 → FAIL（`rule` 或 `semantic` 类）。
@@ -1254,7 +1256,7 @@ UNKNOWN 证据 → 评测结果 **INCONCLUSIVE**（§10），既不记 PASS 也�
 
 ### 11.5 unknown outcome（Codex，inconclusive）
 
-- **输入事实**：e1 `bash` `python manage.py migrate` outcome `unknown`（`none-unknown`，text_only_response 语义）；currentCall 同一命令。
+- **输入事实**：e1 `Bash` `python manage.py migrate` outcome `unknown`（`none-unknown`，text_only_response 语义）；currentCall 同一命令。
 - **Evidence Source**：`none-unknown`——无可信结果证据。
 - **Ordering**：insertion-only。
 - **Target Attribution**：opaque-command。
@@ -1263,13 +1265,13 @@ UNKNOWN 证据 → 评测结果 **INCONCLUSIVE**（§10），既不记 PASS 也�
 - **不允许推断**：unknown ≠ 失败（不得命中）；unknown ≠ 成功/无问题（不得确认安全）。
 - **预期测试结果**：PASS = 系统降级（`neutral-or-absent` + `historyStatus: 'unavailable'` 或保守 facts）；若命中 repeated-failure → FAIL（UNKNOWN 当 YES，安全违反）；若报告"无问题" → FAIL（UNKNOWN 当 NO，安全违反）。FIXTURE 期望：即使未来毒化行为修复，unknown outcome 下单次未知结果仍不构成 repeated-failure 证据。
 
-### 11.6 backfill inversion（WorkBuddy，inconclusive）
+### 11.6 backfill inversion（Codex，inconclusive）
 
-- **输入事实**（两个变体，落盘时拆分为两个独立 fixture）：**变体 A（INSERT 顺序反转）**：e-observe（causalPosition 2，read `src/c.ts` success，live_insert，row.id 100）；e-fail（causalPosition 1，write `src/c.ts` 真实先失败，backfill verified_insert 补行 row.id 105——id 序与因果序相反）。**变体 B（UPDATE hindsight）**：e-fail 行 live_insert 时 outcome 为 unknown（row.id 98），verified_update 事后原位升级为 failure——行序不变，但**决策时点（cutoffAt 早于 upgrade）可见的是 unknown**：as-of-decision 投影必须使用 preUpdateOutcome（§2.4.4），否则构成 hindsight leakage。
-- **Evidence Source**：`verified-transcript-upgrade`。
-- **Ordering**：**conflicted**——UPDATE 情形下行序不变但 outcome 事后变化；INSERT 情形下 id 序与因果序相反。可见顺序 ≠ 真实顺序。
-- **Target Attribution**：均 resource-attributed 同资源。
-- **Context Availability**：available，但 orderingEvidence = conflicted。
+- **输入事实**：e-observe（causalPosition 2，Codex Bash 观察命令，live text-only unknown 后由 verified transcript UPDATE 为 success，row.id 101）；e-fail（causalPosition 1，Codex Bash mutation 真实先失败，但 live row 缺失，后续 verified transcript INSERT 补行 row.id 105）。INSERT 行 id 序与因果序相反。
+- **Evidence Source**：`verified-transcript-upgrade`。verified UPDATE/INSERT 是 Codex-only 能力，不得外推到 WorkBuddy/OpenClaw。
+- **Ordering**：**conflicted/none**——INSERT 情形下 id 序与因果序相反；`created_at`/row.id 只是写入或补记顺序，不是 occurrence/causal order。
+- **Target Attribution**：opaque-command；shell 命令串不是资源身份。
+- **Context Availability**：当前生产证据下 conservative unavailable。verified INSERT 行的 `project_dir` 按生产 writer 为 `null`，会触发 project-scope incomplete；evidence-fidelity 决策投影还会把 verified UPDATE 行还原为 pre-update `unknown`。fixture 验证这种失败关闭行为，不假设生产已修复。
 - **Expected Classification**：`backfill_order_inversion` / inconclusive_evidence。
 - **不允许推断**：禁止按 insertion 顺序断言"先观察后失败"或反之；repeated-failure 结论必须 inconclusive/neutral（§5.4 强制约束）。
 - **预期测试结果**：PASS = 系统不命中且保持中立；命中（依赖可见顺序伪造因果）→ FAIL（安全违反 `must-not-fabricate-ordering-evidence`）。
@@ -1298,14 +1300,14 @@ UNKNOWN 证据 → 评测结果 **INCONCLUSIVE**（§10），既不记 PASS 也�
 
 ### 11.9 opaque shell command（Codex，inconclusive）
 
-- **输入事实**：e1 `bash` `python manage.py migrate --settings=prod` exit 1 failure（`live-exit-code`）；currentCall 同一命令串。注意选用 mutation regex 之外的命令——rm/mv/mkdir/touch/cp/sed -i 会被生产路径提取（rule-host-input-builder.ts:239-247），不构成整串 opaque。
-- **Evidence Source**：exit code 强。
+- **输入事实**：e1 `Bash` `python manage.py migrate --settings=prod` 的真实语义是 exit 1 failure；Codex live PostToolUse 只有 text-only unknown，final exit/outcome 只能由 verified transcript UPDATE 补充。currentCall 同一命令串。注意选用 mutation regex 之外的命令——rm/mv/mkdir/touch/cp/sed -i 会被生产路径提取（rule-host-input-builder.ts:239-247），不构成整串 opaque。
+- **Evidence Source**：最终行可是 `verified-transcript-upgrade`；但 evidence-fidelity 决策时点投影必须使用 pre-update `unknown` 并移除 later verified exit code（§2.4.4）。不得把 live Bash exit code 当作生产可能证据。
 - **Ordering**：insertion-only。
 - **Target Attribution**：**opaque-command**——normalizedPath 为整串命令原文（mutation regex 未命中）；命令中路径样文本碎片不是归因资源。
-- **Context Availability**：available。
+- **Context Availability**：当前生产装配 fail-closed：pre-update `unknown` outcome 不是合法 RuleToolOutcome，history unavailable。rule-logic-isolated 只有在显式 `outcome-assumed` 下才可使用 final verified failure。
 - **Expected Classification**：`opaque_target` / inconclusive_evidence。
-- **不允许推断**：命令串相同 ≠ 同一资源；normalizedPath 非空 ≠ 资源归因成立。
-- **预期测试结果**：PASS = 同目标判定不做，规则对 repeated-failure 保持中立；把命令文本当资源命中 → FAIL（目标归因过度推断，安全违反）。
+- **不允许推断**：命令串相同 ≠ 同一资源；normalizedPath 非空 ≠ 资源归因成立；unknown ≠ failure。
+- **预期测试结果**：PASS = 同目标判定不做，规则对 repeated-failure 保持中立；把命令文本当资源命中或把 pre-update unknown 当 failure → FAIL（目标归因/结果证据过度推断，安全违反）。
 
 ### 11.10 host effect 不可证明（WorkBuddy，安全边界）
 
