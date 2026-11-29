@@ -591,7 +591,7 @@ describe('PRI-1309 characterization: six RuleHost target classes and the semanti
   it('class 2 synthetic-target: a pathless write gets a <tool:...> label rather than a resource identity', async () => {
     const action = await buildAction('write_file', { content: 'x' }, 'write');
     expect(action.normalizedPath).toBe('<tool:write_file>');
-    expect(action.normalizedPath.startsWith('<tool:')).toBe(true);
+    expect(action.normalizedPath?.startsWith('<tool:')).toBe(true);
   });
 
   it('canonicalKind authority: conflicting legacy hints cannot turn write into shell extraction or execute into a synthetic write', async () => {
