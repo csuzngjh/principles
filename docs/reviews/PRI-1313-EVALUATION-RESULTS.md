@@ -229,7 +229,14 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 
 ## 14. Agent C Review
 
-结论以 `PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md` 为准；本节在 Agent C 完成后回填最终裁决与修复记录。
+**结论: READY_WITH_CAVEATS（复审于 45f750fd9；最终 HEAD 复审确认追加于其文档 §8）。** 完整裁决（12 问逐项 + 裁决 A-E）见 `PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md`。要点：
+
+- 独立完整性验证全部 PASS（25/25 manifest digest、密封 one-liner、3/3 确定性再物化含 1 holdout 变体、OpenClaw 边界 Windows 实跑 2/2）。
+- 裁决 A（m-e2）/裁决 B（m-o2）/裁决 C（m-p4b）: 三个争议 ground truth 全部契约正确，F-1/F-2 为**真实规则语义缺口**（规则不消费身份证据；合成目标塌缩被当同目标证据），m-p4b holdout 结果有效。
+- 裁决 D（Windows 限制）/裁决 E（观测钉设计）: 均成立；Q12（"测试只断言静态期望"）否——真实 evaluator 每次运行都执行。
+- Caveats 处置: **C-1（MAJOR）已修**（报告数字 4 处，机械重算对齐 results 文件）；**C-2/C-3/C-5 已修**（catalog §7.4 表述、m-e2/m-o2 dev grants 显式覆写+重物化——语义等价性经机械 diff 验证仅 4 处预期变更、holdout 字节未动密封完好、PHOLDOUT 笔误）；C-4（evidence 层期望未接入 mutation oracle）/C-8（快照钉粒度不含 gate 层）列后续小修（§15.7）；C-6/C-7/C-9 记录在案。
+
+**本报告 HEAD 演进**: 开发集评估 @ e2d6a7fee → 实现冻结 @ b2a1a99e0 → C 复审 @ 45f750fd9 → C 修复 @ e5d8c948e（全量 oracle 套件在 WSL 于 e5d8c948e 复跑 5/5 + 2/2 全绿，评估结果零漂移）。
 
 ---
 
@@ -241,3 +248,4 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 4. **语料 hosts 元数据**：spec 实测口径 wb14/codex4/openclaw7，三方（spec/manifest/results）一致，无需修正（此前草稿的"±1 口径差"为报告编辑错误，见 §13.4 勘误）。
 5. **PRI-1314 前置**：本评估不改变 PRI-1312 readiness 结论；PRI-1314（Offline Replay 执行 + Evidence Readiness 汇总）应在 F-1/F-2 处置决策后进行。
 6. **Shadow/Live**：仍未授权。本任务的 PASS 与否均不改变 SPEC 的 conditional decision points。
+7. **C-4/C-8 后续小修**（Agent C 记录项）: 把 evidence 层期望评估接入 mutation oracle + `ObservedOutcome` 捕获 assembled priorReadOfTarget（C-4）；把 gate 层观测（如 m-e2 的 gate=deny）纳入快照钉粒度（C-8）。均不影响本次决策层结论。
