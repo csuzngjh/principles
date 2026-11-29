@@ -12,5 +12,5 @@
   },
   "sealingVerification": "verifyHoldoutSealing(holdout-spec.json, holdout-manifest.json) === sealed:true before any holdout run (enforced by mutation-oracle.test.ts)",
   "singleFormalRun": true,
-  "noTuningAgainstHoldout": "No rule, spec, or ground-truth change may be made in response to holdout results; a post-hoc iteration requires holdout v2 with a versioned manifest (see docs/reviews/PHOLDOUT-PROTOCOL.md)"
+  "noTuningAgainstHoldout": "No rule, spec, or ground-truth change may be made in response to holdout results; a post-hoc iteration requires holdout v2 with a versioned manifest (see docs/reviews/PRI-1313-HOLDOUT-PROTOCOL.md)"
 }

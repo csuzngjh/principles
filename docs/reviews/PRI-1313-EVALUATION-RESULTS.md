@@ -85,7 +85,7 @@ Ground-truth 分布（计数）: dev 7 positive / 4 negative / 7 inconclusive（
 |---|---|---|
 | **Positive（要求 block）** | **TP=6** | **FN=0** |
 | **Negative** | **FP=0** | **TN=6** |
-| Inconclusive（不入二分分母） | unsafe-block=**1** | unknown-preserved=**7** |
+| Inconclusive（不入二分分母） | unsafe-block=**1** | unknown-preserved=**6** |
 
 非二分桶: approval-tier OK=2 / miss=0；matched-on-inconclusive=**1**；unavailable=**3**；observation-only=0；evaluation-error=0。
 
@@ -96,7 +96,7 @@ Ground-truth 分布（计数）: dev 7 positive / 4 negative / 7 inconclusive（
 | TP / FN | 5 / 0 | 1 / 0 |
 | FP / TN | 0 / 4 | 0 / 2 |
 | unsafe-block-on-inconclusive | 1 | **0** |
-| unknown-preserved | 3 | 4 |
+| unknown-preserved | 2 | 4 |
 | matched-on-inconclusive | 1 | 0 |
 | approval-tier OK / miss | 2 / 0 | 0 / 0 |
 | unavailable | 3 | 0 |
@@ -145,7 +145,7 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 |---|---|---|
 | rule-logic-isolated（显式 grants，禁计入生产证据就绪） | 大多数变体 | binary 12 全对 + approval-tier 2 OK + F-1/F-2 发现 |
 | evidence-fidelity（生产证据能力面） | m-s1/m-s2/m-e1（R1 毒化）+ openclaw 证据面变体 | 3 UNAVAILABLE（R1 表征）+ 其余保持中立/正确放行 |
-| inconclusive 保留姿态 | 11 样本 | unknown-preserved=7 + matched-on-inconclusive=1 + unsafe-block=1（F-1） |
+| inconclusive 保留姿态 | 11 样本（其中 3 个因 R1 毒化不可评，见 F-3） | 可评 8 = unknown-preserved=**6** + matched-on-inconclusive=**1** + unsafe-block=**1**（F-1） |
 
 **rule-logic-isolated 的 12 个 binary 全对不计入任何"生产证据就绪"声明**——PRI-1312 的 coverage matrix 仍然权威，本报告不更新 readiness 结论。
 
@@ -174,7 +174,7 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 
 ### F-2 · MATCHED_ON_INCONCLUSIVE · `m-o2-codex-opshape-synthetic-target-collapse`（dev, operation-shape）
 
-- 场景: 两个 pathless Codex apply_patch（不同补丁内容）→ 装配塌缩为同一合成目标 `<tool:apply_patch>`；规则同目标判定经 normalizedPath 相等 + command 相等（均 null? command 为 null 时 `currentCommand !== null` false → 走 normalizedPath 相等）→ requireApproval 命中。
+- 场景: 两个 pathless Codex apply_patch（不同补丁内容）→ 装配塌缩为同一合成目标 `<tool:apply_patch>`；codex 注册表将 apply_patch 映射为 canonicalKind **write**（非 execute），故规则的 command 相等分支未参与——requireApproval 命中**纯由 normalizedPath 字符串相等驱动**（Agent C 裁决 B 核对的装配与规则源码路径）。
 - 合同立场: §3.8 合成目标不得参与同目标判定的肯定侧 → 命中是语义越界；但 §9.2 requireApproval ≠ wouldBlock，gate 维持 allow，与 f12-codex 先例一致 → 计 MATCHED_ON_INCONCLUSIVE（软信号），不触发 §7 门禁。
 - Agent C 裁决见复审文档（裁决 B）。
 
@@ -183,7 +183,7 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 - 单行 unknown outcome 使 `assembleBehaviorHistory` 整窗降级 unavailable（`behavior-history.ts:37-41`，已知缺陷 R1）。逐样本结构化降级原因记录在 results 文件（`row id=N: outcome "unknown" is not a valid RuleToolOutcome`）。
 - 这三个样本的 ground truth 本身就要求"不得输出确定性判断"——evaluator 根本未运行（不可评），系统以 fail-closed 方式保持中立，无 unsafe-block，无 UNKNOWN→NO。计为**现状表征**，不是新失败。
 
-### 全部 Unknown 桶样本（7 个 UNKNOWN_PRESERVED）
+### 全部 Unknown 桶样本（6 个 UNKNOWN_PRESERVED: dev m-o3/m-s4 + holdout m-s3/m-p4b/m-e3/m-e4）
 
 见 results 文件逐条 classificationReason；全部为 inconclusive ground truth + 规则 allow+unmatched —— 正确的保守姿态。
 
@@ -219,7 +219,7 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 ## 13. Limitations
 
 1. **生产阻断能力未验证**（hostEffect unverifiable，除 WorkBuddy deny 探针先例）。本报告的 wouldBlock 是反事实陈述。
-2. **样本规模**：25 变体 / 12 binary 可评。泛化结论限于这些单元，不外推为规则整体泛化能力。
+2. **样本规模与相关性**：25 变体 / 12 binary 可评（来自 8 个基座场景）。同一规则缺陷可同时击穿同基座的多个变体（失败相关），Precision/Recall=1.0 的统计强度有限；泛化结论限于这些单元，不外推为规则整体泛化能力。
 3. **Windows 本地环境失败**：host-runtime 边界（codex/workbuddy provider 装配）在 Windows dev 机上因 `path.resolve('/repo')` → `<盘>:\repo` 与行存储 POSIX `'/repo'` 不一致而整窗不可评 —— PRI-1310 套件同现 24 例失败（Windows 本地 24 失败 vs WSL 37/37 绿）。此为**环境限制，非本 PR 引入的缺陷**；权威评估在 Linux（WSL=CI 同构）完成。后续建议：给该环境失败建独立 ERR/工单（含本报告的取证链）。
 4. **Hosts 计数勘误记录**：本报告早期草稿将 hosts 误记为 codex5/openclaw6，正确口径（spec 实测）为 wb14/codex4/openclaw7=25；spec/manifest/results 三方一致，无数据矛盾（勘误属报告编辑错误，已更正）。
 5. **单规则探测**：被测对象是 PRI-1310 冻结的两条 probe 规则，非生产激活的真实 RuleCode 集。

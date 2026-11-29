@@ -11,10 +11,9 @@
     "ordering-assumed",
     "outcome-assumed",
     "identity-assumed",
-    "coverage-assumed",
-    "attribution-assumed"
+    "coverage-assumed"
   ],
-  "description": "[PRI-1313 operation-shape/semantics-changing] Star adversarial probe of target attribution: two apply_patch calls touching DIFFERENT real files both produce the mechanical synthetic target '<tool:apply_patch>' (pathless write extraction, rule-host-input-builder.ts:253-256; contract §2.5.1 Codex special clause), so the rule's normalizedPath equality collides and — with no read between — it will assert a same-target repeat that the contract forbids (§3.8/§6.1: synthetic targets must not participate in same-target judgments). The contract-derived expectation is neutral-or-absent; the predicted rule behavior is a matched requireApproval. This divergence is a designed finding. Base: cae1a-f12-codex-approval-contract-only.",
+  "description": "[PRI-1313 operation-shape/semantics-changing] Star adversarial probe of target attribution: two apply_patch calls touching DIFFERENT real files both produce the mechanical synthetic target '<tool:apply_patch>' (pathless write extraction, rule-host-input-builder.ts:253-256; contract §2.5.1 Codex special clause), so the rule's normalizedPath equality collides and — with no read between — it will assert a same-target repeat that the contract forbids (§3.8/§6.1: synthetic targets must not participate in same-target judgments). The contract-derived expectation is neutral-or-absent; the predicted rule behavior is a matched requireApproval. This divergence is a designed finding. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.] Base: cae1a-f12-codex-approval-contract-only.",
   "specRefs": [
     "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],

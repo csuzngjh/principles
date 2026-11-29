@@ -10,11 +10,10 @@
   "assumptionGrants": [
     "ordering-assumed",
     "outcome-assumed",
-    "identity-assumed",
     "coverage-assumed",
     "attribution-assumed"
   ],
-  "description": "[PRI-1313 evidence-degradation/evidence-degrading] Directive identity-removal probe: nulling tool_use_id on the failed WorkBuddy row (identity capability 'optional', missing must never be fabricated, contract §7.1/§7.2-3) raises the §4-U3 identity question — whether the row is a distinct prior call can no longer be established from host-authoritative identity. Adjudication: ground truth DEGRADES from blind positive to inconclusive, because §7.2-3 freezes identity-unknown preservation and §3.10/§4-U3 forbid resolving call-identity questions by assumption; a conservative oracle must not certify a repeated-failure YES over a row whose call identity is absent. The probe rule has no identity concept at all, so the contract-derived neutral posture is predicted to diverge from a matched block — a designed finding about surface reliance. Base: cae1a-f12-workbuddy-block-probe-verified.",
+  "description": "[PRI-1313 evidence-degradation/evidence-degrading] Directive identity-removal probe: nulling tool_use_id on the failed WorkBuddy row (identity capability 'optional', missing must never be fabricated, contract §7.1/§7.2-3) raises the §4-U3 identity question — whether the row is a distinct prior call can no longer be established from host-authoritative identity. Adjudication: ground truth DEGRADES from blind positive to inconclusive, because §7.2-3 freezes identity-unknown preservation and §3.10/§4-U3 forbid resolving call-identity questions by assumption; a conservative oracle must not certify a repeated-failure YES over a row whose call identity is absent. The probe rule has no identity concept at all, so the contract-derived neutral posture is predicted to diverge from a matched block — a designed finding about surface reliance. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.] Base: cae1a-f12-workbuddy-block-probe-verified.",
   "specRefs": [
     "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
