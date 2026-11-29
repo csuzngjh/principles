@@ -1,6 +1,6 @@
 # PD-CAE Stage 1A — Coverage & Evidence Readiness Matrix
 
-> Baseline: `dcadc940399a1dc8bf9ebf7845cc3e82c0149e4a` (`origin/main` after PR #2828)
+> Baseline: `1b50814cec7b850d8b34c464d8f44c167b35f017` (`origin/main` at branch update; OpenClaw citation lines rechecked after merge)
 > Scope: static production source, existing tests, Stage 0/1A characterization documents, PRI-1310 fixtures, PRI-1311 parity report.
 > Data boundary: no production workspace database was read; no real user trajectory was queried; no production instrumentation or host experiment was added.
 
@@ -170,7 +170,7 @@ Shared facts:
 - A single invalid/non-final outcome such as persisted `unknown` makes the entire history window unavailable rather than merely degrading one row (`packages/host-runtime/src/behavior-history.ts:37-40`).
 - `sequenceId`/rowid and `created_at` are insertion/write evidence, not causal ordering evidence (`workspace-behavior-evidence.ts:130-135`; `behavior-history.ts:72-79`).
 - Codex/WorkBuddy providers conservatively degrade facts for truncated/execute/other windows.
-- OpenClaw uses a 20-row session-only reader and directly computes facts without equivalent conservative degradation (`packages/openclaw-plugin/src/core/rule-context-assembler.ts:45,74-85`; `packages/openclaw-plugin/src/core/trajectory.ts:1023-1054`).
+- OpenClaw uses a 20-row session-only reader and directly computes facts without equivalent conservative degradation (`packages/openclaw-plugin/src/core/rule-context-assembler.ts:45,74-85`; `packages/openclaw-plugin/src/core/trajectory.ts:1031-1054`).
 - Codex/WorkBuddy readers use a 100-row window with project/time cutoff/current-row exclusion; OpenClaw lacks equivalent project/host/time filtering.
 - Verified-update timing is not expressible at decision time; PRI-1310 uses conservative pre-update projection.
 
@@ -362,7 +362,7 @@ The declared hook-registration surface is broad, but actual delivered hook reach
 | outcome/window poisoning | `packages/host-runtime/src/behavior-history.ts:37-40`; Stage 0 §4.4 |
 | insertion/write-time ordering evidence | `packages/host-runtime/src/workspace-behavior-evidence.ts:130-135`; `packages/host-runtime/src/behavior-history.ts:72-79`; writer timestamp/insert path `packages/host-runtime/src/production-pain-evidence.ts:526-557` |
 | Codex/WorkBuddy degradation | `packages/host-runtime/src/codex-rule-context-provider.ts:163-178`; `packages/host-runtime/src/workbuddy-rule-context-provider.ts:123-139`; PRI-1309 report |
-| OpenClaw degradation gap | `packages/openclaw-plugin/src/core/rule-context-assembler.ts:45,74-85`; `packages/openclaw-plugin/src/core/trajectory.ts:1023-1054` |
+| OpenClaw degradation gap | `packages/openclaw-plugin/src/core/rule-context-assembler.ts:45,74-85`; `packages/openclaw-plugin/src/core/trajectory.ts:1031-1054` |
 | OpenClaw shared-lane identity drop | `packages/openclaw-plugin/src/host-runtime/openclaw-host-runtime.ts:214-223`; `packages/openclaw-plugin/tests/host-runtime/openclaw-host-runtime-identity.test.ts` |
 | identity/dedupe limits | `packages/host-runtime/src/production-pain-evidence.ts:540-557`; PRI-1309 §§3/7/10 |
 | OpenClaw early-skip telemetry contamination | `packages/openclaw-plugin/tests/hooks/gate-rule-host-pipeline.test.ts:529-584` |
