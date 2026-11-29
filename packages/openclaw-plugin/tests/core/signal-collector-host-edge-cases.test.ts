@@ -105,7 +105,7 @@ describe('SignalCollectorHost trigger gating', () => {
   it('skips processing for cron trigger', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    host.detectSync('这是错的', 'sess1', 'cron');
+    host.detectSync('这是错的', 'sess1', 'cron', { captureAuthorized: true });
 
     expect(wctx.trajectory.recordUserTurn).not.toHaveBeenCalled();
   });
@@ -113,7 +113,7 @@ describe('SignalCollectorHost trigger gating', () => {
   it('skips processing for subagent trigger', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    host.detectSync('这是错的', 'sess1', 'subagent');
+    host.detectSync('这是错的', 'sess1', 'subagent', { captureAuthorized: true });
 
     expect(wctx.trajectory.recordUserTurn).not.toHaveBeenCalled();
   });
@@ -121,7 +121,7 @@ describe('SignalCollectorHost trigger gating', () => {
   it('accepts undefined trigger as user interaction', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    host.detectSync('这是错的', 'sess-undefined', undefined);
+    host.detectSync('这是错的', 'sess-undefined', undefined, { captureAuthorized: true });
 
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
       correctionDetected: true,
@@ -145,15 +145,15 @@ describe('SignalCollectorHost rate limiting', () => {
     const host = makeHost(wctx, { keywordStore: testStore, config: configWithLowLimit });
 
     // First STRONG signal - should emit
-    host.detectSync('这是错的', 'sess-rate-limit', 'user');
+    host.detectSync('这是错的', 'sess-rate-limit', 'user', { captureAuthorized: true });
     await flushAsync();
 
     // Second STRONG signal - should emit
-    host.detectSync('这是错的', 'sess-rate-limit', 'user');
+    host.detectSync('这是错的', 'sess-rate-limit', 'user', { captureAuthorized: true });
     await flushAsync();
 
     // Third STRONG signal - should be rate limited (no new emission)
-    host.detectSync('这是错的', 'sess-rate-limit', 'user');
+    host.detectSync('这是错的', 'sess-rate-limit', 'user', { captureAuthorized: true });
     await flushAsync();
 
     // Exactly 2 emissions: the rate limit suppressed the 3rd STRONG signal.
@@ -189,12 +189,12 @@ describe('SignalCollectorHost rate limiting', () => {
       });
 
       // First STRONG signal consumes the only slot → emits.
-      host.detectSync('这是错的', 'sess-reset', 'user');
+      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
       await flushAsync();
       expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
 
       // Second STRONG signal within the window → suppressed.
-      host.detectSync('这是错的', 'sess-reset', 'user');
+      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
       await flushAsync();
       expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1); // still 1
 
@@ -202,7 +202,7 @@ describe('SignalCollectorHost rate limiting', () => {
       mockedTime = realNow + 60 * 60 * 1000 + 1000;
 
       // Third STRONG signal after window reset → emits again.
-      host.detectSync('这是错的', 'sess-reset', 'user');
+      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
       await flushAsync();
       expect(emitPainDetectedEvent).toHaveBeenCalledTimes(2);
     } finally {
@@ -224,7 +224,7 @@ describe('SignalCollectorHost trajectory write error handling', () => {
 
     // Should not throw even when trajectory write fails
     expect(() => {
-      host.detectSync('这是错的', 'sess-traj-err', 'user');
+      host.detectSync('这是错的', 'sess-traj-err', 'user', { captureAuthorized: true });
     }).not.toThrow();
 
     await flushAsync();
@@ -240,7 +240,7 @@ describe('SignalCollectorHost trajectory write error handling', () => {
     });
 
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    host.detectSync('这是错的', 'sess-log-err', 'user');
+    host.detectSync('这是错的', 'sess-log-err', 'user', { captureAuthorized: true });
 
     await flushAsync();
 
@@ -271,7 +271,7 @@ describe('SignalCollectorHost ambiguous keyword handling', () => {
       llmClassifier: mockClassifier,
     });
 
-    host.detectSync('不对', 'sess-ambiguous', 'user');
+    host.detectSync('不对', 'sess-ambiguous', 'user', { captureAuthorized: true });
     await flushAsync(100);
 
     // Should have called LLM classifier for ambiguous keyword
@@ -300,7 +300,7 @@ describe('SignalCollectorHost empathy keyword routing', () => {
       llmClassifier: null,
     });
 
-    host.detectSync('搞什么', 'sess-empathy', 'user');
+    host.detectSync('搞什么', 'sess-empathy', 'user', { captureAuthorized: true });
     await flushAsync(100);
 
     // The turn IS recorded (empathy detection is not entirely dead).
@@ -323,9 +323,9 @@ describe('SignalCollectorHost concurrent signal detection', () => {
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
 
     // Simulate concurrent signals
-    host.detectSync('这是错的', 'sess-concurrent', 'user');
-    host.detectSync('不对', 'sess-concurrent', 'user');
-    host.detectSync('这是错的', 'sess-concurrent', 'user');
+    host.detectSync('这是错的', 'sess-concurrent', 'user', { captureAuthorized: true });
+    host.detectSync('不对', 'sess-concurrent', 'user', { captureAuthorized: true });
+    host.detectSync('这是错的', 'sess-concurrent', 'user', { captureAuthorized: true });
 
     await flushAsync(100);
 
@@ -342,10 +342,10 @@ describe('SignalCollectorHost concurrent signal detection', () => {
     const host = makeHost(wctx, { keywordStore: testStore, config: configWithLowLimit });
 
     // Session 1
-    host.detectSync('这是错的', 'sess-separate-1', 'user');
+    host.detectSync('这是错的', 'sess-separate-1', 'user', { captureAuthorized: true });
 
     // Session 2
-    host.detectSync('这是错的', 'sess-separate-2', 'user');
+    host.detectSync('这是错的', 'sess-separate-2', 'user', { captureAuthorized: true });
 
     await flushAsync(100);
 

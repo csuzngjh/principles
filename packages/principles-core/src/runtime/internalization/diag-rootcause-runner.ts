@@ -508,7 +508,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       inputPayload: message,
       contextItems: [],
       outputSchemaRef: 'diag-rootcause-output',
-      timeoutMs: this.resolvedOptions.timeoutMs,
+      // R1 (see diag-router-runner): clamp the one-shot request budget to the
+      // remaining parent budget — Infinity when standalone (unchanged).
+      timeoutMs: Math.min(this.resolvedOptions.timeoutMs, this.remainingParentBudgetMs()),
       systemPrompt,
     });
   }

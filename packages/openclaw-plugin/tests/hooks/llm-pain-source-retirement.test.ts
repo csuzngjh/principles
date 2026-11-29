@@ -23,6 +23,9 @@ const mockRecordPainSignal = vi.fn();
 const mockRecordPainEvent = vi.fn();
 const mockRecordAssistantTurn = vi.fn();
 const mockRecordTaskOutcome = vi.fn();
+// F12 negative test observes the rollback CONTROL operation independently of
+// the capture gate (vi.hoisted: referenced inside the hoisted mock factory).
+const mockRollbackEmpathyEvent = vi.hoisted(() => vi.fn(() => 0));
 
 vi.mock('../../src/core/workspace-context.js', () => ({
   WorkspaceContext: {
@@ -40,8 +43,8 @@ vi.mock('../../src/core/workspace-context.js', () => ({
       },
       eventLog: {
         recordPainSignal: mockRecordPainSignal,
-        getLastEmpathyEventId: vi.fn(() => null),
-        rollbackEmpathyEvent: vi.fn(() => 0),
+        getLastEmpathyEventId: vi.fn(() => 4242),
+        rollbackEmpathyEvent: mockRollbackEmpathyEvent,
       },
       trajectory: {
         recordAssistantTurn: mockRecordAssistantTurn,
@@ -66,6 +69,18 @@ vi.mock('../../src/core/session-tracker.js', () => ({
 
 vi.mock('../../src/core/principle-application-ledger.js', () => ({
   recordSelfReportFromText: vi.fn(),
+}));
+
+// Fix-A (P0 consent re-audit): handleLlmOutput persists the assistant body
+// only through the unified fail-closed authority. This file's workspace is a
+// fake '/mock/workspace' (no real ledger possible), so the AUTHORIZED surface
+// is modeled by mocking the authority; the DENIED path has its own negative
+// test below (zero trajectory body writes + observable warn).
+const captureAuthState = vi.hoisted(() => ({ authorized: true }));
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => captureAuthState.authorized
+    ? { authorized: true }
+    : { authorized: false, reason: 'consent:consent_missing' }),
 }));
 
 vi.mock('../../src/hooks/pain.js', () => ({
@@ -146,5 +161,27 @@ describe('Pain Phase 0: LLM Paralysis state no longer creates Pain', () => {
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
     // Assistant turn evidence still captured for the degraded episode.
     expect(mockRecordAssistantTurn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Fix-A: unauthorized capture skips the assistant body (rc-9 observable)', () => {
+  it('denied authority → no recordAssistantTurn, structured warn, rollback control still honored', () => {
+    captureAuthState.authorized = false;
+    try {
+      const ctx = makeCtx();
+      handleLlmOutput(makeEvent('[EMPATHY_ROLLBACK_REQUEST]'), ctx);
+
+      // No body persistence this turn.
+      expect(mockRecordAssistantTurn).not.toHaveBeenCalled();
+      expect(mockRecordTaskOutcome).not.toHaveBeenCalled();
+      // rc-9: the structured denial is observable …
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('[PD:LLM] assistant body capture denied: consent:consent_missing'));
+      // … and F12: the natural-language rollback CONTROL operation still ran
+      // even though the body capture was denied (it writes only an event id
+      // + fixed reason, never body text).
+      expect(mockRollbackEmpathyEvent).toHaveBeenCalledWith(4242, 'sess-retire', 'Natural language rollback request detected', 'natural_language');
+    } finally {
+      captureAuthState.authorized = true;
+    }
   });
 });

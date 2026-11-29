@@ -1490,6 +1490,61 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Review round 3 (2026-11-29): the model verdict and its write side-effects
+   * must land ATOMICALLY behind the pending guard. Previously
+   * markSignalConfirmationResult and markUserTurnCorrection were two separate
+   * writes: a revocation sweep running between the batch reader's fetch and
+   * the model's return abandoned the signal and cleared the turn's correction
+   * cue — and the still-in-flight verdict then re-wrote the cue onto the
+   * purged turn (only the turn id was checked), resurrecting revoked material
+   * while the signal stayed abandoned. This transaction checks the pending
+   * guard and commits BOTH the signal terminal state AND the turn cue
+   * correction in one commit; when the signal is no longer pending (swept),
+   * NOTHING is written — the caller drops the verdict as a fact-only loss
+   * (rc-9) and the sweep's cleared state stands.
+   */
+  confirmSignalAndMarkTurn(input: {
+    id: string;
+    status: Exclude<SignalConfirmationStatus, 'pending'>;
+    resolution: string;
+    userTurnRowid?: number;
+    cue?: string | null;
+  }): { signalCommitted: boolean; turnUpdated: boolean } {
+    // Review round 4: withWrite only holds the FILE lock — the sweep writes
+    // this database through its own connection and does not take it, so two
+    // bare statements here still committed as two separate autocommit
+    // transactions and the sweep could slip between them (clearing the turn
+    // cue AFTER the signal flip, before the cue write-back). The two SQL
+    // statements now form ONE SQLite transaction: if the sweep commits
+    // first, the pending guard below fails and nothing is written (the
+    // purged state wins); if this transaction commits first, the sweep sees
+    // the complete result afterwards and can still purge the cue (later
+    // revocation wins). Ordering-independent correctness.
+    return this.withWrite(() => this.db.transaction(() => {
+      const signal = this.db.prepare(`
+        UPDATE signal_confirmations
+        SET status = ?, resolved_at = ?, resolution = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(input.status, nowIso(), input.resolution.slice(0, 500), input.id);
+      const signalCommitted = Number(signal.changes) > 0;
+      if (!signalCommitted) {
+        // The sweep already terminated this signal — do not touch the turn
+        // either; the purged state must win.
+        return { signalCommitted: false, turnUpdated: false };
+      }
+      if (input.userTurnRowid === undefined) {
+        return { signalCommitted: true, turnUpdated: false };
+      }
+      const turn = this.db.prepare(`
+        UPDATE user_turns
+        SET correction_detected = 1, correction_cue = ?
+        WHERE id = ?
+      `).run(input.cue ?? null, input.userTurnRowid);
+      return { signalCommitted: true, turnUpdated: Number(turn.changes) > 0 };
+    })());
+  }
+
+  /**
    * Export correction samples to JSONL file.
    *
    * Retention contract (SPEC-PD-TR-001 §1/§5): `correction_samples` is never
@@ -1906,8 +1961,17 @@ export class TrajectoryDatabase {
   private restoreRawText(inlineText: string | null, blobRef: string | null): string {
     if (inlineText) return inlineText;
     if (!blobRef) return '';
-    const fullPath = path.join(this.blobDir, blobRef);
-    return fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf8') : '';
+    // Containment guard (F4, 2026-11-29 review): a persisted blob_ref is
+    // expected to be `<kind>-<sha256>.txt`, but a tampered or migrated value
+    // must never be allowed to address a path outside the blobs directory.
+    // Same idiom as the sweep's resolveBlobRefWithin and the console evidence
+    // model's read-path guard.
+    const resolved = path.resolve(this.blobDir, blobRef);
+    const rel = path.relative(path.resolve(this.blobDir), resolved);
+    if (blobRef.length === 0 || blobRef.includes('\0') || rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return '';
+    }
+    return fs.existsSync(resolved) ? fs.readFileSync(resolved, 'utf8') : '';
   }
 
   private computeBlobBytes(): number {

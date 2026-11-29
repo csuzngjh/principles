@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { recordConversationIngestionConsent } from '@principles/host-runtime';
 
 vi.mock('../../src/hooks/pain.js', () => ({
   emitPainDetectedEvent: vi.fn(),
@@ -22,6 +23,23 @@ vi.mock('../../src/hooks/pain.js', () => ({
 import { extractPainFromSessionFile } from '../../src/hooks/lifecycle.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
 import { PD_DIRS } from '../../src/core/paths.js';
+
+// Fix-A/F7 (P0 consent re-audit): extractPainFromSessionFile reads the HOST
+// TRANSCRIPT through the unified fail-closed authority (host flag AND ledger).
+// The authorized tests below grant through the REAL ledger writer + pass the
+// real host-config shape — no authority mock — so the production gate path
+// itself is what's under test.
+const AUTHORIZED_PLUGIN_CONFIG = { hooks: { allowConversationAccess: true } };
+
+function grantConsent(workspaceDir: string): void {
+  const recorded = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+    decision: 'granted',
+    decidedVia: 'owner_directive',
+    disclosureVersion: 'test-fatal-intercept',
+    evidenceRef: 'lifecycle-fatal-intercept-no-pain.test.ts',
+  });
+  if (!recorded.ok) throw new Error(`test ledger grant failed: ${recorded.reason}`);
+}
 
 const tempDirs: string[] = [];
 
@@ -44,6 +62,7 @@ beforeEach(() => {
 describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure record', () => {
   it('hard-abort snapshot → operational note written, pain_detected NOT emitted', async () => {
     const workspaceDir = makeWorkspace();
+    grantConsent(workspaceDir);
     const sessionFile = path.join(workspaceDir, 'session.jsonl');
     const jsonl = [
       JSON.stringify({ role: 'assistant', content: 'I will modify the file directly' }),
@@ -59,6 +78,7 @@ describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure r
     await extractPainFromSessionFile(sessionFile, {
       workspaceDir,
       sessionId: 'sess-fatal',
+      pluginConfig: AUTHORIZED_PLUGIN_CONFIG,
       logger,
     } as never);
 
@@ -112,6 +132,7 @@ describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure r
 
   it('keeps EVERY fatal intercept even when 6+ later ordinary signals would push it out of the recent-5 cap', async () => {
     const workspaceDir = makeWorkspace();
+    grantConsent(workspaceDir);
     const sessionFile = path.join(workspaceDir, 'session.jsonl');
     // Transcript order: one hard abort FIRST, then six oversized-truncation
     // ordinary signals. The plain slice(-5) cap would drop the intercept —
@@ -129,6 +150,7 @@ describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure r
     await extractPainFromSessionFile(sessionFile, {
       workspaceDir,
       sessionId: 'sess-cap',
+      pluginConfig: AUTHORIZED_PLUGIN_CONFIG,
     } as never);
 
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
@@ -147,5 +169,34 @@ describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure r
     expect(content.includes('oversized file number 0')).toBe(false);
     // 3. Still zero Pain (retirement contract unchanged by the cap fix).
     expect(content).toContain('Session Operational Signals');
+  });
+
+  it('Fix-A/F7: without authorization the transcript is never read and nothing is written', async () => {
+    const workspaceDir = makeWorkspace();
+    // NO ledger grant, NO pluginConfig — the exact un-authorized invocation.
+    const sessionFile = path.join(workspaceDir, 'session.jsonl');
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        role: 'assistant',
+        content: 'attempting the forbidden action',
+        openclawAbort: { aborted: true, origin: 'rpc', runId: 'run-fatal-denied' },
+      }) + '\n',
+      'utf8',
+    );
+
+    const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    await extractPainFromSessionFile(sessionFile, {
+      workspaceDir,
+      sessionId: 'sess-denied',
+      logger,
+    } as never);
+
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+    // rc-9: structured denial is observable …
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('[PD:Lifecycle] transcript signal extraction skipped:'));
+    // … and no operational note may exist (zero transcript reads, zero writes).
+    const [dateStr] = new Date().toISOString().split('T');
+    expect(fs.existsSync(path.join(workspaceDir, PD_DIRS.MEMORY, `${dateStr}.md`))).toBe(false);
   });
 });

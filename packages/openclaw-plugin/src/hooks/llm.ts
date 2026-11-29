@@ -3,6 +3,7 @@ import { trackLlmOutput, getInjectedPrincipleIds } from '../core/session-tracker
 import { normalizeSeverity } from '../core/empathy-types.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { sanitizeAssistantText } from './message-sanitize.js';
+import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
 import { recordSelfReportFromText } from '../core/principle-application-ledger.js';
 
 export interface EmpathySignal {
@@ -159,9 +160,17 @@ export function extractAssistantEnhancedFields(lastAssistant: unknown): {
 
 export function handleLlmOutput(
     event: PluginHookLlmOutputEvent,
-    ctx: PluginHookAgentContext & { workspaceDir?: string }
+    ctx: PluginHookAgentContext & { workspaceDir?: string; pluginConfig?: unknown }
 ): void {
     if (!ctx.workspaceDir || !ctx.sessionId) return;
+
+    // Fix-A (P0 consent re-audit 2026-11-29): the host only delivers
+    // llm_output when allowConversationAccess === true, but the host flag alone
+    // is NOT consent. Body persistence additionally requires the workspace
+    // consent ledger to be granted; without it this handler keeps the usage
+    // counters and the (separately flag-gated) self-report scan, and persists
+    // NO assistant text anywhere.
+    const captureAuth = isConversationCaptureAuthorized(ctx.workspaceDir, ctx.pluginConfig);
 
     const wctx = WorkspaceContext.fromHookContext(ctx);
     const {config} = wctx;
@@ -179,8 +188,28 @@ export function handleLlmOutput(
     if (!event.assistantTexts || event.assistantTexts.length === 0) return;
 
     const text = event.assistantTexts.join('\n');
+
+    // ═══ Natural Language Rollback Detection ═══
+    // F12 (2026-11-29 review): this control operation writes only an event id
+    // plus a fixed reason (no body). It runs BEFORE the capture gate so an
+    // unauthorized turn can still roll back an empathy event — the gate below
+    // returns early and must not silently swallow it.
+    const rollbackMatch = text.match(/^\s*\[EMPATHY_ROLLBACK_REQUEST\]\s*$/m);
+    if (rollbackMatch) {
+        const eventId = eventLog.getLastEmpathyEventId(ctx.sessionId);
+        if (eventId) {
+            eventLog.rollbackEmpathyEvent(
+                eventId,
+                ctx.sessionId,
+                'Natural language rollback request detected',
+                'natural_language'
+            );
+        }
+    }
+
     // PRI-532: capture agent self-report 📌 lines into the receipt ledger
-    // (flag-gated inside the helper; never throws; 60s flag cache).
+    // (flag-gated inside the helper; never throws; 60s flag cache; persists a
+    // sha256 fingerprint only — F13 — never verbatim text).
     try {
         recordSelfReportFromText(workspaceDir ?? '', text, ctx.sessionId, (ctx as { logger?: { warn?: (m: string) => void } }).logger);
     } catch {
@@ -190,6 +219,13 @@ export function handleLlmOutput(
     const signal = extractEmpathySignal(text);
     const enhancedFields = extractAssistantEnhancedFields(event.lastAssistant);
     const createdAt = new Date().toISOString();
+    if (!captureAuth.authorized) {
+        // rc-9: observable, structured denial — no body persistence this turn.
+        (ctx as { logger?: { warn?: (m: string) => void } }).logger?.warn?.(
+            `[PD:LLM] assistant body capture denied: ${captureAuth.reason} (usage/self-report recorded, trajectory body skipped)`,
+        );
+        return;
+    }
     try {
         wctx.trajectory?.recordAssistantTurn?.({
             sessionId: ctx.sessionId,
@@ -232,19 +268,8 @@ export function handleLlmOutput(
     // Phase 0): the legacy Semantic Confusion detection path (DetectionService
     // funnel) was retired — error is not Pain. Its detection branch and Pain
     // writes are gone; GFI was removed entirely in GFI-COMPLETE-REMOVAL-001.
-
-    // ═══ Natural Language Rollback Detection ═══
-    const rollbackMatch = /^\s*\[EMPATHY_ROLLBACK_REQUEST\]\s*$/m.exec(text);
-    if (rollbackMatch) {
-        const eventId = eventLog.getLastEmpathyEventId(ctx.sessionId);
-        if (eventId) {
-            eventLog.rollbackEmpathyEvent(
-                eventId,
-                ctx.sessionId,
-                'Natural language rollback request detected',
-                'natural_language'
-            );
-        }
-    }
+    // (Natural-language rollback detection moved ABOVE the capture gate — F12:
+    // it is a control operation, writes no body, and must survive the early
+    // return.)
 
 }

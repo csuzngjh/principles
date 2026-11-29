@@ -869,6 +869,25 @@ openclawCmd
     });
   });
 
+openclawCmd
+  .command('setup')
+  .description('Record/revoke OpenClaw conversation-ingestion consent (ledger v3; the host config flag is REPORTED, never rewritten)')
+  .option('-w, --workspace <path>', 'Workspace directory (defaults to the explicit-PD-workspace chain)')
+  .option('--accept', 'Record decision=granted (Owner consent to conversation ingestion)')
+  .option('--decline', 'Record decision=revoked AND run the immediate source-revocation purge')
+  .option('--show-disclosure', 'Print the disclosure and current state (read-only)')
+  .option('--json', 'Output the machine-readable setup report only')
+  .action(async (opts) => {
+    const { handleOpenclawSetup } = await import('./commands/openclaw-setup.js');
+    await handleOpenclawSetup({
+      workspace: opts.workspace,
+      json: opts.json === true,
+      accept: opts.accept === true,
+      decline: opts.decline === true,
+      showDisclosure: opts.showDisclosure === true,
+    });
+  });
+
 // ── pd consent — conversation-ingestion consent operations (PRI-1283) ───────
 const consentCmd = program
   .command('consent')

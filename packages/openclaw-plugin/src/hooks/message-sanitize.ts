@@ -1,4 +1,3 @@
-import type { PluginHookBeforeMessageWriteEvent, PluginHookBeforeMessageWriteResult } from '../openclaw-sdk.js';
 import {
   sanitizeString as coreSanitizeString,
   sanitizeValue as coreSanitizeValue,
@@ -63,6 +62,15 @@ export function sanitizeToolParamsForEvidence(
   return coreSanitizeToolParams(params, workspaceDir);
 }
 
+/**
+ * REMOVED (Fix-G, P0 consent re-audit 2026-11-29): the former
+ * `handleBeforeMessageWrite` in this file was a SECOND before_message_write
+ * handler that was never registered (index.ts registers only
+ * trajectory-collector's). Dead code is a bypass-shaped trap: an auditor can
+ * not tell from the surface list whether it ran. It is deleted, not
+ * registered — the sanitizer functions below remain the single in-repo
+ * authority for evidence-text sanitization.
+ */
 export function sanitizeAssistantText(text: string): string {
   let result = text;
   for (const pattern of INTERNAL_TAG_PATTERNS) {
@@ -74,29 +82,4 @@ export function sanitizeAssistantText(text: string): string {
     .trim();
 }
 
-export function handleBeforeMessageWrite(
-  event: PluginHookBeforeMessageWriteEvent,
-): PluginHookBeforeMessageWriteResult | void {
-  const msg = event.message as { role?: string; content?: unknown } | undefined;
-  if (!msg || msg.role !== 'assistant') return;
 
-  if (isAssistantMessageWithContent(msg)) {
-    const sanitized = sanitizeAssistantText(msg.content);
-    if (sanitized !== msg.content) {
-      return { message: { ...msg, content: sanitized } };
-    }
-    return;
-  }
-
-  if (Array.isArray(msg.content)) {
-    const next = msg.content.map((part: unknown) => {
-      if (part && typeof part === 'object' && (part as { type?: string }).type === 'text' && typeof (part as { text?: unknown }).text === 'string') {
-        return { ...part, text: sanitizeAssistantText((part as { text: string }).text) };
-      }
-      return part;
-    });
-    return { message: { ...msg, content: next } };
-  }
-
-  return;
-}

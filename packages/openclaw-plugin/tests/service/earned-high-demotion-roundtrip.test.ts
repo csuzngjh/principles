@@ -98,7 +98,7 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
       llmClassifier: vi.fn(),
       cueFeedbackRecorder: vi.fn(),
     });
-    host.detectSync(`请${LEARNED_TERM}，不要直接上线`, 'sess-roundtrip', 'user', { turnIndex: 1 });
+    host.detectSync(`请${LEARNED_TERM}，不要直接上线`, 'sess-roundtrip', 'user', { captureAuthorized: true, turnIndex: 1 });
     await sleep(20);
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
 
@@ -146,7 +146,7 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
     // 降级后的行为语义：同一 store 再次检测不再走确定性 STRONG，
     // 而是进入歧义候选（needsLlmConfirmation=true）
     vi.mocked(emitPainDetectedEvent).mockClear();
-    host.detectSync(`请${LEARNED_TERM}，第二次出现`, 'sess-roundtrip-2', 'user', { turnIndex: 2 });
+    host.detectSync(`请${LEARNED_TERM}，第二次出现`, 'sess-roundtrip-2', 'user', { captureAuthorized: true, turnIndex: 2 });
     await sleep(20);
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });

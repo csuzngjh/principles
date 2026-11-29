@@ -33,6 +33,7 @@ import type { WorkspaceBackgroundOwnership } from '@principles/install-layout';
 import type { InternalizationConsumerCyclePorts } from '@principles/host-runtime';
 import { prepareOpenClawPromptRound } from '../../src/hooks/prompt.js';
 import { readOpenclawTargetTurnEvidence } from '../../src/hooks/pain-receipt-fallback.js';
+import { safeRmDir } from '../test-utils.js';
 import { clearOpenclawRunTurnCorrelationsForTest, confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation, resolveOpenclawRunTurnCorrelation } from '../../src/hooks/openclaw-run-turn-correlation.js';
 
 vi.mock('../../src/core/system-logger.js');
@@ -75,7 +76,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(workspaceDir, { recursive: true, force: true });
+  // PRI-840 precedent: the F8-authorized capture path opens real trajectory
+  // SQLite handles inside these tests; on Windows rmSync throws EPERM while
+  // any file in the tree still has an open handle. safeRmDir tolerates the
+  // EPERM/ENOTEMPTY/EBUSY cleanup race instead of failing the test.
+  safeRmDir(workspaceDir);
 });
 
 function ownership(value: WorkspaceBackgroundOwnership): () => WorkspaceBackgroundOwnership {
@@ -330,6 +335,10 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
     });
     expect(consent.ok).toBe(true);
   };
+  // Fix-A dual gate: authorized capture needs the HOST FLAG as well as the
+  // ledger grant above — these hooks run inside a real host that declared
+  // allowConversationAccess=true, so the ctx carries the plugin entry.
+  const AUTHORIZED_HOST_API = { pluginEntry: { hooks: { allowConversationAccess: true } } };
   it('backfills real authorized target evidence on the SAME waiting task before the diagnostician is invoked', async () => {
     const session = 'oc-session-pri1296';
     const turn = 'turn-10';
@@ -358,6 +367,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       sessionId: session,
       trigger: 'user',
       runId: 'run-pri1296-turn-10',
+      api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
@@ -433,6 +443,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       sessionId: 'oc-embedded-no-native-id',
       trigger: 'user',
       runId: 'run-embedded-no-native-id',
+      api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
@@ -451,6 +462,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       sessionId: 'oc-missing-original-message',
       trigger: 'user',
       runId: 'run-missing-original-message',
+      api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
@@ -471,6 +483,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
         sessionId: 'oc-idempotent-capture',
         trigger: 'user',
         runId,
+        api: AUTHORIZED_HOST_API,
         logger,
       });
     }
@@ -495,6 +508,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       sessionId: session,
       trigger: 'user',
       runId: 'run-pri1296-embedded-turn-10',
+      api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
@@ -521,6 +535,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       sessionId: session,
       trigger: 'user',
       runId: 'run-pri1296-embedded-turn-11',
+      api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(secondOrdinal)).toBe(true);

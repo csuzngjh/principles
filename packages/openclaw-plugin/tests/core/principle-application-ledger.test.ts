@@ -236,7 +236,9 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         `openclaw|application|agent_claimed|${sessionId}|T-01`,
       ) as { activation_id: string | null; activation_ref_json: string | null; content_ref_json: string | null; occurred_at: string | null; payload_json: string };
       expect(countNormalizedRows()).toBe(1);
-      expect(source).toMatchObject({ activation_id: 'act-original', digest: '原始持久化声明' });
+      // F13: the digest is a fact-only sha256 fingerprint (never verbatim text).
+      expect(source.activation_id).toBe('act-original');
+      expect(source.digest).toMatch(/^sha256:[0-9a-f]{64}\(\d+B\)$/);
       expect(normalized.activation_id).toBe('act-original');
       expect(JSON.parse(normalized.activation_ref_json ?? '{}')).toMatchObject({
         activationId: 'act-original',
@@ -246,7 +248,11 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       });
       expect(normalized.content_ref_json).toBeNull();
       expect(normalized.occurred_at).toBe(source.created_at);
-      expect(JSON.parse(normalized.payload_json)).toMatchObject({ claimText: '原始持久化声明' });
+      // F13: the mirrored claimText IS the persisted digest (a fact-only
+      // sha256 fingerprint) — the original verbatim claim text is stored
+      // nowhere, and the replay cannot rewrite lineage with the new claim.
+      expect(JSON.parse(normalized.payload_json).claimText).toBe(source.digest);
+      expect(JSON.parse(normalized.payload_json).claimText).toMatch(/^sha256:[0-9a-f]{64}\(\d+B\)$/);
       expect(JSON.parse(normalized.payload_json).claimText).not.toBe('重放时的新声明');
       const audit = new SqliteInterventionEvidenceStore(readerConn!).readAuditRelations({
         type: 'activation', activationId: 'act-original',
@@ -323,11 +329,14 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         `openclaw-application-ledger:${sessionId}`,
         `openclaw|application|agent_claimed|${sessionId}|T-01`,
       ) as { activation_id: string | null; activation_ref_json: string | null; occurred_at: string | null; payload_json: string };
-      expect(source).toMatchObject({ activation_id: 'act-original-missing', digest: '原始声明缺少activation行' });
+      expect(source.activation_id).toBe('act-original-missing');
+      expect(source.digest).toMatch(/^sha256:[0-9a-f]{64}\(\d+B\)$/);
       expect(normalized.activation_id).toBe('act-original-missing');
       expect(normalized.activation_ref_json).toBeNull();
       expect(normalized.occurred_at).toBe(source.created_at);
-      expect(JSON.parse(normalized.payload_json)).toMatchObject({ claimText: '原始声明缺少activation行' });
+      // F13: mirrored claimText = the persisted sha256 fingerprint, never text.
+      expect(JSON.parse(normalized.payload_json).claimText).toBe(source.digest);
+      expect(JSON.parse(normalized.payload_json).claimText).toMatch(/^sha256:[0-9a-f]{64}\(\d+B\)$/);
 
       const audit = new SqliteInterventionEvidenceStore(readerConn!).readAuditRelations({
         type: 'activation', activationId: 'act-original-missing',
@@ -425,14 +434,17 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     try {
       setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-legacy']);
       recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
-      const source = readerConn!.getDb().prepare(`SELECT created_at FROM principle_applications
-        WHERE kind = 'self_reported' AND principle_id = 'T-01' AND session_id = ?`).get(sessionId) as { created_at: string };
+      const source = readerConn!.getDb().prepare(`SELECT created_at, digest FROM principle_applications
+        WHERE kind = 'self_reported' AND principle_id = 'T-01' AND session_id = ?`).get(sessionId) as { created_at: string; digest: string };
 
       cfg.features.principle_receipt_ledger.enabled = true;
       fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
       seedNormalizedSelfReport({
         sourceKind: 'openclaw_plugin_event_log', sessionId, activationId: 'act-legacy',
-        occurredAt: source.created_at, claimText,
+        occurredAt: source.created_at,
+        // F13: the mirror identity is keyed on the PERSISTED digest form (the
+        // sha256 fingerprint), which is what the replay compares against.
+        claimText: source.digest,
       });
       recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
 

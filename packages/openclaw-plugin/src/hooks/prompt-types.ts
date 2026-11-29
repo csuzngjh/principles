@@ -28,6 +28,15 @@ export interface EmpathySessionState {
 /** API surface exposed to the prompt hook by the plugin runtime. */
 export interface PromptHookApi {
   pluginConfig?: Record<string, unknown>;
+  /**
+   * FULL plugin entry (including `hooks`) — the shape
+   * checkConversationAccessConfig / isConversationCaptureAuthorized need.
+   * `pluginConfig` above is only the entry's `config` sub-object, which is
+   * NOT sufficient for the capture-authorization decision. Populated by
+   * index.ts via getPluginEntry(api.config, api.id); absent = unauthorized
+   * (fail-closed).
+   */
+  pluginEntry?: unknown;
   config?: {
     // Retired with the empathy engine (GFI-COMPLETE-REMOVAL-001); accepted so
     // legacy settings still parse, but no behavior depends on it.
