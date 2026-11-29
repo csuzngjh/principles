@@ -548,8 +548,15 @@ export function writeJson(root, name, value) {
 export function d6FixtureArgs(world, overrides = {}) {
   const purpose = overrides.purpose ?? 'pd-lab-admission-probe';
   const file = path.join(world.root, purpose === 'pd-lab-admission-probe' ? 'd6-fixture.json' : `d6-fixture-${purpose}.json`);
-  if (!fs.existsSync(file)) {
-    fs.writeFileSync(file, JSON.stringify(d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose } }), null, 2), 'utf8');
+  try {
+    // Read-first (CodeQL js/file-system-race, PRI-1138 single-fd precedent):
+    // an existing fixture decision from an earlier call in this process is
+    // reused as-is; probing by READ avoids the exists-then-write TOCTOU.
+    fs.readFileSync(file, 'utf8');
+  } catch {
+    // 'wx': exclusive create — a concurrent creator wins loudly instead of
+    // being silently overwritten.
+    fs.writeFileSync(file, JSON.stringify(d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose } }), null, 2), { encoding: 'utf8', flag: 'wx' });
   }
   return ['--d6-decision', file];
 }

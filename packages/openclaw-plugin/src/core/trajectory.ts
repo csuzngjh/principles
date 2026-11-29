@@ -519,8 +519,18 @@ export class TrajectoryDatabase {
    * (legacy rows stay NULL; never backfilled).
    */
   private ensureTurnIdColumn(): void {
-    const columns = this.db.prepare('PRAGMA table_info(tool_calls)').all() as Array<Record<string, unknown>>;
-    if (columns.some((row) => row.name === 'turn_id')) return;
+    // rc-2: PRAGMA rows stay unknown — read fields through hasOwn guards,
+    // never an `as` cast (runtime-contract guard; same discipline as
+    // host-runtime's pragmaField).
+    const columns: unknown[] = this.db.prepare('PRAGMA table_info(tool_calls)').all();
+    const hasColumn = columns.some(
+      (row) =>
+        typeof row === 'object' &&
+        row !== null &&
+        Object.hasOwn(row, 'name') &&
+        Object.getOwnPropertyDescriptor(row, 'name')?.value === 'turn_id',
+    );
+    if (hasColumn) return;
     try {
       this.db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');

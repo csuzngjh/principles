@@ -424,11 +424,18 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
   }
   // The payload is flattened from the allow-listed top-level fields — a
   // caller cannot smuggle arbitrary (potentially secret-bearing) keys past
-  // the allow-list because only these keys are serialized.
+  // the allow-list because only these keys are serialized. The allow-list
+  // keys are exactly the optional top-level interface fields, so the lookup
+  // is a guarded property read (rc-2: no `as` re-typing).
   const payload: Record<string, string | null> = {};
   for (const key of ENVIRONMENT_SNAPSHOT_PAYLOAD_KEYS) {
-    const value = input.payload[key];
-    payload[key] = value === undefined ? (input[key as keyof TrajectoryEnvironmentSnapshotInput] as string | null | undefined) ?? null : value;
+    const fromPayload = input.payload[key];
+    if (fromPayload !== undefined) {
+      payload[key] = fromPayload;
+      continue;
+    }
+    const fromInput: unknown = Object.hasOwn(input, key) ? Object.getOwnPropertyDescriptor(input, key)?.value : undefined;
+    payload[key] = typeof fromInput === 'string' ? fromInput : null;
   }
   for (const [key, value] of Object.entries(payload)) {
     if (value !== null && typeof value !== 'string') {
