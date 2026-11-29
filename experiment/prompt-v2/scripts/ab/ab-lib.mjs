@@ -1031,6 +1031,22 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
     return 'created';
   };
   const trajState = placeAtomic(path.join('.state', 'trajectory.db'), (t) => fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm starts from the
+  // SAME controlled snapshot for BOTH databases. The old behavior left
+  // .pd/state.db to be created empty by the runtime on first use, so the arm
+  // carried NO historical runs while the trajectory side replayed history —
+  // a silent half-replay. HISTORICAL_REPLAY semantics: copy the snapshot's
+  // state.db through the same provenance-backed atomic placement; the
+  // original snapshot stays untouched and both initial digests are recorded
+  // by the provenance file-identity records. A snapshot without state.db
+  // refuses here (a bare trajectory.db cannot back a historical replay) —
+  // there is deliberately no silent CLEAN_START fallback.
+  const snapshotStateDb = path.join(snapshotDir(), 'state.db');
+  if (!fs.existsSync(snapshotStateDb)) {
+    throw new Error('the configured snapshot does not contain state.db — a historical-replay arm needs BOTH databases from the same controlled snapshot '
+      + '(phase=materialize:state-db) [nextAction: re-take the snapshot with the pd-lab snapshot tool, or declare CLEAN_START explicitly in the experiment design before changing this contract]');
+  }
+  const stateState = placeAtomic(path.join('.pd', 'state.db'), (t) => fs.copyFileSync(snapshotStateDb, t));
   const cfgText = deriveExperimentConfig(ws, arm);
   // PRI-1254 r2 (review 0003): the config artifact is derived from the ARM +
   // CURRENT config, but the workspace path is NOT config-derived — a reused
