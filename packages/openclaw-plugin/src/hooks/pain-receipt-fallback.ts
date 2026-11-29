@@ -49,7 +49,7 @@
  * gateway private memory, session stores or look-alike strings (SPEC TD §1.3).
  */
 import * as path from 'node:path';
-import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, loadPdConfigForPlugin } from '@principles/host-runtime';
+import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
 import type { TargetTurnEvidenceRead } from '@principles/core/runtime';
 import {
@@ -192,9 +192,38 @@ export function readOpenclawTargetTurnEvidence(workspaceDir: string, sessionId: 
       sourceRef: 'governance_observation:' + row.logicalKey,
       note: row.visibleText.slice(0, 2000),
     }));
-    return entries.length > 0
-      ? { status: 'available', entries }
-      : { status: 'not_found' };
+    if (entries.length > 0) {
+      return { status: 'available', entries };
+    }
+    // PRI-1319 (audit B-2 sibling): the live target-turn capture can
+    // legitimately be absent (the embedded OpenClaw runtime does not expose
+    // a byte-exact message snapshot, so the capture's identity resolver
+    // declines) while the plugin's OWN user_turns row — written by the
+    // signal collector for THIS round — holds the verbatim turn. The
+    // fallback identity `user-turn-row:<rowid>` names that row exactly.
+    // Same consent gate (checked above), same exact (session, rowid)
+    // address, attributed governed sourceRef — never a session scan.
+    if (turnId.startsWith('user-turn-row:')) {
+      const rowIdText = turnId.slice('user-turn-row:'.length).trim();
+      const rowId = Number.parseInt(rowIdText, 10);
+      if (Number.isInteger(rowId) && rowId > 0) {
+        const pluginRead = listPluginTurnTexts({ workspaceDir, kind: 'user_turn', sessionId, limit: 200 });
+        if (!pluginRead.ok) {
+          return { status: 'read_failed', reason: pluginRead.reason };
+        }
+        const matched = pluginRead.turns.find((turn) => turn.id === rowId);
+        if (matched !== undefined) {
+          return {
+            status: 'available',
+            entries: [{
+              sourceRef: `plugin_trajectory:openclaw|${sessionId}|${turnId}|user`,
+              note: matched.text.slice(0, 2000),
+            }],
+          };
+        }
+      }
+    }
+    return { status: 'not_found' };
   } catch (error) {
     return { status: 'read_failed', reason: error instanceof Error ? error.message.slice(0, 120) : 'store_exception' };
   }

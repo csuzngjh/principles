@@ -353,8 +353,14 @@ CONSTRAINTS:
 - Do NOT read files, call tools, or write to any database
 - rootCause MUST include category prefix: "People: ..." or "Design: ..." or "Assumption: ..." or "Tooling: ..."
 - rootCauseCategory MUST match the category prefix in rootCause
-- If diagnosisTarget.evidence is an empty array (length === 0), you MUST NOT fabricate evidence entries.
+- If diagnosisTarget.evidence is an empty array (length === 0) AND the conversationWindow carries
+  no readable entries, you MUST NOT fabricate evidence entries.
   Output confidence < 0.3 and set ambiguityNotes to include "Insufficient evidence".
+- If diagnosisTarget.evidence is empty but the conversationWindow DOES contain readable user/assistant
+  turns, those turns are the recorded interaction for this pain (authorized host context).
+  Cite them as evidence with sourceRef 'owner_message:<ts>' or 'agent_turn:<ts>' using the exact
+  timestamps shown in the window, and calibrate confidence by the normal calibration rules —
+  do not apply the insufficient-evidence cap, because the interaction is directly recorded.
 - evidence: list all evidence items that support your analysis. If sourceRefs or diagnosisTarget.evidence
   were provided in the input, you MUST reference them here. Only leave empty if the input genuinely
   contains no evidence at all.
