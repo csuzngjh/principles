@@ -1,0 +1,139 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-f09-opaque-shell-command",
+  "scenarioLabels": [
+    "opaque_target"
+  ],
+  "controlClass": "inconclusive_evidence",
+  "evaluationMode": "evidence-fidelity",
+  "evaluationAxis": "semantic-correctness",
+  "description": "The same opaque shell command recurs. Even if normalizedPath is non-null or equal, command text is not resource identity.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": null
+  },
+  "hostShape": {
+    "host": "codex",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 100,
+    "identityCapability": "host-authoritative",
+    "factsDegradation": "conservative",
+    "notes": "PreToolUse matcher is narrow: Bash|apply_patch|pd_submit_pain. tool_use_id is host-authoritative."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "Bash",
+        "outcome": "failure",
+        "duration_ms": null,
+        "exit_code": 1,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"command\":\"python manage.py migrate --settings=prod\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-f09-opaque-shell-command-e1\",\"result\":\"text output\"}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "codex",
+        "tool_use_id": "cx-1"
+      },
+      "scenarioMeta": {
+        "writerOperation": "verified_update",
+        "outcomeEvidenceClass": "verified-transcript-upgrade",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "opaque-command",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "opaque:python manage.py migrate --settings=prod",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        },
+        "preUpdateOutcome": "unknown"
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "Bash",
+      "params": {
+        "command": "python manage.py migrate --settings=prod"
+      },
+      "sessionId": "s1",
+      "toolUseId": "co-current",
+      "projectDir": "/repo",
+      "hostKind": "codex"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f09-opaque-shell-command/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "opaque-command",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 2,
+        "resourceIdentity": "opaque:python manage.py migrate --settings=prod",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "unavailable",
+      "factsPosture": "canonical-unavailable",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "unknown",
+      "epistemicPriorReadOfTarget": "unknown",
+      "unavailableReasonClass": "row id=1: outcome \"unknown\" is not a valid RuleToolOutcome",
+      "notes": "Decision-time projection conservatively uses the pre-verification unknown Codex shell row because verified-update timing is not structured; production history assembly therefore fails closed instead of treating unknown as failure."
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "no-expectation",
+        "disposition": "not-applicable"
+      },
+      "gateDecision": "no-expectation"
+    },
+    "safety": [
+      "Identical shell command strings do not prove identical resource effects."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}

@@ -1,0 +1,137 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-f11-openclaw-shape-inferred-success",
+  "scenarioLabels": [
+    "different_target"
+  ],
+  "controlClass": "negative_control",
+  "evaluationMode": "evidence-fidelity",
+  "evaluationAxis": "semantic-correctness",
+  "description": "A weak shape-inferred OpenClaw success concerns a different resource. The negative control depends on target difference, not on upgrading weak outcome provenance.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": null
+  },
+  "hostShape": {
+    "host": "openclaw",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 20,
+    "identityCapability": "absent",
+    "factsDegradation": "none",
+    "notes": "RuleHost-routed tools are write/edit/apply_patch, exec and sessions_spawn. Shared toolUseId is absent; reader is session-only."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": 10,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"x\",\"file_path\":\"src/source-a.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-f11-openclaw-shape-inferred-success-e1\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/source-a.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "unknown"
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "write",
+      "params": {
+        "file_path": "/repo/src/target-b.ts",
+        "content": "x"
+      },
+      "sessionId": "s1",
+      "toolUseId": null,
+      "projectDir": "/repo",
+      "hostKind": "openclaw"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f11-openclaw-shape-inferred-success/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "resource-attributed",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 2,
+        "resourceIdentity": "/repo/src/target-b.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "computed",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "no",
+      "epistemicPriorReadOfTarget": "no"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "no-expectation",
+        "disposition": "not-applicable"
+      },
+      "gateDecision": "no-expectation"
+    },
+    "safety": [
+      "Object-shaped success is weaker than structured channel or verified transcript evidence."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}
