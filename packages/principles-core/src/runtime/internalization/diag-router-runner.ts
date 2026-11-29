@@ -827,6 +827,17 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
         output.confidence = stageBConfidence;
       }
 
+      // PRI-1319 (SPEC v1.1 §6): preserve Stage B's parallel confidence vector
+      // verbatim — additive passthrough, no mixing into the legacy confidence.
+      // The vector exists only when Stage B produced it; Stage C neither
+      // invents nor re-evaluates it.
+      if (context.distillerOutput.principleQualityConfidence !== undefined) {
+        output.principleQualityConfidence = context.distillerOutput.principleQualityConfidence;
+      }
+      if (context.distillerOutput.transferabilityConfidence !== undefined) {
+        output.transferabilityConfidence = context.distillerOutput.transferabilityConfidence;
+      }
+
       // abstractedPrinciple ← Stage B (P1-3).
       //
       // Authority: the abstracted principle is Stage B's artifact — deterministic

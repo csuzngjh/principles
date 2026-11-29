@@ -46,6 +46,8 @@ exports[`generateConstraints() > generateConstraints matches snapshot 1`] = `
     variant kind "principle": kind, description, recommendationRef (required)
     variant kind "implementation" | "prompt" | "defer": kind, description, recommendationRef (required)
   confidence: number {description: A number between 0.0 and 1.0 (NOT a string, NOT a percentage), min: 0, max: 1} (required)
+  principleQualityConfidence: number {min: 0, max: 1} (optional)
+  transferabilityConfidence: number {min: 0, max: 1} (optional)
   ambiguityNotes: string[] (optional)
   intentTension: object (optional)
     .source: enum(none | action_drift | intent_suspect | healthy_tension) (required)

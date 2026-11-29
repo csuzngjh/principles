@@ -188,6 +188,16 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     return new Set(['storage_unavailable', 'workspace_invalid', 'capability_missing', 'cancelled', 'input_invalid']);
   }
 
+  /**
+   * PRI-1319 (SPEC v1.1 §8.1): the exact prompt message of the in-flight
+   * invocation. BasePeerRunner persists it to runs.input_payload right after
+   * invokeRuntime, so a later audit can hash and quote the Stage A model
+   * input verbatim instead of reconstructing it. Freshness (rc-7): set
+   * immediately before startRun, read immediately after invokeRuntime
+   * returns — the same runInternal pass.
+   */
+  private lastInvocationMessage: string | undefined = undefined;
+
   async buildContext(taskId: string): Promise<DiagRootCauseContext> {
     const task = await this.stateManager.getTask(taskId);
     if (!task) {
@@ -502,6 +512,8 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       evidenceFirstAttribution,
     });
 
+    // PRI-1319: capture the exact input for the run-row persistence hook.
+    this.lastInvocationMessage = message;
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
@@ -513,6 +525,11 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       timeoutMs: Math.min(this.resolvedOptions.timeoutMs, this.remainingParentBudgetMs()),
       systemPrompt,
     });
+  }
+
+  /** PRI-1319 (SPEC v1.1 §8.1): Stage A input auditability via runs.input_payload. */
+  protected override getInvocationInputPayload(_context: DiagRootCauseContext): string | undefined {
+    return this.lastInvocationMessage;
   }
 
   async validateOutput(output: unknown, taskId: string, context: DiagRootCauseContext): Promise<PeerRunnerValidationResult> {

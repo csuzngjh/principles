@@ -197,14 +197,35 @@ export function isOwnerExplicitStatementReason(reason: unknown): boolean {
     && !AGENT_DERIVED_REASON_QUALIFIERS.some((qualifier) => reason.includes(qualifier));
 }
 
-/** logicalKey host prefixes, as produced by the codex/workbuddy adapters. */
+/** logicalKey host prefixes, as produced by the codex/workbuddy/openclaw producers. */
 const GOVERNANCE_LOGICAL_KEY_HOST_PREFIXES: ReadonlyMap<string, SourceMaterialHostKind> = new Map([
   ['codex|', 'codex'],
   ['wb|', 'workbuddy'],
+  // PRI-1319: the OpenClaw plugin's live target-turn capture writes
+  // `logicalObservationKey = openclaw|<sessionId>|<turnId>|user` (see the
+  // openclaw-target-turn-capture hook). Without this entry every openclaw
+  // governance sourceRef was "unattributable" and denied wholesale — the
+  // consent ledger's openclaw gate could never govern it. Attribution here
+  // routes the ref under the SAME openclaw consent decision; it bypasses
+  // no gate.
+  ['openclaw|', 'openclaw'],
 ]);
 
+/**
+ * PRI-1319: sourceRef prefix for turns read from the OpenClaw plugin's OWN
+ * user_turns/assistant_turns tables (same workspace trajectory.db, plugin
+ * recorder authority). Spelling: `plugin_trajectory:openclaw|<sessionId>|<hostTurnId>|<kind>`
+ * — attributed to openclaw by hostKindFromGovernanceSourceRef, so the SAME
+ * consent decision governs both surfaces. Never a free-form claim.
+ */
+export const PLUGIN_TRAJECTORY_SOURCE_REF_PREFIX = 'plugin_trajectory:';
+
 export function isGovernanceSourceRef(sourceRef: string): boolean {
-  return sourceRef.startsWith(GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX);
+  return sourceRef.startsWith(GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX)
+    // PRI-1319: the OpenClaw plugin's own trajectory tables speak a second
+    // ref surface (the PLUGIN_TRAJECTORY_SOURCE_REF_PREFIX constant above)
+    // governed by the same consent ledger.
+    || sourceRef.startsWith(PLUGIN_TRAJECTORY_SOURCE_REF_PREFIX);
 }
 
 /**
@@ -215,6 +236,10 @@ export function isGovernanceSourceRef(sourceRef: string): boolean {
  * caller denying via {@link governanceSourceRefHostState} instead.
  */
 export function hostKindFromGovernanceSourceRef(sourceRef: string): SourceMaterialHostKind | null {
+  if (sourceRef.startsWith(PLUGIN_TRAJECTORY_SOURCE_REF_PREFIX)) {
+    const logicalKey = sourceRef.slice(PLUGIN_TRAJECTORY_SOURCE_REF_PREFIX.length);
+    return logicalKey.startsWith('openclaw|') ? 'openclaw' : null;
+  }
   if (!isGovernanceSourceRef(sourceRef)) return null;
   const logicalKey = sourceRef.slice(GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX.length);
   for (const [prefix, hostKind] of GOVERNANCE_LOGICAL_KEY_HOST_PREFIXES) {

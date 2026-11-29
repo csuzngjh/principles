@@ -23,6 +23,8 @@
  * fingerprint of the statement content (classification summary).
  */
 import { createHash } from 'node:crypto';
+import type { AdmissionCheckRecord } from '../../admission-gate.js';
+import type { ClaimAssessmentSummary } from '../../claim-aware-evidence-assessment.js';
 
 export const CANDIDATE_ADMISSION_SCHEMA_VERSION = 1;
 export const MAX_ADMISSION_EVALUATIONS = 20;
@@ -61,6 +63,17 @@ export interface AdmissionEvaluationRecord {
     /** sha256 of the Owner statement content when one was part of the material. */
     statementFingerprint?: string;
   };
+  /**
+   * PRI-1319 / SPEC v1.1 §5.4 — full check trail. Optional: documents written
+   * before this field existed stay valid; short-circuited checks are recorded
+   * `not_evaluated`, never as passes.
+   */
+  checks?: readonly AdmissionCheckRecord[];
+  /**
+   * PRI-1319 / SPEC v1.1 §4 — compact claim-aware assessment summary
+   * (bounded; no Owner text, no raw excerpts).
+   */
+  claimAssessment?: ClaimAssessmentSummary;
 }
 
 export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'awaiting_owner' | 'complete' | 'exhausted';
@@ -182,6 +195,41 @@ export function parseAdmissionDocument(raw: unknown): ParseAdmissionDocumentResu
       || typeof entry.evaluatedAt !== 'string' || typeof entry.policyVersion !== 'string'
       || typeof entry.materialFingerprint !== 'string') {
       return { ok: false, document: null, reason: 'admission_json_evaluation_invalid' };
+    }
+    // PRI-1319: optional check trail — absent on pre-PRI-1319 documents;
+    // present records must be well-formed (a corrupt trail must never read as
+    // "no trail", rc-3 fail-closed).
+    const { checks } = entry;
+    if (checks !== undefined) {
+      if (!Array.isArray(checks) || checks.length > 12) {
+        return { ok: false, document: null, reason: 'admission_json_check_trail_invalid' };
+      }
+      for (const check of checks) {
+        if (typeof check !== 'object' || check === null) return { ok: false, document: null, reason: 'admission_json_check_trail_invalid' };
+        const checkEntry = check as Record<string, unknown>;
+        const {status} = checkEntry;
+        if (typeof checkEntry.check !== 'string' || checkEntry.check === ''
+          || (status !== 'pass' && status !== 'fail' && status !== 'exempt' && status !== 'not_applicable' && status !== 'not_evaluated')
+          || (checkEntry.basis !== undefined && typeof checkEntry.basis !== 'string')) {
+          return { ok: false, document: null, reason: 'admission_json_check_trail_invalid' };
+        }
+      }
+    }
+    const { claimAssessment } = entry;
+    if (claimAssessment !== undefined) {
+      if (typeof claimAssessment !== 'object' || claimAssessment === null) {
+        return { ok: false, document: null, reason: 'admission_json_claim_assessment_invalid' };
+      }
+      const assessment = claimAssessment as Record<string, unknown>;
+      if (typeof assessment.syntheticOnly !== 'boolean'
+        || !Array.isArray(assessment.syntheticMarkers)
+        || typeof assessment.distinctEventCount !== 'number'
+        || typeof assessment.ownerExperienceReportPresent !== 'boolean'
+        || typeof assessment.ownerBehaviorReportOnly !== 'boolean'
+        || !Array.isArray(assessment.categoriesPresent)
+        || typeof assessment.layerStatuses !== 'object' || assessment.layerStatuses === null) {
+        return { ok: false, document: null, reason: 'admission_json_claim_assessment_invalid' };
+      }
     }
   }
   const currentId = record.currentEvaluationId;

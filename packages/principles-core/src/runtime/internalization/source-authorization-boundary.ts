@@ -29,8 +29,14 @@ import {
   type SourceMaterialHostKind,
 } from '../source-material-authorization.js';
 
-/** Host attributions whose conversation material is governed by the consent ledger. */
-const GOVERNED_TARGET_HOSTS: readonly SourceMaterialHostKind[] = ['codex', 'workbuddy'];
+/**
+ * Host attributions whose conversation material is governed by the consent
+ * ledger. PRI-1319: openclaw joins codex/workbuddy — once the diagnosis
+ * window can carry the plugin's own user_turns/assistant_turns text (audit
+ * B-2 fix), a revoked openclaw consent must block the model input the same
+ * way, for the same re-attribution reason.
+ */
+const GOVERNED_TARGET_HOSTS: readonly SourceMaterialHostKind[] = ['codex', 'workbuddy', 'openclaw'];
 
 export function assertPayloadSourceAuthorization(
   payload: DiagnosticianContextPayload,

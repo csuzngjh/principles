@@ -170,6 +170,9 @@ function createHarness(options: HarnessOptions = {}): Harness {
     getRunsByTask: async () => [{ runId: RUN_ID, taskId: TASK_ID }],
     getValidRunsByTaskTolerant: async () => ({ runs: [{ runId: RUN_ID, taskId: TASK_ID }], degradedRuns: [] }),
     updateRunOutput: async () => undefined,
+    // PRI-1319 (SPEC v1.1 §8.1): Stage A now persists its model input on the
+    // run row — the base runner's loud persist hook needs the collaborator.
+    runStore: { updateRun: async () => undefined },
     markTaskSucceeded: async () => undefined,
     markTaskFailed: async () => undefined,
     markTaskRetryWait: async () => undefined,

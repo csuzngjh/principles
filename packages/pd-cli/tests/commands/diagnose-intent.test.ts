@@ -29,7 +29,7 @@ import {
   computeIntentContentHash,
   invalidatePainSignalBridge,
 } from '@principles/core/runtime';
-import { resetHostIntentDocCacheForTest } from '@principles/host-runtime';
+import { recordConversationIngestionConsent, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
 import {
   MOCK_ROOT_CAUSE_OUTPUTS,
   MOCK_DISTILLER_OUTPUTS,
@@ -126,6 +126,12 @@ function writeTrajectory(workspaceDir: string): void {
         created_at TEXT
       );
     `);
+    // PRI-1319: openclaw conversation material is consent-governed end to end
+    // (the model boundary refuses an openclaw window whose consent is
+    // missing), and the CLI plugin-table read path serves the fixture's
+    // user_turns row into the window for openclaw-hosted pains. Grant the
+    // consent the production entry requires so the fixture keeps exercising
+    // the READ+diagnose path rather than the (intentional) consent block.
     db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)')
       .run(SESSION_ID, CORRECTION_AT, CORRECTION_AT);
     db.prepare('INSERT INTO user_turns (session_id, raw_excerpt, correction_detected, correction_cue, created_at) VALUES (?, ?, 1, ?, ?)')
@@ -133,6 +139,13 @@ function writeTrajectory(workspaceDir: string): void {
   } finally {
     db.close();
   }
+  const granted = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+    decision: 'granted',
+    decidedVia: 'pd_codex_setup',
+    decidedAt: new Date().toISOString(),
+    disclosureVersion: 'g2b-2026-11-12',
+  });
+  if (!granted.ok) throw new Error(granted.reason);
 }
 
 /**

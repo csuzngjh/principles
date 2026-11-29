@@ -57,6 +57,15 @@ export const DiagDistillerOutputV1Schema = Type.Object({
   }),
   scope: DiagDistillerScopeSchema,
   confidence: Type.Number({ minimum: 0, maximum: 1 }),
+  /**
+   * PRI-1319 / SPEC v1.1 §6: parallel, versioned confidence dimensions.
+   * OPTIONAL — legacy runs without them stay valid, and the legacy
+   * `confidence` field keeps its exact historical semantics (the 0.5
+   * admission gate reads ONLY the legacy field). These are model
+   * evaluation scores, NOT calibrated probabilities.
+   */
+  principleQualityConfidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+  transferabilityConfidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
   ambiguityNotes: Type.Optional(Type.Array(Type.String())),
 });
 

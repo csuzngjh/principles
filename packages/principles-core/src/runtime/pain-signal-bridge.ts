@@ -10,6 +10,11 @@ import { Value } from '@sinclair/typebox/value';
 import { evaluateCandidateAdmissions, normalizePainProvenance } from './admission-gate.js';
 import { shouldShortCircuitEmptyEvidence, isOwnerStatementEvidence } from './evidence-guards.js';
 import {
+  assessClaimEvidence,
+  detectSyntheticFixture,
+  type ClaimAwareEvidenceAssessment,
+} from './claim-aware-evidence-assessment.js';
+import {
   denyAllSourceMaterialAuthorization,
   findUnauthorizedSourceRef,
   isOwnerManualCorrectionEvidence,
@@ -501,6 +506,79 @@ function readRecoveryState(diagnosticJson: string | undefined): string | null {
   }
 }
 
+/**
+ * PRI-1319 / SPEC v1.1 §4: the raw pain material the claim-aware evidence
+ * assessment needs, read defensively from the persisted payload. Read-only
+ * (rc-2/rc-5): malformed payloads degrade to "no material" — the assessment
+ * then honestly reports insufficient support instead of inventing entries.
+ */
+function readPainClaimMaterial(diagnosticJson: string | undefined): {
+  readonly evidenceEntries: readonly { sourceRef?: unknown; note?: unknown }[];
+  readonly reasonSummary: string;
+  readonly source: string;
+  readonly simulated: boolean;
+  readonly sessionBound: boolean;
+} {
+  if (typeof diagnosticJson !== 'string' || diagnosticJson.length === 0) {
+    return { evidenceEntries: [], reasonSummary: '', source: '', simulated: false, sessionBound: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(diagnosticJson);
+  } catch {
+    return { evidenceEntries: [], reasonSummary: '', source: '', simulated: false, sessionBound: false };
+  }
+  if (!isRecord(parsed)) {
+    return { evidenceEntries: [], reasonSummary: '', source: '', simulated: false, sessionBound: false };
+  }
+  const rawEvidence = Object.hasOwn(parsed, 'evidence') && Array.isArray(parsed.evidence) ? parsed.evidence : [];
+  const evidenceEntries = rawEvidence
+    .filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null && !Array.isArray(entry))
+    .map((entry) => ({
+      ...(Object.hasOwn(entry, 'sourceRef') ? { sourceRef: entry.sourceRef } : {}),
+      ...(Object.hasOwn(entry, 'note') ? { note: entry.note } : {}),
+    }));
+  const reasonSummary = typeof parsed.reasonSummary === 'string' ? parsed.reasonSummary : '';
+  const source = typeof parsed.source === 'string' ? parsed.source : '';
+  const simulated = parsed.simulated === true;
+  let sessionBound = false;
+  if (isRecord(parsed.painIngress) && isRecord(parsed.painIngress.correlation)) {
+    sessionBound = parsed.painIngress.correlation.status === 'bound';
+  }
+  return { evidenceEntries, reasonSummary, source, simulated, sessionBound };
+}
+
+/**
+ * PRI-1319 / SPEC v1.1 §4-§5: the claim-aware assessment for one admission
+ * evaluation. `selfRefs` carries every lineage id that belongs to THIS
+ * pain/diagnosis (parent task id, its run ids, the candidate's own task id)
+ * so citations of the diagnosis itself classify as lineage metadata instead
+ * of behavior evidence.
+ */
+function buildClaimAssessmentForAdmission(args: {
+  readonly diagnosticJson: string | undefined;
+  readonly outputEvidence: readonly { sourceRef?: unknown; note?: unknown }[];
+  readonly correctionEvidence?: unknown;
+  readonly provenance: PainProvenance | undefined;
+  readonly selfRefs: readonly string[];
+}): ClaimAwareEvidenceAssessment {
+  const material = readPainClaimMaterial(args.diagnosticJson);
+  return assessClaimEvidence({
+    inputEvidence: material.evidenceEntries,
+    outputEvidence: args.outputEvidence,
+    correctionEvidence: args.correctionEvidence,
+    provenance: args.provenance,
+    sessionBound: material.sessionBound,
+    selfRefs: args.selfRefs,
+    syntheticDetection: detectSyntheticFixture({
+      source: material.source,
+      reasonSummary: material.reasonSummary,
+      simulated: material.simulated,
+      evidence: material.evidenceEntries,
+    }),
+  });
+}
+
 function provenanceReason(provenance: PainProvenance): string {
   switch (provenance) {
     case 'host_context_bound':
@@ -900,8 +978,19 @@ export async function evaluateAndPersistAdmissionFromStore(
     resolvedRounds.set(candidate.candidateId, resolved);
   }
 
+  // PRI-1319: the parent task's own lineage ids for claim-aware classification
+  // (evidence citing the diagnosis itself is lineage metadata, not behavior
+  // evidence), re-read from the SAME persisted payload the gate evaluates.
+  let parentRunIds: string[];
+  try {
+    parentRunIds = (await stateManager.getRunsByTask(ingressTask.taskId)).map((run: { runId: string }) => run.runId);
+  } catch {
+    parentRunIds = [];
+  }
+
   const decisions = new Map<string, { decision: AdmissionDecision; reason: string; nextAction: string }>();
   const evaluatedAt = new Date().toISOString();
+  const assessmentsByCandidate = new Map<string, ClaimAwareEvidenceAssessment>();
   for (const candidate of candidates) {
     const round = resolvedRounds.get(candidate.candidateId);
     if (round === undefined) continue;
@@ -919,6 +1008,14 @@ export async function evaluateAndPersistAdmissionFromStore(
         nextAction: `candidate ${candidate.candidateId} output evidence sourceRef '${outputBlocked.sourceRef}' is no longer authorized; intake is refused (PRI-1283 R2)`,
       };
     }
+    const evidenceAssessment = buildClaimAssessmentForAdmission({
+      diagnosticJson: ingressTask.diagnosticJson,
+      outputEvidence: Array.isArray(output.evidence) ? output.evidence : [],
+      correctionEvidence: reentry.correctionEvidence,
+      provenance: reentry.provenance,
+      selfRefs: [ingressTask.taskId, ...parentRunIds, candidate.taskId, round.sourceRunId],
+    });
+    assessmentsByCandidate.set(candidate.candidateId, evidenceAssessment);
     // The fingerprint is computed from THIS candidate's own material, so two
     // rounds never collide on the same idempotency key.
     const materialFingerprint = fingerprintMaterial([
@@ -933,6 +1030,7 @@ export async function evaluateAndPersistAdmissionFromStore(
       provenance: reentry.provenance,
       inputEvidenceCount: reentry.evidenceCount,
       ...(ownerStatementPresent ? { ownerStatementPresent } : {}),
+      evidenceAssessment,
     });
     if (admission === undefined) continue;
     decisions.set(candidate.candidateId, {
@@ -962,6 +1060,13 @@ export async function evaluateAndPersistAdmissionFromStore(
         ownerStatementPresent,
         ...(ownerStatementPresent && reentry.correctionEvidence ? { statementFingerprint: fingerprintStatement(reentry.correctionEvidence.text) } : {}),
       },
+      // PRI-1319 (SPEC §5.4): persist the full check trail + compact claim
+      // assessment on revalidation too, so Owner Review sees the same trail
+      // whichever path produced the evaluation.
+      ...(admission.admission.checks !== undefined ? { checks: admission.admission.checks } : {}),
+      ...(assessmentsByCandidate.get(candidate.candidateId) !== undefined
+        ? { claimAssessment: assessmentsByCandidate.get(candidate.candidateId)?.summary }
+        : {}),
     });
     if (persisted.status === 'refused') {
       return { ok: false, reason: `admission_persistence_failed:${persisted.reason}`, nextAction: 'inspect state.db principle_candidates; the evaluation was not saved and intake is blocked' };
@@ -1719,7 +1824,17 @@ export class PainSignalBridge {
     // resolver as CLI writes. Never apply the in-memory/latest task output to
     // candidates minted by other runs of that task.
     const candidateRounds = new Map<string, Extract<CandidateRunResolution, { ok: true }>>();
+    const assessmentsByCandidate = new Map<string, ClaimAwareEvidenceAssessment>();
     const admissionResults: CandidateAdmissionResult[] = [];
+    // PRI-1319: the parent task's own lineage ids — evidence citing them is
+    // self-reference (lineage metadata), never behavior evidence.
+    let parentRunIds: string[];
+    try {
+      parentRunIds = (await this.stateManager.getRunsByTask(taskId)).map((run: { runId: string }) => run.runId);
+    } catch {
+      parentRunIds = [];
+    }
+    const admissionTask = await this.stateManager.getTask(taskId);
     for (const candidate of candidates) {
       const resolved = await resolveCandidateRunOutput(this.stateManager, candidate);
       if (!resolved.ok) {
@@ -1736,10 +1851,19 @@ export class PainSignalBridge {
         continue;
       }
       candidateRounds.set(candidate.candidateId, resolved);
+      const evidenceAssessment = buildClaimAssessmentForAdmission({
+        diagnosticJson: admissionTask?.diagnosticJson,
+        outputEvidence: Array.isArray(resolved.output.evidence) ? resolved.output.evidence : [],
+        correctionEvidence,
+        provenance,
+        selfRefs: [taskId, ...parentRunIds, candidate.taskId, resolved.sourceRunId],
+      });
+      assessmentsByCandidate.set(candidate.candidateId, evidenceAssessment);
       const [admission] = evaluateCandidateAdmissions([candidate], resolved.output, {
         provenance,
         inputEvidenceCount,
         ...(ownerStatementPresent ? { ownerStatementPresent } : {}),
+        evidenceAssessment,
       });
       if (admission !== undefined) admissionResults.push(admission);
     }
@@ -1791,6 +1915,12 @@ export class PainSignalBridge {
             ownerStatementPresent,
             ...(statementFingerprint !== undefined ? { statementFingerprint } : {}),
           },
+          // PRI-1319 (SPEC §5.4): persist the full check trail so Owner Review
+          // sees exempt/not_evaluated states, not just the primary reason.
+          ...(admission.admission.checks !== undefined ? { checks: admission.admission.checks } : {}),
+          ...(assessmentsByCandidate.get(candidate.candidateId) !== undefined
+            ? { claimAssessment: assessmentsByCandidate.get(candidate.candidateId)?.summary }
+            : {}),
         };
         try {
           if (typeof this.stateManager.appendAdmissionEvaluation !== 'function') {
