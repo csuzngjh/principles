@@ -998,6 +998,20 @@ function deriveDataIntegrity(admissionDoc) {
     admissionDoc.schema !== "pd-lab-admission-report.v1"
   )
     return false;
+  // Phase 1.5: `ok` is now an honest ADMISSION aggregate (all requested paths
+  // READY) — a run blocked by ENVIRONMENT_UNAVAILABLE has ok=false while its
+  // snapshot bytes remain perfectly consistent. Data integrity is derived
+  // from the granular integrity fields; legacy reports (pre-Phase-1.5, no
+  // integrityStatus field) keep the old derivation.
+  if (typeof admissionDoc.integrityStatus === "string") {
+    return (
+      admissionDoc.integrityStatus === "PASS" &&
+      admissionDoc.executionStatus === "COMPLETED" &&
+      admissionDoc.snapshot?.consistencyStatus === "CONSISTENT_WITHIN_WINDOW" &&
+      Array.isArray(admissionDoc.invalidPlan) &&
+      admissionDoc.invalidPlan.length === 0
+    );
+  }
   return (
     admissionDoc.ok === true &&
     admissionDoc.snapshot?.consistencyStatus === "CONSISTENT_WITHIN_WINDOW" &&

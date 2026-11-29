@@ -66,6 +66,7 @@ import {
 import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
+  ensureForwardEvidenceSchema,
 } from './production-pain-evidence.js';
 import { promoteGovernanceEvidence, ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
@@ -448,6 +449,10 @@ function openAdmissionStore(workspaceDir: string, factory?: ObservationDatabaseF
     // hasProductionPainSchema and refused. Converge it here with the SAME
     // migration the other raw open paths use (idempotent, no-op on v2).
     migrateLegacyGfiSchema(db);
+    // PD Phase 1.5: the canonical readiness probe now also proves the
+    // forward-evidence schema (tool_calls.turn_id + environment_snapshots);
+    // converge it here like every other raw open path.
+    ensureForwardEvidenceSchema(db);
     // The reconciliation pass reads observation-owned tables (promotion
     // tails): one open makes the whole governance schema ready.
     ensureGovernanceSchema(db);

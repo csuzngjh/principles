@@ -259,6 +259,9 @@ export function recordToolCallFailure(
     errorMessage: event.error ? String(event.error) : undefined,
     paramsJson: sanitizeToolParamsForEvidence(event.params, workspaceDir),
     resultPreview: extractToolResultPreview(event.result),
+    // PD Phase 1.5: exact Turn→ToolCall association (same value as
+    // assistant_turns.run_id); absent → NULL, never synthesized.
+    turnId: hostIdString(event.runId),
   });
 
   return updatedState;
@@ -286,6 +289,9 @@ export function recordToolCallSuccess(
     exitCode: outcome.exitCode,
     paramsJson: sanitizeToolParamsForEvidence(event.params, workspaceDir),
     resultPreview: extractToolResultPreview(event.result),
+    // PD Phase 1.5: exact Turn→ToolCall association (same value as
+    // assistant_turns.run_id); absent → NULL, never synthesized.
+    turnId: hostIdString(event.runId),
   });
 
   wctx.eventLog.recordToolCall(sessionId, {

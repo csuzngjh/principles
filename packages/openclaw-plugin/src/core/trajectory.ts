@@ -480,12 +480,18 @@ export class TrajectoryDatabase {
   recordToolCall(input: TrajectoryToolCallInput): number {
     this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
     const createdAt = input.createdAt ?? nowIso();
+    // PD Phase 1.5: additive turn_id ensure — the plugin's own schema path
+    // (applyTrajectorySchema → applyTrajectorySchemaBase) adds the column,
+    // but a workspace opened by an older plugin build then written by this
+    // one must not fail on the new INSERT. Same guard the raw host-runtime
+    // open paths use.
+    this.ensureTurnIdColumn();
     const rowId = this.withWrite(() => {
       const result = this.db.prepare(`
         INSERT INTO tool_calls (
           session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
-          params_json, result_preview, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          params_json, result_preview, created_at, turn_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         input.sessionId,
         input.toolName,
@@ -497,6 +503,7 @@ export class TrajectoryDatabase {
         safeJson(input.paramsJson),
         input.resultPreview ?? null,
         createdAt,
+        input.turnId ?? null,
       );
       return Number(result.lastInsertRowid);
     });
@@ -505,6 +512,22 @@ export class TrajectoryDatabase {
       this.maybeCreateCorrectionSample(input.sessionId);
     }
     return rowId;
+  }
+
+  /**
+   * PD Phase 1.5: additive turn_id column guard for the plugin write path
+   * (legacy rows stay NULL; never backfilled).
+   */
+  private ensureTurnIdColumn(): void {
+    const columns = this.db.prepare('PRAGMA table_info(tool_calls)').all() as Array<Record<string, unknown>>;
+    if (columns.some((row) => row.name === 'turn_id')) return;
+    try {
+      this.db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');
+    } catch {
+      // A concurrent writer may have added it between the check and the
+      // ALTER; the INSERT below fails loud if it is truly absent.
+    }
   }
 
   recordPainEvent(input: TrajectoryPainEventInput): number {

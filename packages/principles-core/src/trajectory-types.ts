@@ -63,6 +63,13 @@ export interface TrajectoryToolCallInput {
   paramsJson?: unknown;
   resultPreview?: string | null;
   createdAt?: string;
+  /**
+   * PD Phase 1.5 (SPEC R9): the host's own turn identifier — the SAME value
+   * written to assistant_turns.run_id — so Turn→ToolCall is an exact join.
+   * Omitted/undefined stays NULL: decoders never synthesize a turn id, and
+   * historical rows are never backfilled by time-proximity guessing.
+   */
+  turnId?: string | null;
 }
 
 export interface TrajectoryPainEventInput {

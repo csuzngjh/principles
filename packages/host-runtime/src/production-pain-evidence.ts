@@ -11,6 +11,7 @@ import {
 // PRI-1135: the canonical column declaration lives with the DDL owner. Import
 // the subpath directly so the public runtime barrel surface stays unchanged.
 import { TRAJECTORY_REQUIRED_COLUMNS } from '@principles/core/runtime/trajectory-schema';
+import { recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { HostEvent, HostEventEmitter, HostEventResult } from '@principles/core/host';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -259,6 +260,10 @@ function hasCanonicalSchema(db: Database.Database): boolean {
   db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at');
   db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   db.prepare('INSERT INTO pain_events (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  // PD Phase 1.5: the forward-evidence statements the handler writes.
+  db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND turn_id = ?');
+  db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  db.prepare('INSERT INTO environment_snapshots (session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   return true;
 }
 
@@ -306,6 +311,49 @@ function ensureToolCallsHostKindColumn(db: Database.Database): void {
   } catch {
     // Same concurrent-writer contract as the sibling migrations above.
   }
+}
+
+/**
+ * PD Phase 1.5 (SPEC §R9): additive migration for the host turn identity.
+ * The value joins tool_calls back to the exact assistant_turns.run_id turn;
+ * legacy rows stay NULL and are never backfilled by time-proximity guessing.
+ * Same raw-open coverage contract as the sibling ensures above.
+ */
+function ensureToolCallsTurnIdColumn(db: Database.Database): void {
+  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
+  if (columns.some((row) => pragmaField(row, 'name') === 'turn_id')) return;
+  try {
+    db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');
+  } catch {
+    // Same concurrent-writer contract as the sibling migrations above.
+  }
+}
+
+/**
+ * PD Phase 1.5 (SPEC §R10): additive migration for the forward environment
+ * evidence table on raw-open databases (the schema owner creates it for
+ * every managed open). Same contract as the sibling ensures above.
+ */
+function ensureEnvironmentSnapshotsTable(db: Database.Database): void {
+  const tables: unknown[] = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'environment_snapshots'").all();
+  if (tables.length > 0) return;
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS environment_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, capture_kind TEXT NOT NULL, host_kind TEXT, host_version TEXT, runtime_version TEXT, agent_config_digest TEXT, model_config_digest TEXT, repo_commit TEXT, workspace_state_digest TEXT, feature_flags_digest TEXT, capture_schema_version TEXT NOT NULL, captured_at TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_environment_snapshots_session ON environment_snapshots(session_id)');
+  } catch {
+    // Same concurrent-writer contract as the sibling migrations above.
+  }
+}
+
+/**
+ * PD Phase 1.5: the forward-evidence schema ensures as ONE call for raw open
+ * paths that do not write tool evidence themselves (the governance admission
+ * store) but must pass the same canonical readiness probe.
+ */
+export function ensureForwardEvidenceSchema(db: Database.Database): void {
+  ensureToolCallsTurnIdColumn(db);
+  ensureEnvironmentSnapshotsTable(db);
 }
 
 /** One host-verified tool outcome (SPEC-CODEX-PAIN-CLOSURE-001 CR-01). */
@@ -435,7 +483,10 @@ export function recordVerifiedToolOutcomes(args: {
  * this shared handler (OpenClaw / Codex adapters) — never guessed inside the
  * writer. Omitted -> NULL (unknown).
  */
-export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter } = {}) {
+export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter; environmentProvider?: () => Pick<NonNullable<Parameters<typeof recordEnvironmentSnapshot>[1]>, 'hostVersion' | 'runtimeVersion' | 'agentConfigDigest' | 'modelConfigDigest' | 'repoCommit' | 'workspaceStateDigest' | 'featureFlagsDigest'> } = {}) {
+  // PD Phase 1.5: sessions whose environment evidence was already captured by
+  // THIS handler process — one row per session, not one per tool call.
+  const envCapturedSessions = new Set<string>();
   return async (event: HostEvent): Promise<HostEventResult> => {
     // PRI-750: shared-path tool event with the host's natural turn/tool ids
     // (Codex turn_id → runId, tool_use_id → toolCallId) so receipt events
@@ -471,6 +522,8 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
       ensureToolCallsToolUseIdColumn(db);
       ensureToolCallsProjectDirColumn(db);
       ensureToolCallsHostKindColumn(db);
+      ensureToolCallsTurnIdColumn(db);
+      ensureEnvironmentSnapshotsTable(db);
       // GFI-COMPLETE-REMOVAL-001: v1 databases are migrated before the canonical
       // verdict; a failed migration is reported by name and never downgraded
       // into "canonical" (rc-9 — no silent fallback).
@@ -553,8 +606,37 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
           return;
         }
         db.prepare(`INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at`).run(event.context.sessionId, createdAt, createdAt);
-        db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, path.resolve(options.projectDir ?? event.context.workspaceDir), options.hostKind ?? null);
+        db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, path.resolve(options.projectDir ?? event.context.workspaceDir), options.hostKind ?? null, event.context.turnId ?? null);
+        // PD Phase 1.5 (SPEC §R10): forward environment evidence — captured
+        // ONCE per session per handler process, on the first tool-evidence
+        // write. Facts come from the adapter-supplied environmentProvider;
+        // fields an adapter does not know stay NULL (unknown, never guessed).
+        // Capture failure degrades to a warning and never blocks the tool
+        // evidence write (rc-9).
+        if (!envCapturedSessions.has(event.context.sessionId)) {
+          envCapturedSessions.add(event.context.sessionId);
+          try {
+            const env = options.environmentProvider?.();
+            recordEnvironmentSnapshot(db, {
+              sessionId: event.context.sessionId,
+              captureKind: 'after_tool_call',
+              hostKind: options.hostKind ?? null,
+              hostVersion: env?.hostVersion ?? null,
+              runtimeVersion: env?.runtimeVersion ?? null,
+              agentConfigDigest: env?.agentConfigDigest ?? null,
+              modelConfigDigest: env?.modelConfigDigest ?? null,
+              repoCommit: env?.repoCommit ?? null,
+              workspaceStateDigest: env?.workspaceStateDigest ?? null,
+              featureFlagsDigest: env?.featureFlagsDigest ?? null,
+              captureSchemaVersion: 'pd-environment-snapshot.v1',
+              capturedAt: createdAt,
+              payload: {},
+            });
+          } catch (envError) {
+            warnings.push(`environment_snapshot_failed:${envError instanceof Error ? envError.message.slice(0, 200) : String(envError).slice(0, 200)}`);
+          }
+        }
       })();
     } catch (error) {
       return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), `trajectory_write_failed:${error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)}`], metadata: { outcome: outcome.outcome, duplicate: false, nextAction: 'inspect the workspace trajectory database and retry' } };
@@ -565,7 +647,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     return {
       decision: 'observe',
       source: event.source,
-      ...(emissionWarning ? { warnings: [emissionWarning] } : {}),
+      ...(emissionWarning || warnings.length > 0 ? { warnings: [...(emissionWarning ? [emissionWarning] : []), ...warnings] } : {}),
       metadata: {
         eventId, outcome: outcome.outcome, ...(outcome.unknownReason !== undefined ? { outcomeReason: outcome.unknownReason } : {}), exitCode: outcome.exitCode, duplicate,
       } };
