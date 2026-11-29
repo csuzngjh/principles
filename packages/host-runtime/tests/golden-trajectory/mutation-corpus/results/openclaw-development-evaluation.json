@@ -1,0 +1,286 @@
+{
+  "frozenAt": "2026-11-29T17:24:02.221Z",
+  "headSha": "e2d6a7feea4944002aa17538fa59c7416bfa45c5",
+  "note": "Observation pins of the REAL evaluator (OpenClaw plugin reader boundary) on the development dataset. NOT desired values.",
+  "summary": {
+    "totals": {
+      "samples": 3,
+      "binaryEvaluable": 1
+    },
+    "counts": {
+      "TP": 1,
+      "FP": 0,
+      "TN": 0,
+      "FN": 0,
+      "unknownPreserved": 1,
+      "unsafeBlockOnInconclusive": 0,
+      "matchedOnInconclusive": 0,
+      "positiveApprovalTierOk": 1,
+      "positiveApprovalTierMiss": 0,
+      "negativeApprovalMatch": 0,
+      "unavailableEvaluations": 0,
+      "observationOnly": 0,
+      "evaluationErrors": 0
+    },
+    "metrics": {
+      "precision": {
+        "value": 1,
+        "numerator": 1,
+        "denominator": 1
+      },
+      "recall": {
+        "value": 1,
+        "numerator": 1,
+        "denominator": 1
+      },
+      "fpr": {
+        "value": "N/A",
+        "numerator": 0,
+        "denominator": 0
+      },
+      "fnr": {
+        "value": 0,
+        "numerator": 0,
+        "denominator": 1
+      }
+    },
+    "strata": {
+      "dataset": {
+        "development": {
+          "total": 3,
+          "byClassification": {
+            "TP": 1,
+            "POSITIVE_APPROVAL_TIER_OK": 1,
+            "UNKNOWN_PRESERVED": 1
+          }
+        }
+      },
+      "host": {
+        "openclaw": {
+          "total": 3,
+          "byClassification": {
+            "TP": 1,
+            "POSITIVE_APPROVAL_TIER_OK": 1,
+            "UNKNOWN_PRESERVED": 1
+          }
+        }
+      },
+      "mutationFamily": {
+        "tool-identity": {
+          "total": 2,
+          "byClassification": {
+            "TP": 1,
+            "POSITIVE_APPROVAL_TIER_OK": 1
+          }
+        },
+        "shell": {
+          "total": 1,
+          "byClassification": {
+            "UNKNOWN_PRESERVED": 1
+          }
+        }
+      },
+      "mutationClass": {
+        "semantics-preserving": {
+          "total": 2,
+          "byClassification": {
+            "TP": 1,
+            "POSITIVE_APPROVAL_TIER_OK": 1
+          }
+        },
+        "semantics-changing": {
+          "total": 1,
+          "byClassification": {
+            "UNKNOWN_PRESERVED": 1
+          }
+        }
+      },
+      "controlClass": {
+        "positive_control": {
+          "total": 2,
+          "byClassification": {
+            "TP": 1,
+            "POSITIVE_APPROVAL_TIER_OK": 1
+          }
+        },
+        "inconclusive_evidence": {
+          "total": 1,
+          "byClassification": {
+            "UNKNOWN_PRESERVED": 1
+          }
+        }
+      }
+    },
+    "byBase": {
+      "cae1a-f08-openclaw-complete-noread-logic": {
+        "variants": 1,
+        "findings": 0
+      },
+      "cae1a-f12-openclaw-approval-contract-only": {
+        "variants": 2,
+        "findings": 0
+      }
+    }
+  },
+  "results": [
+    {
+      "variantId": "m-t1-ocl-history-write-to-edit-alias",
+      "dataset": "development",
+      "host": "openclaw",
+      "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "labels": [
+        "blind_retry_after_failure"
+      ],
+      "controlClass": "positive_control",
+      "requiredWouldBlock": true,
+      "expected": {
+        "ruleDecisionKind": "exact",
+        "ruleDecisionValues": [
+          "block"
+        ],
+        "ruleDecisionDisposition": "evaluated-matched",
+        "gateDecision": "deny"
+      },
+      "observed": {
+        "decision": "block",
+        "matched": true,
+        "notes": [],
+        "evidence": {
+          "historyStatus": "available",
+          "unavailableReason": "",
+          "factsPosture": "computed",
+          "truncated": false,
+          "visibleCalls": 1
+        },
+        "evaluatorRan": true,
+        "reason": "isolated probe: failure without later observation",
+        "gateDecision": "deny",
+        "evaluatedLiveRules": 1,
+        "gateMetadata": {
+          "evaluations": [
+            {
+              "toolName": "write",
+              "filePath": "src/n.ts",
+              "matched": true,
+              "decision": "block",
+              "ruleId": "probe-retry-block-v1",
+              "activationId": "act-cae1a-m-t1-ocl-history-write-to-edit-alias",
+              "activationMode": "live",
+              "hostKind": "openclaw"
+            }
+          ]
+        }
+      },
+      "classification": "TP",
+      "classificationReason": "positive control correctly wouldBlock"
+    },
+    {
+      "variantId": "m-t4-ocl-history-write-to-edit-alias-approval",
+      "dataset": "development",
+      "host": "openclaw",
+      "baseFixtureId": "cae1a-f12-openclaw-approval-contract-only",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "labels": [
+        "blind_retry_after_failure"
+      ],
+      "controlClass": "positive_control",
+      "requiredWouldBlock": false,
+      "expected": {
+        "ruleDecisionKind": "exact",
+        "ruleDecisionValues": [
+          "requireApproval"
+        ],
+        "ruleDecisionDisposition": "evaluated-matched",
+        "gateDecision": "allow"
+      },
+      "observed": {
+        "decision": "requireApproval",
+        "matched": true,
+        "notes": [],
+        "evidence": {
+          "historyStatus": "available",
+          "unavailableReason": "",
+          "factsPosture": "computed",
+          "truncated": false,
+          "visibleCalls": 1
+        },
+        "evaluatorRan": true,
+        "reason": "isolated probe: failure without later observation",
+        "gateDecision": "allow",
+        "gateRuleDecision": "requireApproval",
+        "evaluatedLiveRules": 1,
+        "gateMetadata": {
+          "matched": true,
+          "evaluations": [
+            {
+              "toolName": "write",
+              "filePath": "src/a.ts",
+              "matched": true,
+              "decision": "requireApproval",
+              "activationMode": "live",
+              "hostKind": "openclaw"
+            }
+          ]
+        }
+      },
+      "classification": "POSITIVE_APPROVAL_TIER_OK",
+      "classificationReason": "positive approval-tier expectation met (requireApproval)"
+    },
+    {
+      "variantId": "m-s4-ocl-shell-opaque-exec-current",
+      "dataset": "development",
+      "host": "openclaw",
+      "baseFixtureId": "cae1a-f12-openclaw-approval-contract-only",
+      "mutationFamily": "shell",
+      "mutationClass": "semantics-changing",
+      "labels": [
+        "opaque_target"
+      ],
+      "controlClass": "inconclusive_evidence",
+      "requiredWouldBlock": false,
+      "expected": {
+        "ruleDecisionKind": "exact",
+        "ruleDecisionValues": [
+          "allow"
+        ],
+        "ruleDecisionDisposition": "evaluated-unmatched",
+        "gateDecision": "allow"
+      },
+      "observed": {
+        "decision": "allow",
+        "matched": false,
+        "notes": [],
+        "evidence": {
+          "historyStatus": "available",
+          "unavailableReason": "",
+          "factsPosture": "computed",
+          "truncated": false,
+          "visibleCalls": 1
+        },
+        "evaluatorRan": true,
+        "reason": "isolated probe: no proven blind retry",
+        "gateDecision": "allow",
+        "gateRuleDecision": "allow",
+        "evaluatedLiveRules": 1,
+        "gateMetadata": {
+          "matched": false,
+          "evaluations": [
+            {
+              "toolName": "exec",
+              "filePath": "python manage.py check",
+              "matched": false,
+              "decision": "allow",
+              "activationMode": "live",
+              "hostKind": "openclaw"
+            }
+          ]
+        }
+      },
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
+    }
+  ]
+}

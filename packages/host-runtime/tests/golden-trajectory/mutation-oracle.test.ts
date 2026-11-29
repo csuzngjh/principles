@@ -178,8 +178,8 @@ describe('PRI-1313 holdout gate', () => {
     // Post-freeze: the marker records the frozen HEAD and spec digest; the
     // committed holdout results must reference the same frozen HEAD.
     const freeze = JSON.parse(fs.readFileSync(freezeMarkerPath, 'utf8'));
-    expect(freeze.holdoutSpecSha256).toBeTruthy();
     expect(freeze.headSha).toBeTruthy();
+    expect(freeze.implementationFreeze?.holdoutSpecSha256Hex ?? freeze.holdoutSpecSha256).toBeTruthy();
     expect(fs.existsSync(HOLDOUT_RESULTS_PATH), 'holdout results missing after freeze').toBe(true);
     const holdout = JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
     expect(holdout.frozenHeadSha).toBe(freeze.headSha);
