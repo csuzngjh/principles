@@ -161,6 +161,19 @@ Key fields:
 - rationale: why this principle addresses the root cause
 - confidence: 0-1 scale
 
+CONFIDENCE DIMENSIONS (PRI-1319 / SPEC v1.1 §6 — parallel, versioned):
+- confidence: the LEGACY overall score. Keep its historical meaning. It does
+  NOT gain support from mechanism reasoning alone.
+- principleQualityConfidence (optional, 0-1): how well the principle scores on
+  logical consistency, mechanism plausibility and actionability — the QUALITY
+  of the abstraction itself, independent of how much evidence supports the
+  underlying facts. A high value here must never raise 'confidence'.
+- transferabilityConfidence (optional, 0-1): how well the evidence supports
+  applying the principle to the scope you declared. Weak or single-incident
+  evidence must keep this low even when the mechanism is sound.
+These are model evaluation scores, not calibrated probabilities. Separating
+them prevents mechanism plausibility from inflating the evidential claim.
+
 SCOPE CALIBRATION:
 - Use 'general' ONLY when the evidence supports applicability across distinct domains or scenarios.
 - Use 'domain' when the principle is reusable within one domain.
