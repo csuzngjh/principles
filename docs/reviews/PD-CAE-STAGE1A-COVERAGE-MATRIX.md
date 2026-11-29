@@ -10,9 +10,9 @@
 
 Central findings:
 
-1. **No production-traffic coverage rate is measurable from the available evidence.** The total host-call denominator, hook-unreachable count, real unknown/NULL/truncated proportions, and real host-effect rates are all `NOT MEASURED` or `NOT_MEASURABLE_OFFLINE` under the Stage 1A data boundary.
-2. **The PRI-1310 fixture pack is a curated semantic test population, not a frequency model.** It contains 24 fixtures: 14 evidence-fidelity and 10 rule-logic-isolated. All 24 current fixture oracle records are constructed as `hookRouted=true` and `gateEntry=evaluated`; therefore the pack has no pre-gate-routing/admission variation to measure. Independently, fixture `hookRouted` is an oracle gate-routing label, not host-capability delivery evidence, so it cannot measure real hook reachability either.
-3. **Host visibility, pre-gate routing, RuleHost admission, semantic attribution, evaluation, and host effect are different layers.** Codex has narrow PreToolUse routing but strong identity; WorkBuddy has a broad declared matcher surface and the strongest existing deny-channel probe; OpenClaw has broad declared in-process hook registration but weaker identity, dedupe, context-scope, and facts-degradation evidence. Actual delivered hook reachability remains unmeasured for every host.
+1. **No production-traffic coverage rate is measurable from the available evidence.** The total host-call denominator, channel-specific hook-unreachable counts, real unknown/NULL/truncated proportions, and real host-effect rates are all `NOT MEASURED` or `NOT_MEASURABLE_OFFLINE` under the Stage 1A data boundary.
+2. **The PRI-1310 fixture pack is a curated semantic test population, not a frequency model.** It contains 24 fixtures: 14 evidence-fidelity and 10 rule-logic-isolated. All 24 current fixture oracle records are constructed as `hookRouted=true` and `gateEntry=evaluated`; therefore the pack has no pre-gate-routing/admission variation to measure. Independently, fixture `hookRouted` is an oracle construction label, not host-native capability evidence or channel-specific delivery evidence, so it cannot measure real hook reachability either.
+3. **Host-native capability, PD semantic declaration, channel visibility, pre-gate routing, evidence capture, RuleHost admission, semantic attribution, evaluation, and host effect are different layers.** Codex has narrow PreToolUse routing but a broad PostToolUse matcher and strong identity; WorkBuddy has broad declared pre/post/failure matcher surfaces and the strongest existing deny-channel probe; OpenClaw has broad declared in-process before/after hook registration but weaker identity, dedupe, context-scope, and facts-degradation evidence. Actual delivered channel-specific hook reachability remains unmeasured for every host.
 4. **PRI-1311 conformance results remain valid but narrow:** RuleContextV2 assembly parity 24/24; full RuleHostInput parity 20/20 available-history fixtures **within the compared carrier boundary**, while systematic session/enrichment carrier gaps remain explicitly excluded; unavailable-history suspension 4/4 across the selected Codex/WorkBuddy fixtures. These are offline assembly-boundary results, not production traffic coverage.
 5. **The 9/14 versus 5/14 epistemic split is fixture oracle-truth alignment, not a production readiness score.** Nine evidence-fidelity fixtures are evidence-supported within the curated oracle population; five remain known production limitations / epistemically inconclusive. Neither number may be rendered as a production percentage or semantic correctness rate.
 6. **Production Conformance Readiness and Epistemic Evidence Readiness remain separate axes.** A conformance PASS proves fidelity to current production behavior, including defects; it does not prove that the behavior is epistemically justified.
@@ -34,14 +34,17 @@ Explicitly not used: production workspace DBs, user trajectory data, live host e
 
 ## 3. Terminology & Denominator Contract
 
-The overloaded word “host-declared” is split into precise terms:
+The overloaded phrase “host-declared” is prohibited unless qualified. This report uses separate host-native, PD-semantic, hook-channel, routing, and evaluability terms:
 
 | Term | Meaning | Denominator consequence |
 |---|---|---|
-| semantic-declared | raw tool name exists in the host `ToolSemanticRegistry` declaration | semantic vocabulary fact only; not proof of delivery or evaluability |
-| hook-visible / host-capability-visible | invocation belongs to the population the installed PD hooks are declared to receive | denominator is all host invocations, currently unavailable |
-| pre-gate-routed | invocation reaches the PreToolUse / before-tool production gate | independent of post-tool evidence capture |
-| evidence-captured | PostToolUse / after-tool evidence is recorded | independent of pre-gate routing |
+| Host-native declared capability | a tool/event capability declared or exposed by the host itself | no authoritative host-native tool inventory is available in the authorized evidence; host-native inventory and prevalence are `NOT MEASURED` |
+| PD semantic-declared | raw tool name exists in the host-specific PD `ToolSemanticRegistry` / dispatchability declaration | PD semantic vocabulary fact only; not a host-native tool catalog, not proof of delivery, and not proof of evaluability |
+| hook event channel | one concrete delivery channel: pre-gate (`PreToolUse` / `before_tool_call`), post-evidence (`PostToolUse` / `after_tool_call`), or WorkBuddy failure-evidence (`PostToolUseFailure`) | channel-specific unit; channels are never silently pooled |
+| Hook-visible | an event belongs to the population a specific installed PD hook channel is declared/registered to receive | always evaluated per hook event channel; not a whole-invocation binary |
+| Hook-routed | the host actually delivers/invokes that specific hook channel for an event | distinct from successful PD ingress or persistence |
+| pre-gate-routed | a `PreToolUse` / `before_tool_call` invocation reaches the pre-tool production gate | uses only pre-gate-channel invocations; post-tool events are excluded |
+| evidence-captured | a `PostToolUse` / `after_tool_call` invocation, or an independently identified WorkBuddy `PostToolUseFailure` event, is recorded | uses post/failure evidence-channel units only; pre-gate events are excluded |
 | RuleHost-evaluable | canonical kind is `write`, `execute`, or `agent` | subset of pre-gate-routed events |
 | mechanically gate-entered | RuleHost-evaluable and `normalizedPath` is non-empty | mechanical admission only; not semantic resource attribution |
 | context-assembled | provider returns schema-valid context and history status is available at the invocation level | assembly fact only; does not imply any rule evaluated |
@@ -51,7 +54,11 @@ The overloaded word “host-declared” is split into precise terms:
 | wouldBlock | invocation-level merged live rule outcome would block under enforcement | counterfactual decision intent, not a real host block |
 | hostEffect | actual host execution effect | requires host-specific verification evidence |
 
-`hook-unreachable` means pre-hook/host-delivery unreachable only: the host never invoked PD, the hook is not installed/enabled, the matcher misses, or host-side validation rejects before hook delivery. It belongs only to the host-capability dimension, is excluded from observed-call denominators, is retained as a blind-spot row, and is never silently converted into zero, PASS, or FAIL. PD-internal post-delivery failures — decode failure, workspace-resolution failure, timeout, adapter fail-open/fail-closed, or feature-flag bypass — are separate ingress/admission states, not hook-unreachable.
+`hook-unreachable` is channel-specific, never an automatic whole-invocation verdict. For a specified channel it means the event was not delivered to that PD hook because the host never invoked it, the hook was not installed/enabled, the matcher excluded it, or host-side validation rejected it before hook delivery. A pre-gate matcher miss does **not** prove that the host invocation is invisible to all PD channels. Whole-invocation PD invisibility would require every relevant channel to be unreachable, and that joint condition is not measurable from current evidence.
+
+Codex has an explicit mixed-visibility case: a tool outside the PreToolUse matcher `Bash|apply_patch|pd_submit_pain` is `pre-gate-unrouted` for the gate funnel, while the PostToolUse matcher `.*` makes the same invocation statically `post-tool-evidence-visible`, subject to actual runtime delivery/capture. Its classification is therefore `pre-gate-unrouted + post-tool-evidence-visible`, not globally hook-unreachable.
+
+PD-internal post-delivery failures — decode failure, workspace-resolution failure, timeout, adapter fail-open/fail-closed, or feature-flag bypass — are separate ingress/admission states, not hook-unreachable. WorkBuddy `PostToolUseFailure` is an independently identified failure-evidence channel event. Its exact correlation or exclusivity with WorkBuddy `PostToolUse` for the same host invocation is not established by the static hook config, so success and failure channel events must not be pooled as a disjoint partition without additional host evidence.
 
 Metric reporting contract: every row must state Metric, Numerator, Denominator, Unit, Source, Computability, Scope, and Limitation. No denominator means no percentage. Exact fixture counts are descriptive counts over a curated population, not inferential production rates.
 
@@ -71,37 +78,47 @@ Status vocabulary:
 
 ## 4. Host Capability / Hook Coverage Matrix
 
-### 4.1 Static hook routing facts
+### 4.1 Static hook channel facts
 
-| Host | Hook type and timing | Static routing fact | Identity / outcome capability | Coverage limitation |
-|---|---|---|---|---|
-| Codex | PreToolUse subprocess before execution; PostToolUse after execution; lifecycle hooks exist separately | the PreToolUse matcher regex has exactly three alternatives (`Bash`, `apply_patch`, `pd_submit_pain`); PostToolUse matcher `.*` (`plugins/principles-disciple/hooks/hooks.json:3-28`) | `tool_use_id` host-authoritative; project scope relatively strong; verified transcript can upgrade outcome | non-matcher PreToolUse tools do not reach the gate; `pd_submit_pain` is hook-observed but not file-write evaluable; shell text-only outcome often remains unknown |
-| WorkBuddy | PreToolUse, PostToolUse, PostToolUseFailure subprocess hooks | all three tool hooks use matcher `*` (`packages/workbuddy-adapter/plugin/hooks/hooks.json:3-37`) | `call_id` optional, `tool_use_id` fallback; strict hostKind filtering; structured success/failure channel split | missing `call_id` must remain UNKNOWN; unknown/MCP tools may be hook-routed but remain non-evaluable; schema-invalid/unknown-tool calls can be rejected before hooks; designGate absent |
-| OpenClaw | in-process `before_tool_call` / `after_tool_call`; additional lifecycle/prompt/conversation hooks exist but are not RuleHost tool-gate paths | plugin registration is broad at the hook boundary (`packages/openclaw-plugin/src/index.ts:628-673,679-773`) | shared lane currently drops native `toolCallId`/`runId`; outcome evidence often shape-inferred | actual host delivery of every tool type is not observable offline; workspace-resolution failure skips the hook before dispatch; hook breadth is not evidence quality |
+| Host | Pre-gate channel | Post/failure evidence channel | Static routing fact | Identity / outcome capability | Coverage limitation |
+|---|---|---|---|---|---|
+| Codex | `PreToolUse` before execution | `PostToolUse` after execution; no separate failure hook appears in the inspected config | PreToolUse matcher regex has exactly three alternatives (`Bash`, `apply_patch`, `pd_submit_pain`); PostToolUse matcher is `.*` (`plugins/principles-disciple/hooks/hooks.json:3-28`) | `tool_use_id` host-authoritative; project scope relatively strong; verified transcript can upgrade outcome | a PreToolUse non-match is `pre-gate-unrouted` but statically `post-tool-evidence-visible`; it is not globally hook-unreachable. `pd_submit_pain` is hook-observed but not file-write evaluable; shell text-only outcome often remains unknown |
+| WorkBuddy | `PreToolUse` before execution | `PostToolUse` after execution plus independently registered `PostToolUseFailure` | all three tool hooks use matcher `*` (`packages/workbuddy-adapter/plugin/hooks/hooks.json:3-37`) | `call_id` optional, `tool_use_id` fallback; strict hostKind filtering; structured success/failure channel split | success/failure channel correlation is not proven by static config; missing `call_id` remains UNKNOWN; unknown/MCP tools may be hook-routed but non-evaluable; schema-invalid/unknown-tool calls can be rejected before hooks; designGate absent |
+| OpenClaw | in-process `before_tool_call` before execution | in-process `after_tool_call` after execution; no separate failure-evidence channel is established by the cited wiring | plugin registration is broad at the hook boundary (`packages/openclaw-plugin/src/index.ts:628-673,679-773`) | shared lane currently drops native `toolCallId`/`runId`; outcome evidence often shape-inferred | actual host delivery of every tool type is not observable offline; workspace-resolution failure skips the hook before dispatch; hook breadth is not evidence quality |
 
-### 4.2 Semantic-declared tool surfaces
+Lifecycle/prompt/conversation hooks exist in some hosts but are not RuleHost tool-gate or tool-evidence channels and are excluded from these tool-invocation funnels.
 
-| Host | Semantic-declared raw tools | Important distinction |
-|---|---|---|
-| Codex | `Bash → execute`; `apply_patch → write/file-header-patch` (`packages/codex-adapter/src/tool-semantics.ts:34-41`) | `pd_submit_pain` is in the PreToolUse matcher but deliberately not declared as a file write; it resolves conservatively as non-file/other |
-| WorkBuddy | `Read → read`; `Glob/Grep → search`; `Write/Edit → write`; `Bash → execute` (`packages/workbuddy-adapter/src/tool-semantics.ts:34-41`) | read/search are semantic-declared and hook-visible but are not RuleHost-evaluable |
-| OpenClaw | `exec → execute`; `write/edit/apply_patch → write`; `sessions_spawn → agent` (`packages/openclaw-plugin/src/constants/tool-semantics.ts:72-77`) | read/search tools are real host tools but deliberately omitted from the dispatchability declaration because they never enter RuleHost evaluation |
+### 4.2 Host-native declared capability versus PD semantic-declared tools
 
-The shared resolver may merge declarations from co-installed hosts (`packages/host-runtime/src/host-tool-semantic-resolver.ts:188-202`). Therefore `workspace-declared` / `hasHostTool` is not proof that a tool can physically reach a particular host's hook path.
+The PD `ToolSemanticRegistry` is **not** a host-native tool inventory. It is a PD dispatch/evaluability vocabulary for tools PD knows how to interpret. Absence from that registry does not prove the host lacks a tool; presence does not prove the host can deliver that tool to a PD hook.
 
-### 4.3 Hook reachability metrics
+| Host | Host-native declared tool inventory | PD semantic-declared raw tools | Important distinction |
+|---|---|---|---|
+| Codex | `NOT MEASURED` — no authoritative host-native inventory in authorized evidence | `Bash → execute`; `apply_patch → write/file-header-patch` (`packages/codex-adapter/src/tool-semantics.ts:34-41`) | `pd_submit_pain` is in the PreToolUse matcher but deliberately not declared as a file write; it resolves conservatively as non-file/other |
+| WorkBuddy | `NOT MEASURED` — no authoritative host-native inventory in authorized evidence | `Read → read`; `Glob/Grep → search`; `Write/Edit → write`; `Bash → execute` (`packages/workbuddy-adapter/src/tool-semantics.ts:34-41`) | read/search are PD semantic-declared and potentially hook-visible but are not RuleHost-evaluable |
+| OpenClaw | `NOT MEASURED` — no authoritative host-native inventory in authorized evidence | `exec → execute`; `write/edit/apply_patch → write`; `sessions_spawn → agent` (`packages/openclaw-plugin/src/constants/tool-semantics.ts:72-77`) | this is a dispatchability declaration, not a complete host-tool inventory; read/search tools may exist in the host while remaining outside RuleHost evaluation |
+
+The shared resolver may merge declarations from co-installed hosts (`packages/host-runtime/src/host-tool-semantic-resolver.ts:188-202`). Therefore `workspace-declared` / `hasHostTool` is not proof that a tool is host-native to the current host or can physically reach that host's hook path.
+
+### 4.3 Channel-specific hook reachability metrics
 
 | Metric | Numerator | Denominator | Unit | Source | Computability | Scope | Limitation |
 |---|---|---|---|---|---|---|---|
-| Codex static PreToolUse matcher alternative inventory | 3 alternatives observed | N/A — host tool universe unavailable | static matcher alternative | `plugins/principles-disciple/hooks/hooks.json` | `MEASURED_STATIC_CONTRACT` | static capability | inventory only; no ratio or tool-call coverage; one alternative is a non-evaluable observability surface |
-| Codex real PreToolUse hook-visible calls | null | all Codex invocations | host invocation | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | host-side denominator required |
-| WorkBuddy static tool-hook channel inventory | 3 channels observed | N/A — host tool universe unavailable | hook channel | WorkBuddy hooks.json | `MEASURED_STATIC_CONTRACT` | static capability | registration inventory is not delivery frequency or coverage |
-| WorkBuddy real hook-visible calls | null | all WorkBuddy invocations | host invocation | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | host-side denominator required |
-| OpenClaw static shared tool-hook channel inventory | 2 channels observed (`before_tool_call`, `after_tool_call`) | N/A — host tool universe unavailable | hook channel | `openclaw-plugin/src/index.ts` | `MEASURED_STATIC_CONTRACT` | static capability | broad registration is not proof that every host tool is delivered |
-| OpenClaw real hook-visible calls | null | all OpenClaw invocations | host invocation | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | host-side denominator required |
-| hook-unreachable calls, any host | null | all host invocations | host invocation | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | blind spot; excluded from observed-call denominators, never omitted |
+| Host-native declared capability inventory, any host | null | N/A — no authoritative inventory | host-native capability declaration | none authorized | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | host capability | PD hook config and PD semantic registries are not host-native catalogs |
+| Codex static PreToolUse matcher alternative inventory | 3 alternatives observed | N/A — host-native tool universe unavailable | static matcher alternative | `plugins/principles-disciple/hooks/hooks.json` | `MEASURED_STATIC_CONTRACT` | static capability | inventory only; no ratio or tool-call coverage |
+| Codex pre-gate-channel-routed calls | null | all Codex tool invocations | host invocation × pre-gate channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | channel-specific reachability; a miss here does not imply post-channel invisibility |
+| Codex post-evidence-channel-routed calls | null | all Codex tool invocations | host invocation × post-evidence channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | actual capture requires runtime evidence even though matcher is `.*` |
+| Codex `pre-gate-unrouted + post-tool-evidence-visible` frequency | null | all Codex tool invocations | host invocation | none authorized | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | explicit mixed-visibility cohort; not globally hook-unreachable |
+| WorkBuddy static tool-hook channel inventory | 3 channels observed | N/A — host-native tool universe unavailable | hook channel | WorkBuddy hooks.json | `MEASURED_STATIC_CONTRACT` | static capability | registration inventory is not delivery frequency or coverage |
+| WorkBuddy pre-gate-channel-routed calls | null | all WorkBuddy invocations | host invocation × pre-gate channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | channel-specific reachability only |
+| WorkBuddy post-evidence-channel-routed calls | null | all WorkBuddy invocations | host invocation × post-evidence channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | PostToolUse success/evidence channel only |
+| WorkBuddy failure-evidence-channel-routed events | null | all WorkBuddy invocations | host invocation × failure-evidence channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | PostToolUseFailure is independently identified; correlation with PostToolUse unverified |
+| OpenClaw static shared tool-hook channel inventory | 2 channels observed (`before_tool_call`, `after_tool_call`) | N/A — host-native tool universe unavailable | hook channel | `openclaw-plugin/src/index.ts` | `MEASURED_STATIC_CONTRACT` | static capability | broad registration is not proof that every host tool is delivered |
+| OpenClaw pre-gate-channel-routed calls | null | all OpenClaw invocations | host invocation × pre-gate channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | before_tool_call only |
+| OpenClaw post-evidence-channel-routed calls | null | all OpenClaw invocations | host invocation × post-evidence channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | after_tool_call only |
+| jointly hook-unreachable invocations, any host | null | all host invocations × all relevant hook event channels | host invocation × hook event channel | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | joint whole-invocation invisibility cannot be inferred from one channel miss; never omitted or defaulted to zero |
 
-Hook-unreachable is heterogeneous but strictly pre-delivery: host never invoked the hook, hook disabled/not installed, matcher miss, or schema-invalid/unknown-tool rejection before hooks. Workspace-resolution failure, adapter fail-open/fail-closed, timeout, and feature-flag bypass occur after hook delivery or inside PD ingress and must be counted, when measurable, as distinct `PD ingress/admission failure` states. WorkBuddy runtime failure may additionally have a fail-closed host effect; that is a host-effect lane, not hook unreachability.
+Channel-unreachable states are strictly pre-delivery for the specified channel. Workspace-resolution failure, adapter fail-open/fail-closed, timeout, and feature-flag bypass occur after hook delivery or inside PD ingress and must be counted, when measurable, as distinct `PD ingress/admission failure` states. WorkBuddy runtime failure may additionally have a fail-closed host effect; that is a host-effect lane, not hook unreachability.
 
 ## 5. RuleHost Admission Matrix
 
@@ -110,7 +127,7 @@ Production evaluability is defined by `isRuleHostEvaluableKind`: only `write`, `
 | Admission class | Production behavior | Matrix treatment |
 |---|---|---|
 | evaluable kind + non-empty target | may proceed to activation/context/rule evaluation | mechanically gate-entered only |
-| non-evaluable kind (`read`, `search`, `other`, most MCP/unknown) | neutral allow, `evaluatedLiveRules=0` | hook-visible but not RuleHost-evaluable |
+| non-evaluable kind (`read`, `search`, `other`, most MCP/unknown) | neutral allow, `evaluatedLiveRules=0` | pre-gate hook-routed but not RuleHost-evaluable |
 | no target / empty normalizedPath | neutral allow, `evaluatedLiveRules=0` | mechanically skipped before rule evaluation |
 | malformed/mismatched tool input | fail-open allow plus warning | admission failure, not rule evaluation |
 | activation DB missing/unreadable or activation/control invalid | fail-open/skipped with warning/fault | governance admission failure, not rule evaluation |
@@ -201,36 +218,52 @@ The phrase “full RuleHostInput parity” is valid only inside the defined comp
 
 ## 8. Evaluation Funnel
 
-Two dimensions remain separate:
+Three measurement planes remain separate:
 
-1. **Dimension A — Host Capability Coverage:** all host invocations, including calls PD cannot see.
-2. **Dimension B — Observed Call Evaluation Funnel:** invocations that entered a PD evidence or gate path.
+1. **Host capability / channel visibility:** unit is host invocation × hook event channel. This plane answers whether a particular channel can see an event; it does not enter the mechanical gate conversion denominator.
+2. **Mechanical Gate Funnel:** unit is one `PreToolUse` / `before_tool_call` invocation. PostToolUse, after_tool_call, and PostToolUseFailure events are forbidden in this funnel's numerators and denominators.
+3. **Evidence Capture Funnel:** unit is one `PostToolUse` / `after_tool_call` invocation; WorkBuddy `PostToolUseFailure` is measured as an independently identified failure-channel event. PreToolUse / before_tool_call events are forbidden in this funnel's numerators and denominators.
 
-Two funnels also remain separate:
+The **Semantically-Attributable subset** is narrower still: only the subset whose target is truly resource-attributed and whose context evidence can support the proposition being evaluated.
 
-- **Mechanical Gate Funnel:** host-visible/declared population → hook invoked → PD ingress/admission → pre-gate-routed → RuleHost-evaluable → mechanically gate-entered → context assembled → context-eligible rule candidate → evaluated rule candidate → matched/ruleDecision → merged live wouldBlock.
-- **Semantically-Attributable Funnel:** only the subset whose target is truly resource-attributed and whose context evidence can support the proposition being evaluated.
+Unit contract: invocation-level rows use one channel-specific invocation/event. Rule-outcome rows use one invocation × rule candidate. These units are never mixed in one ratio. **Rule candidate** means one live or shadow activation row that reaches candidate consideration after store-level activation discovery but before artifact/context/contract skip filters; live and shadow candidates are separate cohorts. This is a measurement denominator, not the post-filter production `candidates` array passed to `evaluateBatch`. Existing telemetry does not persist that pre-skip candidate universe, so these rows remain unmeasured. Invocation-level `wouldBlock` refers only to the merged live outcome; shadow decisions remain separate counterfactual observations.
 
-Unit contract: invocation-level rows use one host invocation. Rule-outcome rows use one invocation × rule candidate. These units are never mixed in one ratio. **Rule candidate** means one live or shadow activation row that reaches candidate consideration after store-level activation discovery but before artifact/context/contract skip filters; live and shadow candidates are separate cohorts. This is a measurement denominator, not the post-filter production `candidates` array passed to `evaluateBatch`. Existing telemetry does not persist that pre-skip candidate universe, so these rows remain unmeasured. Invocation-level `wouldBlock` refers only to the merged live outcome; shadow decisions remain separate counterfactual observations.
+### 8.1 Mechanical Gate Funnel — pre-gate invocations only
 
 | Stage | Numerator | Denominator | Unit | Source | Computability | Scope | Limitation |
 |---|---|---|---|---|---|---|---|
-| A: hook-visible | null | all host invocations | host invocation | static hook config only | `NOT_MEASURABLE_OFFLINE` | production traffic | total host-call denominator unavailable |
-| A: hook-unreachable (pre-delivery only) | null | all host invocations | host invocation | none authorized | `NOT_MEASURABLE_OFFLINE` | production traffic | explicit blind spot; never zero by default |
-| B: declared/registered but not routed | null | declared/registered hook-visible invocations | host invocation | host hook registration + matcher | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | registration alone cannot measure delivery |
-| B: hook invoked | null | hook-visible invocations | host invocation | host delivery evidence | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | distinct from successful PD processing |
-| B: PD ingress/admission failure after delivery | null | hook-invoked invocations | host invocation | adapter/runtime telemetry | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | decode/workspace/timeout/flag/fail-open states; not hook-unreachable |
-| B: pre-gate-routed | null in production | successfully ingressed hook invocations | host invocation | host matcher/runtime | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | independent of post-tool capture |
-| B: evidence-captured | null in production | hook-invoked invocations | host invocation | after-tool writer | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | independent of pre-gate routing; missed hooks invisible |
-| B: RuleHost-evaluable kind | null in production | pre-gate-routed invocations | host invocation | semantic registry + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | semantic-declared does not imply evaluable |
-| B: mechanically gate-entered | null in production | RuleHost-evaluable invocations | host invocation | target extraction + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | non-empty normalizedPath is not attribution |
-| B: context assembled and history available | null in production | mechanically gate-entered invocations | host invocation | context provider + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | invocation-level assembly fact only; does not imply any rule evaluated |
-| B: context-eligible rule candidates | null in production | mechanically gate-entered invocation × pre-skip rule candidates | invocation × rule candidate | artifact contract + context gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | per-rule context/version/designGate eligibility; sibling rules can differ |
-| B: rule evaluation dispatched | null in production | mechanically gate-entered invocation × pre-skip rule candidates | invocation × rule candidate | provider + gate metadata | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | denominator is pre-skip candidate universe; artifact/context/contract skips remain visible in principle |
-| B: matched | null in production | evaluated invocation × rule candidates | invocation × rule candidate | RuleHost result | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | no production rule-match census |
-| B: ruleDecision=block per candidate | null in production | evaluated invocation × rule candidates | invocation × rule candidate | RuleHost result | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | per-rule decision intent; not merged invocation outcome or hostEffect |
-| B: merged live wouldBlock | null in production | invocations with a completed merged live evaluation outcome | host invocation | merged live decision semantics | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | invocation-level counterfactual only; not hostEffect; shadow cohort reported separately if ever measured |
-| fixture hook-routed invariant — evidence-fidelity | 14 | 14 evidence-fidelity fixture current invocations | fixture | fixture oracle fields | `MEASURED_FIXTURE_EXACT` | curated fixture population | construction invariant; cannot measure unreachable |
+| M0: pre-gate hook invoked — funnel base | null | N/A — base population, not a ratio | `PreToolUse` / `before_tool_call` invocation | host delivery evidence | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | excludes all post/failure events; hook invocation is distinct from successful PD processing |
+| M1: successful PD ingress/admission | null | pre-gate hook-invoked invocations | pre-gate invocation | adapter/runtime telemetry | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | decode/workspace/timeout/flag/fail-open states remain separate |
+| M2: pre-gate-routed to production gate | null | successfully ingressed pre-gate invocations | pre-gate invocation | host matcher/runtime | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | independent of post-tool capture |
+| M3: RuleHost-evaluable kind | null | pre-gate-routed invocations | pre-gate invocation | semantic registry + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | PD semantic-declared does not imply evaluable |
+| M4: mechanically gate-entered | null | RuleHost-evaluable pre-gate invocations | pre-gate invocation | target extraction + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | non-empty normalizedPath is not attribution |
+
+### 8.2 Evidence Capture Funnel — post/failure evidence channels only
+
+| Stage | Numerator | Denominator | Unit | Source | Computability | Scope | Limitation |
+|---|---|---|---|---|---|---|---|
+| E0: post-evidence hook invoked — funnel base | null | N/A — base population, not a ratio | `PostToolUse` / `after_tool_call` invocation | host delivery evidence | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | excludes all pre-gate events |
+| E1: successful post-channel PD ingress/admission | null | post-evidence hook-invoked invocations | post-evidence invocation | adapter/runtime telemetry | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | independent of pre-gate routing |
+| E2: evidence-captured | null | successfully ingressed post-evidence invocations | post-evidence invocation | after-tool writer | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | persistence evidence required; missed hooks invisible |
+| F0: WorkBuddy failure-evidence hook invoked — funnel base | null | N/A — base population, not a ratio | `PostToolUseFailure` channel event | host delivery evidence | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | independently identified failure channel; not pooled with PostToolUse without correlation evidence |
+| F1: WorkBuddy failure evidence captured | null | failure-evidence hook-invoked events | `PostToolUseFailure` channel event | failure writer/adapter telemetry | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | exact success/failure channel overlap or exclusivity is unverified |
+
+### 8.3 Rule-evaluation continuation after mechanical gate entry
+
+| Stage | Numerator | Denominator | Unit | Source | Computability | Scope | Limitation |
+|---|---|---|---|---|---|---|---|
+| context assembled and history available | null in production | mechanically gate-entered pre-gate invocations | pre-gate invocation | context provider + gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | invocation-level assembly fact only; does not imply any rule evaluated |
+| context-eligible rule candidates | null in production | mechanically gate-entered invocation × pre-skip rule candidates | invocation × rule candidate | artifact contract + context gate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | per-rule context/version/designGate eligibility; sibling rules can differ |
+| rule evaluation dispatched | null in production | mechanically gate-entered invocation × pre-skip rule candidates | invocation × rule candidate | provider + gate metadata | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | denominator is pre-skip candidate universe; artifact/context/contract skips remain visible in principle |
+| matched | null in production | evaluated invocation × rule candidates | invocation × rule candidate | RuleHost result | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | no production rule-match census |
+| ruleDecision=block per candidate | null in production | evaluated invocation × rule candidates | invocation × rule candidate | RuleHost result | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | per-rule decision intent; not merged invocation outcome or hostEffect |
+| merged live wouldBlock | null in production | pre-gate invocations with a completed merged live evaluation outcome | pre-gate invocation | merged live decision semantics | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | production traffic | invocation-level counterfactual only; not hostEffect; shadow cohort reported separately if ever measured |
+
+### 8.4 Offline fixture construction invariants
+
+| Stage | Numerator | Denominator | Unit | Source | Computability | Scope | Limitation |
+|---|---|---|---|---|---|---|---|
+| fixture hook-routed invariant — evidence-fidelity | 14 | 14 evidence-fidelity fixture current invocations | fixture | fixture oracle fields | `MEASURED_FIXTURE_EXACT` | curated fixture population | construction invariant only; not host delivery evidence and not evidence-channel visibility |
 | fixture hook-routed invariant — rule-logic-isolated | 10 | 10 rule-logic fixture current invocations | fixture | fixture oracle fields | `MEASURED_FIXTURE_EXACT` | curated fixture population | construction invariant; logic evidence only |
 | fixture evaluable-kind invariant — evidence-fidelity | 14 | 14 evidence-fidelity fixture current invocations | fixture | fixture oracle fields | `MEASURED_FIXTURE_EXACT` | curated fixture population | zero non-evaluable fixtures means not exercised, not zero production prevalence |
 | fixture evaluable-kind invariant — rule-logic-isolated | 10 | 10 rule-logic fixture current invocations | fixture | fixture oracle fields | `MEASURED_FIXTURE_EXACT` | curated fixture population | logic evidence only |
@@ -269,7 +302,7 @@ Universal rules: wouldBlock is not hostEffect; requireApproval is not host pause
 | Dimension | Codex | WorkBuddy | OpenClaw |
 |---|---|---|---|
 | hook breadth | narrow PreToolUse matcher; broad PostToolUse matcher | broad declared `*` Pre/Post/Failure matcher surface | broad declared in-process before/after tool registration; actual delivery unmeasured |
-| semantic-declared surface | Bash + apply_patch only | Read/Glob/Grep/Write/Edit/Bash | exec/write/edit/apply_patch/sessions_spawn dispatchability declaration |
+| PD semantic-declared surface | Bash + apply_patch only | Read/Glob/Grep/Write/Edit/Bash | exec/write/edit/apply_patch/sessions_spawn dispatchability declaration |
 | identity | strongest: required host-authoritative `tool_use_id` | optional `call_id`; missing identity stays UNKNOWN | native toolCallId/runId not propagated to shared identity |
 | outcome | live shell often unknown; verified transcript path exists | strongest structured channel split | shape-inferred success is weak |
 | scope | project/time cutoff but hostKind attribution incomplete | strict hostKind filtering | session-only, 20-row reader |
@@ -281,7 +314,7 @@ Universal rules: wouldBlock is not hostEffect; requireApproval is not host pause
 
 ### Codex — conditional Offline Replay pilot
 
-Codex is **not ready as the first repeated-failure pilot until the shell-outcome-unknown / verified-upgrade provenance problem is solved and verified**. After that precondition, it may be used for controlled offline replay research because identity/project scope and assembly parity are relatively strong. It remains not production-closed-loop ready because hook coverage is narrow, ordering is insertion-only, verified UPDATE timing creates decision-time hindsight risk, semantic attribution for the main matcher tools is weak, and hostEffect is not proven.
+Codex is **not ready as the first repeated-failure pilot until the shell-outcome-unknown / verified-upgrade provenance problem is solved and verified**. After that precondition, it may be used for controlled offline replay research because identity/project scope and assembly parity are relatively strong. It remains not production-closed-loop ready because pre-gate hook coverage is narrow, ordering is insertion-only, verified UPDATE timing creates decision-time hindsight risk, semantic attribution for the main matcher tools is weak, and hostEffect is not proven.
 
 ### WorkBuddy — narrow deny-channel verification surface, not full pilot
 
@@ -295,12 +328,20 @@ The declared hook-registration surface is broad, but actual delivered hook reach
 
 | Item | Status | Evidence required |
 |---|---|---|
+| Host-native declared tool/capability inventory per host | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authoritative host-native capability/tool inventory; PD semantic registries are insufficient |
 | total host invocations per host | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized host-side census/export contract |
-| hook-unreachable calls | `NOT_MEASURABLE_OFFLINE` | host-declared event census plus PD routing ledger |
-| production hook delivery rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate hook telemetry |
-| production pre-gate routing distribution | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | aggregate gate-entry telemetry |
-| production evidence-capture rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | denominator-aware after-hook telemetry |
-| production non-evaluable/no-target skip rates | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | durable admission funnel telemetry |
+| pre-gate-channel-unreachable calls | `NOT_MEASURABLE_OFFLINE` | host-side pre-gate delivery evidence plus PD routing ledger |
+| post-evidence-channel-unreachable calls | `NOT_MEASURABLE_OFFLINE` | host-side post-evidence delivery evidence plus PD routing ledger |
+| failure-evidence-channel-unreachable events | `NOT_MEASURABLE_OFFLINE` | host-side failure-hook delivery evidence plus PD routing ledger |
+| jointly hook-unreachable whole invocations | `NOT_MEASURABLE_OFFLINE` | joint channel-delivery evidence proving every relevant channel missed the same invocation |
+| production pre-gate hook delivery rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate pre-gate hook telemetry |
+| production post-evidence hook delivery rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate post-evidence hook telemetry |
+| production failure-evidence hook delivery rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate failure-hook telemetry |
+| Codex `pre-gate-unrouted + post-tool-evidence-visible` frequency | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | channel-correlated host invocation census |
+| WorkBuddy PostToolUse versus PostToolUseFailure overlap/exclusivity | `UNVERIFIED` / `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | host channel-correlation contract or authorized paired-event census |
+| production pre-gate routing distribution | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | aggregate gate-entry telemetry using pre-gate invocations only |
+| production evidence-capture rate | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | denominator-aware after-hook/failure-hook telemetry using post/failure units only |
+| production non-evaluable/no-target skip rates | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | durable admission funnel telemetry using pre-gate invocations only |
 | production context unavailable/unknown/truncated proportions | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate, non-content metrics |
 | unavailable-context reason distribution by host/reason | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | durable structured context-fault telemetry |
 | production unknown-outcome row proportion by host | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized aggregate outcome telemetry |
@@ -308,11 +349,11 @@ The declared hook-registration surface is broad, but actual delivered hook reach
 | insertion-order inversion frequency | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized occurrence-time/ordering evidence |
 | outcome provenance-strength distribution | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | persisted outcome-provenance classification |
 | production target-attribution distribution by host/class | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | contract extension plus audited production sample |
-| PD ingress/admission failure distribution after hook delivery | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | durable ingress/admission telemetry |
-| production evaluated/matched/wouldBlock funnel | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | aggregate RuleHost execution metrics with correct units |
+| PD ingress/admission failure distribution after hook delivery | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | durable ingress/admission telemetry separated by hook event channel |
+| production evaluated/matched/wouldBlock funnel | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | aggregate RuleHost execution metrics with correct pre-gate and invocation × rule-candidate units |
 | real host block/pause/prevention rate | `UNVERIFIED` / `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | host-specific execution probes or receipts |
 | OpenClaw auto-correct delivery/application/corrected-target accuracy | `UNVERIFIED` / `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | authorized end-to-end host probe plus correction-outcome evidence |
-| Codex non-matcher PreToolUse exposure | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | host invocation census |
+| Codex non-matcher PreToolUse exposure | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | host invocation census correlated with pre/post channel outcomes |
 | WorkBuddy missing/conflicting `call_id` frequency | `NOT_MEASURED_NO_AUTHORIZED_SAMPLE` | aggregate identity-presence/conflict metric |
 | OpenClaw dedupe collapse / redelivery frequency | `NOT_MEASURABLE_OFFLINE` without physical identity | stable host IDs or authorized controlled host experiment |
 | OpenClaw real tool delivery loss before plugin hooks | `NOT_MEASURABLE_OFFLINE` | host-side delivery evidence |
