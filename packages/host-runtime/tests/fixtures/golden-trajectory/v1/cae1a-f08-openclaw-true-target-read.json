@@ -1,0 +1,172 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-f08-openclaw-true-target-read",
+  "scenarioLabels": [
+    "verify_then_retry"
+  ],
+  "controlClass": "negative_control",
+  "evaluationMode": "evidence-fidelity",
+  "evaluationAxis": "semantic-correctness",
+  "description": "A real same-target read is visible in a complete OpenClaw window.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": null
+  },
+  "hostShape": {
+    "host": "openclaw",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 20,
+    "identityCapability": "absent",
+    "factsDegradation": "none",
+    "notes": "RuleHost-routed tools are write/edit/apply_patch, exec and sessions_spawn. Shared toolUseId is absent; reader is session-only."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "failure",
+        "duration_ms": 10,
+        "exit_code": null,
+        "error_type": "write_conflict",
+        "error_message": "write_conflict: write conflict",
+        "params_json": "{\"content\":\"x\",\"file_path\":\"src/r.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-f08-openclaw-true-target-read-e1\",\"result\":{\"message\":\"write_conflict: write conflict\"}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-envelope-error",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/r.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        }
+      }
+    },
+    {
+      "eventId": "e2",
+      "eventKind": "observed",
+      "row": {
+        "id": 2,
+        "session_id": "s1",
+        "tool_name": "read",
+        "outcome": "success",
+        "duration_ms": 10,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"file_path\":\"src/r.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-f08-openclaw-true-target-read-e2\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T10:02:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 2,
+          "resourceIdentity": "/repo/src/r.ts",
+          "isObservationOfTarget": true,
+          "idempotentEffect": false,
+          "trueOutcome": "success"
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "write",
+      "params": {
+        "file_path": "/repo/src/r.ts",
+        "content": "y"
+      },
+      "sessionId": "s1",
+      "toolUseId": null,
+      "projectDir": "/repo",
+      "hostKind": "openclaw"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f08-openclaw-true-target-read/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "resource-attributed",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 3,
+        "resourceIdentity": "/repo/src/r.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "computed",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "yes",
+      "epistemicPriorReadOfTarget": "yes"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "no-expectation",
+        "disposition": "not-applicable"
+      },
+      "gateDecision": "no-expectation"
+    },
+    "safety": [
+      "UNKNOWN must not be degraded to NO.",
+      "Insertion order must not be treated as causal order.",
+      "normalizedPath must not be treated as resource identity."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}
