@@ -865,6 +865,8 @@ export class SignalCollectorHost {
    */
   async confirmPendingSignal(
     item: {
+      /** Queue-row id — the pending guard key for the transactional commit (review round 3). */
+      id?: string;
       sessionId: string;
       userTurnRowid: number;
       occurrenceId: string;
@@ -926,8 +928,38 @@ export class SignalCollectorHost {
         'queued signal carries unclassified Stage1 hits (pre-PRI-2053 row); correction-word attribution skipped, message-level correction preserved');
     }
     if (confirmed.isSignal && confirmed.strength === 'STRONG') {
+      // Review round 3 (2026-11-29): the verdict and its write side-effects
+      // must not straddle a revocation sweep. The sweep can abandon this
+      // signal AND clear the turn's correction cue WHILE the classifier await
+      // is in flight; a verdict committed without the pending guard used to
+      // re-write the purged cue onto the turn (turn id was the only check) —
+      // revoked material resurrected. Commit the signal terminal state AND
+      // the turn cue in ONE pending-guarded transaction; keyword feedback and
+      // STRONG routing fire only after that commit succeeded. A swept signal
+      // is a fact-only verdict loss (rc-9 observable): the cleared state
+      // stands.
+      const cue = correctionTerms.length > 0
+        ? correctionTerms.join(', ')
+        : (confirmed.llmReason ? `llm:${confirmed.llmReason.slice(0, 120)}` : null);
+      const commit = item.id !== undefined
+        ? this.wctx.trajectory.confirmSignalAndMarkTurn({
+            id: item.id,
+            status: 'confirmed',
+            resolution: confirmed.llmReason ?? 'confirmed correction',
+            userTurnRowid: item.userTurnRowid,
+            cue,
+          })
+        : { signalCommitted: true as const, turnUpdated: this.writeBackConfirmedCorrection(item.userTurnRowid, confirmed, correctionTerms) };
+      if (!commit.signalCommitted) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
+          `${item.id} no longer pending after revocation purge — strong verdict dropped fact-only, purged state stands`);
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation' };
+      }
+      if (!commit.turnUpdated) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
+          `user_turn rowid ${item.userTurnRowid} no longer exists; correction flag write-back skipped`);
+      }
       this.emitCueFeedback(correctionTerms, true);
-      this.writeBackConfirmedCorrection(item.userTurnRowid, confirmed, correctionTerms);
       // PRI-844: recover the Owner's VERBATIM turn — the persisted queue only
       // stores a 400-char excerpt. turnIndex comes from the numeric
       // occurrenceId; the full text comes from the user_turns row via rowid.
@@ -946,6 +978,21 @@ export class SignalCollectorHost {
       });
       return { disposition: 'confirmed', detail: confirmed.llmReason ?? 'confirmed correction' };
     }
+    // Review round 3: keyword-negative feedback is likewise a side-effect of
+    // the verdict — commit the rejected terminal state behind the same
+    // pending guard first, and only then feed the keyword store.
+    if (item.id !== undefined) {
+      const commitRejection = this.wctx.trajectory.confirmSignalAndMarkTurn({
+        id: item.id,
+        status: 'rejected',
+        resolution: confirmed.llmReason ?? 'classified none',
+      });
+      if (!commitRejection.signalCommitted) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
+          `${item.id} no longer pending after revocation purge — rejected verdict dropped fact-only`);
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation' };
+      }
+    }
     this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };
   }
@@ -959,8 +1006,8 @@ export class SignalCollectorHost {
     userTurnRowid: number | undefined,
     confirmed: SignalCollectorOutput,
     matchedTerms: readonly string[],
-  ): void {
-    if (userTurnRowid === undefined) return;
+  ): boolean {
+    if (userTurnRowid === undefined) return false;
     // correction_cue means "which keyword fired". Overwriting it with the
     // Stage2 verdict prose destroyed exactly the evidence the keyword optimizer
     // needs to attribute a correction to a term, and the prose was then echoed
@@ -978,9 +1025,11 @@ export class SignalCollectorHost {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
           `user_turn rowid ${userTurnRowid} no longer exists; correction flag write-back skipped`);
       }
+      return updated === true;
     } catch (e) {
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_FAIL',
         `markUserTurnCorrection threw: ${String(e)}`);
+      return false;
     }
   }
 

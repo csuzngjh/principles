@@ -1869,3 +1869,105 @@ describe('SignalCollectorHost · Gate 3 conversation facts', () => {
     expect(queued.assistantTurnCountKnown).toBe(false);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Review round 3 — confirmation verdict vs revocation sweep race (REAL sqlite)
+// ═════════════════════已终止信号不得复活纠正线索
+// ═══════════════════════════════════════════════════════════════════════════════
+
+import { TrajectoryRegistry } from '../../src/core/trajectory.js';
+import { recordConversationIngestionConsent, runSourceRevocationSweep } from '@principles/host-runtime';
+import Database from 'better-sqlite3';
+
+describe('Review r3: confirmPendingSignal verdict must not straddle the revocation sweep', () => {
+  it('strong verdict returning after the sweep drops fact-only — signal stays abandoned, turn cue stays cleared', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sig-race-'));
+    try {
+      const trajectory = TrajectoryRegistry.get(workspaceDir);
+      // Seed through the REAL production APIs (real sqlite, real pending guard).
+      const rowid = trajectory.recordUserTurn({
+        sessionId: 'sess-race',
+        turnIndex: 1,
+        rawText: '这个不对，请按我说的改',
+        correctionDetected: true,
+        correctionCue: '不对',
+        referencesAssistantTurnId: null,
+      });
+      trajectory.enqueueSignalConfirmation({
+        sessionId: 'sess-race',
+        userTurnRowid: rowid,
+        occurrenceId: '1',
+        excerpt: '这个不对，请按我说的改',
+        terms: ['不对'],
+        suggestedType: 'correction',
+        createdAt: new Date().toISOString(),
+        referencesAssistantTurnId: null,
+        priorAssistantTurnCount: 0,
+        assistantTurnCountKnown: true,
+        recentAssistantTurns: [],
+        snapshotCapturedAt: new Date().toISOString(),
+        contextVersion: 'stage2-snapshot-v1',
+      });
+      const queued = trajectory.listPendingSignalConfirmations(10);
+      expect(queued).toHaveLength(1);
+      const id = queued[0]!.id;
+
+      // Controllable classifier: the model await is suspended by hand (the
+      // review's prescribed pause → revoke → verdict sequence).
+      let release!: (verdict: { is_feedback: boolean; type: string; confidence: number; reason: string }) => void;
+      const gate = new Promise<{ is_feedback: boolean; type: string; confidence: number; reason: string }>((resolve) => {
+        release = resolve;
+      });
+      const classifier = vi.fn(() => gate);
+
+      const wctx = {
+        workspaceDir,
+        stateDir: path.join(workspaceDir, '.state'),
+        trajectory,
+      };
+      const host = makeHost(wctx as unknown as ReturnType<typeof makeMockWctx>, { keywordStore: testStore, config: testConfig });
+
+      const pending = host.confirmPendingSignal({
+        id,
+        sessionId: 'sess-race',
+        userTurnRowid: rowid,
+        occurrenceId: '1',
+        excerpt: '这个不对，请按我说的改',
+        terms: ['不对'],
+        termsVerified: true,
+      }, classifier);
+
+      // The Owner revokes WHILE the model wait is in flight.
+      recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+        decision: 'revoked', decidedVia: 'owner_directive', disclosureVersion: 'test-race', evidenceRef: 'race-test',
+      });
+      await runSourceRevocationSweep({ workspaceDir, apply: true });
+
+      const turnAfterSweep = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true })
+        .prepare('SELECT correction_cue FROM user_turns WHERE id = ?').get(rowid) as { correction_cue: string | null };
+      expect(turnAfterSweep.correction_cue).toBeNull();
+
+      // The model then returns a STRONG correction verdict.
+      release({ is_feedback: true, type: 'correction', confidence: 0.9, reason: '确认是纠正' });
+      const result = await pending;
+
+      // Fact-only loss: no 'confirmed' disposition, no routing, no feedback.
+      expect(result.disposition).toBe('rejected');
+      expect(result.detail).toBe('signal_no_longer_pending_after_revocation');
+      expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+
+      // The sweep's cleared state STANDS: signal abandoned (never confirmed),
+      // turn cue stays cleared (never resurrected).
+      const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+      const signal = db.prepare('SELECT status, resolution FROM signal_confirmations WHERE id = ?').get(id) as { status: string; resolution: string | null };
+      expect(signal.status).toBe('abandoned');
+      expect(signal.resolution).toBe('source_revoked');
+      const turn = db.prepare('SELECT correction_cue FROM user_turns WHERE id = ?').get(rowid) as { correction_cue: string | null };
+      expect(turn.correction_cue).toBeNull();
+      db.close();
+      TrajectoryRegistry.dispose(workspaceDir);
+    } finally {
+      safeRmDir(workspaceDir);
+    }
+  }, 30_000);
+});

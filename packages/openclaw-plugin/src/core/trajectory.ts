@@ -1490,6 +1490,51 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Review round 3 (2026-11-29): the model verdict and its write side-effects
+   * must land ATOMICALLY behind the pending guard. Previously
+   * markSignalConfirmationResult and markUserTurnCorrection were two separate
+   * writes: a revocation sweep running between the batch reader's fetch and
+   * the model's return abandoned the signal and cleared the turn's correction
+   * cue — and the still-in-flight verdict then re-wrote the cue onto the
+   * purged turn (only the turn id was checked), resurrecting revoked material
+   * while the signal stayed abandoned. This transaction checks the pending
+   * guard and commits BOTH the signal terminal state AND the turn cue
+   * correction in one commit; when the signal is no longer pending (swept),
+   * NOTHING is written — the caller drops the verdict as a fact-only loss
+   * (rc-9) and the sweep's cleared state stands.
+   */
+  confirmSignalAndMarkTurn(input: {
+    id: string;
+    status: Exclude<SignalConfirmationStatus, 'pending'>;
+    resolution: string;
+    userTurnRowid?: number;
+    cue?: string | null;
+  }): { signalCommitted: boolean; turnUpdated: boolean } {
+    return this.withWrite(() => {
+      const signal = this.db.prepare(`
+        UPDATE signal_confirmations
+        SET status = ?, resolved_at = ?, resolution = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(input.status, nowIso(), input.resolution.slice(0, 500), input.id);
+      const signalCommitted = Number(signal.changes) > 0;
+      if (!signalCommitted) {
+        // The sweep already terminated this signal — do not touch the turn
+        // either; the purged state must win.
+        return { signalCommitted: false, turnUpdated: false };
+      }
+      if (input.userTurnRowid === undefined) {
+        return { signalCommitted: true, turnUpdated: false };
+      }
+      const turn = this.db.prepare(`
+        UPDATE user_turns
+        SET correction_detected = 1, correction_cue = ?
+        WHERE id = ?
+      `).run(input.cue ?? null, input.userTurnRowid);
+      return { signalCommitted: true, turnUpdated: Number(turn.changes) > 0 };
+    });
+  }
+
+  /**
    * Export correction samples to JSONL file.
    *
    * Retention contract (SPEC-PD-TR-001 §1/§5): `correction_samples` is never

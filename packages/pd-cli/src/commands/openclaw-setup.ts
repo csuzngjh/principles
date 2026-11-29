@@ -139,8 +139,16 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
     assertExperimentPathInsideRoot(workspace, 'pd openclaw setup');
   } catch (error) {
     const detail = String(error instanceof Error ? error.message : error);
-    console.error(`pd openclaw setup FAILED: workspace resolution failed: ${detail}`);
-    console.error('  next: pass -w <workspace> explicitly, or set PD_WORKSPACE_DIR.');
+    // Review round 3: an invalid experiment ROOT is not a workspace problem —
+    // telling the operator to "pass -w" would just be refused again by the
+    // same guard. Route the remedy to the actual parameter.
+    const isInvalidExperimentRoot = detail.includes('PD_EXPERIMENT_ROOT') && detail.includes('absolute');
+    const reasonSlug = isInvalidExperimentRoot ? 'experiment_root_invalid' : 'workspace_unresolvable';
+    const nextAction = isInvalidExperimentRoot
+      ? 'Set PD_EXPERIMENT_ROOT to an ABSOLUTE experiment root path, or unset it for a production run.'
+      : 'Pass -w <workspace> explicitly, or set PD_WORKSPACE_DIR.';
+    console.error(`pd openclaw setup FAILED: ${reasonSlug}: ${detail}`);
+    console.error(`  next: ${nextAction}`);
     // F7 (2026-11-29 review): under --json even a workspace-resolution
     // failure emits exactly one machine-readable degraded report (cli-1/cli-6)
     // — prose-only stderr leaves stdout empty.
@@ -151,8 +159,8 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
         disclosureVersion: OPENCLAW_INGESTION_DISCLOSURE_VERSION,
         hostFlag: readHostFlagState(),
         warnings: [],
-        reason: 'workspace_unresolvable: ' + detail,
-        nextAction: 'Pass -w <workspace> explicitly, or set PD_WORKSPACE_DIR.',
+        reason: reasonSlug + ': ' + detail,
+        nextAction,
       } satisfies OpenclawSetupReport));
     }
     process.exitCode = 1;

@@ -375,4 +375,26 @@ describe('pd openclaw setup workspace resolution + degraded sweep (F2/F7/F14)', 
       if (prevPd !== undefined) process.env.PD_WORKSPACE_DIR = prevPd;
     }
   });
+
+  it('review r3: an invalid (relative) PD_EXPERIMENT_ROOT routes the remedy to the env, not to -w', async () => {
+    const { ws, configPath } = makeSandbox('decline-invalid-experiment-root');
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    process.env.PD_EXPERIMENT_ROOT = 'relative/not/absolute';
+    try {
+      const { json } = await run({ workspace: ws, decline: true, json: true });
+      expect(json.length).toBe(1);
+      const report = json[0] as { status: string; reason?: string; nextAction?: string };
+      expect(report.status).toBe('degraded');
+      // cli-6: the remedy names the ACTUAL broken parameter — a "-w" hint
+      // would be refused again by the same guard on retry.
+      expect(String(report.reason)).toContain('experiment_root_invalid');
+      expect(String(report.nextAction)).toContain('PD_EXPERIMENT_ROOT');
+      expect(String(report.nextAction)).toContain('ABSOLUTE');
+      expect(String(report.nextAction)).not.toContain('Pass -w');
+      expect(readLedger(ws)).toBeNull();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      delete process.env.PD_EXPERIMENT_ROOT;
+    }
+  });
 });

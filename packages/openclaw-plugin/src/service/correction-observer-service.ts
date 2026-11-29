@@ -127,6 +127,10 @@ export async function batchConfirmPendingSignals(
         try {
             const result = await host.confirmPendingSignal(
                 {
+                    // Review round 3: the queue-row id enables the transactional
+                    // pending-guarded commit inside the host — verdict and
+                    // turn write-back must not straddle a revocation sweep.
+                    id: item.id,
                     sessionId: item.sessionId,
                     userTurnRowid: item.userTurnRowid,
                     occurrenceId: item.occurrenceId,
