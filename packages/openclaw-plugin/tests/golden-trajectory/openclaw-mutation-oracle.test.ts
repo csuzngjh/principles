@@ -132,9 +132,18 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
     const summary = summarize(results);
     const HOLDOUT_RESULTS_PATH = path.join(SPEC_DIR, '../results/holdout-evaluation.json');
     if (process.env[SNAPSHOT_ENV] === '1') {
-      const existing = fs.existsSync(HOLDOUT_RESULTS_PATH)
-        ? JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'))
-        : { frozenHeadSha: freeze.headSha, portions: [] };
+      // Read-first instead of existsSync-then-read: a single open avoids the
+      // TOCTOU window CodeQL flags (js/file-system-race); ENOENT is the
+      // expected no-prior-results case.
+      const readExisting = (): any => {
+        try {
+          return JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
+        } catch (error: any) {
+          if (error?.code === 'ENOENT') return { frozenHeadSha: freeze.headSha, portions: [] };
+          throw error;
+        }
+      };
+      const existing = readExisting();
       existing.frozenHeadSha = freeze.headSha;
       existing.portions = [...(existing.portions ?? []).filter((portion: any) => portion.boundary !== 'openclaw-plugin'), { boundary: 'openclaw-plugin', frozenAt: new Date().toISOString(), frozenHeadSha: freeze.headSha, summary, results }];
       fs.mkdirSync(path.dirname(HOLDOUT_RESULTS_PATH), { recursive: true });

@@ -213,9 +213,18 @@ describe('PRI-1313 holdout gate', () => {
     if (process.env[SNAPSHOT_ENV] === '1') {
       fs.mkdirSync(RESULTS_DIR, { recursive: true });
       const hostPortion = { frozenAt: new Date().toISOString(), frozenHeadSha: freeze.headSha, summary, results };
-      const existing = fs.existsSync(HOLDOUT_RESULTS_PATH)
-        ? JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'))
-        : { frozenHeadSha: freeze.headSha, portions: [] };
+      // Read-first instead of existsSync-then-read: a single open avoids the
+      // TOCTOU window CodeQL flags (js/file-system-race); ENOENT is the
+      // expected no-prior-results case.
+      const readExisting = (): any => {
+        try {
+          return JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
+        } catch (error: any) {
+          if (error?.code === 'ENOENT') return { frozenHeadSha: freeze.headSha, portions: [] };
+          throw error;
+        }
+      };
+      const existing = readExisting();
       existing.frozenHeadSha = freeze.headSha;
       existing.portions = [...(existing.portions ?? []).filter((portion: any) => portion.boundary !== 'host-runtime'), { boundary: 'host-runtime', ...hostPortion }];
       fs.writeFileSync(HOLDOUT_RESULTS_PATH, JSON.stringify(existing, null, 2) + '\n');
