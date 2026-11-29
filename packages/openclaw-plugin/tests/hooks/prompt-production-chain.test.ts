@@ -36,6 +36,13 @@ const trajectoryControl = vi.hoisted(() => ({
   mode: 'real' as 'real' | 'fail_write',
 }));
 
+// Fix-A (P0 consent re-audit): this file drives the REAL detectSync path, so
+// the capture authority must read as granted for the STRONG routing under
+// test to fire (fail-closed default would fact-only the turn silently).
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => ({ authorized: true })),
+}));
+
 vi.mock('../../src/core/event-log.js', () => {
   // ONE shared capture instance — every EventLogService.get() returns the same
   // object so tests can assert on exactly what the production chain emitted.

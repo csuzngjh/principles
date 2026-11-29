@@ -114,6 +114,17 @@ const DEFAULT_TIMEOUT_MS = 300_000;
  *  Shared with pd-cli diagnose command. */
 export const SPLIT_PIPELINE_TOTAL_TIMEOUT_MS = 3_600_000;
 
+/**
+ * R2 (2026-11-29, real-pipeline acceptance): the router stage's own budget is
+ * this multiple of the root-cause/distiller stage budget. Evidence: the
+ * router's RAW OUTPUT CONTRACT verbatim-reproduces Stage A rootCause+evidence
+ * plus Stage B confidence (≈1.2-1.4× a root-cause payload); on the acceptance
+ * endpoint (3.5-4.7 chars/s) that is deterministically over 1× — diag_router
+ * attempt 1 timed out at its FULL budget while rootcause succeeded in 451s.
+ * 1.5× gives ≈900s at the production-default 600s stage budget.
+ */
+export const DIAG_ROUTER_STAGE_TIMEOUT_MULTIPLIER = 1.5;
+
 /** Resolved runtime configuration from funnel policy. */
 /**
  * ADR-0029: 'pi-ai' is the only kind PD can build a bridge for. The field stays
@@ -927,12 +938,23 @@ export async function createDiagnosticianRunnerBundle(
     }
 
     // SPEC-PD-PIPELINE-RELIABILITY-AND-EFFICIENCY-001 §5.1: resolve the timing
-    // contract ONCE and hand it to every stage. Parent budget = 3× stage —
-    // identical to the previous factory formula and to the SplitDiagnostician
-    // runner's own default derivation the CLIs relied on.
+    // contract ONCE and hand it to every stage.
+    //
+    // R2 (2026-11-29, real-pipeline acceptance): the router stage carries a
+    // LARGER own budget than root-cause/distillation. Its RAW OUTPUT CONTRACT
+    // makes it verbatim-reproduce Stage A's rootCause + evidence array plus
+    // Stage B's confidence before its own recommendations — measured on the
+    // acceptance endpoint at 3.5-4.7 chars/s that is 1.2-1.4× a root-cause
+    // output, i.e. deterministic under-budgeting at 1× (diag_router attempt
+    // 1 timed out at the full 600s while rootcause succeeded in 451s). The
+    // multiplier is evidence-derived, not a guess; the parent budget becomes
+    // the SUM of the stage needs (2×stage + 1.5×stage) instead of the old
+    // flat 3× so "any stage failed once" no longer guarantees a router
+    // starved of parent budget.
+    const routerStageTimeoutMs = Math.round(options.stageTimeoutMs * DIAG_ROUTER_STAGE_TIMEOUT_MULTIPLIER);
     const executionTiming = resolveExecutionTiming({
       stageTimeoutMs: options.stageTimeoutMs,
-      parentBudgetMs: options.stageTimeoutMs * 3,
+      parentBudgetMs: options.stageTimeoutMs * 2 + routerStageTimeoutMs,
     });
     const stageRunnerOptions = {
       owner: options.owner,
@@ -942,6 +964,10 @@ export async function createDiagnosticianRunnerBundle(
       timeoutMs: executionTiming.stageTimeoutMs,
       leaseTtlMs: executionTiming.leaseTtlMs,
       heartbeatIntervalMs: executionTiming.heartbeatIntervalMs,
+    };
+    const routerRunnerOptions = {
+      ...stageRunnerOptions,
+      timeoutMs: routerStageTimeoutMs,
     };
     const runnerEventEmitter = options.telemetrySink ?? storeEmitter;
 
@@ -964,7 +990,7 @@ export async function createDiagnosticianRunnerBundle(
           : { readTrustedPrinciples: () => ({ status: 'unavailable' as const, reason: 'source_not_configured' as const }) },
         sourceMaterialAuthorization: options.sourceMaterialAuthorization,
       },
-      stageRunnerOptions,
+      routerRunnerOptions,
     );
 
     const runner: DiagnosticianRunnerLike = new SplitDiagnosticianRunner({

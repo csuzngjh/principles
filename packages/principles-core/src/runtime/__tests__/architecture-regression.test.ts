@@ -260,6 +260,12 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   // the declaration is a host fact the Gateway refreshes on every start,
   // consumed by the Service-Host-driven openclaw worker).
   'openclaw-tool-declaration.ts',
+  // P0 consent re-audit (Fix-A, 2026-11-29): plugin I/O boundary — reads the
+  // workspace consent ledger via @principles/host-runtime
+  // readSourceMaterialAuthorization plus the plugin host-config flag via
+  // config-health; the ONE fail-closed conversation-capture authority shared
+  // by every OpenClaw capture surface.
+  'conversation-capture-auth.ts',
   'schema/schema-definitions.ts',
   'path-resolver.ts',
   'init.ts',
@@ -559,7 +565,10 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // PainToPrincipleService factory shared by the pain hook and the /pd pain
     // command (plugin I/O boundary binding WorkspaceContext + plugin config
     // loader to the shared host collaborator assembly).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(100);
+    // P0 consent re-audit (Fix-A, 2026-11-29): Added conversation-capture-auth.ts
+    // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
+    // boundary (consent ledger read via host-runtime + host-config flag read).
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(101);
   });
 });
 

@@ -169,7 +169,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
     });
 
     // 写入前: 不含 learned 词
-    host.detectSync('这个做法有大问题吗', 'sess-j3', 'user');
+    host.detectSync('这个做法有大问题吗', 'sess-j3', 'user', { captureAuthorized: true });
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(
       expect.objectContaining({ correctionDetected: false, correctionCue: null }),
     );
@@ -180,7 +180,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
     ]));
 
     // 同一 host 实例(无重启/无重建): 下一次消息,production detector 消费该词
-    host.detectSync('这个做法有大问题', 'sess-j3', 'user');
+    host.detectSync('这个做法有大问题', 'sess-j3', 'user', { captureAuthorized: true });
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(
       expect.objectContaining({ correctionCue: '大问题' }),
     );
@@ -203,7 +203,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: null,  // LLM 不可用 — 确定性面单独接受检验
     });
 
-    host.detectSync('这里有个大问题需要讨论', 'sess-fp1', 'user');
+    host.detectSync('这里有个大问题需要讨论', 'sess-fp1', 'user', { captureAuthorized: true });
     await flushAsync();
 
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(
@@ -228,7 +228,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: classifier,
     });
 
-    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user');
+    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user', { captureAuthorized: true });
     await flushAsync();
 
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1); // LLM 确认后 STRONG
@@ -247,7 +247,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: null,
     });
 
-    host.detectSync('你完全弄反了,停下来', 'sess-j3c', 'user');
+    host.detectSync('你完全弄反了,停下来', 'sess-j3c', 'user', { captureAuthorized: true });
     await flushAsync();
 
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(
@@ -269,7 +269,7 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: null,
     });
 
-    host.detectSync('可能不太对,但我说不好', 'sess-j3c', 'user');
+    host.detectSync('可能不太对,但我说不好', 'sess-j3c', 'user', { captureAuthorized: true });
     await flushAsync();
 
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(

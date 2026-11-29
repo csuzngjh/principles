@@ -27,6 +27,7 @@ import {
   type SignalCollectorOutput,
   type Stage2ConversationContext,
 } from '@principles/core/runtime';
+import { isConversationCaptureAuthorized } from './conversation-capture-auth.js';
 import {
   GOVERNANCE_STRONG_PAIN_SCORE,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
@@ -148,6 +149,11 @@ interface PendingSignal {
    * confirmation enqueue — must use THIS object, never a re-read.
    */
   stage2Context: Stage2ConversationContext;
+  /**
+   * F11: caller's plugin entry snapshot — enables the LIVE capture-authority
+   * re-check at the excerpt write point (see queueUnconfirmedForBatch).
+   */
+  pluginEntry?: unknown;
 }
 
 /**
@@ -274,13 +280,43 @@ export class SignalCollectorHost {
     userMessage: string,
     sessionId: string,
     trigger: string,
-    options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string },
+    options?: {
+      referencesAssistantTurnId?: number | null;
+      turnIndex?: number;
+      idempotencyKey?: string;
+      /**
+       * Fix-A (P0 consent re-audit 2026-11-29): conversation-capture
+       * authorization, resolved by the caller via
+       * core/conversation-capture-auth.ts (host flag true AND consent ledger
+       * granted). When false, this method persists a FACT-ONLY user_turns row
+       * (empty body, no cues, no detection, no LLM routing) so the PRI-1137
+       * round-identity machinery keeps working while ZERO body text or
+       * body-derived fields persist. Callers that do not pass the flag are
+       * treated as UNAUTHORIZED (fail-closed).
+       */
+      captureAuthorized?: boolean;
+      /** Structured denial reason for the fact-only observability line. */
+      captureDenyReason?: string;
+      /**
+       * F11 (2026-11-29 review): the caller's plugin entry (full entry incl.
+       * hooks config). Carried on the pending signal so the batch-confirmation
+       * enqueue — the FINAL write point of the async classification window —
+       * can re-verify authorization against the LIVE ledger before persisting
+       * the ≤400-char excerpt. Absent = treated as unauthorized there.
+       */
+      pluginEntry?: unknown;
+    },
   ): SignalSyncOutcome {
     // 1. trigger 门控:仅处理真实用户交互(user/api/undefined)。
     //    与 prompt.ts 共享 isUserInteractionTrigger,避免两处门控不一致导致
     //    api/undefined 触发的纠正信号在 detectSync 内部被静默丢弃。
     if (!isUserInteractionTrigger(trigger)) {
       return { status: 'not_user_interaction' };
+    }
+
+    // 1b. Fix-A: unauthorized capture → fact-only row (body never persists).
+    if (options?.captureAuthorized === false || options?.captureAuthorized === undefined) {
+      return this.persistFactOnlyTurn(userMessage, sessionId, options);
     }
 
     // 2. Stage1 关键词快扫 (同步,零成本)。The first invocation snapshots
@@ -388,6 +424,7 @@ export class SignalCollectorHost {
         userTurnRowid,
         turnIndex: options?.turnIndex,
         referencesAssistantTurnId: options?.referencesAssistantTurnId ?? undefined,
+        pluginEntry: options?.pluginEntry,
         // SPEC §6.3: capture the facts HERE — on the synchronous detect stack,
         // before the classifier await and before the assistant replies — and
         // build it exactly once for every downstream consumer.
@@ -401,6 +438,76 @@ export class SignalCollectorHost {
       void this.detectAsyncAndRoute(pending);
     }
     return persistence;
+  }
+
+  /**
+   * Fix-A fact-only path: persist a user_turns row with EMPTY body and no
+   * body-derived fields, keeping the round-identity/ordinal machinery alive
+   * (PRI-1137) while honoring the fail-closed consent rule. Idempotency is
+   * preserved on the same key so replays do not multiply rows.
+   */
+  private persistFactOnlyTurn(
+    userMessage: string,
+    sessionId: string,
+    options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string; captureDenyReason?: string },
+  ): SignalSyncOutcome {
+    const idempotencyKey = options?.idempotencyKey;
+    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
+    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
+    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
+      const reason = 'run_id_reused_with_different_message';
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
+      return { status: 'user_turn_persist_failed', reason };
+    }
+    if (cachedRun?.userTurnRowid !== undefined) {
+      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
+    }
+    const turnInput: TrajectoryUserTurnInput = {
+      sessionId,
+      turnIndex: options?.turnIndex ?? Date.now(),
+      rawText: '',
+      correctionDetected: false,
+      correctionCue: null,
+      referencesAssistantTurnId: options?.referencesAssistantTurnId ?? null,
+    };
+    try {
+      const rowid = this.wctx.trajectory?.recordUserTurn?.(turnInput);
+      if (typeof rowid === 'number' && Number.isInteger(rowid)) {
+        if (idempotencyKey) {
+          this.processedRuns.set(idempotencyKey, {
+            userMessageDigest,
+            // A fact-only run has no classification output; a zero output
+            // keeps the ProcessedSignalRun shape without ever carrying body.
+            output: {
+              isSignal: false,
+              type: null,
+              strength: null,
+              matchedTerms: [],
+              matchedPrecision: null,
+              detectionSource: 'none',
+              needsLlmConfirmation: false,
+              evidence: { excerpt: '', detectedAt: new Date().toISOString() },
+            },
+            occurrenceId: `fact-only:${rowid}`,
+            userTurnRowid: rowid,
+          });
+          if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
+            const oldestKey = this.processedRuns.keys().next().value;
+            if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
+          }
+        }
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CAPTURE_FACT_ONLY', JSON.stringify({
+          reason: options?.captureDenyReason ?? 'capture_unauthorized',
+          sessionId,
+          userTurnRowid: rowid,
+        }));
+        return { status: 'user_turn_persisted', userTurnRowid: rowid };
+      }
+      return { status: 'user_turn_persist_failed', reason: 'trajectory_writer_unavailable' };
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_TRAJECTORY_FAIL', `fact-only recordUserTurn threw: ${String(e)}`);
+      return { status: 'user_turn_persist_failed', reason: `record_user_turn_threw: ${String(e)}` };
+    }
   }
 
   /**
@@ -563,6 +670,17 @@ export class SignalCollectorHost {
       // 没有 writer 时静默"入队"会让日志与事实不符（rc-9）。
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_confirmation_writer');
+      return;
+    }
+    // F11 (2026-11-29 review): this enqueue persists a ≤400-char body excerpt
+    // — the FINAL write point of the async classification window. The
+    // detection-time captureAuthorized flag was a snapshot; re-verify against
+    // the LIVE authority so a consent revocation during the window cannot
+    // produce new body rows (directive §五A3). Absent pluginEntry = denied.
+    const liveAuth = isConversationCaptureAuthorized(this.wctx.workspaceDir, pending.pluginEntry);
+    if (!liveAuth.authorized) {
+      this.countStage2Dropped();
+      this.logConfirmationNotQueued(reason, `capture_not_authorized:${liveAuth.reason}`);
       return;
     }
     // PRI-2053: 归因必须在 Stage1 快照仍有效的此刻完成——批量恢复时 terms_json
@@ -747,6 +865,8 @@ export class SignalCollectorHost {
    */
   async confirmPendingSignal(
     item: {
+      /** Queue-row id — the pending guard key for the transactional commit (review round 3). */
+      id?: string;
       sessionId: string;
       userTurnRowid: number;
       occurrenceId: string;
@@ -765,7 +885,7 @@ export class SignalCollectorHost {
       contextSnapshot?: Stage2ConversationContext;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed'; detail: string }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed'; detail: string; terminalCommitted?: boolean }> {
     // B-class authorization (SPEC §9.6): batch confirmation is the same
     // automatic-submission path — no LLM call while unauthorized; the item
     // stays pending (failed ⇒ retryable) so a later authorization can still
@@ -808,8 +928,40 @@ export class SignalCollectorHost {
         'queued signal carries unclassified Stage1 hits (pre-PRI-2053 row); correction-word attribution skipped, message-level correction preserved');
     }
     if (confirmed.isSignal && confirmed.strength === 'STRONG') {
+      // Review round 3 (2026-11-29): the verdict and its write side-effects
+      // must not straddle a revocation sweep. The sweep can abandon this
+      // signal AND clear the turn's correction cue WHILE the classifier await
+      // is in flight; a verdict committed without the pending guard used to
+      // re-write the purged cue onto the turn (turn id was the only check) —
+      // revoked material resurrected. Commit the signal terminal state AND
+      // the turn cue in ONE pending-guarded transaction; keyword feedback and
+      // STRONG routing fire only after that commit succeeded. A swept signal
+      // is a fact-only verdict loss (rc-9 observable): the cleared state
+      // stands.
+      const cue = correctionTerms.length > 0
+        ? correctionTerms.join(', ')
+        : (confirmed.llmReason ? `llm:${confirmed.llmReason.slice(0, 120)}` : null);
+      const commit = item.id !== undefined
+        ? this.wctx.trajectory.confirmSignalAndMarkTurn({
+            id: item.id,
+            status: 'confirmed',
+            resolution: confirmed.llmReason ?? 'confirmed correction',
+            userTurnRowid: item.userTurnRowid,
+            cue,
+          })
+        : { signalCommitted: true as const, turnUpdated: this.writeBackConfirmedCorrection(item.userTurnRowid, confirmed, correctionTerms) };
+      if (!commit.signalCommitted) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
+          `${item.id} no longer pending after revocation purge — strong verdict dropped fact-only, purged state stands`);
+        // terminalCommitted: the sweep owns the terminal state now — the
+        // observer must not take the write lock for a guaranteed no-op.
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
+      }
+      if (!commit.turnUpdated) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
+          `user_turn rowid ${item.userTurnRowid} no longer exists; correction flag write-back skipped`);
+      }
       this.emitCueFeedback(correctionTerms, true);
-      this.writeBackConfirmedCorrection(item.userTurnRowid, confirmed, correctionTerms);
       // PRI-844: recover the Owner's VERBATIM turn — the persisted queue only
       // stores a 400-char excerpt. turnIndex comes from the numeric
       // occurrenceId; the full text comes from the user_turns row via rowid.
@@ -826,7 +978,34 @@ export class SignalCollectorHost {
         referencesAssistantTurnId: storedTurn?.referencesAssistantTurnId ?? undefined,
         occurredAt: storedTurn?.occurredAt,
       });
-      return { disposition: 'confirmed', detail: confirmed.llmReason ?? 'confirmed correction' };
+      // Review round 4: the terminal state is ALREADY committed inside the
+      // transaction above — tell the observer so it skips its (pending-guarded
+      // but lock-taking) duplicate write.
+      return { disposition: 'confirmed', detail: confirmed.llmReason ?? 'confirmed correction', terminalCommitted: item.id !== undefined };
+    }
+    // Review round 3: keyword-negative feedback is likewise a side-effect of
+    // the verdict — commit the rejected terminal state behind the same
+    // pending guard first, and only then feed the keyword store.
+    if (item.id !== undefined) {
+      const commitRejection = this.wctx.trajectory.confirmSignalAndMarkTurn({
+        id: item.id,
+        status: 'rejected',
+        resolution: confirmed.llmReason ?? 'classified none',
+      });
+      if (!commitRejection.signalCommitted) {
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
+          `${item.id} no longer pending after revocation purge — rejected verdict dropped fact-only`);
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
+      }
+      // See round 4 note above: the terminal state is already committed.
+      // Review round 5: the FALSE-POSITIVE feedback must still fire — the
+      // early return here used to skip it, so a batch-rejected signal with
+      // verified keywords never reached recordFalsePositive and the keyword
+      // kept its stale FP count/weight forever (the row never re-enters the
+      // queue). The commit FAILURE (lost-race) branch above stays
+      // feedback-free: purged material must not feed keyword statistics.
+      this.emitCueFeedback(correctionTerms, false);
+      return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
     this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };
@@ -841,8 +1020,8 @@ export class SignalCollectorHost {
     userTurnRowid: number | undefined,
     confirmed: SignalCollectorOutput,
     matchedTerms: readonly string[],
-  ): void {
-    if (userTurnRowid === undefined) return;
+  ): boolean {
+    if (userTurnRowid === undefined) return false;
     // correction_cue means "which keyword fired". Overwriting it with the
     // Stage2 verdict prose destroyed exactly the evidence the keyword optimizer
     // needs to attribute a correction to a term, and the prose was then echoed
@@ -860,9 +1039,11 @@ export class SignalCollectorHost {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
           `user_turn rowid ${userTurnRowid} no longer exists; correction flag write-back skipped`);
       }
+      return updated === true;
     } catch (e) {
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_FAIL',
         `markUserTurnCorrection threw: ${String(e)}`);
+      return false;
     }
   }
 

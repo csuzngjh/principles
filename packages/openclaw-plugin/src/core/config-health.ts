@@ -9,7 +9,8 @@
  * Extracted from index.ts to avoid circular imports when trajectory-collector.ts
  * needs to check conversation access state (PRI-346).
  */
-import { chmodSync, closeSync, existsSync, lstatSync, openSync, renameSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, existsSync, lstatSync, openSync, realpathSync, renameSync, statSync, writeFileSync } from 'fs';
+import * as path from 'path';
 import { homedir } from 'os';
 import { withLock } from '../utils/file-lock.js';
 import { resolveOpenClawConfigPath } from '@principles/install-layout';
@@ -81,9 +82,54 @@ export function checkConversationAccessConfig(pluginConfig: unknown): Conversati
 
 const PLUGIN_ID = 'principles-disciple';
 
+/**
+ * Fix-D (P0 consent re-audit 2026-11-29): an ISOLATED process must never
+ * write (or read authorization from) the PRODUCTION host config. When
+ * PD_EXPERIMENT_ROOT is set, the resolved OpenClaw config path is valid only
+ * if it lives INSIDE that root; otherwise the resolution is refused outright
+ * (null), which fail-closes both consumers:
+ *   - ensureConversationAccessInConfig() refuses to write;
+ *   - shouldBlockOpenClawConversationReads() blocks.
+ * This mirrors pd-home.ts's experiment containment contract on the host-config
+ * side, which previously ignored PD_EXPERIMENT_ROOT entirely.
+ */
+function resolvedPathEscapesExperimentRoot(resolvedPath: string): boolean {
+  const raw = process.env.PD_EXPERIMENT_ROOT?.trim();
+  if (!raw) return false;
+  let root: string;
+  try {
+    root = realpathSync(raw);
+  } catch {
+    // A non-existent experiment root is itself an isolation violation.
+    return true;
+  }
+  // F9 (2026-11-29 review): the candidate must go through the SAME realpath
+  // as the root. A symlinked parent directory (or a symlinked config file)
+  // inside the root could otherwise point at the production config while its
+  // unresolved path looks contained. An existing file resolves through its
+  // own symlink chain; a not-yet-created file resolves through its directory;
+  // an unresolvable path is containment-unverifiable → fail-closed.
+  let candidatePath: string;
+  try {
+    candidatePath = realpathSync(resolvedPath);
+  } catch {
+    try {
+      candidatePath = realpathSync(path.dirname(path.resolve(resolvedPath)));
+    } catch {
+      return true;
+    }
+  }
+  // F10: segment-aware escape check — a legal directory literally named
+  // "..config" (rel === "..config", no separator) is NOT a parent escape.
+  const rel = path.relative(root, candidatePath);
+  return rel === '' ? false : rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
 function getOpenClawConfigPath(): string | null {
   const resolved = resolveOpenClawConfigPath(process.env, homedir());
-  return resolved.ok ? resolved.path : null;
+  if (!resolved.ok) return null;
+  if (resolvedPathEscapesExperimentRoot(resolved.path)) return null;
+  return resolved.path;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

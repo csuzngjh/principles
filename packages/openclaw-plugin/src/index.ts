@@ -21,9 +21,14 @@ import { loadFeatureFlagFromConfig } from './core/pd-config-loader.js';
 import { ensureMcpBinding, invalidateMcpBinding } from './core/mcp-binding.js';
 import { scheduleTelemetryExportForWorkspace } from './core/product-telemetry-trigger.js';
 import { scheduleTrajectoryRetentionForWorkspace } from './core/trajectory-retention-trigger.js';
-import { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut } from './core/config-health.js';
+import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAccessOptOut } from './core/config-health.js';
 export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut } from './core/config-health.js';
+export { shouldBlockOpenClawConversationReads } from './core/config-health.js';
 export type { ConversationAccessCheckResult } from './core/config-health.js';
+// Review round 2 (2026-11-29): pd-cli's `pd openclaw setup` must enforce the
+// SAME experiment containment as the plugin hooks — the guard authority lives
+// here, so it is re-exported rather than reimplemented (no second truth).
+export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
 import { getCommandDescription } from './i18n/commands.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
@@ -71,14 +76,13 @@ import { isMinimalTrigger } from '@principles/core/prompt-builder';
 // Track started workspaces — one-time init per workspace
 const startedWorkspaces = new Set<string>();
 
-// PRI-343: Module-level auto-fix for allowConversationAccess.
-// Runs IMMEDIATELY when this bundle is imported (before register() is called).
-// Uses file locking to prevent race conditions with concurrent writers.
-try {
-  ensureConversationAccessInConfig();
-} catch {
-  // Best-effort — register() will retry with logging.
-}
+// PRI-343 remediation (P0 consent re-audit 2026-11-29): the module-level
+// allowConversationAccess auto-grant is REMOVED. An ABSENT flag is not
+// authorization — silently writing `true` into the host config at import time
+// enabled conversation capture without an Owner decision (audit finding F2).
+// The health check below reports the missing flag with fix guidance instead;
+// `ensureConversationAccessInConfig` stays exported for tooling/tests but is
+// no longer called from any production path.
 
 // ── Conversation Access Health Check (PRI-343) ────────────────────────────
 // Re-exported from core/config-health.ts for backward compatibility.
@@ -427,25 +431,14 @@ const plugin = {
           `to true in the original OpenClaw config file and restart; direct editing preserves JSON5 comments/formatting.`,
         );
       } else if (!accessCheck.authorized) {
-        let fixed = false;
-        try {
-          fixed = ensureConversationAccessInConfig();
-        } catch (err) {
-          api.logger.warn(
-            `[PD:health] auto-fix for allowConversationAccess failed: ${String(err instanceof Error ? err.message : err)}`,
-          );
-        }
-        if (fixed) {
-          api.logger.info(
-            `[PD:health] allowConversationAccess auto-configured. Restart the gateway to activate conversation hooks.`,
-          );
-        } else {
-          api.logger.error(
-            `[PD:health] conversation hooks (llm_output / trajectory) will be BLOCKED by OpenClaw.\n` +
-            `  reason: ${accessCheck.reason}\n` +
-            `  nextAction: ${accessCheck.nextAction}`,
-          );
-        }
+        // No auto-fix: conversation body capture requires an EXPLICIT Owner
+        // decision. PD reports the gap and the fix command; it never flips
+        // the flag itself (audit finding F2).
+        api.logger.error(
+          `[PD:health] conversation hooks (llm_output / trajectory) are BLOCKED — no auto-fix.\n` +
+          `  reason: ${accessCheck.reason}\n` +
+          `  nextAction: ${accessCheck.nextAction}`,
+        );
       } else {
         api.logger.info(`[PD:health] conversation hooks (allowConversationAccess) OK`);
       }
@@ -488,7 +481,9 @@ const plugin = {
       // invocation. Codex / WorkBuddy adapters supply no round key at all.
       roundKeyProvider: (event, context) => prepareOpenClawPromptRound(event, {
         ...context,
-        api: api as Parameters<typeof handleBeforePromptBuild>[1]['api'],
+        // Fix-A: full plugin entry (with hooks) rides the api object for the
+        // capture-authorization gate (PromptHookApi.pluginEntry).
+        api: Object.assign({}, api, { pluginEntry: getPluginEntry(api.config, api.id) }) as Parameters<typeof handleBeforePromptBuild>[1]['api'],
       }),
       // PRI-1137: the adaptive priority decision is a NAMED production function
       // (not an inline callback) so the OpenClaw-specific decision can be
@@ -503,7 +498,9 @@ const plugin = {
       beforePromptBuild: async (event, context, activePrinciplePrompt) =>
         handleBeforePromptBuild(event, {
           ...context,
-          api: api as Parameters<typeof handleBeforePromptBuild>[1]['api'],
+          // Fix-A: full plugin entry (with hooks) rides the api object for the
+          // capture-authorization gate (PromptHookApi.pluginEntry).
+          api: Object.assign({}, api, { pluginEntry: getPluginEntry(api.config, api.id) }) as Parameters<typeof handleBeforePromptBuild>[1]['api'],
         }, activePrinciplePrompt),
       ruleContextProvider: (_event, context, request) => buildRuleContextIfEnabled(
         WorkspaceContext.fromHookContext({ ...context, workspaceDir: context.workspaceDir }),
@@ -798,7 +795,7 @@ const plugin = {
           // PRI-755 (review fix): api.logger must be passed explicitly — the
           // receipt-capture skips/warns inside handleLlmOutput are the rc-9
           // observability surface and ctx may not carry a host logger.
-          handleLlmOutput(event, { ...ctx, workspaceDir, logger: api.logger });
+          handleLlmOutput(event, { ...ctx, workspaceDir, logger: api.logger, pluginConfig: getPluginEntry(api.config, api.id) });
 
           WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({
             hook: 'llm_output',
@@ -860,7 +857,7 @@ const plugin = {
       if (wsResult.consistencyWarning) {
         api.logger.warn(`[PD:before_reset] ${wsResult.consistencyWarning}`);
       }
-      return handleBeforeReset(event, { ...ctx, workspaceDir: wsResult.workspaceDir });
+      return handleBeforeReset(event, { ...ctx, workspaceDir: wsResult.workspaceDir, pluginConfig: getPluginEntry(api.config, api.id) });
     }));
     
     hookRegistrations.register('hook:before_compaction', 'before_compaction', guardHook('hook:before_compaction', api.logger, (event: PluginHookBeforeCompactionEvent, ctx: PluginHookAgentContext) => {
@@ -876,7 +873,7 @@ const plugin = {
       if (wsResult.consistencyWarning) {
         api.logger.warn(`[PD:before_compaction] ${wsResult.consistencyWarning}`);
       }
-      return handleBeforeCompaction(event, { ...ctx, workspaceDir: wsResult.workspaceDir });
+      return handleBeforeCompaction(event, { ...ctx, workspaceDir: wsResult.workspaceDir, pluginConfig: getPluginEntry(api.config, api.id) });
     }));
     
     hookRegistrations.register('hook:after_compaction', 'after_compaction', guardHook('hook:after_compaction', api.logger, (event: PluginHookAfterCompactionEvent, ctx: PluginHookAgentContext) => {
@@ -892,7 +889,7 @@ const plugin = {
       if (wsResult.consistencyWarning) {
         api.logger.warn(`[PD:after_compaction] ${wsResult.consistencyWarning}`);
       }
-      return handleAfterCompaction(event, { ...ctx, workspaceDir: wsResult.workspaceDir });
+      return handleAfterCompaction(event, { ...ctx, workspaceDir: wsResult.workspaceDir, pluginConfig: getPluginEntry(api.config, api.id) });
     }));
 
     // ── Hook: Before Message Write (PRI-346) ──

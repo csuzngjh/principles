@@ -3,11 +3,12 @@ import * as path from 'path';
 import * as readline from 'readline';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { PD_DIRS } from '../core/paths.js';
+import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
 import type { PluginHookBeforeResetEvent, PluginHookBeforeCompactionEvent, PluginHookAfterCompactionEvent, PluginHookAgentContext } from '../openclaw-sdk.js';
 
 export async function handleBeforeReset(
   event: PluginHookBeforeResetEvent,
-  ctx: PluginHookAgentContext
+  ctx: PluginHookAgentContext & { pluginConfig?: unknown }
 ): Promise<void> {
   if (!ctx.workspaceDir || !event.messages || event.messages.length === 0) {
     return;
@@ -52,6 +53,16 @@ export async function extractPainFromSessionFile(sessionFile: string, ctx: Plugi
   const {workspaceDir} = ctx;
 
   if (!workspaceDir) return;
+
+  // Fix-A/F7 (P0 consent re-audit): this reader opens the HOST TRANSCRIPT
+  // file — a conversation body source. Without explicit authorization
+  // (host flag true AND consent ledger granted) it is never opened at all;
+  // zero reads, zero excerpt writes (fail-closed on missing ctx.pluginConfig).
+  const captureAuth = isConversationCaptureAuthorized(workspaceDir, (ctx as { pluginConfig?: unknown }).pluginConfig);
+  if (!captureAuth.authorized) {
+    ctx.logger?.info?.(`[PD:Lifecycle] transcript signal extraction skipped: ${captureAuth.reason}`);
+    return;
+  }
 
   if (!fs.existsSync(sessionFile)) {
     if (ctx.logger?.debug) ctx.logger.debug(`[Pain Extractor] Session file not found: ${sessionFile}`);
@@ -160,7 +171,7 @@ export async function extractPainFromSessionFile(sessionFile: string, ctx: Plugi
 
 export async function handleBeforeCompaction(
   event: PluginHookBeforeCompactionEvent,
-  ctx: PluginHookAgentContext
+  ctx: PluginHookAgentContext & { pluginConfig?: unknown }
 ): Promise<void> {
   if (!ctx.workspaceDir) return;
 
@@ -191,7 +202,7 @@ export async function handleBeforeCompaction(
 
 export async function handleAfterCompaction(
   event: PluginHookAfterCompactionEvent,
-  ctx: PluginHookAgentContext
+  ctx: PluginHookAgentContext & { pluginConfig?: unknown }
 ): Promise<void> {
   if (!ctx.workspaceDir) return;
 

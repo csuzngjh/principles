@@ -474,7 +474,14 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
       inputPayload: message,
       contextItems: [],
       outputSchemaRef: 'diagnostician-output',
-      timeoutMs: this.resolvedOptions.timeoutMs,
+      // R1 (2026-11-29, real-pipeline acceptance): a blocking one-shot startRun
+      // must never promise more budget than the parent pipeline still has —
+      // the previous full per-stage value let Stage C overrun the parent
+      // deadline (measured: 600s spent with ~379s of parent left, parent
+      // failed 221s after the last stage could ever have succeeded, and the
+      // retry backoff never saw a live budget again). Infinity when no parent
+      // deadline applies (standalone invocation — unchanged).
+      timeoutMs: Math.min(this.resolvedOptions.timeoutMs, this.remainingParentBudgetMs()),
       systemPrompt,
     });
 

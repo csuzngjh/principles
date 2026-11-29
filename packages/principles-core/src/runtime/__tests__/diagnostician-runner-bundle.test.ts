@@ -161,22 +161,27 @@ describe('createDiagnosticianRunnerBundle — workspace consistency', () => {
 });
 
 describe('createDiagnosticianRunnerBundle — timing derivation (both prior caller formulas)', () => {
-  it('stageTimeoutMs passes through; parentBudget = 3×; lease/heartbeat are the documented defaults', async () => {
+  it('stageTimeoutMs passes through; parentBudget = 2×stage + router(1.5×stage); lease/heartbeat are the documented defaults', async () => {
     const stateManager = new RuntimeStateManager({ workspaceDir });
     await stateManager.initialize();
     const bundle = await createDiagnosticianRunnerBundle(bundleOptions({ stateManager, stageTimeoutMs: 1_200_000 }));
     expect(bundle.executionTiming.stageTimeoutMs).toBe(1_200_000);
-    expect(bundle.executionTiming.parentBudgetMs).toBe(3_600_000); // CLI formula (SPLIT/3 → ×3)
+    // R2 (2026-11-29, real-pipeline acceptance): parent = sum of stage needs —
+    // 2×1200s (rootcause + distiller) + 1.5×1200s (router's own larger budget,
+    // DIAG_ROUTER_STAGE_TIMEOUT_MULTIPLIER) = 4200s. The old flat 3× formula
+    // deterministically starved Stage C after any single stage failure.
+    expect(bundle.executionTiming.parentBudgetMs).toBe(4_200_000);
     expect(bundle.executionTiming.leaseTtlMs).toBe(120_000);
     expect(bundle.executionTiming.heartbeatIntervalMs).toBe(40_000);
     await bundle.dispose();
     await stateManager.close();
   });
 
-  it('a config-provided 300s stage derives the factory formula (300s / 900s)', async () => {
+  it('a config-provided 300s stage derives the factory formula (300s / 1050s)', async () => {
     const bundle = await createDiagnosticianRunnerBundle(bundleOptions({ stageTimeoutMs: 300_000 }));
     expect(bundle.executionTiming.stageTimeoutMs).toBe(300_000);
-    expect(bundle.executionTiming.parentBudgetMs).toBe(900_000);
+    // R2: 2×300s + 1.5×300s = 1050s (was the flat 3× = 900s).
+    expect(bundle.executionTiming.parentBudgetMs).toBe(1_050_000);
     await bundle.dispose();
   });
 });

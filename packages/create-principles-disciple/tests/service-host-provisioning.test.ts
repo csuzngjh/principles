@@ -698,6 +698,29 @@ describe('scanRunningLegacyWorkerProcesses — real Linux argv scan', () => {
     expect(matchLegacyWorkerArgv(['node', 'pd.js', 'codex', 'worker', '--workspace', '--once'])).toBe('--once');
   });
 
+  it('review r2: command-line matcher tokenizes quoted paths — flag-like words inside a workspace VALUE never read as mode flags', () => {
+    // A continuous worker whose workspace path contains flag-like words.
+    // The old raw-text regex treated `--status` inside the QUOTED path as a
+    // standalone bounded marker and dropped the worker from the scan, letting
+    // ownership hand over while it still consumed the workspace.
+    const trickyWorkspace = 'C:\\Project --status Archive';
+    expect(matchLegacyWorkerCommandLine(
+      `"C:\\Program Files\\node\\node.exe" pd.js codex worker --workspace "${trickyWorkspace}"`,
+    )).toBe(trickyWorkspace);
+    // The same words as REAL standalone arguments still mean bounded.
+    expect(matchLegacyWorkerCommandLine(
+      '"C:\\Program Files\\node\\node.exe" pd.js codex worker --status --workspace "C:\\plain ws"',
+    )).toBeNull();
+    // A path with --readiness inside quotes also stays a continuous worker.
+    const readinessPath = 'D:\\repos --readiness demo\\ws';
+    expect(matchLegacyWorkerCommandLine(
+      `node.exe pd.js workbuddy worker --workspace "${readinessPath}"`,
+    )).toBe(readinessPath);
+    // Quoted '=' form and unquoted plain path keep working.
+    expect(matchLegacyWorkerCommandLine('node.exe pd.js codex worker --workspace=C:\\plain')).toBe('C:\\plain');
+    expect(matchLegacyWorkerCommandLine('node.exe pd.js codex worker --workspace C:\\plain')).toBe('C:\\plain');
+  });
+
   it('windows owner evidence ignores unrelated services but keeps same-user unreadable processes fail-closed', () => {
     const encode = (commandLine: string): string => Buffer.from(commandLine, 'utf16le').toString('base64');
     const row = (pid: number, ownerState: string, owner: string, commandLine: string): string =>

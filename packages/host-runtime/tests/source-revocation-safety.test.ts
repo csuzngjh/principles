@@ -486,6 +486,58 @@ describe('PRI-1283 T4 — revocation sweep purges persisted copies (raw DB readb
     expect(auditLine).toContain('"hostKind":"codex"');
   });
 
+  it('review r2: pending signal confirmations become unclassifiable (abandoned) and terminal rows keep their status', async () => {
+    // Seed three candidates: a live pending one (the batch-confirmation
+    // reader would classify its excerpt), an already-confirmed one, and an
+    // already-abandoned one. Revocation must strip every body material AND
+    // take the pending row out of the confirmation queue — otherwise the
+    // observer classifies an EMPTY message and pushes keyword TP/FP feedback
+    // derived from purged material. The table DDL mirrors the production
+    // schema (trajectory-schema.ts) verbatim; this fixture's baseline predates
+    // the table.
+    withTrajectory((db) => {
+      db.prepare(`CREATE TABLE IF NOT EXISTS signal_confirmations (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, user_turn_rowid INTEGER NOT NULL UNIQUE, occurrence_id TEXT NOT NULL, excerpt TEXT NOT NULL, terms_json TEXT NOT NULL, suggested_type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected','abandoned')), attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, resolved_at TEXT, resolution TEXT, references_assistant_turn_id INTEGER, prior_assistant_turn_count INTEGER, assistant_turn_count_known INTEGER, recent_assistant_turns_json TEXT, snapshot_captured_at TEXT, context_version TEXT)`).run();
+      const insert = db.prepare(`INSERT INTO signal_confirmations
+        (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, recent_assistant_turns_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      insert.run('sc-pending', 'sess-sig', 101, 'occ-1', '含正文的待确认摘录', '["错"]', 'correction', 'pending', 0, '2026-11-29T00:00:00.000Z', '[{"text":"recent body"}]');
+      insert.run('sc-confirmed', 'sess-sig', 102, 'occ-2', '已确认行的正文摘录', '["错"]', 'correction', 'confirmed', 1, '2026-11-29T00:01:00.000Z', null);
+      insert.run('sc-abandoned', 'sess-sig', 103, 'occ-3', '已终止行的正文摘录', '["错"]', 'correction', 'abandoned', 2, '2026-11-29T00:02:00.000Z', null);
+    });
+
+    const report = await runSourceRevocationSweep({ workspaceDir, apply: true });
+    expect(report.outcome).toBe('completed');
+    if (report.outcome === 'completed' || report.outcome === 'partial') {
+      expect(report.hosts[0]?.purged.trajectorySignalConfirmationRows).toBe(3);
+    }
+
+    const rows = withTrajectory((db) => db.prepare(
+      'SELECT id, excerpt, recent_assistant_turns_json, status, resolution, resolved_at FROM signal_confirmations ORDER BY id',
+    ).all() as { id: string; excerpt: string; recent_assistant_turns_json: string | null; status: string; resolution: string | null; resolved_at: string | null }[]);
+    expect(rows).toHaveLength(3);
+
+    const pending = rows.find((r) => r.id === 'sc-pending');
+    expect(pending?.status).toBe('abandoned');
+    expect(pending?.resolution).toBe('source_revoked');
+    expect(pending?.resolved_at).not.toBeNull();
+    expect(pending?.excerpt).toBe('');
+    expect(pending?.recent_assistant_turns_json).toBeNull();
+
+    // Terminal rows keep their historical judgment but lose the body text.
+    const confirmed = rows.find((r) => r.id === 'sc-confirmed');
+    expect(confirmed?.status).toBe('confirmed');
+    expect(confirmed?.excerpt).toBe('');
+    const abandoned = rows.find((r) => r.id === 'sc-abandoned');
+    expect(abandoned?.status).toBe('abandoned');
+    expect(abandoned?.excerpt).toBe('');
+
+    // Rerun converges: no rows still match the body-material predicate.
+    const second = await runSourceRevocationSweep({ workspaceDir, apply: true });
+    if (second.outcome === 'completed' || second.outcome === 'partial') {
+      expect(second.hosts[0]?.purged.trajectorySignalConfirmationRows).toBe(0);
+    }
+  });
+
   it('rerun is idempotent: zero counts, no resurrection, no duplicate pollution', async () => {
     await runSourceRevocationSweep({ workspaceDir, apply: true });
     const second = await runSourceRevocationSweep({ workspaceDir, apply: true });

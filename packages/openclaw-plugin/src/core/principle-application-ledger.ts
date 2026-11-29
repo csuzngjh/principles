@@ -14,6 +14,7 @@
  */
 import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
 import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import * as nodePath from 'node:path';
 import { loadFeatureFlagFromConfig } from './pd-config-loader.js';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
@@ -262,7 +263,15 @@ export function recordSelfReportFromText(
     const activationId = typeof pairedActivationId === 'string' && pairedActivationId.length > 0
       ? pairedActivationId
       : null;
-    const digest = (match[2] ?? '').trim().slice(0, 200);
+    // F13 (2026-11-29 review): the persisted value is a FACT-ONLY fingerprint
+    // — sha256 + byte length of the reported claim, never the verbatim text.
+    // The previous 200-char verbatim slice was reversible original text and
+    // violated the fail-closed rule that unauthorized capture persists no
+    // recoverable body material (directive §五A2).
+    const reported = (match[2] ?? '').trim();
+    const digest = reported.length > 0
+      ? `sha256:${createHash('sha256').update(reported).digest('hex')}(${Buffer.byteLength(reported, 'utf8')}B)`
+      : '';
     try {
       const db = getConnection(workspaceDir).getDb();
       sweepRetention(db);

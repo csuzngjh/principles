@@ -178,6 +178,12 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // service; the declaration is a host fact the worker/pd-cli consume,
     // not consumer behavior.
     'openclaw-tool-declaration.ts',
+    // P0 consent re-audit (Fix-A, 2026-11-29): unified conversation-capture
+    // authorization — plugin I/O boundary. Reads the workspace consent ledger
+    // via @principles/host-runtime readSourceMaterialAuthorization plus the
+    // plugin host-config flag via config-health; every capture surface must
+    // ask this ONE fail-closed authority (no per-hook weaker gate).
+    'conversation-capture-auth.ts',
   ] as const;
 
   // Category 6: Test files

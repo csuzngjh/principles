@@ -148,6 +148,22 @@ export interface SourceRevocationSweepCounts {
   piArtifacts: number;
   /** evidence entries removed from pi_artifacts. */
   piArtifactEvidenceEntries: number;
+  /**
+   * Fix-E (P0 consent re-audit 2026-11-29): trajectory turn rows
+   * (user_turns + assistant_turns) whose body columns were NULLed. Turn
+   * tables carry the raw conversation bodies — they were previously OUTSIDE
+   * the sweep's scope, leaving undeletable orphans after revocation.
+   */
+  trajectoryTurnRows: number;
+  /** raw-text blob files deleted together with the purged turn rows. */
+  trajectoryBlobFiles: number;
+  /**
+   * X1 (2026-11-29 directive §五B): signal_confirmations rows whose excerpt /
+   * recent-assistant-turn body columns were cleared. The table holds ≤400-char
+   * body excerpts and has no host_kind — same shared-workspace guard as the
+   * turn tables.
+   */
+  trajectorySignalConfirmationRows: number;
 }
 
 export interface SourceRevocationSweepHostReport {
@@ -160,6 +176,13 @@ export interface SourceRevocationSweepHostReport {
   readonly notApplicable: readonly string[];
   /** Non-sensitive per-item failure notes (bounded). */
   readonly failures: readonly string[];
+  /**
+   * Fix-E: purge steps deliberately NOT run for this host, with the reason
+   * (e.g. turn-table purge skipped because another host holds a granted
+   * consent record on the same shared workspace and the turn tables are not
+   * host-attributable). Informational, never an error.
+   */
+  readonly skipped?: readonly string[];
 }
 
 export type SourceRevocationSweepReport =
@@ -218,7 +241,25 @@ function emptyCounts(): SourceRevocationSweepCounts {
     runEvidenceEntries: 0,
     piArtifacts: 0,
     piArtifactEvidenceEntries: 0,
+    trajectoryTurnRows: 0,
+    trajectoryBlobFiles: 0,
+    trajectorySignalConfirmationRows: 0,
   };
+}
+
+/**
+ * Containment guard for persisted blob refs (F4, 2026-11-29 review). A ref is
+ * trusted to be a plain filename produced by the trajectory writer
+ * (`<kind>-<sha256>.txt`), but a tampered or migrated value must never be
+ * allowed to address a path outside the blobs directory. Mirrors the
+ * EvidenceChainConsoleModel read-path idiom.
+ */
+export function resolveBlobRefWithin(blobDir: string, ref: string): string | null {
+  if (ref.length === 0 || ref.includes('\0')) return null;
+  const resolved = path.resolve(blobDir, ref);
+  const rel = path.relative(path.resolve(blobDir), resolved);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return resolved;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -383,6 +424,7 @@ interface TrajectorySweepResult {
   failures: string[];
   notApplicable: string[];
   automaticPainIds: string[];
+  skipped: string[];
 }
 
 function sweepTrajectoryDb(args: {
@@ -390,8 +432,13 @@ function sweepTrajectoryDb(args: {
   hostKind: SweepHostKind;
   apply: boolean;
   nowIso: string;
+  /** Hosts OTHER than hostKind holding a GRANTED record on this workspace —
+   * their turns may live in the same host-unattributed turn tables, so the
+   * turn purge is skipped when this is non-empty (Fix-E guard). */
+  otherGrantedHosts: readonly string[];
 }): TrajectorySweepResult | { error: string } {
-  const { dbPath, hostKind, apply, nowIso } = args;
+  const { dbPath, hostKind, apply, nowIso, otherGrantedHosts } = args;
+  const skipped: string[] = [];
   const counts = emptyCounts();
   const failures: string[] = [];
   const notApplicable: string[] = [];
@@ -436,6 +483,131 @@ function sweepTrajectoryDb(args: {
         purge();
       } else if (observationIds.length > 0) {
         counts.governanceObservations = observationIds.length;
+      }
+    }
+
+    // 1b. Fix-E: trajectory turn tables — the raw conversation bodies.
+    // The turn tables have NO host_kind column; they are purged only when no
+    // OTHER host holds a granted consent record on this workspace (otherwise
+    // the purge would destroy another host's authorized material).
+    // Fix-E r2 (2026-11-29 review F1/F3/F4 + directive §五B):
+    //  - deletion order is FILE FIRST: a blob_ref is only cleared after its
+    //    file was deleted or proven absent (never the reverse), so a failed
+    //    or interrupted deletion stays retryable with no orphaned file;
+    //  - sanitized_text uses '' (the column is NOT NULL — the previous NULL
+    //    form violated the schema and rolled the whole purge back, F1);
+    //  - every ref is containment-checked before it can address a path (F4).
+    if (otherGrantedHosts.length > 0) {
+      skipped.push(`trajectory_turns: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — turn purge skipped`);
+      skipped.push(`signal_confirmations: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — excerpt purge skipped`);
+    } else {
+      const turnTablesMissing: string[] = [];
+      if (!tableExists('user_turns')) turnTablesMissing.push('user_turns');
+      if (!tableExists('assistant_turns')) turnTablesMissing.push('assistant_turns');
+      notApplicable.push(...turnTablesMissing);
+      if (!tableExists('signal_confirmations')) notApplicable.push('signal_confirmations');
+
+      const blobDir = path.join(path.dirname(dbPath), 'blobs');
+
+      // Dry-run reporting: full candidate counts (every row that still
+      // carries body material or an unclaimed blob ref).
+      const userCandidates = tableExists('user_turns')
+        ? (db.prepare(
+          'SELECT COUNT(*) AS c FROM user_turns WHERE raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL OR blob_ref IS NOT NULL',
+        ).get() as { c: number }).c
+        : 0;
+      const assistantCandidates = tableExists('assistant_turns')
+        ? (db.prepare(
+          "SELECT COUNT(*) AS c FROM assistant_turns WHERE raw_text IS NOT NULL OR sanitized_text <> '' OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL",
+        ).get() as { c: number }).c
+        : 0;
+      const signalCandidates = tableExists('signal_confirmations')
+        ? (db.prepare(
+          "SELECT COUNT(*) AS c FROM signal_confirmations WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL",
+        ).get() as { c: number }).c
+        : 0;
+      const blobRefs: string[] = [];
+      if (tableExists('user_turns')) {
+        for (const r of db.prepare(
+          'SELECT DISTINCT blob_ref AS ref FROM user_turns WHERE blob_ref IS NOT NULL',
+        ).all() as { ref: string }[]) blobRefs.push(r.ref);
+      }
+      if (tableExists('assistant_turns')) {
+        for (const r of db.prepare(
+          'SELECT DISTINCT blob_ref AS ref FROM assistant_turns WHERE blob_ref IS NOT NULL',
+        ).all() as { ref: string }[]) blobRefs.push(r.ref);
+      }
+
+      if (!apply) {
+        counts.trajectoryTurnRows = userCandidates + assistantCandidates;
+        counts.trajectoryBlobFiles = blobRefs.length;
+        counts.trajectorySignalConfirmationRows = signalCandidates;
+      } else {
+        // Phase 1 — delete blob FILES first. A ref becomes claimable only
+        // after its file is gone (or was never on disk). A failed or
+        // rejected ref leaves its row fully intact; the next run retries it
+        // (directive §五B: no orphan files, retryable, auditable).
+        const claimableRefs = new Set<string>();
+        for (const ref of blobRefs) {
+          const fullPath = resolveBlobRefWithin(blobDir, ref);
+          if (fullPath === null) {
+            failures.push(`trajectory_blob_ref_rejected: ${ref.slice(0, 80)}`);
+            continue;
+          }
+          try {
+            if (fs.existsSync(fullPath)) {
+              fs.unlinkSync(fullPath);
+              counts.trajectoryBlobFiles += 1;
+            }
+            claimableRefs.add(ref);
+          } catch (error) {
+            failures.push(`trajectory_blob_delete_failed: ${error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120)}`);
+          }
+        }
+        const claimable = [...claimableRefs];
+        const claimableClause = claimable.length > 0
+          ? ` OR blob_ref IN (${claimable.map(() => '?').join(', ')})`
+          : '';
+
+        // Phase 2 — clear row bodies and the now-claimable refs in one
+        // transaction. Predicates mirror the candidate predicates so a rerun
+        // converges on zero remaining body material.
+        const purgeTurns = db.transaction((): void => {
+          let purgedRows = 0;
+          if (tableExists('user_turns')) {
+            purgedRows += db.prepare(
+              `UPDATE user_turns SET raw_text = NULL, raw_excerpt = NULL, correction_cue = NULL, blob_ref = NULL
+               WHERE ((raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL) AND blob_ref IS NULL)${claimableClause}`,
+            ).run(...claimable).changes;
+          }
+          if (tableExists('assistant_turns')) {
+            purgedRows += db.prepare(
+              `UPDATE assistant_turns SET raw_text = NULL, sanitized_text = '', raw_excerpt = NULL, blob_ref = NULL
+               WHERE ((raw_text IS NOT NULL OR sanitized_text <> '' OR raw_excerpt IS NOT NULL) AND blob_ref IS NULL)${claimableClause}`,
+            ).run(...claimable).changes;
+          }
+          if (tableExists('signal_confirmations')) {
+            // Review round 2 (2026-11-29): clearing the excerpt is not enough
+            // — a row left in 'pending' still feeds the batch confirmation
+            // reader (which filters on status='pending'), so the observer
+            // would classify an EMPTY message and push keyword TP/FP feedback
+            // from purged material. Every swept row loses its body material;
+            // rows still 'pending' are additionally terminated to 'abandoned'
+            // with a fixed revocation reason so they can never re-enter the
+            // confirmation queue. Rows in a terminal state (confirmed/
+            // rejected/abandoned) keep their historical status untouched.
+            counts.trajectorySignalConfirmationRows = db.prepare(
+              `UPDATE signal_confirmations
+               SET excerpt = '', recent_assistant_turns_json = NULL,
+                   status = CASE WHEN status = 'pending' THEN 'abandoned' ELSE status END,
+                   resolution = CASE WHEN status = 'pending' THEN 'source_revoked' ELSE resolution END,
+                   resolved_at = CASE WHEN status = 'pending' THEN ? ELSE resolved_at END
+               WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL`,
+            ).run(nowIso).changes;
+          }
+          counts.trajectoryTurnRows = purgedRows;
+        });
+        purgeTurns();
       }
     }
 
@@ -564,10 +736,10 @@ function sweepTrajectoryDb(args: {
       }
     }
 
-    return { counts, failures, notApplicable, automaticPainIds };
+    return { counts, failures, notApplicable, automaticPainIds, skipped };
   } catch (error) {
     failures.push(`trajectory_step_failed: ${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`);
-    return { counts, failures, notApplicable, automaticPainIds };
+    return { counts, failures, notApplicable, automaticPainIds, skipped };
   } finally {
     try {
       db.close();
@@ -928,6 +1100,7 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
   // still block), and the report says so loudly.
   const hostReports: SourceRevocationSweepHostReport[] = [];
   let ledgerUnreadable = false;
+  const grantedHosts: SweepHostKind[] = [];
   const toSweep: { hostKind: SweepHostKind; decidedAt: string }[] = [];
   for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
     const read = readConversationIngestionConsent(workspaceDir, hostKind);
@@ -938,7 +1111,9 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
     const { record } = read;
     if (record === null) continue;
     if (record.decision === 'granted' || record.decision === 'pending' || record.decision === 'failed' || record.decision === 'revoked') {
-      if (record.decision !== 'granted') {
+      if (record.decision === 'granted') {
+        grantedHosts.push(hostKind);
+      } else {
         toSweep.push({ hostKind, decidedAt: record.decidedAt });
       }
     }
@@ -976,14 +1151,17 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
     const failures: string[] = [];
     const notApplicable: string[] = [];
 
+    const skipped: string[] = [];
+    const otherGrantedHosts = grantedHosts.filter((h) => h !== target.hostKind);
     if (fs.existsSync(trajectoryDbPath)) {
-      const trajResult = sweepTrajectoryDb({ dbPath: trajectoryDbPath, hostKind: target.hostKind, apply, nowIso: ranAt });
+      const trajResult = sweepTrajectoryDb({ dbPath: trajectoryDbPath, hostKind: target.hostKind, apply, nowIso: ranAt, otherGrantedHosts });
       if ('error' in trajResult) {
         failures.push(trajResult.error);
       } else {
         mergeCounts(purged, trajResult.counts);
         failures.push(...trajResult.failures);
         notApplicable.push(...trajResult.notApplicable);
+        skipped.push(...trajResult.skipped);
       }
     } else {
       notApplicable.push('trajectory.db');
@@ -1033,6 +1211,7 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
       purged,
       notApplicable,
       failures: hostFailures,
+      ...(skipped.length > 0 ? { skipped } : {}),
     });
   }
 

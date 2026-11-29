@@ -7,6 +7,18 @@ import { Readable } from 'stream';
 
 vi.mock('fs');
 
+// Fix-A (P0 consent re-audit): extractPainFromSessionFile opens the HOST
+// TRANSCRIPT — a conversation body source gated by the unified fail-closed
+// authority. These characterization tests exercise the AUTHORIZED surface,
+// so the authority defaults to granted here; the DENIED path has its own
+// negative test (transcript must never even be opened).
+const captureAuthState = vi.hoisted(() => ({ authorized: true }));
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => captureAuthState.authorized
+    ? { authorized: true }
+    : { authorized: false, reason: 'host_flag:pluginConfig is missing or invalid — conversation hooks cannot be registered' }),
+}));
+
 describe('Lifecycle Hooks', () => {
   const workspaceDir = '/mock/workspace';
 
@@ -262,6 +274,23 @@ describe('Lifecycle Hooks', () => {
 
       expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('Session file not found: fake_file.jsonl'));
       expect(fs.createReadStream).not.toHaveBeenCalled();
+    });
+
+    it('Fix-A/F7: unauthorized capture never opens the transcript at all', async () => {
+      captureAuthState.authorized = false;
+      const loggerMock = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const readStreamSpy = vi.spyOn(fs, 'createReadStream');
+      try {
+        await extractPainFromSessionFile(tempSessionFile, { workspaceDir, logger: loggerMock } as any);
+
+        // rc-9: observable structured denial …
+        expect(loggerMock.info).toHaveBeenCalledWith(expect.stringContaining('[PD:Lifecycle] transcript signal extraction skipped:'));
+        // … and ZERO transcript reads, even though the file "exists".
+        expect(readStreamSpy).not.toHaveBeenCalled();
+        expect(fs.appendFileSync).not.toHaveBeenCalled();
+      } finally {
+        captureAuthState.authorized = true;
+      }
     });
 
     it('should handle corrupted jsonl lines gracefully without throwing', async () => {
