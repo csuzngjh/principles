@@ -25,6 +25,7 @@ import {
   diffJsonValues,
   formatDifferences,
   isNondecreasing,
+  summarizeEvidenceFidelityEpistemicLabels,
   visibleSequenceIds,
 } from '../../../host-runtime/tests/golden-trajectory/parity.js';
 
@@ -44,11 +45,11 @@ function expectProbeCarrierUnavailableSuspension(captured: CapturedProductionGat
     && fault.reason.startsWith(reasonPrefix))).toBe(true);
 }
 
-const fixtures = fs.readdirSync(FIXTURE_DIR)
+const allFixtures = fs.readdirSync(FIXTURE_DIR)
   .filter((name) => name.endsWith('.json') && name !== 'manifest.json')
   .sort()
-  .map((name) => JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, name), 'utf8')) as GoldenFixture)
-  .filter((fixture) => fixture.hostShape.host === 'openclaw');
+  .map((name) => JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, name), 'utf8')) as GoldenFixture);
+const fixtures = allFixtures.filter((fixture) => fixture.hostShape.host === 'openclaw');
 const temporaryDirs: string[] = [];
 
 function writeOpenClawConfig(workspace: string): void {
@@ -68,15 +69,23 @@ function writeOpenClawConfig(workspace: string): void {
   }), 'utf8');
 }
 
+const PATH_PARAMETER_KEYS = new Set(['file_path', 'filePath', 'path', 'target_path', 'targetPath', 'project_dir', 'projectDir', 'cwd', 'workdir']);
+
+function rebaseProjectPathString(value: string, workspace: string): string {
+  if (value === '/repo') return workspace;
+  if (value.startsWith('/repo/')) return `${workspace}/${value.slice('/repo/'.length)}`;
+  return value;
+}
+
 function rebaseProjectPaths(value: unknown, workspace: string): unknown {
-  if (typeof value === 'string') {
-    if (value === '/repo') return workspace;
-    if (value.startsWith('/repo/')) return `${workspace}/${value.slice('/repo/'.length)}`;
-    return value;
-  }
   if (Array.isArray(value)) return value.map((item) => rebaseProjectPaths(item, workspace));
   if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, child]) => [key, rebaseProjectPaths(child, workspace)]));
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+      key,
+      PATH_PARAMETER_KEYS.has(key) && typeof child === 'string'
+        ? rebaseProjectPathString(child, workspace)
+        : rebaseProjectPaths(child, workspace),
+    ]));
   }
   return value;
 }
@@ -104,6 +113,21 @@ afterEach(() => {
 });
 
 describe('PRI-1311 production assembly parity — OpenClaw', () => {
+  it('negative control: path rebasing does not rewrite ordinary content or text', () => {
+    const output = rebaseProjectPaths({
+      file_path: '/repo/src/x.ts',
+      content: '/repo/this-is-file-content-not-a-path',
+      nested: {
+        file_path: '/repo/nested.ts',
+        text: '/repo/this-is-text-not-a-path',
+      },
+    }, '/tmp/pd-test-workspace') as Record<string, unknown>;
+    expect(output.file_path).toBe('/tmp/pd-test-workspace/src/x.ts');
+    expect(output.content).toBe('/repo/this-is-file-content-not-a-path');
+    expect((output.nested as Record<string, unknown>).file_path).toBe('/tmp/pd-test-workspace/nested.ts');
+    expect((output.nested as Record<string, unknown>).text).toBe('/repo/this-is-text-not-a-path');
+  });
+
   it('loads the complete checked-in OpenClaw fixture subset without copying it', () => {
     expect(fixtures.length).toBe(7);
     expect(fixtures.filter((fixture) => fixture.evaluationMode === 'evidence-fidelity').length).toBe(5);
@@ -141,6 +165,7 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
 
     const epistemic = assessEpistemicPriorRead(fixture, context);
     expect(epistemic).not.toBe('unexpected-mismatch');
+    if (fixture.evaluationMode === 'evidence-fidelity') expect(epistemic).not.toBe('not-expressible');
     if (fixture.expectations.evidence.epistemicPriorReadOfTarget === 'unknown' && context.facts.priorReadOfTarget === 'no') {
       expect(['cae1a-f07-openclaw-dedupe-collapse', 'cae1a-f08-openclaw-execute-pseudo-no', 'cae1a-f08-openclaw-truncated-pseudo-no']).toContain(fixture.fixtureId);
     }
@@ -185,7 +210,7 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
     expect(epTierDiff?.replay).toBe(0);
     const sessionDiff = inputClassification.expectedHostOrContractDifferences.find((difference) => difference.path === '$.session.sessionId');
     expect(sessionDiff?.production).toBe(fixture.currentCall.invocationInput.sessionId ?? 's1');
-    expect(sessionDiff?.replay).toBe('<undefined>');
+    expect(sessionDiff?.replay).toBe('<missing>');
   });
 
   it('negative control: comparator detects OpenClaw history/outcome/facts drift', async () => {
@@ -221,5 +246,20 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
     expect(isolated.length).toBe(2);
     expect(isolated.every((fixture) => Array.isArray(fixture.assumptionGrants) && fixture.assumptionGrants.length > 0)).toBe(true);
     expect(evidence.every((fixture) => fixture.assumptionGrants === undefined)).toBe(true);
+    expect(summarizeEvidenceFidelityEpistemicLabels(fixtures)).toEqual({
+      total: 5,
+      missingLabels: 0,
+      supported: 2,
+      knownProductionLimitation: 3,
+      unexpectedOraclePairs: 0,
+    });
+    expect(summarizeEvidenceFidelityEpistemicLabels(allFixtures)).toEqual({
+      total: 14,
+      missingLabels: 0,
+      supported: 9,
+      knownProductionLimitation: 5,
+      unexpectedOraclePairs: 0,
+    });
+    expect(summarizeEvidenceFidelityEpistemicLabels(isolated).total).toBe(0);
   });
 });

@@ -81,7 +81,17 @@ export function diffJsonValues(production: unknown, replay: unknown, path = '$',
   if (isObject(production) && isObject(replay)) {
     const keys = [...new Set([...Object.keys(production), ...Object.keys(replay)])].sort();
     for (const key of keys) {
-      diffJsonValues(production[key], replay[key], `${path}.${key}`, output);
+      const productionHasKey = Object.hasOwn(production, key);
+      const replayHasKey = Object.hasOwn(replay, key);
+      if (productionHasKey !== replayHasKey) {
+        output.push({
+          path: `${path}.${key}`,
+          production: productionHasKey ? normalizeUndefined(production[key]) : '<missing>',
+          replay: replayHasKey ? normalizeUndefined(replay[key]) : '<missing>',
+        });
+      } else {
+        diffJsonValues(production[key], replay[key], `${path}.${key}`, output);
+      }
       if (output.length >= 30) return output;
     }
     return output;
@@ -233,6 +243,42 @@ export function classifyInputDifferences(
 }
 
 export type EpistemicAssessment = 'supported' | 'known-production-limitation' | 'unexpected-mismatch' | 'not-expressible';
+
+export interface EvidenceFidelityEpistemicLabelSummary {
+  total: number;
+  missingLabels: number;
+  supported: number;
+  knownProductionLimitation: number;
+  unexpectedOraclePairs: number;
+}
+
+/**
+ * Summarize the independent oracle labels for the evidence-fidelity population.
+ * Per-fixture tests still compare the real assembled context; this summary is
+ * the machine guard that the population itself is complete and that the
+ * report's 9/5 split cannot silently drift.
+ */
+export function summarizeEvidenceFidelityEpistemicLabels(fixtures: readonly GoldenFixture[]): EvidenceFidelityEpistemicLabelSummary {
+  const evidence = fixtures.filter((fixture) => fixture.evaluationMode === 'evidence-fidelity');
+  let missingLabels = 0;
+  let supported = 0;
+  let knownProductionLimitation = 0;
+  let unexpectedOraclePairs = 0;
+  for (const fixture of evidence) {
+    const assembled = fixture.expectations.evidence.assembledPriorReadOfTarget;
+    const epistemic = fixture.expectations.evidence.epistemicPriorReadOfTarget;
+    if (epistemic === undefined) {
+      missingLabels += 1;
+    } else if (assembled === epistemic) {
+      supported += 1;
+    } else if (assembled === 'no' && epistemic === 'unknown') {
+      knownProductionLimitation += 1;
+    } else {
+      unexpectedOraclePairs += 1;
+    }
+  }
+  return { total: evidence.length, missingLabels, supported, knownProductionLimitation, unexpectedOraclePairs };
+}
 
 export function assessEpistemicPriorRead(fixture: GoldenFixture, context: RuleContextV2): EpistemicAssessment {
   const epistemic = fixture.expectations.evidence.epistemicPriorReadOfTarget;

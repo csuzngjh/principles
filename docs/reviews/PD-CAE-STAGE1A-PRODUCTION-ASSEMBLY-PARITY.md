@@ -14,9 +14,9 @@ PRI-1311 tests whether Offline Replay and the PD production boundary use the sam
 
 Result:
 
-- **RuleContextV2 assembly/boundary conformance:** PASS for all 24 fixtures.
-- **Production-gate input embedding:** PASS for the 20 fixtures where production history is available and a RuleCode input reaches the rule implementation runtime.
-- **Full-input parity:** NOT_COMPARABLE for 4 unavailable-history fixtures because the generic context-v2 probe carrier is suspended before any input is dispatched to the rule implementation runtime; Offline Replay can still construct a synthetic input if handed that context. This is a real replay/gate semantic boundary, not hidden. The production gate may still construct its internal `RuleHostInput` object; the boundary verified here is dispatch, not object construction. The scoped claim does not cover the production design-gate-only exception.
+- **RuleContextV2 assembly parity:** PASS for all 24 fixtures. This means the production-assembled context and the replay-carried context agree; it is not a claim that all 24 fixtures have full RuleHostInput parity.
+- **Full RuleHostInput parity:** PASS for the 20 fixtures where production history is available and a RuleCode input reaches the rule implementation runtime. Expected session/OpenClaw-enrichment differences remain visible and classified.
+- **Unavailable-history suspension:** VERIFIED for 4/4 unavailable-history fixtures. These four are **not** counted as completed full Action/Input parity: the generic context-v2 probe carrier is suspended before any input is dispatched to the rule implementation runtime. Offline Replay can still construct a synthetic input if handed that context, so the two boundaries are NOT_COMPARABLE for full-input parity. The production gate may still construct its internal `RuleHostInput` object; the boundary verified here is dispatch, not object construction. The scoped claim does not cover the production design-gate-only exception.
 - **Production evidence parity population:** only the 14 `evidence-fidelity` fixtures count. The 10 `rule-logic-isolated` fixtures are mechanically checked but excluded from evidence-readiness statistics.
 - **Epistemic Correctness:** 9/14 evidence-fidelity fixtures have evidence-supported assembled facts; 5/14 are known limitations where production emits `no` while evidence supports only `unknown`.
 - **Unexpected parity failures:** none observed.
@@ -94,7 +94,7 @@ For each fixture the tests:
 6. construct the canonical replay input with `createSyntheticRuleHostInput` without injecting session or enrichment data that the GoldenTrace schema cannot carry;
 7. compare context/action/input field-by-field and classify differences.
 
-For OpenClaw, production couples `projectDir` to `workspaceDir`. The temporary workspace is therefore the isolated stand-in for the fixture's logical `/repo` project root. The test rebases only system-visible invocation paths into that workspace; production-sanitized row params and oracle metadata are not rewritten. This is an environment translation, not a semantic fixture rewrite. The test does not re-execute the Codex/WorkBuddy stdin decoder bridge or OpenClaw's native-token adapter bridge; it starts at the shared production gate boundary with a correctly shaped `HostEvent` and wires the same production provider/enrichment functions used after those bridges. Native host-event decoding, native-token translation, and ingestion parity remain outside the fixture contract.
+For OpenClaw, production couples `projectDir` to `workspaceDir`. The temporary workspace is therefore the isolated stand-in for the fixture's logical `/repo` project root. The test rebases only explicit path parameter keys (for example `file_path` / `path` / `cwd`) into that workspace; ordinary `content`, `text`, and other arbitrary strings are not rewritten. Production-sanitized row params and oracle metadata are not rewritten. This is an environment translation, not a semantic fixture rewrite. The test does not re-execute the Codex/WorkBuddy stdin decoder bridge or OpenClaw's native-token adapter bridge; it starts at the shared production gate boundary with a correctly shaped `HostEvent` and wires the same production provider/enrichment functions used after those bridges. Native host-event decoding, native-token translation, and ingestion parity remain outside the fixture contract.
 
 ## 6. Field-level Parity Matrix
 
@@ -103,9 +103,10 @@ For OpenClaw, production couples `projectDir` to `workspaceDir`. The temporary w
 | history status / unavailableReason / truncation | yes | exact match | production validation passes both sides |
 | visible calls and per-call sequenceId/toolName/canonicalKind/normalizedPath/paramsSummary/outcome | yes | exact match | sequenceId is insertion identity, not causal order |
 | facts counts / priorReadOfTarget / host-specific optional facts | yes | exact match | pseudo-`no` preserved as production output but separately marked epistemically unsupported |
-| current action toolName/canonicalKind/normalizedPath/paramsSummary | yes | exact match | sparse independent oracle consumed where present |
-| production input → replay input context embedding | yes | exact match | no test-local context transformation |
-| production input → replay input action embedding | yes | exact match | same production builder |
+| current action toolName/canonicalKind/normalizedPath/paramsSummary | yes where runtime input exists | exact match for 20/20 available-history inputs | sparse independent oracle consumed where present |
+| unavailable-history action target boundary | yes, limited | replay target matches provider targetPath for 4/4 | suspension evidence only; not full Action/Input parity |
+| production input → replay input context embedding | yes where runtime input exists | exact match for 20/20 | no test-local context transformation |
+| production input → replay input action embedding | yes where runtime input exists | exact match for 20/20 | same production builder |
 | session.sessionId | yes | systematic difference | GoldenTrace case schema has no session carrier: Fixture Contract Limitation |
 | evolution.epTier | yes for OpenClaw | systematic difference: production `1`, replay `0` | Expected Host Difference / replay enrichment-carrier gap |
 | derived.bashRisk / estimatedLineChanges | yes | exact match where input exists | remains under comparison, not masked |
@@ -117,16 +118,17 @@ For OpenClaw, production couples `projectDir` to `workspaceDir`. The temporary w
 
 ## 7. Production Conformance Results
 
-### Context/action assembly boundary
+### RuleContextV2 assembly parity
 
-- 24/24 fixtures PASS.
+- 24/24 fixtures PASS RuleContextV2 assembly parity.
 - 14/14 evidence-fidelity fixtures PASS production-conformance boundary checks.
 - 10/10 rule-logic-isolated fixtures PASS mechanical boundary checks but are excluded from evidence-readiness statistics.
+- This 24/24 result is intentionally narrower than full RuleHostInput parity.
 
-### Production-gate input embedding
+### Full RuleHostInput parity and unavailable-history suspension
 
-- 20/20 fixtures with available history PASS context/action embedding and have no unexpected input differences.
-- 4 fixtures are NOT_COMPARABLE for full-input parity because production history is unavailable and the generic context-v2 probe carrier is suspended before input dispatch to the rule implementation runtime:
+- 20/20 fixtures with available history PASS full production-input → replay-input context/action embedding and have no unexpected input differences. Expected session/OpenClaw-enrichment differences remain visible and classified.
+- 4/4 unavailable-history fixtures VERIFY the production suspension evidence. They are **not** counted as completed full Action/Input parity, because the generic context-v2 probe carrier is suspended before input dispatch to the rule implementation runtime:
   - `cae1a-f05-unknown-codex`
   - `cae1a-f06-verified-insert-inversion`
   - `cae1a-f09-opaque-shell-command`
@@ -153,7 +155,7 @@ For the 14 evidence-fidelity fixtures:
   - `cae1a-f09-synthetic-apply-patch` — synthetic target is not resource identity;
   - `cae1a-f10-cross-codex-foreign-visible` — foreign row is visible in Codex, but attribution is unproven.
 
-UNKNOWN is preserved where production fails closed (`unknown` row poisoning, incomplete project scope, strict WorkBuddy attribution conflict). No UNKNOWN was converted to NO by the harness. The five pseudo-`no` cases remain Production Conformance PASS only because replay faithfully preserves current production behavior; they are not Epistemic Correctness PASS. The tests consume concrete `assembledPriorReadOfTarget` / `epistemicPriorReadOfTarget` oracle fields; the fixture-level `evaluationAxis` label is used as report-level characterization, not as a machine verdict by itself.
+UNKNOWN is preserved where production fails closed (`unknown` row poisoning, incomplete project scope, strict WorkBuddy attribution conflict). No UNKNOWN was converted to NO by the harness. The five pseudo-`no` cases remain Production Conformance PASS only because replay faithfully preserves current production behavior; they are not Epistemic Correctness PASS. The tests consume concrete `assembledPriorReadOfTarget` / `epistemicPriorReadOfTarget` oracle fields; the fixture-level `evaluationAxis` label is used as report-level characterization, not as a machine verdict by itself. Machine assertions now require every evidence-fidelity fixture to carry `epistemicPriorReadOfTarget` and pin the population totals to 14 total / 9 supported / 5 known-production-limitation / 0 missing / 0 unexpected oracle pairs; rule-logic-isolated fixtures are mechanically excluded from that count.
 
 ## 9. Known Production Defects / Limitations Carried Forward
 
@@ -190,12 +192,12 @@ No ABI or production change was made to force these into an existing category.
 Targeted new parity tests after the real-gate capture rework were repeated:
 
 - `packages/host-runtime`: `production-assembly-parity.test.ts` — **20/20 PASS** on repeated runs.
-- `packages/openclaw-plugin`: `openclaw-production-assembly-parity.test.ts` — **10/10 PASS** on repeated runs.
+- `packages/openclaw-plugin`: `openclaw-production-assembly-parity.test.ts` — **11/11 PASS** on repeated runs.
 
 Aggregate regression runs:
 
 - host-runtime golden fixture + parity + related RuleContext/provider characterization suites — **7 files / 134 tests PASS**.
-- openclaw golden fixture + parity + assembler characterization suites — **3 files / 49 tests PASS**.
+- openclaw golden fixture + parity + assembler characterization suites — **3 files / 50 tests PASS**.
 
 TypeScript/build checks:
 
@@ -203,7 +205,7 @@ TypeScript/build checks:
 - openclaw-plugin `tsc --noEmit` — PASS.
 - openclaw-plugin build + dist hygiene — PASS.
 
-Negative controls mutate facts/outcomes in memory and verify that the comparator reports the exact drift path. They prove comparator sensitivity; they are not used as production evidence.
+Negative controls mutate facts/outcomes in memory and verify that the comparator reports the exact drift path. Additional comparator controls prove both directions of property-existence drift (`{a: undefined}` versus missing `a`), and the OpenClaw path-rebase control proves that `/repo/` inside ordinary `content`/`text` is not rewritten. These controls prove comparator sensitivity; they are not used as production evidence.
 
 ## 12. Architecture Delta
 
