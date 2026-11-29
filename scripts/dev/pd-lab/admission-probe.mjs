@@ -70,7 +70,7 @@ import {
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3'); // same resolution as snapshot-and-discover.mjs / tests
@@ -88,6 +88,26 @@ const REPORT_SCHEMA = 'pd-lab-admission-report.v1';
 const SOURCE_GROUPS_SCHEMA = 'pd-lab-source-groups.v1';
 const BLOB_MANIFEST_SCHEMA = 'pd-lab-blob-manifest.v1';
 const PATHS = ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
+// Phase 1.5 (evidence-infrastructure remediation): the snapshot contract is
+// declared by a top-level snapshot manifest, not inferred from file presence.
+// Missing/invalid mode declaration fails closed (SPEC PD_PHASE_1_5 §R2).
+const SNAPSHOT_MANIFEST_SCHEMA = 'pd-lab-snapshot.v1';
+const FIDELITY_MODES = ['FULL_FIDELITY', 'DB_ONLY'];
+const SNAPSHOT_CONSISTENCY_STATES = ['CONSISTENT_WITHIN_WINDOW', 'PARTIAL_CONSISTENCY', 'CONSISTENCY_UNPROVEN'];
+const BLOB_STORE_STATUSES = ['CAPTURED', 'NOT_CAPTURED'];
+// Phase 1.5 report model: the report distinguishes execution, generation,
+// integrity, authorization and redaction from the ADMISSION verdict. The
+// aggregate admission status uses the precedence FAIL > BLOCKED >
+// NOT_EVALUATED > PASS (an executed negative verdict outranks an
+// un-evaluated one; both outrank PASS).
+const ADMISSION_STATUS_PRECEDENCE = ['PASS', 'NOT_EVALUATED', 'BLOCKED', 'FAIL'];
+// Phase 1.5 (authorization): revocations live in a git-protected,
+// code-traveling registry (same pattern as
+// scripts/dev/principle-learning-lab/challenge-studies/authorization-revocations.json).
+// The path is module-relative on purpose: a caller-supplied CLI override
+// could point the probe at an empty file and silently resurrect a revoked
+// decision. PD_LAB_DECISION_REVOCATIONS_FILE exists as a TEST seam only.
+const DEFAULT_REVOCATIONS_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'decision-revocations.json');
 
 // Problem codes whose presence makes a sample INCOMPLETE and blocks the paths
 // listed in CONTRACT §2.4. TOOL_RESULT_PREVIEW_ONLY and TOOL_RESULT_MISSING do
@@ -130,18 +150,39 @@ const REQUIRED_TRAJECTORY_TABLES = ['sessions', 'user_turns', 'assistant_turns',
 const USAGE = `usage: admission-probe.mjs \\
   --dataset <pain-dataset.json>       frozen full-fidelity dataset (required) \\
   --snapshot <dir>                    T1 snapshot dir with trajectory.db, \\
-                                      blob-manifest.json and blobs/ (required) \\
+                                      snapshot-manifest.json and (for \\
+                                      FULL_FIDELITY) blob-manifest.json + \\
+                                      blobs/ (required) \\
   --out <dir>                         output dir, must not exist yet (required) \\
+  [--snapshot-manifest <file>]        explicit pd-lab-snapshot.v1 manifest path \\
+                                      (default <snapshot>/snapshot-manifest.json) \\
+  [--fixture]                         declares the dataset+snapshot as SYNTHETIC \\
+                                      fixture-exercise input; without it, a \\
+                                      NON-redacted dataset and no --d6-decision \\
+                                      is refused at the entry (fail-closed) \\
   [--expectations <file>]             per-case expectation records (CONTRACT §2.3) \\
-  [--authorizations <file>]           per-case authorization records \\
+  [--authorizations <file>]           per-case authorization records; each grant \\
+                                      must bind decisionId to the run's D6 \\
+                                      decision to be verifiable \\
   [--cross-session-review <file>]     auditable cross-session merge bases \\
   [--verify-source-groups <file>]     validate an existing source-groups.json \\
                                       instead of generating one (exit 3 on INVALID_PLAN) \\
+  [--study-purpose <purpose>]         declared study purpose (default \\
+                                      pd-lab-admission-probe); must equal the \\
+                                      authorization's purpose exactly \\
   [--d6-decision <file>]              Owner decision D6 granting full-fidelity \\
-                                      data access for THIS dataset; when valid, \\
-                                      the report's realDataProbe carries \\
-                                      RAN_WITH_D6 + the decision binding, \\
-                                      otherwise it stays NOT_RUN_WITHOUT_D6`;
+                                      data access for THIS dataset; must carry \\
+                                      decisionId/purpose/validity window/ \\
+                                      approvalEvidence; checked against the \\
+                                      git-protected revocation registry. When \\
+                                      valid, realDataProbe carries RAN_WITH_D6 + \\
+                                      the decision binding, otherwise it stays \\
+                                      NOT_RUN_WITHOUT_D6`;
+
+// Exit semantics (Phase 1.5): exit 0 means "the probe COMPLETED and wrote its
+// report" — it is NOT an admission verdict. The verdict lives in the report's
+// structured fields (admissionStatus / ok / pathResults); consumers MUST NOT
+// treat exit 0 as READY.
 
 /** Structured failure — never a bare stack (rc-3 / rc-9). */
 function structuralFailure(reason, message, details = {}) {
@@ -225,15 +266,25 @@ function sha256File(file) {
 
 function parseArgs(argv) {
   const options = {};
+  // Boolean flags take no value; a following --token is the next option, not
+  // this flag's value.
+  const booleanFlags = new Set(['fixture']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) {
       usageFailure(`unexpected argument: ${arg}`);
     }
     const key = arg.slice(2);
-    const known = ['dataset', 'snapshot', 'out', 'expectations', 'authorizations', 'cross-session-review', 'verify-source-groups', 'study-purpose', 'd6-decision'];
+    const known = ['dataset', 'snapshot', 'out', 'snapshot-manifest', 'fixture', 'expectations', 'authorizations', 'cross-session-review', 'verify-source-groups', 'study-purpose', 'd6-decision'];
     if (!known.includes(key)) {
       usageFailure(`unknown option: ${arg}`);
+    }
+    if (booleanFlags.has(key)) {
+      if (hasOwn(options, key)) {
+        usageFailure(`option ${arg} given twice`);
+      }
+      options[key] = true;
+      continue;
     }
     const value = argv[i + 1];
     if (value === undefined || value.startsWith('--')) {
@@ -298,7 +349,35 @@ function sha256FileOrFailure(label, file) {
 // ---------------------------------------------------------------------------
 const D6_DATASET_SHA_RE = /^[0-9a-f]{64}$/;
 
-function loadD6Decision(file, datasetSha256) {
+/**
+ * Phase 1.5: git-protected decision revocation registry. Same pattern as the
+ * challenge-studies authorization-revocations.json: the registry travels with
+ * the lab CODE (module-relative), entries never modify archived decision
+ * records, retirement only adds a refusal ground. The probe checks it for
+ * every bound D6 decision — a revoked decisionId fails closed even when the
+ * decision file itself still carries approved:true. Without this check a
+ * withdrawn Owner decision could keep authorizing runs forever.
+ */
+function loadDecisionRevocations() {
+  const file = process.env.PD_LAB_DECISION_REVOCATIONS_FILE ?? DEFAULT_REVOCATIONS_PATH;
+  if (!existsSync(file)) {
+    return { file, present: false, revokedById: new Map() };
+  }
+  const parsed = readJsonFile('decision-revocations', file);
+  if (!isPlainObject(parsed) || parsed.schema !== 'pd-lab-decision-revocations.v1' || !Array.isArray(parsed.entries)) {
+    structuralFailure('decision_revocations_invalid', 'the decision revocation registry must be a {schema:"pd-lab-decision-revocations.v1", entries:[]} record', { file });
+  }
+  const revokedById = new Map();
+  for (const [index, entry] of parsed.entries.entries()) {
+    if (!isPlainObject(entry) || !nonEmptyString(entry.decisionId) || !nonEmptyString(entry.revokedAt)) {
+      structuralFailure('decision_revocations_invalid', `revocations.entries[${index}] must carry non-empty decisionId and revokedAt`, { file });
+    }
+    revokedById.set(entry.decisionId, { revokedAt: entry.revokedAt, reason: typeof entry.reason === 'string' ? entry.reason : null });
+  }
+  return { file, present: true, revokedById };
+}
+
+function loadD6Decision(file, datasetSha256, studyPurpose, evaluatedAtMs, revocations) {
   const decision = readJsonFile('d6-decision', file);
   const fileSha256 = sha256FileOrFailure('d6-decision', file);
   if (!isPlainObject(decision) || decision.kind !== 'owner-decision') {
@@ -312,6 +391,54 @@ function loadD6Decision(file, datasetSha256) {
   }
   if (!nonEmptyString(decision.decidedBy) || !nonEmptyString(decision.decidedAt)) {
     structuralFailure('d6_decision_invalid', 'the D6 decision must carry decidedBy and decidedAt', { file });
+  }
+  // Phase 1.5: decision identity. A decision without an id cannot be
+  // cited by per-case grants, cannot be revoked, and cannot be reconciled
+  // against the Owner's external approval record — it is exactly the
+  // self-authorizing shape this probe must refuse.
+  if (!nonEmptyString(decision.decisionId)) {
+    structuralFailure('d6_decision_invalid', 'the D6 decision must carry a non-empty decisionId (the Owner-assigned id, e.g. D6-b) so per-case grants can bind to it and revocations can name it', { file });
+  }
+  // Phase 1.5: purpose binding. The decision's purpose must equal THIS run's
+  // declared study purpose — reusing one study's approval for another study
+  // is out-of-scope use (the phase1 audit must not run under a borrowed
+  // intent-engineering purpose).
+  if (decision.purpose !== studyPurpose) {
+    structuralFailure('d6_decision_invalid', `the D6 decision's purpose (${typeof decision.purpose === 'string' ? decision.purpose : 'missing'}) does not equal this run's study purpose (${studyPurpose}) — a grant made for one purpose does not authorize another`, { file });
+  }
+  // Phase 1.5: validity window. An open-ended approval is not a verifiable
+  // one (CONTRACT §2.1 有效期); the evaluation instant must be covered.
+  for (const field of ['effectiveAt', 'expiresAt']) {
+    if (!nonEmptyString(decision[field]) || Number.isNaN(Date.parse(decision[field]))) {
+      structuralFailure('d6_decision_invalid', `the D6 decision must carry ${field} as an ISO timestamp (an approval without an explicit validity window cannot be verified)`, { file });
+    }
+  }
+  if (Date.parse(decision.expiresAt) <= Date.parse(decision.effectiveAt)) {
+    structuralFailure('d6_decision_invalid', 'the D6 decision expiresAt must be later than its effectiveAt', { file });
+  }
+  if (evaluatedAtMs < Date.parse(decision.effectiveAt)) {
+    structuralFailure('d6_decision_invalid', `the D6 decision is NOT YET EFFECTIVE (starts ${decision.effectiveAt})`, { file });
+  }
+  if (evaluatedAtMs >= Date.parse(decision.expiresAt)) {
+    structuralFailure('d6_decision_invalid', `the D6 decision has EXPIRED (ended ${decision.expiresAt})`, { file });
+  }
+  // Phase 1.5: withdrawal dominates. A decision that records its own
+  // withdrawal (withdrawnAt / withdrawalRef) is dead regardless of
+  // approved:true — no field can rehabilitate it.
+  if (decision.withdrawnAt !== undefined || decision.withdrawalRef !== undefined) {
+    structuralFailure('d6_decision_invalid', 'the D6 decision records a withdrawal (withdrawnAt/withdrawalRef) — withdrawn decisions cannot authorize runs', { file, withdrawnAt: decision.withdrawnAt ?? null, withdrawalRef: decision.withdrawalRef ?? null });
+  }
+  if (revocations.revokedById.has(decision.decisionId)) {
+    const revoked = revocations.revokedById.get(decision.decisionId);
+    structuralFailure('d6_decision_revoked', `the D6 decision ${decision.decisionId} has been REVOKED in the decision revocation registry`, { file, decisionId: decision.decisionId, revokedAt: revoked.revokedAt, reason: revoked.reason, registry: revocations.file });
+  }
+  // Phase 1.5: approval evidence anchor. The record must cite WHERE the
+  // Owner approved it (e.g. the controlled decision register / a Linear
+  // comment). Local verification cannot authenticate the external approver —
+  // the report carries AUTHORITY_PROVENANCE_UNVERIFIED for that — but an
+  // anchor-less record is not even reviewable against the Owner's record.
+  if (!nonEmptyString(decision.approvalEvidence)) {
+    structuralFailure('d6_decision_invalid', 'the D6 decision must carry approvalEvidence citing the controlled record where the Owner approved it (e.g. the decision register entry / Linear comment)', { file });
   }
   const p = isPlainObject(decision.parameters) ? decision.parameters : null;
   if (
@@ -342,6 +469,11 @@ function loadD6Decision(file, datasetSha256) {
   return {
     file,
     fileSha256,
+    decisionId: decision.decisionId,
+    purpose: decision.purpose,
+    approvalEvidence: decision.approvalEvidence,
+    effectiveAt: decision.effectiveAt,
+    expiresAt: decision.expiresAt,
     decidedBy: decision.decidedBy,
     decidedAt: decision.decidedAt,
     parameters: {
@@ -455,22 +587,40 @@ function loadDataset(file) {
  * is a redacted public copy. SPEC §6.3 — such a copy does not automatically
  * qualify for runs; structural audit still proceeds, path readiness is
  * reported NOT_EVALUATED instead of guessed.
+ *
+ * Phase 1.5 (false-PASS face R3): the scan is RECURSIVE over every string
+ * leaf of every sample — the earlier fixed four-field list missed markers in
+ * painEvent.text, evidence notes, or any other field, so a copy redacted
+ * only in an unlisted field would have been evaluated as full fidelity.
+ * Path shape is reported per hit; the scan itself never copies values into
+ * the report (identifiers only).
  */
+function collectRedactionMarkers(value, prefix, hits) {
+  if (typeof value === 'string') {
+    if (REDACTION_MARKER.test(value)) {
+      hits.push(prefix);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      collectRedactionMarkers(item, `${prefix}[${index}]`, hits);
+    }
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) {
+      collectRedactionMarkers(value[key], `${prefix}.${key}`, hits);
+    }
+  }
+}
+
 function detectRedaction(dataset) {
   const markers = [];
   for (const sample of dataset.samples) {
-    for (const field of ['reasonSummary', 'provenanceReason', 'workspaceDir']) {
-      const value = isPlainObject(sample.sample.diagnosisTarget) ? sample.sample.diagnosisTarget[field] : undefined;
-      if (typeof value === 'string' && REDACTION_MARKER.test(value)) {
-        markers.push(`${sample.caseId}.diagnosisTarget.${field}`);
-        break;
-      }
-    }
-    if (typeof sample.sample.painEvent?.reason === 'string' && REDACTION_MARKER.test(sample.sample.painEvent.reason)) {
-      markers.push(`${sample.caseId}.painEvent.reason`);
-    }
+    collectRedactionMarkers(sample.sample, sample.caseId, markers);
   }
-  return { redacted: markers.length > 0, markerFields: markers.slice(0, 20) };
+  return { redacted: markers.length > 0, markerFields: markers.slice(0, 20), markerCount: markers.length };
 }
 
 function loadExpectations(file, dataset) {
@@ -545,6 +695,13 @@ function loadAuthorizations(file, dataset) {
     if (typeof value.effectiveAt === 'string' && typeof value.expiresAt === 'string'
       && Date.parse(value.expiresAt) <= Date.parse(value.effectiveAt)) {
       structuralFailure('authorizations_invalid_structure', `authorizations.${key}: expiresAt must be a later instant than effectiveAt`, { file });
+    }
+    // Phase 1.5: a per-case grant must name the OWNER DECISION it derives
+    // from. An optional-typed field here; a grant that cannot bind to the
+    // run's D6 decision is degraded per-case in analyzeAuthorization — it is
+    // never silently promoted to full fidelity.
+    if (value.decisionId !== undefined && !nonEmptyString(value.decisionId)) {
+      structuralFailure('authorizations_invalid_structure', `authorizations.${key}.decisionId must be a non-empty string when present`, { file });
     }
   }
   const known = new Set(dataset.samples.map((s) => s.caseId));
@@ -657,6 +814,196 @@ function loadBlobManifest(file) {
     byRef.set(entry.ref, { sha256: entry.sha256, bytes: typeof entry.bytes === 'number' ? entry.bytes : null, path: entry.path ?? null });
   }
   return { raw: parsed, byRef };
+}
+
+// ── Snapshot contract (Phase 1.5 / SPEC PD_PHASE_1_5 §R2) ───────────────────
+//
+// The snapshot's fidelity is DECLARED by a pd-lab-snapshot.v1 manifest, never
+// inferred from which files happen to be present. Missing mode, invalid mode,
+// or a declaration that disagrees with the files on disk fails closed.
+//
+//   FULL_FIDELITY — state.db + trajectory.db + blob-manifest.json
+//                   (pd-lab-blob-manifest.v1) + blobs/ payloads; every
+//                   declared component digest is re-verified against the
+//                   actual bytes; consistencyStatus must be
+//                   CONSISTENT_WITHIN_WINDOW; D3/D6 decision references are
+//                   required.
+//   DB_ONLY       — state.db + trajectory.db captured and digest-bound; the
+//                   blob store is explicitly NOT_CAPTURED with a reason and
+//                   an affected-path list. Structural (blob-independent)
+//                   audit proceeds; blob-dependent evidence is NOT_EVALUATED
+//                   for the samples that reference blobs — never silently
+//                   "verified zero missing", and DB_ONLY is never upgraded.
+//
+// Known limitation, disclosed not hidden: this contract binds and verifies
+// the DECLARED files; it does not yet cross-check state.db row identity
+// against trajectory.db (state→trajectory joins stay a probe blind spot —
+// recorded as an open remediation item, see SNAPSHOT_CONTRACT.md).
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function loadSnapshotManifest(snapshotDir, explicitPath) {
+  const file = explicitPath ?? path.join(snapshotDir, 'snapshot-manifest.json');
+  if (!existsSync(file)) {
+    structuralFailure('snapshot_manifest_missing', 'snapshot dir does not contain snapshot-manifest.json — the fidelity mode must be DECLARED (pd-lab-snapshot.v1); a bare DB file pair is not a valid probe input (SPEC PD_PHASE_1_5 §R2 fail-closed)', {
+      snapshotDir,
+      expectedPath: file,
+      hint: 'produce the manifest at capture time (snapshot-and-discover.mjs) or pass --snapshot-manifest for a sidecar declaration',
+    });
+  }
+  const parsed = readJsonFile('snapshot-manifest', file);
+  if (!isPlainObject(parsed) || parsed.schema !== SNAPSHOT_MANIFEST_SCHEMA) {
+    structuralFailure('snapshot_manifest_invalid_schema', `snapshot-manifest.json must carry schema ${SNAPSHOT_MANIFEST_SCHEMA}`, { file, declared: isPlainObject(parsed) ? parsed.schema ?? null : null });
+  }
+  if (!nonEmptyString(parsed.snapshotId)) {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.snapshotId must be a non-empty string', { file });
+  }
+  if (!FIDELITY_MODES.includes(parsed.fidelityMode)) {
+    structuralFailure('snapshot_manifest_invalid_fidelity_mode', `snapshot-manifest.fidelityMode must be one of ${FIDELITY_MODES.join(' | ')} — an undeclared or foreign fidelity mode fails closed`, { file, declared: parsed.fidelityMode ?? null });
+  }
+  if (!nonEmptyString(parsed.capturedAt) || Number.isNaN(Date.parse(parsed.capturedAt))) {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.capturedAt must be an ISO timestamp', { file });
+  }
+  if (!SNAPSHOT_CONSISTENCY_STATES.includes(parsed.consistencyStatus)) {
+    structuralFailure('snapshot_manifest_invalid_consistency_status', `snapshot-manifest.consistencyStatus must be one of ${SNAPSHOT_CONSISTENCY_STATES.join(' | ')}`, { file, declared: parsed.consistencyStatus ?? null });
+  }
+  const components = isPlainObject(parsed.components) ? parsed.components : null;
+  if (components === null) {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components must be an object', { file });
+  }
+  const declaredShaOr = (component, field) => {
+    if (!isPlainObject(component) || component.status !== 'CAPTURED') return null;
+    return typeof component[field] === 'string' && SHA256_HEX_RE.test(component[field]) ? component[field] : undefined; // undefined = invalid declaration
+  };
+  const verifyComponentFile = (label, component, required) => {
+    if (!isPlainObject(component)) {
+      structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label} must be an object`, { file });
+    }
+    if (component.status !== 'CAPTURED' && component.status !== 'NOT_CAPTURED') {
+      structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label}.status must be CAPTURED or NOT_CAPTURED`, { file, declared: component.status ?? null });
+    }
+    if (component.status === 'NOT_CAPTURED') {
+      if (required) {
+        structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label} is NOT_CAPTURED but this fidelity mode requires it`, { file, fidelityMode: parsed.fidelityMode });
+      }
+      if (!nonEmptyString(component.reason)) {
+        structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label}.reason is REQUIRED when status is NOT_CAPTURED — an unexplained gap fails closed`, { file });
+      }
+      return { status: 'NOT_CAPTURED', reason: component.reason };
+    }
+    const declaredSha = declaredShaOr(component, 'sha256');
+    if (declaredSha === undefined) {
+      structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label}.sha256 must be 64-char lowercase hex when status is CAPTURED — a digest-bound declaration is the contract`, { file });
+    }
+    const componentPath = typeof component.path === 'string' && component.path.length > 0 ? component.path : label === 'stateDb' ? 'state.db' : 'trajectory.db';
+    if (/[\\/]/.test(componentPath) || componentPath === '.' || componentPath === '..') {
+      structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.${label}.path must be a plain file name inside the snapshot dir`, { file, declared: componentPath });
+    }
+    const fullPath = path.join(snapshotDir, componentPath);
+    if (!existsSync(fullPath)) {
+      structuralFailure('snapshot_component_missing', `the snapshot manifest declares ${label} as CAPTURED but ${componentPath} does not exist — the declaration disagrees with the files on disk`, { file, componentPath, fidelityMode: parsed.fidelityMode });
+    }
+    const actualSha = sha256FileOrFailure(`snapshot_${label}`, fullPath);
+    if (actualSha !== declaredSha) {
+      structuralFailure('snapshot_manifest_digest_mismatch', `the snapshot manifest's declared ${label} sha256 does not match the actual bytes — the declared digest is the contract, a mismatch is a hard input-contract failure`, {
+        file,
+        componentPath,
+        declared: declaredSha,
+        actual: actualSha,
+      });
+    }
+    return { status: 'CAPTURED', path: componentPath, sha256: declaredSha, sizeBytes: statSync(fullPath).size };
+  };
+
+  const stateDb = verifyComponentFile('stateDb', components.stateDb, true);
+  const trajectoryDb = verifyComponentFile('trajectoryDb', components.trajectoryDb, true);
+
+  const blobStoreRaw = components.blobStore;
+  if (!isPlainObject(blobStoreRaw)) {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components.blobStore must be an object declaring CAPTURED or NOT_CAPTURED with a reason', { file });
+  }
+  if (!BLOB_STORE_STATUSES.includes(blobStoreRaw.status)) {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components.blobStore.status must be CAPTURED or NOT_CAPTURED', { file, declared: blobStoreRaw.status ?? null });
+  }
+  let blobStore;
+  if (blobStoreRaw.status === 'NOT_CAPTURED') {
+    if (!nonEmptyString(blobStoreRaw.reason)) {
+      structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components.blobStore.reason is REQUIRED when status is NOT_CAPTURED', { file });
+    }
+    if (parsed.fidelityMode === 'FULL_FIDELITY') {
+      structuralFailure('snapshot_manifest_invalid_fidelity_mode', 'a FULL_FIDELITY snapshot cannot declare its blob store NOT_CAPTURED — declare DB_ONLY instead of downgrading the blob contract', { file });
+    }
+    blobStore = {
+      status: 'NOT_CAPTURED',
+      reason: blobStoreRaw.reason,
+      affectedResearchPaths: Array.isArray(blobStoreRaw.affectedResearchPaths) ? blobStoreRaw.affectedResearchPaths.slice(0, 8) : [...PATHS],
+    };
+  } else {
+    // CAPTURED: the blob manifest file must exist NOW, its schema must be the
+    // established pd-lab-blob-manifest.v1, and its digest must be bound.
+    if (parsed.fidelityMode !== 'FULL_FIDELITY') {
+      structuralFailure('snapshot_manifest_invalid_fidelity_mode', 'a DB_ONLY snapshot cannot declare its blob store CAPTURED — do not upgrade DB_ONLY into FULL_FIDELITY', { file });
+    }
+    const manifestPath = typeof blobStoreRaw.manifestPath === 'string' && blobStoreRaw.manifestPath === 'blob-manifest.json'
+      ? blobStoreRaw.manifestPath
+      : null;
+    if (manifestPath === null) {
+      structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components.blobStore.manifestPath must be "blob-manifest.json" when CAPTURED (the established pd-lab blob manifest is the only blob contract — no second manifest system)', { file, declared: blobStoreRaw.manifestPath ?? null });
+    }
+    if (blobStoreRaw.manifestSchema !== BLOB_MANIFEST_SCHEMA) {
+      structuralFailure('snapshot_manifest_invalid_structure', `snapshot-manifest.components.blobStore.manifestSchema must be ${BLOB_MANIFEST_SCHEMA}`, { file, declared: blobStoreRaw.manifestSchema ?? null });
+    }
+    if (typeof blobStoreRaw.manifestSha256 !== 'string' || !SHA256_HEX_RE.test(blobStoreRaw.manifestSha256)) {
+      structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest.components.blobStore.manifestSha256 must be 64-char lowercase hex when CAPTURED', { file });
+    }
+    const blobManifestFullPath = path.join(snapshotDir, manifestPath);
+    if (!existsSync(blobManifestFullPath)) {
+      structuralFailure('snapshot_blob_manifest_missing', 'the snapshot manifest declares the blob store CAPTURED but blob-manifest.json does not exist — the declaration disagrees with the files on disk (TECH §5.1: copying the two .db files alone is not a complete snapshot)', { snapshotDir, declaredBy: file });
+    }
+    const actualManifestSha = sha256FileOrFailure('blob_manifest', blobManifestFullPath);
+    if (actualManifestSha !== blobStoreRaw.manifestSha256) {
+      structuralFailure('snapshot_manifest_digest_mismatch', 'the declared blob-manifest.json sha256 does not match the actual bytes', { file, declared: blobStoreRaw.manifestSha256, actual: actualManifestSha });
+    }
+    if (!existsSync(path.join(snapshotDir, 'blobs'))) {
+      structuralFailure('snapshot_blobs_dir_missing', 'the snapshot manifest declares the blob store CAPTURED but the blobs/ directory does not exist', { snapshotDir });
+    }
+    blobStore = { status: 'CAPTURED', manifestPath, manifestSchema: BLOB_MANIFEST_SCHEMA, manifestSha256: blobStoreRaw.manifestSha256 };
+  }
+
+  // FULL_FIDELITY demands a proven consistency window: PARTIAL_CONSISTENCY or
+  // CONSISTENCY_UNPROVEN cannot back full-fidelity admission (TECH §5.1 / r2
+  // R455). DB_ONLY may carry a weaker declaration — its structural audit does
+  // not rest on blob consistency — and the report says which one it got.
+  if (parsed.fidelityMode === 'FULL_FIDELITY' && parsed.consistencyStatus !== 'CONSISTENT_WITHIN_WINDOW') {
+    structuralFailure('snapshot_consistency_unverified', `a FULL_FIDELITY snapshot requires consistencyStatus CONSISTENT_WITHIN_WINDOW; declared ${parsed.consistencyStatus} cannot back full-fidelity admission`, { file, consistencyStatus: parsed.consistencyStatus });
+  }
+
+  // D3/D6 decision references are part of the declared capture governance
+  // (SPEC §R2 5.2.1). They are recorded references, not verifications: the
+  // probe's OWN D6 verification happens through --d6-decision; D3 capture
+  // governance is verified by the Owner against the decision register.
+  const capture = isPlainObject(parsed.capture) ? parsed.capture : null;
+  const decisionRefs = isPlainObject(capture?.decisionRefs) ? capture.decisionRefs : null;
+  if (parsed.fidelityMode === 'FULL_FIDELITY') {
+    if (!nonEmptyString(decisionRefs?.d3) || !nonEmptyString(decisionRefs?.d6)) {
+      structuralFailure('snapshot_manifest_invalid_structure', 'a FULL_FIDELITY snapshot manifest must carry capture.decisionRefs.d3 and .d6 (the capture-governance decision references)', { file, declared: capture?.decisionRefs ?? null });
+    }
+  }
+  const scope = isPlainObject(parsed.scope) ? parsed.scope : null;
+
+  return {
+    file,
+    manifestSha256: sha256FileOrFailure('snapshot-manifest', file),
+    raw: parsed,
+    snapshotId: parsed.snapshotId,
+    fidelityMode: parsed.fidelityMode,
+    capturedAt: parsed.capturedAt,
+    consistencyStatus: parsed.consistencyStatus,
+    components: { stateDb, trajectoryDb, blobStore },
+    decisionRefs: decisionRefs !== null ? { d3: decisionRefs.d3 ?? null, d6: decisionRefs.d6 ?? null } : null,
+    captureExecutor: capture !== null && typeof capture.executor === 'string' ? capture.executor : null,
+    captureToolVersion: capture !== null && typeof capture.toolVersion === 'string' ? capture.toolVersion : null,
+    scope,
+  };
 }
 
 // ── WAL-aware readonly open (P2-4) ──────────────────────────────────────────
@@ -838,17 +1185,22 @@ function stageWalSnapshot(sourceDbPath, expectedMainSha256 = null) {
  * handle plus the audit record for the report (which plan was used and how
  * the staged copy was cleaned up).
  */
-function openTrajectoryReadonly(file, expectedSha256 = null) {
-  // Verify the D6 pin before opening SQLite or creating a WAL staging copy.
+function openTrajectoryReadonly(file, expectedSha256 = null, pinSource = 'd6_decision') {
+  // Verify the pin before opening SQLite or creating a WAL staging copy.
   // WAL staging repeats this comparison against its own initial fingerprint
-  // to close the check-to-copy window.
+  // to close the check-to-copy window. The pin comes from a D6 decision
+  // parameter (d6_decision) or from the snapshot manifest's declared
+  // trajectoryDb digest (snapshot_manifest) — Phase 1.5 binds the opened
+  // bytes to the declared snapshot contract even without a D6 decision.
   if (expectedSha256 !== null) {
     const beforeOpen = fingerprintFile(file);
     if (
       beforeOpen.state !== 'present' ||
       beforeOpen.hash !== expectedSha256
     ) {
-      structuralFailure('d6_decision_invalid', 'the D6 decision pins a different trajectory.db snapshot; refusing to open or stage this database', {
+      structuralFailure(pinSource === 'snapshot_manifest' ? 'snapshot_pin_mismatch' : 'd6_decision_invalid', pinSource === 'snapshot_manifest'
+        ? 'the snapshot manifest declares a different trajectory.db; refusing to open or stage a database that disagrees with the declared snapshot contract'
+        : 'the D6 decision pins a different trajectory.db snapshot; refusing to open or stage this database', {
         artifact: 'trajectory.db',
         authorized: expectedSha256,
         actual: beforeOpen.hash ?? null,
@@ -867,7 +1219,9 @@ function openTrajectoryReadonly(file, expectedSha256 = null) {
     const stagedOutcome = stageWalSnapshot(file, expectedSha256);
     if (!stagedOutcome.ok) {
       if (stagedOutcome.reason === 'd6_snapshot_digest_mismatch') {
-        structuralFailure('d6_decision_invalid', 'the D6-pinned trajectory.db changed before its WAL snapshot could be staged; refusing to read a different snapshot', {
+        structuralFailure(pinSource === 'snapshot_manifest' ? 'snapshot_pin_mismatch' : 'd6_decision_invalid', pinSource === 'snapshot_manifest'
+          ? 'the declared snapshot trajectory.db changed before its WAL snapshot could be staged; refusing to read a different snapshot than the manifest declared'
+          : 'the D6-pinned trajectory.db changed before its WAL snapshot could be staged; refusing to read a different snapshot', {
           artifact: 'trajectory.db',
           authorized: expectedSha256,
           actual: stagedOutcome.actual ?? null,
@@ -1338,6 +1692,16 @@ function analyzeSession(sample, facts, startExplanation, prefixCompleteness, pre
 
   const painAtMs = isoTimeValue(sample.createdAt);
   const gapReasons = [];
+  // Phase 1.5 (false-PASS face R5): a MISSING sessions row used to be a
+  // silent skip — the prefix dimension stayed NOT_APPLICABLE/UNKNOWN and no
+  // problem code was emitted, so a snapshot whose sessions table was missing
+  // the row could still produce path READY. A dangling session is an
+  // OBSERVED input gap (SOURCE_GAP semantics): the trajectory rows exist but
+  // the session anchor does not, so session-window reasoning has no anchor.
+  // SOURCE_GAP is in BASE_BLOCKING_CODES, so every path is BLOCKED.
+  if (session === null) {
+    gapReasons.push(`no sessions row exists for ${sessionId} while the trajectory carries ${turnCount} turn(s) and ${toolCalls.length} tool call(s) for it — the session anchor is missing (dangling session), not merely unexplained`);
+  }
   if (turnCount === 0) {
     gapReasons.push('session has no user_turns or assistant_turns rows at all');
   }
@@ -1476,7 +1840,7 @@ function analyzeSession(sample, facts, startExplanation, prefixCompleteness, pre
     .filter((call) => isTruncatedPreviewRow(call) || isKeyPrunedPreviewRow(call))
     .map((call) => call.id);
 
-  return { problems, blobRefs, previewOnlyRows, session, userTurns, assistantTurns, toolCalls };
+  return { problems, blobRefs, blobRefCount: blobRefs.length, previewOnlyRows, session, userTurns, assistantTurns, toolCalls };
 }
 
 /** True when the row's preview IS the producer's 500-UTF-16-unit truncation
@@ -1664,7 +2028,7 @@ function toolReturnEvidenceProblems(sample, toolCalls, previewOnlyRows, dependsO
  * Any missing/incomplete element degrades the case to AUTHORIZATION_UNVERIFIED
  * — never to a silent full-fidelity grant.
  */
-function analyzeAuthorization(sample, authorizations, studyPurpose, evaluatedAtMs) {
+function analyzeAuthorization(sample, authorizations, studyPurpose, evaluatedAtMs, d6Grant) {
   const problems = [];
   const record = isPlainObject(authorizations) ? authorizations[sample.caseId] : undefined;
   if (record === undefined) {
@@ -1801,6 +2165,36 @@ function analyzeAuthorization(sample, authorizations, studyPurpose, evaluatedAtM
   if (unverified) {
     return { problems, status: record.status === 'expired' ? 'expired' : 'unverified', scope: record.scope ?? null };
   }
+  // Phase 1.5 (false-PASS face R1.5): a structurally perfect per-case record
+  // is still CALLER-SUPPLIED. It becomes verifiable only when it binds to the
+  // run's verified dataset-level D6 owner decision (same decisionId, same
+  // purpose already enforced above). Without that binding the grant is
+  // exactly the self-certifying JSON the CONTRACT refuses — a hand-written
+  // {status:"granted"} file must not dissolve AUTHORIZATION_UNVERIFIED.
+  if (d6Grant === null) {
+    problems.push(
+      makeProblem(
+        'AUTHORIZATION_UNVERIFIED',
+        `authorizations:${sample.caseId}.decisionId`,
+        [`authorizations:${sample.caseId}`],
+        'This run carries NO verified dataset-level D6 owner decision, so a caller-supplied per-case record cannot be verified against one. A per-case grant without a bound Owner decision is self-declared, not authorized (CONTRACT §2.1); only structural audit proceeds.',
+        'Bind the run to a verified D6 decision (--d6-decision) whose decisionId matches authorizations.<caseId>.decisionId, or keep the sample at structural audit only.',
+      ),
+    );
+    return { problems, status: 'unverified', scope: record.scope ?? null };
+  }
+  if (record.decisionId !== d6Grant.decisionId) {
+    problems.push(
+      makeProblem(
+        'AUTHORIZATION_UNVERIFIED',
+        `authorizations:${sample.caseId}.decisionId`,
+        [`authorizations:${sample.caseId}`, `d6-decision:${d6Grant.decisionId}`],
+        `The per-case grant cites decisionId ${typeof record.decisionId === 'string' ? record.decisionId : '(none)'}, but this run is bound to D6 decision ${d6Grant.decisionId}. A grant that does not derive from the run's verified Owner decision is unverifiable.`,
+        'Re-issue the per-case record citing the decisionId of the D6 decision that actually covers this run.',
+      ),
+    );
+    return { problems, status: 'unverified', scope: record.scope ?? null };
+  }
   return { problems, status: 'granted', scope: record.scope };
 }
 
@@ -1843,7 +2237,23 @@ function analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHash
       // the referenced blob's CONTENT is hashed through the safety-verified
       // read path (P1-3) and compared against the manifest on this evidence
       // path itself, independently of whether any turn references the blob.
-      const manifestEntry = blobManifest.byRef.get(id);
+      // Phase 1.5: a DB_ONLY snapshot carries no blob store, so a blob
+      // reference cannot resolve — reported as its own structured failure,
+      // never silently treated as resolvable or as "zero missing".
+      if (blobManifest === null) {
+        resolved = false;
+        problems.push(
+          makeProblem(
+            'REFERENCE_UNAVAILABLE',
+            `evidenceRefs:${sample.caseId}`,
+            [`dataset:${sample.caseId}`, ref],
+            `Structured evidence reference ${ref} names a blob, but this snapshot is declared DB_ONLY (blob store NOT_CAPTURED) — the reference cannot be resolved in this snapshot form.`,
+            'Re-run against a FULL_FIDELITY snapshot containing the referenced blob, or correct the reference.',
+          ),
+        );
+        reported = true;
+      } else {
+        const manifestEntry = blobManifest.byRef.get(id);
       if (manifestEntry === undefined) {
         resolved = false;
       } else {
@@ -1876,6 +2286,7 @@ function analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHash
         } else {
           resolved = true;
         }
+      }
       }
     }
     if (!resolved && !reported) {
@@ -1917,7 +2328,7 @@ function prefixCompletenessReasonFor(state, missingReferences) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
-function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness) {
+function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext) {
   const codes = new Set(problems.map((p) => p.code));
   const hostKind = sample.hostKind;
   // Same normalization as the production ingress decision (ab-lib
@@ -1941,12 +2352,26 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   // anchor), so every sample is honestly INCOMPLETE until producer-side
   // provenance exists — while path readiness is judged per path on that
   // path's ACTUAL input evidence. A path can be READY while the sample is
-  // INCOMPLETE; neither verdict is derived from the other.
+  // INCOMPLETE; neither verdict is derived from the other. Phase 1.5 adds
+  // two more evidence-level contributors:
+  //  * preview-only / missing tool outputs are incomplete evidence even when
+  //    no expectation declares a tool dependency (false-PASS face R6: the
+  //    paths stay as CONTRACT §2.4 defines them — TOOL_RESULT_* never blocks
+  //    PIPELINE_REPLAY — but the sample-level completeness verdict must say
+  //    INCOMPLETE, and the run reports a limitation naming it);
+  //  * a DB_ONLY snapshot cannot verify blob-backed evidence, so samples
+  //    that reference blobs are INCOMPLETE for that reason too.
   const expectationEvidenceGapped = analysis.dependsOnToolOutput === true
     && (codes.has('TOOL_RESULT_PREVIEW_ONLY') || codes.has('TOOL_RESULT_MISSING'));
+  const previewEvidenceGapped = codes.has('TOOL_RESULT_PREVIEW_ONLY') || codes.has('TOOL_RESULT_MISSING');
+  const blobEvidenceUnverifiable = snapshotContext !== null
+    && snapshotContext.fidelityMode === 'DB_ONLY'
+    && analysis.blobRefCount > 0;
   const completeness = (prefixCompleteness !== 'PROVEN_COMPLETE'
     || [...COMPLETENESS_BLOCKING_CODES].some((code) => codes.has(code))
-    || expectationEvidenceGapped)
+    || expectationEvidenceGapped
+    || previewEvidenceGapped
+    || blobEvidenceUnverifiable)
     ? 'INCOMPLETE'
     : 'COMPLETE_FOR_ANALYSIS';
 
@@ -1966,6 +2391,21 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
       executable[p] = false;
     }
     return { pathReadiness, pathBlockers, executable, completeness, notEvaluatedReason: reason };
+  }
+  // Phase 1.5 (SPEC §R2 5.2.2): in a DB_ONLY snapshot, samples whose
+  // evidence references blobs cannot have that evidence dimension evaluated
+  // at all. The paths return NOT_EVALUATED with a concrete reason — never a
+  // READY that silently assumes "zero missing blobs", and never an upgrade
+  // of DB_ONLY into FULL_FIDELITY. Samples with NO blob references keep
+  // their full structural evaluation: their evidence does not depend on the
+  // absent blob store.
+  if (blobEvidenceUnverifiable) {
+    for (const p of PATHS) {
+      pathReadiness[p] = 'NOT_EVALUATED';
+      pathBlockers[p] = [];
+      executable[p] = false;
+    }
+    return { pathReadiness, pathBlockers, executable, completeness, notEvaluatedReason: 'blob_store_not_captured_db_only_snapshot' };
   }
 
   const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
@@ -2507,6 +2947,19 @@ function blobProblem(code, fieldOrRef, evidenceRefs, ref, outcome, nextAction) {
   );
 }
 
+/**
+ * Phase 1.5 (false-PASS face R6 disclosure): TOOL_RESULT_PREVIEW_ONLY /
+ * TOOL_RESULT_MISSING never block PIPELINE_REPLAY (CONTRACT §2.4 — the
+ * production entry reads the same preview the probe sees), so a replay-READY
+ * run may still carry samples whose full tool outputs are absent. The paths
+ * keep their contract semantics; the run discloses the gap as a limitation
+ * and sample completeness records INCOMPLETE.
+ */
+function previewReadyWithPartialToolOutputs(counts) {
+  return (counts.problemCodes.TOOL_RESULT_PREVIEW_ONLY ?? 0) > 0
+    || (counts.problemCodes.TOOL_RESULT_MISSING ?? 0) > 0;
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -2521,47 +2974,85 @@ function main() {
   }
 
   const dataset = loadDataset(options.dataset);
+  // Phase 1.5 (entry fail-closed, PD-LAB-USAGE.md:92 follow-up): a NON-redacted
+  // dataset without a bound D6 decision and without an explicit --fixture
+  // declaration is refused at the entry — a real full-fidelity input must
+  // either be authorized or be honestly declared as a synthetic fixture.
+  // The redacted-public-copy discipline (structural audit only) still runs
+  // without any declaration because a redacted copy is not full-fidelity data.
+  const redaction = detectRedaction(dataset);
+  const studyPurpose = typeof options['study-purpose'] === 'string' && options['study-purpose'].trim().length > 0
+    ? options['study-purpose'].trim()
+    : 'pd-lab-admission-probe'; // this CLI's own declared purpose; an authorization must match it
+  const evaluatedAtMs = Date.now();
+  const evaluatedAtIso = new Date(evaluatedAtMs).toISOString();
+  const revocations = loadDecisionRevocations();
   // P1-6: load and verify the optional D6 decision BEFORE anything else —
   // an invalid supplied decision aborts the run (fail-closed), a missing
   // one leaves the probe in its NOT_RUN_WITHOUT_D6 fixture-exercise mode.
   const d6Grant = options['d6-decision']
-    ? loadD6Decision(options['d6-decision'], dataset.sha256)
+    ? loadD6Decision(options['d6-decision'], dataset.sha256, studyPurpose, evaluatedAtMs, revocations)
     : null;
-  const redaction = detectRedaction(dataset);
+  if (!redaction.redacted && d6Grant === null && options.fixture !== true) {
+    structuralFailure('real_data_requires_d6_or_fixture_declaration', 'the dataset carries no redaction markers (it may be full-fidelity real data) and the run is bound to neither a D6 owner decision nor an explicit --fixture declaration — refusing to open the snapshot (fail-closed entry; see PD-LAB-USAGE.md)', {
+      dataset: options.dataset,
+      datasetSha256: dataset.sha256,
+      hint: 'pass --fixture for synthetic fixture-exercise runs, or --d6-decision for an authorized real-data probe',
+    });
+  }
   const expectations = options.expectations ? loadExpectations(options.expectations, dataset) : null;
   const authorizations = options.authorizations ? loadAuthorizations(options.authorizations, dataset) : null;
   const crossSessionReview = options['cross-session-review'] ? loadCrossSessionReview(options['cross-session-review'], dataset) : null;
 
   const snapshotDir = options.snapshot;
   const trajectoryDbPath = path.join(snapshotDir, 'trajectory.db');
-  const blobManifestPath = path.join(snapshotDir, 'blob-manifest.json');
   const blobsDir = path.join(snapshotDir, 'blobs');
   if (!existsSync(trajectoryDbPath)) {
     structuralFailure('snapshot_trajectory_missing', 'snapshot dir does not contain trajectory.db', { snapshotDir });
   }
-  if (!existsSync(blobManifestPath)) {
-    structuralFailure('snapshot_blob_manifest_missing', 'snapshot dir does not contain blob-manifest.json (TECH §5.1: copying the two .db files alone is not a complete snapshot)', { snapshotDir });
-  }
-    const blobManifest = loadBlobManifest(blobManifestPath);
-    const studyPurpose = typeof options['study-purpose'] === 'string' && options['study-purpose'].trim().length > 0
-      ? options['study-purpose'].trim()
-      : 'pd-lab-admission-probe'; // this CLI's own declared purpose; an authorization must match it
-    const evaluatedAtMs = Date.now();
-    const evaluatedAtIso = new Date(evaluatedAtMs).toISOString();
-    const expectedTrajectoryDbSha256 =
+  // Phase 1.5 (false-PASS face R4 / SPEC §R2): the snapshot's fidelity mode
+  // is DECLARED via pd-lab-snapshot.v1. The manifest loader validates the
+  // declaration against the files on disk (component presence + digests +
+  // consistency status + D3/D6 references for FULL_FIDELITY) and fails
+  // closed on any disagreement. The old hard "blob-manifest.json or exit"
+  // guard is replaced by mode-aware handling: a DB_ONLY declaration runs the
+  // blob-independent structural audit and marks blob-dependent evidence
+  // NOT_EVALUATED, while a FULL_FIDELITY declaration still requires the full
+  // blob contract.
+  const snapshotManifest = loadSnapshotManifest(snapshotDir, options['snapshot-manifest']);
+  const blobManifest = snapshotManifest.components.blobStore.status === 'CAPTURED'
+    ? loadBlobManifest(path.join(snapshotDir, snapshotManifest.components.blobStore.manifestPath))
+    : null;
+  const expectedTrajectoryDbSha256 =
       d6Grant !== null
         ? (d6Grant.parameters.trajectoryDbSha256 ?? null)
-        : null;
+        : (snapshotManifest.components.trajectoryDb.sha256 ?? null);
     const dbAccess = openTrajectoryReadonly(
       trajectoryDbPath,
       expectedTrajectoryDbSha256,
+      d6Grant !== null ? 'd6_decision' : 'snapshot_manifest',
     );
     const db = dbAccess.db;
 
     // Bind the report to the exact file SQLite opened (the staged copy when
     // WAL mode requires one), not to a source path that may have changed.
+    // Phase 1.5: the opened bytes are additionally bound to the snapshot
+    // manifest's declared trajectoryDb digest — the manifest IS the snapshot
+    // contract, so what SQLite opened must be what the manifest declared
+    // (they were verified equal at manifest load; the openedSha256 echo
+    // keeps the binding observable in the report).
     const trajectorySha256 = dbAccess.openedSha256;
-    const blobManifestSha256 = sha256FileOrFailure('blob_manifest', blobManifestPath);
+    if (snapshotManifest.components.trajectoryDb.sha256 !== trajectorySha256) {
+      db.close();
+      if (dbAccess.staged !== null) {
+        removeStagingRoot(dbAccess.staged.root);
+      }
+      structuralFailure('snapshot_manifest_digest_mismatch', 'the trajectory.db opened for this run does not match the snapshot manifest\'s declared digest', {
+        declared: snapshotManifest.components.trajectoryDb.sha256,
+        opened: trajectorySha256,
+      });
+    }
+    const blobManifestSha256 = blobManifest !== null ? sha256FileOrFailure('blob_manifest', path.join(snapshotDir, snapshotManifest.components.blobStore.manifestPath)) : null;
 
     const perSample = [];
     const blobHashCache = new Map(); // ref -> safety-verified read outcome ({ok,sha256}|{ok:false,reason,detail})
@@ -2570,6 +3061,30 @@ function main() {
     // is skipped during reference checks and is NEVER read as "zero missing".
     const referenceSourceCapabilities = buildReferenceSourceCapabilities(db);
     const prefixEvidenceCoverageComplete = referenceSourceCapabilities.every((src) => src.available);
+    // Phase 1.5 (SPEC §R2 5.2.1): a FULL_FIDELITY declaration is only true
+    // while every DECLARED blob payload actually verifies. Payload-level
+    // problems are evidence findings, not input-contract aborts: the run
+    // downgrades integrityStatus to FAIL, blocks every path for every
+    // sample, and still writes the report (so the evidence-level detail —
+    // which blob was missing, which digest mismatched — survives as the
+    // per-sample TURN_BLOB_MISSING / DIGEST_MISMATCH problems). A declared
+    // FULL_FIDELITY snapshot with broken payloads must never back READY.
+    let snapshotIntegrityFailed = false;
+    let snapshotIntegrityFailures = [];
+    if (snapshotManifest.fidelityMode === 'FULL_FIDELITY' && blobManifest !== null) {
+      for (const [ref, entry] of blobManifest.byRef) {
+        const outcome = readBlobFileSafely(blobsDir, ref, blobHashCache);
+        if (!outcome.ok) {
+          snapshotIntegrityFailed = true;
+          snapshotIntegrityFailures.push({ ref, reason: outcome.reason, detail: String(outcome.detail ?? '').slice(0, 160) });
+          continue;
+        }
+        if (outcome.sha256 !== entry.sha256) {
+          snapshotIntegrityFailed = true;
+          snapshotIntegrityFailures.push({ ref, reason: 'digest_mismatch', declared: entry.sha256, actual: outcome.sha256 });
+        }
+      }
+    }
   for (const sample of dataset.samples) {
     let facts;
     try {
@@ -2662,11 +3177,15 @@ function main() {
 
     const sessionAnalysis = facts !== null
       ? analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences)
-      : { problems: [], blobRefs: [], previewOnlyRows: [], session: null, userTurns: [], assistantTurns: [], toolCalls: [] };
+      : { problems: [], blobRefs: [], blobRefCount: 0, previewOnlyRows: [], session: null, userTurns: [], assistantTurns: [], toolCalls: [] };
 
     // TURN_BLOB_MISSING / DIGEST_MISMATCH against the snapshot's manifest,
     // reading blob bytes only through the safety-verified path (P1-3).
-    for (const { ref, row } of sessionAnalysis.blobRefs) {
+    // Phase 1.5: a DB_ONLY snapshot has no blob store — the loop is skipped
+    // entirely (there is no manifest to compare against and no bytes to
+    // read) and the sample's blob-dependent evidence is marked NOT_EVALUATED
+    // by classifySample instead. Never read as "zero missing blobs".
+    for (const { ref, row } of (blobManifest !== null ? sessionAnalysis.blobRefs : [])) {
       const manifestEntry = blobManifest.byRef.get(ref);
       if (manifestEntry === undefined) {
         problems.push(
@@ -2766,14 +3285,23 @@ function main() {
       expectationAnalysis.dependsOnToolOutput,
     ));
 
-    const authorizationAnalysis = analyzeAuthorization(sample, authorizations, studyPurpose, evaluatedAtMs);
+    const authorizationAnalysis = analyzeAuthorization(sample, authorizations, studyPurpose, evaluatedAtMs, d6Grant);
     problems.push(...authorizationAnalysis.problems);
 
     if (facts) {
       problems.push(...analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHashCache));
     }
 
-    const classification = classifySample(sample, problems, { dependsOnToolOutput: expectationAnalysis.dependsOnToolOutput }, redaction.redacted, facts !== null ? prefixCompleteness : 'UNKNOWN');
+    const classification = classifySample(
+      sample,
+      problems,
+      { dependsOnToolOutput: expectationAnalysis.dependsOnToolOutput, blobRefCount: sessionAnalysis.blobRefCount },
+      redaction.redacted,
+      facts !== null ? prefixCompleteness : 'UNKNOWN',
+      snapshotIntegrityFailed
+        ? { fidelityMode: 'FULL_FIDELITY_DEGRADED', payloadIntegrityFailed: true }
+        : { fidelityMode: snapshotManifest.fidelityMode, payloadIntegrityFailed: false },
+    );
 
     perSample.push({
       caseId: sample.caseId,
@@ -2862,13 +3390,104 @@ function main() {
     crossSessionMergeCount: Array.isArray(groupsPayload.crossSessionMerges) ? groupsPayload.crossSessionMerges.length : 0,
   };
 
+  // ── Phase 1.5 report state model ─────────────────────────────────────────
+  // Every dimension is computed from what this run actually did. "The report
+  // file exists" is expressed ONLY by reportGenerated; the admission verdict
+  // aggregates the requested paths; ok is true ONLY when every requested
+  // path is READY and every required check passed. A report that says
+  // ok=true while any path is BLOCKED/NOT_EVALUATED is a bug, not a formality
+  // (false-PASS face R1: ok used to be a hardcoded constant).
+  const requestedPaths = [...PATHS];
+  const pathResults = {};
+  for (const p of requestedPaths) {
+    const ready = counts.paths[p]?.READY ?? 0;
+    const blocked = counts.paths[p]?.BLOCKED ?? 0;
+    const notEvaluated = counts.paths[p]?.NOT_EVALUATED ?? 0;
+    const total = counts.paths[p]?.total ?? 0;
+    pathResults[p] = {
+      status: total > 0 && ready === total ? 'READY' : blocked > 0 ? 'BLOCKED' : notEvaluated > 0 ? 'NOT_EVALUATED' : 'NOT_PROBED',
+      total,
+      ready,
+      blocked,
+      notEvaluated,
+    };
+  }
+  // Aggregate precedence: FAIL > BLOCKED > NOT_EVALUATED > PASS. An executed
+  // negative verdict outranks an un-evaluated one; both outrank PASS.
+  let admissionStatus = 'PASS';
+  for (const p of requestedPaths) {
+    const status = pathResults[p].status;
+    if (ADMISSION_STATUS_PRECEDENCE.indexOf(status) > ADMISSION_STATUS_PRECEDENCE.indexOf(admissionStatus)) {
+      admissionStatus = status;
+    }
+  }
+  if (snapshotIntegrityFailed) {
+    admissionStatus = 'FAIL';
+  }
+  const integrityStatus = snapshotIntegrityFailed
+    ? 'FAIL'
+    : snapshotManifest.fidelityMode === 'DB_ONLY'
+      ? 'PASS_WITH_LIMITATIONS' // blob integrity is out of scope for a DB_ONLY snapshot — declared, not verified
+      : 'PASS';
+  const allRequestedReady = requestedPaths.every((p) => pathResults[p].status === 'READY');
+  const authorizationStatus = d6Grant !== null
+    ? (counts.authorizationStatuses.granted === dataset.samples.length
+      ? 'GRANTED'
+      : 'PARTIAL_OR_UNVERIFIED')
+    : 'NOT_RUN_WITHOUT_D6';
+  const redactionStatus = redaction.redacted ? 'DETECTED_REDACTED_COPY' : 'CLEAN';
+  const limitations = [];
+  if (d6Grant === null) {
+    limitations.push('NOT_RUN_WITHOUT_D6: no verified D6 owner decision was bound to this run; per-case grants cannot be verified without one.');
+  } else {
+    limitations.push('AUTHORITY_PROVENANCE_UNVERIFIED: the D6 decision record is byte-verified against its declared digest and checked against the revocation registry, but local verification cannot authenticate the external approver (t6-qualification precedent).');
+  }
+  if (snapshotManifest.fidelityMode === 'DB_ONLY') {
+    limitations.push(`DB_ONLY snapshot: blob store NOT_CAPTURED (${snapshotManifest.components.blobStore.reason}); blob-dependent evidence is NOT_EVALUATED, not verified-absent.`);
+  }
+  if (snapshotIntegrityFailed) {
+    limitations.push(`FULL_FIDELITY integrity FAILED: ${snapshotIntegrityFailures.length} declared blob payload(s) missing or digest-mismatched — the declared snapshot is not trustworthy and every path is blocked.`);
+  }
+  if (redaction.redacted) {
+    limitations.push('Redacted public copy: structural audit only; all paths NOT_EVALUATED (SPEC §6.3).');
+  }
+  if (options.fixture === true) {
+    limitations.push('Fixture mode declared: the caller asserts this input is synthetic; the report must not be cited as a real-data probe.');
+  }
+  if (pathResults.PIPELINE_REPLAY.status === 'READY' && previewReadyWithPartialToolOutputs(counts)) {
+    limitations.push('PIPELINE_REPLAY READY with partial tool outputs: TOOL_RESULT_* codes do not block replay (CONTRACT §2.4 — the production entry reads the same preview); sample completeness is INCOMPLETE and full tool outputs are not in this snapshot.');
+  }
+  const reportOk = allRequestedReady
+    && !snapshotIntegrityFailed
+    && d6Grant !== null
+    && redaction.redacted === false
+    && invalidPlanReasons.length === 0;
+
   const report = {
     schema: REPORT_SCHEMA,
-    ok: true,
+    ok: reportOk,
+    reportGenerated: true,
+    executionStatus: 'COMPLETED', // any run that reaches report assembly completed; earlier failures exit before any report exists
+    admissionStatus,
+    integrityStatus,
+    authorizationStatus,
+    redactionStatus,
+    pathResults,
+    limitations,
+    evidenceRefs: {
+      inputDatasetSha256: dataset.sha256,
+      snapshotManifestSha256: snapshotManifest.manifestSha256,
+      snapshotManifestFile: snapshotManifest.file,
+      blobManifestSha256,
+      d6DecisionSha256: d6Grant !== null ? d6Grant.fileSha256 : null,
+      decisionRevocationsRegistry: revocations.file,
+    },
+    inputDatasetSha256: dataset.sha256,
     probe: {
       script: 'scripts/dev/pd-lab/admission-probe.mjs',
       sha256: PROBE_VERSION_SHA256,
       snapshotCoverage: 'openclaw-trajectory-store-first-version (TECH §5.2)',
+      fixtureMode: options.fixture === true,
     },
     dataset: {
       file: options.dataset,
@@ -2876,14 +3495,42 @@ function main() {
       frozenAt: dataset.frozenAt,
       sampleCount: dataset.samples.length,
       redactedPublicCopy: redaction.redacted,
-      ...(redaction.redacted ? { redactionMarkerFields: redaction.markerFields } : {}),
+      ...(redaction.redacted ? { redactionMarkerFields: redaction.markerFields, redactionMarkerCount: redaction.markerCount } : {}),
     },
     snapshot: {
       dir: snapshotDir,
+      manifest: {
+        schema: SNAPSHOT_MANIFEST_SCHEMA,
+        file: snapshotManifest.file,
+        sha256: snapshotManifest.manifestSha256,
+        snapshotId: snapshotManifest.snapshotId,
+        fidelityMode: snapshotManifest.fidelityMode,
+        capturedAt: snapshotManifest.capturedAt,
+        consistencyStatus: snapshotManifest.consistencyStatus,
+        decisionRefs: snapshotManifest.decisionRefs,
+        captureExecutor: snapshotManifest.captureExecutor,
+        captureToolVersion: snapshotManifest.captureToolVersion,
+      },
+      stateDb: {
+        declaredSha256: snapshotManifest.components.stateDb.sha256 ?? null,
+        sizeBytes: snapshotManifest.components.stateDb.status === 'CAPTURED' ? snapshotManifest.components.stateDb.sizeBytes : null,
+        verified: snapshotManifest.components.stateDb.status === 'CAPTURED',
+      },
       trajectoryDb: { sha256: trajectorySha256, sizeBytes: statSync(trajectoryDbPath).size },
+      blobStore: snapshotManifest.components.blobStore,
       blobManifestSha256,
-      blobCount: blobManifest.byRef.size,
-      consistencyStatus: typeof blobManifest.raw.consistencyStatus === 'string' ? blobManifest.raw.consistencyStatus : null,
+      blobCount: blobManifest !== null ? blobManifest.byRef.size : 0,
+      blobPayloadIntegrity: blobManifest !== null
+        ? {
+            declared: blobManifest.byRef.size,
+            verified: blobManifest.byRef.size - snapshotIntegrityFailures.length,
+            failed: snapshotIntegrityFailed,
+            failures: snapshotIntegrityFailures.slice(0, 20),
+          }
+        : null,
+      consistencyStatus: blobManifest !== null && typeof blobManifest.raw.consistencyStatus === 'string'
+        ? blobManifest.raw.consistencyStatus
+        : snapshotManifest.consistencyStatus,
       readPlan: dbAccess.plan,
       stagedRead: {
         used: dbAccess.staged !== null,
@@ -2919,6 +3566,11 @@ function main() {
           d6Decision: {
             file: d6Grant.file,
             sha256: d6Grant.fileSha256,
+            decisionId: d6Grant.decisionId,
+            purpose: d6Grant.purpose,
+            approvalEvidence: d6Grant.approvalEvidence,
+            effectiveAt: d6Grant.effectiveAt,
+            expiresAt: d6Grant.expiresAt,
             decidedBy: d6Grant.decidedBy,
             decidedAt: d6Grant.decidedAt,
             datasetSha256: d6Grant.parameters.datasetSha256,
@@ -2975,7 +3627,12 @@ function main() {
   }
 
   const summary = {
-    ok: true,
+    ok: reportOk,
+    admissionStatus,
+    integrityStatus,
+    authorizationStatus,
+    redactionStatus,
+    fidelityMode: snapshotManifest.fidelityMode,
     outDir: options.out,
     sampleCount: dataset.samples.length,
     completeness: counts.completeness,

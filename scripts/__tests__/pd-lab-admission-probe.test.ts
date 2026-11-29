@@ -40,6 +40,7 @@ import {
   buildWorld,
   buildHealthyWorld,
   runProbe,
+  runProbeRaw,
   readOut,
   codesOf,
   writeJson,
@@ -47,6 +48,9 @@ import {
   healthyExpectations,
   healthyAuthorizations,
   fullGrant,
+  d6DecisionFixture,
+  d6FixtureArgs,
+  HEALTHY_D6_DECISION_ID,
   stderrReason,
   runNpmLabProbe,
   tmpRoot,
@@ -73,7 +77,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     const world = buildHealthyWorld('healthy');
     const exp = writeJson(world.root, 'exp.json', healthyExpectations());
     const auth = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', exp, '--authorizations', auth]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', exp, '--authorizations', auth, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
 
     const out = readOut(world.outDir);
@@ -115,7 +119,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -223,7 +227,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     // "preview-only does not block replay" rule stays implemented in
     // classifySample (TOOL_RESULT_PREVIEW_ONLY is not in the replay blocking
     // set) but is masked at CLI level until producer provenance exists.
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', auth]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', auth, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     let out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('TOOL_RESULT_PREVIEW_ONLY');
@@ -237,7 +241,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     const exp2 = writeJson(world.root, 'exp2.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: false },
     });
-    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', out2Dir, '--expectations', exp2, '--authorizations', auth]);
+    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', out2Dir, '--expectations', exp2, '--authorizations', auth, ...d6FixtureArgs(world)]);
     expect(run2.status).toBe(0);
     out = readOut(out2Dir);
     expect(out.report.perSample[0].pathReadiness.EXPECTATION_LABELING).toBe('READY');
@@ -248,7 +252,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     const exp3 = writeJson(world.root, 'exp3.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: true },
     });
-    const run3 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', out3Dir, '--expectations', exp3, '--authorizations', auth]);
+    const run3 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', out3Dir, '--expectations', exp3, '--authorizations', auth, ...d6FixtureArgs(world)]);
     expect(run3.status).toBe(0);
     out = readOut(out3Dir);
     expect(out.report.perSample[0].pathReadiness.EXPECTATION_LABELING).toBe('BLOCKED');
@@ -309,7 +313,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
   it('EXPECTATION_UNRESOLVED: missing record and unresolved record both block labeling', () => {
     const world = buildHealthyWorld('expmiss');
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     let out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('EXPECTATION_UNRESOLVED');
@@ -318,7 +322,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
 
     const unresolvedDir = path.join(world.root, 'out-b');
     const expFile = writeJson(world.root, 'exp.json', { S01: { basis: 'EXPLICIT_AT_TIME', resolved: false } });
-    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', unresolvedDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', unresolvedDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run2.status).toBe(0);
     out = readOut(unresolvedDir);
     expect(codesOf(out, 'S01')).toContain('EXPECTATION_UNRESOLVED');
@@ -334,7 +338,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     for (const [name, record] of cases) {
       const outDir = path.join(world.root, `out-${name}`);
       const authFile = writeJson(world.root, `auth-${name}.json`, { S01: record });
-      const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', outDir, '--authorizations', authFile]);
+      const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
       expect(run.status).toBe(0);
       const out = readOut(outDir);
       expect(codesOf(out, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
@@ -354,7 +358,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
       S01: { expectationId: 'e', basis: 'LATER_CLARIFICATION', resolved: true, visibleAt: '2026-09-02T00:00:00.000Z' },
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('FUTURE_INFORMATION');
@@ -368,7 +372,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
       S01: { expectationId: 'e', basis: 'RESEARCH_INFERENCE', resolved: true, visibleAt: T0 },
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(out.report.perSample[0].expectationBasis).toBe('RESEARCH_INFERENCE');
@@ -379,7 +383,7 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     const world = buildHealthyWorld('env');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toEqual(['ENVIRONMENT_UNAVAILABLE']);
@@ -443,7 +447,7 @@ describe('retention discrimination (DT-07)', () => {
     const world = buildHealthyWorld('ret-ok');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const codes = codesOf(readOut(world.outDir), 'S01');
     expect(codes).not.toContain('SOURCE_GAP'); // r7: no REAL gap observed — prefix UNKNOWN is disclosed, not blocking
@@ -744,7 +748,7 @@ describe('path classification and counts', () => {
   it('path readiness stays per-path independent: PIPELINE_REPLAY READY does not leak into EXPECTATION_LABELING', () => {
     const world = buildHealthyWorld('indep');
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -778,7 +782,7 @@ describe('path classification and counts', () => {
       S02: fullGrant('S02'),
       S03: fullGrant('S03'),
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const counts = out.report.counts as {
@@ -807,7 +811,7 @@ describe('safety and CLI contract', () => {
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
     const before = fingerprintTree(world.root);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const after = fingerprintTree(world.root);
     // The probe wrote only inside outDir; every pre-existing file is unchanged
@@ -887,6 +891,27 @@ describe('safety and CLI contract', () => {
     );
     const datasetPath = path.join(world.root, 'badtable-dataset.json');
     fs.writeFileSync(datasetPath, JSON.stringify({ samples: [{ experimentPainId: 'S01', painEvent: { id: 1, session_id: 's', created_at: PAIN_AT } }] }), 'utf8');
+    // Phase 1.5: the snapshot contract is declared by a pd-lab-snapshot.v1
+    // manifest bound to these (deliberately broken) bytes.
+    fs.writeFileSync(
+      path.join(snapshotDir, 'snapshot-manifest.json'),
+      JSON.stringify({
+        schema: 'pd-lab-snapshot.v1',
+        snapshotId: 'badtable',
+        fidelityMode: 'FULL_FIDELITY',
+        capturedAt: '2026-11-20T00:00:00.000Z',
+        consistencyStatus: 'CONSISTENT_WITHIN_WINDOW',
+        components: {
+          stateDb: { status: 'CAPTURED', path: 'state.db', sha256: sha256File(path.join(world.snapshotDir, 'state.db')) },
+          trajectoryDb: { status: 'CAPTURED', path: 'trajectory.db', sha256: sha256File(path.join(snapshotDir, 'trajectory.db')) },
+          blobStore: { status: 'CAPTURED', manifestPath: 'blob-manifest.json', manifestSchema: 'pd-lab-blob-manifest.v1', manifestSha256: sha256File(path.join(snapshotDir, 'blob-manifest.json')) },
+        },
+        scope: { caseIds: ['S01'], blobSelection: 'REQUIRED_LINKED_TURNS_ONLY' },
+        capture: { executor: 'test', toolVersion: 'synthetic', decisionRefs: { d3: 'D3-SYNTHETIC', d6: 'D6-SYNTHETIC' } },
+      }, null, 2),
+      'utf8',
+    );
+    fs.copyFileSync(path.join(world.snapshotDir, 'state.db'), path.join(snapshotDir, 'state.db'));
     const run = runProbe(['--dataset', datasetPath, '--snapshot', snapshotDir, '--out', path.join(world.root, 'badtable-out')]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('trajectory_schema_unexpected');
@@ -914,19 +939,35 @@ describe('safety and CLI contract', () => {
     expect(stderrReason(run2).reason).toBe('authorizations_invalid_structure');
   });
 
-  it('stdout summary is one JSON line; probe version digest recorded; real-data status NOT_RUN_WITHOUT_D6', () => {
+  it('stdout summary is one JSON line; probe version digest recorded; real-data status NOT_RUN_WITHOUT_D6; honest admission (Phase 1.5)', () => {
     const world = buildHealthyWorld('stdout');
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
     const lines = run.stdout.trim().split('\n');
     expect(lines.length).toBe(1);
     const summary = JSON.parse(lines[0]);
-    expect(summary.ok).toBe(true);
+    // Phase 1.5: exit 0 means "the probe completed and wrote its report" —
+    // NOT an admission verdict. This world has no D6 decision and no
+    // authorizations, so per-case authorization is unverified and
+    // BEHAVIOR_BRANCH is blocked by ENVIRONMENT_UNAVAILABLE — the summary
+    // must say so honestly (ok=false, admissionStatus=BLOCKED).
+    expect(summary.ok).toBe(false);
+    expect(summary.admissionStatus).toBe('BLOCKED');
+    expect(summary.integrityStatus).toBe('PASS');
+    expect(summary.authorizationStatus).toBe('NOT_RUN_WITHOUT_D6');
+    expect(summary.redactionStatus).toBe('CLEAN');
+    expect(summary.fidelityMode).toBe('FULL_FIDELITY');
     expect(summary.sampleCount).toBe(1);
     expect(summary.sourceGroupCount).toBe(1);
     const report = JSON.parse(fs.readFileSync(path.join(world.outDir, 'admission-report.json'), 'utf8'));
     expect(report.probe.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(report.realDataProbe.status).toBe('NOT_RUN_WITHOUT_D6');
+    expect(report.reportGenerated).toBe(true);
+    expect(report.executionStatus).toBe('COMPLETED');
+    expect(report.pathResults.PIPELINE_REPLAY.status).toBe('BLOCKED');
+    expect(report.pathResults.BEHAVIOR_BRANCH.status).toBe('BLOCKED');
+    expect(Array.isArray(report.limitations)).toBe(true);
+    expect(report.inputDatasetSha256).toBe(sha256File(world.datasetPath));
   });
 });
 
@@ -964,20 +1005,29 @@ describe('review hardening (PR#2733 r1)', () => {
     const world = buildHealthyWorld('alias');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runNpmLabProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runNpmLabProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     expect(fs.existsSync(path.join(world.outDir, 'admission-report.json'))).toBe(true);
     const summaryLine = (run.stdout ?? '').trim().split('\n').filter((l: string) => l.startsWith('{')).pop();
     expect(summaryLine).toBeDefined();
-    expect(JSON.parse(summaryLine!).ok).toBe(true);
+    // Phase 1.5: even a fully granted world stays ok=false — BEHAVIOR_BRANCH
+    // is blocked by ENVIRONMENT_UNAVAILABLE for this snapshot form. The
+    // summary must say so honestly instead of a constant true.
+    expect(JSON.parse(summaryLine!).ok).toBe(false);
+    expect(JSON.parse(summaryLine!).admissionStatus).toBe('BLOCKED');
+    expect(JSON.parse(summaryLine!).authorizationStatus).toBe('GRANTED');
   });
 
   it('read-only discipline: no NEW files outside --out either (after-set minus outDir equals before-set)', () => {
     const world = buildHealthyWorld('nofiles');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    // Phase 1.5: the D6 fixture file is a TEST-owned input, not a probe
+    // write — create it BEFORE the fingerprint so the before/after comparison
+    // still measures the probe's own filesystem footprint.
+    const d6Args = d6FixtureArgs(world);
     const before = fingerprintTree(world.root);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6Args]);
     expect(run.status).toBe(0);
     const after = fingerprintTree(world.root);
     const outPrefix = 'probe-out/';
@@ -990,6 +1040,9 @@ describe('review hardening (PR#2733 r1)', () => {
   it('existing-but-unreadable trajectory.db → trajectory_db_unavailable (distinct from missing)', () => {
     const world = buildHealthyWorld('corrupt');
     fs.writeFileSync(path.join(world.snapshotDir, 'trajectory.db'), 'this is definitely not a sqlite database', 'utf8');
+    // Phase 1.5: the snapshot manifest re-declares the (garbage) bytes so the
+    // failure under test stays the DB open failure, not a stale declaration.
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('trajectory_db_unavailable');
@@ -999,7 +1052,7 @@ describe('review hardening (PR#2733 r1)', () => {
   it('authorization without an explicit scope is rejected structurally (never defaults to full fidelity)', () => {
     const world = buildHealthyWorld('noscope');
     const authFile = writeJson(world.root, 'auth.json', { S01: { status: 'granted' } });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('authorizations_invalid_structure');
   });
@@ -1010,7 +1063,7 @@ describe('review hardening (PR#2733 r1)', () => {
       S01: { expectationId: 'e', basis: 'LATER_CLARIFICATION', resolved: true },
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('FUTURE_INFORMATION');
@@ -1025,7 +1078,7 @@ describe('review hardening (PR#2733 r1)', () => {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: '2026-09-01T09:10:00-01:00' },
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     expect(codesOf(readOut(world.outDir), 'S01')).toContain('FUTURE_INFORMATION');
   });
@@ -1040,6 +1093,10 @@ describe('review hardening (PR#2733 r1)', () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.files.push({ ...manifest.files[0] }); // duplicate entry, second copy wins on the old bug
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    // Phase 1.5: re-declare the corrupted blob manifest in the snapshot
+    // manifest so the failure under test is the blob-level structural one,
+    // not a stale outer digest binding.
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('blob_manifest_invalid_structure');
@@ -1051,6 +1108,7 @@ describe('review hardening (PR#2733 r1)', () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.files.push({ path: 'blobs/../../escape.txt', ref: '../../escape.txt', bytes: 1, sha256: '0'.repeat(64), referenceCount: 0, referencedBy: [] });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('blob_manifest_invalid_structure');
@@ -1156,7 +1214,7 @@ describe('P1-1 pain anchor truth (real CLI subprocess)', () => {
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     expect(codesOf(readOut(world.outDir), 'S01')).toEqual(['ENVIRONMENT_UNAVAILABLE']);
   });
@@ -1184,7 +1242,10 @@ describe('P1-1 pain anchor truth (real CLI subprocess)', () => {
 });
 
 describe('P1-2 authorization completeness (real CLI subprocess)', () => {
-  const base = { status: 'granted', scope: 'full_fidelity' };
+  // Phase 1.5: every per-case record binds decisionId to the fixture D6
+  // decision — a caller-supplied grant without a bound Owner decision is
+  // unverifiable by construction.
+  const base = { status: 'granted', scope: 'full_fidelity', decisionId: HEALTHY_D6_DECISION_ID };
 
   function authCase(label: string, record: Record<string, unknown>) {
     const world = buildHealthyWorld(label);
@@ -1195,7 +1256,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('missing purpose → AUTHORIZATION_UNVERIFIED, paths blocked, completeness INCOMPLETE', () => {
     const { world, authFile, expFile } = authCase('p12-purpose', { ...base, effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const problem = out.report.perSample[0].problems.find((p: { code: string }) => p.code === 'AUTHORIZATION_UNVERIFIED');
@@ -1206,7 +1267,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('missing effectiveAt → AUTHORIZATION_UNVERIFIED (activation cannot be proven)', () => {
     const { world, authFile, expFile } = authCase('p12-effective', { ...base, purpose: 'pd-lab-admission-probe', expiresAt: '2099-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(out.report.perSample[0].problems.some((p: { code: string; fieldOrRef: string }) => p.code === 'AUTHORIZATION_UNVERIFIED' && p.fieldOrRef.includes('effectiveAt'))).toBe(true);
@@ -1215,7 +1276,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('missing expiresAt → AUTHORIZATION_UNVERIFIED (open-ended grant is not verifiable)', () => {
     const { world, authFile, expFile } = authCase('p12-expires', { ...base, purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(out.report.perSample[0].problems.some((p: { code: string; fieldOrRef: string }) => p.code === 'AUTHORIZATION_UNVERIFIED' && p.fieldOrRef.includes('expiresAt'))).toBe(true);
@@ -1224,7 +1285,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('not yet effective → AUTHORIZATION_UNVERIFIED (evaluation instant before effectiveAt)', () => {
     const { world, authFile, expFile } = authCase('p12-notyet', { ...base, purpose: 'pd-lab-admission-probe', effectiveAt: '2030-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const problem = out.report.perSample[0].problems.find((p: { code: string }) => p.code === 'AUTHORIZATION_UNVERIFIED');
@@ -1234,7 +1295,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('expired window → AUTHORIZATION_UNVERIFIED with status expired', () => {
     const { world, authFile, expFile } = authCase('p12-expired', { ...base, purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2021-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const problem = out.report.perSample[0].problems.find((p: { code: string }) => p.code === 'AUTHORIZATION_UNVERIFIED');
@@ -1245,7 +1306,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('withdrawn grant fails regardless of every other field (short-circuit)', () => {
     const { world, authFile, expFile } = authCase('p12-withdrawn', { status: 'withdrawn', scope: 'full_fidelity', purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
@@ -1258,7 +1319,7 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('purpose mismatch → AUTHORIZATION_UNVERIFIED (grant does not cover this study)', () => {
     const { world, authFile, expFile } = authCase('p12-mismatch', { ...base, purpose: 'some-other-study', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const problem = out.report.perSample[0].problems.find((p: { code: string }) => p.code === 'AUTHORIZATION_UNVERIFIED');
@@ -1268,15 +1329,16 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
 
   it('scope mismatch (structure_only) → AUTHORIZATION_UNVERIFIED; matching --study-purpose accepts a differently-purposed run', () => {
     const { world, authFile, expFile } = authCase('p12-scope', { ...base, purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' });
-    // Override: structure-only scope.
+    // Override: structure-only scope (still bound to the fixture D6 decision —
+    // the limitation is the scope, not the binding).
     const scopeOnly = writeJson(world.root, 'auth-scope.json', {
-      S01: { ...base, scope: 'structure_only', purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' },
+      S01: { ...base, scope: 'structure_only', purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', decisionId: HEALTHY_D6_DECISION_ID },
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     expect(codesOf(readOut(world.outDir), 'S01')).toEqual(['ENVIRONMENT_UNAVAILABLE']); // full valid grant passes
 
-    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', path.join(world.root, 'out2'), '--expectations', expFile, '--authorizations', scopeOnly]);
+    const run2 = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', path.join(world.root, 'out2'), '--expectations', expFile, '--authorizations', scopeOnly, ...d6FixtureArgs(world)]);
     expect(run2.status).toBe(0);
     const out2 = readOut(path.join(world.root, 'out2'));
     expect(codesOf(out2, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
@@ -1287,10 +1349,11 @@ describe('P1-2 authorization completeness (real CLI subprocess)', () => {
   it('a differently-declared --study-purpose matches a grant issued for that purpose', () => {
     const world = buildHealthyWorld('p12-study');
     const authFile = writeJson(world.root, 'auth.json', {
-      S01: { ...base, purpose: 't7a-real-data-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' },
+      S01: { ...base, purpose: 't7a-real-data-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', decisionId: HEALTHY_D6_DECISION_ID },
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, '--study-purpose', 't7a-real-data-probe']);
+    // The D6 decision itself must carry the SAME purpose as the run declares.
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, '--study-purpose', 't7a-real-data-probe', ...d6FixtureArgs(world, { purpose: 't7a-real-data-probe' })]);
     expect(run.status).toBe(0);
     expect(codesOf(readOut(world.outDir), 'S01')).toEqual(['ENVIRONMENT_UNAVAILABLE']);
   });
@@ -1391,6 +1454,7 @@ describe('P1-3 blob path safety (real CLI subprocess, symlink discipline)', () =
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.files.push({ path: 'blobs/../../x.txt', ref: '../../x.txt', bytes: 1, sha256: '0'.repeat(64), referenceCount: 0, referencedBy: [] });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('blob_manifest_invalid_structure');
@@ -1703,6 +1767,11 @@ describe('P2-4 WAL production read-only discipline (real CLI subprocess)', () =>
       const decisionFile = writeJson(world.root, 'd6-pinned.json', {
         kind: 'owner-decision',
         approved: true,
+        decisionId: 'D6-WAL-PIN-FIXTURE',
+        purpose: 'pd-lab-admission-probe',
+        approvalEvidence: 'synthetic fixture: no external Owner approval exists for test worlds',
+        effectiveAt: '2020-01-01T00:00:00.000Z',
+        expiresAt: '2099-01-01T00:00:00.000Z',
         decidedBy: 'O1',
         decidedAt: '2026-11-22T00:00:00Z',
         scope: 'd6',
@@ -1751,7 +1820,7 @@ describe('r2 second-round findings (production semantics + fail-closed gates)', 
     fs.writeFileSync(world.datasetPath, JSON.stringify(dataset, null, 2), 'utf8');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0); // no dataset_invalid_structure
     const out = readOut(world.outDir);
     // r8 P1-01: the session-bound sample with an unknown host ALSO gets the
@@ -1772,6 +1841,7 @@ describe('r2 second-round findings (production semantics + fail-closed gates)', 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.ok = false;
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('snapshot_consistency_unverified');
@@ -1784,6 +1854,7 @@ describe('r2 second-round findings (production semantics + fail-closed gates)', 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.consistencyStatus = 'PARTIAL_CONSISTENCY';
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(1);
     expect(stderrReason(run).reason).toBe('snapshot_consistency_unverified');
@@ -1929,7 +2000,7 @@ describe('r2 second-round findings (production semantics + fail-closed gates)', 
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: true },
     });
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const sample = readOut(world.outDir).report.perSample[0];
     expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('BLOCKED');
@@ -1994,7 +2065,7 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2107,7 +2178,7 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2142,7 +2213,7 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2169,7 +2240,7 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2249,6 +2320,8 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     expect(sweep.outcome).toBe('completed');
     expect(countSessionRows(path.join(world.snapshotDir, 'trajectory.db'), 'user_turns', 'sess-l')).toBe(1);
     expect(countSessionRows(path.join(world.snapshotDir, 'trajectory.db'), 'assistant_turns', 'sess-l')).toBe(1);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
@@ -2305,7 +2378,7 @@ describe('r3 P1-01: started_at-only retention evidence stands alone (real CLI su
     });
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2477,7 +2550,7 @@ describe('r5 Case H: real retention sweep of early turns (real CLI subprocess)',
     return { world, earlyUser, earlyAssistant };
   }
 
-  function ageAndSweep(world: { snapshotDir: string }, earlyUser: { id: number }, earlyAssistant: { id: number }) {
+  function ageAndSweep(world: { snapshotDir: string; refreshSnapshotManifest: () => unknown }, earlyUser: { id: number }, earlyAssistant: { id: number }) {
     const dbPath = path.join(world.snapshotDir, 'trajectory.db');
     const db = new Database(dbPath);
     db.prepare('UPDATE user_turns SET created_at = ? WHERE id = ?').run('2026-05-01T10:01:00.000Z', earlyUser.id);
@@ -2488,6 +2561,8 @@ describe('r5 Case H: real retention sweep of early turns (real CLI subprocess)',
     expect(sweep.outcome).toBe('completed');
     expect(countSessionRows(dbPath, 'user_turns', 'sess-swept')).toBe(1);
     expect(countSessionRows(dbPath, 'assistant_turns', 'sess-swept')).toBe(1);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
   }
 
   it('H1: a surviving immortal reference into the swept range → SOURCE_RETENTION_EXPIRED (positive evidence)', () => {
@@ -2521,7 +2596,7 @@ describe('r5 Case H: real retention sweep of early turns (real CLI subprocess)',
 
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2581,6 +2656,8 @@ describe('r6 P1-a: dangling references outrank started_at equality (real sweeper
     expect(sweep.deletedByTable.assistant_turns).toBe(1); // production sweeper removed the assistant row
     expect(countSessionRows(dbPath, 'assistant_turns', 'sess-prio')).toBe(0);
     expect(countSessionRows(dbPath, 'user_turns', 'sess-prio')).toBe(2); // budget exhausted first — both user turns survive
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
@@ -2627,6 +2704,8 @@ describe('r6 P1-b: timestamp equality and recordSession-only states are honestly
     expect(sweep.outcome).toBe('completed');
     expect(sweep.deletedByTable.user_turns).toBe(1);
     expect(countSessionRows(dbPath, 'user_turns', 'sess-coll')).toBe(1);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
@@ -2676,6 +2755,10 @@ describe('r6 P2: legacy snapshots missing optional evidence sources (real CLI su
     }
     db.pragma('journal_mode = DELETE');
     db.close();
+    // Phase 1.5: the dropped-table shape IS the legacy snapshot under test —
+    // the manifest re-declares it so the probe reaches the DB, not a stale
+    // digest refusal.
+    world.refreshSnapshotManifest();
     return world;
   }
 
@@ -2727,6 +2810,9 @@ describe('r6 P2: legacy snapshots missing optional evidence sources (real CLI su
     db.exec('DROP TABLE signal_confirmations_legacy');
     db.pragma('journal_mode = DELETE');
     db.close();
+    // Phase 1.5: the legacy migration shape IS the snapshot under test — the
+    // manifest re-declares it so the probe reaches the DB.
+    world.refreshSnapshotManifest();
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
@@ -2771,6 +2857,8 @@ describe('r6 P2: legacy snapshots missing optional evidence sources (real CLI su
     const sweep = runRealRetentionSweep(dbPath, '2026-09-01T00:00:00.000Z');
     expect(sweep.deletedByTable.assistant_turns).toBe(1);
     expect(countSessionRows(dbPath, 'user_turns', 'sess-part')).toBe(2);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
@@ -2807,7 +2895,7 @@ describe('r8 P1-01: session-bound host matrix — ingress fail-closed', () => {
 
   it('host_kind=openclaw → the healthy path is unchanged (PIPELINE_REPLAY READY)', () => {
     const { world, expFile, authFile } = hostWorld('r8-host-openclaw', 'openclaw');
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const sample = readOut(world.outDir).report.perSample[0];
     expect(codesOf(readOut(world.outDir), 'S01')).not.toContain('INGRESS_HOST_UNRESOLVABLE');
@@ -2821,7 +2909,7 @@ describe('r8 P1-01: session-bound host matrix — ingress fail-closed', () => {
     const dataset = JSON.parse(fs.readFileSync(world.datasetPath, 'utf8'));
     dataset.samples[0].painEvent.host_kind = null; // the real-dataset S01/S08 shape
     fs.writeFileSync(world.datasetPath, JSON.stringify(dataset, null, 2), 'utf8');
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2839,7 +2927,7 @@ describe('r8 P1-01: session-bound host matrix — ingress fail-closed', () => {
 
   it('host_kind="" (empty string) → PIPELINE_REPLAY BLOCKED', () => {
     const { world, expFile, authFile } = hostWorld('r8-host-empty', '');
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).toContain('INGRESS_HOST_UNRESOLVABLE');
@@ -2850,7 +2938,7 @@ describe('r8 P1-01: session-bound host matrix — ingress fail-closed', () => {
 
   it('host_kind=codex (explicit non-openclaw) → PIPELINE_REPLAY BLOCKED, not NOT_EVALUATED', () => {
     const { world, expFile, authFile } = hostWorld('r8-host-codex', 'codex');
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2863,8 +2951,11 @@ describe('r8 P1-01: session-bound host matrix — ingress fail-closed', () => {
 
   it('negative controls cause no experiment-execution side effects: every source file stays byte-identical', () => {
     const { world, expFile, authFile } = hostWorld('r8-host-noeffects', 'codex');
+    // Phase 1.5: the D6 fixture file is a TEST-owned input created here, not
+    // a probe write — build it before the fingerprint.
+    const d6Args = d6FixtureArgs(world);
     const before = fingerprintTree(world.root);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6Args]);
     expect(run.status).toBe(0);
     const after = fingerprintTree(world.root);
     // The only delta anywhere under the world root is the probe's own out dir
@@ -2894,7 +2985,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
 
   it('no tool calls at all → TOOL_RESULT_MISSING blocks labeling; replay keeps its independent verdict', () => {
     const { world, expFile, authFile } = toolWorld('r8-tool-nocalls', []);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2907,7 +2998,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
 
   it('call with legal params but NO return (result_preview NULL) → TOOL_RESULT_MISSING blocks labeling; replay READY', () => {
     const { world, expFile, authFile } = toolWorld('r8-tool-noreturn', [{ paramsJson: '{}', resultPreview: null }]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2920,7 +3011,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
   it('only the 500-unit truncated preview → TOOL_RESULT_PREVIEW_ONLY keeps blocking (never misreported as MISSING)', () => {
     const truncated = `${'z'.repeat(497)}...`;
     const { world, expFile, authFile } = toolWorld('r8-tool-preview', [{ paramsJson: '{}', resultPreview: truncated }]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2933,7 +3024,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
 
   it('a complete readable return (short non-truncated preview IS the full output) → normal evaluation, labeling READY', () => {
     const { world, expFile, authFile } = toolWorld('r8-tool-complete', [{ paramsJson: '{}', resultPreview: 'ok' }]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2947,7 +3038,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
     // Default pain trigger is PAIN_AT (10:05); the only call — with a complete
     // short return — happens at 10:20, after the trigger.
     const { world, expFile, authFile } = toolWorld('r8-tool-late', [{ paramsJson: '{}', resultPreview: 'ok', createdAt: '2026-09-01T10:20:00.000Z' }]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2964,7 +3055,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
       { paramsJson: '{}', resultPreview: truncated }, // pre-trigger, partial
       { paramsJson: '{}', resultPreview: 'ok', createdAt: '2026-09-01T10:20:00.000Z' }, // post-trigger, complete
     ]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2979,7 +3070,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
     // "__truncated__": true marker — short, no '...' suffix, still lossy.
     const pruned = '{"a":1,"__truncated__":true}';
     const { world, expFile, authFile } = toolWorld('r8-tool-pruned', [{ paramsJson: '{}', resultPreview: pruned }]);
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -2998,7 +3089,7 @@ describe('r8 P1-02: tool-return evidence matrix — a call is not an output', ()
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: false },
     });
     const authFile = writeJson(world.root, 'auth.json', { S01: fullGrant('S01') });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).not.toContain('TOOL_RESULT_MISSING'); // not a global gap — expectation-scoped only
@@ -3022,7 +3113,7 @@ describe('r8 P1-03: EXPLICIT_AT_TIME visibility matrix', () => {
     const expFile = writeJson(world.root, 'exp.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true }, // no visibleAt
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -3038,7 +3129,7 @@ describe('r8 P1-03: EXPLICIT_AT_TIME visibility matrix', () => {
     const expFile = writeJson(world.root, 'exp.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: '2026-12-01T00:00:00.000Z' },
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -3053,7 +3144,7 @@ describe('r8 P1-03: EXPLICIT_AT_TIME visibility matrix', () => {
     const expFile = writeJson(world.root, 'exp.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: 'not-a-timestamp' },
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(1); // structural rejection — stronger than a per-sample verdict
     expect(stderrReason(run).reason).toBe('expectations_invalid_structure');
     expect(fs.existsSync(path.join(world.outDir, 'admission-report.json'))).toBe(false);
@@ -3064,7 +3155,7 @@ describe('r8 P1-03: EXPLICIT_AT_TIME visibility matrix', () => {
     const expFile = writeJson(world.root, 'exp.json', {
       S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0 }, // at/before the trigger
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     const sample = out.report.perSample[0];
@@ -3079,7 +3170,7 @@ describe('r8 P1-03: EXPLICIT_AT_TIME visibility matrix', () => {
     const expFile = writeJson(world.root, 'exp.json', {
       S01: { expectationId: 'e', basis: 'RESEARCH_INFERENCE', resolved: true }, // no visibleAt by design
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const out = readOut(world.outDir);
     expect(codesOf(out, 'S01')).not.toContain('EXPECTATION_VISIBILITY_UNPROVEN');
@@ -3131,6 +3222,8 @@ describe('r8 P2: prefixCompletenessReason matches the proven state and the refer
     const sweep = runRealRetentionSweep(dbPath, '2026-09-01T00:00:00.000Z');
     expect(sweep.outcome).toBe('completed');
     expect(countSessionRows(dbPath, 'assistant_turns', 'sess-reason')).toBe(1);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
     expect(run.status).toBe(0);
@@ -3148,7 +3241,7 @@ describe('r8 P2: prefixCompletenessReason matches the proven state and the refer
     const world = buildHealthyWorld('r8-reason-unknown');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
     const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const sample = readOut(world.outDir).report.perSample[0];
     expect(sample.prefixCompleteness).toBe('UNKNOWN');
@@ -3254,6 +3347,8 @@ describe('problem-code closed set (CONTRACT §2.4 / ERR-146 round-trip)', () => 
     const sweep = runRealRetentionSweep(dbPath, '2026-09-01T00:00:00.000Z');
     expect(sweep.outcome).toBe('completed');
     expect(sweep.deletedByTable.assistant_turns).toBe(1);
+    // Phase 1.5: the sweep changed trajectory.db — the snapshot manifest re-declares the swept snapshot.
+    world.refreshSnapshotManifest();
 
     const expFile = writeJson(world.root, 'exp.json', {
       C01: { basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: true },
@@ -3268,7 +3363,7 @@ describe('problem-code closed set (CONTRACT §2.4 / ERR-146 round-trip)', () => 
       C01: { status: 'granted', scope: 'full_fidelity' },
       C02: { status: 'withdrawn', scope: 'full_fidelity' },
     });
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
 
     const out = readOut(world.outDir);
@@ -3307,21 +3402,34 @@ describe('problem-code closed set (CONTRACT §2.4 / ERR-146 round-trip)', () => 
 // ---------------------------------------------------------------------------
 
 describe('D6 positive data-probe path (P1-6)', () => {
-  const d6DecisionOf = (datasetSha256: string, overrides: Record<string, unknown> = {}) => ({
-    kind: 'owner-decision',
-    approved: true,
-    decidedBy: 'O1',
-    decidedAt: '2026-11-22T00:00:00Z',
-    scope: 'd6',
-    parameters: {
-      datasetSha256,
-      sampleRange: 'synthetic-fixture-16',
-      storageScope: 'artifacts/pd-lab',
-      dataSource: 't1-synthetic-snapshot',
-      retentionDays: 90,
-      ...overrides,
-    },
-  });
+  // Phase 1.5: the decision record carries the extended verifiable shape —
+  // decisionId / purpose / validity window / approvalEvidence — and `overrides`
+  // splits into {parameters: {...}} (merged into the frozen parameter block)
+  // and top-level fields.
+  const d6DecisionOf = (datasetSha256: string, overrides: { parameters?: Record<string, unknown> } & Record<string, unknown> = {}) => {
+    const { parameters: parameterOverrides, ...topOverrides } = overrides;
+    return {
+      kind: 'owner-decision',
+      approved: true,
+      decisionId: 'D6-P1-6-FIXTURE',
+      purpose: 'pd-lab-admission-probe',
+      approvalEvidence: 'synthetic fixture: no external Owner approval exists for test worlds',
+      effectiveAt: '2020-01-01T00:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      decidedBy: 'O1',
+      decidedAt: '2026-11-22T00:00:00Z',
+      scope: 'd6',
+      parameters: {
+        datasetSha256,
+        sampleRange: 'synthetic-fixture-16',
+        storageScope: 'artifacts/pd-lab',
+        dataSource: 't1-synthetic-snapshot',
+        retentionDays: 90,
+        ...parameterOverrides,
+      },
+      ...topOverrides,
+    };
+  };
 
   it('without --d6-decision the report stays NOT_RUN_WITHOUT_D6', () => {
     const world = buildHealthyWorld('d6-absent');
@@ -3410,7 +3518,7 @@ describe('D6 positive data-probe path (P1-6)', () => {
     const file = writeJson(
       world.root,
       'd6-pinned.json',
-      d6DecisionOf(datasetSha, { trajectoryDbSha256: 'e'.repeat(64) }),
+      d6DecisionOf(datasetSha, { parameters: { trajectoryDbSha256: 'e'.repeat(64) } }),
     );
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
     expect(run.status).toBe(1);
@@ -3427,7 +3535,7 @@ describe('D6 positive data-probe path (P1-6)', () => {
     const file = writeJson(
       world.root,
       'd6-pinned-ok.json',
-      d6DecisionOf(datasetSha, { trajectoryDbSha256: trajectorySha }),
+      d6DecisionOf(datasetSha, { parameters: { trajectoryDbSha256: trajectorySha } }),
     );
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
     expect(run.status).toBe(0);
@@ -3438,5 +3546,368 @@ describe('D6 positive data-probe path (P1-6)', () => {
       authorizedTrajectoryDbSha256: trajectorySha,
       matches: true,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1.5 — probe trust remediation (SPEC PD_PHASE_1_5 v1.0 §R1/§R2/§R3).
+// Every negative scenario proves the probe REFUSES or honestly degrades —
+// never a READY that a caller could manufacture.
+// ---------------------------------------------------------------------------
+
+describe('Phase 1.5: entry fail-closed gate (real_data_requires_d6_or_fixture_declaration)', () => {
+  it('a NON-redacted dataset with no D6 decision and no --fixture declaration is refused at the entry', () => {
+    const world = buildHealthyWorld('p15-entry');
+    const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('real_data_requires_d6_or_fixture_declaration');
+    expect(fs.existsSync(path.join(world.outDir, 'admission-report.json'))).toBe(false);
+  });
+
+  it('an explicit --fixture declaration unlocks the fixture-exercise mode (report records it as a limitation)', () => {
+    const world = buildHealthyWorld('p15-entry-fixture');
+    const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--fixture']);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.probe.fixtureMode).toBe(true);
+    expect(report.limitations.join('\n')).toContain('Fixture mode declared');
+  });
+
+  it('a bound D6 decision unlocks the real-data path without --fixture', () => {
+    const world = buildHealthyWorld('p15-entry-d6');
+    const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    expect(readOut(world.outDir).report.realDataProbe.status).toBe('RAN_WITH_D6');
+  });
+});
+
+describe('Phase 1.5: D6 decision verifiable-authorization shape', () => {
+  it('a decision without decisionId is refused (self-authorizing shape)', () => {
+    const world = buildHealthyWorld('p15-d6-noid');
+    const decision = d6DecisionFixture(sha256File(world.datasetPath));
+    delete (decision as Record<string, unknown>).decisionId;
+    const file = writeJson(world.root, 'd6.json', decision);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('d6_decision_invalid');
+  });
+
+  it('a decision whose purpose differs from the study purpose is refused (no borrowed grants)', () => {
+    const world = buildHealthyWorld('p15-d6-purpose');
+    const file = writeJson(world.root, 'd6.json', d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose: 'intent-engineering-onoff' } }));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    const reason = stderrReason(run);
+    expect(reason.reason).toBe('d6_decision_invalid');
+    expect(JSON.stringify(reason)).toContain('intent-engineering-onoff');
+  });
+
+  it('a decision without approvalEvidence is refused (nothing to reconcile against the Owner record)', () => {
+    const world = buildHealthyWorld('p15-d6-noevidence');
+    const decision = d6DecisionFixture(sha256File(world.datasetPath));
+    delete (decision as Record<string, unknown>).approvalEvidence;
+    const file = writeJson(world.root, 'd6.json', decision);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('d6_decision_invalid');
+  });
+
+  it('a not-yet-effective decision is refused', () => {
+    const world = buildHealthyWorld('p15-d6-future');
+    const file = writeJson(world.root, 'd6.json', d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { effectiveAt: '2200-01-01T00:00:00.000Z' } }));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('d6_decision_invalid');
+  });
+
+  it('an expired decision is refused', () => {
+    const world = buildHealthyWorld('p15-d6-expired');
+    const file = writeJson(world.root, 'd6.json', d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { expiresAt: '2001-01-01T00:00:00.000Z' } }));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('d6_decision_invalid');
+  });
+
+  it('a decision carrying withdrawal fields is refused even with approved true', () => {
+    const world = buildHealthyWorld('p15-d6-withdrawn');
+    const file = writeJson(world.root, 'd6.json', d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { withdrawnAt: '2026-11-29T00:00:00.000Z', withdrawalRef: 'owner-revocation' } }));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('d6_decision_invalid');
+    expect(JSON.stringify(stderrReason(run))).toContain('withdrawn');
+  });
+
+  it('a decisionId listed in the revocation registry fails closed (d6_decision_revoked)', () => {
+    const world = buildHealthyWorld('p15-d6-revoked');
+    const registry = path.join(world.root, 'revocations.json');
+    fs.writeFileSync(registry, JSON.stringify({
+      schema: 'pd-lab-decision-revocations.v1',
+      entries: [{ decisionId: HEALTHY_D6_DECISION_ID, revokedAt: '2026-11-28T00:00:00.000Z', reason: 'owner withdrew the audit authorization' }],
+    }, null, 2), 'utf8');
+    const run = runProbeRaw(
+      ['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, ...d6FixtureArgs(world)],
+      { PD_LAB_DECISION_REVOCATIONS_FILE: registry },
+    );
+    expect(run.status).toBe(1);
+    const reason = stderrReason(run);
+    expect(reason.reason).toBe('d6_decision_revoked');
+    expect(JSON.stringify(reason)).toContain('owner withdrew');
+  });
+
+  it('per-case grants cannot dissolve AUTHORIZATION_UNVERIFIED without a bound D6 decision', () => {
+    const world = buildHealthyWorld('p15-selfauth');
+    const authFile = writeJson(world.root, 'auth.json', {
+      S01: { status: 'granted', scope: 'full_fidelity', purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z' },
+    });
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(codesOf(out, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
+    const problem = out.report.perSample[0].problems.find((p: { fieldOrRef: string }) => p.fieldOrRef.includes('decisionId'));
+    expect(problem).toBeDefined();
+    expect(out.report.perSample[0].authorizationStatus).toBe('unverified');
+    expect(out.report.authorizationStatus).toBe('NOT_RUN_WITHOUT_D6');
+  });
+
+  it('a per-case grant citing a DIFFERENT decisionId than the bound D6 is degraded', () => {
+    const world = buildHealthyWorld('p15-wrongbind');
+    const authFile = writeJson(world.root, 'auth.json', {
+      S01: { status: 'granted', scope: 'full_fidelity', purpose: 'pd-lab-admission-probe', effectiveAt: '2020-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', decisionId: 'D6-SOME-OTHER-DECISION' },
+    });
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(codesOf(out, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
+    expect(out.report.perSample[0].authorizationStatus).toBe('unverified');
+  });
+});
+
+describe('Phase 1.5: snapshot fidelity contract (pd-lab-snapshot.v1)', () => {
+  it('a snapshot WITHOUT a manifest is refused (fail-closed, no mode inference)', () => {
+    const world = buildHealthyWorld('p15-nomanifest');
+    fs.rmSync(path.join(world.snapshotDir, 'snapshot-manifest.json'));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_missing');
+  });
+
+  it('an INVALID fidelity mode is refused', () => {
+    const world = 'p15-badmode-world-placeholder';
+    expect(world.length).toBeGreaterThan(0);
+    const world2 = buildHealthyWorld('p15-badmode');
+    const manifestPath = path.join(world2.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.fidelityMode = 'FULL_FIDELITY_LITE';
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world2.datasetPath, '--snapshot', world2.snapshotDir, '--out', world2.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_invalid_fidelity_mode');
+  });
+
+  it('a declared component digest that disagrees with the bytes is refused', () => {
+    const world = buildHealthyWorld('p15-digest');
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.components.trajectoryDb.sha256 = 'a'.repeat(64);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_digest_mismatch');
+  });
+
+  it('a FULL_FIDELITY manifest whose declared state.db is missing is refused', () => {
+    const world = buildHealthyWorld('p15-nostate');
+    fs.rmSync(path.join(world.snapshotDir, 'state.db'));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_component_missing');
+  });
+
+  it('FULL_FIDELITY cannot declare the blob store NOT_CAPTURED', () => {
+    const world = buildHealthyWorld('p15-ff-noblob');
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.components.blobStore = { status: 'NOT_CAPTURED', reason: 'skipped for convenience' };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_invalid_fidelity_mode');
+  });
+
+  it('a declared FULL_FIDELITY blob payload that is missing downgrades the run: integrity FAIL, every path BLOCKED, report still written', () => {
+    const blobName = `assistant-${'f'.repeat(64)}.txt`;
+    const world = buildWorld('p15-payload', {
+      sessions: [{ sessionId: 'sess-p', startedAt: T0, userTurns: [{ turnIndex: 0, blobRef: blobName }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-p' }],
+    });
+    fs.rmSync(path.join(world.snapshotDir, 'blobs', blobName));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.integrityStatus).toBe('FAIL');
+    expect(report.admissionStatus).toBe('FAIL');
+    expect(report.ok).toBe(false);
+    expect(report.snapshot.blobPayloadIntegrity.failed).toBe(true);
+    expect(report.snapshot.blobPayloadIntegrity.failures[0].ref).toBe(blobName);
+    expect(report.limitations.join('\n')).toContain('integrity FAILED');
+    const sample = report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('BLOCKED');
+    expect(codesOf(readOut(world.outDir), 'S01')).toContain('TURN_BLOB_MISSING');
+  });
+
+  it('DB_ONLY: structural audit proceeds; blob-referencing samples are NOT_EVALUATED (never READY)', () => {
+    const blobName = `assistant-${'a'.repeat(64)}.txt`;
+    const world = buildWorld('p15-dbonly', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [
+        { sessionId: 'sess-db', startedAt: T0, userTurns: [{ turnIndex: 0, blobRef: blobName }], assistantTurns: [{ createdAt: T0 }], toolCalls: [{ paramsJson: '{"cmd":"ls"}', resultPreview: 'ok' }] },
+      ],
+      samples: [{ caseId: 'S01', sessionId: 'sess-db', evidenceRefs: ['session:sess-db'] }],
+    });
+    expect(fs.existsSync(path.join(world.snapshotDir, 'blob-manifest.json'))).toBe(false);
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.snapshot.manifest.fidelityMode).toBe('DB_ONLY');
+    expect(report.snapshot.blobStore.status).toBe('NOT_CAPTURED');
+    expect(report.integrityStatus).toBe('PASS_WITH_LIMITATIONS');
+    const sample = report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('NOT_EVALUATED');
+    expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('NOT_EVALUATED');
+    expect(sample.pathReadiness.BEHAVIOR_BRANCH).toBe('NOT_EVALUATED');
+    expect(sample.notEvaluatedReason).toBe('blob_store_not_captured_db_only_snapshot');
+    expect(sample.completeness).toBe('INCOMPLETE');
+    expect(report.ok).toBe(false);
+    expect(report.limitations.join('\n')).toContain('DB_ONLY snapshot');
+  });
+
+  it('DB_ONLY: a sample with NO blob references keeps its full structural evaluation', () => {
+    const world = buildWorld('p15-dbonly-clean', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [
+        { sessionId: 'sess-db2', startedAt: T0, userTurns: [{ turnIndex: 0 }, { turnIndex: 1, createdAt: T1 }], assistantTurns: [{ createdAt: T0 }, { createdAt: T1 }], toolCalls: [{ paramsJson: '{"cmd":"ls"}', resultPreview: 'ok' }] },
+      ],
+      samples: [{ caseId: 'S01', sessionId: 'sess-db2' }],
+    });
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const sample = readOut(world.outDir).report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('READY');
+    expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('READY');
+    expect(sample.pathReadiness.BEHAVIOR_BRANCH).toBe('BLOCKED');
+    expect(sample.pathBlockers.BEHAVIOR_BRANCH).toEqual(['ENVIRONMENT_UNAVAILABLE']);
+  });
+
+  it('DB_ONLY cannot declare its blob store CAPTURED (no DB_ONLY upgrade into FULL_FIDELITY)', () => {
+    const world = buildWorld('p15-dbonly-upgrade', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [{ sessionId: 'sess-u', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-u' }],
+    });
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.components.blobStore = {
+      status: 'CAPTURED',
+      manifestPath: 'blob-manifest.json',
+      manifestSchema: 'pd-lab-blob-manifest.v1',
+      manifestSha256: sha256File(path.join(world.snapshotDir, 'snapshot-manifest.json')),
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_invalid_fidelity_mode');
+  });
+});
+
+describe('Phase 1.5: report state model and ok semantics', () => {
+  it('a fully granted world still reports ok=false because BEHAVIOR_BRANCH is blocked (honest aggregate)', () => {
+    const world = buildHealthyWorld('p15-okmodel');
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.ok).toBe(false);
+    expect(report.admissionStatus).toBe('BLOCKED');
+    expect(report.authorizationStatus).toBe('GRANTED');
+    expect(report.integrityStatus).toBe('PASS');
+    expect(report.redactionStatus).toBe('CLEAN');
+    expect(report.pathResults.PIPELINE_REPLAY.status).toBe('READY');
+    expect(report.pathResults.EXPECTATION_LABELING.status).toBe('READY');
+    expect(report.pathResults.BEHAVIOR_BRANCH.status).toBe('BLOCKED');
+    expect(report.evidenceRefs.inputDatasetSha256).toBe(sha256File(world.datasetPath));
+    expect(report.evidenceRefs.snapshotManifestSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(report.evidenceRefs.d6DecisionSha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('a redaction marker planted in a NON-legacy field is detected by the recursive scan', () => {
+    const world = buildHealthyWorld('p15-recursive-redaction');
+    const dataset = JSON.parse(fs.readFileSync(world.datasetPath, 'utf8'));
+    dataset.samples[0].painEvent.text = '«redacted sha256:deadbeef len:42»';
+    (dataset.samples[0] as Record<string, unknown>).newNestedField = { deep: [{ note: '«redacted sha256:cafe1234 len:7»' }] };
+    fs.writeFileSync(world.datasetPath, JSON.stringify(dataset, null, 2), 'utf8');
+    const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--fixture']);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.redactionStatus).toBe('DETECTED_REDACTED_COPY');
+    expect(report.dataset.redactedPublicCopy).toBe(true);
+    const markerFields: string[] = report.dataset.redactionMarkerFields;
+    expect(markerFields.some((f) => f.includes('painEvent.text'))).toBe(true);
+    expect(markerFields.some((f) => f.includes('newNestedField'))).toBe(true);
+    const sample = report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('NOT_EVALUATED');
+    expect(sample.notEvaluatedReason).toBe('dataset_is_redacted_public_copy_structural_audit_only');
+  });
+
+  it('PIPELINE_REPLAY READY with preview-only tool outputs discloses the limitation (face R6)', () => {
+    const world = buildWorld('p15-previewlimit', {
+      sessions: [{
+        sessionId: 'sess-prev',
+        startedAt: T0,
+        userTurns: [{ turnIndex: 0 }, { turnIndex: 1, createdAt: T1 }],
+        assistantTurns: [{ createdAt: T0 }, { createdAt: T1 }],
+        toolCalls: [{ paramsJson: '{"cmd":"big"}', resultPreview: `${'x'.repeat(497)}...` }], // exact producer truncation form: 500 UTF-16 units, 497 + '...'
+      }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-prev' }],
+    });
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    const sample = report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('READY');
+    expect(sample.completeness).toBe('INCOMPLETE');
+    expect(report.limitations.join('\n')).toContain('partial tool outputs');
+    expect(report.ok).toBe(false);
+  });
+
+  it('a MISSING sessions row is a SOURCE_GAP (face R5 — never a silent skip)', () => {
+    const world = buildWorld('p15-nosessionrow', {
+      sessions: [{
+        sessionId: 'sess-dangling',
+        startedAt: T0,
+        omitSessionRow: true,
+        userTurns: [{ turnIndex: 0 }, { turnIndex: 1, createdAt: T1 }],
+        assistantTurns: [{ createdAt: T0 }, { createdAt: T1 }],
+        toolCalls: [{ paramsJson: '{"cmd":"ls"}', resultPreview: 'ok' }],
+      }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-dangling' }],
+    });
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    const codes = codesOf(out, 'S01');
+    expect(codes).toContain('SOURCE_GAP');
+    const problem = out.report.perSample[0].problems.find((p: { code: string }) => p.code === 'SOURCE_GAP');
+    expect(problem.impact).toContain('no sessions row exists');
+    expect(out.report.perSample[0].pathReadiness.PIPELINE_REPLAY).toBe('BLOCKED');
+    expect(out.report.perSample[0].pathBlockers.PIPELINE_REPLAY).toContain('SOURCE_GAP');
   });
 });
