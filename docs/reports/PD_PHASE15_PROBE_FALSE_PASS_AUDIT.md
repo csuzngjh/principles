@@ -49,7 +49,7 @@
   4. **入口 fail-closed**（PD-LAB-USAGE.md:92 官方 follow-up 的收口）：非脱敏数据集 + 无 `--d6-decision` + 无 `--fixture` 声明 → `real_data_requires_d6_or_fixture_declaration` 直接拒绝，快照一个字节不读。
   5. 报告披露 `AUTHORITY_PROVENANCE_UNVERIFIED`（沿用 t6 先例：本地字节校验不等于外部审批主体认证）。
 - **测试证据**：Phase 1.5 describe「entry fail-closed gate」（3 例）+「D6 decision verifiable-authorization shape」（8 例：缺 decisionId / purpose 借用 / 缺 approvalEvidence / 未生效 / 过期 / 自带撤回 / 注册表命中 / per-case 无绑定与错绑）。
-- **剩余风险**：`--fixture` 声明本身是调用者自declared——但 fixture 模式只解锁合成输入的结构审计，报告明记 `fixtureMode: true` + limitation「不得引用为真实数据探测」；真实全保真访问仍只有 RAN_WITH_D6 一条路。
+- **剩余风险**：`--fixture` 是调用者的**声明**而非探针可验证的事实——声明后探针不校验快照是否真为合成数据，因此一个真实快照可经 `--fixture` 打开做结构审计（无授权时所有路径非 READY，报告 `fixtureMode: true` 与 realDataProbe `NOT_RUN_WITHOUT_D6` 如实留痕）。真实数据路径（RAN_WITH_D6 状态）仍只有 D6 一条路，但"真实快照不可打开"的强表述不成立——快照来源核验属后续工单。
 
 ## R3 — 脱敏检测只覆盖 4 个字段路径（CONFIRMED，已修复）
 

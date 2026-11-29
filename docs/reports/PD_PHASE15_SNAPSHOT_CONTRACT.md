@@ -91,6 +91,7 @@ perSample[*].problems 保留 TURN_BLOB_MISSING / DIGEST_MISMATCH 证据级细节
 
 - 双模式下均为必需 `CAPTURED` 组件：存在性 + digest 均被验证。
 - **已知盲区（明记，不静默宣称）**：state→trajectory 行级交叉核对（如 pain_events ↔ tasks 关联）尚未实现；快照契约只保证"声明在、字节符"。该项列为后续工单，不因本契约落地而宣称关闭。
+- **已知边界（评审轮 1 澄清，如实披露）：活动 WAL 不在 manifest 绑定内。** manifest 声明并验证的是 trajectory.db 主文件字节；WAL 暂存读（P2-4 契约）复制并使用活动 -wal，其指纹边界只证明复制期间 WAL 稳定，不能证明其内容属于 manifest 声明的捕获时点——主文件相同而 WAL 不同时，两次运行可能报告同一 trajectory digest 却读到不同查询结果。彻底闭合需生产者在采集时冻结/记录 WAL 摘要并纳入 manifest（含活动库一致性窗口语义），列为后续工单；当前 honest 边界 = PARTIAL_CONSISTENCY 语义的既有延伸。
 
 ## 7. 生产者侧（snapshot-and-discover.mjs Phase 8a）
 

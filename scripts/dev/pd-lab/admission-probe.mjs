@@ -428,6 +428,14 @@ function loadD6Decision(file, datasetSha256, studyPurpose, evaluatedAtMs, revoca
   if (decision.withdrawnAt !== undefined || decision.withdrawalRef !== undefined) {
     structuralFailure('d6_decision_invalid', 'the D6 decision records a withdrawal (withdrawnAt/withdrawalRef) — withdrawn decisions cannot authorize runs', { file, withdrawnAt: decision.withdrawnAt ?? null, withdrawalRef: decision.withdrawalRef ?? null });
   }
+  // Review (CodeRabbit major, round 1): an UNREADABLE registry must never
+  // back a real-data authorization — a deployment missing the file would
+  // silently treat every revoked decision as live. "Read and empty" and
+  // "not read" are different facts (rc-3); only the former can support D6.
+  // Synthetic fixture runs without --d6-decision never reach this check.
+  if (!revocations.present) {
+    structuralFailure('decision_revocations_unavailable', 'the decision revocation registry could not be read — D6 authorization cannot be verified without it (a revoked decision would look live)', { file: revocations.file });
+  }
   if (revocations.revokedById.has(decision.decisionId)) {
     const revoked = revocations.revokedById.get(decision.decisionId);
     structuralFailure('d6_decision_revoked', `the D6 decision ${decision.decisionId} has been REVOKED in the decision revocation registry`, { file, decisionId: decision.decisionId, revokedAt: revoked.revokedAt, reason: revoked.reason, registry: revocations.file });
@@ -985,7 +993,17 @@ function loadSnapshotManifest(snapshotDir, explicitPath) {
   const decisionRefs = isPlainObject(capture?.decisionRefs) ? capture.decisionRefs : null;
   if (parsed.fidelityMode === 'FULL_FIDELITY') {
     if (!nonEmptyString(decisionRefs?.d3) || !nonEmptyString(decisionRefs?.d6)) {
-      structuralFailure('snapshot_manifest_invalid_structure', 'a FULL_FIDELITY snapshot manifest must carry capture.decisionRefs.d3 and .d6 (the capture-governance decision references)', { file, declared: capture?.decisionRefs ?? null });
+      // Review (CodeRabbit major, round 1): the producer's NOT_PROVIDED
+      // placeholder is a non-empty string — accepting it would let a
+      // capture without recorded governance decisions pass as
+      // FULL_FIDELITY. The placeholder and an absent ref both fail; only a
+      // real decision-register reference verifies (re-take with
+      // --d3-ref/--d6-ref).
+      const declaredRefs = isPlainObject(capture?.decisionRefs) ? capture.decisionRefs : null;
+      const refIsReal = (v) => nonEmptyString(v) && v !== 'NOT_PROVIDED';
+      if (!refIsReal(declaredRefs?.d3) || !refIsReal(declaredRefs?.d6)) {
+        structuralFailure('snapshot_manifest_invalid_structure', 'a FULL_FIDELITY snapshot manifest must carry REAL capture.decisionRefs.d3 and .d6 — an absent reference or the NOT_PROVIDED placeholder cannot back full-fidelity admission', { file, declared: capture?.decisionRefs ?? null });
+      }
     }
   }
   const scope = isPlainObject(parsed.scope) ? parsed.scope : null;
@@ -2367,6 +2385,13 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   const blobEvidenceUnverifiable = snapshotContext !== null
     && snapshotContext.fidelityMode === 'DB_ONLY'
     && analysis.blobRefCount > 0;
+  // Review (CodeRabbit major, round 1): a declared-FULL_FIDELITY snapshot
+  // with BROKEN payloads is a dataset-level integrity failure — samples that
+  // do not themselves reference the broken blob would otherwise keep READY
+  // verdicts while the run reports integrityStatus=FAIL. Every path is
+  // blocked for every sample; the run-level reason stays in
+  // snapshot.blobPayloadIntegrity + limitations.
+  const snapshotIntegrityDown = snapshotContext !== null && snapshotContext.payloadIntegrityFailed === true;
   const completeness = (prefixCompleteness !== 'PROVEN_COMPLETE'
     || [...COMPLETENESS_BLOCKING_CODES].some((code) => codes.has(code))
     || expectationEvidenceGapped
@@ -2406,6 +2431,14 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
       executable[p] = false;
     }
     return { pathReadiness, pathBlockers, executable, completeness, notEvaluatedReason: 'blob_store_not_captured_db_only_snapshot' };
+  }
+  if (snapshotIntegrityDown) {
+    for (const p of PATHS) {
+      pathReadiness[p] = 'BLOCKED';
+      pathBlockers[p] = [];
+      executable[p] = false;
+    }
+    return { pathReadiness, pathBlockers, executable, completeness, datasetIntegrityFailure: true };
   }
 
   const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
@@ -2974,12 +3007,18 @@ function main() {
   }
 
   const dataset = loadDataset(options.dataset);
-  // Phase 1.5 (entry fail-closed, PD-LAB-USAGE.md:92 follow-up): a NON-redacted
-  // dataset without a bound D6 decision and without an explicit --fixture
-  // declaration is refused at the entry — a real full-fidelity input must
-  // either be authorized or be honestly declared as a synthetic fixture.
-  // The redacted-public-copy discipline (structural audit only) still runs
-  // without any declaration because a redacted copy is not full-fidelity data.
+  // Phase 1.5 (entry fail-closed, PD-LAB-USAGE.md:92 follow-up): opening the
+  // snapshot requires a bound D6 decision or an explicit --fixture
+  // declaration — REGARDLESS of dataset redaction (review round 1: the
+  // dataset and the snapshot are independent inputs; a redacted public
+  // dataset does not prove the --snapshot trajectory.db/blobs are
+  // redacted, so dataset markers alone cannot authorize opening them).
+  // --fixture is the caller's declaration that this WHOLE input is
+  // synthetic; a real snapshot under --fixture would still never produce
+  // READY (paths stay structural/NOT_EVALUATED only with valid authorizations,
+  // and the report carries fixtureMode + the NOT_PROBED real-data status),
+  // but the declaration is an operator assertion, not a probe-verified fact —
+  // recorded as such in the report limitations.
   const redaction = detectRedaction(dataset);
   const studyPurpose = typeof options['study-purpose'] === 'string' && options['study-purpose'].trim().length > 0
     ? options['study-purpose'].trim()
@@ -2993,8 +3032,8 @@ function main() {
   const d6Grant = options['d6-decision']
     ? loadD6Decision(options['d6-decision'], dataset.sha256, studyPurpose, evaluatedAtMs, revocations)
     : null;
-  if (!redaction.redacted && d6Grant === null && options.fixture !== true) {
-    structuralFailure('real_data_requires_d6_or_fixture_declaration', 'the dataset carries no redaction markers (it may be full-fidelity real data) and the run is bound to neither a D6 owner decision nor an explicit --fixture declaration — refusing to open the snapshot (fail-closed entry; see PD-LAB-USAGE.md)', {
+  if (d6Grant === null && options.fixture !== true) {
+    structuralFailure('real_data_requires_d6_or_fixture_declaration', 'the snapshot can only be opened under a verified D6 owner decision or an explicit --fixture declaration — dataset redaction markers do not prove the SNAPSHOT is redacted, so they no longer exempt the entry (fail-closed; see PD-LAB-USAGE.md)', {
       dataset: options.dataset,
       datasetSha256: dataset.sha256,
       hint: 'pass --fixture for synthetic fixture-exercise runs, or --d6-decision for an authorized real-data probe',
@@ -3021,7 +3060,23 @@ function main() {
   // blob contract.
   const snapshotManifest = loadSnapshotManifest(snapshotDir, options['snapshot-manifest']);
   const blobManifest = snapshotManifest.components.blobStore.status === 'CAPTURED'
-    ? loadBlobManifest(path.join(snapshotDir, snapshotManifest.components.blobStore.manifestPath))
+    ? (() => {
+      // Review (CodeRabbit major, round 1): the manifest file was digest-
+      // verified inside loadSnapshotManifest, but THIS parse is a second
+      // read — a swap between the two would let payload verification run
+      // against different bytes than the declared contract. Re-bind the
+      // parsed instance to the declared digest at the parse site itself.
+      const manifestFile = path.join(snapshotDir, snapshotManifest.components.blobStore.manifestPath);
+      const parsed = loadBlobManifest(manifestFile);
+      const actualSha = sha256FileOrFailure('blob_manifest', manifestFile);
+      if (actualSha !== snapshotManifest.components.blobStore.manifestSha256) {
+        structuralFailure('snapshot_manifest_digest_mismatch', 'the blob-manifest.json bytes changed between the snapshot manifest\'s verification and this parse — the declared digest is the contract', {
+          declared: snapshotManifest.components.blobStore.manifestSha256,
+          actual: actualSha,
+        });
+      }
+      return parsed;
+    })()
     : null;
   const expectedTrajectoryDbSha256 =
       d6Grant !== null
@@ -3312,6 +3367,7 @@ function main() {
       pathBlockers: classification.pathBlockers,
       executableForDeclaredPath: classification.executable,
       notEvaluatedReason: classification.notEvaluatedReason ?? null,
+      datasetIntegrityFailure: classification.datasetIntegrityFailure === true,
       authorizationStatus: authorizationAnalysis.status,
       sessionStartExplanation: facts !== null ? startExplanation : 'NOT_APPLICABLE',
       prefixCompleteness: facts !== null ? prefixCompleteness : 'UNKNOWN',
@@ -3562,7 +3618,13 @@ function main() {
           // consistency mechanically. DV8: a snapshot-pinned decision must
           // match the trajectory.db this run actually opened — checked
           // here, at the single point where the snapshot bytes are known.
-          status: 'RAN_WITH_D6',
+          // Review (CodeRabbit major, round 1): a --fixture run is NOT a
+          // real-data execution even when it binds a (test) D6 decision —
+          // reporting RAN_WITH_D6 would let a synthetic report pass T6's
+          // real-data authorization check. The fixture-exercise state is a
+          // distinct closed-set value T6 does not recognize, so it fails
+          // T6's real-data gate by construction.
+          status: options.fixture === true ? 'RAN_WITH_D6_FIXTURE_EXERCISE' : 'RAN_WITH_D6',
           d6Decision: {
             file: d6Grant.file,
             sha256: d6Grant.fileSha256,

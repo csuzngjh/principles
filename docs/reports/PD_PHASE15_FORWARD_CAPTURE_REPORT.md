@@ -19,6 +19,8 @@ trajectory.db 的"turn"没有单一表：用户轮 = `user_turns` 行、助手�
 
 因此 `tool_calls.turn_id` = 宿主轮标识，与 `assistant_turns.run_id` **同源同值**，`tool_calls ⋈ assistant_turns ON run_id = turn_id` 成为精确等值连接（测试含此 join 断言）。
 
+**已知限制（评审轮 1 澄清，如实披露）**：`runId` 是宿主的 agent-run 标识——同一次 run 内发生多次模型调用（model-loop attempt）时，这些轮次共享同一 `runId`，因此 `turn_id` 关联的精确度是**宿主轮标识级**（远强于时间窗近似），不是 `assistant_turns` 单行级。精确到单条助手轮需要宿主在工具事件时刻提供 per-call turn identity（当前 OpenClaw/Codex 事件契约均不携带；工具调用发生在轮行落库前，rowid 不可得）。收窄此项属宿主适配器演进，列为 follow-up。
+
 ### 1.2 Schema 变更（全部加性、向后兼容）
 
 | 变更 | 位置 | 兼容性 |

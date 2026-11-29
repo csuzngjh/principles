@@ -3487,7 +3487,7 @@ describe('D6 positive data-probe path (P1-6)', () => {
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
     expect(run.status).toBe(0);
     const report = readOut(world.outDir).report;
-    expect(report.realDataProbe.status).toBe('RAN_WITH_D6');
+    expect(report.realDataProbe.status).toBe('RAN_WITH_D6_FIXTURE_EXERCISE');
     expect(report.realDataProbe.d6Decision.datasetSha256).toBe(datasetSha);
     expect(report.realDataProbe.d6Decision.decidedBy).toBe('O1');
     expect(report.realDataProbe.d6Decision.sha256).toBe(sha256File(file));
@@ -3540,7 +3540,7 @@ describe('D6 positive data-probe path (P1-6)', () => {
     const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
     expect(run.status).toBe(0);
     const report = readOut(world.outDir).report;
-    expect(report.realDataProbe.status).toBe('RAN_WITH_D6');
+    expect(report.realDataProbe.status).toBe('RAN_WITH_D6_FIXTURE_EXERCISE');
     expect(report.realDataProbe.probeScope.snapshotTrajectorySha256).toBe(trajectorySha);
     expect(report.realDataProbe.snapshotBinding).toEqual({
       authorizedTrajectoryDbSha256: trajectorySha,
@@ -3573,11 +3573,12 @@ describe('Phase 1.5: entry fail-closed gate (real_data_requires_d6_or_fixture_de
     expect(report.limitations.join('\n')).toContain('Fixture mode declared');
   });
 
-  it('a bound D6 decision unlocks the real-data path without --fixture', () => {
+  it('a bound D6 decision unlocks the real-data path without --fixture (a non-fixture run IS the real-data path: RAN_WITH_D6)', () => {
     const world = buildHealthyWorld('p15-entry-d6');
     const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     expect(readOut(world.outDir).report.realDataProbe.status).toBe('RAN_WITH_D6');
+    expect(readOut(world.outDir).report.probe.fixtureMode).toBe(false);
   });
 });
 
