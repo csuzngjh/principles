@@ -342,11 +342,17 @@ export function summarize(results: VariantEvaluation[]) {
     fnr: rate(counts.FN, counts.FN + counts.TP),
   };
   const strata: Record<string, Record<string, { total: number; byClassification: Record<string, number> }>> = {};
+  const pickDimension = (result: VariantEvaluation, dimension: string): string => {
+    if (dimension === 'dataset') return result.dataset;
+    if (dimension === 'host') return result.host;
+    if (dimension === 'mutationFamily') return result.mutationFamily;
+    if (dimension === 'mutationClass') return result.mutationClass;
+    return result.controlClass;
+  };
   for (const dimension of ['dataset', 'host', 'mutationFamily', 'mutationClass', 'controlClass']) {
     strata[dimension] = {};
     for (const result of results) {
-      const record = result as unknown as Record<string, unknown>;
-      const key = String(record[dimension]);
+      const key = pickDimension(result, dimension);
       strata[dimension][key] = strata[dimension][key] ?? { total: 0, byClassification: {} };
       strata[dimension][key].total += 1;
       strata[dimension][key].byClassification[result.classification] = (strata[dimension][key].byClassification[result.classification] ?? 0) + 1;
@@ -389,8 +395,10 @@ export function verifyHoldoutSealing(specPath: string, manifest: { sha256?: stri
   if (manifest.holdoutVersion !== 1) {
     return { sealed: false, actual, expected: frozenDigest, reason: `unexpected holdoutVersion ${String(manifest.holdoutVersion)}` };
   }
-  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8')) as SpecFile;
-  const ids = spec.variants.map((variant: VariantSpec) => variant.variantId).sort();
+  // JSON.parse returns any; the manifest already binds the spec bytes via
+  // sha256, so the structural check here only guards the id-set projection.
+  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+  const ids = spec.variants.map((variant: { variantId: string }) => String(variant.variantId)).sort();
   const expectedIds = [...(manifest.variantIds ?? [])].sort();
   if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
     return { sealed: false, actual, expected: frozenDigest, reason: 'holdout variant id set drifted from the manifest' };

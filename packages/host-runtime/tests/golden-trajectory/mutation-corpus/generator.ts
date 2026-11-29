@@ -263,7 +263,7 @@ function applyOneTransform(fixture: GoldenFixture, spec: VariantSpec, transform:
       let rowId = maxRowId(fixture);
       const cutoff = Date.parse(fixture.currentCall.currentInvocation.cutoffAt);
       let baseTime = cutoff - 60000;
-      for (const entry of fixture.events as any[]) {
+      for (const entry of fixture.events) {
         if (entry.eventKind !== 'observed') continue;
         const at = Date.parse(String(entry.row.created_at));
         if (at < baseTime) baseTime = at;
@@ -467,7 +467,7 @@ export function materializeVariant(base: GoldenFixture, spec: VariantSpec): Mate
   // Final storage-realism restamp over ALL observed rows: the fixtureId
   // changed, so every fixture-synthetic preview identity must be recomputed,
   // and transformed rows must re-derive their sanitized storage shapes.
-  for (const event of fixture.events as any[]) {
+  for (const event of fixture.events) {
     restampRowStorageRealism(fixture, event);
   }
 
