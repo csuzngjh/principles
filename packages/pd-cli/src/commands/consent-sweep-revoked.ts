@@ -48,6 +48,7 @@ function printHuman(report: SourceRevocationSweepReport): void {
     console.log(`    pi_artifacts cleaned:                 ${p.piArtifacts} (${p.piArtifactEvidenceEntries} entries)`);
     console.log(`    trajectory turn rows purged:          ${p.trajectoryTurnRows}`);
     console.log(`    trajectory blob files deleted:        ${p.trajectoryBlobFiles}`);
+    console.log(`    signal confirmation excerpts cleared: ${p.trajectorySignalConfirmationRows}`);
     for (const skip of host.skipped ?? []) {
       console.log(`    SKIPPED: ${skip}`);
     }

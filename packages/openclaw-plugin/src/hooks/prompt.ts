@@ -166,8 +166,17 @@ function captureOpenclawTargetTurnForRun(input: {
   readonly runId: string | undefined;
   readonly userTurnRowid: number;
   readonly resolvedMessage: string;
+  readonly captureAuthorized: boolean;
   readonly logger?: Partial<PluginLogger>;
 }): void {
+  // F8 (2026-11-29 review): this write lands the ORIGINAL user message into
+  // governance_observations — conversation body material. It obeys the ONE
+  // fail-closed authority like every other capture surface: without an
+  // authorized captureAuth (host flag AND consent ledger) nothing is written.
+  if (!input.captureAuthorized) {
+    input.logger?.warn?.('[PD:Prompt] target-turn evidence capture denied: conversation capture not authorized (host flag/consent)');
+    return;
+  }
   const text = resolveOriginalUserMessageForTargetEvidence(input.event, input.resolvedMessage);
   if (text === undefined) return;
   const nativeTurnId = getOwnValue(input.event, 'currentUserMessageId');
@@ -628,6 +637,7 @@ export function prepareOpenClawPromptRound(
         turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
         captureAuthorized: captureAuth.authorized,
         ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),
+        pluginEntry: ctx.api?.pluginEntry,
         ...(runId ? { idempotencyKey: `${sessionKey ?? sessionId}\u0000${runId}` } : {}),
       },
     );
@@ -650,6 +660,7 @@ export function prepareOpenClawPromptRound(
       runId,
       userTurnRowid: outcome.userTurnRowid,
       resolvedMessage: currentUserMessage,
+      captureAuthorized: captureAuth.authorized,
       ...(logger !== undefined ? { logger } : {}),
     });
   } catch (error) {
@@ -887,6 +898,7 @@ export async function handleBeforePromptBuild(
           turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
           captureAuthorized: captureAuth.authorized,
           ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),
+          pluginEntry: ctx.api?.pluginEntry,
         },
       );
       if (outcome?.status === 'user_turn_persisted') {
@@ -897,6 +909,7 @@ export async function handleBeforePromptBuild(
           runId,
           userTurnRowid: outcome.userTurnRowid,
           resolvedMessage: currentUserMessage,
+          captureAuthorized: captureAuth.authorized,
           ...(logger !== undefined ? { logger } : {}),
         });
       }

@@ -25,7 +25,7 @@ Feature: Principle Receipt — 软原则自述行 (PRI-532, PRI-755 校验)
     And 会话 sess-sr 已注入原则 princ-A
     When assistant 回复包含「📌 应用了你的原则「princ-A」：先读文档再动手」（会话 sess-sr）
     Then principle_applications 新增一行 kind=self_reported level=effect
-    And 该行 principle_id=princ-A、session_id=sess-sr、digest 含自述内容
+    And 该行 principle_id=princ-A、session_id=sess-sr、digest 为自述内容的 sha256 指纹
 
   Scenario: 标记引用未注入的原则——不写履历、发告警
     Given principle_receipt_self_report 已启用

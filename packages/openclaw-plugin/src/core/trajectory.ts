@@ -1906,8 +1906,17 @@ export class TrajectoryDatabase {
   private restoreRawText(inlineText: string | null, blobRef: string | null): string {
     if (inlineText) return inlineText;
     if (!blobRef) return '';
-    const fullPath = path.join(this.blobDir, blobRef);
-    return fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf8') : '';
+    // Containment guard (F4, 2026-11-29 review): a persisted blob_ref is
+    // expected to be `<kind>-<sha256>.txt`, but a tampered or migrated value
+    // must never be allowed to address a path outside the blobs directory.
+    // Same idiom as the sweep's resolveBlobRefWithin and the console evidence
+    // model's read-path guard.
+    const resolved = path.resolve(this.blobDir, blobRef);
+    const rel = path.relative(path.resolve(this.blobDir), resolved);
+    if (blobRef.length === 0 || blobRef.includes('\0') || rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return '';
+    }
+    return fs.existsSync(resolved) ? fs.readFileSync(resolved, 'utf8') : '';
   }
 
   private computeBlobBytes(): number {

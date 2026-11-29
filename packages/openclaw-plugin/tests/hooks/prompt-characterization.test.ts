@@ -58,6 +58,17 @@ afterEach(() => {
 
 const mockGetPendingDiagnosticianTasks = vi.fn<(stateDir: string) => unknown[]>();
 
+// Fix-A (P0 consent re-audit): these characterization tests exercise the
+// AUTHORIZED capture surface; the unified fail-closed authority is mocked to
+// granted (this file's workspace is a mock, no real ledger exists). The
+// DENIED path is covered by the negative test at the bottom of this file.
+const captureAuthState = vi.hoisted(() => ({ authorized: true }));
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => captureAuthState.authorized
+    ? { authorized: true }
+    : { authorized: false, reason: 'consent:consent_missing' }),
+}));
+
 vi.mock('../../src/core/diagnostician-task-store.js', async () => ({
   getPendingDiagnosticianTasks: (...args: unknown[]) =>
     mockGetPendingDiagnosticianTasks(...args),
@@ -212,7 +223,9 @@ describe('OpenClaw before_prompt_build current-turn contract', () => {
       '这是错误的：请保留当前排序',
       'first-turn',
       'user',
-      { referencesAssistantTurnId: null, turnIndex: 1 },
+      // Fix-A contract: detectSync receives the caller-resolved authorization
+      // snapshot (and the plugin entry for the live enqueue re-check, F11).
+      expect.objectContaining({ referencesAssistantTurnId: null, turnIndex: 1, captureAuthorized: true }),
     );
   });
 
@@ -236,7 +249,7 @@ describe('OpenClaw before_prompt_build current-turn contract', () => {
       '这是错误的：新的纠正',
       'history-turn',
       'user',
-      { referencesAssistantTurnId: 42, turnIndex: 2 },
+      expect.objectContaining({ referencesAssistantTurnId: 42, turnIndex: 2, captureAuthorized: true }),
     );
   });
 
@@ -676,7 +689,7 @@ describe('R3 correction anchoring — re-correction after an apology', () => {
       '不对，你刚才没有任何实测依据就修改了参数。',
       'anchor-unresolved',
       'user',
-      { referencesAssistantTurnId: null, turnIndex: 2 },
+      expect.objectContaining({ referencesAssistantTurnId: null, turnIndex: 2, captureAuthorized: true }),
     );
     expect(mockSystemLog).toHaveBeenCalledWith(
       expect.any(String),
@@ -711,7 +724,7 @@ describe('R3 correction anchoring — re-correction after an apology', () => {
       '不对，你刚才没有任何实测依据就修改了参数。',
       'anchor-write',
       'user',
-      { referencesAssistantTurnId: 41, turnIndex: 2 },
+      expect.objectContaining({ referencesAssistantTurnId: 41, turnIndex: 2, captureAuthorized: true }),
     );
     expect(mockSystemLog).not.toHaveBeenCalledWith(
       expect.any(String),

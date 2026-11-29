@@ -103,9 +103,26 @@ function resolvedPathEscapesExperimentRoot(resolvedPath: string): boolean {
     // A non-existent experiment root is itself an isolation violation.
     return true;
   }
-  const candidateDir = path.dirname(path.resolve(resolvedPath));
-  const rel = path.relative(root, candidateDir);
-  return rel === '' ? false : rel.startsWith('..') || path.isAbsolute(rel);
+  // F9 (2026-11-29 review): the candidate must go through the SAME realpath
+  // as the root. A symlinked parent directory (or a symlinked config file)
+  // inside the root could otherwise point at the production config while its
+  // unresolved path looks contained. An existing file resolves through its
+  // own symlink chain; a not-yet-created file resolves through its directory;
+  // an unresolvable path is containment-unverifiable → fail-closed.
+  let candidatePath: string;
+  try {
+    candidatePath = realpathSync(resolvedPath);
+  } catch {
+    try {
+      candidatePath = realpathSync(path.dirname(path.resolve(resolvedPath)));
+    } catch {
+      return true;
+    }
+  }
+  // F10: segment-aware escape check — a legal directory literally named
+  // "..config" (rel === "..config", no separator) is NOT a parent escape.
+  const rel = path.relative(root, candidatePath);
+  return rel === '' ? false : rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
 function getOpenClawConfigPath(): string | null {

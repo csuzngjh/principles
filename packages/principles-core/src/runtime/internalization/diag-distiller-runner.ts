@@ -256,7 +256,9 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
       inputPayload: message,
       contextItems: [],
       outputSchemaRef: 'diag-distiller-output',
-      timeoutMs: this.resolvedOptions.timeoutMs,
+      // R1 (see diag-router-runner): clamp the one-shot request budget to the
+      // remaining parent budget — Infinity when standalone (unchanged).
+      timeoutMs: Math.min(this.resolvedOptions.timeoutMs, this.remainingParentBudgetMs()),
       systemPrompt,
     });
   }

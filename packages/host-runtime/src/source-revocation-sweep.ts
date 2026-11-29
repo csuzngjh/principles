@@ -157,6 +157,13 @@ export interface SourceRevocationSweepCounts {
   trajectoryTurnRows: number;
   /** raw-text blob files deleted together with the purged turn rows. */
   trajectoryBlobFiles: number;
+  /**
+   * X1 (2026-11-29 directive §五B): signal_confirmations rows whose excerpt /
+   * recent-assistant-turn body columns were cleared. The table holds ≤400-char
+   * body excerpts and has no host_kind — same shared-workspace guard as the
+   * turn tables.
+   */
+  trajectorySignalConfirmationRows: number;
 }
 
 export interface SourceRevocationSweepHostReport {
@@ -236,7 +243,23 @@ function emptyCounts(): SourceRevocationSweepCounts {
     piArtifactEvidenceEntries: 0,
     trajectoryTurnRows: 0,
     trajectoryBlobFiles: 0,
+    trajectorySignalConfirmationRows: 0,
   };
+}
+
+/**
+ * Containment guard for persisted blob refs (F4, 2026-11-29 review). A ref is
+ * trusted to be a plain filename produced by the trajectory writer
+ * (`<kind>-<sha256>.txt`), but a tampered or migrated value must never be
+ * allowed to address a path outside the blobs directory. Mirrors the
+ * EvidenceChainConsoleModel read-path idiom.
+ */
+export function resolveBlobRefWithin(blobDir: string, ref: string): string | null {
+  if (ref.length === 0 || ref.includes('\0')) return null;
+  const resolved = path.resolve(blobDir, ref);
+  const rel = path.relative(path.resolve(blobDir), resolved);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return resolved;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -467,25 +490,42 @@ function sweepTrajectoryDb(args: {
     // The turn tables have NO host_kind column; they are purged only when no
     // OTHER host holds a granted consent record on this workspace (otherwise
     // the purge would destroy another host's authorized material).
+    // Fix-E r2 (2026-11-29 review F1/F3/F4 + directive §五B):
+    //  - deletion order is FILE FIRST: a blob_ref is only cleared after its
+    //    file was deleted or proven absent (never the reverse), so a failed
+    //    or interrupted deletion stays retryable with no orphaned file;
+    //  - sanitized_text uses '' (the column is NOT NULL — the previous NULL
+    //    form violated the schema and rolled the whole purge back, F1);
+    //  - every ref is containment-checked before it can address a path (F4).
     if (otherGrantedHosts.length > 0) {
       skipped.push(`trajectory_turns: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — turn purge skipped`);
+      skipped.push(`signal_confirmations: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — excerpt purge skipped`);
     } else {
       const turnTablesMissing: string[] = [];
       if (!tableExists('user_turns')) turnTablesMissing.push('user_turns');
       if (!tableExists('assistant_turns')) turnTablesMissing.push('assistant_turns');
       notApplicable.push(...turnTablesMissing);
-      const userPurgeable = tableExists('user_turns')
+      if (!tableExists('signal_confirmations')) notApplicable.push('signal_confirmations');
+
+      const blobDir = path.join(path.dirname(dbPath), 'blobs');
+
+      // Dry-run reporting: full candidate counts (every row that still
+      // carries body material or an unclaimed blob ref).
+      const userCandidates = tableExists('user_turns')
         ? (db.prepare(
           'SELECT COUNT(*) AS c FROM user_turns WHERE raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL OR blob_ref IS NOT NULL',
         ).get() as { c: number }).c
         : 0;
-      const assistantPurgeable = tableExists('assistant_turns')
+      const assistantCandidates = tableExists('assistant_turns')
         ? (db.prepare(
-          'SELECT COUNT(*) AS c FROM assistant_turns WHERE raw_text IS NOT NULL OR sanitized_text IS NOT NULL OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL',
+          "SELECT COUNT(*) AS c FROM assistant_turns WHERE raw_text IS NOT NULL OR sanitized_text <> '' OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL",
         ).get() as { c: number }).c
         : 0;
-      const turnRowCount = userPurgeable + assistantPurgeable;
-      const blobDir = path.join(path.dirname(dbPath), 'blobs');
+      const signalCandidates = tableExists('signal_confirmations')
+        ? (db.prepare(
+          "SELECT COUNT(*) AS c FROM signal_confirmations WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL",
+        ).get() as { c: number }).c
+        : 0;
       const blobRefs: string[] = [];
       if (tableExists('user_turns')) {
         for (const r of db.prepare(
@@ -497,39 +537,63 @@ function sweepTrajectoryDb(args: {
           'SELECT DISTINCT blob_ref AS ref FROM assistant_turns WHERE blob_ref IS NOT NULL',
         ).all() as { ref: string }[]) blobRefs.push(r.ref);
       }
-      counts.trajectoryTurnRows = turnRowCount;
-      counts.trajectoryBlobFiles = apply ? 0 : blobRefs.length;
-      if (apply && turnRowCount > 0) {
-        const purgeTurns = db.transaction((): void => {
-          // Directive E5: the count is the sum of ACTUAL row updates, never
-          // the pre-count (which would double-count races).
-          let purgedRows = 0;
-          if (tableExists('user_turns')) {
-            purgedRows += db.prepare(
-              'UPDATE user_turns SET raw_text = NULL, raw_excerpt = NULL, correction_cue = NULL, blob_ref = NULL WHERE raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL OR blob_ref IS NOT NULL',
-            ).run().changes;
-          }
-          if (tableExists('assistant_turns')) {
-            purgedRows += db.prepare(
-              'UPDATE assistant_turns SET raw_text = NULL, sanitized_text = NULL, raw_excerpt = NULL, blob_ref = NULL WHERE raw_text IS NOT NULL OR sanitized_text IS NOT NULL OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL',
-            ).run().changes;
-          }
-          counts.trajectoryTurnRows = purgedRows;
-        });
-        purgeTurns();
-        // Blob files after the row NULLing: delete only refs that survived in
-        // the tables' purge set (idempotent; missing file is not an error).
+
+      if (!apply) {
+        counts.trajectoryTurnRows = userCandidates + assistantCandidates;
+        counts.trajectoryBlobFiles = blobRefs.length;
+        counts.trajectorySignalConfirmationRows = signalCandidates;
+      } else {
+        // Phase 1 — delete blob FILES first. A ref becomes claimable only
+        // after its file is gone (or was never on disk). A failed or
+        // rejected ref leaves its row fully intact; the next run retries it
+        // (directive §五B: no orphan files, retryable, auditable).
+        const claimableRefs = new Set<string>();
         for (const ref of blobRefs) {
-          const fullPath = path.join(blobDir, ref);
+          const fullPath = resolveBlobRefWithin(blobDir, ref);
+          if (fullPath === null) {
+            failures.push(`trajectory_blob_ref_rejected: ${ref.slice(0, 80)}`);
+            continue;
+          }
           try {
             if (fs.existsSync(fullPath)) {
               fs.unlinkSync(fullPath);
               counts.trajectoryBlobFiles += 1;
             }
+            claimableRefs.add(ref);
           } catch (error) {
             failures.push(`trajectory_blob_delete_failed: ${error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120)}`);
           }
         }
+        const claimable = [...claimableRefs];
+        const claimableClause = claimable.length > 0
+          ? ` OR blob_ref IN (${claimable.map(() => '?').join(', ')})`
+          : '';
+
+        // Phase 2 — clear row bodies and the now-claimable refs in one
+        // transaction. Predicates mirror the candidate predicates so a rerun
+        // converges on zero remaining body material.
+        const purgeTurns = db.transaction((): void => {
+          let purgedRows = 0;
+          if (tableExists('user_turns')) {
+            purgedRows += db.prepare(
+              `UPDATE user_turns SET raw_text = NULL, raw_excerpt = NULL, correction_cue = NULL, blob_ref = NULL
+               WHERE ((raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL) AND blob_ref IS NULL)${claimableClause}`,
+            ).run(...claimable).changes;
+          }
+          if (tableExists('assistant_turns')) {
+            purgedRows += db.prepare(
+              `UPDATE assistant_turns SET raw_text = NULL, sanitized_text = '', raw_excerpt = NULL, blob_ref = NULL
+               WHERE ((raw_text IS NOT NULL OR sanitized_text <> '' OR raw_excerpt IS NOT NULL) AND blob_ref IS NULL)${claimableClause}`,
+            ).run(...claimable).changes;
+          }
+          if (tableExists('signal_confirmations')) {
+            counts.trajectorySignalConfirmationRows = db.prepare(
+              "UPDATE signal_confirmations SET excerpt = '', recent_assistant_turns_json = NULL WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL",
+            ).run().changes;
+          }
+          counts.trajectoryTurnRows = purgedRows;
+        });
+        purgeTurns();
       }
     }
 

@@ -37,6 +37,14 @@ vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-mock'),
 }));
 
+// F11 (2026-11-29 review): the enqueue path re-verifies the capture authority
+// at the final write point. This file's subject is the SYNC-STACK timing of
+// the health write, so the authority is modeled as granted (no real ledger
+// exists under these temp workspaces).
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => ({ authorized: true })),
+}));
+
 import { SignalCollectorHost } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
 

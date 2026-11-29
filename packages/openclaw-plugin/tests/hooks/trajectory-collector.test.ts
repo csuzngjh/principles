@@ -18,7 +18,9 @@ import type { OpenClawPluginApi, PluginHookBeforeMessageWriteEvent, PluginHookAg
 // Mock heavy dependencies before importing the module under test
 const mockRecordAssistantTurn = vi.fn(() => 42);
 const mockRecordUserTurn = vi.fn(() => 1);
-const mockRecordSelfReport = vi.fn();
+// vi.hoisted: the principle-application-ledger factory dereferences this at
+// factory-execution time (post-hoisting), so a plain const would be TDZ-dead.
+const mockRecordSelfReport = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/core/workspace-context.js', () => {
   return {

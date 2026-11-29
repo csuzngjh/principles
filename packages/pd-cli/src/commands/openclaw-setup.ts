@@ -27,6 +27,7 @@
  * reason/nextAction on degraded outcomes).
  */
 
+import * as path from 'node:path';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import {
   readConversationIngestionConsent,
@@ -85,7 +86,10 @@ export function getOpenclawIngestionDisclosureText(): string {
     '任一门不满足时，PD 只保留会话轮次事实（不含任何正文），不写入、不读取任何对话正文。',
     '',
     '随时可用 `' + SETUP_COMMAND + ' --decline` 撤销；撤销会立即清退已入库正文',
-    '（trajectory 轮次、blob、治理观察与 pain 链中的宿主正文），并阻止后续采集。',
+    '（trajectory 轮次、blob、治理观察、signal_confirmations 摘录与 pain 链中的宿主正文），并阻止后续采集。',
+    '',
+    '共享工作区例外：若同一 workspace 还有其他宿主（如 WorkBuddy）保持授权，',
+    '宿主不可归属的轮次/摘录表会被保留（见 sweep 报告 skipped 列表），仅清退可归属部分。',
   ].join('\n');
 }
 
@@ -101,14 +105,44 @@ function readHostFlagState(): { name: string; authorized: boolean; readsBlocked:
  */
 export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promise<void> {
   const generatedAt = new Date().toISOString();
-  // Same resolution chain the plugin hooks use (--workspace > PD_WORKSPACE_DIR
-  // > config default > discovery). The ledger must land where the plugin reads.
+  const warnings: string[] = [];
+  // F2 (2026-11-29 review): the plugin hooks resolve the workspace through
+  // PD_WORKSPACE_DIR → OPENCLAW_WORKSPACE (path-resolver detectWorkspaceDir
+  // order). The ledger must land where the plugin reads — so this command
+  // honors BOTH explicit env sources ahead of resolveWorkspaceDir's chain,
+  // and flags a bare cwd-discovery resolution as a warning instead of
+  // silently writing into whatever the cwd happens to discover.
   let workspace: string;
   try {
-    workspace = resolveWorkspaceDir(options.workspace);
+    const pdEnv = process.env.PD_WORKSPACE_DIR?.trim();
+    const ocEnv = process.env.OPENCLAW_WORKSPACE?.trim();
+    const explicitEnv = pdEnv ? pdEnv : ocEnv;
+    if (options.workspace !== undefined && options.workspace.trim() !== '') {
+      workspace = path.resolve(options.workspace.trim());
+    } else if (explicitEnv) {
+      workspace = path.resolve(explicitEnv);
+    } else {
+      workspace = resolveWorkspaceDir(undefined);
+      warnings.push('workspace resolved by cwd discovery (no -w / PD_WORKSPACE_DIR / OPENCLAW_WORKSPACE) — pass -w <workspace> explicitly to be certain of the target.');
+    }
   } catch (error) {
-    console.error(`pd openclaw setup FAILED: workspace resolution failed: ${String(error instanceof Error ? error.message : error)}`);
+    const detail = String(error instanceof Error ? error.message : error);
+    console.error(`pd openclaw setup FAILED: workspace resolution failed: ${detail}`);
     console.error('  next: pass -w <workspace> explicitly, or set PD_WORKSPACE_DIR.');
+    // F7 (2026-11-29 review): under --json even a workspace-resolution
+    // failure emits exactly one machine-readable degraded report (cli-1/cli-6)
+    // — prose-only stderr leaves stdout empty.
+    if (options.json === true) {
+      console.log(JSON.stringify({
+        generatedAt, host: 'openclaw', workspace: '', status: 'degraded',
+        consentStateBefore: 'not_present', consentState: 'not_present',
+        disclosureVersion: OPENCLAW_INGESTION_DISCLOSURE_VERSION,
+        hostFlag: readHostFlagState(),
+        warnings: [],
+        reason: 'workspace_unresolvable: ' + detail,
+        nextAction: 'Pass -w <workspace> explicitly, or set PD_WORKSPACE_DIR.',
+      } satisfies OpenclawSetupReport));
+    }
     process.exitCode = 1;
     return;
   }
@@ -208,32 +242,58 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
     return;
   }
   const stateAfter = deriveConversationIngestionConsentState(recorded.record, true);
-  const warnings: string[] = [];
   const flag = readHostFlagState();
   if (decision === 'granted' && !flag.authorized) {
     warnings.push('host flag allowConversationAccess is NOT true: hooks are not delivered and capture stays denied until the Owner sets it in the OpenClaw config.');
   }
+  // Sweep status for cli-6: a revoke whose purge did not COMPLETE must not
+  // report ok/exit 0 (F5) — the ledger is already revoked while body material
+  // may remain on disk.
+  let sweepStatus: 'completed' | 'partial' | 'failed' | 'error' = 'completed';
+  let sweepReason: string | undefined;
   if (decision === 'revoked') {
     if (flag.authorized) {
       warnings.push('host flag allowConversationAccess is still true: the consent gate now blocks all body capture, but the Owner may also set the flag false to stop hook delivery entirely.');
     }
-    // PRI-1283 R3 semantics, now with Fix-E coverage: revoke → immediate purge.
+    // PRI-1283 R3 semantics, now with Fix-E r2 coverage: revoke → immediate
+    // purge (file-first blob deletion, turn tables, signal_confirmations).
+    const retryHint = `'pd consent sweep-revoked --apply --workspace ${workspace}'`;
     try {
       const sweep = await runSourceRevocationSweep({ workspaceDir: workspace, apply: true });
+      // F14: shared-workspace skips are informational but MUST surface — the
+      // purge deliberately retained host-unattributed material.
+      const skippedNotes = sweep.hosts.flatMap((h) => (h.skipped ?? []).map((s) => `${h.hostKind}: ${s}`));
+      if (skippedNotes.length > 0) {
+        warnings.push(`source-revocation sweep skipped steps (retained by shared-workspace guard): ${skippedNotes.join('; ')}`);
+      }
       if (sweep.outcome === 'partial') {
-        warnings.push(`source-revocation sweep partial: ${sweep.hosts.map((h) => `${h.hostKind}:${h.failures.length} failures`).join('; ')} — rerun 'pd consent sweep-revoked --apply'`);
+        sweepStatus = 'partial';
+        sweepReason = `source-revocation sweep partial: ${sweep.hosts.map((h) => `${h.hostKind}:${h.failures.length} failures`).join('; ')}`;
+        warnings.push(sweepReason + ` — rerun ${retryHint}`);
       } else if (sweep.outcome === 'failed') {
-        warnings.push(`source-revocation sweep failed: ${sweep.reason} — rerun 'pd consent sweep-revoked --apply'`);
+        sweepStatus = 'failed';
+        sweepReason = `source-revocation sweep failed: ${sweep.reason}`;
+        warnings.push(sweepReason + ` — rerun ${retryHint}`);
       }
     } catch (error) {
-      warnings.push(`source-revocation sweep error: ${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)} — rerun 'pd consent sweep-revoked --apply'`);
+      sweepStatus = 'error';
+      sweepReason = `source-revocation sweep error: ${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`;
+      warnings.push(sweepReason + ` — rerun ${retryHint}`);
     }
   }
   finish({
-    generatedAt, host: 'openclaw', workspace, status: 'ok', decision,
+    generatedAt, host: 'openclaw', workspace,
+    status: sweepStatus === 'completed' ? 'ok' : 'degraded',
+    decision,
     consentStateBefore: stateBefore, consentState: stateAfter,
     disclosureVersion: OPENCLAW_INGESTION_DISCLOSURE_VERSION,
     hostFlag: flag,
     warnings,
+    ...(sweepReason !== undefined
+      ? {
+          reason: sweepReason,
+          nextAction: `Rerun 'pd consent sweep-revoked --apply --workspace ${workspace}' to finish the purge; capture stays blocked either way.`,
+        }
+      : {}),
   });
 }

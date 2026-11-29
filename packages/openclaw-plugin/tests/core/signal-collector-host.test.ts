@@ -17,6 +17,18 @@ vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-mock'),
 }));
 
+// F11 (2026-11-29 review): the batch-confirmation enqueue re-verifies the
+// capture authority at the FINAL write point. These tests exercise the
+// authorized enqueue surface, so the authority defaults to granted here
+// (live ledger reads are impossible against these mock/temp workspaces);
+// the DENIED-at-write-point behavior has its own negative test below.
+const captureAuthState = vi.hoisted(() => ({ authorized: true }));
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => captureAuthState.authorized
+    ? { authorized: true }
+    : { authorized: false, reason: 'consent:consent_missing' }),
+}));
+
 import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, buildDefaultKeywordStore } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
 import { safeRmDir } from '../test-utils.js';
@@ -810,6 +822,37 @@ describe('PRI-788 G2: LLM 不可用时候选持久化入队', () => {
     await flushAsync();
 
     expect(wctx.trajectory.enqueueSignalConfirmation).not.toHaveBeenCalled();
+  });
+
+  // F11 (2026-11-29 review) 负向测试：enqueueSignalConfirmation 是异步分类窗口的
+  // 最终写入点（落库 ≤400 字符正文摘录）。检测时的 captureAuthorized 快照可能
+  // 已过期——入队点必须对活体授权权威重查；授权在窗口内被撤回时，不得产生
+  // 新的正文落库行，且丢弃必须留下结构化原因（rc-9），而不是记成已入队。
+  it('capture authority revoked at enqueue point → no enqueue, drop logged as capture_not_authorized', async () => {
+    const wctx = makeWctxForQueue();
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      isAutoPainAuthorized: () => true,
+      llmClassifier: null, // 通道死 → 走降级分支，最终到达 queueUnconfirmedForBatch
+    });
+
+    // 检测后、最终写入前的授权撤回：活体重查必须拦截这次入队。
+    captureAuthState.authorized = false;
+    try {
+      host.detectSync('这个不对', 'sess-f11-revoked', 'user', { captureAuthorized: true });
+      await flushAsync();
+
+      expect(wctx.trajectory.enqueueSignalConfirmation).not.toHaveBeenCalled();
+      // rc-9：丢弃必须以结构化原因留下可观测痕迹，不能记成已入队。
+      const logs = vi.mocked(SystemLogger.log).mock.calls;
+      expect(logs.filter(([, code]) => code === 'SIGNAL_CONFIRMATION_QUEUED')).toHaveLength(0);
+      const notQueued = logs.filter(([, code]) => code === 'SIGNAL_CONFIRMATION_NOT_QUEUED');
+      expect(notQueued).toHaveLength(1);
+      expect(String(notQueued[0][2])).toContain('capture_not_authorized');
+    } finally {
+      captureAuthState.authorized = true;
+    }
   });
 });
 

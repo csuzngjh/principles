@@ -27,6 +27,7 @@ import {
   type SignalCollectorOutput,
   type Stage2ConversationContext,
 } from '@principles/core/runtime';
+import { isConversationCaptureAuthorized } from './conversation-capture-auth.js';
 import {
   GOVERNANCE_STRONG_PAIN_SCORE,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
@@ -148,6 +149,11 @@ interface PendingSignal {
    * confirmation enqueue — must use THIS object, never a re-read.
    */
   stage2Context: Stage2ConversationContext;
+  /**
+   * F11: caller's plugin entry snapshot — enables the LIVE capture-authority
+   * re-check at the excerpt write point (see queueUnconfirmedForBatch).
+   */
+  pluginEntry?: unknown;
 }
 
 /**
@@ -291,6 +297,14 @@ export class SignalCollectorHost {
       captureAuthorized?: boolean;
       /** Structured denial reason for the fact-only observability line. */
       captureDenyReason?: string;
+      /**
+       * F11 (2026-11-29 review): the caller's plugin entry (full entry incl.
+       * hooks config). Carried on the pending signal so the batch-confirmation
+       * enqueue — the FINAL write point of the async classification window —
+       * can re-verify authorization against the LIVE ledger before persisting
+       * the ≤400-char excerpt. Absent = treated as unauthorized there.
+       */
+      pluginEntry?: unknown;
     },
   ): SignalSyncOutcome {
     // 1. trigger 门控:仅处理真实用户交互(user/api/undefined)。
@@ -410,6 +424,7 @@ export class SignalCollectorHost {
         userTurnRowid,
         turnIndex: options?.turnIndex,
         referencesAssistantTurnId: options?.referencesAssistantTurnId ?? undefined,
+        pluginEntry: options?.pluginEntry,
         // SPEC §6.3: capture the facts HERE — on the synchronous detect stack,
         // before the classifier await and before the assistant replies — and
         // build it exactly once for every downstream consumer.
@@ -655,6 +670,17 @@ export class SignalCollectorHost {
       // 没有 writer 时静默"入队"会让日志与事实不符（rc-9）。
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_confirmation_writer');
+      return;
+    }
+    // F11 (2026-11-29 review): this enqueue persists a ≤400-char body excerpt
+    // — the FINAL write point of the async classification window. The
+    // detection-time captureAuthorized flag was a snapshot; re-verify against
+    // the LIVE authority so a consent revocation during the window cannot
+    // produce new body rows (directive §五A3). Absent pluginEntry = denied.
+    const liveAuth = isConversationCaptureAuthorized(this.wctx.workspaceDir, pending.pluginEntry);
+    if (!liveAuth.authorized) {
+      this.countStage2Dropped();
+      this.logConfirmationNotQueued(reason, `capture_not_authorized:${liveAuth.reason}`);
       return;
     }
     // PRI-2053: 归因必须在 Stage1 快照仍有效的此刻完成——批量恢复时 terms_json

@@ -192,3 +192,128 @@ describe('pd openclaw setup (Fix-H)', () => {
     if (savedWs !== undefined) process.env.PD_WORKSPACE_DIR = savedWs;
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// F2 / F7 / F14 (2026-11-29 consent-reaudit) — workspace resolution order,
+// --json degraded reporting on unresolvable workspace, and degraded sweep
+// surfacing. The file-level savedEnv in beforeEach does not cover
+// OPENCLAW_WORKSPACE, so each test below saves/restores every env it touches.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('pd openclaw setup workspace resolution + degraded sweep (F2/F7/F14)', () => {
+  /** Save/restore every env key this group mutates, even on assertion failure. */
+  function saveEnv(keys: string[]): Record<string, string | undefined> {
+    const saved: Record<string, string | undefined> = {};
+    for (const k of keys) saved[k] = process.env[k];
+    return saved;
+  }
+  function restoreEnv(saved: Record<string, string | undefined>): void {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
+  it('F2: OPENCLAW_WORKSPACE env alone targets the ledger without -w', async () => {
+    const { ws, configPath } = makeSandbox('env-openclaw-workspace');
+    const saved = saveEnv(['OPENCLAW_CONFIG_PATH', 'PD_WORKSPACE_DIR', 'OPENCLAW_WORKSPACE']);
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    delete process.env.PD_WORKSPACE_DIR; // OPENCLAW_WORKSPACE must resolve it ALONE
+    process.env.OPENCLAW_WORKSPACE = ws;
+    try {
+      const { json } = await run({ accept: true, json: true });
+      expect(json.length).toBe(1);
+      const report = json[0] as { status: string; workspace: string };
+      expect(report.status).toBe('ok');
+      expect(report.workspace).toBe(ws);
+      // The plugin reads the ledger from this workspace (path-resolver order
+      // PD_WORKSPACE_DIR → OPENCLAW_WORKSPACE) — the grant MUST land here.
+      expect(readLedger(ws)?.decision).toBe('granted');
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it('F2: PD_WORKSPACE_DIR wins over OPENCLAW_WORKSPACE when both are set', async () => {
+    const { ws, configPath } = makeSandbox('env-pd-wins');
+    const pdWs = path.join(path.dirname(ws), 'pd-ws');
+    fs.mkdirSync(pdWs, { recursive: true });
+    const saved = saveEnv(['OPENCLAW_CONFIG_PATH', 'PD_WORKSPACE_DIR', 'OPENCLAW_WORKSPACE']);
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    process.env.PD_WORKSPACE_DIR = pdWs;
+    process.env.OPENCLAW_WORKSPACE = ws;
+    try {
+      const { json } = await run({ accept: true, json: true });
+      expect(json.length).toBe(1);
+      const report = json[0] as { status: string; workspace: string };
+      expect(report.status).toBe('ok');
+      expect(report.workspace).toBe(pdWs);
+      expect(readLedger(pdWs)?.decision).toBe('granted');
+      // The loser env source must NOT receive the ledger — one write, one target.
+      expect(readLedger(ws)).toBeNull();
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it('F7: --json with unresolvable workspace emits exactly one degraded JSON report on stdout', async () => {
+    const saved = saveEnv(['OPENCLAW_CONFIG_PATH', 'OPENCLAW_STATE_DIR', 'PD_WORKSPACE_DIR', 'OPENCLAW_WORKSPACE']);
+    delete process.env.PD_WORKSPACE_DIR;
+    delete process.env.OPENCLAW_WORKSPACE;
+    // Redirect the OpenClaw home at an empty sandbox: on a real PD install the
+    // installer-written <openclawHome>/principles-disciple.json declares a
+    // workspace, which would let discovery RESOLVE and skip the degraded path
+    // entirely. With every candidate empty, discovery returns null and
+    // resolveWorkspaceDir() throws — the F7 branch under test.
+    const emptyOpenclawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-oc-setup-f7-home-'));
+    process.env.OPENCLAW_STATE_DIR = emptyOpenclawHome;
+    // The plugin config path also points at a nonexistent dir so no chain
+    // member resolves (same isolation as the earlier unresolvable test).
+    process.env.OPENCLAW_CONFIG_PATH = path.join(emptyOpenclawHome, 'openclaw.json');
+    try {
+      const { json, reports } = await run({ json: true });
+      // cli-1: stdout is EXACTLY one machine-readable JSON line — no prose mixed in.
+      expect(json.length).toBe(1);
+      expect(reports.length).toBe(0);
+      const report = json[0] as { status: string; reason?: string; nextAction?: string };
+      expect(report.status).toBe('degraded');
+      expect(String(report.reason)).toMatch(/^workspace_unresolvable/);
+      expect(String(report.nextAction).length).toBeGreaterThan(0);
+      // The prose diagnosis goes to stderr, stdout stays clean.
+      expect(errorLines.length).toBeGreaterThan(0);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      restoreEnv(saved);
+      fs.rmSync(emptyOpenclawHome, { recursive: true, force: true });
+      process.exitCode = undefined;
+    }
+  });
+
+  it('F14: --decline with a failing sweep reports degraded + --workspace retry hint', async () => {
+    const { ws, configPath } = makeSandbox('decline-sweep-partial');
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    // Real-path injection (mirrors the decline-purge test's fixture style, no
+    // module mocks): a CORRUPT trajectory.db makes the sweep's trajectory step
+    // fail — better-sqlite3 refuses to open garbage bytes, the sweep records
+    // trajectory_open_failed and reports outcome=partial (never throws past the
+    // command). The command must then refuse ok/exit-0 (cli-6/F5) and name the
+    // SAME workspace in the retry hint.
+    const stateDir = path.join(ws, '.state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'trajectory.db'), Buffer.from('this is not a sqlite database file', 'utf8'));
+
+    const { json } = await run({ workspace: ws, decline: true, json: true });
+    expect(json.length).toBe(1);
+    const report = json[0] as { status: string; decision: string; reason?: string; nextAction?: string; warnings: string[] };
+    // The consent itself WAS recorded — degraded is about the purge, not the decision.
+    expect(report.decision).toBe('revoked');
+    expect(readLedger(ws)?.decision).toBe('revoked');
+    expect(report.status).toBe('degraded');
+    expect(String(report.reason)).toContain('source-revocation sweep');
+    // cli-6: the retry hint names the same workspace via --workspace.
+    expect(String(report.nextAction)).toContain('--workspace');
+    expect(String(report.nextAction)).toContain(ws);
+    expect(process.exitCode).toBe(1);
+  });
+});

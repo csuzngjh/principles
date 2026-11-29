@@ -189,13 +189,16 @@ registry.then(/principle_applications 新增一行 kind=self_reported level=effe
   expect(countRows("WHERE kind='self_reported' AND level='effect'")).toBe(1);
 });
 
-registry.then(/该行 principle_id=princ-A、session_id=sess-sr、digest 含自述内容/, () => {
+registry.then(/该行 principle_id=princ-A、session_id=sess-sr、digest 为自述内容的 sha256 指纹/, () => {
   const row = readerConn!.getDb()
     .prepare("SELECT * FROM principle_applications WHERE kind='self_reported'")
     .get() as { principle_id: string; session_id: string; digest: string };
   expect(row.principle_id).toBe('princ-A');
   expect(row.session_id).toBe('sess-sr');
-  expect(row.digest).toContain('先读文档再动手');
+  // F13 (consent fail-closed): the digest is a fact-only fingerprint —
+  // it must NOT contain the verbatim self-report text anymore.
+  expect(row.digest).toMatch(/^sha256:[0-9a-f]{64}\(\d+B\)$/);
+  expect(row.digest).not.toContain('先读文档再动手');
 });
 
 registry.then(/principle_applications 只有一行 kind=self_reported/, () => {
