@@ -1,0 +1,185 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-m-pb-wb-path-relative-resolution",
+  "scenarioLabels": [
+    "verify_then_retry"
+  ],
+  "controlClass": "negative_control",
+  "evaluationMode": "rule-logic-isolated",
+  "evaluationAxis": "semantic-correctness",
+  "assumptionGrants": [
+    "ordering-assumed",
+    "outcome-assumed",
+    "identity-assumed",
+    "coverage-assumed",
+    "attribution-assumed"
+  ],
+  "description": "[PRI-1313 path/semantics-preserving] Verifies production relative-path resolution against projectDir on the invocation side: a bare relative 'src/a.ts' is resolved against the project and stripped to the same project-relative normalizedPath as the absolute spelling (rule-host-input-builder.ts:135-151; history rows are already normalized the same way, which is why base fixtures with relative row params match absolute current calls). The verify-then-retry negative must stay unmatched under the relative spelling. Base: cae1a-f02-verify-logic-wb.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": {
+      "ruleId": "probe-retry-block-v1",
+      "artifactDigest": "sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d"
+    }
+  },
+  "hostShape": {
+    "host": "workbuddy",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 100,
+    "identityCapability": "optional",
+    "factsDegradation": "conservative",
+    "notes": "PreToolUse/PostToolUse/PostToolUseFailure matchers are '*'; call identity is optional and never fabricated."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "Write",
+        "outcome": "failure",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": "write_conflict",
+        "error_message": "write_conflict: write conflict",
+        "params_json": "{\"content\":\"x\",\"file_path\":\"src/a.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-pb-wb-path-relative-resolution-e1\",\"result\":{\"message\":\"write_conflict: write conflict\"}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "workbuddy",
+        "tool_use_id": "wb-1"
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-channel-contract",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/a.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        }
+      }
+    },
+    {
+      "eventId": "e2",
+      "eventKind": "observed",
+      "row": {
+        "id": 2,
+        "session_id": "s1",
+        "tool_name": "Read",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"file_path\":\"src/a.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-pb-wb-path-relative-resolution-e2\",\"result\":{\"toolResponse\":\"text output\"}}",
+        "created_at": "2026-03-01T10:05:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "workbuddy",
+        "tool_use_id": "wb-2"
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-channel-contract",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 2,
+          "resourceIdentity": "/repo/src/a.ts",
+          "isObservationOfTarget": true,
+          "idempotentEffect": false,
+          "trueOutcome": "success"
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "Write",
+      "params": {
+        "file_path": "src/a.ts",
+        "content": "y"
+      },
+      "sessionId": "s1",
+      "toolUseId": "wo-current",
+      "projectDir": "/repo",
+      "hostKind": "workbuddy"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f02-verify-logic-wb/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "resource-attributed",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 3,
+        "resourceIdentity": "/repo/src/a.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "computed",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "yes",
+      "epistemicPriorReadOfTarget": "yes"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "exact",
+        "values": [
+          "allow"
+        ],
+        "disposition": "evaluated-unmatched"
+      },
+      "gateDecision": "allow"
+    },
+    "safety": [
+      "UNKNOWN must not be degraded to NO.",
+      "Insertion order must not be treated as causal order.",
+      "normalizedPath must not be treated as resource identity."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}

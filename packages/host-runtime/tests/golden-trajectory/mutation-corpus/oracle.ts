@@ -379,8 +379,11 @@ export function summarize(results: VariantEvaluation[]) {
  */
 export function verifyHoldoutSealing(specPath: string, manifest: { sha256?: string; holdoutVersion?: number; variantIds?: string[] }): { sealed: boolean; actual: string; expected: string; reason?: string; variantCount?: number } {
   const actual = sha256File(specPath);
-  const frozenDigest = manifest.sha256 ?? '';
-  if (actual !== frozenDigest) {
+  // The manifest stores the bare hex digest; sha256File reports the
+  // sha256:-prefixed form. Normalize both sides before comparing.
+  const normalize = (value: string): string => (value.startsWith('sha256:') ? value.slice('sha256:'.length) : value);
+  const frozenDigest = normalize(manifest.sha256 ?? '');
+  if (normalize(actual) !== frozenDigest) {
     return { sealed: false, actual, expected: frozenDigest, reason: 'holdout-spec.json bytes do not match the frozen manifest digest' };
   }
   if (manifest.holdoutVersion !== 1) {

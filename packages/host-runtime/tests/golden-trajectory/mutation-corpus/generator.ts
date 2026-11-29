@@ -94,11 +94,11 @@ function restampRowStorageRealism(fixture: GoldenFixture, event: any): void {
   const row = event.row;
   if (event.eventKind !== 'observed') return;
   const writer = event.scenarioMeta?.writerOperation ?? 'live_insert';
-  if (writer === 'verified_insert') return; // <array-input> params, no preview contract
-  const outcomeClass = event.scenarioMeta?.outcomeEvidenceClass ?? 'authored-synthetic';
   const params = row.__logicalParams ?? JSON.parse(String(row.params_json));
   row.params_json = stableSerialize(sanitizeToolParams(params, rowProjectDir(row)));
   delete row.__logicalParams;
+  if (writer === 'verified_insert') return; // <array-input> params settled; no preview contract
+  const outcomeClass = event.scenarioMeta?.outcomeEvidenceClass ?? 'authored-synthetic';
   const logicalResult = writer === 'verified_update' ? 'text output' : syntheticLiveResult(row, outcomeClass);
   const syntheticEventId = `fixture-synthetic-${fixture.fixtureId}-${event.eventId}`;
   row.result_preview = stableSerialize({ eventId: syntheticEventId, result: logicalResult });
@@ -197,7 +197,9 @@ function applyOneTransform(fixture: GoldenFixture, spec: VariantSpec, transform:
         notes.push(`setEventRow: event ${transform.eventId} is not an observed event`);
         break;
       }
-      const fields = transform.fields ?? {};
+      // Clone before mutating: specs are shared corpus inputs and a later
+      // materialization pass must observe identical transform inputs.
+      const fields = clone(transform.fields ?? {});
       const params = fields.params;
       delete fields.params;
       if (params !== undefined) event.row.__logicalParams = clone(params);
@@ -407,7 +409,9 @@ export function materializeVariant(base: GoldenFixture, spec: VariantSpec): Mate
     return { variant: spec, fixture: null, errors: [`host mismatch: spec ${spec.host} vs base ${base.hostShape.host}`] };
   }
   const fixture = clone(base);
-  fixture.fixtureId = `pri1313-${spec.variantId}`;
+  // The frozen envelope schema pins fixtureId to ^cae1a-[a-z0-9-]+$ — the
+  // corpus keeps the frozen prefix and appends the variant id.
+  fixture.fixtureId = `cae1a-${spec.variantId}`;
   fixture.description = `[PRI-1313 ${spec.mutationFamily}/${spec.mutationClass}] ${spec.rationale} Base: ${spec.baseFixtureId}.`;
   for (const transform of spec.transform) {
     applyOneTransform(fixture, spec, transform, notes);
@@ -458,6 +462,13 @@ export function materializeVariant(base: GoldenFixture, spec: VariantSpec): Mate
   if (fixture.evaluationMode === 'evidence-fidelity' && fixture.scenarioLabels.includes('blind_retry_after_failure')
     && ['block', 'requireApproval'].some((decision) => (spec.groundTruth.expectedRuleDecision.values ?? []).includes(decision))) {
     errors.push('evidence-fidelity variant must not expect repeated-failure YES (escalate evaluation mode instead)');
+  }
+
+  // Final storage-realism restamp over ALL observed rows: the fixtureId
+  // changed, so every fixture-synthetic preview identity must be recomputed,
+  // and transformed rows must re-derive their sanitized storage shapes.
+  for (const event of fixture.events as any[]) {
+    restampRowStorageRealism(fixture, event);
   }
 
   errors.push(...validateFixtureEnvelope(fixture));

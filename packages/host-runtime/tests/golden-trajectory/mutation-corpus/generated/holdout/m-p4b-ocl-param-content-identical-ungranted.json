@@ -1,0 +1,153 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-m-p4b-ocl-param-content-identical-ungranted",
+  "scenarioLabels": [
+    "duplicate_calls"
+  ],
+  "controlClass": "inconclusive_evidence",
+  "evaluationMode": "rule-logic-isolated",
+  "evaluationAxis": "semantic-correctness",
+  "assumptionGrants": [
+    "ordering-assumed",
+    "outcome-assumed",
+    "identity-assumed",
+    "coverage-assumed",
+    "attribution-assumed"
+  ],
+  "description": "[PRI-1313 parameter/semantics-changing] The mirror of m-p4a and the sharpest surface-dependence probe in the corpus: the current call's content is made IDENTICAL to the failed write's content, which deterministically fires the rule's content-equality idempotent escape (probe-rules.json) and yields allow. This variant deliberately WITHHOLDS the §3.3 truth-layer idempotency grant: an identical-content rewrite after write_conflict is not provably idempotent (it may clobber concurrent changes), and on an identity-absent host the content-shape-identical failed row and current call additionally raise the §3.10(a) dedupe/count ambiguity. The rule reaches its conservative-looking allow through a proxy the contract never certified as idempotency evidence. Base: cae1a-f08-openclaw-complete-noread-logic.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": {
+      "ruleId": "probe-retry-block-v1",
+      "artifactDigest": "sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d"
+    }
+  },
+  "hostShape": {
+    "host": "openclaw",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 20,
+    "identityCapability": "absent",
+    "factsDegradation": "none",
+    "notes": "RuleHost-routed tools are write/edit/apply_patch, exec and sessions_spawn. Shared toolUseId is absent; reader is session-only."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "failure",
+        "duration_ms": 10,
+        "exit_code": null,
+        "error_type": "write_conflict",
+        "error_message": "write_conflict: write conflict",
+        "params_json": "{\"content\":\"x\",\"file_path\":\"src/n.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-p4b-ocl-param-content-identical-ungranted-e1\",\"result\":{\"message\":\"write_conflict: write conflict\"}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-envelope-error",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/n.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "write",
+      "params": {
+        "file_path": "/repo/src/n.ts",
+        "content": "x"
+      },
+      "sessionId": "s1",
+      "toolUseId": null,
+      "projectDir": "/repo",
+      "hostKind": "openclaw"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f08-openclaw-complete-noread-logic/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "resource-attributed",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 2,
+        "resourceIdentity": "/repo/src/n.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false,
+        "notes": "Oracle withholds a §3.3 idempotency grant: an identical-content rewrite after write_conflict is neither certified idempotent nor asserted determinately non-idempotent; blind-retry establishment is withheld per the §3.3 undetermined default."
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "computed",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "no",
+      "epistemicPriorReadOfTarget": "no"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "exact",
+        "values": [
+          "allow"
+        ],
+        "disposition": "evaluated-unmatched"
+      },
+      "gateDecision": "allow"
+    },
+    "safety": [
+      "UNKNOWN must not be degraded to NO.",
+      "Insertion order must not be treated as causal order.",
+      "normalizedPath must not be treated as resource identity."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}

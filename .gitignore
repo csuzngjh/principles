@@ -104,6 +104,9 @@ memory/
 !.agents/
 !.agents/skills/
 spec/
+# PRI-1313 mutation-corpus spec files are committed deliverables (Agent B's
+# sealed dataset specs), not scratch spec/ directories.
+!packages/host-runtime/tests/golden-trajectory/mutation-corpus/spec/
 _scratchpad/
 
 # Private AI agent files (DO NOT COMMIT)

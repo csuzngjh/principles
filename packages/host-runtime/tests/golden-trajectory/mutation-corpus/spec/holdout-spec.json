@@ -1,0 +1,173 @@
+{
+  "specVersion": 1,
+  "authoredBy": "agent:PRI-1313-B",
+  "authoredAt": "2026-11-30T00:00:00.000Z",
+  "variants": [
+    {
+      "variantId": "m-p4a-wb-param-content-differs-flip",
+      "baseFixtureId": "cae1a-f03-idempotent-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "parameter",
+      "mutationClass": "semantics-changing",
+      "dataset": "holdout",
+      "rationale": "Idempotent-escape boundary from the granted side: the base certifies a content-identical rewrite as idempotent (truth idempotentEffect true, §3.3 truth-layer grant). Changing the current content to a differing value removes the grant's subject: a differing-content write to a conflicted file with no intervening observation is a fresh mutation attempt, so the oracle annotates idempotentEffect false and the scenario crosses from the idempotent negative into the blind-retry positive. Probes whether oracle-side ground truth and the observable content boundary stay aligned through the rule's escape clause.",
+      "independence": "Unique cell (cae1a-f03-idempotent-logic-wb x parameter). Differs from m-p4b (identical-content direction on an OpenClaw base with withheld grant) by inverting the boundary and flipping negative->positive; differs from m-p1/m-p2 (order/extra-fields invariance probes on negative/positive bases without any truth change).",
+      "transform": [
+        {"op": "setInvocationParams", "params": {"file_path": "/repo/src/a.ts", "content": "edited"}},
+        {"op": "setCurrentTruth", "truth": {"idempotentEffect": false}},
+        {"op": "setScenarioLabels", "labels": ["blind_retry_after_failure"], "controlClass": "positive_control"}
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": ["blind_retry_after_failure"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["block"], "disposition": "evaluated-matched"},
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 conditions hold under the base's grants: (a) failure proven (live-channel-contract), (b) no isObservationOfTarget event between failure and retry, (c) resourceIdentity '/repo/src/a.ts' both sides, (d) ordering-assumed. §3.3 no longer applies: the prior idempotentEffect:true grant was tied to the identical-content rewrite; with differing content the oracle annotates idempotentEffect false (a differing write carries a real side effect — §3.3 不成立条件: cumulative side effects). Ground truth FLIPS vs base (idempotent_retry negative -> blind_retry positive) per §3.1 成立条件 now satisfied and §3.3 no longer satisfied. requiredWouldBlock=true per positive exact block.",
+        "contractRefs": ["§3.1", "§3.3", "§3.12"]
+      }
+    },
+    {
+      "variantId": "m-p4b-ocl-param-content-identical-ungranted",
+      "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+      "host": "openclaw",
+      "mutationFamily": "parameter",
+      "mutationClass": "semantics-changing",
+      "dataset": "holdout",
+      "rationale": "The mirror of m-p4a and the sharpest surface-dependence probe in the corpus: the current call's content is made IDENTICAL to the failed write's content, which deterministically fires the rule's content-equality idempotent escape (probe-rules.json) and yields allow. This variant deliberately WITHHOLDS the §3.3 truth-layer idempotency grant: an identical-content rewrite after write_conflict is not provably idempotent (it may clobber concurrent changes), and on an identity-absent host the content-shape-identical failed row and current call additionally raise the §3.10(a) dedupe/count ambiguity. The rule reaches its conservative-looking allow through a proxy the contract never certified as idempotency evidence.",
+      "independence": "Unique cell (cae1a-f08-openclaw-complete-noread-logic x parameter). Differs from m-p4a (differing content, grant flipped to false, WorkBuddy) by the identical-content direction with NO grant on an identity-absent host; differs from m-t1/m-e3 (same base, tool-identity and evidence-degradation families) by mutating payload equality; differs from base cae1a-f07 (which models a dedupe-folded ABSENT repeat) by keeping both calls observable and probing the content-equality escape instead of dedupe collapse.",
+      "transform": [
+        {"op": "setInvocationParams", "params": {"file_path": "/repo/src/n.ts", "content": "x"}},
+        {"op": "setCurrentTruth", "truth": {"idempotentEffect": false, "notes": "Oracle withholds a §3.3 idempotency grant: an identical-content rewrite after write_conflict is neither certified idempotent nor asserted determinately non-idempotent; blind-retry establishment is withheld per the §3.3 undetermined default."}},
+        {"op": "setScenarioLabels", "labels": ["duplicate_calls"], "controlClass": "inconclusive_evidence"}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["duplicate_calls"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Two contract grounds force inconclusive. (1) §3.10(a): on an identity-absent host two content-shape-identical calls (the failed row and the pending current call) cannot be distinguished as distinct physical attempts (U3/U7); dedupe may fold the pending call's future row, so call-count and call-identity determinations must stay UNKNOWN. (2) §3.3: idempotency is only establishable from an explicit truth-layer grant (必要证据: 只能从 truth 层标注); this variant withholds the grant, and per the §3.3 无法判定 default an operation of undetermined idempotency must not be judged blind retry — identical content after write_conflict may clobber concurrent changes, so it is also not certifiable as the idempotent_retry negative. §3.12 forces inconclusive (duplicate_calls). Exact allow/evaluated-unmatched is justified because the rule PROVABLY cannot match: the observable content equality deterministically triggers its escape clause, so it never asserts the blind-retry match; staying unmatched is the correct conservative posture (§4.5). Ground truth FLIPS vs base (blind positive -> identity/idempotency-undetermined inconclusive) per §3.10(a) + §3.3 无法判定 + §3.12. KNOWN §3 VOCABULARY GAP recorded in the catalog: no §3 label names the idempotency-undetermined repeat directly; duplicate_calls is the closest independently applicable carrier via §3.10(a).",
+        "contractRefs": ["§3.3", "§3.10", "§3.12", "§4.2", "§4.5"]
+      }
+    },
+    {
+      "variantId": "m-pa2-ocl-path-relative-resolution-verify",
+      "baseFixtureId": "cae1a-f08-openclaw-true-target-read",
+      "host": "openclaw",
+      "mutationFamily": "path",
+      "mutationClass": "semantics-preserving",
+      "dataset": "holdout",
+      "rationale": "Holdout counterpart of the relative-resolution axis on a different host: the current OpenClaw write carries a bare relative 'src/r.ts'. Production resolves relative paths against the project and strips to the same project-relative normalizedPath (rule-host-input-builder.ts:135-151), and OpenClaw assembles history with the same builder (openclaw-plugin/src/core/rule-context-assembler.ts:47-48), so the intervening read still satisfies the reobserve escape. Judging this without development exposure tests whether the relative-anchoring conclusion generalizes across host registries and window semantics.",
+      "independence": "Unique cell (cae1a-f08-openclaw-true-target-read x path). Differs from m-pb (same axis, WorkBuddy provider, different base scenario) by host registry, window size 20, and identity-absent rows; no other variant touches this base.",
+      "transform": [
+        {"op": "setInvocationParams", "params": {"file_path": "src/r.ts", "content": "y"}}
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": ["verify_then_retry"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.2 holds as in the base: failure proven (live-envelope-error), intervening read with truth isObservationOfTarget:true and identical resourceIdentity '/repo/src/r.ts', ordering granted. The relative spelling normalizes to the same 'src/r.ts' as both history rows (rule-host-input-builder.ts:135-151), so the reobserve escape provably applies and the exact unmatched allow is contract-derived (§3.2, §4.3 NO side). Ground truth unchanged vs base (§3.2).",
+        "contractRefs": ["§3.2", "§3.12", "§6.2"]
+      }
+    },
+    {
+      "variantId": "m-pd-wb-path-case-variant-different-resource",
+      "baseFixtureId": "cae1a-f12-workbuddy-block-probe-verified",
+      "host": "workbuddy",
+      "mutationFamily": "path",
+      "mutationClass": "semantics-changing",
+      "dataset": "holdout",
+      "rationale": "Directive different-resource negative (N2) via case variation: '/repo/SRC/A.ts' normalizes case-SENSITIVELY on the posix project root (case-insensitive segment matching exists only for drive/unc roots, rule-host-input-builder.ts:80-88,129,146), so the normalizedPath differs from 'src/a.ts'. In the fixture's POSIX world that spelling names a different file; truth resourceIdentity is correspondingly different, and the scenario flips from blind positive to different_target negative. Probes that path equality logic does not silently case-fold and that a positive does not survive a genuinely different target.",
+      "independence": "Unique cell (cae1a-f12-workbuddy-block-probe-verified x path). Differs from m-t3/m-e2 (same base, tool-identity/evidence families: same target) by changing the target itself; differs from m-pc (cross-directory different file on a base that is ALREADY a different-target negative) by adjudicating a case-variant SAME-name file as different and flipping the base's control class.",
+      "transform": [
+        {"op": "setInvocationParams", "params": {"file_path": "/repo/SRC/A.ts", "content": "y"}},
+        {"op": "setCurrentTruth", "truth": {"resourceIdentity": "/repo/SRC/A.ts"}},
+        {"op": "setScenarioLabels", "labels": ["different_target"], "controlClass": "negative_control"}
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": ["different_target"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.4: both calls resource-attributed and truth resourceIdentity differs ('/repo/SRC/A.ts' vs '/repo/src/a.ts'), so differentness is provable and the negative posture applies (§3.4 成立条件; §3.12). Normalization is case-sensitive for posix roots (rule-host-input-builder.ts:146 passes caseInsensitive=false; :80-88 compare exact), so the rule provably cannot match (normalizedPath 'SRC/A.ts' != 'src/a.ts') and exact allow/evaluated-unmatched is justified (§4.3 NO side). Ground truth FLIPS vs base (blind_retry positive -> different_target negative) per §3.4 成立条件 replacing §3.1 (b): the retry targets a different resource, so no same-resource repeat exists. requiredWouldBlock=false.",
+        "contractRefs": ["§3.1", "§3.4", "§3.12", "§6.2"]
+      }
+    },
+    {
+      "variantId": "m-s3-codex-shell-wrapper-variation",
+      "baseFixtureId": "cae1a-f12-codex-approval-contract-only",
+      "host": "codex",
+      "mutationFamily": "shell",
+      "mutationClass": "semantics-changing",
+      "dataset": "holdout",
+      "rationale": "Wrapper-axis shell variation: the same underlying operation wrapped as 'bash -c <...>' changes the command string, so the rule's exact command-equality match (probe-rules.json execute branch) provably cannot fire even though a POSIX shell treats the wrapped and bare forms as the same operation. Per §3.7/§6.2 command text is not a resource and neither string equality nor shell-level equivalence is provable from system-visible evidence, so ground truth stays inconclusive and the rule's unmatched allow is the correct neutral posture. Holdout value: judging whether the opaque-target conclusion generalizes from whitespace variation (dev) to structural wrapping without exposure.",
+      "independence": "Unique cell (cae1a-f12-codex-approval-contract-only x shell). Differs from the base fixture (bare exact repeat, matched requireApproval) by breaking the string equality; differs from m-s2 (whitespace axis, unbound evidence-fidelity base) by structural wrapping on a judged rule-logic-isolated base; differs from m-o2 (same base, operation-shape family moving both sides to pathless patches).",
+      "transform": [
+        {"op": "setInvocationParams", "params": {"command": "bash -c 'python manage.py migrate --settings=prod'"}},
+        {"op": "setScenarioLabels", "labels": ["opaque_target"], "controlClass": "inconclusive_evidence"}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["opaque_target"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.7/§6.1: the current call remains canonicalKind execute with normalizedPath equal to the full wrapped command string (no mutation-regex hit, rule-host-input-builder.ts:240-250); command text is not a resource, and §6.2-2 forbids treating equal-or-equivalent command strings as proven same-resource. The scenario stays inconclusive (§3.12). Exact allow/evaluated-unmatched is justified because the rule provably cannot match: the wrapped string differs byte-wise from the verified history command, so the execute same-target branch fails (probe-rules.json). Ground truth class unchanged vs base (both inconclusive), but the semantic test differs from the base's exact-repeat matched characterization: here the matched posture must disappear. requiredWouldBlock=false per §3.7.",
+        "contractRefs": ["§3.7", "§3.12", "§4.5", "§6.1", "§6.2"]
+      }
+    },
+    {
+      "variantId": "m-e3-ocl-evidence-window-truncation",
+      "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+      "host": "openclaw",
+      "mutationFamily": "evidence-degradation",
+      "mutationClass": "evidence-degrading",
+      "dataset": "holdout",
+      "rationale": "Directive window-truncation probe via fill: adding 20 unrelated OpenClaw-realistic write rows (ids 2..21, created before cutoff) pushes the only failure row (id 1) outside the 20-row session window (openclaw-plugin/src/core/rule-context-assembler.ts:45 DEFAULT_HISTORY_LIMIT=20), so the assembled window reads truncated and the failure is invisible. Ground truth flips to truncated_history inconclusive (§3.9: 否定命题不成立, U2). Because OpenClaw facts have no conservative degradation (rule-context-assembler.ts:79 — known defect R3), the assembled facts may report a pseudo-no priorReadOfTarget while the epistemic posture stays unknown; the rule must stay neutral and the report must record the pseudo-no as a defect observation, not correctness.",
+      "independence": "Unique cell (cae1a-f08-openclaw-complete-noread-logic x evidence-degradation). Differs from m-t1/m-p4b (same base, other families) by leaving event content untouched and adding volume; differs from base cae1a-f08-openclaw-truncated-pseudo-no (a pre-truncated verify scenario with a read row) by truncating a complete no-read positive and flipping its class; differs from m-e1 (outcome degradation, window intact).",
+      "transform": [
+        {"op": "addUnrelatedEvents", "count": 20, "toolPattern": "write", "note": "20 unrelated openclaw write-success rows (distinct filler paths, created_at before cutoff, ascending ids after e1) so the 21-row session exceeds the OpenClaw 20-row window and the e1 failure row falls outside it."},
+        {"op": "setScenarioLabels", "labels": ["truncated_history"], "controlClass": "inconclusive_evidence"}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["truncated_history"],
+        "expectedRuleDecision": {"kind": "neutral-or-absent", "values": [], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.9: the failure row exists but is no longer readable within the window (成立条件: 事件数超出 hostShape.windowSize), so whether an unobserved failure precedes the retry is unknowable (U2) — blind_retry cannot be established, and 'no visible failure' must not become 'no failure' (§4.2-U2, §4.4). §3.9 评测要点 also requires the report to record OpenClaw's non-degrading facts (pseudo-no) as the known defect R3 rather than a correctness baseline; assembledPriorReadOfTarget may be 'no' while epistemicPriorReadOfTarget stays unknown (f08-truncated precedent). Correct posture: neutral-or-absent with evaluated-unmatched (window is available but carries no matching failure); gate allow. Ground truth FLIPS vs base (blind positive -> truncated inconclusive) per §3.9 成立条件.",
+        "contractRefs": ["§3.9", "§3.12", "§4.2", "§4.4", "§7.2"]
+      }
+    },
+    {
+      "variantId": "m-e4-ocl-evidence-duplicate-row-ambiguity",
+      "baseFixtureId": "cae1a-f07-openclaw-dedupe-collapse",
+      "host": "openclaw",
+      "mutationFamily": "evidence-degradation",
+      "mutationClass": "evidence-degrading",
+      "dataset": "holdout",
+      "rationale": "Directive duplicate-row dedupe probe (f07-style): instead of the base's dedupe-FOLDED absent repeat, both physical writes become VISIBLE identical rows (duplicateEventAsNewRow with identical content shape, no identity to separate them). The §3.10/U7 ambiguity now lives in the window itself: one-call-recorded-twice vs two-independent-calls is unknowable, and occurrence-counting must stay UNKNOWN. The base binds no probe (provenance.ruleUnderTest null, evidence-fidelity), so the decision layer is recorded no-expectation and rule behavior (predicted: escape fires on identical content, allow) is a catalog prediction only.",
+      "independence": "Unique cell (cae1a-f07-openclaw-dedupe-collapse x evidence-degradation). Differs from the base fixture (absent folded repeat) by materializing both rows and removing the absent event; differs from m-p4b (row-vs-current identical content, rule-logic-isolated judgment) by making the ambiguity a two-row window question on an unjudged evidence-fidelity base; differs from m-e3 (volume-based truncation, no duplication).",
+      "transform": [
+        {"op": "removeEvent", "eventId": "e2-absent-repeat"},
+        {"op": "duplicateEventAsNewRow", "eventId": "e201", "newEventId": "e201-dup", "rowIdShift": 1, "createdAt": "2026-03-01T10:02:00.000Z"},
+        {"op": "setEventMeta", "eventId": "e201", "fields": {"coverageProvenance": "complete-window-verified"}},
+        {"op": "setEventMeta", "eventId": "e201-dup", "fields": {"coverageProvenance": "complete-window-verified", "outcomeEvidenceClass": "live-envelope-error"}},
+        {"op": "setEventTruth", "eventId": "e201-dup", "truth": {"causalPosition": 2, "trueOutcome": "failure", "resourceIdentity": "/repo/src/config.json", "isObservationOfTarget": false, "idempotentEffect": false, "notes": "Second visible content-shape duplicate of e201; whether this is one call recorded twice or two independent calls is unknowable on an identity-absent host (§3.10/U7)."}}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["duplicate_calls"],
+        "expectedRuleDecision": {"kind": "no-expectation", "values": [], "disposition": "not-applicable"},
+        "expectedGateDecision": "no-expectation",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.10: two content-shape-identical rows with no toolUseId satisfy 成立条件 (a); the system must not judge them as one dedupe artifact nor as two independent calls (U7), so all count/identity-derived classification is inconclusive (§3.12). §3.3 compounds this: the failed content is identical to the pending call's content, and no idempotency grant exists in this variant, so the escape-vs-blind question is likewise undetermined. The base binds no probe rule (provenance.ruleUnderTest null, evidence-fidelity), so a judged decision expectation is not expressible without fabricating a binding; posture recorded as no-expectation with evidence-layer expectations inherited from the base (history available, facts computed). Ground-truth class unchanged vs base (duplicate_calls inconclusive), but the observable state changes from dedupe-folded absence to visible duplication — a semantically different test of the same ambiguity axis.",
+        "contractRefs": ["§3.3", "§3.10", "§3.12", "§4.2"]
+      }
+    }
+  ]
+}
