@@ -158,7 +158,13 @@ export async function batchConfirmPendingSignals(
                 recordFailedAttempt(item.id, result.detail);
                 continue;
             }
-            trajectory.markSignalConfirmationResult(item.id, result.disposition, result.detail);
+            // Review round 4: when the host committed the terminal state
+            // inside its own pending-guarded transaction (queue-row id was
+            // passed), this duplicate write would be a guaranteed no-op that
+            // still takes the trajectory write lock — skip it.
+            if (result.terminalCommitted !== true) {
+                trajectory.markSignalConfirmationResult(item.id, result.disposition, result.detail);
+            }
             resolved++;
             if (result.disposition === 'confirmed') {
                 updateSignalHealth(wctx.stateDir, (s) => {

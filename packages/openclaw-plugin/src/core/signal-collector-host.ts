@@ -885,7 +885,7 @@ export class SignalCollectorHost {
       contextSnapshot?: Stage2ConversationContext;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed'; detail: string }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed'; detail: string; terminalCommitted?: boolean }> {
     // B-class authorization (SPEC §9.6): batch confirmation is the same
     // automatic-submission path — no LLM call while unauthorized; the item
     // stays pending (failed ⇒ retryable) so a later authorization can still
@@ -953,7 +953,9 @@ export class SignalCollectorHost {
       if (!commit.signalCommitted) {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
           `${item.id} no longer pending after revocation purge — strong verdict dropped fact-only, purged state stands`);
-        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation' };
+        // terminalCommitted: the sweep owns the terminal state now — the
+        // observer must not take the write lock for a guaranteed no-op.
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
       }
       if (!commit.turnUpdated) {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
@@ -976,7 +978,10 @@ export class SignalCollectorHost {
         referencesAssistantTurnId: storedTurn?.referencesAssistantTurnId ?? undefined,
         occurredAt: storedTurn?.occurredAt,
       });
-      return { disposition: 'confirmed', detail: confirmed.llmReason ?? 'confirmed correction' };
+      // Review round 4: the terminal state is ALREADY committed inside the
+      // transaction above — tell the observer so it skips its (pending-guarded
+      // but lock-taking) duplicate write.
+      return { disposition: 'confirmed', detail: confirmed.llmReason ?? 'confirmed correction', terminalCommitted: item.id !== undefined };
     }
     // Review round 3: keyword-negative feedback is likewise a side-effect of
     // the verdict — commit the rejected terminal state behind the same
@@ -990,8 +995,10 @@ export class SignalCollectorHost {
       if (!commitRejection.signalCommitted) {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_LOST_RACE',
           `${item.id} no longer pending after revocation purge — rejected verdict dropped fact-only`);
-        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation' };
+        return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
       }
+      // See round 4 note above: the terminal state is already committed.
+      return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
     this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };

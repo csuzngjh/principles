@@ -1880,6 +1880,10 @@ import { recordConversationIngestionConsent, runSourceRevocationSweep } from '@p
 import Database from 'better-sqlite3';
 
 describe('Review r3: confirmPendingSignal verdict must not straddle the revocation sweep', () => {
+  // Review round 4: the shared event mocks carry calls from EARLIER describes
+  // (Gate 3 etc.) — reset before the "not called" assertions below.
+  beforeEach(() => vi.clearAllMocks());
+
   it('strong verdict returning after the sweep drops fact-only — signal stays abandoned, turn cue stays cleared', async () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sig-race-'));
     try {
@@ -1970,4 +1974,70 @@ describe('Review r3: confirmPendingSignal verdict must not straddle the revocati
       safeRmDir(workspaceDir);
     }
   }, 30_000);
+
+  it('review r4: a failing second write rolls the FIRST back — the queue item stays pending (true SQLite atomicity)', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sig-rb-'));
+    try {
+      const trajectory = TrajectoryRegistry.get(workspaceDir);
+      const rowid = trajectory.recordUserTurn({
+        sessionId: 'sess-rb',
+        turnIndex: 1,
+        rawText: '这个不对',
+        correctionDetected: true,
+        correctionCue: '不对',
+        referencesAssistantTurnId: null,
+      });
+      trajectory.enqueueSignalConfirmation({
+        sessionId: 'sess-rb',
+        userTurnRowid: rowid,
+        occurrenceId: '1',
+        excerpt: '这个不对',
+        terms: ['不对'],
+        suggestedType: 'correction',
+        createdAt: new Date().toISOString(),
+        referencesAssistantTurnId: null,
+        priorAssistantTurnCount: 0,
+        assistantTurnCountKnown: true,
+        recentAssistantTurns: [],
+        snapshotCapturedAt: new Date().toISOString(),
+        contextVersion: 'stage2-snapshot-v1',
+      });
+      const id = (trajectory.listPendingSignalConfirmations(10))[0]!.id;
+
+      // Force the SECOND statement (user_turns write-back) to fail: a
+      // BEFORE UPDATE trigger that aborts. If the two statements were still
+      // separate autocommit transactions, the signal flip would have
+      // committed before the failure; inside the SQLite transaction the
+      // whole unit rolls back.
+      const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+      const setupDb = new Database(dbPath);
+      setupDb.exec(`CREATE TRIGGER abort_turn_update BEFORE UPDATE ON user_turns
+        BEGIN SELECT RAISE(ABORT, 'test: turn update must fail'); END;`);
+      setupDb.close();
+
+      expect(() => trajectory.confirmSignalAndMarkTurn({
+        id,
+        status: 'confirmed',
+        resolution: 'test atomicity',
+        userTurnRowid: rowid,
+        cue: '不对',
+      })).toThrow('test: turn update must fail');
+
+      // Rollback proof: the queue item did NOT flip to confirmed.
+      const verify = new Database(dbPath, { readonly: true });
+      const signal = verify.prepare('SELECT status, resolved_at, resolution FROM signal_confirmations WHERE id = ?').get(id) as { status: string; resolved_at: string | null; resolution: string | null };
+      expect(signal.status).toBe('pending');
+      expect(signal.resolved_at).toBeNull();
+      expect(signal.resolution).toBeNull();
+      verify.close();
+
+      // Cleanup: drop the trigger so dispose/sweep are unaffected.
+      const cleanup = new Database(dbPath);
+      cleanup.exec('DROP TRIGGER abort_turn_update');
+      cleanup.close();
+      TrajectoryRegistry.dispose(workspaceDir);
+    } finally {
+      safeRmDir(workspaceDir);
+    }
+  });
 });

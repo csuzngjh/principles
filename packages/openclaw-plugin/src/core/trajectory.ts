@@ -1510,7 +1510,17 @@ export class TrajectoryDatabase {
     userTurnRowid?: number;
     cue?: string | null;
   }): { signalCommitted: boolean; turnUpdated: boolean } {
-    return this.withWrite(() => {
+    // Review round 4: withWrite only holds the FILE lock — the sweep writes
+    // this database through its own connection and does not take it, so two
+    // bare statements here still committed as two separate autocommit
+    // transactions and the sweep could slip between them (clearing the turn
+    // cue AFTER the signal flip, before the cue write-back). The two SQL
+    // statements now form ONE SQLite transaction: if the sweep commits
+    // first, the pending guard below fails and nothing is written (the
+    // purged state wins); if this transaction commits first, the sweep sees
+    // the complete result afterwards and can still purge the cue (later
+    // revocation wins). Ordering-independent correctness.
+    return this.withWrite(() => this.db.transaction(() => {
       const signal = this.db.prepare(`
         UPDATE signal_confirmations
         SET status = ?, resolved_at = ?, resolution = ?
@@ -1531,7 +1541,7 @@ export class TrajectoryDatabase {
         WHERE id = ?
       `).run(input.cue ?? null, input.userTurnRowid);
       return { signalCommitted: true, turnUpdated: Number(turn.changes) > 0 };
-    });
+    })());
   }
 
   /**
