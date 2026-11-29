@@ -184,4 +184,54 @@ describe('PRI-1313 holdout gate', () => {
     const holdout = JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
     expect(holdout.frozenHeadSha).toBe(freeze.headSha);
   });
+
+  it('evaluates holdout variants exactly once against the frozen implementation head (single formal run)', async () => {
+    const freezeMarkerPath = path.join(RESULTS_DIR, 'HOLDOUT-FROZEN.json');
+    if (!fs.existsSync(freezeMarkerPath)) return; // pre-freeze: sealed
+    const freeze = JSON.parse(fs.readFileSync(freezeMarkerPath, 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(HOLDOUT_MANIFEST_PATH, 'utf8'));
+    const sealing = verifyHoldoutSealing(path.join(SPEC_DIR, 'holdout-spec.json'), manifest);
+    expect(sealing.sealed, sealing.reason ?? 'holdout sealed').toBe(true);
+    const holdoutVariants = holdoutSpec.variants.filter((variant: any) => variant.host !== 'openclaw');
+    const results = [];
+    for (const variant of holdoutVariants) {
+      const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
+      expect(fixture).toBeTruthy();
+      const evaluation = await evaluateVariant(variant, fixture, {
+        assemble: async (assembledFixture: any) => {
+          const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `pd1313-holdout-${variant.variantId}-`));
+          temporaryDirs.push(workspace);
+          assembledFixture.currentCall.currentInvocation.workspaceDir = workspace;
+          insertRowsIntoTrajectoryDb(workspace, projectedRows(assembledFixture));
+          return assembleHostFixture(assembledFixture);
+        },
+        registry: variant.host === 'codex' ? CODEX_TOOL_SEMANTICS : WORKBUDDY_TOOL_SEMANTICS,
+      });
+      results.push(evaluation);
+    }
+    const summary = summarize(results);
+    if (process.env[SNAPSHOT_ENV] === '1') {
+      fs.mkdirSync(RESULTS_DIR, { recursive: true });
+      const hostPortion = { frozenAt: new Date().toISOString(), frozenHeadSha: freeze.headSha, summary, results };
+      const existing = fs.existsSync(HOLDOUT_RESULTS_PATH)
+        ? JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'))
+        : { frozenHeadSha: freeze.headSha, portions: [] };
+      existing.frozenHeadSha = freeze.headSha;
+      existing.portions = [...(existing.portions ?? []).filter((portion: any) => portion.boundary !== 'host-runtime'), { boundary: 'host-runtime', ...hostPortion }];
+      fs.writeFileSync(HOLDOUT_RESULTS_PATH, JSON.stringify(existing, null, 2) + '\n');
+      console.log('[PRI-1313] holdout host-runtime portion written');
+      return;
+    }
+    const holdout = JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
+    const pinned = (holdout.portions ?? []).find((portion: any) => portion.boundary === 'host-runtime');
+    expect(pinned, 'holdout host-runtime portion missing').toBeTruthy();
+    expect(pinned.summary.counts).toEqual(summary.counts);
+    const observedById = new Map<string, any>(pinned.results.map((entry: any) => [String(entry.variantId), entry]));
+    for (const result of results) {
+      const entry = observedById.get(result.variantId);
+      expect(entry, `holdout variant ${result.variantId} missing`).toBeTruthy();
+      expect(entry.classification, `${result.variantId} classification drift`).toBe(result.classification);
+      expect(entry.observed.decision, `${result.variantId} decision drift`).toBe(result.observed.decision);
+    }
+  }, 120_000);
 });

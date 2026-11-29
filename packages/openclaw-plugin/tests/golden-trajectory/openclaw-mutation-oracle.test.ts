@@ -112,4 +112,39 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
       expect(result.observed.evaluatorRan, `${result.variantId}: evaluator did not run`).toBe(true);
     }
   }, 120_000);
+
+  it('evaluates holdout OpenClaw variants exactly once after the Phase 5 freeze (single formal run)', async () => {
+    const freezeMarkerPath = path.join(SPEC_DIR, '../results/HOLDOUT-FROZEN.json');
+    if (!fs.existsSync(freezeMarkerPath)) return; // pre-freeze: sealed
+    const freeze = JSON.parse(fs.readFileSync(freezeMarkerPath, 'utf8'));
+    const holdoutVariants = openClawVariants('holdout');
+    if (holdoutVariants.length === 0) return;
+    const results = [];
+    for (const variant of holdoutVariants) {
+      const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
+      expect(fixture).toBeTruthy();
+      const evaluation = await evaluateVariant(variant, fixture, {
+        assemble: async (assembledFixture: any) => assembleOpenClaw(assembledFixture),
+        registry: OPENCLAW_TOOL_SEMANTICS,
+      });
+      results.push(evaluation);
+    }
+    const summary = summarize(results);
+    const HOLDOUT_RESULTS_PATH = path.join(SPEC_DIR, '../results/holdout-evaluation.json');
+    if (process.env[SNAPSHOT_ENV] === '1') {
+      const existing = fs.existsSync(HOLDOUT_RESULTS_PATH)
+        ? JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'))
+        : { frozenHeadSha: freeze.headSha, portions: [] };
+      existing.frozenHeadSha = freeze.headSha;
+      existing.portions = [...(existing.portions ?? []).filter((portion: any) => portion.boundary !== 'openclaw-plugin'), { boundary: 'openclaw-plugin', frozenAt: new Date().toISOString(), frozenHeadSha: freeze.headSha, summary, results }];
+      fs.mkdirSync(path.dirname(HOLDOUT_RESULTS_PATH), { recursive: true });
+      fs.writeFileSync(HOLDOUT_RESULTS_PATH, JSON.stringify(existing, null, 2) + '\n');
+      console.log('[PRI-1313] holdout openclaw portion written');
+      return;
+    }
+    const holdout = JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
+    const pinned = (holdout.portions ?? []).find((portion: any) => portion.boundary === 'openclaw-plugin');
+    expect(pinned, 'holdout openclaw portion missing').toBeTruthy();
+    expect(pinned.summary.counts).toEqual(summary.counts);
+  }, 120_000);
 });
