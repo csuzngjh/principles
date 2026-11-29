@@ -22,7 +22,7 @@ import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import { buildRuleHostInput } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { createNodeRuleImplementationRuntime } from '../../src/rule-implementation-runtime.js';
-import { createProductionRuleHostGate } from '../../src/production-rulehost-gate.js';
+import { createProductionRuleHostGate, type RuleContextProvider } from '../../src/production-rulehost-gate.js';
 import { createCodexRuleContextProvider } from '../../src/codex-rule-context-provider.js';
 import { CODEX_TOOL_SEMANTICS } from '../../../codex-adapter/src/tool-semantics.js';
 import { createWorkbuddyRuleContextProvider } from '../../src/workbuddy-rule-context-provider.js';
@@ -405,15 +405,19 @@ export function deriveAction(invocation: any, registry: ToolSemanticRegistry): R
   });
 }
 
-export async function assembleHostFixture(fixture: GoldenFixture): Promise<{ action: RuleHostInput['action']; context: RuleContextV2 | null; unavailableReason: string | null }> {
+/**
+ * Construct the same host-specific production provider used by the host hook
+ * wiring, parameterized by the fixture's decision-time invocation metadata.
+ * This is test orchestration only; the returned closure is the real production
+ * provider, not a test assembler.
+ */
+export function createHostFixtureRuleContextProvider(fixture: GoldenFixture): RuleContextProvider {
   const invocation = fixture.currentCall.invocationInput;
   const projectDir = typeof invocation.projectDir === 'string' ? invocation.projectDir : '/repo';
   const workspaceDir = fixture.currentCall.currentInvocation.workspaceDir;
   const cutoff = new Date(fixture.currentCall.currentInvocation.cutoffAt);
-  const rawPayload = { toolInput: { toolName: invocation.toolName, params: invocation.params } };
   if (fixture.hostShape.host === 'codex') {
-    const action = deriveAction(invocation, CODEX_TOOL_SEMANTICS);
-    const provider = createCodexRuleContextProvider({
+    return createCodexRuleContextProvider({
       workspaceDir,
       projectDir,
       enabled: fixture.currentCall.currentInvocation.providerEnabled,
@@ -421,18 +425,9 @@ export async function assembleHostFixture(fixture: GoldenFixture): Promise<{ act
       currentToolUseId: invocation.toolUseId ?? 'missing-tool-use-id',
       toolSemantics: CODEX_TOOL_SEMANTICS,
     });
-    const context = await provider({
-      workspaceDir,
-      sessionId: invocation.sessionId ?? 's1',
-      targetPath: action.normalizedPath ?? projectDir,
-      toolName: invocation.toolName,
-      rawPayload,
-    }) as RuleContextV2;
-    return { action, context, unavailableReason: context.history.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
   }
   if (fixture.hostShape.host === 'workbuddy') {
-    const action = deriveAction(invocation, WORKBUDDY_TOOL_SEMANTICS);
-    const provider = createWorkbuddyRuleContextProvider({
+    return createWorkbuddyRuleContextProvider({
       workspaceDir,
       projectDir,
       enabled: fixture.currentCall.currentInvocation.providerEnabled,
@@ -440,16 +435,26 @@ export async function assembleHostFixture(fixture: GoldenFixture): Promise<{ act
       currentToolCallId: invocation.toolUseId ?? 'missing-tool-call-id',
       toolSemantics: WORKBUDDY_TOOL_SEMANTICS,
     });
-    const context = await provider({
-      workspaceDir,
-      sessionId: invocation.sessionId ?? 's1',
-      targetPath: action.normalizedPath ?? projectDir,
-      toolName: invocation.toolName,
-      rawPayload,
-    }) as RuleContextV2;
-    return { action, context, unavailableReason: context.history.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
   }
   throw new Error('OpenClaw fixtures must be assembled in the openclaw-plugin test boundary using the real OpenClaw reader');
+}
+
+export async function assembleHostFixture(fixture: GoldenFixture): Promise<{ action: RuleHostInput['action']; context: RuleContextV2 | null; unavailableReason: string | null }> {
+  const invocation = fixture.currentCall.invocationInput;
+  const projectDir = typeof invocation.projectDir === 'string' ? invocation.projectDir : '/repo';
+  const workspaceDir = fixture.currentCall.currentInvocation.workspaceDir;
+  const rawPayload = { toolInput: { toolName: invocation.toolName, params: invocation.params } };
+  const registry = fixture.hostShape.host === 'codex' ? CODEX_TOOL_SEMANTICS : WORKBUDDY_TOOL_SEMANTICS;
+  const action = deriveAction(invocation, registry);
+  const provider = createHostFixtureRuleContextProvider(fixture);
+  const context = await provider({
+    workspaceDir,
+    sessionId: invocation.sessionId ?? 's1',
+    targetPath: action.normalizedPath ?? projectDir,
+    toolName: invocation.toolName,
+    rawPayload,
+  }) as RuleContextV2;
+  return { action, context, unavailableReason: context.history.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
 }
 
 export function actualFactsPosture(context: RuleContextV2 | null): string {
@@ -538,7 +543,7 @@ export function assertProbeDecision(fixture: GoldenFixture, result: { decision: 
   if (result.matched !== expectedMatched) throw new Error(`${fixture.fixtureId}: matched expected ${expectedMatched}, got ${result.matched}`);
 }
 
-async function seedProbeActivation(workspaceDir: string, fixture: GoldenFixture, implementationCode: string): Promise<void> {
+export async function seedProbeActivation(workspaceDir: string, fixture: GoldenFixture, implementationCode: string): Promise<void> {
   const connection = new SqliteConnection(workspaceDir);
   try {
     const db = connection.getDb();
