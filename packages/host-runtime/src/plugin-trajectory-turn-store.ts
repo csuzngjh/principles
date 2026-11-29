@@ -84,11 +84,38 @@ function openReadonly(
   }
 }
 
+/** rc-2: better-sqlite3's `.all()` returns unknown[] — narrow per-field with
+ * type guards (no `as` on the row shape; ERR-001). */
+function readRows(input: {
+  readonly db: Database.Database;
+  readonly sql: string;
+  readonly sessionId: string;
+  readonly limit: number;
+}): readonly Record<string, unknown>[] {
+  const boundedLimit = Math.min(Math.max(input.limit, 1), MAX_TURNS_PER_SESSION);
+  const statement = input.db.prepare(input.sql);
+  statement.raw(true);
+  const columns = statement.columns().map((column) => column.name);
+  const rows: unknown[] = statement.all(input.sessionId, boundedLimit);
+  return rows.map((row) => {
+    const record: Record<string, unknown> = {};
+    if (Array.isArray(row)) {
+      for (let i = 0; i < columns.length; i++) {
+        const column = columns[i];
+        if (typeof column === 'string') record[column] = row[i];
+      }
+    }
+    return record;
+  });
+}
+
 function readUserTurnRows(db: Database.Database, sessionId: string, limit: number): readonly PluginTurnTextRow[] {
-  const boundedLimit = Math.min(Math.max(limit, 1), MAX_TURNS_PER_SESSION);
-  const rows = db.prepare(
-    'SELECT id, raw_text, blob_ref, raw_excerpt, correction_detected, created_at FROM user_turns WHERE session_id = ? ORDER BY id ASC LIMIT ?',
-  ).all(sessionId, boundedLimit) as Record<string, unknown>[];
+  const rows = readRows({
+    db,
+    sql: 'SELECT id, raw_text, blob_ref, raw_excerpt, correction_detected, created_at FROM user_turns WHERE session_id = ? ORDER BY id ASC LIMIT ?',
+    sessionId,
+    limit,
+  });
   const turns: PluginTurnTextRow[] = [];
   for (const row of rows) {
     const rawText = typeof row.raw_text === 'string' ? row.raw_text : '';
@@ -108,10 +135,12 @@ function readUserTurnRows(db: Database.Database, sessionId: string, limit: numbe
 }
 
 function readAssistantTurnRows(db: Database.Database, sessionId: string, limit: number): readonly PluginTurnTextRow[] {
-  const boundedLimit = Math.min(Math.max(limit, 1), MAX_TURNS_PER_SESSION);
-  const rows = db.prepare(
-    'SELECT id, raw_text, sanitized_text, blob_ref, raw_excerpt, created_at FROM assistant_turns WHERE session_id = ? ORDER BY id ASC LIMIT ?',
-  ).all(sessionId, boundedLimit) as Record<string, unknown>[];
+  const rows = readRows({
+    db,
+    sql: 'SELECT id, raw_text, sanitized_text, blob_ref, raw_excerpt, created_at FROM assistant_turns WHERE session_id = ? ORDER BY id ASC LIMIT ?',
+    sessionId,
+    limit,
+  });
   const turns: PluginTurnTextRow[] = [];
   for (const row of rows) {
     const rawText = typeof row.raw_text === 'string' ? row.raw_text : '';
