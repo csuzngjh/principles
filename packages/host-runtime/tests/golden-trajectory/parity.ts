@@ -61,7 +61,7 @@ function normalizeUndefined(value: unknown): unknown {
 }
 
 function jsonClone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
+  return JSON.parse(JSON.stringify(value));
 }
 
 export function diffJsonValues(production: unknown, replay: unknown, path = '$', output: ParityDifference[] = []): ParityDifference[] {
@@ -135,7 +135,7 @@ export async function captureProductionGateBoundary(
   const inputs: RuleHostInput[] = [];
   const recordingRuntime: RuleImplementationRuntime = {
     evaluateBatch(rules, input, timeoutMs) {
-      inputs.push(jsonClone(input) as RuleHostInput);
+      inputs.push(jsonClone(input));
       return delegate.evaluateBatch(rules, input, timeoutMs);
     },
   };
