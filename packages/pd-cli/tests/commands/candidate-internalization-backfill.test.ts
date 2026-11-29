@@ -172,6 +172,10 @@ function setupDefaultMocks(): void {
       taskId: `diag-task-${id}`,
       sourceRunId: `diag-task-${id}`,
       description: `candidate ${id}`,
+      // PRI-1319: the CLI partial admission check treats a missing confidence
+      // as fail-loud needs_evidence (rc-3), so the default fixture carries the
+      // confidence the owning run asserted (0.95).
+      confidence: 0.95,
       sourceRecommendationJson: JSON.stringify({ kind: 'principle', description: `candidate ${id}` }),
     }),
   );

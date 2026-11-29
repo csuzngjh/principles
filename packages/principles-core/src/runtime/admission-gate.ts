@@ -297,7 +297,7 @@ export function evaluateCandidateAdmissionFromRecord(candidate: {
     };
   }
 
-  if (candidate.confidence === null) {
+  if (candidate.confidence === null || candidate.confidence === undefined) {
     return {
       decision: 'needs_evidence',
       reason: 'confidence_missing_on_candidate_record',
@@ -307,7 +307,7 @@ export function evaluateCandidateAdmissionFromRecord(candidate: {
         { check: 'recommendation_kind_defer', status: 'not_applicable', basis: `recommendation kind is ${candidate.recommendationKind}` },
         { check: 'synthetic_fixture_exclusion', status: 'not_evaluated', basis: 'not derivable from the candidate record alone' },
         { check: 'input_evidence_empty', status: 'not_evaluated', basis: 'requires the pain signal, not stored on the candidate record' },
-        { check: 'legacy_confidence_threshold', status: 'fail', basis: 'confidence is null on the candidate record (rc-3 fail loud)' },
+        { check: 'legacy_confidence_threshold', status: 'fail', basis: 'confidence is missing on the candidate record (rc-3 fail loud)' },
         { check: 'output_evidence_nonempty', status: 'not_evaluated', basis: 'requires the diagnostician output, not stored on the candidate record' },
         { check: 'claim_aware_support', status: 'not_evaluated', basis: 'requires the claim-aware assessment material' },
       ],

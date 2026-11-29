@@ -14,10 +14,12 @@
  * Property: the Owner's turn of the ordinary OpenClaw session is read through
  * the plugin's reader and arrives verbatim in the Stage A request body
  * (pre-D1 this entry wired NO reader, so no session text could reach the
- * model). An OpenClaw ordinary session is not a consent-governed host —
- * the consent ledger gates codex / workbuddy governance material — so this
- * leg proves the READ path; the revocation boundary is covered by the
- * codex-bound legs (host-runtime prompt canary, pd-mcp-server canary).
+ * model). PRI-1319: openclaw conversation material is consent-governed end to
+ * end like codex/workbuddy, so the fixture grants the openclaw consent the
+ * production entry requires; this leg proves the READ path under that
+ * consent. The revocation boundary is covered by the codex-bound legs
+ * (host-runtime prompt canary, pd-mcp-server canary) plus the openclaw
+ * consent gating tests in host-runtime.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
@@ -37,6 +39,7 @@ import {
   MOCK_ROUTER_OUTPUTS,
 } from '../../principles-core/src/runtime/adapter/split-pipeline-fixtures.js';
 import { handlePainReportCommand } from '../src/commands/pain.js';
+import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../src/core/workspace-context.js';
 import { TrajectoryRegistry } from '../src/core/trajectory.js';
 import { SystemLogger, disposeAllSystemLoggers } from '../src/core/system-logger.js';
@@ -151,6 +154,18 @@ beforeEach(() => {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+  // PRI-1319: openclaw conversation material is now consent-governed end to
+  // end (the model boundary refuses an openclaw window whose consent is
+  // missing — the same discipline codex/workbuddy already had). The canary
+  // proves the READ path, so its fixture grants the consent the production
+  // entry would require.
+  const granted = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+    decision: 'granted',
+    decidedVia: 'pd_codex_setup',
+    decidedAt: new Date().toISOString(),
+    disclosureVersion: 'g2b-2026-11-12',
+  });
+  if (!granted.ok) throw new Error(granted.reason);
   process.env[ENV_KEY] = 'test-key';
   // prime state.db so the plugin's controllers find their tables
   const prime = new SqliteConnection({ workspaceDir });
