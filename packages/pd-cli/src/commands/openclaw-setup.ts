@@ -27,8 +27,8 @@
  * reason/nextAction on degraded outcomes).
  */
 
-import * as path from 'node:path';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
+import { assertSafeDirectoryRoot } from '../utils/path-security.js';
 import {
   readConversationIngestionConsent,
   recordConversationIngestionConsent,
@@ -36,7 +36,7 @@ import {
   deriveConversationIngestionConsentState,
   type ConversationIngestionConsentState,
 } from '@principles/host-runtime';
-import { shouldBlockOpenClawConversationReads } from 'principles-disciple';
+import { shouldBlockOpenClawConversationReads, assertExperimentPathInsideRoot } from 'principles-disciple';
 
 export const OPENCLAW_INGESTION_DISCLOSURE_VERSION = 'oc-2026-11-29';
 const SETUP_COMMAND = 'pd openclaw setup';
@@ -118,13 +118,25 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
     const ocEnv = process.env.OPENCLAW_WORKSPACE?.trim();
     const explicitEnv = pdEnv ? pdEnv : ocEnv;
     if (options.workspace !== undefined && options.workspace.trim() !== '') {
-      workspace = path.resolve(options.workspace.trim());
+      // Review round 2 (2026-11-29): the winning RAW path goes through the
+      // SAME safety validation as the shared resolver — never a bare
+      // path.resolve. assertSafeDirectoryRoot rejects the filesystem root and
+      // surviving `..` traversal (a drive-root --decline would otherwise
+      // write a consent record and run a purge at the disk root while the
+      // real workspace stays authorized).
+      workspace = assertSafeDirectoryRoot(options.workspace.trim(), '--workspace');
     } else if (explicitEnv) {
-      workspace = path.resolve(explicitEnv);
+      workspace = assertSafeDirectoryRoot(explicitEnv, 'PD_WORKSPACE_DIR/OPENCLAW_WORKSPACE');
     } else {
       workspace = resolveWorkspaceDir(undefined);
       warnings.push('workspace resolved by cwd discovery (no -w / PD_WORKSPACE_DIR / OPENCLAW_WORKSPACE) — pass -w <workspace> explicitly to be certain of the target.');
     }
+    // Review round 2: experiment-mode containment. The plugin's own resolver
+    // asserts every workspace against PD_EXPERIMENT_ROOT; this CLI must not
+    // become the bypass that revokes (and purges) the PRODUCTION workspace
+    // from inside an experiment via an inherited env pointer. No-op when
+    // PD_EXPERIMENT_ROOT is unset (production behavior unchanged).
+    assertExperimentPathInsideRoot(workspace, 'pd openclaw setup');
   } catch (error) {
     const detail = String(error instanceof Error ? error.message : error);
     console.error(`pd openclaw setup FAILED: workspace resolution failed: ${detail}`);
@@ -257,7 +269,11 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
     }
     // PRI-1283 R3 semantics, now with Fix-E r2 coverage: revoke → immediate
     // purge (file-first blob deletion, turn tables, signal_confirmations).
-    const retryHint = `'pd consent sweep-revoked --apply --workspace ${workspace}'`;
+    // Review round 2: the workspace path is DOUBLE-QUOTED in every retry
+    // hint — an unquoted path with spaces makes the copied command parse the
+    // tail as extra arguments (cli-6: the recovery guidance must be
+    // executable as printed).
+    const retryHint = `'pd consent sweep-revoked --apply --workspace "${workspace}"'`;
     try {
       const sweep = await runSourceRevocationSweep({ workspaceDir: workspace, apply: true });
       // F14: shared-workspace skips are informational but MUST surface — the
@@ -292,7 +308,7 @@ export async function handleOpenclawSetup(options: OpenclawSetupOptions): Promis
     ...(sweepReason !== undefined
       ? {
           reason: sweepReason,
-          nextAction: `Rerun 'pd consent sweep-revoked --apply --workspace ${workspace}' to finish the purge; capture stays blocked either way.`,
+          nextAction: `Rerun 'pd consent sweep-revoked --apply --workspace "${workspace}"' to finish the purge; capture stays blocked either way.`,
         }
       : {}),
   });

@@ -311,9 +311,68 @@ describe('pd openclaw setup workspace resolution + degraded sweep (F2/F7/F14)', 
     expect(readLedger(ws)?.decision).toBe('revoked');
     expect(report.status).toBe('degraded');
     expect(String(report.reason)).toContain('source-revocation sweep');
-    // cli-6: the retry hint names the same workspace via --workspace.
+    // cli-6: the retry hint names the same workspace via --workspace, and the
+    // path is double-quoted so a path with spaces survives copy-paste
+    // (review round 2: executable-as-printed recovery guidance).
     expect(String(report.nextAction)).toContain('--workspace');
-    expect(String(report.nextAction)).toContain(ws);
+    expect(String(report.nextAction)).toContain(`"${ws}"`);
     expect(process.exitCode).toBe(1);
+  });
+
+  it('review r2: a filesystem-root --workspace is refused degraded with no file writes', async () => {
+    const { configPath } = makeSandbox('decline-root-refusal');
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    const fsRoot = path.parse(process.cwd()).root; // 'D:\' on Windows, '/' on Linux
+    const { json } = await run({ workspace: fsRoot, decline: true, json: true });
+    expect(json.length).toBe(1);
+    const report = json[0] as { status: string; reason?: string };
+    expect(report.status).toBe('degraded');
+    expect(String(report.reason)).toContain('workspace_unresolvable');
+    // No consent record may exist at the root: the command must not have
+    // created a .state tree there.
+    expect(fs.existsSync(path.join(fsRoot, '.state', 'conversation-ingestion-consent.json'))).toBe(false);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('review r2: PD_EXPERIMENT_ROOT containment refuses a workspace outside the root', async () => {
+    const { ws, configPath } = makeSandbox('decline-experiment-containment');
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    const insideRoot = makeSandbox('decline-experiment-root-anchor').ws;
+    process.env.PD_EXPERIMENT_ROOT = insideRoot;
+    try {
+      // --workspace pointing OUTSIDE the experiment root (the sandbox ws and
+      // the anchor are siblings under os.tmpdir, neither inside the other).
+      const { json } = await run({ workspace: ws, decline: true, json: true });
+      expect(json.length).toBe(1);
+      const report = json[0] as { status: string; reason?: string };
+      expect(report.status).toBe('degraded');
+      // rc-9: the refusal names the isolation rule — never a silent pass-through.
+      expect(String(report.reason)).toContain('workspace_unresolvable');
+      expect(String(report.reason)).toContain('Experiment isolation');
+      // No ledger may have been written to the refused (production-like) workspace.
+      expect(readLedger(ws)).toBeNull();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      delete process.env.PD_EXPERIMENT_ROOT;
+    }
+  });
+
+  it('review r2: an inherited OPENCLAW_WORKSPACE inside the experiment root still works', async () => {
+    const { ws, configPath } = makeSandbox('accept-experiment-inside');
+    process.env.OPENCLAW_CONFIG_PATH = configPath;
+    process.env.PD_EXPERIMENT_ROOT = path.dirname(ws);
+    const prevPd = process.env.PD_WORKSPACE_DIR;
+    delete process.env.PD_WORKSPACE_DIR;
+    process.env.OPENCLAW_WORKSPACE = ws;
+    try {
+      const { json } = await run({ accept: true, json: true });
+      expect(json.length).toBe(1);
+      expect((json[0] as { status: string }).status).toBe('ok');
+      expect(readLedger(ws)?.decision).toBe('granted');
+    } finally {
+      delete process.env.PD_EXPERIMENT_ROOT;
+      delete process.env.OPENCLAW_WORKSPACE;
+      if (prevPd !== undefined) process.env.PD_WORKSPACE_DIR = prevPd;
+    }
   });
 });

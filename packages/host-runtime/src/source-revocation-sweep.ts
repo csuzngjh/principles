@@ -587,9 +587,23 @@ function sweepTrajectoryDb(args: {
             ).run(...claimable).changes;
           }
           if (tableExists('signal_confirmations')) {
+            // Review round 2 (2026-11-29): clearing the excerpt is not enough
+            // — a row left in 'pending' still feeds the batch confirmation
+            // reader (which filters on status='pending'), so the observer
+            // would classify an EMPTY message and push keyword TP/FP feedback
+            // from purged material. Every swept row loses its body material;
+            // rows still 'pending' are additionally terminated to 'abandoned'
+            // with a fixed revocation reason so they can never re-enter the
+            // confirmation queue. Rows in a terminal state (confirmed/
+            // rejected/abandoned) keep their historical status untouched.
             counts.trajectorySignalConfirmationRows = db.prepare(
-              "UPDATE signal_confirmations SET excerpt = '', recent_assistant_turns_json = NULL WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL",
-            ).run().changes;
+              `UPDATE signal_confirmations
+               SET excerpt = '', recent_assistant_turns_json = NULL,
+                   status = CASE WHEN status = 'pending' THEN 'abandoned' ELSE status END,
+                   resolution = CASE WHEN status = 'pending' THEN 'source_revoked' ELSE resolution END,
+                   resolved_at = CASE WHEN status = 'pending' THEN ? ELSE resolved_at END
+               WHERE excerpt <> '' OR recent_assistant_turns_json IS NOT NULL`,
+            ).run(nowIso).changes;
           }
           counts.trajectoryTurnRows = purgedRows;
         });

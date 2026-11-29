@@ -173,26 +173,6 @@ export interface LegacyWorkerScan {
   readonly detail?: string;
 }
 
-/**
- * The legacy continuous-worker shape: `<host> worker --workspace <dir>`
- * WITHOUT `--once`. Post-consolidation workers are always bounded `--once`
- * cycles the Service Host spawns; a worker process without `--once` can only
- * be a pre-upgrade continuous child the deleted Companion runtime spawned.
- * Returns the `--workspace` value when the command line matches.
- */
-export function matchLegacyWorkerCommandLine(commandLine: string): string | null {
-  // BOUNDED markers match matchLegacyWorkerArgv: --once/--status/--readiness
-  // are all Service-Host-shaped bounded invocations, never legacy continuous
-  // workers (a readiness probe must not block provisioning). NOTE: `\s` — a
-  // literal `\\s` here would match a backslash followed by 's' instead of
-  // whitespace (F15, 2026-11-29 review), silently disabling the exclusion on
-  // commandLine-only rows (the production path).
-  if (/(^|\s)--(?:once|status|readiness)(?=\s|$)/.test(commandLine)) return null;
-  if (!/(^|\s)worker(?=\s|$)/.test(commandLine)) return null;
-  const workspace = /(?:^|\s)--workspace(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(commandLine);
-  return workspace?.[1] ?? workspace?.[2] ?? workspace?.[3] ?? null;
-}
-
 const LEGACY_WORKER_HOSTS = new Set(['codex', 'workbuddy']);
 
 /**
@@ -279,6 +259,28 @@ export function parseWindowsCommandLineArgv(commandLine: string): readonly strin
   current += '\\'.repeat(backslashes);
   if (tokenActive || current.length > 0 || argv.length === 0) argv.push(current);
   return argv.length > 0 && argv.every((token) => typeof token === 'string') ? argv : null;
+}
+
+/**
+ * The legacy continuous-worker shape: `<host> worker --workspace <dir>`
+ * WITHOUT `--once`. Post-consolidation workers are always bounded `--once`
+ * cycles the Service Host spawns; a worker process without `--once` can only
+ * be a pre-upgrade continuous child the deleted Companion runtime spawned.
+ * Returns the `--workspace` value when the command line matches.
+ */
+export function matchLegacyWorkerCommandLine(commandLine: string): string | null {
+  // Review round 2 (2026-11-29): tokenize per Windows argv quoting rules via
+  // the ONE existing parser (parseWindowsCommandLineArgv), then reuse the
+  // argv-level matcher. The previous raw-text regexes could not tell a
+  // standalone argument from flag-like text inside a QUOTED workspace path
+  // (e.g. `node pd.js codex worker --workspace "D:\Project --status
+  // Archive"`), so this fallback misclassified a real continuous worker as a
+  // bounded probe. The production Windows scan path already parses argv
+  // before rows reach the matcher; this makes the fallback uniform with it
+  // instead of a second, weaker matcher. A null parse degrades to no match
+  // here — the scan path itself throws on null BEFORE rows reach this
+  // fallback (fail-closed there).
+  return matchLegacyWorkerArgv(parseWindowsCommandLineArgv(commandLine) ?? []);
 }
 
 

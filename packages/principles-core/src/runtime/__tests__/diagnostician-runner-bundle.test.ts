@@ -161,7 +161,7 @@ describe('createDiagnosticianRunnerBundle — workspace consistency', () => {
 });
 
 describe('createDiagnosticianRunnerBundle — timing derivation (both prior caller formulas)', () => {
-  it('stageTimeoutMs passes through; parentBudget = 2×stage + 1.5×router; lease/heartbeat are the documented defaults', async () => {
+  it('stageTimeoutMs passes through; parentBudget = 2×stage + router(1.5×stage); lease/heartbeat are the documented defaults', async () => {
     const stateManager = new RuntimeStateManager({ workspaceDir });
     await stateManager.initialize();
     const bundle = await createDiagnosticianRunnerBundle(bundleOptions({ stateManager, stageTimeoutMs: 1_200_000 }));

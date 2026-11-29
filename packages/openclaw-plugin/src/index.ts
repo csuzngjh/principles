@@ -25,6 +25,10 @@ import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAc
 export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut } from './core/config-health.js';
 export { shouldBlockOpenClawConversationReads } from './core/config-health.js';
 export type { ConversationAccessCheckResult } from './core/config-health.js';
+// Review round 2 (2026-11-29): pd-cli's `pd openclaw setup` must enforce the
+// SAME experiment containment as the plugin hooks — the guard authority lives
+// here, so it is re-exported rather than reimplemented (no second truth).
+export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
 import { getCommandDescription } from './i18n/commands.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
