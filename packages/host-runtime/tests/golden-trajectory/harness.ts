@@ -657,7 +657,7 @@ export async function executeProductionGateDecision(
     ruleContextProvider: () => context,
     affectedToolsObservability: { enabled: false },
   });
-  const event = {
+  const event: HostEvent = {
     kind: 'before_tool_call',
     context: {
       workspaceDir,
@@ -666,6 +666,6 @@ export async function executeProductionGateDecision(
     },
     rawPayload: { toolInput: { toolName: invocation.toolName, params: invocation.params } },
     source: 'test',
-  } as unknown as HostEvent;
+  };
   return gate(event);
 }
