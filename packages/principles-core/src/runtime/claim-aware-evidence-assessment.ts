@@ -210,6 +210,14 @@ function classifyEntry(
   if (hostKindFromGovernanceSourceRef(sourceRef) !== null) {
     return { index, sourceRef, refValid: true, category: 'host_context', independenceGroup: sourceRef };
   }
+  // Conversation-window citations (PRI-1319): `owner_message:<ts>` /
+  // `agent_turn:<ts>` / `system_event:<ts>` / `tool_call:<ts>` refs resolve
+  // ONLY against timestamps that exist in THIS context window
+  // (collectTrustedEvidenceRefs), so a surviving citation is a real recorded
+  // interaction from the authorized host context, never a free-form claim.
+  if (/^(owner_message|agent_turn|system_event|tool_call):/.test(sourceRef)) {
+    return { index, sourceRef, refValid: true, category: 'host_context', independenceGroup: sourceRef };
+  }
   return {
     index,
     sourceRef,
