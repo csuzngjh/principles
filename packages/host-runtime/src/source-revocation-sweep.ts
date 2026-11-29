@@ -148,6 +148,15 @@ export interface SourceRevocationSweepCounts {
   piArtifacts: number;
   /** evidence entries removed from pi_artifacts. */
   piArtifactEvidenceEntries: number;
+  /**
+   * Fix-E (P0 consent re-audit 2026-11-29): trajectory turn rows
+   * (user_turns + assistant_turns) whose body columns were NULLed. Turn
+   * tables carry the raw conversation bodies — they were previously OUTSIDE
+   * the sweep's scope, leaving undeletable orphans after revocation.
+   */
+  trajectoryTurnRows: number;
+  /** raw-text blob files deleted together with the purged turn rows. */
+  trajectoryBlobFiles: number;
 }
 
 export interface SourceRevocationSweepHostReport {
@@ -160,6 +169,13 @@ export interface SourceRevocationSweepHostReport {
   readonly notApplicable: readonly string[];
   /** Non-sensitive per-item failure notes (bounded). */
   readonly failures: readonly string[];
+  /**
+   * Fix-E: purge steps deliberately NOT run for this host, with the reason
+   * (e.g. turn-table purge skipped because another host holds a granted
+   * consent record on the same shared workspace and the turn tables are not
+   * host-attributable). Informational, never an error.
+   */
+  readonly skipped?: readonly string[];
 }
 
 export type SourceRevocationSweepReport =
@@ -218,6 +234,8 @@ function emptyCounts(): SourceRevocationSweepCounts {
     runEvidenceEntries: 0,
     piArtifacts: 0,
     piArtifactEvidenceEntries: 0,
+    trajectoryTurnRows: 0,
+    trajectoryBlobFiles: 0,
   };
 }
 
@@ -383,6 +401,7 @@ interface TrajectorySweepResult {
   failures: string[];
   notApplicable: string[];
   automaticPainIds: string[];
+  skipped: string[];
 }
 
 function sweepTrajectoryDb(args: {
@@ -390,8 +409,13 @@ function sweepTrajectoryDb(args: {
   hostKind: SweepHostKind;
   apply: boolean;
   nowIso: string;
+  /** Hosts OTHER than hostKind holding a GRANTED record on this workspace —
+   * their turns may live in the same host-unattributed turn tables, so the
+   * turn purge is skipped when this is non-empty (Fix-E guard). */
+  otherGrantedHosts: readonly string[];
 }): TrajectorySweepResult | { error: string } {
-  const { dbPath, hostKind, apply, nowIso } = args;
+  const { dbPath, hostKind, apply, nowIso, otherGrantedHosts } = args;
+  const skipped: string[] = [];
   const counts = emptyCounts();
   const failures: string[] = [];
   const notApplicable: string[] = [];
@@ -436,6 +460,76 @@ function sweepTrajectoryDb(args: {
         purge();
       } else if (observationIds.length > 0) {
         counts.governanceObservations = observationIds.length;
+      }
+    }
+
+    // 1b. Fix-E: trajectory turn tables — the raw conversation bodies.
+    // The turn tables have NO host_kind column; they are purged only when no
+    // OTHER host holds a granted consent record on this workspace (otherwise
+    // the purge would destroy another host's authorized material).
+    if (otherGrantedHosts.length > 0) {
+      skipped.push(`trajectory_turns: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — turn purge skipped`);
+    } else {
+      const turnTablesMissing: string[] = [];
+      if (!tableExists('user_turns')) turnTablesMissing.push('user_turns');
+      if (!tableExists('assistant_turns')) turnTablesMissing.push('assistant_turns');
+      notApplicable.push(...turnTablesMissing);
+      const userPurgeable = tableExists('user_turns')
+        ? (db.prepare(
+          'SELECT COUNT(*) AS c FROM user_turns WHERE raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL OR blob_ref IS NOT NULL',
+        ).get() as { c: number }).c
+        : 0;
+      const assistantPurgeable = tableExists('assistant_turns')
+        ? (db.prepare(
+          'SELECT COUNT(*) AS c FROM assistant_turns WHERE raw_text IS NOT NULL OR sanitized_text IS NOT NULL OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL',
+        ).get() as { c: number }).c
+        : 0;
+      const turnRowCount = userPurgeable + assistantPurgeable;
+      const blobDir = path.join(path.dirname(dbPath), 'blobs');
+      const blobRefs: string[] = [];
+      if (tableExists('user_turns')) {
+        for (const r of db.prepare(
+          'SELECT DISTINCT blob_ref AS ref FROM user_turns WHERE blob_ref IS NOT NULL',
+        ).all() as { ref: string }[]) blobRefs.push(r.ref);
+      }
+      if (tableExists('assistant_turns')) {
+        for (const r of db.prepare(
+          'SELECT DISTINCT blob_ref AS ref FROM assistant_turns WHERE blob_ref IS NOT NULL',
+        ).all() as { ref: string }[]) blobRefs.push(r.ref);
+      }
+      counts.trajectoryTurnRows = turnRowCount;
+      counts.trajectoryBlobFiles = apply ? 0 : blobRefs.length;
+      if (apply && turnRowCount > 0) {
+        const purgeTurns = db.transaction((): void => {
+          // Directive E5: the count is the sum of ACTUAL row updates, never
+          // the pre-count (which would double-count races).
+          let purgedRows = 0;
+          if (tableExists('user_turns')) {
+            purgedRows += db.prepare(
+              'UPDATE user_turns SET raw_text = NULL, raw_excerpt = NULL, correction_cue = NULL, blob_ref = NULL WHERE raw_text IS NOT NULL OR raw_excerpt IS NOT NULL OR correction_cue IS NOT NULL OR blob_ref IS NOT NULL',
+            ).run().changes;
+          }
+          if (tableExists('assistant_turns')) {
+            purgedRows += db.prepare(
+              'UPDATE assistant_turns SET raw_text = NULL, sanitized_text = NULL, raw_excerpt = NULL, blob_ref = NULL WHERE raw_text IS NOT NULL OR sanitized_text IS NOT NULL OR raw_excerpt IS NOT NULL OR blob_ref IS NOT NULL',
+            ).run().changes;
+          }
+          counts.trajectoryTurnRows = purgedRows;
+        });
+        purgeTurns();
+        // Blob files after the row NULLing: delete only refs that survived in
+        // the tables' purge set (idempotent; missing file is not an error).
+        for (const ref of blobRefs) {
+          const fullPath = path.join(blobDir, ref);
+          try {
+            if (fs.existsSync(fullPath)) {
+              fs.unlinkSync(fullPath);
+              counts.trajectoryBlobFiles += 1;
+            }
+          } catch (error) {
+            failures.push(`trajectory_blob_delete_failed: ${error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120)}`);
+          }
+        }
       }
     }
 
@@ -564,10 +658,10 @@ function sweepTrajectoryDb(args: {
       }
     }
 
-    return { counts, failures, notApplicable, automaticPainIds };
+    return { counts, failures, notApplicable, automaticPainIds, skipped };
   } catch (error) {
     failures.push(`trajectory_step_failed: ${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`);
-    return { counts, failures, notApplicable, automaticPainIds };
+    return { counts, failures, notApplicable, automaticPainIds, skipped };
   } finally {
     try {
       db.close();
@@ -928,6 +1022,7 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
   // still block), and the report says so loudly.
   const hostReports: SourceRevocationSweepHostReport[] = [];
   let ledgerUnreadable = false;
+  const grantedHosts: SweepHostKind[] = [];
   const toSweep: { hostKind: SweepHostKind; decidedAt: string }[] = [];
   for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
     const read = readConversationIngestionConsent(workspaceDir, hostKind);
@@ -938,7 +1033,9 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
     const { record } = read;
     if (record === null) continue;
     if (record.decision === 'granted' || record.decision === 'pending' || record.decision === 'failed' || record.decision === 'revoked') {
-      if (record.decision !== 'granted') {
+      if (record.decision === 'granted') {
+        grantedHosts.push(hostKind);
+      } else {
         toSweep.push({ hostKind, decidedAt: record.decidedAt });
       }
     }
@@ -976,14 +1073,17 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
     const failures: string[] = [];
     const notApplicable: string[] = [];
 
+    const skipped: string[] = [];
+    const otherGrantedHosts = grantedHosts.filter((h) => h !== target.hostKind);
     if (fs.existsSync(trajectoryDbPath)) {
-      const trajResult = sweepTrajectoryDb({ dbPath: trajectoryDbPath, hostKind: target.hostKind, apply, nowIso: ranAt });
+      const trajResult = sweepTrajectoryDb({ dbPath: trajectoryDbPath, hostKind: target.hostKind, apply, nowIso: ranAt, otherGrantedHosts });
       if ('error' in trajResult) {
         failures.push(trajResult.error);
       } else {
         mergeCounts(purged, trajResult.counts);
         failures.push(...trajResult.failures);
         notApplicable.push(...trajResult.notApplicable);
+        skipped.push(...trajResult.skipped);
       }
     } else {
       notApplicable.push('trajectory.db');
@@ -1033,6 +1133,7 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
       purged,
       notApplicable,
       failures: hostFailures,
+      ...(skipped.length > 0 ? { skipped } : {}),
     });
   }
 

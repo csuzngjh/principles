@@ -79,21 +79,21 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
       keywordStore: testStore,
       config: testConfig,
     });
-    host.detectSync('这是错的', 'sess', 'user');
+    host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
   it('unauthorized: STRONG high-precision hit does not emit a Pain', async () => {
     const { host } = makeHost(false);
-    host.detectSync('这是错的', 'sess', 'user');
+    host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
   it('authorized: STRONG high-precision hit follows the SPEC submission path', async () => {
     const { host } = makeHost(true);
-    host.detectSync('这是错的', 'sess', 'user');
+    host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
   });
@@ -101,7 +101,7 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
   it('unauthorized: ambiguous hit does NOT trigger the Stage-2 LLM call', async () => {
     const classifier = vi.fn().mockResolvedValue({ strength: 'strong' });
     const { host } = makeHost(false, { llmClassifier: classifier });
-    host.detectSync('不对', 'sess', 'user');
+    host.detectSync('不对', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(classifier).not.toHaveBeenCalled();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
   it('authorized: ambiguous hit invokes Stage-2 and routes a confirmed STRONG', async () => {
     const classifier = vi.fn().mockResolvedValue({ strength: 'strong', painType: 'user_frustration', confidence: 0.9 });
     const { host } = makeHost(true, { llmClassifier: classifier });
-    host.detectSync('不对', 'sess', 'user');
+    host.detectSync('不对', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(classifier).toHaveBeenCalledTimes(1);
   });
@@ -129,7 +129,7 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
 
   it('user_turns interaction recording is unaffected by the gate', () => {
     const { host, wctx } = makeHost(false);
-    host.detectSync('这是错的', 'sess', 'user');
+    host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalled();
   });
 
@@ -141,12 +141,12 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
       config: testConfig,
       isAutoPainAuthorized: () => authorized,
     });
-    host.detectSync('这是错的', 'sess', 'user');
+    host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
     vi.clearAllMocks();
     authorized = false;
-    host.detectSync('这是错的', 'sess2', 'user');
+    host.detectSync('这是错的', 'sess2', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });

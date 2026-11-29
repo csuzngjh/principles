@@ -181,7 +181,10 @@ export interface LegacyWorkerScan {
  * Returns the `--workspace` value when the command line matches.
  */
 export function matchLegacyWorkerCommandLine(commandLine: string): string | null {
-  if (/(^|\\s)--once(?=\s|$)/.test(commandLine)) return null;
+  // BOUNDED markers match matchLegacyWorkerArgv: --once/--status/--readiness
+  // are all Service-Host-shaped bounded invocations, never legacy continuous
+  // workers (a readiness probe must not block provisioning).
+  if (/(^|\\s)--(?:once|status|readiness)(?=\s|$)/.test(commandLine)) return null;
   if (!/(^|\s)worker(?=\s|$)/.test(commandLine)) return null;
   const workspace = /(?:^|\s)--workspace(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(commandLine);
   return workspace?.[1] ?? workspace?.[2] ?? workspace?.[3] ?? null;
@@ -553,7 +556,12 @@ function listProcessRows(platform: string, afterDarwinEnumeration?: () => void):
     // owner/unreadable combinations are directly testable.
     const script = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; "CURRENT\`t$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"; Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ForEach-Object { $ownerState = 'unresolved'; $owner = ''; try { $ownerResult = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; if ($ownerResult.ReturnValue -eq 0) { $ownerState = 'resolved'; $owner = "$($ownerResult.Domain)\\$($ownerResult.User)" } } catch { $ownerState = 'query_failed' }; $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd)); "$($_.ProcessId)\`t$ownerState\`t$owner\`t$encodedCmd" }`;
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    const output = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
+    // 30s (was 15s): the enumeration runs at the tail of an install, while
+    // this same installer is still flushing runtime files — an I/O storm that
+    // ETIMEDOUT'd 15s reliably on the 2026-11-29 acceptance machine. Combined
+    // with the 3-attempt retry above, a real scan now rides out its own
+    // install's disk load.
+    const output = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
     return parseWindowsProcessRows(output);
   }
   const rows: LegacyWorkerProcessRow[] = [];
@@ -614,11 +622,33 @@ export function scanRunningLegacyWorkerProcesses(options: {
   /** Darwin race-test seam: runs after process enumeration and before argv reads. */
   readonly afterDarwinEnumeration?: () => void;
 } = {}): LegacyWorkerScan {
-  let rows: readonly LegacyWorkerProcessRow[];
-  try {
-    rows = options.rows !== undefined ? options.rows() : listProcessRows(options.platform ?? process.platform, options.afterDarwinEnumeration);
-  } catch (error) {
-    return { ok: false, workers: [], detail: `process scan failed: ${error instanceof Error ? error.message : String(error)}` };
+  // 2026-11-29 acceptance: the installer itself spawns transient node helpers
+  // (bridges/probes) WHILE the scan enumerates Win32_Process; a child caught in
+  // its creation instant can report an unreadable CommandLine, which makes ONE
+  // enumeration fail outright. Retry a bounded three times so a transient
+  // read cannot flip the fail-closed gate; a REAL long-running worker persists
+  // across all attempts and still matches.
+  const attempts = 3;
+  let rows: readonly LegacyWorkerProcessRow[] | undefined;
+  let lastError: unknown;
+  if (options.rows !== undefined) {
+    rows = options.rows();
+  } else {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        rows = listProcessRows(options.platform ?? process.platform, options.afterDarwinEnumeration);
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt < attempts) {
+          // Synchronous 2s pause with no process spawning (Mimosa-safe).
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+        }
+      }
+    }
+  }
+  if (rows === undefined) {
+    return { ok: false, workers: [], detail: `process scan failed after ${attempts} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}` };
   }
   const workers: { pid: number; workspaceDir: string }[] = [];
   for (const row of rows) {
@@ -1021,6 +1051,8 @@ export async function provisionFreshInstallWorkspace(input: ProvisioningInput): 
       firstCycle: ProvisioningFirstCycle;
       ownership?: 'failed';
       nextAction: string;
+      /** Raw legacy-worker scan evidence for diagnosability (2026-11-29). */
+      scanEvidence?: unknown;
     },
   ): ServiceHostProvisioningOutcome => {
     const recordedAt = (input.now?.() ?? new Date()).toISOString();
@@ -1051,6 +1083,7 @@ export async function provisionFreshInstallWorkspace(input: ProvisioningInput): 
         firstCycle: args.firstCycle,
         pendingProvisioning: true,
         pendingReason: reason,
+        ...(args.scanEvidence !== undefined ? { scanEvidence: args.scanEvidence } : {}),
         limitations: limitationsFor(input.host, args.readiness),
       });
     } catch (error) {
@@ -1108,6 +1141,14 @@ export async function provisionFreshInstallWorkspace(input: ProvisioningInput): 
         : `legacy continuous worker process(es) still consume this workspace (pid ${matches.map((match) => match.pid).join(', ')})`;
       return recordPending('legacy_worker_still_running', {
         readiness: 'skipped',
+        // 2026-11-29 acceptance: persist the raw scan evidence so a pending
+        // record is diagnosable without re-running the installer (which races
+        // its own transient child processes and had become un-diagnosable).
+        scanEvidence: {
+          ok: scan.ok,
+          detail: scan.detail ?? null,
+          workers: scan.workers,
+        },
         firstCycle: notAttempted('legacy_worker_still_running'),
         nextAction: `Ownership was NOT handed over: ${detail}. Restart the machine first — or let the Companion update finish retiring its old worker processes — then re-run: npx create-principles-disciple install --enable-service-host --workspace "${input.workspaceDir}"`,
       });

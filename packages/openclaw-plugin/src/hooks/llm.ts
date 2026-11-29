@@ -3,6 +3,7 @@ import { trackLlmOutput, getInjectedPrincipleIds } from '../core/session-tracker
 import { normalizeSeverity } from '../core/empathy-types.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { sanitizeAssistantText } from './message-sanitize.js';
+import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
 import { recordSelfReportFromText } from '../core/principle-application-ledger.js';
 
 export interface EmpathySignal {
@@ -159,9 +160,17 @@ export function extractAssistantEnhancedFields(lastAssistant: unknown): {
 
 export function handleLlmOutput(
     event: PluginHookLlmOutputEvent,
-    ctx: PluginHookAgentContext & { workspaceDir?: string }
+    ctx: PluginHookAgentContext & { workspaceDir?: string; pluginConfig?: unknown }
 ): void {
     if (!ctx.workspaceDir || !ctx.sessionId) return;
+
+    // Fix-A (P0 consent re-audit 2026-11-29): the host only delivers
+    // llm_output when allowConversationAccess === true, but the host flag alone
+    // is NOT consent. Body persistence additionally requires the workspace
+    // consent ledger to be granted; without it this handler keeps the usage
+    // counters and the (separately flag-gated) self-report scan, and persists
+    // NO assistant text anywhere.
+    const captureAuth = isConversationCaptureAuthorized(ctx.workspaceDir, ctx.pluginConfig);
 
     const wctx = WorkspaceContext.fromHookContext(ctx);
     const {config} = wctx;
@@ -190,6 +199,13 @@ export function handleLlmOutput(
     const signal = extractEmpathySignal(text);
     const enhancedFields = extractAssistantEnhancedFields(event.lastAssistant);
     const createdAt = new Date().toISOString();
+    if (!captureAuth.authorized) {
+        // rc-9: observable, structured denial — no body persistence this turn.
+        (ctx as { logger?: { warn?: (m: string) => void } }).logger?.warn?.(
+            `[PD:LLM] assistant body capture denied: ${captureAuth.reason} (usage/self-report recorded, trajectory body skipped)`,
+        );
+        return;
+    }
     try {
         wctx.trajectory?.recordAssistantTurn?.({
             sessionId: ctx.sessionId,

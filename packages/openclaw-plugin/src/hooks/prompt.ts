@@ -63,6 +63,7 @@ import {
   assembleAppendSystemContext,
 } from './prompt-helpers.js';
 import { SignalCollectorHost, createSignalLlmClassifierFromConfig, isUserInteractionTrigger } from '../core/signal-collector-host.js';
+import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
 import { createLiveSignalKeywordStore } from '../core/signal-keyword-store.js';
 import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn-capture.js';
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
@@ -574,6 +575,10 @@ export function prepareOpenClawPromptRound(
     logger?.warn?.(`[PD:Prompt] pre-selection user message resolution failed: ${String(error)} → legacy_fifo_prefix_v1`);
   }
   const isUserInteraction = isUserInteractionTrigger(trigger);
+  // Fix-A (P0 consent re-audit): resolve capture authorization ONCE per
+  // invocation; the signal collector persists body only when authorized,
+  // otherwise a fact-only round row.
+  const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
   _roundPreparedEvents.add(event);
 
   if (!messageResolvable) return undefined;
@@ -621,6 +626,8 @@ export function prepareOpenClawPromptRound(
       {
         referencesAssistantTurnId,
         turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
+        captureAuthorized: captureAuth.authorized,
+        ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),
         ...(runId ? { idempotencyKey: `${sessionKey ?? sessionId}\u0000${runId}` } : {}),
       },
     );
@@ -846,6 +853,10 @@ export async function handleBeforePromptBuild(
   // SignalCollectorHost 统一接管 correction + empathy 检测(spec §3.3 决策1)。
   // 在 isAgentToAgent 解析之后调用,避免 agent-to-agent 流量被误当用户纠正(CodeRabbit #7)。
   if (currentUserMessage && sessionId && isUserInteraction && !isAgentToAgent) {
+    // Fix-A: same unified capture authority as the pre-selection phase; the
+    // in-memory dedup below means this usually re-derives for nothing, but a
+    // non-prepared event (direct dispatch) still gets the correct gate.
+    const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
     if (_roundPreparedEvents.has(event)) {
       // PRI-1137: the shared route's pre-selection phase already ran
       // SignalCollectorHost for this invocation (it must, because the round
@@ -874,6 +885,8 @@ export async function handleBeforePromptBuild(
         {
           referencesAssistantTurnId: correctionReferencesAssistantTurnId,
           turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
+          captureAuthorized: captureAuth.authorized,
+          ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),
         },
       );
       if (outcome?.status === 'user_turn_persisted') {

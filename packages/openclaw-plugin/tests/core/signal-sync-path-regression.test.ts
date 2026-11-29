@@ -95,7 +95,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
       llmClassifier: null, // 分类器不可用 → 无 await 的降级分支
     });
 
-    host.detectSync('这个不对', 'sess-degraded', 'user', { turnIndex: 1 });
+    host.detectSync('这个不对', 'sess-degraded', 'user', { captureAuthorized: true, turnIndex: 1 });
 
     // 修复前：stage2Queued 在同步调用栈上写盘 → 文件此刻已存在（断言失败）。
     // 修复后：写入在微任务里 → detectSync 返回时文件尚未落盘。
@@ -123,7 +123,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
       llmClassifier: null,
     });
 
-    host.detectSync('这是错的，重来', 'sess-high', 'user', { turnIndex: 2 });
+    host.detectSync('这是错的，重来', 'sess-high', 'user', { captureAuthorized: true, turnIndex: 2 });
 
     expect(fs.existsSync(path.join(stateDir, 'signal-health.json'))).toBe(false);
     await flushMicrotasks();
@@ -143,7 +143,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
       llmClassifier: null,
     });
 
-    host.detectSync('今天天气不错', 'sess-zero', 'user', { turnIndex: 3 });
+    host.detectSync('今天天气不错', 'sess-zero', 'user', { captureAuthorized: true, turnIndex: 3 });
 
     // P2-01 核心：detectSync() 返回时，零命中降级路径同样不许已写盘。
     expect(fs.existsSync(path.join(stateDir, 'signal-health.json'))).toBe(false);
@@ -167,7 +167,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
       llmClassifier: null,
     });
 
-    host.detectSync('这个不对', 'sess-norowid', 'user', { turnIndex: 4 });
+    host.detectSync('这个不对', 'sess-norowid', 'user', { captureAuthorized: true, turnIndex: 4 });
 
     expect(fs.existsSync(path.join(stateDir, 'signal-health.json'))).toBe(false);
     expect(wctx.trajectory.enqueueSignalConfirmation).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
       llmClassifier: null,
     });
 
-    expect(() => host.detectSync('这个不对', 'sess-broken', 'user', { turnIndex: 5 })).not.toThrow();
+    expect(() => host.detectSync('这个不对', 'sess-broken', 'user', { captureAuthorized: true, turnIndex: 5 })).not.toThrow();
     await flushMicrotasks();
     // 队列记录（可靠性路径）必须已完成——健康度旁路失败不能拖垮它。
     expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
@@ -208,7 +208,7 @@ describe('AUDIT-P2-02: stage2Invocations 计数语义', () => {
       llmClassifier: classifier,
     });
 
-    host.detectSync('这个不对', 'sess-invoked', 'user', { turnIndex: 6 });
+    host.detectSync('这个不对', 'sess-invoked', 'user', { captureAuthorized: true, turnIndex: 6 });
     await flushMicrotasks();
     await new Promise((r) => setTimeout(r, 20));
 
@@ -230,7 +230,7 @@ describe('AUDIT-P2-02: stage2Invocations 计数语义', () => {
       llmClassifier: null,
     });
 
-    host.detectSync('这个不对', 'sess-null', 'user', { turnIndex: 7 });
+    host.detectSync('这个不对', 'sess-null', 'user', { captureAuthorized: true, turnIndex: 7 });
     await flushMicrotasks();
     expect(readSignalHealth(stateDir)?.stage2Invocations).toBe(0);
   });
@@ -246,7 +246,7 @@ describe('AUDIT-P2-02: stage2Invocations 计数语义', () => {
       llmClassifier: classifier,
     });
 
-    host.detectSync('这个不对', 'sess-disabled', 'user', { turnIndex: 8 });
+    host.detectSync('这个不对', 'sess-disabled', 'user', { captureAuthorized: true, turnIndex: 8 });
     await flushMicrotasks();
     expect(classifier).not.toHaveBeenCalled();
     // enableLlmStage=false 时 collectSync 直接置 needsLlmConfirmation=false，

@@ -46,6 +46,11 @@ function printHuman(report: SourceRevocationSweepReport): void {
     console.log(`    diagnostician artifacts cleaned:      ${p.artifacts} (${p.artifactEvidenceEntries} entries)`);
     console.log(`    runs output_payload cleaned:          ${p.runs} (${p.runEvidenceEntries} entries)`);
     console.log(`    pi_artifacts cleaned:                 ${p.piArtifacts} (${p.piArtifactEvidenceEntries} entries)`);
+    console.log(`    trajectory turn rows purged:          ${p.trajectoryTurnRows}`);
+    console.log(`    trajectory blob files deleted:        ${p.trajectoryBlobFiles}`);
+    for (const skip of host.skipped ?? []) {
+      console.log(`    SKIPPED: ${skip}`);
+    }
     for (const na of host.notApplicable) {
       console.log(`    n/a (table/store absent):             ${na}`);
     }

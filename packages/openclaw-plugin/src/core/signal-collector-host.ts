@@ -274,13 +274,35 @@ export class SignalCollectorHost {
     userMessage: string,
     sessionId: string,
     trigger: string,
-    options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string },
+    options?: {
+      referencesAssistantTurnId?: number | null;
+      turnIndex?: number;
+      idempotencyKey?: string;
+      /**
+       * Fix-A (P0 consent re-audit 2026-11-29): conversation-capture
+       * authorization, resolved by the caller via
+       * core/conversation-capture-auth.ts (host flag true AND consent ledger
+       * granted). When false, this method persists a FACT-ONLY user_turns row
+       * (empty body, no cues, no detection, no LLM routing) so the PRI-1137
+       * round-identity machinery keeps working while ZERO body text or
+       * body-derived fields persist. Callers that do not pass the flag are
+       * treated as UNAUTHORIZED (fail-closed).
+       */
+      captureAuthorized?: boolean;
+      /** Structured denial reason for the fact-only observability line. */
+      captureDenyReason?: string;
+    },
   ): SignalSyncOutcome {
     // 1. trigger 门控:仅处理真实用户交互(user/api/undefined)。
     //    与 prompt.ts 共享 isUserInteractionTrigger,避免两处门控不一致导致
     //    api/undefined 触发的纠正信号在 detectSync 内部被静默丢弃。
     if (!isUserInteractionTrigger(trigger)) {
       return { status: 'not_user_interaction' };
+    }
+
+    // 1b. Fix-A: unauthorized capture → fact-only row (body never persists).
+    if (options?.captureAuthorized === false || options?.captureAuthorized === undefined) {
+      return this.persistFactOnlyTurn(userMessage, sessionId, options);
     }
 
     // 2. Stage1 关键词快扫 (同步,零成本)。The first invocation snapshots
@@ -401,6 +423,76 @@ export class SignalCollectorHost {
       void this.detectAsyncAndRoute(pending);
     }
     return persistence;
+  }
+
+  /**
+   * Fix-A fact-only path: persist a user_turns row with EMPTY body and no
+   * body-derived fields, keeping the round-identity/ordinal machinery alive
+   * (PRI-1137) while honoring the fail-closed consent rule. Idempotency is
+   * preserved on the same key so replays do not multiply rows.
+   */
+  private persistFactOnlyTurn(
+    userMessage: string,
+    sessionId: string,
+    options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string; captureDenyReason?: string },
+  ): SignalSyncOutcome {
+    const idempotencyKey = options?.idempotencyKey;
+    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
+    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
+    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
+      const reason = 'run_id_reused_with_different_message';
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
+      return { status: 'user_turn_persist_failed', reason };
+    }
+    if (cachedRun?.userTurnRowid !== undefined) {
+      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
+    }
+    const turnInput: TrajectoryUserTurnInput = {
+      sessionId,
+      turnIndex: options?.turnIndex ?? Date.now(),
+      rawText: '',
+      correctionDetected: false,
+      correctionCue: null,
+      referencesAssistantTurnId: options?.referencesAssistantTurnId ?? null,
+    };
+    try {
+      const rowid = this.wctx.trajectory?.recordUserTurn?.(turnInput);
+      if (typeof rowid === 'number' && Number.isInteger(rowid)) {
+        if (idempotencyKey) {
+          this.processedRuns.set(idempotencyKey, {
+            userMessageDigest,
+            // A fact-only run has no classification output; a zero output
+            // keeps the ProcessedSignalRun shape without ever carrying body.
+            output: {
+              isSignal: false,
+              type: null,
+              strength: null,
+              matchedTerms: [],
+              matchedPrecision: null,
+              detectionSource: 'none',
+              needsLlmConfirmation: false,
+              evidence: { excerpt: '', detectedAt: new Date().toISOString() },
+            },
+            occurrenceId: `fact-only:${rowid}`,
+            userTurnRowid: rowid,
+          });
+          if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
+            const oldestKey = this.processedRuns.keys().next().value;
+            if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
+          }
+        }
+        SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CAPTURE_FACT_ONLY', JSON.stringify({
+          reason: options?.captureDenyReason ?? 'capture_unauthorized',
+          sessionId,
+          userTurnRowid: rowid,
+        }));
+        return { status: 'user_turn_persisted', userTurnRowid: rowid };
+      }
+      return { status: 'user_turn_persist_failed', reason: 'trajectory_writer_unavailable' };
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_TRAJECTORY_FAIL', `fact-only recordUserTurn threw: ${String(e)}`);
+      return { status: 'user_turn_persist_failed', reason: `record_user_turn_threw: ${String(e)}` };
+    }
   }
 
   /**
