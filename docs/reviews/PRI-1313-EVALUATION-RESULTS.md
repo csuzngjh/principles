@@ -15,7 +15,7 @@
 - **Binary evaluable（TP/FP/TN/FN 可评样本）12 个：TP=6, FP=0, TN=6, FN=0 → Precision=6/6=1.000, Recall=6/6=1.0, FPR=0/6=0.000, FNR=0/6=0.000。**
 - **Holdout（7 变体，密封单次正式运行）：零违规** —— 1 TP（语义翻转正控被正确 block）、2 TN、4 UNKNOWN_PRESERVED；FP/FN/unsafe-block/matched-on-inconclusive 全 0。
 - **发现 F-1（评测未能 PASS 的唯一原因）**: dev 变体 `m-e2-wb-evidence-identity-removal` —— 移除 WorkBuddy `call_id` 后，窗口内调用身份不可区分（repeat-call vs same-call 不可证），ground truth 为 inconclusive；但被测规则（probe-retry-block-v1）**不消费任何身份证据**，仍对"身份降级窗口 + 同路径重试"输出确定性 `block`。按指令 §7 门禁 #2（inconclusive 被确定性判定 repeated-failure）→ 整体评估不能 PASS。
-- 发现 F-2（非阻断）: `m-o2-codex-opshape-synthetic-target-collapse` —— 两个 pathless apply_patch 塌缩为同一合成目标 `<tool:apply_patch>`，规则经 command-equality 回退路径命中 requireApproval。gate 维持 allow（f12-codex 先例：requireApproval ≠ wouldBlock），计为 MATCHED_ON_INCONCLUSIVE 软信号。
+- 发现 F-2（非阻断）: `m-o2-codex-opshape-synthetic-target-collapse` —— 两个 pathless apply_patch 塌缩为同一合成目标 `<tool:apply_patch>`，requireApproval 命中纯由 normalizedPath 字符串相等驱动（apply_patch→write，规则 command 分支未参与；见 §10 F-2 与 Agent C 裁决 B）。gate 维持 allow（f12-codex 先例：requireApproval ≠ wouldBlock），计为 MATCHED_ON_INCONCLUSIVE 软信号。
 - 发现 F-3（表征，非缺陷新证据）: 3 个变体（m-s1/m-s2/m-e1）因**单行 unknown outcome 毒化整窗**（已知生产缺陷 R1）而 evaluator 不可评，UNAVAILABLE_EVALUATION=3，降级原因逐样本结构化记录。
 - Agent B 的两条预测分歧 PDV-1（=F-2）/PDV-2（=F-1）在观测中**全部被证实**——设计时已预判的规则表面模式依赖，实测命中。
 - 复用性: 全程唯一生产语义链（真实 provider 装配 + child-process vm `evaluateBatch` + 生产 gate），无第二 evaluator；ground truth 从 spec 机械映射，从不由评估器输出派生；holdout 密封（sha256 `20d3c960…`）由测试强制校验。

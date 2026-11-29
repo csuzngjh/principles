@@ -231,3 +231,35 @@ manifest `headSha=828405dc`（实现线提交）早于 generated/spec 落库提�
 本交付实现了它声称的东西，且实现方式经得起独立复跑：真实链路复用无第二 evaluator、真值与观测严格分层、holdout 纪律与 digest 双轨密封、发现问题不被 CI 绿色掩盖。规则本身在"等价表达泛化"上成立（12 二分全对、零 FP/FN），在"证据降级"轴上暴露两个真实语义缺口（F-1 身份失明、F-2 合成目标塌缩）——这正是 mutation 语料存在的目的，评测结论 FAIL 是**评估产品的成功**而非交付缺陷。修正 C-1（报告数字）、C-2（catalog 表述）、C-3（dev grants）后即可合入；C-4/C-8 作后续小修；C-5/C-6/C-7/C-9 记录在案。
 
 **最终判定：READY_WITH_CAVEATS**（C-1 为合入前必须完成的修正；其余为跟随项或记录项）。
+
+---
+
+## 8. Final-HEAD Confirmation (e5d8c948e)
+
+> 收尾确认（非重审）。对比基线：本复审原 HEAD `45f750fd9` → 最终 HEAD `e5d8c948e`（中间提交 ed87f14c4 报告入库、35b107607 corpus 模块 rc-2 as-cast 修正、e5d8c948e 修复提交）。除本节外未改动任何文件。
+
+### 8.1 合入前修正逐项核对 — 全部落实
+
+- **C-1（报告数字）— 已落实**（`docs/reviews/PRI-1313-EVALUATION-RESULTS.md`，已随 ed87f14c4 入库）：
+  §5.1 unknown-preserved **7→6**（:88）；§5.2 dev **3→2** / holdout 4（:99）；§3 hosts **wb14/codex4/openclaw7** 含分数据集明细（:56）；§8 分解改为"11 样本（3 个 R1 不可评）+ 可评 8 = 6+1+1"（:148）；§10 Unknown 桶标题 **7→6** 并列出全部 6 个变体 id（:186）；§7.3 混乱叙述清除并改为"dev 3 + holdout 4"；§13.2 新增失败相关性限定（:222）；§10 F-2 详情改为"apply_patch→canonicalKind write（非 execute），command 相等分支未参与，命中纯由 normalizedPath 字符串相等驱动"并引用本复审裁决 B（:177）。
+- **C-2（catalog 表述）— 已落实**：`PRI-1313-MUTATION-CATALOG.md:144` 改为如实描述 generator 默认绑定行为——无绑定基座默认绑定 `probe-retry-block-v1`（仅观测、期望保持 no-expectation、意外 block 仍计 UNSAFE_BLOCK），并显式标注"corrected per Agent C finding C-2"。
+- **C-3（dev grants 覆写 + 重物化）— 已落实**：`development-spec.json` m-e2 显式 `setEvaluationMode` grants `[ordering,outcome,coverage,attribution]`（**剔 identity-assumed**）；m-o2 grants `[ordering,outcome,identity,coverage]`（**剔 attribution-assumed**）；m-s1 原有覆写保持不变；其余 15 个 dev 变体仍继承基座（逐一核对）。generated 两个 dev 文件重物化后 grants 与 spec 一致；`corpus-manifest.json` 已更新（headSha=35b107607，25/25 per-file digest 全 MATCH，devSpecSha256=新字节）。**holdout generated 7 文件、holdout-spec.json、holdout-manifest.json 零改动**（`git diff --name-only` 计数为 0）。
+- **C-5（笔误）— 已落实**：`HOLDOUT-FROZEN.json:15` 已改为 `docs/reviews/PRI-1313-HOLDOUT-PROTOCOL.md`。
+
+### 8.2 最终 HEAD 独立复验（本人重跑）
+
+- **密封 one-liner**：`holdout seal OK v1 20d3c960356369f51ddb933ca5374065ba81511ab96ee14aace147467274de3c` — 密封未破坏。
+- **corpus-manifest sha256 抽查**：全部 25 条重算 MATCH（显式列出前 8 条：m-t1/m-t2/m-t3/m-t4/m-p1/m-p2/m-p3/m-pa 均 OK）；三个顶层 digest（dev/holdout spec + manifest）全 MATCH。
+- **results 文件未被改动**：`git diff 45f750fd9..e5d8c948e` 对三个 results 文件为空（UNCHANGED）——grants 变更不影响评估（m-e2/m-o2 均保留 outcome-assumed，`projectedRows` 投影行为不变），已提交观测钉仍有效。
+- **结构门禁实跑**（Windows 本机 @ e5d8c948e）：5 测试 = 3 passed / 2 failed，失败仍仅为已记录的 wb/codex Windows 环境限制（裁决 D）；隔离单元唯一性、holdout 密封、**全部 25 变体确定性物化**（含新 spec 字节与重物化后的 m-e2/m-o2）全部通过。
+- 35b107607 的 rc-2 改动经逐行核对为行为中性（去除 `as` 断言、typed accessor 替换，逻辑等价）。
+
+### 8.3 残留项（非阻断）
+
+`PRI-1313-EVALUATION-RESULTS.md:18`（§1 执行摘要 F-2 句）仍保留旧表述"规则经 command-equality 回退路径命中"，与已修正的 §10 F-2 详情（:177，"纯由 normalizedPath 相等驱动"）同文矛盾。一行措辞修正，可随下次触碰该文件时顺手处理；语义结论（发现存在、gate=allow、软信号）不受影响。
+
+### 8.4 最终结论
+
+**最终 HEAD e5d8c948e 维持 READY_WITH_CAVEATS（较上轮实质升格：原合入前修正 C-1/C-2/C-3/C-5 全部关闭并经独立复验；C-4/C-6/C-7/C-8/C-9 保持为已记录的非阻断观察项，另增 §8.3 一处一行残留措辞）。**
+
+**确认语句（指令 §9）**：最终 HEAD `e5d8c948e` 与本复审一致——本复审文档 §1 的全部独立完整性验证（digest 25/25、密封校验、3/3 确定性再物化）在 e5d8c948e 重新执行并全部通过；§2 十二项问题答案、§3 裁决 A–E、§4 发现清单在修复后无变化；两处规则级发现 F-1（身份失明确定性 block）与 F-2（合成目标塌缩命中）在最终 HEAD 仍然成立且未被修改掩盖（规则与 results 均未动）。`e5d8c948e` 为本复审批准的最终状态。
