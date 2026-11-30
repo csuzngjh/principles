@@ -17,7 +17,7 @@
  *     `evidence_source_error` (readTrajectoryStore) so the readiness contract
  *     preserves them as storage faults, not Owner evidence faults (§6.2).
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
  *
  * Boundary: this module is I/O. Pure logic (type + validator) lives in
  * `@principles/core/runtime` → `behavior-example-pack.ts`.

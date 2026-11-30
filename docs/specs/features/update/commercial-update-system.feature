@@ -1,7 +1,7 @@
 @update-system
 Feature: 商业级版本更新系统行为契约
 
-  对应 SPEC docs/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md §18。
+  对应 SPEC docs/archive/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md §18。
   覆盖 check / apply / reinstall / refusal / interrupted recovery / rollback /
   version display / history classification 可观察行为（PRI-738 删除未接线的迁移器场景）。
   步骤驱动真实模块（ReleaseManager、事务 journal、恢复器、版本报告），

@@ -412,7 +412,7 @@ export function buildOpenClawRuleInputEnrichment(event: PluginHookBeforeToolCall
  * - buildProductionRuleContext throws → return UNAVAILABLE_RULE_CONTEXT
  *   (structured unavailable so v2 rules see "context unavailable" and allow)
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
  */
 export function buildRuleContextIfEnabled(
   wctx: WorkspaceContext,

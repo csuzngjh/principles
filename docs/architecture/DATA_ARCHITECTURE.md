@@ -12,7 +12,7 @@
 
 发生快照保留旧内容引用，不读最新行改写历史。task_outcomes、旧 effect 字段保留原义。写证据失败不能改变工具决定。敏感正文不得通过复制绕过来源 consent 或更短保留期。
 
-字段、故障和迁移要求见 [Phase 1 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
+字段、故障和迁移要求见 [Phase 1 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
 
 > **状态**: Active（2026-05-15 修订版）
 > **最后更新**: 2026-06-26（P1-5 实现状态标注，与 ADR-0014 MVP-First 对齐）

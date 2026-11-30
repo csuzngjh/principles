@@ -866,7 +866,7 @@ export function getFeedbackMaintainerEmail(workspaceDir: string): string {
 
 /**
  * Channel-side parameters for the feedback submit ladder (§4 / §10 of
- * docs/superpowers/specs/2026-08-17-feedback-last-mile-submit-design.md).
+ * docs/archive/superpowers/specs/2026-08-17-feedback-last-mile-submit-design.md).
  *
  * All values are optional-from-config: an empty string means "key not set or
  * not a string" → the corresponding channel reports unavailable. Presence of

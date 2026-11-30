@@ -1,8 +1,8 @@
 import * as yaml from 'js-yaml';
 import * as path from 'path';
-import { existsSync, readFileSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from 'fs';
 import { homedir as osHomedir } from 'os';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import { errnoCode } from './utils/config-file-io.js';
 import { resolvePdHome } from '@principles/install-layout';
 export const MVP_CHANNELS = ['prompt', 'code_tool_hook', 'defer_archive'] as const;
@@ -679,6 +679,277 @@ export function readEnabledChannelsFromConfigYaml(workspaceDir: string): string[
   }
 
   return enabled;
+}
+
+// ── Installer Pain-automation projection (read-only) ────────────────────────
+//
+// The feature registry in principles-core remains the ONLY authority for
+// runtime defaults and effective flag behavior. This package deliberately has
+// no runtime dependency on the core runtime package (see the packaging-boundary note
+// in tests/j12-fresh-install-defaults.test.ts), so the installer keeps a
+// narrow read-only projection of the three states a first-install operator
+// must understand. It never writes config and never turns an unreadable or
+// malformed config into a guessed ON/OFF value.
+export type PainAutomationConfigStatus = 'read' | 'missing' | 'unreadable' | 'malformed' | 'too_large' | 'validation_unavailable';
+export type PainAutomationFeatureSource = 'registry_default' | 'workspace_override' | 'unavailable';
+
+export interface PainAutomationFeatureProjection {
+  /** null means UNKNOWN/UNAVAILABLE; it is never a disguised false. */
+  readonly enabled: boolean | null;
+  readonly source: PainAutomationFeatureSource;
+}
+
+export interface PainAutomationProjection {
+  readonly scope: 'workspace';
+  readonly workspaceDir: string;
+  readonly configPath: string;
+  readonly configStatus: PainAutomationConfigStatus;
+  readonly signalCollection: PainAutomationFeatureProjection;
+  readonly automaticPainSubmission: PainAutomationFeatureProjection & {
+    readonly nextAction: string;
+  };
+  readonly internalizationAutoConsumer: PainAutomationFeatureProjection & {
+    readonly meaning: string;
+  };
+  readonly notes: readonly string[];
+}
+
+const PAIN_AUTOMATION_CONFIG_MAX_BYTES = 256 * 1024;
+const VALID_FEATURE_CATEGORIES_FOR_PROJECTION = new Set(['core', 'quiet', 'gone', 'legacy_retire']);
+const VALID_FEATURE_SOURCES_FOR_PROJECTION = new Set(['owner', 'system']);
+
+// Mirror of the current registry defaults for exactly the three projected
+// flags (authoritative source: principles-core runtime/feature-flags/
+// feature-flag-contract.ts). This is a display projection, not a second
+// authority: signal_collector=true, automatic_pain_submission=false,
+// internalization_auto_consumer=true.
+const PAIN_AUTOMATION_PROJECTION_DEFAULTS = {
+  signalCollection: { id: 'signal_collector', enabled: true },
+  automaticPainSubmission: { id: 'automatic_pain_submission', enabled: false },
+  internalizationAutoConsumer: { id: 'internalization_auto_consumer', enabled: true },
+} as const;
+
+function isPlainConfigRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function unavailablePainFeature(): PainAutomationFeatureProjection {
+  return { enabled: null, source: 'unavailable' };
+}
+
+function readConfigYamlForPainAutomation(configPath: string):
+  | { readonly status: 'read'; readonly raw: string }
+  | { readonly status: Exclude<PainAutomationConfigStatus, 'read'> } {
+  let fd: number | undefined;
+  try {
+    // Open first and inspect THAT descriptor: a stat(path) followed by
+    // readFile(path) would race replacement of the config file (CodeQL
+    // file-system-race). The size bound and the bytes therefore describe the
+    // same opened file.
+    fd = openSync(configPath, 'r');
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { status: 'unreadable' };
+    if (stat.size > PAIN_AUTOMATION_CONFIG_MAX_BYTES) return { status: 'too_large' };
+    return { status: 'read', raw: readFileSync(fd, 'utf-8') };
+  } catch (error) {
+    return { status: errnoCode(error) === 'ENOENT' ? 'missing' : 'unreadable' };
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* close failure cannot improve the read witness */ }
+    }
+  }
+}
+
+function projectPainFeature(
+  features: Record<string, unknown>,
+  flagId: string,
+  registryDefault: boolean,
+): PainAutomationFeatureProjection {
+  if (!Object.hasOwn(features, flagId)) {
+    return { enabled: registryDefault, source: 'registry_default' };
+  }
+  const raw = features[flagId];
+  if (!isPlainConfigRecord(raw)) return unavailablePainFeature();
+  // Project only a structurally valid feature entry. The runtime remains the
+  // authority; a malformed entry is UNKNOWN here, never a guessed default.
+  const { category, enabled, source } = raw;
+  if (
+    typeof category !== 'string'
+    || !VALID_FEATURE_CATEGORIES_FOR_PROJECTION.has(category)
+    || typeof enabled !== 'boolean'
+    || (source !== undefined && (typeof source !== 'string' || !VALID_FEATURE_SOURCES_FOR_PROJECTION.has(source)))
+  ) {
+    return unavailablePainFeature();
+  }
+  return { enabled, source: 'workspace_override' };
+}
+
+function painAutomationEnableAction(configPath: string): string {
+  return `To authorize automatic Pain submission for this workspace, edit ${configPath}: inside the existing "features:" block set automatic_pain_submission: {category: quiet, enabled: true}, or use the Console feature settings.`;
+}
+
+type RuntimeConfigValidationWitness = 'valid' | 'invalid' | 'unavailable';
+
+/**
+ * Ask the JUST-INSTALLED pd-cli for its runtime-features read. That command
+ * uses the production core validator, so an unrelated malformed feature or
+ * profile cannot be mistaken for effective Pain authorization. The probe is
+ * read-only, bounded, argv-based (no shell), and never prints config content.
+ */
+function readRuntimeConfigValidationWitness(workspaceDir: string): RuntimeConfigValidationWitness {
+  let cliEntry: string;
+  try {
+    cliEntry = path.join(getPdRuntimeDir(), 'pd-cli', 'dist', 'index.js');
+  } catch {
+    return 'unavailable';
+  }
+  if (!existsSync(cliEntry)) return 'unavailable';
+  let result: ReturnType<typeof spawnSync>;
+  try {
+    result = spawnSync(process.execPath, [
+      cliEntry,
+      'runtime', 'features',
+      '--workspace', workspaceDir,
+      '--json',
+    ], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      windowsHide: true,
+      env: { ...process.env, PD_INVOCATION_SOURCE: 'installer' },
+    });
+  } catch {
+    return 'unavailable';
+  }
+  if (result.error !== undefined || typeof result.stdout !== 'string' || result.stdout.trim().length === 0) return 'unavailable';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return 'unavailable';
+  }
+  if (!isPlainConfigRecord(parsed)) return 'unavailable';
+  const { status, source } = parsed;
+  if (status === 'failed' || source === 'malformed') return 'invalid';
+  if ((status === 'ok' || status === 'degraded') && (source === 'user_config' || source === 'defaults')) return 'valid';
+  return 'unavailable';
+}
+
+/**
+ * Read-only installer projection of the workspace Pain-automation switches.
+ *
+ * This intentionally implements only the small feature-entry slice needed for
+ * install output. It is not itself the config authority; install-time callers
+ * can require the installed runtime's read-only full-validation witness before
+ * trusting that slice. Any file-level, validation or projected-entry problem is
+ * reported as unavailable/unknown (`enabled: null`) instead of being mistaken
+ * for the fail-closed runtime default OFF.
+ */
+export function projectPainAutomation(
+  workspaceDir: string,
+  options?: { readonly validateWithInstalledRuntime?: boolean },
+): PainAutomationProjection {
+  const configPath = getConfigYamlPath(workspaceDir);
+  const read = readConfigYamlForPainAutomation(configPath);
+  const unavailable = {
+    signalCollection: unavailablePainFeature(),
+    automaticPainSubmission: {
+      ...unavailablePainFeature(),
+      nextAction: `Inspect or repair ${configPath}; the installer could not determine the workspace automatic Pain submission state. No ON/OFF value was inferred.`,
+    },
+    internalizationAutoConsumer: {
+      ...unavailablePainFeature(),
+      meaning: 'Bounded consumer for ready internalization tasks; independent from Pain submission authorization.',
+    },
+  };
+  const notes: string[] = [
+    'Installer read-only projection; the principles-core feature registry and runtime config loader remain the authority.',
+    'Signal collection, automatic Pain submission, and internalization auto consumption are independent capabilities.',
+    'automatic_pain_submission is a workspace-scoped Owner opt-in; the other two switches do not authorize Pain submission.',
+  ];
+
+  if (read.status !== 'read') {
+    notes.push(`Workspace config status: ${read.status}; no feature state was inferred.`);
+    return {
+      scope: 'workspace',
+      workspaceDir,
+      configPath,
+      configStatus: read.status,
+      ...unavailable,
+      notes,
+    };
+  }
+
+  if (options?.validateWithInstalledRuntime === true) {
+    const witness = readRuntimeConfigValidationWitness(workspaceDir);
+    if (witness !== 'valid') {
+      const status: PainAutomationConfigStatus = witness === 'invalid' ? 'malformed' : 'validation_unavailable';
+      notes.push(witness === 'invalid'
+        ? 'Installed-runtime full config validation rejected this workspace config; no local feature slice was treated as effective authorization.'
+        : 'Installed-runtime full config validation was unavailable; no local feature slice was treated as effective authorization.');
+      return {
+        scope: 'workspace',
+        workspaceDir,
+        configPath,
+        configStatus: status,
+        ...unavailable,
+        notes,
+      };
+    }
+    notes.push('Installed-runtime full config validation accepted this workspace config before projecting feature values.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = yaml.load(read.raw, { schema: yaml.JSON_SCHEMA });
+  } catch {
+    parsed = undefined;
+  }
+  if (!isPlainConfigRecord(parsed) || !isPlainConfigRecord(parsed.features)) {
+    notes.push('Workspace config status: malformed; no feature state was inferred.');
+    return {
+      scope: 'workspace',
+      workspaceDir,
+      configPath,
+      configStatus: 'malformed',
+      ...unavailable,
+      notes,
+    };
+  }
+
+  const { features } = parsed;
+  const automaticPain = projectPainFeature(
+    features,
+    PAIN_AUTOMATION_PROJECTION_DEFAULTS.automaticPainSubmission.id,
+    PAIN_AUTOMATION_PROJECTION_DEFAULTS.automaticPainSubmission.enabled,
+  );
+  return {
+    scope: 'workspace',
+    workspaceDir,
+    configPath,
+    configStatus: 'read',
+    signalCollection: projectPainFeature(
+      features,
+      PAIN_AUTOMATION_PROJECTION_DEFAULTS.signalCollection.id,
+      PAIN_AUTOMATION_PROJECTION_DEFAULTS.signalCollection.enabled,
+    ),
+    automaticPainSubmission: {
+      ...automaticPain,
+      nextAction: automaticPain.enabled === true
+        ? 'Automatic Pain submission is explicitly enabled for this workspace.'
+        : automaticPain.enabled === false
+          ? painAutomationEnableAction(configPath)
+          : `Inspect or repair ${configPath}; the installer could not determine the workspace automatic Pain submission state. No ON/OFF value was inferred.`,
+    },
+    internalizationAutoConsumer: {
+      ...projectPainFeature(
+        features,
+        PAIN_AUTOMATION_PROJECTION_DEFAULTS.internalizationAutoConsumer.id,
+        PAIN_AUTOMATION_PROJECTION_DEFAULTS.internalizationAutoConsumer.enabled,
+      ),
+      meaning: 'Bounded consumer for ready internalization tasks; independent from Pain submission authorization.',
+    },
+    notes,
+  };
 }
 
 /**

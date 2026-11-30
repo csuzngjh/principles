@@ -197,10 +197,15 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'automatic_pain_submission', category: 'quiet', enabled: false, since: '2026-11-20', description: 'B-class automatic Pain submission authorization (SPEC-PD-AGENT-PAIN-INGRESS-001 §9.6). Workspace-scoped Owner opt-in: OFF (default/missing) = automatic_hook signals stay observation-only — no Stage-2 LLM classification for pain routing, no Pain submission, no Diagnostician task, no pending-diagnosis persistence, no auto intake. Deliberately independent from signal_collector (signal detection capability) and internalization_auto_consumer (task execution scheduler): neither is an authorization to submit Pains.' },
   // PRI-419 amendment: internalization auto-consumer full-chain scope.
   // Extends auto-consumer advancement from dreamer-only to the full peer-runner
-  // chain (dreamer→philosopher→scribe→artificer→evaluator) so artifacts reach
-  // validation_status='validated' unattended. rollout_reviewer is deliberately
-  // EXCLUDED — it stays a manual Owner gate before the approval queue
-  // (advanced via `pd runtime internalization run-once --runner rollout_reviewer`).
+  // chain (dreamer→philosopher→scribe→artificer→evaluator→rollout_reviewer)
+  // so artifacts reach validation_status='validated' and the rollout review
+  // completes unattended. rollout_reviewer is INCLUDED in the full-chain scan
+  // scope: it is an AI review stage, not a human gate — its approve_rollout
+  // output only dispatches a recommendation, which the ActivationDispatcher
+  // routes into the Owner approval queue (PRI-811 Phase B); the human gate is
+  // the approval queue (Console), never this runner. Manual advancement via
+  // `pd runtime internalization run-once --runner rollout_reviewer` is explicit
+  // operator execution and stays available regardless of this flag.
   // Maintainer-approved MVP-Core (2026-08-12): default ON. Roll back = set
   // enabled: false in .pd/config.yaml → auto-consumer reverts to dreamer-only
   // (DEFAULT_CONSUMER_RUNNER_KINDS). The scope sets are independent: see
@@ -288,12 +293,12 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // PRI-465: Intent Engineering MVP — default off; quiet flag.
   { id: 'intent_engineering', category: 'quiet', enabled: false, since: '2026-06-25', description: 'INTENT.md-grounded constructive friction and Stage-A intent tension diagnosis (PRI-465). Default off; flag-off = no INTENT read, no prompt injection, no intentTension.' },
   // PRI-479: RuleContext v2 — foundation flag for the rule-code context vision
-  // (spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md).
+  // (spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md).
   // PRI-780 (2026-09-13): graduated to default-ON — Runtime Governance Context
   // is the default governance path (ADR 2026-06-28 amendment). Category stays
   // quiet so an explicit `enabled: false` in .pd/config.yaml remains the
   // migration-period kill switch (context absent; v2 generation refused).
-  { id: 'rulecode_context_v2', category: 'quiet', enabled: true, since: '2026-06-27', description: 'RuleContext v2 — runtime governance context. Default ON since 2026-09-13 (PRI-479 foundation, PRI-780 convergence); explicit config disable = migration kill switch. See ADR 2026-06-28 amendment and docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md' },
+  { id: 'rulecode_context_v2', category: 'quiet', enabled: true, since: '2026-06-27', description: 'RuleContext v2 — runtime governance context. Default ON since 2026-09-13 (PRI-479 foundation, PRI-780 convergence); explicit config disable = migration kill switch. See ADR 2026-06-28 amendment and docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md' },
   // Task 7: Failed tasks observability — list/view failed pipeline tasks.
   // Unsolicited new code defaults to MVP-Quiet (ADR-0014 §2.5). Default-on so
   // operators can list failed tasks out of the box; disable via .pd/config.yaml:

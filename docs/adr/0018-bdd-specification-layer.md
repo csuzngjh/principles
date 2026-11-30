@@ -7,7 +7,7 @@
 
 ## 1. Context
 
-PD 项目当前测试体系存在三类痛点(详见 [BDD spec §1](../superpowers/specs/2026-06-30-bdd-specification-layer-design.md#1-问题定义)):
+PD 项目当前测试体系存在三类痛点(详见 [BDD spec §1](../archive/superpowers/specs/2026-06-30-bdd-specification-layer-design.md#1-问题定义)):
 
 1. **Owner 看不懂验收标准**——测试代码只有开发者读得懂,Owner(中文非技术用户)无法独立审阅"系统应该怎样行为"。
 2. **AI 助手跨 session 反复犯同类错误**——没有行为契约护栏,每个 session 都从零理解 PD 的用户旅程约束。
@@ -63,6 +63,6 @@ PD 项目当前测试体系存在三类痛点(详见 [BDD spec §1](../superpowe
 
 ## 5. References
 
-- [BDD spec](../superpowers/specs/2026-06-30-bdd-specification-layer-design.md)
+- [BDD spec](../archive/superpowers/specs/2026-06-30-bdd-specification-layer-design.md)
 - [ERROR_PATTERN_INDEX EP-09 (Test Reality Gap)](../process/error-management/ERROR_PATTERN_INDEX.md) — ERR-025 / ERR-088
 - [ADR-0014 MVP-First](0014-mvp-first-strategy-and-product-pivot.md)

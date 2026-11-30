@@ -775,6 +775,18 @@
     },
     {
       "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "computeConservativeBehaviorFacts",
+      "kind": "value",
+      "addedIn": "PRI-1324",
+      "expiresAt": "2027-11-30",
+      "consumers": [
+        "packages/host-runtime/src/behavior-history.ts"
+      ],
+      "whyNotInternal": "History-completeness degradation is part of the shared RuleContext evidence semantics consumed across the core/host-runtime boundary; keeping it host-local already produced replay and production drift.",
+      "alternativeConsidered": "Keeping separate host-runtime and recovery-probe copies was rejected because the epistemic degradation rule must have one owner; widening the runtime barrel was rejected in favor of this narrow subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
       "symbol": "RuleCallIdentityRelation",
       "kind": "type",
       "addedIn": "PRI-1324",

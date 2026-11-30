@@ -307,6 +307,38 @@ function persistPreLockRefusalStatus(args: {
   return writeServiceRunStatus(args.identity.pdHome, status);
 }
 
+export type ManagedExecutionHealth =
+  | 'successful'
+  | 'waiting_for_host_binding'
+  | 'not_managed_skip'
+  | 'failed';
+
+/**
+ * Shared outcome classification for managed-run status, operator recovery
+ * text and the run-once exit code. `admission` only says whether a worker
+ * adapter was entered; it is NOT a health verdict. In particular, timeout
+ * budget exhaustion and adapter throws are truthful skips of that adapter
+ * attempt but failed dispatches, while unmanaged workspaces are by-design
+ * non-executions and a hostless service-owned workspace is a normal waiting
+ * state.
+ */
+export function classifyManagedExecutionHealth(record: ManagedExecutionRecord): ManagedExecutionHealth {
+  if (record.workspaceState === 'waiting_for_host_binding') return 'waiting_for_host_binding';
+  if (record.admission === 'executed') {
+    return record.workspaceState === 'completed' || record.workspaceState === 'paused'
+      ? 'successful'
+      : 'failed';
+  }
+  if (record.skipReason !== undefined && record.skipReason.startsWith('workspace_not_service_host_owned:')) {
+    return 'not_managed_skip';
+  }
+  return 'failed';
+}
+
+export function isManagedExecutionFailure(record: ManagedExecutionRecord): boolean {
+  return classifyManagedExecutionHealth(record) === 'failed';
+}
+
 function managedNextAction(executions: readonly ManagedExecutionRecord[], empty: boolean): string {
   if (empty) {
     return 'No workspace is currently owned by the Service Host (service_host_owned). This is a legal empty managed run — no Worker started and nothing was consumed. Provision workspaces with the PD installer; unprovisioned workspaces simply do not consume.';
@@ -327,9 +359,9 @@ function managedNextAction(executions: readonly ManagedExecutionRecord[], empty:
   if (notAuthorized.length > 0) {
     parts.push(`Refused ${notAuthorized.length} service_host_owned workspace(s) whose discovery verdict is not authorized (${notAuthorized.map((e) => e.skipReason).join('; ')}). Fix the workspace registration/on-disk state before the next cycle; other workspaces were unaffected.`);
   }
-  const unhealthy = executions.filter((e) => e.admission === 'executed' && (e.workspaceState === 'failed' || e.workspaceState === 'degraded' || e.workspaceState === 'unavailable'));
+  const unhealthy = executions.filter(isManagedExecutionFailure);
   if (unhealthy.length > 0) {
-    parts.push(`${unhealthy.length} unhealthy workspace execution(s); inspect each execution's reason and nextAction. Pending tasks are not lost — the next trigger retries from persisted task/lease state.`);
+    parts.push(`${unhealthy.length} failed workspace dispatch/execution record(s); inspect each execution's reason and nextAction. Pending tasks are not lost — the next trigger retries from persisted task/lease state.`);
   }
   return parts.length > 0
     ? `Managed run completed. ${parts.join(' ')}`
@@ -436,7 +468,6 @@ async function completeManagedRun(identity: InstallIdentity, context: {
   const previousProgress = readPreviousProgress(identity.pdHome);
   const executions: ManagedExecutionRecord[] = [];
   const isAborted = (): boolean => options.signal?.aborted === true;
-  let executedAny = false;
 
   for (const entry of discovery.workspaces) {
     if (isAborted()) break;
@@ -512,12 +543,11 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       for (const { hostKind, outcome } of dispatch.entries) {
         if (outcome.kind === 'unsupported') continue;
         supportedAny = true;
-        executedAny = true;
         if (outcome.kind === 'budget_exhausted') {
           executions.push({
             canonicalDir: entry.canonicalDir,
             hostKind,
-            admission: 'executed',
+            admission: 'skipped',
             skipReason: 'workspace_timeout_budget_exhausted',
             skipNextAction: 'The per-workspace timeout budget was consumed by an earlier adapter cycle on this workspace; the next trigger retries from persisted task/lease state.',
             workspaceState: 'failed',
@@ -530,7 +560,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
           executions.push({
             canonicalDir: entry.canonicalDir,
             hostKind,
-            admission: 'executed',
+            admission: 'skipped',
             skipReason: `adapter_threw:${outcome.sanitizedMessage}`,
             skipNextAction: 'The Worker Adapter threw before returning a structured result; the next trigger retries from persisted task/lease state.',
             workspaceState: 'failed',
@@ -551,7 +581,6 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       }
       if (!supportedAny) {
         if (isAborted()) break;
-        executedAny = true; // the workspace WAS admitted; the adapter binding is the problem
         // PRI-1278 Phase 5: a Service-Host-only workspace has NO host binding
         // at all — that is a truthful WAITING state, not a failure. A
         // workspace that HAS claims but no adapter still supports it is a
@@ -560,7 +589,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
         executions.push({
           canonicalDir: entry.canonicalDir,
           hostKind: null,
-          admission: 'executed',
+          admission: 'skipped',
           skipReason: `no_adapter_supports_workspace:${MANAGED_WORKER_HOST_KINDS.join('|')}`,
           skipNextAction: waitingForBinding
             ? 'This service_host_owned workspace has no host binding yet (Service-Host-only install). Install a host adapter and bind the workspace; the scheduler will dispatch it once a binding exists.'
@@ -606,7 +635,12 @@ async function completeManagedRun(identity: InstallIdentity, context: {
     }
   }
 
-  const empty = !executedAny;
+  // Legal empty means there was genuinely nothing for the Service Host to
+  // consume: zero execution rows, or only by-design non-managed skips. An
+  // admitted workspace that never reached an adapter (authorization failure,
+  // owner conflict, hostless wait) is still managed-run evidence and must not
+  // be summarized as an empty run.
+  const empty = executions.every((record) => classifyManagedExecutionHealth(record) === 'not_managed_skip');
   const status = buildManagedStatus({
     identity,
     runId: context.runId,

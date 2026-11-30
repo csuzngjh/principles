@@ -20,7 +20,7 @@ RuleHost 是 PD（Principles Disciple）`code_tool_hook` 激活通道的运行�
 - **四通道激活与回滚**：如何查看、promote、停用激活
 - **Shadow mode 与人审流程**：shadow → live 的转换路径
 
-**不在本 runbook 范围**：`prompt` / `defer_archive` 通道的内部实现（低风险自动通道，无需 owner 介入）、`skill` / `model_training` 通道（MVP 未落地）。
+**不在本 runbook 范围**：`prompt` / `defer_archive` 通道的内部实现（低风险通道，不经过 RuleHost；激活同样须经 owner 审批队列，见第 3 节）、`skill` / `model_training` 通道（MVP 未落地）。
 
 **种子用户 release smoke / 首次开启 `rulecode_context_v2` / BehaviorExamplePack 准备 / seed-MVP verification matrix**：见 [`rulehost-seed-mvp-playbook.md`](./rulehost-seed-mvp-playbook.md)。本 runbook 是日常运维参考；playbook 是 release 前一次性 smoke gate。
 
@@ -65,12 +65,12 @@ gate.ts: 根据决策阻断 / 要求人审 / 放行
 
 | 通道 | 实现入口 | 风险等级 | Owner 介入点 |
 |---|---|---|---|
-| `prompt` | `low-risk-writers.ts` `PromptWriter` | 低（自动） | 无需介入；`pd activation list --channel prompt` 可查看 |
-| `defer_archive` | `low-risk-writers.ts` `DeferArchiveWriter` | 低（自动） | 无需介入；`pd activation list`（不带 `--channel`）可查看，含 defer_archive |
+| `prompt` | `low-risk-writers.ts` `PromptWriter` | 低 | 在审批队列批准激活推荐后生效；`pd activation list --channel prompt` 可查看 |
+| `defer_archive` | `low-risk-writers.ts` `DeferArchiveWriter` | 低 | 在审批队列批准激活推荐后生效；`pd activation list`（不带 `--channel`）可查看，含 defer_archive |
 | `code_tool_hook` | `writers/rule-host-writer.ts` `RuleHostWriter` | **高（强制人审 + shadow）** | **本 runbook 主要对象** |
 | `RuleHost`（运行时执行器） | `openclaw-plugin/src/core/rule-host.ts` | — | 加载并执行 active impl |
 
-`LOW_RISK_CHANNELS = ['prompt', 'defer_archive']`（`activation-types.ts:7`）。这两个通道自动生效，不经过 RuleHost，owner 通常无需干预。`code_tool_hook` 通道的激活必须经过人审 + shadow mode，最终由 RuleHost 在运行时执行。
+`LOW_RISK_CHANNELS = ['prompt', 'defer_archive']`（`activation-types.ts`）现在只是风险分级：自 PRI-811 Phase B（2026-09-19）起，这两个通道的激活推荐同样一律入队 owner 审批，不再自动生效——但它们不经过 RuleHost，获批后直接写 Ledger。`code_tool_hook` 通道的激活必须经过人审 + shadow mode，最终由 RuleHost 在运行时执行。
 
 ---
 

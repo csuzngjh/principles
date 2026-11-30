@@ -379,8 +379,12 @@ export function loadSpecFile(dataset: string): SpecFile {
   return JSON.parse(fs.readFileSync(resolveInsideDir(SPEC_DIR, fileName), 'utf8'));
 }
 
+export function sha256FileHex(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(resolveInsideDir(path.dirname(filePath), path.basename(filePath)))).digest('hex');
+}
+
 export function sha256File(filePath: string): string {
-  return `sha256:${createHash('sha256').update(fs.readFileSync(resolveInsideDir(path.dirname(filePath), path.basename(filePath)))).digest('hex')}`;
+  return `sha256:${sha256FileHex(filePath)}`;
 }
 
 /**

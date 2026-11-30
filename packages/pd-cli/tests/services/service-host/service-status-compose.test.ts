@@ -193,7 +193,16 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
       schemaVersion: 'pd.service-run-status.v1',
       runId: 'run-42', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
       startedAt: '2026-11-22T00:00:00.000Z', completedAt: '2026-11-22T00:00:05.000Z', durationMs: 5000,
-      managed: { triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok', executions: [] },
+      managed: {
+        triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok',
+        executions: [{
+          canonicalDir: 'C:\\ws\\waiting', hostKind: null, admission: 'skipped',
+          skipReason: 'no_adapter_supports_workspace:codex|workbuddy',
+          skipNextAction: 'Install a host adapter and bind the workspace.',
+          workspaceState: 'waiting_for_host_binding', lastProgressAt: null, lastProgressSource: null,
+          execution: { sensitivePayload: 'must-not-be-copied' },
+        }],
+      },
       nextAction: 'Managed run complete.',
     }), 'utf8');
     writeFileSync(path.join(pdDir, 'service', 'shadow-progress.json'), JSON.stringify({
@@ -208,6 +217,13 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(result.status.lastRun?.mode).toBe('managed');
     expect(result.status.lastRun?.triggerSource).toBe('scheduler');
     expect(result.status.lastRunRead).toBe('ok');
+    expect(result.status.lastRun?.managed?.executions).toHaveLength(1);
+    expect(result.status.lastRun?.managed?.executions[0]).toMatchObject({
+      admission: 'skipped',
+      skipReason: 'no_adapter_supports_workspace:codex|workbuddy',
+      workspaceState: 'waiting_for_host_binding',
+    });
+    expect(JSON.stringify(result.status.lastRun?.managed)).not.toContain('sensitivePayload');
     expect(result.status.lastProgressAt).toBe('2026-11-22T00:00:04.000Z');
     expect(result.status.degradedReasons).toHaveLength(0);
   });
@@ -233,6 +249,7 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(result.status.lastRun?.outcome).toBe('refused');
     expect(result.status.lastRun?.reason).toBe('service_run_lock_corrupt:test');
     expect(result.status.lastRun?.nextAction).toBe('Inspect the run lock by hand.');
+    expect(result.status.nextAction).toContain('Inspect the run lock by hand.');
   });
 
   it('status never mutates business data: the manifest stays byte-identical through the composer', async () => {
