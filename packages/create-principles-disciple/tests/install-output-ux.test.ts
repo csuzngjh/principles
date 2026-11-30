@@ -402,6 +402,21 @@ describe('toInstallJsonOutput installation UX projections', () => {
     expect(byWorkspace.find((entry) => entry.workspaceDir === refreshedWorkspace)?.automaticPainSubmission.enabled).toBe(true);
   });
 
+  it('keeps the primary Pain projection on the selected host workspace when a refresh also covers the operator workspace', () => {
+    const workspaceDir = tempWorkspace();
+    const codexWorkspace = tempWorkspace();
+    writeFreshConfig(workspaceDir);
+    writeFreshConfig(codexWorkspace);
+
+    const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {
+      hostResults: [{ success: true, hostId: 'codex', workspaceDir: codexWorkspace, configAction: 'updated', nextAction: 'verify' }],
+      hostRefreshResults: [{ success: true, hostId: 'openclaw', workspaceDir, configAction: 'updated', nextAction: 'verify' }],
+    }), { operatorWorkspaceDir: workspaceDir });
+
+    expect((output.painAutomation as PainAutomationProjection).workspaceDir).toBe(codexWorkspace);
+    expect((output.painAutomationByWorkspace as PainAutomationProjection[]).map((entry) => entry.workspaceDir)).toEqual([codexWorkspace, workspaceDir]);
+  });
+
   it('omits the additive runtime-use projections when the install is not committed/runtime-usable', () => {
     const workspaceDir = tempWorkspace();
     const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {

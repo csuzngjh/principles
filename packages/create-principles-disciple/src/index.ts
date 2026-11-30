@@ -146,8 +146,10 @@ export function toInstallJsonOutput(
       }))
     : [];
   const operatorPainWorkspace = painAutomationWorkspaceDir(result, options.operatorWorkspaceDir);
+  const selectedHostPainWorkspace = result.hostResults?.find((host) => host.workspaceDir !== undefined)?.workspaceDir;
+  const primaryPainWorkspace = selectedHostPainWorkspace ?? operatorPainWorkspace;
   const painAutomation = runtimeUsable
-    ? painAutomationProjections.find((projection) => path.resolve(projection.workspaceDir) === path.resolve(operatorPainWorkspace))
+    ? painAutomationProjections.find((projection) => path.resolve(projection.workspaceDir) === path.resolve(primaryPainWorkspace))
       ?? painAutomationProjections[0]
     : undefined;
   const painAutomationByWorkspace = runtimeUsable && painAutomationProjections.length > 1

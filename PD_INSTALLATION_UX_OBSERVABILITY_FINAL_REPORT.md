@@ -233,7 +233,7 @@ runs(24h):  attempted=0 succeeded=0 failed=0 active=0
 
 已通过：
 
-- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 68 passed，3 skipped；其中 `install-output-ux` 17 passed，覆盖 runtime full-config validation rejected/valid/unavailable、divergent workspace projection、host=none binding evidence。
+- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 69 passed，3 skipped；其中 `install-output-ux` 18 passed，覆盖 runtime full-config validation rejected/valid/unavailable、divergent workspace projection、host=none binding evidence。
 - create installer 相关回归：51 passed（由 P2 实现代理执行）；WorkBuddy engine-install regression确认成功结果返回实际 governance workspace。
 - `packages/pd-cli` service-host/observability focused tests：50 passed（`execution-observability` 22、`managed-run` 15、`service-status-observability` 5、`service-status-compose` 8）。
 - `service-command` 真实命令处理器内新增的 hostless-waiting exit 0 与 service-owned admission failure exit 1 回归均通过；该文件内既有的 built-CLI subprocess 用例在本 WSL `/mnt/d` 环境中超时，不能作为本地负证据，CI Linux `Test pd-cli` 仍是端到端仲裁。
