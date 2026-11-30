@@ -924,6 +924,7 @@ serviceCmd
   .option('--trigger <source>', 'Self-declared trigger source for the status record: manual | scheduler | installer (default manual; a REPORTED flag, not verified OS evidence; login vs periodic is not distinguishable)')
   .option('--pd-home <dir>', 'Trusted PD home injection (used by the scheduler registration and the installer)')
   .option('--timeout-ms <ms>', 'Per-workspace bounded execution time in ms (default 2700000, minimum 1000)')
+  .option('--scheduler-quiet', 'OS scheduler transport mode: suppress console output and exit deterministically after the authoritative status write', false)
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     const { handleServiceRunOnce } = await import('./commands/service-run-once.js');
@@ -938,6 +939,7 @@ serviceCmd
       // The RAW string reaches the handler for full-value validation — a
       // partial parse must never silently mis-bound a real worker.
       ...(typeof opts.timeoutMs === 'string' ? { timeoutMsRaw: opts.timeoutMs } : {}),
+      ...(opts.schedulerQuiet === true ? { schedulerQuiet: true } : {}),
       json: opts.json === true,
     });
   });

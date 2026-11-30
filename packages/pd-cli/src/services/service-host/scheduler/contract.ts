@@ -10,9 +10,11 @@
  *   <nodePath> <cliEntry> service run-once --json --trigger scheduler
  *              --pd-home <canonical pdHome>
  *
- * Platform implementations (Windows Task Scheduler / macOS LaunchAgent /
- * Linux systemd --user) all expose the SAME five operations through this
- * contract — the CLI never keeps three parallel lifecycle logic sets.
+ * Windows adds `--scheduler-quiet` because its registration runs through an
+ * interactive-console-capable node.exe process; stdout is not part of the OS
+ * scheduler contract there. Platform implementations (Windows Task Scheduler /
+ * macOS LaunchAgent / Linux systemd --user) all expose the SAME five operations
+ * through this contract — the CLI never keeps three parallel lifecycle logic sets.
  *
  * Security invariants (SPEC §10, task §8):
  *  - runs as the current OS user only; no elevation, no system-level service;
@@ -115,19 +117,28 @@ export function schedulerIdentityFor(pdHome: string): SchedulerIdentity {
   };
 }
 
+export interface SchedulerInvocationOptions {
+  /** Windows scheduler registrations use the console-independent batch entry. */
+  readonly schedulerQuiet?: boolean;
+}
+
 /**
  * The exact managed-run invocation arguments registered with the OS. Kept in
- * ONE place so every platform registers the identical command line. NOTE:
- * `--pd-home` carries the trusted HOME root (registration.homeDir), matching
- * the CLI flag's semantics (the CLI derives `<home>/.pd` itself).
+ * ONE place so platform argument order cannot drift. NOTE: `--pd-home` carries
+ * the trusted HOME root (registration.homeDir), matching the CLI flag's
+ * semantics (the CLI derives `<home>/.pd` itself).
  */
-export function schedulerInvocationArgs(registration: SchedulerRegistration): readonly string[] {
+export function schedulerInvocationArgs(
+  registration: SchedulerRegistration,
+  options: SchedulerInvocationOptions = {},
+): readonly string[] {
   return [
     registration.cliEntry,
     'service',
     'run-once',
     '--json',
     '--trigger', 'scheduler',
+    ...(options.schedulerQuiet === true ? ['--scheduler-quiet'] : []),
     '--pd-home', registration.homeDir,
   ];
 }

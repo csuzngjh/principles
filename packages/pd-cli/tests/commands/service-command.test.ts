@@ -4,12 +4,14 @@
  * Commander program object, not a hand-copied parser: managed and dry-run
  * modes remain, while shadow and ownership-transition commands are absent.
  */
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Command, Option } from 'commander';
 import { buildPdProgram } from '../../src/program.js';
+import { getBuiltPdCliPath } from '../helpers/pd-cli-path.js';
 
 let pinnedHomedir: string | undefined;
 vi.mock('node:os', async (importOriginal) => {
@@ -106,7 +108,7 @@ describe('registration (cli-7: the shipped program object)', () => {
   it('run-once keeps managed/dry-run inputs and exposes no shadow-mode inputs', () => {
     const runOnce = findServiceRunOnce();
     const names = runOnce.options.map((option: Option) => option.long);
-    expect(names).toEqual(expect.arrayContaining(['--dry-run', '--trigger', '--pd-home', '--timeout-ms', '--json']));
+    expect(names).toEqual(expect.arrayContaining(['--dry-run', '--trigger', '--pd-home', '--timeout-ms', '--scheduler-quiet', '--json']));
     expect(names).not.toContain('--shadow');
     expect(names).not.toContain('--workspace');
     expect(names).not.toContain('--host');
@@ -153,6 +155,62 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(parsed.managed?.executions?.[0]?.skipReason).toBe('workspace_not_service_host_owned:handover_preparing');
     expect(parsed.managed?.executions?.[0]?.skipNextAction).toContain('installer/provisioning repair');
     expect(process.exitCode).toBe(0);
+  });
+
+  it('scheduler-quiet suppresses console JSON and terminates through the explicit scheduler exit boundary', async () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+    pinnedHomedir = home;
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${code}`);
+    });
+    try {
+      await expect(findServiceRunOnce().parseAsync(['--json', '--trigger', 'scheduler', '--scheduler-quiet'], { from: 'user' }))
+        .rejects.toThrow('exit:0');
+      expect(logSpy, 'scheduler quiet must not write the machine result to interactive stdout').not.toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      logSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('built CLI subprocess emits no console output in scheduler-quiet mode and still writes the authoritative status', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--json',
+      '--trigger', 'scheduler',
+      '--scheduler-quiet',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+    const statusPath = path.join(home, '.pd', 'service', 'run-once-status.json');
+    expect(existsSync(statusPath)).toBe(true);
+    const status = JSON.parse(readFileSync(statusPath, 'utf8')) as {
+      schemaVersion?: string;
+      outcome?: string;
+      triggerSource?: string;
+      managed?: { emptyReason?: string };
+    };
+    expect(status).toMatchObject({
+      schemaVersion: 'pd.service-run-status.v1',
+      outcome: 'completed',
+      triggerSource: 'scheduler',
+    });
+    expect(status.managed?.emptyReason).toBe('no_service_host_owned_workspaces');
   });
 
   it('an invalid trigger is refused fail-closed', async () => {

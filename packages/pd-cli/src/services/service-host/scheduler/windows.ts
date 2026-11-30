@@ -179,7 +179,7 @@ export function formatWindowsStartBoundary(epochMs: number, offsetMinutesEast: n
 
 /** The Arguments element: EVERY argument is serialized independently per the Win32 argv rules. */
 function schedulerArgumentsString(registration: SchedulerRegistration): string {
-  return windowsSerializeCommandLine(schedulerInvocationArgs(registration));
+  return windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
 }
 
 export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Date = new Date(), enabled = false): string {
@@ -523,9 +523,11 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
       return { ours: false, conflict: 'external', detail: `unparsable_exec:${missing}` };
     }
     const execArgv = [command, ...windowsParseCommandLine(argsText)];
-    const expectedArgv = [registration.nodePath, ...schedulerInvocationArgs(registration)];
-    const execMatches = execArgv.length === expectedArgv.length
-      && execArgv.every((token, index) => token.toLowerCase() === expectedArgv[index]?.toLowerCase());
+    const expectedArgv = [registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })];
+    const legacyArgv = [registration.nodePath, ...schedulerInvocationArgs(registration)];
+    const argvMatches = (expected: readonly string[]) => execArgv.length === expected.length
+      && execArgv.every((token, index) => token.toLowerCase() === expected[index]?.toLowerCase());
+    const execMatches = argvMatches(expectedArgv) || argvMatches(legacyArgv);
     const workDirMatches = workDir.toLowerCase() === registration.pdHome.toLowerCase();
     // The task must declare exactly ONE non-empty interactive user
     // principal on its logon trigger — zero or several inside the

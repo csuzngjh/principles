@@ -56,6 +56,7 @@ export interface ServiceRunOnceArgs {
    */
   readonly signal?: AbortSignal;
   readonly json: boolean;
+  readonly schedulerQuiet?: boolean;
 }
 
 /** Node timers support 2^31-1 ms; above that setTimeout overflows to ~1ms. */
@@ -162,6 +163,17 @@ export function wireTerminalAbortSignals(controller: AbortController): () => voi
   };
 }
 
+function emitRunOnceJson(args: ServiceRunOnceArgs, output: JsonOutput, pretty = false): void {
+  if (args.schedulerQuiet === true) return;
+  console.log(pretty ? JSON.stringify(output, null, 2) : JSON.stringify(output));
+}
+
+function exitSchedulerQuietProcess(args: ServiceRunOnceArgs, code: number): void {
+  if (args.schedulerQuiet !== true) return;
+  process.exit(code);
+  return;
+}
+
 /** Render one refusal for humans. */
 function printHumanRefusal(reason: string, nextAction: string): void {
   console.error(`pd service run-once refused: ${reason}`);
@@ -212,11 +224,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     const nextAction = 'Use --trigger manual, --trigger scheduler or --trigger installer. Login vs periodic is deliberately not distinguishable — PD never fabricates a finer trigger source than it can prove.';
     if (args.json) {
       const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason, nextAction };
-      console.log(JSON.stringify(output));
+      emitRunOnceJson(args, output);
     } else {
       printHumanRefusal(reason, nextAction);
     }
     process.exitCode = 1;
+    exitSchedulerQuietProcess(args, 1);
     return;
   }
 
@@ -229,11 +242,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     if (!timeout.ok) {
       if (args.json) {
         const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason: timeout.reason, nextAction: timeout.nextAction };
-        console.log(JSON.stringify(output));
+        emitRunOnceJson(args, output);
       } else {
         printHumanRefusal(timeout.reason, timeout.nextAction);
       }
       process.exitCode = 1;
+      exitSchedulerQuietProcess(args, 1);
       return;
     }
 
@@ -269,7 +283,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
           nextAction: result.nextAction,
           ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
         };
-        console.log(JSON.stringify(output));
+        emitRunOnceJson(args, output);
       } else {
         printHumanRefusal(result.reason, result.nextAction);
         if (result.statusWrite !== undefined && !result.statusWrite.ok) {
@@ -277,6 +291,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         }
       }
       process.exitCode = 1;
+      exitSchedulerQuietProcess(args, 1);
       return;
     }
 
@@ -290,7 +305,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
           reason: result.reason,
           nextAction: result.nextAction,
         };
-        console.log(JSON.stringify(output));
+        emitRunOnceJson(args, output);
       } else {
         console.log(`pd service run-once (managed): already running (lock held).`);
         console.log(`  holder: ${result.holderBodyHash}`);
@@ -298,6 +313,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       }
       // Overlap convergence worked as designed (AC-08) — not an error.
       process.exitCode = 0;
+      exitSchedulerQuietProcess(args, 0);
       return;
     }
 
@@ -324,7 +340,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         nextAction: result.status.nextAction,
         ...(result.statusWrite.ok ? { statusPath: result.statusWrite.path } : {}),
       };
-      console.log(JSON.stringify(output, null, 2));
+      emitRunOnceJson(args, output, true);
     } else {
       printHumanManaged(result);
     }
@@ -339,7 +355,9 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       || e.workspaceState === 'paused'
       || e.workspaceState === 'waiting_for_host_binding');
     const statusFailed = !result.statusWrite.ok;
-    process.exitCode = !statusFailed && allHealthy ? 0 : 1;
+    const managedExitCode = !statusFailed && allHealthy ? 0 : 1;
+    process.exitCode = managedExitCode;
+    exitSchedulerQuietProcess(args, managedExitCode);
     return;
   }
 
@@ -359,7 +377,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         nextAction: result.nextAction,
         ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
       };
-      console.log(JSON.stringify(output));
+      emitRunOnceJson(args, output);
     } else {
       printHumanRefusal(result.reason, result.nextAction);
       if (result.statusWrite !== undefined && !result.statusWrite.ok) {
@@ -380,7 +398,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         reason: result.reason,
         nextAction: result.nextAction,
       };
-      console.log(JSON.stringify(output));
+      emitRunOnceJson(args, output);
     } else {
       console.log(`pd service run-once: already running (lock held).`);
       console.log(`  holder: ${result.holderBodyHash}`);
@@ -412,7 +430,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       nextAction: result.status.nextAction,
       ...(result.statusWrite.ok ? { statusPath: result.statusWrite.path } : {}),
     };
-    console.log(JSON.stringify(output, null, 2));
+    emitRunOnceJson(args, output, true);
   } else {
     printHumanCompleted(result);
   }
