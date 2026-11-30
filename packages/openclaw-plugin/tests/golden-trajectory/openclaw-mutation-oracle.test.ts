@@ -6,12 +6,13 @@ import { execSync } from 'node:child_process';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 import { buildProductionRuleContext } from '../../src/core/rule-context-assembler.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
-import { deriveAction, insertRowsIntoTrajectoryDb, projectedRows } from '../../../host-runtime/tests/golden-trajectory/harness.js';
+import { deriveAction, insertRowsIntoTrajectoryDb, projectedRows, PROBE_PATH } from '../../../host-runtime/tests/golden-trajectory/harness.js';
 import {
   SPEC_DIR,
   loadSpecFile,
   loadBaseFixtures,
   materializeVariant,
+  sha256File,
 } from '../../../host-runtime/tests/golden-trajectory/mutation-corpus/generator.js';
 import {
   evaluateVariant,
@@ -100,6 +101,7 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
       fs.writeFileSync(OPENCLAW_RESULTS_PATH, JSON.stringify({
         frozenAt: new Date().toISOString(),
         headSha: execSync('git rev-parse HEAD').toString().trim(),
+        probeRulesSha256: sha256File(PROBE_PATH),
         note: 'Observation pins of the REAL evaluator (OpenClaw plugin reader boundary) on the development dataset. NOT desired values.',
         summary,
         results,
@@ -109,6 +111,7 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
     }
     const snapshot = readJsonIfExists(OPENCLAW_RESULTS_PATH);
     expect(snapshot, 'openclaw snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1').toBeTruthy();
+    expect(snapshot.probeRulesSha256).toBe(sha256File(PROBE_PATH));
     expect(snapshot.summary.counts).toEqual(summary.counts);
     expect(pinnedResultProblems(snapshot, results, 'openclaw development')).toEqual([]);
   }, 120_000);

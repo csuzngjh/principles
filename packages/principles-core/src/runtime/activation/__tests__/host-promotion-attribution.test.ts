@@ -633,7 +633,7 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     ["input.context?.facts?.designGate?.revoked === true", 'revoked'],
     ["input.context?.facts?.readCount > 0", 'observed'],
     ["input.context?.facts?.writeCount > 0", 'observed'],
-    ["input.context?.facts?.sameActionBlockCount > 0", 'observed'],
+    ["input.context?.facts?.sameActionBlockCount === null && input.context?.history?.status === 'available'", 'observed'],
     ["input.context?.history?.calls?.length > 0", 'observed'],
     ["input.context?.history?.status === 'available' && input.context.facts.readCount === 0", 'empty'],
     ["input.context?.history?.status === 'unavailable' && input.context?.facts?.designGate?.resolution === 'not_approved'", 'unavailable:not-approved'],
@@ -647,6 +647,15 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'conditional-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
     expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'conditional-blocker' });
     if (!result.ok) expect(result.reason).toContain(scenario);
+  });
+
+  it('never exposes a numeric sameActionBlockCount in recovery probes under current production semantics', () => {
+    const code = `function evaluate(input) {
+      var count = input.context && input.context.facts ? input.context.facts.sameActionBlockCount : null;
+      var blocks = typeof count === 'number';
+      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'numeric block count' : 'neutral' };
+    }`;
+    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'numeric-block-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
   });
 
   it('does not reject a rule that requires both shell history and an exact write-path count when production cannot combine them', () => {

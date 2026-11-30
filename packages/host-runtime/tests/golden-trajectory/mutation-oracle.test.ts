@@ -303,6 +303,7 @@ describe('PRI-1313 development evaluation (Codex/WorkBuddy; OpenClaw variants ru
     }
     const snapshot = readJsonIfExists(DEV_RESULTS_PATH);
     expect(snapshot, 'development snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1 to create it').toBeTruthy();
+    expect(snapshot.probeRulesSha256).toBe(sha256File(PROBE_PATH));
     expect(snapshot.summary.counts).toEqual(summary.counts);
     expect(pinnedResultProblems(snapshot, results, 'development')).toEqual([]);
   }, 120_000);
