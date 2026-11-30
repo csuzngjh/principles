@@ -384,7 +384,7 @@ export interface RuntimeProfileInput {
 export function resolveDefaultModelForProvider(provider: string): string {
   return provider === 'openai' ? 'gpt-4o-mini'
     : provider === 'anthropic' ? 'claude-3-5-haiku-latest'
-    : provider === 'deepseek' ? 'deepseek-chat'
+    : provider === 'deepseek' ? 'deepseek-flash'
     : '';
 }
 
@@ -450,7 +450,7 @@ export function generateConfigYamlContent(
       'pd.default': {
         type: 'pi-ai',
         provider: runtimeProfile?.provider ?? '',
-        model: runtimeProfile?.model ?? '',
+        model: runtimeProfile?.model ?? (runtimeProfile?.provider ? resolveDefaultModelForProvider(runtimeProfile.provider) : ''),
         apiKeyEnv: runtimeProfile?.apiKeyEnv ?? '',
         // Custom endpoint only when collected — an empty baseUrl must not be
         // written (the resolver treats presence as "skip catalog validation").
