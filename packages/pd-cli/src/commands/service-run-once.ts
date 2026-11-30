@@ -56,6 +56,7 @@ export interface ServiceRunOnceArgs {
    */
   readonly signal?: AbortSignal;
   readonly json: boolean;
+  readonly schedulerQuiet?: boolean;
 }
 
 /** Node timers support 2^31-1 ms; above that setTimeout overflows to ~1ms. */
@@ -162,6 +163,17 @@ export function wireTerminalAbortSignals(controller: AbortController): () => voi
   };
 }
 
+function emitRunOnceJson(args: ServiceRunOnceArgs, output: JsonOutput, pretty = false): void {
+  if (args.schedulerQuiet === true) return;
+  console.log(pretty ? JSON.stringify(output, null, 2) : JSON.stringify(output));
+}
+
+function exitSchedulerQuietProcess(args: ServiceRunOnceArgs, code: number): void {
+  if (args.schedulerQuiet !== true) return;
+  process.exit(code);
+  return;
+}
+
 /** Render one refusal for humans. */
 function printHumanRefusal(reason: string, nextAction: string): void {
   console.error(`pd service run-once refused: ${reason}`);
@@ -205,6 +217,16 @@ export function printHumanManaged(result: Extract<ManagedRunResult, { outcome: '
   console.log(`  next:          ${result.status.nextAction}`);
 }
 
+function printHumanRefusalUnlessQuiet(args: ServiceRunOnceArgs, reason: string, nextAction: string): void {
+  if (args.schedulerQuiet === true) return;
+  printHumanRefusal(reason, nextAction);
+}
+
+function printHumanManagedUnlessQuiet(args: ServiceRunOnceArgs, result: Extract<ManagedRunResult, { outcome: 'completed' }>): void {
+  if (args.schedulerQuiet === true) return;
+  printHumanManaged(result);
+}
+
 export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<void> {
   // Invalid --trigger value: fail closed before any mode runs (cli-6).
   if (args.invalidTrigger !== undefined) {
@@ -212,11 +234,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     const nextAction = 'Use --trigger manual, --trigger scheduler or --trigger installer. Login vs periodic is deliberately not distinguishable — PD never fabricates a finer trigger source than it can prove.';
     if (args.json) {
       const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason, nextAction };
-      console.log(JSON.stringify(output));
+      emitRunOnceJson(args, output);
     } else {
-      printHumanRefusal(reason, nextAction);
+      printHumanRefusalUnlessQuiet(args, reason, nextAction);
     }
     process.exitCode = 1;
+    exitSchedulerQuietProcess(args, 1);
     return;
   }
 
@@ -229,11 +252,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     if (!timeout.ok) {
       if (args.json) {
         const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason: timeout.reason, nextAction: timeout.nextAction };
-        console.log(JSON.stringify(output));
+        emitRunOnceJson(args, output);
       } else {
-        printHumanRefusal(timeout.reason, timeout.nextAction);
+        printHumanRefusalUnlessQuiet(args, timeout.reason, timeout.nextAction);
       }
       process.exitCode = 1;
+      exitSchedulerQuietProcess(args, 1);
       return;
     }
 
@@ -248,12 +272,21 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
 
     let result: ManagedRunResult;
     try {
-      result = await runServiceManagedOnce({
-        triggerSource,
-        timeoutMs: timeout.timeoutMs,
-        ...(signal !== undefined ? { signal } : {}),
-        ...(args.pdHome !== undefined ? { trustedHomeDir: args.pdHome } : {}),
-      });
+      try {
+        result = await runServiceManagedOnce({
+          triggerSource,
+          timeoutMs: timeout.timeoutMs,
+          ...(signal !== undefined ? { signal } : {}),
+          ...(args.pdHome !== undefined ? { trustedHomeDir: args.pdHome } : {}),
+        });
+      } catch (error) {
+        if (args.schedulerQuiet === true) {
+          process.exitCode = 1;
+          exitSchedulerQuietProcess(args, 1);
+          return;
+        }
+        throw error;
+      }
     } finally {
       unwireOsSignals?.();
     }
@@ -269,14 +302,15 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
           nextAction: result.nextAction,
           ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
         };
-        console.log(JSON.stringify(output));
+        emitRunOnceJson(args, output);
       } else {
-        printHumanRefusal(result.reason, result.nextAction);
-        if (result.statusWrite !== undefined && !result.statusWrite.ok) {
+        printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
+        if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
           console.error(`  status write FAILED: ${result.statusWrite.reason}`);
         }
       }
       process.exitCode = 1;
+      exitSchedulerQuietProcess(args, 1);
       return;
     }
 
@@ -290,14 +324,15 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
           reason: result.reason,
           nextAction: result.nextAction,
         };
-        console.log(JSON.stringify(output));
-      } else {
+        emitRunOnceJson(args, output);
+      } else if (args.schedulerQuiet !== true) {
         console.log(`pd service run-once (managed): already running (lock held).`);
         console.log(`  holder: ${result.holderBodyHash}`);
         console.log(`  next:   ${result.nextAction}`);
       }
       // Overlap convergence worked as designed (AC-08) — not an error.
       process.exitCode = 0;
+      exitSchedulerQuietProcess(args, 0);
       return;
     }
 
@@ -324,9 +359,9 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         nextAction: result.status.nextAction,
         ...(result.statusWrite.ok ? { statusPath: result.statusWrite.path } : {}),
       };
-      console.log(JSON.stringify(output, null, 2));
+      emitRunOnceJson(args, output, true);
     } else {
-      printHumanManaged(result);
+      printHumanManagedUnlessQuiet(args, result);
     }
     // Exit-code policy: 0 only when the status write succeeded AND every
     // EXECUTED workspace ended completed/paused — or is truthfully WAITING for
@@ -339,7 +374,9 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       || e.workspaceState === 'paused'
       || e.workspaceState === 'waiting_for_host_binding');
     const statusFailed = !result.statusWrite.ok;
-    process.exitCode = !statusFailed && allHealthy ? 0 : 1;
+    const managedExitCode = !statusFailed && allHealthy ? 0 : 1;
+    process.exitCode = managedExitCode;
+    exitSchedulerQuietProcess(args, managedExitCode);
     return;
   }
 
@@ -359,14 +396,15 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         nextAction: result.nextAction,
         ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
       };
-      console.log(JSON.stringify(output));
+      emitRunOnceJson(args, output);
     } else {
-      printHumanRefusal(result.reason, result.nextAction);
-      if (result.statusWrite !== undefined && !result.statusWrite.ok) {
+      printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
+      if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
         console.error(`  status write FAILED: ${result.statusWrite.reason}`);
       }
     }
     process.exitCode = 1;
+    exitSchedulerQuietProcess(args, 1);
     return;
   }
 
@@ -380,14 +418,15 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         reason: result.reason,
         nextAction: result.nextAction,
       };
-      console.log(JSON.stringify(output));
-    } else {
+      emitRunOnceJson(args, output);
+    } else if (args.schedulerQuiet !== true) {
       console.log(`pd service run-once: already running (lock held).`);
       console.log(`  holder: ${result.holderBodyHash}`);
       console.log(`  next:   ${result.nextAction}`);
     }
     // Mutual exclusion worked as designed — a normal outcome (AC-08), not an error.
     process.exitCode = 0;
+    exitSchedulerQuietProcess(args, 0);
     return;
   }
 
@@ -412,13 +451,15 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       nextAction: result.status.nextAction,
       ...(result.statusWrite.ok ? { statusPath: result.statusWrite.path } : {}),
     };
-    console.log(JSON.stringify(output, null, 2));
-  } else {
+    emitRunOnceJson(args, output, true);
+  } else if (args.schedulerQuiet !== true) {
     printHumanCompleted(result);
   }
   // P2-3: a completed run whose operational status could NOT be persisted
   // failed its real contract — the exit code must be non-zero, and the JSON
   // above already carries both the real outcome and the write failure
   // reason. No fake statusPath is emitted (the field is absent).
-  process.exitCode = result.statusWrite.ok ? 0 : 1;
+  const dryRunExitCode = result.statusWrite.ok ? 0 : 1;
+  process.exitCode = dryRunExitCode;
+  exitSchedulerQuietProcess(args, dryRunExitCode);
 }

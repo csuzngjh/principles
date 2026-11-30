@@ -117,6 +117,21 @@ describe('schedulerInvocationArgs', () => {
     // .pd dir would resolve to <home>/.pd/.pd.
     expect(registration.homeDir).not.toBe(registration.pdHome);
   });
+
+  it('adds scheduler-quiet in exactly one position for the Windows batch transport', () => {
+    const registration = makeRegistration();
+    expect(schedulerInvocationArgs(registration, { schedulerQuiet: true })).toEqual([
+      registration.cliEntry,
+      'service',
+      'run-once',
+      '--json',
+      '--trigger',
+      'scheduler',
+      '--scheduler-quiet',
+      '--pd-home',
+      registration.homeDir,
+    ]);
+  });
 });
 
 describe('buildWindowsTaskXml', () => {
@@ -128,10 +143,10 @@ describe('buildWindowsTaskXml', () => {
     // invocation (task §2): parse it back and compare argv, never strings.
     const argsMatch = /<Arguments>([^<]*)<\/Arguments>/.exec(xml);
     expect(argsMatch).not.toBeNull();
-    expect(windowsParseCommandLine(argsMatch?.[1] ?? '')).toEqual(schedulerInvocationArgs(registration));
+    expect(windowsParseCommandLine(argsMatch?.[1] ?? '')).toEqual(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
     // Round-trip: the serializer's own output parses back identically.
-    expect(windowsParseCommandLine(windowsSerializeCommandLine(schedulerInvocationArgs(registration)))).toEqual(
-      schedulerInvocationArgs(registration),
+    expect(windowsParseCommandLine(windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true })))).toEqual(
+      schedulerInvocationArgs(registration, { schedulerQuiet: true }),
     );
     expect(xml).toContain(`<WorkingDirectory>${registration.pdHome}</WorkingDirectory>`);
     expect(xml).toContain(`<Description>PD Service Host managed run-once trigger for pdHome ${registration.pdHome}.`);
