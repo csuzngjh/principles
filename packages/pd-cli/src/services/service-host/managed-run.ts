@@ -189,6 +189,11 @@ function readPreviousProgress(pdHome: string): { at: Map<string, string>; verdic
   return { at, verdict: read.verdict };
 }
 
+function boundedStatusReason(value: string): string {
+  const clean = value.replace(/[^\x20-\x7E]+/g, ' ');
+  return clean.length > 300 ? `${clean.slice(0, 299)}…` : clean;
+}
+
 function buildManagedStatus(args: {
   identity: InstallIdentity;
   runId: string;
@@ -206,8 +211,12 @@ function buildManagedStatus(args: {
   bindingDiagnostics: readonly BindingReadDiagnostic[];
   timeoutMs: number;
   executions: readonly ManagedExecutionRecord[];
-  progressCarryVerdict: ShadowProgressVerdict;
+  progressCarryVerdict: ShadowProgressVerdict | 'not_evaluated';
   emptyReason?: 'no_service_host_owned_workspaces';
+  /** Structured terminal refusal/failure reason (never console-only). */
+  reason?: string;
+  /** True when discovery never ran; empty workspace data is incomplete evidence. */
+  discoveryIncomplete?: boolean;
   nextAction: string;
 }): ServiceRunStatus {
   return {
@@ -240,7 +249,7 @@ function buildManagedStatus(args: {
       counts: args.discovery.counts,
       hostRoots: args.hostRoots,
       incomplete:
-        discoveryIncompleteRoots(args.hostRoots).length > 0 || args.bindingDiagnostics.length > 0,
+        args.discoveryIncomplete === true || discoveryIncompleteRoots(args.hostRoots).length > 0 || args.bindingDiagnostics.length > 0,
     },
     workspaces: args.discovery.workspaces,
     managed: {
@@ -250,8 +259,52 @@ function buildManagedStatus(args: {
       ...(args.emptyReason !== undefined ? { emptyReason: args.emptyReason } : {}),
       executions: args.executions,
     },
+    ...(args.reason !== undefined ? { reason: boundedStatusReason(args.reason) } : {}),
     nextAction: args.nextAction,
   };
+}
+
+/**
+ * Persist a pre-execution lock refusal when the lock itself is corrupt or
+ * the arbitration path is unwritable. This deliberately does NOT run for a
+ * valid `held` lock: the active coordinator owns the status file in that
+ * case. For corrupt/unwritable acquisition there is no verified live owner;
+ * writing this diagnostic is not business execution and never mutates a
+ * workspace, but it prevents quiet scheduler runs from becoming
+ * exit-code-only failures.
+ */
+function persistPreLockRefusalStatus(args: {
+  identity: InstallIdentity;
+  runId: string;
+  startedAt: Date;
+  triggerSource: ServiceRunTriggerSource;
+  timeoutMs: number;
+  reason: string;
+  nextAction: string;
+  listDir: NonNullable<ManagedRunProbes['listDir']>;
+}): { ok: true; path: string } | { ok: false; reason: string; nextAction: string } {
+  const activeRelease = readActiveReleaseFacts(args.identity.activeRecordPath);
+  const manifestRead = readManifest(args.identity);
+  const status = buildManagedStatus({
+    identity: args.identity,
+    runId: args.runId,
+    startedAt: args.startedAt,
+    completedAt: new Date(),
+    outcome: 'refused',
+    triggerSource: args.triggerSource,
+    activeRelease,
+    manifest: manifestSection(manifestRead),
+    discovery: buildEmptyDiscovery(),
+    hostRoots: hostRootReports(args.identity, args.listDir),
+    bindingDiagnostics: [],
+    timeoutMs: args.timeoutMs,
+    executions: [],
+    progressCarryVerdict: 'not_evaluated',
+    reason: args.reason,
+    discoveryIncomplete: true,
+    nextAction: args.nextAction,
+  });
+  return writeServiceRunStatus(args.identity.pdHome, status);
 }
 
 function managedNextAction(executions: readonly ManagedExecutionRecord[], empty: boolean): string {
@@ -330,7 +383,9 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       bindingDiagnostics: [],
       timeoutMs,
       executions: [],
-      progressCarryVerdict: 'missing',
+      progressCarryVerdict: 'not_evaluated',
+      reason: args.reason,
+      discoveryIncomplete: args.discovery === undefined,
       nextAction: args.nextAction,
     });
     return {
@@ -605,6 +660,7 @@ export async function runServiceManagedOnce(options: ManagedRunOptions): Promise
     return { ok: false, outcome: 'refused', runId, reason: identityResult.reason, nextAction: identityResult.nextAction };
   }
   const { identity } = identityResult;
+  const configuredTimeoutMs = Math.max(MIN_MANAGED_WORKSPACE_TIMEOUT_MS, options.timeoutMs ?? DEFAULT_MANAGED_WORKSPACE_TIMEOUT_MS);
 
   const lock = acquireServiceRunLock(identity.pdHome, {
     probes: {
@@ -624,16 +680,29 @@ export async function runServiceManagedOnce(options: ManagedRunOptions): Promise
       };
     }
     const lockPathForMessage = serviceRunLockPath(identity.pdHome);
+    const reason = lock.kind === 'corrupt'
+      ? `service_run_lock_corrupt:${lock.detail}`
+      : `service_run_lock_unwritable:${lock.detail}`;
+    const nextAction = lock.kind === 'corrupt'
+      ? ['Inspect the run lock by hand at', lockPathForMessage, '— a lock this old must stay verifiable before any coordinator may run.'].join(' ')
+      : 'Check the permissions of the PD service directory and retry.';
+    const statusWrite = persistPreLockRefusalStatus({
+      identity,
+      runId,
+      startedAt,
+      triggerSource: options.triggerSource,
+      timeoutMs: configuredTimeoutMs,
+      reason,
+      nextAction,
+      listDir: options.probes?.listDir ?? defaultListDir,
+    });
     return {
       ok: false,
       outcome: 'refused',
       runId,
-      reason: lock.kind === 'corrupt'
-        ? `service_run_lock_corrupt:${lock.detail}`
-        : `service_run_lock_unwritable:${lock.detail}`,
-      nextAction: lock.kind === 'corrupt'
-        ? ['Inspect the run lock by hand at', lockPathForMessage, '— a lock this old must stay verifiable before any coordinator may run.'].join(' ')
-        : 'Check the permissions of the PD service directory and retry.',
+      reason,
+      nextAction,
+      statusWrite,
     };
   }
   const handle: ServiceRunLockHandle = lock.handle;
@@ -687,9 +756,11 @@ export async function runServiceManagedOnce(options: ManagedRunOptions): Promise
           discovery: buildEmptyDiscovery(),
           hostRoots: hostRootReports(identity, options.probes?.listDir ?? defaultListDir),
           bindingDiagnostics: [],
-          timeoutMs: Math.max(MIN_MANAGED_WORKSPACE_TIMEOUT_MS, options.timeoutMs ?? DEFAULT_MANAGED_WORKSPACE_TIMEOUT_MS),
+          timeoutMs: configuredTimeoutMs,
           executions: [],
-          progressCarryVerdict: 'missing',
+          progressCarryVerdict: 'not_evaluated',
+          reason: 'internal_error',
+          discoveryIncomplete: true,
           nextAction: 'The managed run terminated with an internal error before completion — the failure itself is recorded as outcome=failed. Inspect the error and the service directory before the next trigger.',
         }));
       }

@@ -137,8 +137,12 @@ function escapeXml(value: string): string {
  * non-empty LogonTrigger principal — all in XML-escaped form (the real
  * Export-ScheduledTask escapes).
  */
-function oursXml(registration: SchedulerRegistration, triggers = ''): string {
-  const args = windowsSerializeCommandLine(schedulerInvocationArgs(registration));
+function oursXml(
+  registration: SchedulerRegistration,
+  triggers = '',
+  invocationArgs: readonly string[] = schedulerInvocationArgs(registration, { schedulerQuiet: true }),
+): string {
+  const args = windowsSerializeCommandLine(invocationArgs);
   return (
     `<Task><Principals><Principal id="Author"><UserId>${TEST_CURRENT_USER_SID}</UserId>` +
     `<LogonType>InteractiveToken</LogonType></Principal></Principals>` +
@@ -277,6 +281,35 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(fileIo.writeLog[0]?.content).toContain('<Interval>PT2M</Interval>');
   });
 
+  it('install refreshes a pre-scheduler-quiet PD registration instead of classifying it as foreign', async () => {
+    const registration = makeRegistration();
+    const legacyXml = oursXml(
+      registration,
+      '<Repetition><Interval>PT2M</Interval></Repetition>',
+      schedulerInvocationArgs(registration),
+    );
+    const currentXml = oursXml(registration, '<Repetition><Interval>PT2M</Interval></Repetition>');
+    const { runner, calls } = sequentialRunner([
+      psResult({ found: true, state: 'Ready', xml: legacyXml, lastResult: 0 }),
+      psResult({ done: true }),
+      psResult({ found: true, state: 'Ready', xml: currentXml, lastResult: 0 }),
+    ]);
+    const fileIo = new FakeFileIo();
+    const adapter = createWindowsSchedulerAdapter({ runner, fileIo });
+
+    const result = await adapter.install(registration);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.changed).toBe(true);
+    expect(calls.length).toBe(3);
+    expect(scriptAt(calls, 1)).toMatch(/RegisterTask\('[^']+',\s*\$xmlText,\s*4,/);
+    expect(fileIo.writeLog.length).toBe(1);
+    expect(fileIo.writeLog[0]?.content).toContain('--scheduler-quiet');
+    expect(fileIo.writeLog[0]?.content).toContain('<Enabled>true</Enabled>');
+    expect(fileIo.writeLog[0]?.content).toContain('<Interval>PT2M</Interval>');
+  });
+
   it('install refuses a foreign task occupying our name (external_conflict)', async () => {
     const registration = makeRegistration();
     const { runner } = sequentialRunner([psResult({ found: true, state: 'Ready', xml: '<Task>someone else</Task>' })]);
@@ -294,7 +327,7 @@ describe('createWindowsSchedulerAdapter', () => {
 
   it('install refuses a task whose Exec matches but whose WorkingDirectory differs (parsed ownership, task §5)', async () => {
     const registration = makeRegistration();
-    const args = windowsSerializeCommandLine(schedulerInvocationArgs(registration));
+    const args = windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
     const foreignXml =
       `<Task><Triggers><LogonTrigger><UserId>TESTDOMAIN\\testuser</UserId></LogonTrigger></Triggers>` +
       `<Actions><Exec><Command>${escapeXml(registration.nodePath)}</Command>` +
@@ -424,6 +457,33 @@ describe('createWindowsSchedulerAdapter', () => {
     const mutation = scriptAt(calls, 1);
     expect(mutation).toContain('Disable-ScheduledTask');
     expect(mutation).toContain('Unregister-ScheduledTask');
+  });
+
+  it('rollback-order rehearsal: the quiet registration is still owned and uninstallable by the new CLI before any binary rollback', async () => {
+    const registration = makeRegistration();
+    const quietXml = oursXml(registration);
+    expect(quietXml).toContain('--scheduler-quiet');
+    const { runner, calls } = sequentialRunner([
+      psResult({ found: true, state: 'Ready', xml: quietXml, lastResult: 0 }),
+      psResult({ done: true }),
+      psResult({ found: false }),
+    ]);
+    const adapter = createWindowsSchedulerAdapter({ runner, fileIo: new FakeFileIo() });
+
+    const result = await adapter.uninstall(registration);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.changed).toBe(true);
+    expect(result.facts.registered).toBe(false);
+    const mutation = scriptAt(calls, 1);
+    expect(mutation).toContain('Disable-ScheduledTask');
+    expect(mutation).toContain('Unregister-ScheduledTask');
+    // This is the first step of the documented rollback order: remove the
+    // persistent quiet-shaped OS registration while the new CLI can still
+    // prove ownership. The legacy shape is what the pre-quiet CLI recreates
+    // only AFTER the binary rollback.
+    expect(schedulerInvocationArgs(registration)).not.toContain('--scheduler-quiet');
   });
 
   it('status maps a structured AccessDenied to command_failed and never to "not registered"', async () => {

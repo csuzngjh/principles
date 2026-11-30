@@ -212,6 +212,29 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(result.status.degradedReasons).toHaveLength(0);
   });
 
+  it('a persisted refusal reason survives into the operator-facing lastRun projection', async () => {
+    const home = tempHome();
+    const pdDir = installSandbox(home, []);
+    mkdirSync(path.join(pdDir, 'service'), { recursive: true });
+    writeFileSync(serviceRunStatusPath(pdDir), JSON.stringify({
+      schemaVersion: 'pd.service-run-status.v1',
+      runId: 'run-refused', outcome: 'refused', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-11-22T00:00:00.000Z', completedAt: '2026-11-22T00:00:01.000Z', durationMs: 1000,
+      managed: { triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'missing', executions: [] },
+      reason: 'service_run_lock_corrupt:test',
+      nextAction: 'Inspect the run lock by hand.',
+    }), 'utf8');
+    const runner = fakeRunner(() => queryReply({ found: true, state: 'Ready' }));
+
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.lastRun?.outcome).toBe('refused');
+    expect(result.status.lastRun?.reason).toBe('service_run_lock_corrupt:test');
+    expect(result.status.lastRun?.nextAction).toBe('Inspect the run lock by hand.');
+  });
+
   it('status never mutates business data: the manifest stays byte-identical through the composer', async () => {
     const home = tempHome();
     const pdDir = installSandbox(home, []);
