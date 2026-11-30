@@ -3000,6 +3000,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     return {
       success: true,
       hostId: this.hostId,
+      workspaceDir: p.governanceDir,
       configPath: p.settingsPath,
       configAction: registration.settingsAction,
       warnings: installWarnings.length > 0 ? installWarnings : undefined,

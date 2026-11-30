@@ -32,7 +32,7 @@ PD 的内化通过 5 个通道生效：
 │  ▼          ▼             ▼             ▼              ▼              ││
 │ prompt  defer_archive   skill      code_tool_hook  model_training     ││
 │  L1     N/A             L1.5       L2              L3                  ││
-│ 自动    自动            自动*       人审            人审+二次          ││
+│ 审批    审批            审批*       审批+shadow   审批+二次          ││
 │  │          │             │             │              │              ││
 │  ▼          ▼             ▼             ▼              ▼              ││
 │ Ledger    Ledger       Skill File   Implementation  Training Export   ││
@@ -41,7 +41,10 @@ PD 的内化通过 5 个通道生效：
 │                                     implementations/                    ││
 └─────────────────────────────────────────────────────────────────────────┘
 
-*skill 默认自动，可配置为审批
+*自 PRI-811 Phase B（2026-09-19）起，任何通道的 rollout 推荐都一律入队 Owner 审批，
+不存在自动激活通道（详见 §2.1 路由决策表）；此前 prompt/defer_archive 低风险直通与
+skill"默认自动、可配置为审批"的设计均已被该 Owner 治理决策关闭。skill writer 本身
+仍未落地（stretch）。
 ```
 
 ---
@@ -52,7 +55,7 @@ PD 的内化通过 5 个通道生效：
 
 位置：`packages/principles-core/src/runtime-v2/activation/activation-dispatcher.ts`（已落地基础版）
 
-**唯一职责**：接收 validated PIArtifact，根据 channel 路由到对应的激活路径（自动激活 / 入队审批 / 拒绝）。
+**唯一职责**：接收 validated PIArtifact，根据 channel 路由到对应的激活路径（入队审批 / 经验证的 approved 派发后激活 / 拒绝）。
 
 ```typescript
 interface ActivationDispatcher {
@@ -294,14 +297,18 @@ CREATE TABLE rejection_feedbacks (
 
 ## 3. 各通道详细规范
 
-### 3.1 prompt 通道（自动）
+### 3.1 prompt 通道（低风险 · 入队审批）
 
 #### 用途
 最低成本的内化路径。让原则文本进入 LLM 的 system prompt。
 
 #### 触发
-- RolloutReviewer 输出 `decision=auto_activate`
-- ActivationDispatcher 直接调用 `PromptWriter.activate()`（设计稿原名 LedgerPromptWriter）
+- RolloutReviewer 输出 `decision=auto_activate` 或 `require_approval`
+- ActivationDispatcher 一律先入队 Owner 审批（PRI-811 Phase B：推荐从不自行执行，
+  见 §2.1 路由决策表）；Owner 在审批队列批准后，ApprovalCompletionService 以
+  `rolloutDecision='approved'` 派发，dispatcher 独立核验 approval 行后才调用
+  `PromptWriter.activate()`（设计稿原名 LedgerPromptWriter）
+- 历史注：Phase B 之前低风险 prompt 激活由 `auto_activate` 直接写入，该路径已关闭
 
 #### 操作
 
@@ -353,7 +360,7 @@ class PromptWriter implements ChannelWriter {
 
 ---
 
-### 3.2 defer_archive 通道（自动）
+### 3.2 defer_archive 通道（低风险 · 入队审批）
 
 #### 用途
 将原则归档，不再出现在活动注入列表。常用于：
@@ -363,7 +370,9 @@ class PromptWriter implements ChannelWriter {
 
 #### 触发
 - RolloutReviewer / RoutingPolicy 推荐 `defer_archive`
-- 全自动，无审批
+- 与所有通道一样入队 Owner 审批（PRI-811 Phase B：推荐从不自行执行）；
+  Owner 批准后才写入 archive。历史注：Phase B 之前该通道为"全自动、无审批"，
+  该路径已关闭
 
 #### 操作
 
@@ -399,15 +408,17 @@ class DeferArchiveWriter implements ChannelWriter {
 
 ---
 
-### 3.3 skill 通道（默认自动，可配置）
+### 3.3 skill 通道（入队审批；writer 未落地）
 
 #### 用途
 将原则转化为 OpenClaw / Claude Code 的 skill 文档。代理可在需要时调用此 skill。
 
 #### 触发
-- RolloutReviewer 输出 `auto_activate`
-- 检查 config：`skill.auto_activate`，默认为 `true`
-- 如果配置为 `false`，则 `queued_for_approval`
+- RolloutReviewer 输出 `auto_activate` / `require_approval`
+- 一律 `queued_for_approval`（PRI-811 Phase B）：高置信度 skill 自动晋升的旁路
+  已与低风险直通一并关闭；Owner 批准后才激活
+- 历史注：原设计"检查 config `skill.auto_activate`，默认 `true` 直接激活"已被
+  该 Owner 治理决策取代；且 SkillFileWriter 目前 Deferred / stretch 未落地（见 §10）
 
 #### 操作
 
@@ -456,8 +467,8 @@ class SkillFileWriter implements ChannelWriter {
 activation:
   channels:
     skill:
-      mode: auto             # 'auto' | 'require_approval'
-      auto_activate: true
+      mode: auto             # 历史设计，已被 PRI-811 Phase B 取代（一律入队审批）
+      auto_activate: true    # 历史设计，已关闭（无自动晋升旁路）
       max_skills_per_workspace: 50
       skill_size_limit_bytes: 10240
 ```
@@ -814,15 +825,15 @@ PD 鼓励渐进式内化路径：
 新原则
   │
   ▼
-prompt 通道（自动）        ← 起点
+prompt 通道（入队审批）     ← 起点
   │
   │ 经过 N 个 painPreventedCount 验证
   ▼
-skill 通道（自动）         ← 加深一步
+skill 通道（入队审批）      ← 加深一步
   │
   │ 经过更多验证 + 人工评估
   ▼
-code_tool_hook（人审）     ← L2 硬内化
+code_tool_hook（人审+shadow）← L2 硬内化
   │
   │ 经过大量样本 + 多人评估
   ▼
@@ -928,18 +939,22 @@ activation:
       webhook_url: null
 
   # 各通道配置
+  # 注意（PRI-811 Phase B, 2026-09-19）：本 schema 中所有 `mode: auto` / `auto_activate`
+  # 均为被取代的历史设计——当前实现里任何通道的 rollout 推荐都入队 Owner 审批，
+  # 不存在可配置的自动激活模式；且本 activation.yaml 尚无加载器（配置 schema 校验待建，
+  # 见 §10）。保留此节仅作 ADR-0006 设计记录。
   channels:
     prompt:
-      mode: auto                 # 不可改
+      mode: auto                 # 历史设计，已被 PRI-811 Phase B 取代（一律入队审批）
       max_active_per_workspace: 200
       auto_archive_after_days: 90  # 90 天无 painPreventedCount 自动归档
 
     defer_archive:
-      mode: auto                 # 不可改
+      mode: auto                 # 历史设计，已被 PRI-811 Phase B 取代（一律入队审批）
 
     skill:
-      mode: auto                 # 'auto' | 'require_approval'
-      auto_activate: true
+      mode: auto                 # 历史设计，已被 PRI-811 Phase B 取代（一律入队审批）
+      auto_activate: true        # 历史设计，已关闭（无自动晋升旁路）
       max_skills_per_workspace: 50
       skill_size_limit_bytes: 10240
       validate_skill_format: true

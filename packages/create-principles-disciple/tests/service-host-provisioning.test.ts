@@ -316,6 +316,44 @@ describe('provisionFreshInstallWorkspace', () => {
     expect(readPendingProvisioningEvidence(pdHome, workspaceDir)).toMatchObject({ reason: 'readiness_failed' });
   });
 
+  it('OpenClaw declaration/evidence readiness failure stays pending and carries first-Gateway-start guidance', async () => {
+    const { pdHome, workspaceDir } = tempPdHome();
+    fakeInstalledCli(pdHome);
+    seedManifest(pdHome, workspaceDir);
+    const outcome = await provisionFreshInstallWorkspace({
+      pdHome,
+      workspaceDir,
+      host: 'openclaw',
+      scheduler: ENABLED_SCHEDULER,
+      warn: () => undefined,
+      probes: {
+        spawnFn: fakeSpawn({
+          'openclaw worker': {
+            code: 1,
+            stdout: JSON.stringify({
+              mode: 'degraded',
+              checks: {
+                workspaceDirectory: true,
+                ownership: true,
+                declaration: false,
+                evidencePort: false,
+                credentials: true,
+              },
+            }),
+          },
+        }, []),
+      },
+    });
+
+    expect(outcome.ownership).toBe('not_provisioned');
+    expect(outcome.readiness).toBe('failed');
+    expect(outcome.pendingProvisioning).toBe(true);
+    expect(outcome.readinessDetail).toContain('failed_checks=declaration|evidencePort');
+    expect(outcome.nextAction).toContain('first OpenClaw Gateway start may be required');
+    expect(outcome.nextAction).toContain('host-tool declaration/evidence');
+    expect(outcome.nextAction).toContain('npx create-principles-disciple install --enable-service-host');
+  });
+
   it('first-cycle evidence counts REAL worker runs and THIS run\'s progress only', async () => {
     const { pdHome, workspaceDir } = tempPdHome();
     fakeInstalledCli(pdHome);
