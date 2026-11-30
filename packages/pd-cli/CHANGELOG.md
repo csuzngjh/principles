@@ -1,5 +1,18 @@
 # @principles/pd-cli
 
+## 2.14.2
+
+### Patch Changes
+
+- 5f4952c: Update archived documentation references embedded in source comments, test fixtures, feature-flag descriptions, and operator-facing next-action text after legacy specs and fix reports moved under docs/archive.
+- 75f7541: Improve installation status clarity, Pain authorization visibility, and read-only service execution observability while preserving existing safety gates and runtime behavior.
+- Updated dependencies [5f4952c]
+- Updated dependencies [0906c31]
+- Updated dependencies [75f7541]
+  - @principles/host-runtime@4.9.2
+  - principles-disciple@4.6.2
+  - @principles/core@8.5.2
+
 ## 2.14.1
 
 ### Patch Changes

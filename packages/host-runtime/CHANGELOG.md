@@ -1,5 +1,16 @@
 # @principles/host-runtime
 
+## 4.9.2
+
+### Patch Changes
+
+- 5f4952c: Update archived documentation references embedded in source comments, test fixtures, feature-flag descriptions, and operator-facing next-action text after legacy specs and fix reports moved under docs/archive.
+- 0906c31: Keep malformed direct-path fallbacks reachable and align recovery composition probes with conservative history-completeness facts.
+- Updated dependencies [5f4952c]
+- Updated dependencies [0906c31]
+- Updated dependencies [75f7541]
+  - @principles/core@8.5.2
+
 ## 4.9.1
 
 ### Patch Changes
