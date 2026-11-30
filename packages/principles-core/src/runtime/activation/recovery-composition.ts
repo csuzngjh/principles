@@ -4,7 +4,7 @@ import { mergeDecisions } from '../internalization/rule-host-evaluator.js';
 import { validateRuleHostResult } from '../internalization/rule-host-validator.js';
 import { createRuleHostHelpers } from '../internalization/rule-host-helpers.js';
 import type { LoadedImplementation, RuleHostInput, RuleHostResult } from '../internalization/rule-host-contracts.js';
-import { computeBehaviorFacts, UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow } from '../internalization/rule-context-v2.js';
+import { computeConservativeBehaviorFacts, UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow } from '../internalization/rule-context-v2.js';
 import type { DesignGateFact } from '../internalization/design-gate-facts.js';
 import type { ToolSemanticRegistry } from '../internalization/tool-semantic-registry.js';
 
@@ -78,8 +78,9 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
   const structuredObservedCalls = [
     { sequenceId: 1, toolName: 'read_file', canonicalKind: 'read' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
     { sequenceId: 2, toolName: 'write_file', canonicalKind: 'write' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
-    { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: {}, outcome: 'blocked' as const, ...(probeInput.action.targetEvidence !== undefined ? { targetEvidence: probeInput.action.targetEvidence } : {}) },
   ];
+  const observedProbeCall = { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: probeInput.action.paramsSummary, outcome: 'failure' as const, ...(probeInput.action.targetEvidence !== undefined ? { targetEvidence: probeInput.action.targetEvidence } : {}) };
+  const shellObservedCalls = [...structuredObservedCalls, observedProbeCall];
   const unprovenObservedCalls = structuredObservedCalls.map((call) => {
     const { targetEvidence: _targetEvidence, ...withoutEvidence } = call;
     return withoutEvidence;
@@ -87,6 +88,7 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
   const histories: readonly { name: string; history: RuleHistoryWindow }[] = [
     { name: 'empty', history: { status: 'available', truncated: false, calls: [] } },
     { name: 'observed', history: { status: 'available', truncated: false, calls: structuredObservedCalls } },
+    { name: 'observed-shell', history: { status: 'available', truncated: false, calls: shellObservedCalls } },
     { name: 'observed-unproven', history: { status: 'available', truncated: false, calls: unprovenObservedCalls } },
     { name: 'unavailable', history: UNAVAILABLE_RULE_CONTEXT.history },
   ];
@@ -106,13 +108,15 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
   ];
   return [
     { name: 'no-context' },
-    ...histories.flatMap(({ name, history }) => facts.map(variant => ({
-      name: `${name}:${variant.name}`,
-      context: {
-        version: 2 as const, history,
-        facts: { ...computeBehaviorFacts(history, { path: target, evidence: probeInput.action.targetEvidence }, history.status === 'unavailable' ? null : name === 'observed' || name === 'observed-unproven' ? 1 : 0), ...(variant.fact ? { designGate: variant.fact } : {}) },
-      },
-    }))),
+    ...histories.flatMap(({ name, history }) => (name === 'empty' ? facts.slice(0, 1) : facts).map(variant => {
+      return {
+        name: `${name}:${variant.name}`,
+        context: {
+          version: 2 as const, history,
+          facts: { ...computeConservativeBehaviorFacts(history, { path: target, evidence: probeInput.action.targetEvidence }, null), ...(variant.fact ? { designGate: variant.fact } : {}) },
+        },
+      };
+    })),
   ];
 }
 

@@ -411,6 +411,36 @@ export function computeBehaviorFacts(
   };
 }
 
+/**
+ * Production history-completeness posture: execute/other rows and truncation
+ * mean the visible window cannot prove exact negative/count facts, even though
+ * computeBehaviorFacts can mechanically count the visible rows. Keep this
+ * degradation in core so live assembly, replay packing, and recovery probes
+ * cannot drift into different epistemic meanings for the same history.
+ */
+export function computeConservativeBehaviorFacts(window: RuleHistoryWindow, targetPath: string | null, sameActionBlockCount: number | null): RuleBehaviorFacts;
+export function computeConservativeBehaviorFacts(window: RuleHistoryWindow, target: RuleBehaviorFactsTarget, sameActionBlockCount: number | null): RuleBehaviorFacts;
+export function computeConservativeBehaviorFacts(
+  window: RuleHistoryWindow,
+  target: string | null | RuleBehaviorFactsTarget,
+  sameActionBlockCount: number | null,
+): RuleBehaviorFacts {
+  const incomplete = window.truncated || window.calls.some((call) => call.canonicalKind === 'execute' || call.canonicalKind === 'other');
+  if (incomplete) {
+    return {
+      priorReadOfTarget: 'unknown',
+      readCount: null,
+      writeCount: null,
+      uniqueWritePathCount: null,
+      sameActionBlockCount: null,
+    };
+  }
+  if (target !== null && typeof target === 'object') {
+    return computeBehaviorFacts(window, target, sameActionBlockCount);
+  }
+  return computeBehaviorFacts(window, target, sameActionBlockCount);
+}
+
 // ── UNAVAILABLE_RULE_CONTEXT sentinel (deep-frozen) ────────────────────────
 //
 // The canonical "host gave us no history" context. Downstream code compares
