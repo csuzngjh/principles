@@ -17,8 +17,12 @@
 import { collectHostWorkspaceClaims, type BindingReadDiagnostic, type HostClaimReaders } from '@principles/install-layout';
 import type { InstallIdentity } from '../install-identity.js';
 import { readManifest, claimOptionsFor, defaultListDir, hostRootReports, discoveryIncompleteRoots } from '../coordinator-common.js';
-import { discoverWorkspaces, type WorkspaceDiscoveryEntry } from '../workspace-discovery.js';
+import { bounded, discoverWorkspaces, type WorkspaceDiscoveryEntry } from '../workspace-discovery.js';
 import { readShadowProgress } from '../shadow-progress-store.js';
+import {
+  readWorkspaceExecutionObservability,
+  type WorkspaceExecutionObservability,
+} from '../status/execution-observability.js';
 import {
   readActiveReleaseFacts,
   readServiceRunStatus,
@@ -41,6 +45,27 @@ export interface ServiceHostStatusWorkspace {
    * `waiting_for_host_binding` state, never a fabricated worker capability.
    */
   readonly hostBindingState: 'bound' | 'waiting_for_host_binding';
+  /**
+   * Additive per-workspace execution observability (P3 background
+   * throughput/execution observability): backlog + recent-execution facts
+   * derived read-only from this workspace's OWN state.db at status-read
+   * time. Workspace-isolated; `unavailable` (never fake-zero) when the
+   * store is missing/unreadable/corrupt. Absent only in documents composed
+   * before this clause existed — consumers must treat absence as "not
+   * reported", not as an empty queue.
+   */
+  readonly executionObservability?: WorkspaceExecutionObservability;
+}
+
+export interface ServiceHostStatusManagedExecution {
+  readonly canonicalDir: string;
+  readonly hostKind: string | null;
+  readonly admission: 'executed' | 'skipped';
+  readonly skipReason?: string;
+  readonly skipNextAction?: string;
+  readonly workspaceState: string;
+  readonly lastProgressAt: string | null;
+  readonly lastProgressSource: string | null;
 }
 
 export interface ServiceHostStatusDocument {
@@ -88,6 +113,12 @@ export interface ServiceHostStatusDocument {
     readonly durationMs: number;
     readonly reason?: string;
     readonly nextAction: string;
+    /** Additive latest-cycle admission evidence; execution payload/results are deliberately not copied here. */
+    readonly managed?: {
+      readonly progressCarryVerdict: 'ok' | 'missing' | 'corrupt' | 'unreadable' | 'not_evaluated';
+      readonly emptyReason?: 'no_service_host_owned_workspaces';
+      readonly executions: readonly ServiceHostStatusManagedExecution[];
+    };
   } | null;
   readonly lastRunRead: 'ok' | 'missing' | 'unreadable' | 'corrupt';
   readonly lastRunReadDetail?: string;
@@ -202,6 +233,24 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
         durationMs: lastRunRead.status.durationMs,
         ...(lastRunRead.status.reason !== undefined ? { reason: lastRunRead.status.reason } : {}),
         nextAction: lastRunRead.status.nextAction,
+        ...(lastRunRead.status.managed !== undefined
+          ? {
+              managed: {
+                progressCarryVerdict: lastRunRead.status.managed.progressCarryVerdict,
+                ...(lastRunRead.status.managed.emptyReason !== undefined ? { emptyReason: lastRunRead.status.managed.emptyReason } : {}),
+                executions: lastRunRead.status.managed.executions.map((execution) => ({
+                  canonicalDir: execution.canonicalDir,
+                  hostKind: execution.hostKind,
+                  admission: execution.admission,
+                  ...(execution.skipReason !== undefined ? { skipReason: execution.skipReason } : {}),
+                  ...(execution.skipNextAction !== undefined ? { skipNextAction: execution.skipNextAction } : {}),
+                  workspaceState: execution.workspaceState,
+                  lastProgressAt: execution.lastProgressAt,
+                  lastProgressSource: execution.lastProgressSource,
+                })),
+              },
+            }
+          : {}),
       }
     : null;
   if (lastRunVerdict === 'unreadable' || lastRunVerdict === 'corrupt') {
@@ -237,7 +286,21 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
     const claimOptions = claimOptionsFor(identity, readDiagnostics, options.claimReaders);
     const claims = collectHostWorkspaceClaims(claimOptions);
     const discovery = discoverWorkspaces({ manifest: manifestRead.manifest, claims, claimOptions });
-    workspaces = discovery.workspaces.map(toServiceHostStatusWorkspace);
+    // Per-workspace execution observability: derived at read time from each
+    // workspace's OWN state.db (workspace-isolated, read-only, no writes, no
+    // scheduling impact). One workspace's unreadable store degrades ONLY its
+    // own clause — never the whole composition, never another workspace.
+    workspaces = await Promise.all(discovery.workspaces.map(async (entry) => {
+      const base = toServiceHostStatusWorkspace(entry);
+      const executionObservability = await readWorkspaceExecutionObservability(entry.canonicalDir);
+      if (executionObservability.state === 'unavailable' && executionObservability.reason !== 'state_db_missing') {
+        // A missing state.db is absence-of-facts (reported in the clause
+        // itself), not a witness failure. An unreadable/corrupt one IS a
+        // degraded witness and must surface in degradedReasons (rc-9).
+        degradedReasons.push(`observability:${bounded(entry.canonicalDir, 80)}:${executionObservability.reason}`);
+      }
+      return { ...base, executionObservability };
+    }));
     if (discoveryIncompleteRoots(hostRootReports(identity, defaultListDir)).length > 0) {
       degradedReasons.push('discovery:host_roots_incomplete');
     }
@@ -259,6 +322,11 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
     nextAction = 'The scheduler registration is installed but DISABLED — future automatic triggers are off by choice. Run pd service enable to arm them; nothing else is required.';
   } else if (lastRunVerdict === 'missing') {
     nextAction = 'The scheduler is registered but no run-once has completed yet. Wait for the next trigger (or run pd service run-once --json manually) and re-check.';
+  } else if (lastRun !== null && (lastRun.outcome === 'failed' || lastRun.outcome === 'refused')) {
+    // A healthy registration must not hide the latest failed/refused execution:
+    // point the operator at the run record's own recovery action before the
+    // generic degraded/healthy wording.
+    nextAction = `Latest run-once outcome is ${lastRun.outcome}: ${lastRun.nextAction}`;
   } else if (degradedReasons.length > 0) {
     nextAction = `Status composed with degraded witnesses (${degradedReasons.join('; ')}). Each clause above reflects its own witness — fix the degraded sources for a fully healthy view.`;
   } else {

@@ -13,9 +13,10 @@ describe('classifyTaskActionability', () => {
   };
   // Policy that deliberately excludes rollout_reviewer. Used to exercise the
   // task_kind_not_mvp_actionable suppression PATH independently of the
-  // MVP_CORE_TASK_KINDS constant contents (rollout_reviewer was promoted into
-  // the constant as a manual-gate kind; the suppression logic itself is
-  // unchanged and must still be covered by a test).
+  // MVP_CORE_TASK_KINDS constant contents (rollout_reviewer is in the constant
+  // and — under the default-ON internalization_full_chain flag — is
+  // auto-consumed like every other chain stage; the suppression logic itself
+  // is kind-agnostic and must still be covered by a test).
   const rolloutExcludedPolicy: ActionabilityPolicyInput = {
     enabledChannels: new Set(['prompt', 'code_tool_hook', 'defer_archive']),
     actionableTaskKinds: new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator']),
@@ -93,9 +94,12 @@ describe('classifyTaskActionability', () => {
 
 describe('MVP_CORE_TASK_KINDS constant', () => {
   // PRI-891: the five-kind membership echo was removed (same source of truth
-  // as the policy input above). The rollout_reviewer pin stays because it
-  // documents the manual-gate decision, not mere membership.
-  it('includes rollout_reviewer (manual-gate kind — visible in queue, not auto-consumed)', () => {
+  // as the policy input above). The rollout_reviewer pin stays because the
+  // kind's queue visibility is a deliberate governance decision, not mere
+  // membership: it is the terminal AI review stage of every chain — visible
+  // in the queue, auto-consumed under the default-ON internalization_full_chain
+  // flag, with the human gate living in the Owner approval queue downstream.
+  it('includes rollout_reviewer (terminal AI review stage — visible in queue and auto-consumed under full chain)', () => {
     expect(MVP_CORE_TASK_KINDS).toContain('rollout_reviewer');
   });
 });

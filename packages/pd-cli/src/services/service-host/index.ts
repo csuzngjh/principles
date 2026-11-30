@@ -59,6 +59,17 @@ export {
   type ServiceRunTriggerSource,
 } from './status/service-run-status.js';
 export {
+  EXECUTION_OBSERVABILITY_WINDOW_HOURS,
+  EXECUTION_OBSERVABILITY_RUN_SAMPLE_LIMIT,
+  projectExecutionObservability,
+  readWorkspaceExecutionObservability,
+  type ExecutionObservabilityQueue,
+  type ExecutionObservabilityRuns,
+  type WorkspaceExecutionObservability,
+  type WorkspaceExecutionObservabilityOk,
+  type WorkspaceExecutionObservabilityUnavailable,
+} from './status/execution-observability.js';
+export {
   runServiceRunOnce,
   type RunOnceOptions,
   type RunOnceResult,

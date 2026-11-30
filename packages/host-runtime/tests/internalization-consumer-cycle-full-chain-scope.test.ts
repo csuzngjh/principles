@@ -1,0 +1,211 @@
+/**
+ * `internalization_full_chain` — REAL consumer-cycle config composition
+ * regression tests.
+ *
+ * The flag is a core flag, default ON (registry truth:
+ * feature-flag-contract.ts DEFAULT_FEATURE_FLAGS). Composition contract:
+ *
+ *   explicit `enabled: false`  → scan scope reverts to dreamer-only
+ *                                (DEFAULT_CONSUMER_RUNNER_KINDS);
+ *   entry absent / features:{} → registry default ON applies → the scan
+ *                                covers the full chain
+ *                                (FULL_CHAIN_CONSUMER_RUNNER_KINDS:
+ *                                dreamer…rollout_reviewer).
+ *
+ * Every sibling consumer-cycle test pins the flag explicitly ON, so neither
+ * composition path had real-cycle coverage: a regression that flipped the
+ * absent-entry fallback to OFF (or ignored the explicit override) would have
+ * stayed green everywhere. These tests drive the REAL
+ * `runInternalizationConsumerCycle` against a real workspace state.db; only
+ * the runner LLM boundary is doubled (each runner marks its task succeeded),
+ * exactly like the sibling fairness/per-agent-profile tests.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createRuntimeStateHandle,
+  createPITaskDiagnosticJson,
+  DreamerRunner,
+  PhilosopherRunner,
+  ScribeRunner,
+  getDefaultPdConfig,
+  type RuntimeStateManager,
+  type PdConfig,
+  type PDTaskStatus,
+} from '@principles/core/runtime';
+import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
+import { completeTaskAsFencedOwner } from './fixtures/fenced-task-completion.js';
+
+const dirs: string[] = [];
+
+function makeWorkspace(mutateFeatures: (config: PdConfig) => void): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-cycle-fullchain-'));
+  dirs.push(root);
+  fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
+  const config = getDefaultPdConfig();
+  mutateFeatures(config);
+  // Same ready-profile declaration as the sibling cycle tests: the shipped
+  // default pi-ai profile is deliberately needs_setup, and these tests are
+  // about scan-scope composition, not setup.
+  (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {
+    type: 'pi-ai', provider: 'base-prov', model: 'base-model', apiKeyEnv: 'BASE_KEY',
+  };
+  config.internalAgents.defaultRuntime = 'pd.default';
+  fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
+  return root;
+}
+
+async function withState<T>(workspaceDir: string, fn: (sm: RuntimeStateManager) => Promise<T>): Promise<T> {
+  const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+  try {
+    return await fn(handle.stateManager);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function seedTask(workspaceDir: string, taskId: string, taskKind: string, status: PDTaskStatus, deps: string[]): Promise<void> {
+  await withState(workspaceDir, async (sm) => {
+    await sm.createTask({
+      taskId,
+      taskKind,
+      status,
+      attemptCount: status === 'succeeded' ? 1 : 0,
+      maxAttempts: 3,
+      ...(status === 'succeeded' ? { resultRef: `${taskKind}://seed` } : {}),
+      diagnosticJson: createPITaskDiagnosticJson({
+        dependencyTaskIds: deps,
+        channel: 'prompt',
+        timeoutMs: 300_000,
+        inputArtifactRefs: [],
+        outputArtifactRefs: [],
+        correlationId: 'corr-scope',
+        parentTaskId: deps[0],
+      }),
+    });
+  });
+}
+
+// Structural runner-class type: every peer runner implements run(taskId).
+function markSucceeded(runner: { prototype: { run: (taskId: string) => Promise<unknown> } }): void {
+  vi.spyOn(runner.prototype, 'run').mockImplementation(async function (this: { stateManager: RuntimeStateManager }, taskId: string) {
+    await completeTaskAsFencedOwner(this.stateManager, taskId, 'test://run');
+    return { status: 'succeeded', taskId, attemptCount: 1 } as never;
+  });
+}
+
+let logger: { info: () => void; warn: () => void; error: () => void };
+
+beforeEach(() => {
+  process.env.BASE_KEY = 'test-key';
+  logger = { info: () => undefined, warn: () => undefined, error: () => undefined };
+  // The runner boundary is the only doubled seam; every stage succeeds.
+  markSucceeded(DreamerRunner);
+  markSucceeded(PhilosopherRunner);
+  markSucceeded(ScribeRunner);
+});
+
+afterEach(() => {
+  delete process.env.BASE_KEY;
+  for (const dir of dirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ }
+  }
+  vi.restoreAllMocks();
+});
+
+function cycle(workspace: string): Promise<{ ran: boolean; taskId?: string; taskKind?: string; skipReason?: string }> {
+  return runInternalizationConsumerCycle(workspace, {
+    owner: 'test',
+    logLabel: 'SCOPE',
+    logger,
+    emitEvent: () => undefined,
+  }) as Promise<{ ran: boolean; taskId?: string; taskKind?: string; skipReason?: string }>;
+}
+
+describe('internalization_full_chain scan scope — real cycle config composition', () => {
+  it('flag explicitly OFF: the cycle executes dreamer tasks but never scans non-dreamer kinds', async () => {
+    const workspace = makeWorkspace((config) => {
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      // Core flags honor an explicit emergency disable (computeEffectivePdConfig
+      // core-flag branch) — this is the documented rollback path.
+      config.features.internalization_full_chain = { category: 'core', enabled: false };
+    });
+    // A succeeded seed dreamer satisfies the philosopher dependency, so the
+    // philosopher task is genuinely READY — not merely pending-behind-deps.
+    await seedTask(workspace, 'dreamer-seed-corr-scope-prompt', 'dreamer', 'succeeded', []);
+    await seedTask(workspace, 'philosopher-1-corr-scope-prompt', 'philosopher', 'pending', ['dreamer-seed-corr-scope-prompt']);
+    await seedTask(workspace, 'dreamer-1-corr-scope-prompt', 'dreamer', 'pending', []);
+
+    // Cycle 1 positive control: the dreamer-only scan still executes dreamer
+    // work — the flag-off path is a scope reduction, not a consumer shutdown.
+    const first = await cycle(workspace);
+    expect(first.ran).toBe(true);
+    expect(first.taskKind).toBe('dreamer');
+    expect(first.taskId).toBe('dreamer-1-corr-scope-prompt');
+
+    // Cycle 2: dreamer work is exhausted. The queue still holds genuinely
+    // ready philosopher tasks (the seeded one PLUS any successor the cycle
+    // committed for the completed dreamer), yet the dreamer-only scan must
+    // report no_ready_tasks — the scope excludes them from wakeOnce entirely.
+    const second = await cycle(workspace);
+    expect(second.ran).toBe(false);
+    expect(second.skipReason).toBe('no_ready_tasks');
+
+    // Negative control on the store: no non-dreamer task was ever leased or
+    // executed — every one is still pending with zero attempts. If the scan
+    // scope regressed to include them, at least one row would have moved.
+    await withState(workspace, async (sm) => {
+      const all = await sm.listTasks({});
+      const nonDreamer = all.filter((t) => t.taskKind !== 'dreamer');
+      expect(nonDreamer.length).toBeGreaterThan(0);
+      for (const task of nonDreamer) {
+        expect(task.status).toBe('pending');
+        expect(task.attemptCount).toBe(0);
+      }
+    });
+  });
+
+  it('sparse config features:{} — registry default ON yields full-chain scan behavior', async () => {
+    const workspace = makeWorkspace((config) => {
+      // Extreme sparse shape: the features section exists (required by the
+      // validator) but carries NO entries at all — every flag, including
+      // internalization_auto_consumer and internalization_full_chain, must
+      // fall back to the registry defaults (both ON).
+      config.features = {};
+    });
+    await seedTask(workspace, 'dreamer-seed-corr-scope-prompt', 'dreamer', 'succeeded', []);
+    await seedTask(workspace, 'philosopher-1-corr-scope-prompt', 'philosopher', 'pending', ['dreamer-seed-corr-scope-prompt']);
+
+    // No dreamer work exists at all. A dreamer-only scan would report
+    // no_ready_tasks; the full-chain default must lease the philosopher.
+    const outcome = await cycle(workspace);
+    expect(outcome.ran).toBe(true);
+    expect(outcome.taskKind).toBe('philosopher');
+    expect(outcome.taskId).toBe('philosopher-1-corr-scope-prompt');
+
+    await withState(workspace, async (sm) => {
+      const task = await sm.getTask('philosopher-1-corr-scope-prompt');
+      expect(task?.status).toBe('succeeded');
+    });
+  });
+
+  it('legacy-shaped config (full_chain entry absent, other entries present) — registry default ON still yields full-chain scan', async () => {
+    const workspace = makeWorkspace((config) => {
+      // The production sparse shape: a workspace config written before the
+      // flag existed (2026-08-12) carries sibling entries but no
+      // internalization_full_chain row. computeFeatureFlagsFromConfig seeds
+      // every registry default first, so the missing row must resolve ON.
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      delete config.features.internalization_full_chain;
+    });
+    await seedTask(workspace, 'dreamer-seed-corr-scope-prompt', 'dreamer', 'succeeded', []);
+    await seedTask(workspace, 'philosopher-1-corr-scope-prompt', 'philosopher', 'pending', ['dreamer-seed-corr-scope-prompt']);
+
+    const outcome = await cycle(workspace);
+    expect(outcome.ran).toBe(true);
+    expect(outcome.taskKind).toBe('philosopher');
+    expect(outcome.taskId).toBe('philosopher-1-corr-scope-prompt');
+  });
+});

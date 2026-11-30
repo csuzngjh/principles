@@ -517,7 +517,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
           executions.push({
             canonicalDir: entry.canonicalDir,
             hostKind,
-            admission: 'executed',
+            admission: 'skipped',
             skipReason: 'workspace_timeout_budget_exhausted',
             skipNextAction: 'The per-workspace timeout budget was consumed by an earlier adapter cycle on this workspace; the next trigger retries from persisted task/lease state.',
             workspaceState: 'failed',
@@ -530,7 +530,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
           executions.push({
             canonicalDir: entry.canonicalDir,
             hostKind,
-            admission: 'executed',
+            admission: 'skipped',
             skipReason: `adapter_threw:${outcome.sanitizedMessage}`,
             skipNextAction: 'The Worker Adapter threw before returning a structured result; the next trigger retries from persisted task/lease state.',
             workspaceState: 'failed',
@@ -560,7 +560,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
         executions.push({
           canonicalDir: entry.canonicalDir,
           hostKind: null,
-          admission: 'executed',
+          admission: 'skipped',
           skipReason: `no_adapter_supports_workspace:${MANAGED_WORKER_HOST_KINDS.join('|')}`,
           skipNextAction: waitingForBinding
             ? 'This service_host_owned workspace has no host binding yet (Service-Host-only install). Install a host adapter and bind the workspace; the scheduler will dispatch it once a binding exists.'

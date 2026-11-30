@@ -306,28 +306,28 @@ export const AGENT_METADATA: Record<InternalAgentName, AgentMeta> = {
     group: 'quality_polish',
     displayNameZh: '上线评审员',
     displayNameEn: 'Rollout Reviewer',
-    roleZh: '原则生效前的最后一道审查',
-    roleEn: 'Final review before a principle goes live',
+    roleZh: '原则生效前的最后一道 AI 审查',
+    roleEn: 'Final AI review before a principle goes live',
     detailZh:
-      '评估员通过后，上线评审员做最终把关——评估上线风险、安全检查，决定是否真的推向 rollout。\n\n它在 MVP_CORE_TASK_KINDS 白名单中（队列可见），但自动消费不会自动推进它——作为原则进入 approval 队列前的最后一道人工关，由 Owner 手动触发。',
+      '评估员通过后，上线评审员做最后的自动把关——评估上线风险、安全检查，产出 approve_rollout / needs_revision / reject 建议。\n\n它在 MVP_CORE_TASK_KINDS 白名单中（队列可见）。internalization_full_chain（默认开启）下自动消费会推进它；也可用 `pd runtime internalization run-once --runner rollout_reviewer` 手动执行。注意它是 AI 审查阶段而非人工关卡：approve_rollout 只是一条推荐，ActivationDispatcher 会把所有推荐送入 Owner 审批队列——审批队列中的人工审批才是真正的关卡。',
     detailEn:
-      'After the Evaluator passes, the Rollout Reviewer does the final gate — assessing rollout risks and safety checks, deciding whether to actually push to rollout.\n\nIt is in the MVP_CORE_TASK_KINDS whitelist (visible in the queue), but automatic consumption does NOT advance it — it is the last manual Owner gate before the approval queue, triggered by hand.',
+      'After the Evaluator passes, the Rollout Reviewer does the final automated gate — assessing rollout risks and safety checks, producing an approve_rollout / needs_revision / reject recommendation.\n\nIt is in the MVP_CORE_TASK_KINDS whitelist (visible in the queue). With internalization_full_chain ON (the default) the auto-consumer advances it; operators can also run it explicitly via `pd runtime internalization run-once --runner rollout_reviewer`. It is an AI review stage, not a human gate: approve_rollout is only a recommendation — the ActivationDispatcher routes every recommendation into the Owner approval queue, which is the real human gate.',
     impactLevel: 'green',
-    impactZh: '手动触发的最后关。不在自动消费范围内。',
-    impactEn: 'Manual last gate. Not in automatic consumption scope.',
+    impactZh: '审批队列失去上线前的 AI 风险与安全检查参考。真正的人工关卡（审批队列中的 Owner 审批）不受影响。',
+    impactEn: 'The approval queue loses the pre-rollout AI risk and safety assessment. The real human gate — Owner approval in the approval queue — is unaffected.',
     techDetailZh: {
-      'MVP 状态': 'MVP-Core（手动）。在 `MVP_CORE_TASK_KINDS` 中，但不自动推进——由 Owner 手动触发（`pd runtime internalization run-once --runner rollout_reviewer`）。',
+      'MVP 状态': 'MVP-Core。在 `MVP_CORE_TASK_KINDS` 中；internalization_full_chain（默认 ON）下由自动消费推进，也可手动 `pd runtime internalization run-once --runner rollout_reviewer`。',
       '输出': '`RolloutReviewerOutputV1` · approve_rollout / needs_revision / reject + rolloutRisks + safetyChecks',
       '实现': '唯一不继承 `BasePeerRunner` 的 peer runner',
     },
     techDetailEn: {
-      'MVP status': 'MVP-Core (manual). In `MVP_CORE_TASK_KINDS`, but NOT auto-advanced — triggered by hand (pd runtime internalization run-once --runner rollout_reviewer).',
+      'MVP status': 'MVP-Core. In `MVP_CORE_TASK_KINDS`; auto-advanced by the consumer under internalization_full_chain (default ON); explicit `pd runtime internalization run-once --runner rollout_reviewer` also available.',
       'Output': '`RolloutReviewerOutputV1` · approve_rollout / needs_revision / reject + rolloutRisks + safetyChecks',
       'Implementation': 'The only peer runner that does not extend `BasePeerRunner`',
     },
     isCore: true,
-    mvpNoteZh: 'MVP-Core（手动触发）。在白名单中但不在自动消费范围内。',
-    mvpNoteEn: 'MVP-Core (manual trigger). In the whitelist but not auto-consumed.',
+    mvpNoteZh: 'MVP-Core。AI 审查阶段，在自动消费范围内；人工关卡是审批队列中的 Owner 审批。',
+    mvpNoteEn: 'MVP-Core. AI review stage within automatic consumption; the human gate is Owner approval in the approval queue.',
   },
 
   correctionObserver: {

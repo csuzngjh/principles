@@ -287,8 +287,9 @@ describe('ownership admission matrix (task §4)', () => {
     });
     expectCompleted(result);
     const record = result.executions[0];
-    expect(record?.admission).toBe('executed');
-    // PRI-1278 Phase 5: Service-Host-only is a truthful WAITING state.
+    // No Worker cycle ran: admission is skipped, while the workspace state
+    // remains the truthful Service-Host-only waiting state (not failure).
+    expect(record?.admission).toBe('skipped');
     expect(record?.workspaceState).toBe('waiting_for_host_binding');
     expect(record?.skipReason).toMatch(/^no_adapter_supports_workspace:/);
     // NOT the legal-empty shape: a target existed.

@@ -687,6 +687,20 @@ function hostsToProbe(host: HostSelection): Exclude<HostSelection, 'all' | 'none
   return [host];
 }
 
+const OPENCLAW_READINESS_CHECK_KEYS = ['workspaceDirectory', 'ownership', 'declaration', 'evidencePort', 'credentials'] as const;
+
+/**
+ * Project the worker's boolean no-consume checks into the installer detail.
+ * The probe exits non-zero for mode=degraded, so reading only the exit code
+ * would discard the exact evidence (declaration/evidencePort/credentials).
+ */
+function openClawFailedCheckSuffix(doc: Record<string, unknown> | undefined): string {
+  const checks = doc?.checks;
+  if (!isRecord(checks)) return '';
+  const failed = OPENCLAW_READINESS_CHECK_KEYS.filter((key) => checks[key] === false);
+  return failed.length > 0 ? `:failed_checks=${failed.join('|')}` : '';
+}
+
 async function probeReadiness(input: ProvisioningInput): Promise<{
   readiness: ProvisioningReadiness;
   detail?: string;
@@ -710,15 +724,16 @@ async function probeReadiness(input: ProvisioningInput): Promise<{
         homeDir: path.dirname(input.pdHome),
       },
     );
+    const doc = isRecord(probe.doc) ? probe.doc : undefined;
+    const checkSuffix = host === 'openclaw' ? openClawFailedCheckSuffix(doc) : '';
     if (!probe.ok) {
-      return { readiness: 'failed', detail: `${host}:${probe.detail}` };
+      return { readiness: 'failed', detail: `${host}:${probe.detail}${checkSuffix}` };
     }
-    const doc = isRecord(probe.doc) ? probe.doc : {};
-    const mode = typeof doc.mode === 'string' ? doc.mode : 'unknown';
+    const mode = typeof doc?.mode === 'string' ? doc.mode : 'unknown';
     // 'paused' is a GOVERNANCE state (PD disabled in this workspace), not an
     // install-wiring failure: the Service Host honors flags at cycle time.
     if (mode !== 'ready' && mode !== 'paused') {
-      return { readiness: 'failed', detail: `${host}:worker_mode_${mode}` };
+      return { readiness: 'failed', detail: `${host}:worker_mode_${mode}${checkSuffix}` };
     }
   }
   return { readiness: 'ready', detail: hosts.join('+') };
@@ -1184,11 +1199,16 @@ export async function provisionFreshInstallWorkspace(input: ProvisioningInput): 
 
   const readiness = await probeReadiness(input);
   if (readiness.readiness === 'failed') {
+    const failedChecks = readiness.detail?.split('failed_checks=')[1] ?? '';
+    const openClawFirstStartHint = input.host === 'openclaw'
+      && (failedChecks.includes('declaration') || failedChecks.includes('evidencePort'))
+      ? ' The first OpenClaw Gateway start may be required to persist the host-tool declaration/evidence; start it once in this workspace before re-running provisioning.'
+      : '';
     return recordPending('readiness_failed', {
       readiness: readiness.readiness,
       ...(readiness.detail !== undefined ? { readinessDetail: readiness.detail } : {}),
       firstCycle: notAttempted('readiness_failed'),
-      nextAction: `The active-release Worker readiness probe failed (${readiness.detail ?? 'unknown'}), so workspace ownership was NOT handed over. Fix the host adapter/workspace readiness, then re-run: npx create-principles-disciple install --enable-service-host --workspace "${input.workspaceDir}"`,
+      nextAction: `The active-release Worker readiness probe failed (${readiness.detail ?? 'unknown'}), so workspace ownership was NOT handed over. Fix the host adapter/workspace readiness.${openClawFirstStartHint} Then re-run: npx create-principles-disciple install --enable-service-host --workspace "${input.workspaceDir}"`,
     });
   }
 

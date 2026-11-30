@@ -5946,6 +5946,14 @@ export interface InstallResult {
   /** ADR-0020 §2.3: Host-side install results (one per HostInstaller). */
   hostResults?: HostInstallResult[];
   /**
+   * Sibling-host refresh results produced after the shared runtime was
+   * replaced. Separate from requested-host results because these are upgrade
+   * convergence facts: a failure here means an existing host binding may be
+   * stale even when the requested install target succeeded. Machine consumers
+   * must not have to parse human hostSummary prose to detect that state.
+   */
+  hostRefreshResults?: HostInstallResult[];
+  /**
    * PRI-1249: every host warning this run produced (requested host AND the
    * sibling hosts refreshed against the new shared runtime), flattened so a
    * machine consumer can see a degradation that still ended in success.
@@ -7672,6 +7680,7 @@ export async function install(
       nextAction: nextActions.join(' | '),
       consoleUrl: launchResult.consoleUrl,
       hostResults,
+      ...(refreshedResults.length > 0 ? { hostRefreshResults: refreshedResults } : {}),
       ...(hostWarnings.length > 0 ? { hostWarnings } : {}),
       hostSummary,
       ...(compatibilityVisibility.lines.length > 0 ? { compatibilityWarnings: compatibilityVisibility.lines } : {}),
