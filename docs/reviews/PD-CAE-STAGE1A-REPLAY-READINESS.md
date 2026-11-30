@@ -4,7 +4,8 @@
 > 执行基线：`655a074ce2dc4bf776885303e04776f60996099c`（`origin/main`，`chore: version packages [version-packages] (#2836)`）  
 > 执行分支：`ai/PRI-1314-pd-cae-stage1a-readiness`  
 > 执行性质：offline-only evidence audit；未读取真实 production workspace 用户轨迹；未修改生产源码、生产 RuleCode、ABI、DB/migration、依赖、lockfile、生产配置或 feature flags。  
-> 关键依赖状态：PRI-1324 的 F-1/F-2 PR #2834 已合并；post-merge remediation PR #2838 在评估时仍为 OPEN，未计入 current-main 行为。
+> 关键依赖状态：PRI-1324 的 F-1/F-2 PR #2834 已合并；post-merge remediation PR #2838 在评估时仍为 OPEN，未计入评估基线行为。
+> Post-evaluation status update（2026-11-30）：PR #2838 已在 `0906c318e5e200e75371861fa736c7ae068e8de9` 合并（head `bce15e0ba981d0193e9d0f132bd8a669364c04f0`，CI 绿），current `origin/main` 已包含该修复。该事件关闭评估基线中的 malformed direct-path fallback 缺口和 backfill fixture 时间炸弹，但不 retroactively 改变本报告对 `655a074ce` 的证据评级。
 
 ---
 
@@ -14,16 +15,16 @@
 
 结论分三层，不能合并：
 
-1. **Stage 1A 离线评估任务本身可以完成并交付**：fixture contract、golden trace、production assembly parity、mutation oracle、holdout sealing、三宿主 characterization 均已从 current main 重新检查/执行。离线测试基础设施不是空壳，且大量使用真实 production provider、assembler、gate、RuleCode runtime。
+1. **Stage 1A 离线评估任务本身可以完成并交付**：fixture contract、golden trace、production assembly parity、mutation oracle、holdout sealing、三宿主 characterization 均已从评估时的 current main（`655a074ce`）重新检查/执行。离线测试基础设施不是空壳，且大量使用真实 production provider、assembler、gate、RuleCode runtime。
 2. **证据就绪总体评级为 LIMITED**：当前证据支持狭窄的、明确边界的 offline replay 与 conservative decision audit；不支持生产级行为轨迹治理能力结论。UNKNOWN/INCONCLUSIVE 的保守姿态较 PRI-1313 明显改善，但 ordering、真实 host effect、生产覆盖率分母、OpenClaw identity/context 边界仍未证明。
 3. **可以进入的“下一阶段”只能是 offline/narrow hardening 型 Stage 1B，不是 Shadow 或 Live**：若 Owner 将 Stage 1B 定义为继续离线复跑、修复证据语义、扩大 fixture/holdout、审计既有生产 RuleCode，则可有条件启动；若 Stage 1B 被理解为 Shadow Trial 或任何真实宿主治理扩展，则当前答案是否定的。
 
-最重要的当前-main 限制：
+最重要的评估基线限制：
 
 - **ordering readiness = BLOCKED**：rowid/`sequenceId`/`created_at` 是写入/插入可见性，不是动作发生时间或因果顺序；verified UPDATE 有 hindsight leakage，verified INSERT 缺 project scope。
 - **OpenClaw production behavior-evidence readiness = BLOCKED**：session-only reader、无可靠物理调用身份、内容形状 dedupe、weak outcome provenance、无 host effect 证明。
-- **broad generalization = BLOCKED**：formal holdout 样本很小且 inconclusive-heavy；OpenClaw development positive controls 当前出现 FN/approval-tier miss；current main 仍有 malformed direct-path extraction bypass。
-- **PR #2838 OPEN 是实质依赖，不是流程细节**：本审计独立复现了其在 current main 描述的 direct-path fallback 缺陷；该缺陷可使 action `normalizedPath` 为空，从而让 production gate 在 rule evaluation 前 neutral allow。
+- **broad generalization = BLOCKED**：formal holdout 样本很小且 inconclusive-heavy；OpenClaw development positive controls 当前出现 FN/approval-tier miss；评估基线仍有 malformed direct-path extraction bypass。
+- **PR #2838 在评估时 OPEN 是实质依赖，不是流程细节**：本审计独立复现了其在评估基线描述的 direct-path fallback 缺陷；该缺陷可使 action `normalizedPath` 为空，从而让 production gate 在 rule evaluation 前 neutral allow。该缺口已在 post-evaluation merge `0906c318e` 中关闭，但评级仍按评估基线记录。
 
 因此，本报告的总体决策不是“PD 已经成功”，而是：**PD 的离线证据基础设施已达到可审计、可复跑、保守降级的第一阶段形态；PD 的生产行为轨迹治理能力仍未就绪。**
 
@@ -38,7 +39,7 @@
 | Evaluated `origin/main` HEAD | `655a074ce2dc4bf776885303e04776f60996099c` |
 | Known baseline delta | 0 commits beyond the recorded baseline |
 | F-1/F-2 merged PR | #2834, merge commit `316a7437059c5047a1aebc22a441c9712b11c20f` |
-| Post-merge remediation PR | #2838 OPEN, head `06aa31772343b6bbcd48b1502a0bc82c2b0372d1` |
+| Post-merge remediation PR | #2838 was OPEN at evaluation time, then-head `06aa31772343b6bbcd48b1502a0bc82c2b0372d1`; post-evaluation merged at `0906c318e5e200e75371861fa736c7ae068e8de9` from remediated head `bce15e0ba981d0193e9d0f132bd8a669364c04f0` |
 | Execution worktree | `D:\Code\_worktrees\principles\PRI-1314-pd-cae-stage1a-readiness` |
 | Test platform used for authoritative local replay | WSL Linux, Node `v22.22.2`, npm `10.9.7`, Vitest `5.1.0` |
 | Windows diagnostic platform | Windows PowerShell, Node `v26.12.1`, Vitest `5.1.0` |
@@ -58,7 +59,7 @@ Execution-environment finding: Windows is not a valid platform for POSIX-shaped 
 | `docs/reviews/PD-CAE-STAGE1A-COVERAGE-MATRIX.md` | denominator taxonomy, funnel separation, NOT MEASURED register |
 | `docs/reviews/PRI-1313-EVALUATION-RESULTS.md` + holdout/mutation catalog | original mutation results, F-1/F-2/F-3 findings |
 | `packages/host-runtime/tests/golden-trajectory/mutation-corpus/results/*` | current machine-readable pinned observations and freeze records |
-| PR #2834 / open PR #2838 bodies and diffs | F-1/F-2 remediation and unresolved post-merge gap evidence |
+| PR #2834 / PR #2838 bodies and diffs | F-1/F-2 remediation and post-merge gap evidence; #2838 was open during evaluation and merged post-evaluation |
 
 Historical documents are not treated as implementation truth when current code/tests supersede them. In particular, older statements that OpenClaw facts degradation was non-conservative and that epistemic support was 9/14 are stale after PRI-1324.
 
@@ -110,7 +111,7 @@ Additional diagnostic evidence:
 
 - Windows PowerShell golden fixture probe produced 12 passed / 25 failed of 37, but that artifact is contaminated by wrong-cwd/schema-copy failures as well as `/repo` path-resolution mismatches. It is retained only as evidence that Windows execution needs careful cwd/platform classification; it is not used as a product or fixture verdict.
 - Correct package-cwd WSL probe for the same file: **37/37 passed**.
-- Agent A targeted evidence/attribution suites passed on current main; Agent B OpenClaw golden/parity/mutation suites passed twice on Windows because OpenClaw rebases fixture paths differently. Their raw logs remain in local scratch `.tmp/pri1314/agent-a/` and `.tmp/pri1314/agent-b/` and are not committed as evidence artifacts.
+- Agent A targeted evidence/attribution suites passed on the evaluated baseline; Agent B OpenClaw golden/parity/mutation suites passed twice on Windows because OpenClaw rebases fixture paths differently. Their raw logs remain in local scratch `.tmp/pri1314/agent-a/` and `.tmp/pri1314/agent-b/` and are not committed as evidence artifacts.
 
 ---
 
@@ -129,8 +130,8 @@ Additional diagnostic evidence:
 | host-effect-workbuddy | WSL Linux package cwd | 41 / 1 | 21 | 20 | 0 | 1 | 5.6s | environmental non-comparability: frozen real payloads carry Windows absolute cwd values |
 | host-effect-workbuddy | Windows PowerShell package cwd | 41 / 1 | 41 | 0 | 0 | 0 | 1.6s | PASS on the payload platform |
 | host-effect-openclaw | WSL Linux package cwd | 41 / 5 | 41 | 0 | 0 | 0 | 22.2s | PASS |
-| codex-target-backfill | WSL Linux package cwd | 16 / 2 | 12 | 4 | 0 | 1 | 105.9s | unexplained harness-timeout subprocess termination; not evidence of a governance decision; separate reliability triage required |
-| codex-target-backfill | Windows PowerShell package cwd | 16 / 2 | 14 | 2 | 0 | 1 | diagnostic-only | unresolved platform/timing-sensitive ancillary failure; not used as CAE readiness evidence; separate triage required |
+| codex-target-backfill | WSL Linux package cwd | 16 / 2 | 12 | 4 | 0 | 1 | 105.9s | harness-timeout subprocess termination observed during evaluation; not evidence of a governance decision; remains an environment/reliability caveat separate from the CI-shaped failure |
+| codex-target-backfill | Windows PowerShell package cwd | 16 / 2 | 14 | 2 | 0 | 1 | diagnostic-only | evaluation-time ancillary failure; post-evaluation triage proved the CI-shaped failure was a fixed-timestamp retention fixture time bomb and merged a test-only repair in PR #2838; not used as CAE readiness evidence |
 
 Determinism check:
 
@@ -209,7 +210,7 @@ Negative evidence / unresolved limits:
 - Shell mutation extraction is heuristic and first-token oriented; multi-target operations collapse or hide targets.
 - Native/pathless `apply_patch` collapses to synthetic `<tool:apply_patch>`; multi-file patch contents are invisible to scalar target attribution.
 - Some production tool families are structurally opaque-command or synthetic-target shaped, especially shell and pathless/multi-file patch forms; their real prevalence is NOT_MEASURED.
-- Current main still contains the malformed direct-path fallback defect documented by open PR #2838. Independently reproduced in this audit:
+- The evaluated baseline still contained the malformed direct-path fallback defect documented by then-open PR #2838. Independently reproduced in this audit:
 
 ```text
 write {file_path:0,path:"/project/src/ok.ts"}       -> normalizedPath="", targetEvidence="unproven"
@@ -218,7 +219,7 @@ control valid direct path                           -> normalizedPath="src/ok.ts
 control bash mutation                               -> normalizedPath="src/x.ts", targetEvidence="heuristic_path"
 ```
 
-Because the production gate treats empty target as non-evaluable/neutral allow, this defect can bypass rule evaluation even when a later valid direct key or Bash mutation candidate exists. The same builder is also used when persisted rows are assembled into historical `RuleToolCallRecord`s, so malformed stored historical input can lose later-key/Bash fallback attribution and weaken prior evidence consumed by facts or RuleCode. It is a current-main production semantic limitation in both current-action admission and historical evidence assembly, not a hypothetical concern.
+Because the production gate treats empty target as non-evaluable/neutral allow, this defect can bypass rule evaluation even when a later valid direct key or Bash mutation candidate exists. The same builder is also used when persisted rows are assembled into historical `RuleToolCallRecord`s, so malformed stored historical input can lose later-key/Bash fallback attribution and weaken prior evidence consumed by facts or RuleCode. It was a production semantic limitation of the evaluated baseline in both current-action admission and historical evidence assembly, not a hypothetical concern. Post-evaluation, PR #2838 merged the narrow fix and regression coverage.
 
 Judgment: structured direct-path attribution is usable for narrow offline evidence; broad production target attribution is not yet trustworthy.
 
@@ -234,7 +235,7 @@ Judgment: structured direct-path attribution is usable for narrow offline eviden
 | Host identity | strong host-native `tool_use_id` exists, but relational identity deliberately stays unproven in shared context | optional `call_id`; strict provider can prove distinct only when both IDs/attribution are trustworthy | native toolCallId not propagated; runId is not toolCallId |
 | Outcome provenance | live shell often text-only unknown; transcript verified upgrade exists Codex-only | strongest structured success/failure/failure-channel evidence | shape-inferred success weak; explicit errors stronger; text-only unknown |
 | Scope/filtering | project/time cutoff but incomplete hostKind filtering | strict host/session/project/hostKind filtering | session-only, small window; no equivalent project/host/time strictness |
-| Facts degradation | conservative | conservative | now uses shared conservative assembly on current main |
+| Facts degradation | conservative | conservative | uses shared conservative assembly on the evaluated baseline |
 | Target attribution | main matcher tools often opaque/synthetic | direct Write/Edit paths strong in fixture scope | fixture paths strong, but production identity/scope weak |
 | Host effect | permission-decision encoded; physical prevention unverified | narrow probe-verified deny channel only | contract-only; requireApproval is not pause; auto-correct application unverified |
 | Stage suitability | conditional offline replay pilot only | narrow deny-channel verification surface | not first pilot / production evidence blocked |
@@ -267,7 +268,7 @@ Important scope caveats:
 - Parity is not production-traffic coverage, not host effect, and not proof that all production RuleCode consumes evidence correctly.
 - Full-input parity is NOT_COMPARABLE where production correctly suspends on unavailable history.
 
-Judgment: assembly mechanics are strong within the defined offline boundary, but production evidence readiness remains limited by the evidence substrate and open extraction defect.
+Judgment: assembly mechanics are strong within the defined offline boundary, but production evidence readiness remains limited by the evidence substrate and the evaluated-baseline extraction defect (closed only post-evaluation).
 
 ---
 
@@ -290,7 +291,7 @@ Negative evidence:
   - `m-s4-ocl-shell-opaque-exec-current`: UNKNOWN_PRESERVED.
 - Positive enforcement is therefore currently narrow: WorkBuddy can prove the v2 positive control under strict identity/attribution; Codex target-attribution cases remain neutral; OpenClaw positive controls do not establish enforcement.
 - Corpus variants are authored mutations around a handcrafted incident probe, not production-traffic samples. They test semantic sensitivity but cannot estimate real-world generalization or false-block rates.
-- The malformed direct-path bypass in current main means broad production generalization is not safe even if probe pins are green.
+- The malformed direct-path bypass in the evaluated baseline meant broad production generalization was not safe even when probe pins were green; the post-evaluation fix closes that specific bypass but does not resolve the remaining small-sample, OpenClaw, ordering, or production-prevalence limits.
 
 Judgment: the oracle is trustworthy as a drift-detection and semantic audit instrument. It does not yet demonstrate broad cross-host production generalization.
 
@@ -393,7 +394,7 @@ Existing adapter telemetry is insufficient as a denominator because early skips 
 
 ## 14. Known Production Limitations
 
-1. **Malformed direct-path extraction bypass remains in current main** and is fixed only in open PR #2838, not in the evaluated baseline. It affects both current-action gate admission and historical-row target assembly.
+1. **Malformed direct-path extraction bypass existed in the evaluated baseline** and was not fixed there. It affected both current-action gate admission and historical-row target assembly. Post-evaluation, PR #2838 merged the narrow fix at `0906c318e`; this closes the specific bypass on current main but does not retroactively change the baseline assessment.
 2. **Production RuleCode evidence semantics remain unaudited end-to-end.** Existing approved RuleCode may compare raw historical `normalizedPath`; deterministic template generation can still emit raw current-action path logic without a machine-enforced `targetEvidence` guard; Artificer prompt guidance is not enforcement. F-1/F-2 ABI remediation does not prove migration or prevention of future incompatible RuleCode. A separate Production RuleCode Evidence Compatibility Audit must cover existing artifacts, deterministic generation, Artificer validation, and activation-time semantic checks.
 3. `unknown` outcome is not a valid RuleContext row outcome; one row poisons the whole window.
 4. Verified UPDATE has decision-time hindsight leakage; verified INSERT lacks project scope and arrives late.
@@ -408,7 +409,7 @@ Existing adapter telemetry is insufficient as a denominator because early skips 
 13. Offline replay does not re-execute raw host-event ingestion; fixture rows are production-shaped storage projections.
 14. Rule-logic-isolated fixtures are assumption-driven and not evidence fidelity.
 15. OpenClaw fixture-envelope metadata still carries stale pre-PRI-1324 `factsDegradation:"none"` declarations even though current assembly uses conservative degradation. The dynamic tests pass because they execute current production assembly, but fixture metadata/versioning needs a drift guard.
-16. Codex target-backfill full-chain e2e evidence is unstable in this environment: hook subprocesses were terminated by the harness timeout, and Windows isolated reruns also failed timing-sensitive assertions. This is not a governance outcome and is not core Stage 1A evidence, but it remains an unresolved evidence-reliability caveat.
+16. Codex target-backfill full-chain e2e evidence was unstable during the evaluation. Post-evaluation root-cause work in PR #2838 proved the CI-shaped failure was a test-fixture time bomb: fixed rollout timestamps aged beyond the production 7-day retention window, so unpromoted rows expired in the ingestion transaction before exact-turn evidence reads. The test-only dynamic-timestamp fix was merged at `0906c318e`; this was not a governance outcome and not core Stage 1A evidence. A separate WSL harness SIGTERM observation remains environmental, not a production governance signal.
 
 ---
 
@@ -436,12 +437,12 @@ These require separate authorization, privacy-preserving denominators, host-side
 |---|---|---|
 | Outcome Readiness | **LIMITED** | conservative posture proven, but unknown poisoning/backfill/timing defects remain |
 | Ordering Readiness | **BLOCKED** | no causal occurrence-time evidence; rowid/created_at insufficient |
-| Target attribution — narrow offline use | **LIMITED** | structured-path semantics improved; production target attribution is NOT_READY until the current-main extraction defect is fixed and shell/patch/multi-target gaps are closed |
-| Production assembly mechanics — offline parity | **LIMITED** | mechanical production-chain replay parity passes within explicit offline boundary; production evidence governance remains NOT_READY because session/enrichment carrier gaps, pass-through context scope, and extraction defects remain |
+| Target attribution — narrow offline use | **LIMITED** | structured-path semantics improved; the evaluated-baseline extraction defect is now closed post-evaluation, but shell/patch/multi-target and production-prevalence gaps remain |
+| Production assembly mechanics — offline parity | **LIMITED** | mechanical production-chain replay parity passes within explicit offline boundary; production evidence governance remains NOT_READY because session/enrichment carrier gaps, pass-through context scope, and evaluated-baseline extraction defects shaped the evidence under review |
 | Codex Host Readiness | **LIMITED** | conditional offline replay only |
 | WorkBuddy Host Readiness | **LIMITED** | best narrow deny-channel/evidence surface only |
 | OpenClaw Host Readiness | **BLOCKED** | identity/scope/outcome/host-effect evidence inadequate for production behavior governance |
-| Generalization Readiness | **BLOCKED** | small inconclusive-heavy holdouts, OpenClaw positive-control misses, current-main bypass defect |
+| Generalization Readiness | **BLOCKED** | small inconclusive-heavy holdouts, OpenClaw positive-control misses, and the evaluated-baseline bypass defect; post-evaluation closure of that one bypass does not establish broad generalization |
 
 Overall evidence-readiness decision: **LIMITED**.
 
@@ -459,21 +460,20 @@ Conditional stage decision:
 
 Owner decisions required:
 
-1. Decide whether PR #2838 or an equivalent narrow fix must land before any Stage 1B use of target-attribution evidence.
-2. Decide whether Stage 1B is explicitly offline-only hardening. If it means Shadow, do not start it on current evidence.
-3. Authorize a separate Production RuleCode Evidence Compatibility Audit for raw `normalizedPath` comparisons and target/identity semantics migration.
-4. Decide whether to fund a narrow evidence-model hardening workstream for outcome/ordering: occurred-at provenance, verified-update lineage, verified-insert project scope, and writer reliability defects.
-5. Decide whether OpenClaw identity/scope research is a prerequisite before any further OpenClaw behavior-governance investment.
-6. Decide whether privacy-preserving production denominator telemetry and controlled host execution probes may be designed in a later authorized task.
+1. Decide whether Stage 1B is explicitly offline-only hardening. If it means Shadow, do not start it on current evidence.
+2. Authorize a separate Production RuleCode Evidence Compatibility Audit for raw `normalizedPath` comparisons and target/identity semantics migration.
+3. Decide whether to fund a narrow evidence-model hardening workstream for outcome/ordering: occurred-at provenance, verified-update lineage, verified-insert project scope, and writer reliability defects.
+4. Decide whether OpenClaw identity/scope research is a prerequisite before any further OpenClaw behavior-governance investment.
+5. Decide whether privacy-preserving production denominator telemetry and controlled host execution probes may be designed in a later authorized task.
 
 Recommended engineering order:
 
-1. land/fix malformed direct-path fallback and add regression coverage;
+1. confirm current main carries the merged malformed direct-path fallback fix and regression coverage (already true at `0906c318e`);
 2. audit existing/generated/future production RuleCode for raw normalizedPath and evidence-aware semantics;
-3. close outcome/backfill reliability and decision-time lineage gaps;
+3. close outcome/backfill reliability and decision-time lineage gaps beyond the merged test-fixture repair;
 4. extend v2-style holdout with negative controls, OpenClaw cases, and independent host attribution scenarios;
 5. add fixture-metadata drift validation for host-shape fields such as OpenClaw facts degradation;
-6. triage the Codex target-backfill full-chain instability before relying on verified-upgrade/backfill as stronger readiness evidence;
+6. use the repaired Codex target-backfill e2e as evidence only after post-merge CI/history demonstrates stable repeatability;
 7. only after the above, reassess a single-host/single-shape offline pilot; do not jump to Shadow.
 
 ---
