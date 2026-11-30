@@ -53,7 +53,6 @@ describe('PRI-455: pd --help shows only MVP owner commands', () => {
   // ── Operator commands that MUST be hidden from --help ───────────────────
   const HIDDEN_COMMANDS = [
     'samples',
-    'evolution',
     'central',    // MVP-Gone, deleted
     'trajectory',
     'history',

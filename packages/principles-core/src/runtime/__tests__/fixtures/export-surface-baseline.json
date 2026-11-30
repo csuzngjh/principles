@@ -3,7 +3,6 @@
   "generatedBy": "node scripts/check-core-export-surface.mjs --write",
   "subpaths": [
     ".",
-    "./evolution-store",
     "./host",
     "./principle-tree-ledger",
     "./prompt-builder",
@@ -225,20 +224,6 @@
         "shouldTriggerOptimization",
         "storeEmitter",
         "truncateInjectionToBudget"
-      ]
-    },
-    {
-      "entry": "./evolution-store",
-      "source": "src/evolution-store.ts",
-      "count": 7,
-      "symbols": [
-        "EvolutionTaskFilters",
-        "EvolutionTaskRecord",
-        "TaskKind",
-        "TaskPriority",
-        "TrajectoryDbUnavailableError",
-        "getEvolutionTask",
-        "listEvolutionTasks"
       ]
     },
     {

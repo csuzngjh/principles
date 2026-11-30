@@ -996,6 +996,12 @@
       "symbol": "migrateLegacyGfiSchema",
       "removedIn": "PRI-1325",
       "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./evolution-store",
+      "symbol": "./evolution-store",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
     }
   ]
 }

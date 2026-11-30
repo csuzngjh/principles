@@ -8,7 +8,6 @@
 import type { PainEpisode } from '@principles/core/quality-scorecard';
 import {
   validatePainRow,
-  validateEvolutionRow,
   validatePrincipleEventRow,
   validateGateRow,
   sanitize,
@@ -50,10 +49,6 @@ export async function extractEpisodes(
     // Validate each row — no unsafe cast
     const painEvents = rawPainRows.map(validatePainRow).filter((r): r is NonNullable<typeof r> => r !== null);
 
-    // Fetch evolution tasks
-    const rawEvoRows = db.prepare('SELECT task_id, score, status, resolution, created_at FROM evolution_tasks').all();
-    const evoTasks = rawEvoRows.map(validateEvolutionRow).filter((r): r is NonNullable<typeof r> => r !== null);
-
     // Fetch principle events
     const rawPeRows = db.prepare('SELECT principle_id, event_type, created_at FROM principle_events').all();
     const prEvents = rawPeRows.map(validatePrincipleEventRow).filter((r): r is NonNullable<typeof r> => r !== null);
@@ -73,11 +68,6 @@ export async function extractEpisodes(
       seen.add(dedupKey);
 
       const peTime = new Date(pe.created_at).getTime();
-      const linkedTask = evoTasks.find(t => {
-        const tTime = new Date(t.created_at).getTime();
-        return Math.abs(tTime - peTime) < 3600000 && Math.abs(t.score - pe.score) <= 10;
-      });
-
       const linkedPrinciples = prEvents
         .filter(e => {
           if (!e.principle_id) return false;
@@ -95,7 +85,7 @@ export async function extractEpisodes(
         score: pe.score,
         severity: pe.severity,
         createdAt: pe.created_at,
-        evolutionTaskResolution: linkedTask?.resolution ?? null,
+        evolutionTaskResolution: null,
         linkedPrinciples,
         gateBlockCount: gateBlockMap.get(pe.session_id) ?? 0,
       });

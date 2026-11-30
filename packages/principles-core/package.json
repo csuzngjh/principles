@@ -26,10 +26,6 @@
       "types": "./dist/prompt-builder/index.d.ts",
       "default": "./dist/prompt-builder/index.js"
     },
-    "./evolution-store": {
-      "types": "./dist/evolution-store.d.ts",
-      "default": "./dist/evolution-store.js"
-    },
     "./runtime": {
       "types": "./dist/runtime/index.d.ts",
       "default": "./dist/runtime/index.js"
