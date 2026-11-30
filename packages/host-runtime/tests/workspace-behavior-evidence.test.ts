@@ -381,13 +381,17 @@ describe('PRI-1308 ordering and verified-backfill characterization', () => {
     expect(history.status).toBe('available');
     expect(history.calls.map((call) => call.sequenceId)).toEqual([21, 20]);
     expect(Object.keys(history.calls[0] ?? {}).sort()).toEqual([
+      'callIdentityRelation',
       'canonicalKind',
       'normalizedPath',
       'outcome',
       'paramsSummary',
       'sequenceId',
+      'targetEvidence',
       'toolName',
     ]);
+    expect(history.calls[0]?.callIdentityRelation).toBe('unproven');
+    expect(history.calls[0]).not.toHaveProperty('toolUseId');
 
     const facts = computeBehaviorFacts(history, null, null);
     const reversedFacts = computeBehaviorFacts({ ...history, calls: [...history.calls].reverse() }, null, null);

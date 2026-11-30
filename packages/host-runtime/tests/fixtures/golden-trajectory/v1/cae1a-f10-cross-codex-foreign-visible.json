@@ -143,11 +143,11 @@
   "expectations": {
     "evidence": {
       "historyStatus": "available",
-      "factsPosture": "computed",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
-      "assembledPriorReadOfTarget": "no",
+      "assembledPriorReadOfTarget": "unknown",
       "epistemicPriorReadOfTarget": "unknown",
-      "notes": "Production computes facts because the visible foreign lowercase write resolves as write; visibility is real, attribution remains unproven."
+      "notes": "Production computes facts because the visible foreign lowercase write resolves as write; visibility is real, attribution remains unproven. PRI-1324 corrected evidence-aware assembly: synthetic/unproven target attribution cannot support a negative prior-read fact, so assembled posture now matches the epistemic oracle as unknown."
     },
     "decision": {
       "ruleDecision": {

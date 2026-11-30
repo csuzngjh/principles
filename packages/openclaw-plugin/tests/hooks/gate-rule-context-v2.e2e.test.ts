@@ -188,6 +188,7 @@ async function runProductionGate(targetPath: string): Promise<RuleHostInput[]> {
       request.targetPath,
       request.sessionId,
       undefined,
+      request.targetEvidence,
     ),
   });
   await gate(makeHostEvent(targetPath));

@@ -760,6 +760,43 @@
       ],
       "whyNotInternal": "PD Phase 1.5 review round 2 converged the forward-evidence migration (turn_id column + environment_snapshots table) into this single core authority; the host-runtime raw open paths and the OpenClaw plugin writer both call it, and duplicating the ALTER/CREATE sequence per open path was the three-copy drift the review flagged. Keeping it core-internal would force each consumer to re-declare the exact DDL, recreating the divergence.",
       "alternativeConsidered": "Keeping the per-consumer local ensures was rejected (the review finding itself); exporting through the runtime barrel was rejected by the surface gate preference for narrow subpaths."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "RuleBehaviorFactsTarget",
+      "kind": "type",
+      "addedIn": "PRI-1324",
+      "expiresAt": "2027-11-30",
+      "consumers": [
+        "packages/host-runtime/src/behavior-history.ts"
+      ],
+      "whyNotInternal": "The evidence contract crosses the core to host-runtime/OpenClaw production assembly boundary; consumers must type their evidence-carrying request or assembly values against the same closed vocabulary rather than mirroring it locally.",
+      "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "RuleCallIdentityRelation",
+      "kind": "type",
+      "addedIn": "PRI-1324",
+      "expiresAt": "2027-11-30",
+      "consumers": [
+        "packages/host-runtime/src/behavior-history.ts"
+      ],
+      "whyNotInternal": "The evidence contract crosses the core to host-runtime/OpenClaw production assembly boundary; consumers must type their evidence-carrying request or assembly values against the same closed vocabulary rather than mirroring it locally.",
+      "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "RuleTargetEvidence",
+      "kind": "type",
+      "addedIn": "PRI-1324",
+      "expiresAt": "2027-11-30",
+      "consumers": [
+        "packages/host-runtime/src/production-rulehost-gate.ts",
+        "packages/openclaw-plugin/src/core/rule-context-assembler.ts"
+      ],
+      "whyNotInternal": "The evidence contract crosses the core to host-runtime/OpenClaw production assembly boundary; consumers must type their evidence-carrying request or assembly values against the same closed vocabulary rather than mirroring it locally.",
+      "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
     }
   ],
   "removals": [

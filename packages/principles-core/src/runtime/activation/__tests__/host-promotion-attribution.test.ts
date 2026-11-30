@@ -635,7 +635,7 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     ["input.context?.facts?.writeCount > 0", 'observed'],
     ["input.context?.facts?.sameActionBlockCount > 0", 'observed'],
     ["input.context?.history?.calls?.length > 0", 'observed'],
-    ["input.context?.history?.status === 'available' && input.context.facts.priorReadOfTarget === 'no'", 'empty'],
+    ["input.context?.history?.status === 'available' && input.context.facts.readCount === 0", 'empty'],
     ["input.context?.history?.status === 'unavailable' && input.context?.facts?.designGate?.resolution === 'not_approved'", 'unavailable:not-approved'],
   ];
   it.each(conditions)('rejects a control blocker conditional on %s (old missing-context replay allowed it)', (condition, scenario) => {

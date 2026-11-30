@@ -21,7 +21,7 @@
 
 import { identifyRecoveryControl } from './bash-risk.js';
 import type { RuleHostInput } from './rule-host-contracts.js';
-import type { CanonicalKind, RuleContextV2 } from './rule-context-v2.js';
+import type { CanonicalKind, RuleContextV2, RuleTargetEvidence } from './rule-context-v2.js';
 
 // ── Path normalization (pure, no node:path) ─────────────────────────────────
 
@@ -221,41 +221,55 @@ export interface ExtractFilePathOptions {
 
 interface ExtractedFilePathInput {
   value: string | null;
-  /** False only when the legacy extractor returns a whole command, not a path. */
+  /** False only when the extractor returns a whole command, not a path. */
   isPath: boolean;
+  evidence: RuleTargetEvidence;
 }
 
 function extractFilePathInput(
   params: Record<string, unknown>,
   options: ExtractFilePathOptions,
 ): ExtractedFilePathInput {
-  // 1. Direct path-like params
-  const directPath =
-    params.file_path || params.path || params.file || params.target;
+  // 1. Direct path-like params. The established contract is explicit priority
+  // order (file_path → path → file → target), so multiple string keys are not
+  // an unresolved conflict. A truthy malformed winner is unproven rather than
+  // silently becoming no-target.
+  let directPath: unknown;
+  let directPathSeen = false;
+  for (const key of ['file_path', 'path', 'file', 'target']) {
+    if (!directPathSeen && Object.hasOwn(params, key) && params[key] !== undefined && params[key] !== null && params[key] !== '') {
+      directPath = params[key];
+      directPathSeen = true;
+    }
+  }
   if (typeof directPath === 'string' && directPath.length > 0) {
-    return { value: directPath, isPath: true };
+    return { value: directPath, isPath: true, evidence: 'structured_path' };
+  }
+  if (directPathSeen) {
+    return { value: null, isPath: true, evidence: 'unproven' };
   }
 
-  // 2. Bash command mutation regex
+  // 2. Bash command mutation regex. A regex hit is a heuristic candidate, not
+  // positive resource evidence; the whole-command fallback is opaque text.
   if (options.isBashTool) {
     const command = String(params.command || params.args || '');
     if (command) {
       const mutationMatch =
         /(?:>|>>|sed\s+-i|rm|mv|mkdir|touch|cp)\s+(?:-[a-zA-Z]+\s+)*([^\s;&|<>]+)/.exec(command);
       if (mutationMatch && mutationMatch[1]) {
-        return { value: mutationMatch[1], isPath: true };
+        return { value: mutationMatch[1], isPath: true, evidence: 'heuristic_path' };
       }
-      // Bash command without a clear file target — return the full command
-      return { value: command, isPath: false };
+      return { value: command, isPath: false, evidence: 'opaque_command' };
     }
   }
 
-  // 3. Synthetic path for pathless write tools
+  // 3. Synthetic label for pathless write tools. It remains a compatibility
+  // display label but is explicitly not comparable resource evidence.
   if (options.isWriteTool && options.toolName) {
-    return { value: `<tool:${options.toolName}>`, isPath: true };
+    return { value: `<tool:${options.toolName}>`, isPath: true, evidence: 'synthetic_tool_label' };
   }
 
-  return { value: null, isPath: true };
+  return { value: null, isPath: true, evidence: 'no_target' };
 }
 
 /**
@@ -391,6 +405,7 @@ export function buildRuleHostAction(
   return {
     toolName,
     normalizedPath,
+    targetEvidence: extractedPath.evidence,
     ...(recoveryControl ? { recoveryControl } : {}),
     paramsSummary: { ...params },
     ...(effectiveOptions.canonicalKind !== undefined

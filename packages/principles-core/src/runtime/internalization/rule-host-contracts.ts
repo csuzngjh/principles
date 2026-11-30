@@ -12,7 +12,7 @@
  */
 
 import type { CorrectionProposal } from './correction-proposal.js';
-import type { RuleContextV2, CanonicalKind } from './rule-context-v2.js';
+import type { RuleContextV2, CanonicalKind, RuleTargetEvidence } from './rule-context-v2.js';
 
 // ---------------------------------------------------------------------------
 // Input: Frozen snapshot provided to implementations
@@ -32,6 +32,8 @@ export interface RuleHostInput {
      * never throw.
      */
     canonicalKind?: CanonicalKind;
+    /** Provenance of normalizedPath; absent means a legacy snapshot and is treated as unproven by evidence-aware rules. */
+    targetEvidence?: RuleTargetEvidence;
     /** Host-verified official recovery operation; never supplied by tool params. */
     recoveryControl?: 'pd_status' | 'rulecode_deactivate';
   };

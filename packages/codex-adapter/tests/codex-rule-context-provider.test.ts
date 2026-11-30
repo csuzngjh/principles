@@ -53,8 +53,9 @@ function request(workspaceDir: string, projectDir: string, overrides: Record<str
     workspaceDir,
     sessionId: 'session-current',
     targetPath: 'target.txt',
-    toolName: 'Bash',
-    rawPayload: { toolInput: { toolName: 'Bash', params: { command: 'echo next' } }, ...overrides },
+    targetEvidence: 'structured_path',
+    toolName: 'write_file',
+    rawPayload: { toolInput: { toolName: 'write_file', params: { file_path: 'target.txt' } }, ...overrides },
   };
 }
 

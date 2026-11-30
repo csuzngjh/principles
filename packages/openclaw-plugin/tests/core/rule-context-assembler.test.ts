@@ -274,7 +274,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       paramsJson: { file_path: 'src/other.ts' },
     });
 
-    const ctx = buildProductionRuleContext('s1', 'src/auth.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/auth.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.version).toBe(2);
     expect(ctx.history.status).toBe('available');
@@ -311,7 +311,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       raw.close();
     }
 
-    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls).toHaveLength(1);
@@ -362,7 +362,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       paramsJson: { file_path: 'src/target.ts' },
     });
 
-    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls).toHaveLength(2);
@@ -403,15 +403,15 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
   });
 
   // ── PRI-1309 characterization: OpenClaw assembled facts vs epistemic facts ──
-  // The production OpenClaw assembler passes history + targetPath directly to
-  // computeBehaviorFacts. Unlike the Codex/WorkBuddy providers it does not
-  // conservatively degrade truncated windows or windows containing execute /
-  // other calls. These tests pin that current pseudo-negative behavior; they
-  // are not approval of its epistemic meaning and must not be read as a fix.
+  // The production OpenClaw assembler passes the current target evidence into
+  // computeBehaviorFacts and conservatively degrades truncated windows or
+  // windows containing execute / other calls. These tests pin the resulting
+  // epistemic posture; structured-path rows may still produce exact yes/no
+  // facts when the current target is itself structured.
 
   function contextForRows(rows: readonly RuleHostContextRow[], truncated: boolean, targetPath = 'src/target.ts') {
     const source = { getRuleHostContextRows: () => ({ rows, truncated }) };
-    return buildProductionRuleContext('s-pri1309', targetPath, source, PROJECT_DIR);
+    return buildProductionRuleContext('s-pri1309', targetPath, source, PROJECT_DIR, undefined, 'structured_path');
   }
 
   it('complete window without target read: assembledPriorReadOfTarget=no; epistemicPriorReadOfTarget=no only under the explicit complete-window fixture assumption', () => {
@@ -432,7 +432,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
     expect(ctx.facts.sameActionBlockCount).toBeNull();
   });
 
-  it('truncated window without visible target read: assembledPriorReadOfTarget=no while epistemicPriorReadOfTarget is unknown', () => {
+  it('truncated window without visible target read: conservative unknown/null facts match the epistemic posture', () => {
     const rows = [
       makeRow({ id: 1, toolName: 'read', outcome: 'success', paramsJson: '{"file_path":"src/other.ts"}' }),
       makeRow({ id: 2, toolName: 'write', outcome: 'success', paramsJson: '{"path":"src/other.ts"}' }),
@@ -442,14 +442,14 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.truncated).toBe(true);
-    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('no');
-    expect(ctx.facts.readCount).toBe(1);
-    expect(ctx.facts.writeCount).toBe(1);
-    expect(ctx.facts.uniqueWritePathCount).toBe(1);
+    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('unknown');
+    expect(ctx.facts.readCount).toBeNull();
+    expect(ctx.facts.writeCount).toBeNull();
+    expect(ctx.facts.uniqueWritePathCount).toBeNull();
     expect(ctx.facts.sameActionBlockCount).toBeNull();
   });
 
-  it('execute present without visible target read: assembledPriorReadOfTarget pseudo-no and exact visible counts while epistemicPriorReadOfTarget is unknown', () => {
+  it('execute present without visible target read: conservative unknown/null facts match the epistemic posture', () => {
     const rows = [
       makeRow({ id: 1, toolName: 'read', outcome: 'success', paramsJson: '{"file_path":"src/other.ts"}' }),
       makeRow({ id: 2, toolName: 'exec', outcome: 'success', paramsJson: '{"command":"node scripts/build.js"}' }),
@@ -459,14 +459,14 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls.map((call) => call.canonicalKind)).toEqual(['read', 'execute']);
-    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('no');
-    expect(ctx.facts.readCount).toBe(1);
-    expect(ctx.facts.writeCount).toBe(0);
-    expect(ctx.facts.uniqueWritePathCount).toBe(0);
+    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('unknown');
+    expect(ctx.facts.readCount).toBeNull();
+    expect(ctx.facts.writeCount).toBeNull();
+    expect(ctx.facts.uniqueWritePathCount).toBeNull();
     expect(ctx.facts.sameActionBlockCount).toBeNull();
   });
 
-  it('other present without visible target read: assembledPriorReadOfTarget pseudo-no and exact visible counts while epistemicPriorReadOfTarget is unknown', () => {
+  it('other present without visible target read: conservative unknown/null facts match the epistemic posture', () => {
     const rows = [
       makeRow({ id: 1, toolName: 'read', outcome: 'success', paramsJson: '{"file_path":"src/other.ts"}' }),
       makeRow({ id: 2, toolName: 'pd-recall__pd_submit_pain', outcome: 'success', paramsJson: '{"input":"owner pain note"}' }),
@@ -476,10 +476,10 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls.map((call) => call.canonicalKind)).toEqual(['read', 'other']);
-    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('no');
-    expect(ctx.facts.readCount).toBe(1);
-    expect(ctx.facts.writeCount).toBe(0);
-    expect(ctx.facts.uniqueWritePathCount).toBe(0);
+    expect(ctx.facts.priorReadOfTarget, 'assembledPriorReadOfTarget').toBe('unknown');
+    expect(ctx.facts.readCount).toBeNull();
+    expect(ctx.facts.writeCount).toBeNull();
+    expect(ctx.facts.uniqueWritePathCount).toBeNull();
     expect(ctx.facts.sameActionBlockCount).toBeNull();
   });
 

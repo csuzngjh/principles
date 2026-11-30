@@ -2707,14 +2707,17 @@
     {
       "entry": "./runtime/internalization/rule-context-v2",
       "source": "src/runtime/internalization/rule-context-v2.ts",
-      "count": 16,
+      "count": 19,
       "symbols": [
         "CanonicalKind",
         "EvidenceState",
         "RuleBehaviorFacts",
+        "RuleBehaviorFactsTarget",
+        "RuleCallIdentityRelation",
         "RuleContextV2",
         "RuleHistoryStatus",
         "RuleHistoryWindow",
+        "RuleTargetEvidence",
         "RuleToolCallRecord",
         "RuleToolOutcome",
         "UNAVAILABLE_RULE_CONTEXT",

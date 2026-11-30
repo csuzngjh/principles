@@ -10,6 +10,7 @@ import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 import {
   FIXTURE_DIR,
   assertEvidenceExpectations,
+  deriveAction,
   insertRowsIntoTrajectoryDb,
   projectedRows,
   scanAssembledContext,
@@ -147,6 +148,7 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
         request.targetPath,
         request.sessionId,
         undefined,
+        request.targetEvidence,
       ),
       // SAME enrichment function as production; the adapter supplies the native
       // before_tool_call event, represented here by the fixture invocation.
@@ -154,6 +156,7 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
     );
 
     expect(captured.providerRequests.length).toBe(1);
+    expect(captured.providerRequests[0].targetEvidence).toBe(deriveAction(invocation, OPENCLAW_TOOL_SEMANTICS).targetEvidence);
     expect(captured.providerContexts.length).toBe(1);
     const context = captured.providerContexts[0] as RuleContextV2;
     expect(scanAssembledContext(context)).toEqual([]);
@@ -249,15 +252,15 @@ describe('PRI-1311 production assembly parity — OpenClaw', () => {
     expect(summarizeEvidenceFidelityEpistemicLabels(fixtures)).toEqual({
       total: 5,
       missingLabels: 0,
-      supported: 2,
-      knownProductionLimitation: 3,
+      supported: 4,
+      knownProductionLimitation: 1,
       unexpectedOraclePairs: 0,
     });
     expect(summarizeEvidenceFidelityEpistemicLabels(allFixtures)).toEqual({
       total: 14,
       missingLabels: 0,
-      supported: 9,
-      knownProductionLimitation: 5,
+      supported: 13,
+      knownProductionLimitation: 1,
       unexpectedOraclePairs: 0,
     });
     expect(summarizeEvidenceFidelityEpistemicLabels(isolated).total).toBe(0);

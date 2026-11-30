@@ -248,7 +248,7 @@ CONSTRAINTS:
 - GOOD: return { decision: 'block', matched: true, reason: 'the in-scope action matches the Owner-labelled negative example' }
 - BAD:  return { matched: false } — missing decision and reason, will be rejected
 - BAD:  return { decision: 'allow', matched: true } — missing reason, will be rejected
-- input.action contains toolName, normalizedPath, paramsSummary, and canonicalKind
+- input.action contains toolName, normalizedPath, paramsSummary, canonicalKind, and optional targetEvidence
 - input.action.canonicalKind is the closed semantic kind of the current action: "read" | "search" | "write" | "execute" | "agent" | "other"
 - CANONICALKIND-FIRST MATCHING (PRI-741): match behavior PRIMARILY by input.action.canonicalKind (e.g. input.action.canonicalKind === 'write'); use input.action.toolName only as an auxiliary condition to distinguish tools within the same kind
 - When a HOST SEMANTIC CONTEXT block is present, affectedTools and EVERY goldenTraceCases toolName MUST be a real host tool name from that list — activation replay is machine-validated against the host declaration, and generic LLM vocabulary names (write_file, edit_file, bash, run_shell_command, delete_file, ...) are NOT real host tools and WILL be rejected
@@ -256,7 +256,8 @@ CONSTRAINTS:
 - input.action.paramsSummary is an OBJECT (a map of parameter names to values), NOT a string
 - NEVER call string methods on paramsSummary itself — paramsSummary.includes(...), paramsSummary.startsWith(...), paramsSummary.match(...) are always bugs and will crash with "is not a function"
 - To inspect a parameter, access its specific key (e.g. paramsSummary.path) and guard its type at runtime (typeof paramsSummary.path === 'string') before using it as a string
-- For path logic prefer input.action.normalizedPath (a normalized string) over reading raw params strings
+- For path logic prefer input.action.normalizedPath (a normalized string) over reading raw params strings, but only structured_path targetEvidence on BOTH current and historical calls may support positive path equality; synthetic_tool_label, opaque_command, heuristic_path, no_target, unproven, or absent evidence is not same-target or different-target proof, and shell command string equality is never resource equality
+- Historical calls may carry optional callIdentityRelation; raw host call ids are never exposed. Only distinct_from_current proves independence from the current invocation; absent/unproven identity is neither a distinct retry nor proof that no retry happened
 - PRINCIPLE-SCOPED RISK HANDLING: a risk-path signal is relevant only when the current action is inside this principle's explicit applicability and action scope. Do not make every rule block whenever helpers.isRiskPath() is true, and do not add a system-path deny policy unless the Owner-attributed principle or an independent approved host policy requires it. Outside the principle scope, return allow with matched: false. For in-scope actions, follow only the behavior supported by this principle and its Owner-labelled examples; a general risk signal or path name alone does not establish the expected decision.
 - implementationCode MUST be deterministic and self-contained: no imports, require, eval, Function, I/O, network, timers, Date.now, or randomness
 - goldenTraceCases MUST contain 2-10 cases with at least one positive allow case and one negative block case
@@ -495,7 +496,7 @@ CONTEXT MODE: v2 (Owner-labelled evidence is present)
  * accepted noise; see the follow-up ticket.
  * Schema-visible fields UNCHANGED.
  */
-export const ARTIFICER_PROMPT_CONTRACT_VERSION = 'artificer-output-v2.prompt.v17';
+export const ARTIFICER_PROMPT_CONTRACT_VERSION = 'artificer-output-v2.prompt.v18';
 
 /**
  * SPEC-RULECODE-QUALITY-001 A2 (2026-10-16): bumped v12 → v13.

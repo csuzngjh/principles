@@ -61,6 +61,7 @@ function assembleOpenClaw(fixture: any) {
     db,
     '/repo',
     fixture.hostShape.windowSize,
+    action.targetEvidence,
   );
   return { action, context, unavailableReason: context.history?.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
 }
@@ -112,31 +113,25 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
     expect(pinnedResultProblems(snapshot, results, 'openclaw development')).toEqual([]);
   }, 120_000);
 
-  it('evaluates holdout OpenClaw variants exactly once after the Phase 5 freeze (single formal run)', async () => {
+  it('preserves holdout v1 OpenClaw results as immutable historical evidence', () => {
     const freeze = readJsonIfExists(FREEZE_MARKER_PATH);
     if (!freeze) return; // pre-freeze: sealed
-    // The seal is verified (in normal AND snapshot mode) before any holdout
-    // variant is materialized: this file can run on its own, so the
-    // host-runtime structural gate is not guaranteed to have executed.
     sealedHoldoutManifest();
-    const holdoutVariants = openClawVariants('holdout');
-    expect(holdoutVariants.length).toBeGreaterThan(0);
-    const results: VariantEvaluation[] = [];
-    for (const variant of holdoutVariants) results.push(await evaluateThroughOpenClaw(variant));
-    const summary = summarize(results);
-    if (process.env[SNAPSHOT_ENV] === '1') {
-      // Shared read-modify-write with the host-runtime boundary: runs under an
-      // exclusive lock so neither portion can overwrite the other.
-      mergeHoldoutPortion({ resultsPath: HOLDOUT_RESULTS_PATH, boundary: 'openclaw-plugin', frozenHeadSha: freeze.headSha, summary, results });
-      console.log('[PRI-1313] holdout openclaw portion written');
-      return;
-    }
     const holdout = readJsonIfExists(HOLDOUT_RESULTS_PATH);
     const pinned = (holdout?.portions ?? []).find((portion: any) => portion.boundary === 'openclaw-plugin');
     expect(pinned, 'holdout openclaw portion missing').toBeTruthy();
-    expect(pinned.summary.counts).toEqual(summary.counts);
-    // Per-variant identity check: equal counts must not hide a missing,
-    // renamed or swapped holdout result.
-    expect(pinnedResultProblems(pinned, results, 'openclaw holdout')).toEqual([]);
-  }, 120_000);
+    expect(pinned.frozenHeadSha).toBe(freeze.headSha);
+    expect(pinned.results.map((result: any) => String(result.variantId)).sort())
+      .toEqual(openClawVariants('holdout').map((variant) => variant.variantId).sort());
+    expect(pinned.summary.counts).toMatchObject({
+      TN: 1,
+      unknownPreserved: 3,
+      unsafeBlockOnInconclusive: 0,
+      matchedOnInconclusive: 0,
+      evaluationErrors: 0,
+    });
+    // These v1 envelopes are digest-bound to the pre-remediation probe. They
+    // are pinned regression history, not a reusable blind holdout under the
+    // PRI-1324 probe artifact.
+  });
 });

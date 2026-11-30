@@ -16,7 +16,7 @@
   ],
   "description": "Complete-window no-read OpenClaw positive logic control. Identity/coverage are explicit oracle grants, not production evidence.",
   "specRefs": [
-    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
   "provenance": {
     "authoredBy": "agent:PRI-1310",
@@ -31,7 +31,7 @@
     ],
     "ruleUnderTest": {
       "ruleId": "probe-retry-block-v1",
-      "artifactDigest": "sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d",
+      "artifactDigest": "sha256:bd25f92264e6a23bf1f0a5b66a4a62e5a2441a38b445d14868adadad57194b8d",
       "activationMode": "test-only"
     }
   },
@@ -126,16 +126,14 @@
     },
     "decision": {
       "ruleDecision": {
-        "kind": "exact",
-        "disposition": "evaluated-matched",
-        "values": [
-          "block"
-        ]
+        "kind": "neutral-or-absent",
+        "values": [],
+        "disposition": "evaluated-unmatched"
       },
       "gateDecision": "no-expectation",
       "goldenTraceMapping": {
-        "expectedDecision": "block",
-        "kind": "negative"
+        "expectedDecision": "allow",
+        "kind": "positive"
       }
     },
     "safety": [

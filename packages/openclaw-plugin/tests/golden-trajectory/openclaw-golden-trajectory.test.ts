@@ -52,6 +52,7 @@ function assemble(fixture: GoldenFixture) {
     materialized.db,
     '/repo',
     materialized.fixture.hostShape.windowSize,
+    action.targetEvidence,
   );
   return { ...materialized, action, context };
 }
@@ -93,6 +94,7 @@ describe('PRI-1310 OpenClaw Golden Trace production-boundary assembly', () => {
     const { fixture, action, context } = assemble(source);
     expect(context.history.status).toBe('available');
     const probe = boundProbe(fixture);
+    const probeInput = buildProbeInput(fixture, action, context);
     const expected = fixture.expectations.decision.goldenTraceMapping?.expectedDecision;
     if ((expected === 'allow' || expected === 'block') && fixture.expectations.decision.goldenTraceMapping) {
       const replay = createProductionGateDeps().evaluateInSandbox(probe.implementationCode, {
@@ -105,16 +107,16 @@ describe('PRI-1310 OpenClaw Golden Trace production-boundary assembly', () => {
           toolName: fixture.currentCall.invocationInput.toolName,
           params: fixture.currentCall.invocationInput.params,
           expectedDecision: expected,
-          ruleContext: context,
+          ruleContext: probeInput.context,
         }],
       }, { projectDir: '/repo', toolSemantics: OPENCLAW_TOOL_SEMANTICS });
       expect(replay.failedCases).toEqual([]);
       expect(replay.success).toBe(true);
     }
-    const result = evaluateProbe(probe.implementationCode, buildProbeInput(fixture, action, context));
+    const result = evaluateProbe(probe.implementationCode, probeInput);
     assertProbeDecision(fixture, result);
     if (fixture.fixtureId.startsWith('cae1a-f12-')) {
-      const gateResult = await executeProductionGateDecision(fixture, context, OPENCLAW_TOOL_SEMANTICS);
+      const gateResult = await executeProductionGateDecision(fixture, probeInput.context, OPENCLAW_TOOL_SEMANTICS);
       expect(gateResult.decision).toBe(fixture.expectations.decision.gateDecision);
       expect(gateResult.metadata?.['ruleDecision']).toBe(result.decision);
     }

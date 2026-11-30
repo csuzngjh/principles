@@ -507,6 +507,7 @@ const plugin = {
         request.targetPath,
         context.sessionId,
         api.logger,
+        request.targetEvidence,
       ),
       ruleInputEnrichmentProvider: (event) => buildOpenClawRuleInputEnrichment(event),
       onBeforeToolResult: (event, context, result) => {

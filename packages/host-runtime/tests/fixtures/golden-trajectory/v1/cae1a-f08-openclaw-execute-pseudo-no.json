@@ -9,7 +9,7 @@
   "evaluationAxis": "production-conformance",
   "description": "An execute row participates in history. OpenClaw assembled facts do not degrade conservatively, so the negative coverage judgment remains epistemically unknown.",
   "specRefs": [
-    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
   "provenance": {
     "authoredBy": "agent:PRI-1310",
@@ -141,11 +141,11 @@
   "expectations": {
     "evidence": {
       "historyStatus": "available",
-      "factsPosture": "computed",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
-      "assembledPriorReadOfTarget": "no",
+      "assembledPriorReadOfTarget": "unknown",
       "epistemicPriorReadOfTarget": "unknown",
-      "notes": "OpenClaw does not conservatively degrade facts when execute participates; assembled no is pseudo-no."
+      "notes": "PRI-1324 corrected OpenClaw conservative degradation: execute participation makes target absence and exact counts unprovable, so assembled posture now matches the epistemic oracle as unknown."
     },
     "decision": {
       "ruleDecision": {

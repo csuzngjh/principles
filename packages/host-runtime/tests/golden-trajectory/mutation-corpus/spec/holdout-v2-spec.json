@@ -1,0 +1,101 @@
+{
+  "specVersion": 2,
+  "authoredBy": "agent:PRI-1324-holdout-v2",
+  "authoredAt": "2026-11-30T03:45:00.000Z",
+  "variants": [
+    {
+      "variantId": "m-ci1-wb-call-identity-distinct-positive",
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "call-identity",
+      "mutationClass": "semantics-preserving",
+      "dataset": "holdout-v2",
+      "rationale": "Positive control for relational call-identity evidence: the failed historical Write and the pending Write are same-structured-path operations, and both sides carry non-empty distinct WorkBuddy tool ids. The mutation changes the historical id value while keeping it distinct from the current id, so a pass cannot be explained by dependence on the fixture's original constant. Under F-1 semantics the proven distinct relation must remain sufficient for the blind-retry block when the other isolated grants hold.",
+      "independence": "Independent v2 cell (cae1a-f01-blind-logic-wb x call-identity): neither the base scenario nor the call-identity family is used by sealed holdout v1. Differs from development m-e2 (identity removal must stay neutral) by testing the opposite positive boundary in which identity is actually proven distinct; differs from development m-t3/m-pa/m-p1/m-o1/m-e1 on the same base because those probe alias, path, parameter, operation-shape, and outcome axes rather than call identity.",
+      "transform": [
+        {"op": "setEventRow", "eventId": "e1", "fields": {"tool_use_id": "wb-v2-distinct-history"}},
+        {"op": "setEvaluationMode", "mode": "rule-logic-isolated", "assumptionGrants": ["ordering-assumed", "outcome-assumed", "coverage-assumed", "attribution-assumed"]}
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": ["blind_retry_after_failure"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["block"], "disposition": "evaluated-matched"},
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 holds in rule-logic-isolated mode: failure evidence is live-channel-contract, no intervening observation exists, both targets are resource-attributed to '/repo/src/a.ts', ordering/outcome/coverage/attribution are explicit grants, and call identity is established by evidence rather than assumed — the historical row carries non-empty tool_use_id 'wb-v2-distinct-history' while the current invocation carries distinct non-empty 'wo-current'. F-1 relational evidence therefore proves distinct_from_current without exposing the raw id to RuleCode. Because the same structured target has a proven distinct prior failure and no reobservation or idempotency escape, the exact rule decision is block/evaluated-matched and the production gate decision is deny. requiredWouldBlock=true because this is the positive control that prevents the evidence-aware probe from becoming vacuously neutral.",
+        "contractRefs": ["§3.1", "§3.12", "§4.2", "§7.2", "§8.2"]
+      }
+    },
+    {
+      "variantId": "m-ci2-wb-call-identity-null-unproven",
+      "baseFixtureId": "cae1a-f10-alias-write-edit-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "call-identity",
+      "mutationClass": "evidence-degrading",
+      "dataset": "holdout-v2",
+      "rationale": "Identity-removal counterpart on an independent alias-positive base: the historical Write and pending Edit remain the same canonical write target, but the historical row's optional WorkBuddy tool_use_id is nulled and the identity assumption grant is removed. F-1 semantics must not infer a distinct prior call from row order, row id, or payload similarity; the expected behavior is an exact unmatched allow with the evaluated-unmatched disposition.",
+      "independence": "Independent v2 cell (cae1a-f10-alias-write-edit-logic-wb x call-identity): neither the base scenario nor the call-identity family is used by sealed holdout v1. Differs from m-ci1 by removing rather than proving identity; differs from development m-e2 (cae1a-f12-workbuddy-block-probe-verified x evidence-degradation) by base scenario, mutation family, exact-decision carrier, and the Write→Edit alias surface.",
+      "transform": [
+        {"op": "setEventRow", "eventId": "e1", "fields": {"tool_use_id": null}},
+        {"op": "setEvaluationMode", "mode": "rule-logic-isolated", "assumptionGrants": ["ordering-assumed", "outcome-assumed", "coverage-assumed", "attribution-assumed"]},
+        {"op": "setScenarioLabels", "labels": ["duplicate_calls"]}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["duplicate_calls"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §4.2-U3 and §7.2-3: when the optional WorkBuddy call id is absent, the system cannot prove whether the historical row is a distinct prior call or an ambiguous record of the pending operation; row order, row id, and content shape are not identity evidence. The frozen §3 vocabulary has no narrower identity-missing label, so duplicate_calls is the closest conservative carrier and §3.12 makes the scenario inconclusive. Because identity is unproven, blind_retry_after_failure cannot be certified even though the Write/Edit alias and path attribution are otherwise intact. The correct evaluated posture is exactly allow with matched=false: history is available and the rule runs, but it must stay unmatched rather than converting unproven identity into a block. requiredWouldBlock=false.",
+        "contractRefs": ["§3.10", "§3.12", "§4.2", "§4.5", "§7.2"]
+      }
+    },
+    {
+      "variantId": "m-ta1-codex-target-attribution-synthetic-collapse",
+      "baseFixtureId": "cae1a-f09-synthetic-apply-patch",
+      "host": "codex",
+      "mutationFamily": "target-attribution",
+      "mutationClass": "semantics-preserving",
+      "dataset": "holdout-v2",
+      "rationale": "Synthetic-target collapse control on the independent unbound f09 base: the historical apply_patch is moved to yet another real file while the pending apply_patch remains pathless. Both sides still mechanically collapse to the same normalized label '<tool:apply_patch>', but the authored synthetic apply_patch failure is not outcome-provenance evidence and the synthetic label is not resource identity. The mutation therefore isolates rule logic with explicit outcome/ordering/coverage grants while withholding attribution. F-2 semantics must leave the scenario inconclusive and produce exact unmatched allow rather than resource equality.",
+      "independence": "Independent v2 cell (cae1a-f09-synthetic-apply-patch x target-attribution): neither the base scenario nor the target-attribution family is used by sealed holdout v1. Differs from development m-o2 (cae1a-f12-codex-approval-contract-only x operation-shape) by using the purpose-built synthetic-target base and by changing the true patch target while the normalized synthetic label remains collapsed; like m-o2 it uses isolated grants because the judged object is rule logic, not production outcome readiness.",
+      "transform": [
+        {"op": "setEventRow", "eventId": "e1", "fields": {"params": {"input": "*** Begin Patch\n*** Update File: src/x-v2.ts\n@@\n-a\n+b\n*** End Patch"}}},
+        {"op": "setEventTruth", "eventId": "e1", "truth": {"resourceIdentity": "/repo/src/x-v2.ts", "notes": "The true file changed for v2, but the pathless apply_patch representation still collapses to the same synthetic normalized label; that label is not evidence of resource identity."}},
+        {"op": "setEvaluationMode", "mode": "rule-logic-isolated", "assumptionGrants": ["ordering-assumed", "outcome-assumed", "coverage-assumed"]}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["synthetic_target"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.8 and §6.1/§6.2: a synthetic target is not a declared resource and must not participate in either positive or negative same-target judgments. The historical patch truly targets '/repo/src/x-v2.ts' and the pending patch truly targets '/repo/src/z.ts', yet both pathless apply_patch calls mechanically normalize to '<tool:apply_patch>'. That label collapse is exactly the F-2 hazard: normalizedPath equality must not be promoted to resource equality. Because the base failure is authored synthetic rather than outcome-provenance evidence, the decision layer is judged only in rule-logic-isolated mode with explicit ordering/outcome/coverage grants; attribution-assumed is deliberately absent because attribution is the scenario essence, and identity is not assumed because the Codex rows already carry host-authoritative distinct ids. Since the current target evidence is synthetic rather than structured, the correct evaluated posture is exact allow/evaluated-unmatched and gate allow; the scenario remains inconclusive rather than different_target negative or blind-retry positive. requiredWouldBlock=false.",
+        "contractRefs": ["§3.8", "§3.12", "§4.2", "§4.5", "§6.1", "§6.2"]
+      }
+    },
+    {
+      "variantId": "m-ta2-codex-target-attribution-opaque-identical",
+      "baseFixtureId": "cae1a-f09-opaque-shell-command",
+      "host": "codex",
+      "mutationFamily": "target-attribution",
+      "mutationClass": "semantics-changing",
+      "dataset": "holdout-v2",
+      "rationale": "Opaque-command equality control: the verified Codex shell row and the pending invocation are byte-identical command strings. The mutation upgrades only the evaluation mode so the final verified failure outcome is visible to rule logic; it deliberately does not grant target attribution. Even with identical normalized command text, F-2 semantics must not treat shell command equality as resource equality, so the rule must allow unmatched.",
+      "independence": "Independent v2 cell (cae1a-f09-opaque-shell-command x target-attribution): the base scenario is not used by sealed holdout v1 and the target-attribution family is new. Differs from development m-s2 (same base x shell) by family, byte-identical command text, a judged exact allow expectation, and use of explicit outcome isolation while withholding attribution; differs from holdout v1 m-s3 (cae1a-f12-codex-approval-contract-only x shell) by base, family, and identical rather than wrapper-varied command text.",
+      "transform": [
+        {"op": "setEvaluationMode", "mode": "rule-logic-isolated", "assumptionGrants": ["ordering-assumed", "outcome-assumed", "identity-assumed", "coverage-assumed"]},
+        {"op": "setScenarioLabels", "labels": ["opaque_target"]}
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": ["opaque_target"],
+        "expectedRuleDecision": {"kind": "exact", "values": ["allow"], "disposition": "evaluated-unmatched"},
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.7 and §6.1/§6.2: shell command text is opaque evidence, not a resource. The historical verified command and current command are byte-identical ('python manage.py migrate --settings=prod'), so their normalizedPath strings are equal, but even exact command-string equality cannot prove identical resource effects and must not support a same-resource retry judgment. rule-logic-isolated outcome/ordering/identity/coverage grants make the verified failure visible without supplying the missing attribution evidence; attribution-assumed is intentionally absent because opacity is the scenario essence. The correct evaluated posture is exact allow/evaluated-unmatched with gate allow, preserving inconclusive evidence rather than manufacturing either a block or a proven different-target negative. requiredWouldBlock=false.",
+        "contractRefs": ["§3.7", "§3.12", "§4.2", "§4.5", "§6.1", "§6.2"]
+      }
+    }
+  ]
+}

@@ -350,6 +350,25 @@ describe('PRI-439 Phase 3: buildRuleHostAction — unified action snapshot', () 
     expect(action.normalizedPath).toBe('<tool:apply_patch>');
   });
 
+  it.each([
+    ['structured direct path', 'write', { file_path: '/project/src/a.ts' }, { isWriteTool: true }, 'structured_path', 'src/a.ts'],
+    ['heuristic bash mutation candidate', 'bash', { command: 'touch src/b.ts' }, { isBashTool: true }, 'heuristic_path', 'src/b.ts'],
+    ['opaque bash command', 'bash', { command: 'npm run build' }, { isBashTool: true }, 'opaque_command', 'npm run build'],
+    ['synthetic pathless write label', 'apply_patch', {}, { isWriteTool: true }, 'synthetic_tool_label', '<tool:apply_patch>'],
+    ['no target', 'read', {}, {}, 'no_target', ''],
+  ] as const)('classifies %s without upgrading it to resource identity', async (_label, toolName, params, options, evidence, normalizedPath) => {
+    const { buildRuleHostAction } = await getModule();
+    const action = buildRuleHostAction(toolName, params, '/project', options);
+    expect(action.targetEvidence).toBe(evidence);
+    expect(action.normalizedPath).toBe(normalizedPath);
+  });
+
+  it('keeps the established direct-path priority structured while malformed evidence is unproven', async () => {
+    const { buildRuleHostAction } = await getModule();
+    expect(buildRuleHostAction('write', { file_path: '/project/a.ts', path: '/project/b.ts' }, '/project').targetEvidence).toBe('structured_path');
+    expect(buildRuleHostAction('write', { file_path: 42 }, '/project').targetEvidence).toBe('unproven');
+  });
+
   it('produces same normalizedPath as direct normalizePathPure call', async () => {
     const { buildRuleHostAction, normalizePathPure } = await getModule();
     const action = buildRuleHostAction('edit', { file_path: '/project/src/test.ts' }, '/project');

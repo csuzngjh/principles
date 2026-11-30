@@ -111,10 +111,11 @@
   "expectations": {
     "evidence": {
       "historyStatus": "available",
-      "factsPosture": "computed",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
-      "assembledPriorReadOfTarget": "no",
-      "epistemicPriorReadOfTarget": "unknown"
+      "assembledPriorReadOfTarget": "unknown",
+      "epistemicPriorReadOfTarget": "unknown",
+      "notes": "PRI-1324 corrected evidence-aware assembly: synthetic/unproven target attribution cannot support a negative prior-read fact, so assembled posture now matches the epistemic oracle as unknown."
     },
     "decision": {
       "ruleDecision": {

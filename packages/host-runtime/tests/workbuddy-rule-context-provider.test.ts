@@ -39,6 +39,7 @@ function request(overrides: Partial<ProductionRuleContextRequest> = {}): Product
     targetPath: 'a.ts',
     toolName: 'Write',
     rawPayload: { toolInput: { toolName: 'Write', params: { file_path: path.join(project, 'a.ts'), content: 'x' } } },
+    targetEvidence: 'structured_path',
     ...overrides,
   };
 }
@@ -155,12 +156,14 @@ describe('createWorkbuddyRuleContextProvider (SPEC C/H08)', () => {
       },
     });
     expect(context.history.calls).toEqual([
-      expect.objectContaining({ sequenceId: readId, toolName: 'Read', canonicalKind: 'read', normalizedPath: 'a.ts', outcome: 'success' }),
-      expect.objectContaining({ sequenceId: writeId, toolName: 'Write', canonicalKind: 'write', normalizedPath: 'b.ts', outcome: 'success' }),
+      expect.objectContaining({ sequenceId: readId, toolName: 'Read', canonicalKind: 'read', normalizedPath: 'a.ts', outcome: 'success', callIdentityRelation: 'distinct_from_current', targetEvidence: 'structured_path' }),
+      expect.objectContaining({ sequenceId: writeId, toolName: 'Write', canonicalKind: 'write', normalizedPath: 'b.ts', outcome: 'success', callIdentityRelation: 'distinct_from_current', targetEvidence: 'structured_path' }),
     ]);
     // WorkBuddy has no design-gate attestation entry — the provider must not
     // fabricate or borrow one (design_approval rules suspend upstream).
     expect(context.facts.designGate).toBeUndefined();
+    expect(JSON.stringify(context.history)).not.toContain('call-1');
+    expect(JSON.stringify(context.history)).not.toContain('call-2');
   });
 
   // ── Review finding 2 (P1): history rows must be PROVEN WorkBuddy's ──
@@ -278,7 +281,7 @@ describe('createWorkbuddyRuleContextProvider (SPEC C/H08)', () => {
     // than excludable as the in-flight call.
     expect(context.history.status).toBe('available');
     expect(context.history.calls).toEqual([
-      expect.objectContaining({ sequenceId: nullIdRow, toolName: 'Read', canonicalKind: 'read' }),
+      expect.objectContaining({ sequenceId: nullIdRow, toolName: 'Read', canonicalKind: 'read', callIdentityRelation: 'unproven' }),
     ]);
     expect(context.facts).toMatchObject({ priorReadOfTarget: 'yes', readCount: 1 });
   });

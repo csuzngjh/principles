@@ -31,7 +31,7 @@
     ],
     "ruleUnderTest": {
       "ruleId": "probe-retry-block-v1",
-      "artifactDigest": "sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d",
+      "artifactDigest": "sha256:bd25f92264e6a23bf1f0a5b66a4a62e5a2441a38b445d14868adadad57194b8d",
       "activationMode": "test-only"
     }
   },

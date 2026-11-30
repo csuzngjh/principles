@@ -24,7 +24,14 @@ function contextRow(value: unknown): RuleHostContextRow {
   if (Object.keys(params).some((key) => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
     throw new Error('Unsafe keys in persisted trajectory params');
   }
-  return { id: value.id, toolName: value.tool_name, outcome: value.outcome, paramsJson: value.params_json };
+  const toolUseId = typeof value.tool_use_id === 'string' && value.tool_use_id.length > 0 ? value.tool_use_id : undefined;
+  return {
+    id: value.id,
+    toolName: value.tool_name,
+    outcome: value.outcome,
+    paramsJson: value.params_json,
+    ...(toolUseId !== undefined ? { toolUseId } : {}),
+  };
 }
 
 function source(db: Database.Database): BehaviorExampleDataSource {
@@ -126,7 +133,7 @@ export function readWorkspaceRuleContextRowsBefore(
     return db.transaction(() => {
       // Attribution-aware read: fetch one extra slot beyond the limit so the
       // partition counts stay truthful about a truncated window's tail.
-      const selectColumns = includeHostKind ? 'id, tool_name, outcome, params_json, host_kind' : 'id, tool_name, outcome, params_json';
+      const selectColumns = includeHostKind ? 'id, tool_name, outcome, params_json, host_kind, tool_use_id' : 'id, tool_name, outcome, params_json, tool_use_id';
       const fetched = db.prepare(`
         SELECT ${selectColumns}
         FROM tool_calls

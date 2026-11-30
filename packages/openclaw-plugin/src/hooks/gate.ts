@@ -11,7 +11,7 @@
 
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { buildGateBlockReason, persistGateBlock, SHARED_RULE_HOST_BLOCK_SOURCE } from './gate-block-helper.js';
-import type { RuleContextV2, RuleHostEvaluatedEventData } from '@principles/core/runtime';
+import type { RuleContextV2, RuleHostEvaluatedEventData, RuleHostInput } from '@principles/core/runtime';
 import { buildRuleHostAction, validateCorrectionProposal, validateProposedPathBounds, computeFeatureFlagsFromConfig, UNAVAILABLE_RULE_CONTEXT, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { CorrectionProposal } from '@principles/core/runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -419,6 +419,7 @@ export function buildRuleContextIfEnabled(
   targetPath: string,
   sessionId: string | undefined,
   logger: { warn?: (msg: string) => void } | undefined,
+  targetEvidence?: RuleHostInput['action']['targetEvidence'],
 ): RuleContextV2 | undefined {
   // Step 1: load PD config (flag-gated). If this throws, we can't safely
   // determine whether v2 context is required — fall back to v1 (undefined).
@@ -450,7 +451,7 @@ export function buildRuleContextIfEnabled(
   // buildProductionRuleContext is fail-soft internally (returns unavailable),
   // but wrap in try/catch as defense-in-depth (ERR-024).
   try {
-    return buildProductionRuleContext(sessionId, targetPath, wctx.trajectory, wctx.workspaceDir);
+    return buildProductionRuleContext(sessionId, targetPath, wctx.trajectory, wctx.workspaceDir, undefined, targetEvidence);
   } catch (err) {
     logger?.warn?.(`[PD_GATE] RuleContext v2: buildProductionRuleContext threw unexpectedly, using unavailable context: ${String(err)}`);
     return UNAVAILABLE_RULE_CONTEXT;

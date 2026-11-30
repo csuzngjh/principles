@@ -428,11 +428,17 @@ export function summarize(results: VariantEvaluation[]) {
 }
 
 /**
- * The only holdout manifest version this oracle accepts. A holdout v2 bump is
- * rejected until this constant and the sealing tests are updated in the same
- * change (PRI-1313-HOLDOUT-PROTOCOL.md §5).
+ * Holdout versions this oracle knows how to seal. Each consumer still passes
+ * the exact version expected for its spec file: supporting parallel v1/v2
+ * files must not make either manifest interchangeable with the other.
  */
 export const SUPPORTED_HOLDOUT_VERSION = 1;
+export const SUPPORTED_HOLDOUT_V2_VERSION = 2;
+
+export type HoldoutSealOptions = {
+  expectedVersion?: number;
+  expectedDataset?: string;
+};
 
 export type HoldoutSealManifest = {
   sha256?: string;
@@ -471,15 +477,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * closes the "edit the spec, refresh the manifest sha256, keep the version"
  * hole that the manifest-only check cannot see.
  */
-export function verifyHoldoutSealing(specPath: string, manifest: HoldoutSealManifest, frozenDigestHex?: string): HoldoutSealVerdict {
+export function verifyHoldoutSealing(specPath: string, manifest: HoldoutSealManifest, frozenDigestHex?: string, options: HoldoutSealOptions = {}): HoldoutSealVerdict {
+  const expectedVersion = options.expectedVersion ?? SUPPORTED_HOLDOUT_VERSION;
+  const expectedDataset = options.expectedDataset ?? 'holdout';
   const actual = sha256File(specPath);
   const sealedDigest = normalizeDigest(manifest.sha256 ?? '');
   const reject = (reason: string): HoldoutSealVerdict => ({ sealed: false, actual, expected: sealedDigest, reason });
-  if (normalizeDigest(actual) !== sealedDigest) {
-    return reject('holdout-spec.json bytes do not match the frozen manifest digest');
+  if (![SUPPORTED_HOLDOUT_VERSION, SUPPORTED_HOLDOUT_V2_VERSION].includes(expectedVersion)) {
+    return reject(`unsupported expected holdoutVersion ${String(expectedVersion)}`);
   }
-  if (manifest.holdoutVersion !== SUPPORTED_HOLDOUT_VERSION) {
-    return reject(`unexpected holdoutVersion ${String(manifest.holdoutVersion)} (supported: ${SUPPORTED_HOLDOUT_VERSION})`);
+  if (normalizeDigest(actual) !== sealedDigest) {
+    return reject(`${path.basename(specPath)} bytes do not match the frozen manifest digest`);
+  }
+  if (manifest.holdoutVersion !== expectedVersion) {
+    return reject(`unexpected holdoutVersion ${String(manifest.holdoutVersion)} (expected: ${String(expectedVersion)})`);
   }
   // JSON.parse returns any; the manifest already binds the spec bytes via
   // sha256, so the checks below only guard the manifest's description of it.
@@ -497,8 +508,8 @@ export function verifyHoldoutSealing(specPath: string, manifest: HoldoutSealMani
   if (JSON.stringify(cells) !== JSON.stringify(manifestCells)) {
     return reject('holdout familyCells drifted from the sealed spec');
   }
-  if ((manifest.familyCells ?? []).some((cell) => cell.dataset !== 'holdout')) {
-    return reject('holdout familyCells contains a non-holdout dataset entry');
+  if ((manifest.familyCells ?? []).some((cell) => cell.dataset !== expectedDataset)) {
+    return reject(`${expectedDataset} familyCells contains a non-${expectedDataset} dataset entry`);
   }
   const classCounts = tally(spec.variants.map((variant: { groundTruth: { controlClass: string } }) => variant.groundTruth.controlClass));
   const hostCounts = tally(spec.variants.map((variant: { host: string }) => variant.host));

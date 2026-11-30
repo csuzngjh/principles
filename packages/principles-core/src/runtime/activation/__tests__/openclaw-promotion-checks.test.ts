@@ -63,6 +63,12 @@ const controlBlockingCode = `function evaluate(input) {
   return { decision: blocksControl || risky ? 'block' : 'allow', matched: blocksControl || risky, reason: blocksControl ? 'deny shell' : risky ? 'risk path' : 'neutral' };
 }`;
 
+const uniqueWritePathBlockingCode = `function evaluate(input) {
+  const count = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount : null;
+  const blocks = count === 1;
+  return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'single write path' : 'neutral' };
+}`;
+
 describe('OpenClaw Host Liveness promotion checks', () => {
   const writer = new RuleHostWriter({ gateDeps: createProductionGateDeps() });
 
@@ -72,6 +78,21 @@ describe('OpenClaw Host Liveness promotion checks', () => {
       safetyControlsEnabled: true,
       hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
       existingLiveArtifacts: [artifact('live', controlBlockingCode)],
+      validateProductionArtifact: value => writer.canActivate(value),
+    });
+    expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({
+      checkId: 'host_liveness_composition',
+      status: 'failed',
+      reasonCode: 'recovery_probe_composition_blocked',
+    });
+  });
+
+  it('detects rules that block recovery through the structured unique-write-path count', async () => {
+    const checks = await collectOpenClawPromotionChecks(artifact('candidate', uniqueWritePathBlockingCode), {
+      ownerIdentityConfigured: true,
+      safetyControlsEnabled: true,
+      hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
+      existingLiveArtifacts: [],
       validateProductionArtifact: value => writer.canActivate(value),
     });
     expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({

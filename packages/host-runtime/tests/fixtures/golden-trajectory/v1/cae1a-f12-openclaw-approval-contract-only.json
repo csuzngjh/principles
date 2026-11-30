@@ -16,7 +16,7 @@
   ],
   "description": "OpenClaw requireApproval is a decision/contract signal only, not proof of pause or prevention.",
   "specRefs": [
-    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
   "provenance": {
     "authoredBy": "agent:PRI-1310",
@@ -31,7 +31,7 @@
     ],
     "ruleUnderTest": {
       "ruleId": "probe-retry-approval-v1",
-      "artifactDigest": "sha256:1c7012a1c7b51279884cb972459afaf35af0c428d8e560d9a71f666453666d0e",
+      "artifactDigest": "sha256:8931391917bbe02546c74998250ac56b5c84c99c3d0398149a0554fac8105640",
       "activationMode": "test-only"
     }
   },
@@ -126,11 +126,9 @@
     },
     "decision": {
       "ruleDecision": {
-        "kind": "exact",
-        "disposition": "evaluated-matched",
-        "values": [
-          "requireApproval"
-        ]
+        "kind": "neutral-or-absent",
+        "values": [],
+        "disposition": "evaluated-unmatched"
       },
       "gateDecision": "allow"
     },

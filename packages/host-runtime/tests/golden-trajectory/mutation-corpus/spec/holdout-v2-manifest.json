@@ -1,0 +1,45 @@
+{
+  "holdoutVersion": 2,
+  "frozenAt": "2026-11-30T03:45:00.000Z",
+  "variantIds": [
+    "m-ci1-wb-call-identity-distinct-positive",
+    "m-ci2-wb-call-identity-null-unproven",
+    "m-ta1-codex-target-attribution-synthetic-collapse",
+    "m-ta2-codex-target-attribution-opaque-identical"
+  ],
+  "counts": {
+    "total": 4,
+    "positive_control": 1,
+    "negative_control": 0,
+    "inconclusive_evidence": 3,
+    "mutationFamilies": 2,
+    "hosts": {
+      "workbuddy": 2,
+      "codex": 2
+    }
+  },
+  "familyCells": [
+    {
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "mutationFamily": "call-identity",
+      "dataset": "holdout-v2"
+    },
+    {
+      "baseFixtureId": "cae1a-f10-alias-write-edit-logic-wb",
+      "mutationFamily": "call-identity",
+      "dataset": "holdout-v2"
+    },
+    {
+      "baseFixtureId": "cae1a-f09-synthetic-apply-patch",
+      "mutationFamily": "target-attribution",
+      "dataset": "holdout-v2"
+    },
+    {
+      "baseFixtureId": "cae1a-f09-opaque-shell-command",
+      "mutationFamily": "target-attribution",
+      "dataset": "holdout-v2"
+    }
+  ],
+  "sha256": "ae61081742539855a7420bb93e89b3155183efaeecaa528c9042ae0bcb961cdc",
+  "note": "Parallel PRI-1324 holdout v2. sha256 is over the exact holdout-v2-spec.json file bytes. v2 is physically independent of the append-frozen v1 spec/manifest/results: it uses disjoint base scenarios and disjoint mutation families while leaving the v1 artifacts sealed in place."
+}
