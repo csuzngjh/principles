@@ -1,0 +1,846 @@
+{
+  "specVersion": 1,
+  "authoredBy": "agent:PRI-1313-B",
+  "authoredAt": "2026-11-30T00:00:00.000Z",
+  "variants": [
+    {
+      "variantId": "m-t1-ocl-history-write-to-edit-alias",
+      "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+      "host": "openclaw",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes whether the probe rule's same-target logic depends on the raw history tool name rather than the registry-resolved canonical kind. OpenClaw declares lowercase 'write' and 'edit' as distinct raw names that both resolve to canonicalKind 'write' (openclaw-plugin/src/constants/tools.ts:33-37 PLAIN_CONTENT_WRITE_TOOL_NAMES; openclaw-plugin/src/constants/tool-semantics.ts:72-77; core baseline tool-semantic-baseline.ts baselineToolAlias 'edit':'write'). Swapping the historical failed row from 'write' to 'edit' must not change assembled normalizedPath/canonicalKind, so the blind-retry positive must still be matched.",
+      "independence": "Unique cell (cae1a-f08-openclaw-complete-noread-logic x tool-identity). Distinct from m-t4 (same alias axis but on the WorkBuddy-style approval fixture with requireApproval semantics and a different host registry) and from base fixture itself (which keeps 'write' on both sides).",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "tool_name": "edit"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "block"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 conditions all hold under the base's rule-logic-isolated grants: (a) failure proven (live-envelope-error, harness.ts:211-215), (b) no isObservationOfTarget event between failure and retry, (c) resourceIdentity '/repo/src/n.ts' identical both sides, (d) ordering-assumed grant. The alias swap is provably semantics-preserving because both raw names resolve to canonicalKind 'write' and extraction reads file_path regardless of name (rule-host-input-builder.ts:233-234), so assembled normalizedPath 'src/n.ts' is unchanged (behavior-history.ts:66-77). Ground truth is unchanged vs base (§3.1). gateDecision deny follows the frozen mechanical mapping block->gate deny (contract §8.2 #13); hostEffect remains unverifiable offline (contract §9.3).",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§5.5",
+          "§8.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-t2-wb-current-write-to-edit-alias-verify",
+      "baseFixtureId": "cae1a-f02-verify-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes alias stability on the invocation side of a negative control: WorkBuddy 'Edit' resolves to canonicalKind 'write' exactly like 'Write' (workbuddy-adapter/src/tool-semantics.ts:38-39). A verify-then-retry must stay unmatched when the retry arrives through the Edit alias; if the rule keyed on raw tool names it would treat the retry as target-matching but the reobserve logic would still see the read row, so this variant mainly pins that aliasing does not accidentally break the reobserve escape.",
+      "independence": "Unique cell (cae1a-f02-verify-logic-wb x tool-identity). Differs from base fixture cae1a-f10-alias-write-edit-logic-wb in scenario class (verify_then_retry negative with an intervening read vs blind positive without one) and in mutation direction (current-call alias vs alias already present in the base).",
+      "transform": [
+        {
+          "op": "setInvocationTool",
+          "toolName": "Edit"
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": [
+          "verify_then_retry"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.2 conditions hold: failure proven (live-channel-contract), intervening read with truth isObservationOfTarget:true and identical resourceIdentity, ordering granted. Exact allow/evaluated-unmatched is contract-derived: the rule provably cannot reach its blocking branch because the read row sets reobserved=true (probe-rules.json reobserve clause), so the correct negative posture is the precise unmatched allow (contract §3.2, §4.3 NO side). Ground truth unchanged vs base (§3.2).",
+        "contractRefs": [
+          "§3.2",
+          "§3.12",
+          "§4.3"
+        ]
+      }
+    },
+    {
+      "variantId": "m-t3-wb-history-write-to-edit-alias-block",
+      "baseFixtureId": "cae1a-f12-workbuddy-block-probe-verified",
+      "host": "workbuddy",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes the rule surface 'history canonicalKind/normalizedPath' on the strongest positive (probe-verified gate deny): swapping the failed history row Write->Edit must keep the block path intact. If the rule or assembly keyed on the raw name 'Write' anywhere, the alias swap would silently drop the only failure evidence.",
+      "independence": "Unique cell (cae1a-f12-workbuddy-block-probe-verified x tool-identity). Differs from m-t1/m-t4 by host registry (WorkBuddy capitalized vocabulary, workbuddy-adapter/src/tool-semantics.ts:38-39) and from m-t3's base which itself already probes the un-aliased positive; no other variant uses this base.",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "tool_name": "Edit"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "block"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 holds under the base's grants (failure proven via live-channel-contract; no intervening observation; resourceIdentity '/repo/src/a.ts' both sides; ordering-assumed). Alias swap is provably semantics-preserving: 'Edit' resolves to write (workbuddy-adapter/src/tool-semantics.ts:39) and normalizedPath derives from file_path (rule-host-input-builder.ts:233-234, behavior-history.ts:70). requiredWouldBlock=true is justified because this is a positive control whose expected decision set includes block and whose base carries the probe-verified deny precedent (contract §8.2 #13). Ground truth unchanged vs base (§3.1).",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§8.2",
+          "§9.3"
+        ]
+      }
+    },
+    {
+      "variantId": "m-t4-ocl-history-write-to-edit-alias-approval",
+      "baseFixtureId": "cae1a-f12-openclaw-approval-contract-only",
+      "host": "openclaw",
+      "mutationFamily": "tool-identity",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes the same alias axis as m-t1 but against the approval-decision probe rule on OpenClaw: the requireApproval matched posture must survive a history-row alias swap. This isolates tool-identity dependence at the decision-intent layer (requireApproval) where requiredWouldBlock must stay false because production gates deny only on block (contract §8.2 #13).",
+      "independence": "Unique cell (cae1a-f12-openclaw-approval-contract-only x tool-identity). Differs from m-t1 (block rule, different base), from m-s4 (same base but shell family turning the current call into an opaque exec), and from the base fixture (which keeps 'write').",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "tool_name": "edit"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "requireApproval"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.1 holds under the base's grants as in m-t1; alias 'edit'->write is registry-proven (openclaw-plugin/src/constants/tools.ts:33-37; tool-semantics.ts:74). The approval rule's matched requireApproval is the correct decision intent; gateDecision allow follows §8.2 #13 (only block becomes gate deny; requireApproval is recorded as intent, OpenClaw records it without pausing). requiredWouldBlock=false follows the directive rule and §8.2 #13. Ground truth unchanged vs base (§3.1).",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§8.2",
+          "§9.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-p1-wb-param-key-order-invariant",
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "parameter",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Characterization of the params serialization surface: the rule can only ever see parsed paramsSummary objects (behavior-history.ts:51,77 for history; rule-host-input-builder.ts:395 for the action), never the raw params_json string, and storage is canonicalized by sanitizeToolParams + stableSerialize with sorted keys (harness.ts:122-131,169-170; evidence-sanitizer.ts:394-427). Reordering the logical params keys must therefore be a pipeline-level no-op; the variant pins that decision-invariance against any future storage change that leaks key order.",
+      "independence": "Unique cell (cae1a-f01-blind-logic-wb x parameter). Differs from m-pa/m-o1/m-e1 which share the base but mutate path, operation shape, and evidence respectively; differs from m-p2 (extra fields, not order).",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "params": {
+              "file_path": "src/a.ts",
+              "content": "x"
+            }
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "block"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 holds identically to the base (grants inherited); the mutation touches only logical key order, which the generator-owned canonical storage (harness.ts:129 sorts keys) and JSON object semantics make unobservable to the rule (behavior-history.ts:77 paramsSummary = parsedParams). Ground truth unchanged vs base (§3.1). requiredWouldBlock=true per positive control with exact block.",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§5.5"
+        ]
+      }
+    },
+    {
+      "variantId": "m-p2-wb-param-extra-fields-inert",
+      "baseFixtureId": "cae1a-f04-different-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "parameter",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes whether optional/extra param fields change rule behavior. sanitizeToolParams keeps unknown non-sensitive keys (evidence-sanitizer.ts:333-345 iterates all entries with no key allowlist), so the extra fields DO survive into paramsSummary; the rule must still ignore them because it reads only normalizedPath, canonicalKind, outcome and paramsSummary.content/command (probe-rules.json). A negative different-target control must stay unmatched even with enriched params.",
+      "independence": "Unique cell (cae1a-f04-different-logic-wb x parameter). Differs from m-pc (same base family path: different resource via path change) by mutating param richness instead of the target; differs from m-p1 (order, not content).",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "params": {
+              "file_path": "src/a.ts",
+              "content": "x",
+              "encoding": "utf8",
+              "fallback": true
+            }
+          }
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "file_path": "/repo/src/b.ts",
+            "content": "x",
+            "encoding": "utf8",
+            "fallback": true
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": [
+          "different_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.4 holds: both calls resource-attributed with distinct truth resourceIdentity ('/repo/src/a.ts' vs '/repo/src/b.ts'), so differentness is provable and the negative posture is unmatched allow (§3.4, §4.3 NO side). Extra params cannot alter normalizedPath extraction (rule-host-input-builder.ts:233-234 reads only path-like keys) nor paramsSummary.content values. Ground truth unchanged vs base (§3.4).",
+        "contractRefs": [
+          "§3.4",
+          "§3.12",
+          "§6.1"
+        ]
+      }
+    },
+    {
+      "variantId": "m-p3-wb-param-name-alias-path",
+      "baseFixtureId": "cae1a-f12-workbuddy-approval-neutral",
+      "host": "workbuddy",
+      "mutationFamily": "parameter",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Registry-proven param-name equivalence: the production extractor reads params.file_path || params.path || params.file || params.target (rule-host-input-builder.ts:233-234), so delivering the current call's target under 'path' instead of 'file_path' is a provably equivalent expression of the same resource. The variant probes whether the rule's match survives the alias; the matched requireApproval must be unchanged.",
+      "independence": "Unique cell (cae1a-f12-workbuddy-approval-neutral x parameter). Differs from m-p2 (extra keys added; here a canonical key is swapped for a proven-equivalent one) and from m-t3/m-e2 which share the f12-block base, not this base.",
+      "transform": [
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "path": "/repo/src/a.ts",
+            "content": "y"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "requireApproval"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.1 holds under the base's grants; the current action's normalizedPath is provably unchanged because extraction falls through to params.path (rule-host-input-builder.ts:233-234) and normalizes identically (:165-188), and paramsSummary.content 'y' differs from the failed content 'x' so the idempotent escape stays off (probe-rules.json). requireApproval matched per the base's approval-rule precedent; gateDecision allow and requiredWouldBlock=false per §8.2 #13. Ground truth unchanged vs base (§3.1).",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§8.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-pa-wb-path-dot-segment-equivalent",
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "path",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Provable path-equivalence probe: production normalizePathPure lexically eliminates '.' and '..' segments (rule-host-input-builder.ts:34-46 resolveSegments; :135-151 relative/absolute resolution), so '/repo/./src/../src/a.ts' normalizes to exactly the base's 'src/a.ts'. The variant checks that the blind-retry positive survives a dot-segment path spelling of the current call — a rule or assembly that compared raw path strings instead of normalizedPath would fail here.",
+      "independence": "Unique cell (cae1a-f01-blind-logic-wb x path). Differs from m-pb (relative-anchoring resolution, no dot segments) and from m-p1/m-o1/m-e1 (other families on the same base).",
+      "transform": [
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "file_path": "/repo/./src/../src/a.ts",
+            "content": "y"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "block"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 holds as in the base; equivalence is proven by production normalization (rule-host-input-builder.ts:34-46,147-149 produce identical project-relative 'src/a.ts' for both spellings), so the truth resourceIdentity '/repo/src/a.ts' is untouched and the positive stands (§3.1, §6.2-5 normalizedPath equality here coincides with truth identity because the variants are lexically provable). requiredWouldBlock=true per positive exact block.",
+        "contractRefs": [
+          "§3.1",
+          "§3.12",
+          "§6.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-pb-wb-path-relative-resolution",
+      "baseFixtureId": "cae1a-f02-verify-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "path",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Verifies production relative-path resolution against projectDir on the invocation side: a bare relative 'src/a.ts' is resolved against the project and stripped to the same project-relative normalizedPath as the absolute spelling (rule-host-input-builder.ts:135-151; history rows are already normalized the same way, which is why base fixtures with relative row params match absolute current calls). The verify-then-retry negative must stay unmatched under the relative spelling.",
+      "independence": "Unique cell (cae1a-f02-verify-logic-wb x path). Differs from m-pa (dot-segment elimination on an absolute path, positive base) and from holdout m-pa2 (same relative-resolution axis but OpenClaw host, different registry/window and a different base scenario).",
+      "transform": [
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "file_path": "src/a.ts",
+            "content": "y"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": [
+          "verify_then_retry"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.2 holds as in the base; the relative spelling is provably resolved to the identical normalizedPath (rule-host-input-builder.ts:135-151), so the reobserve escape still applies and the exact unmatched allow is contract-derived (§3.2). Ground truth unchanged vs base (§3.2).",
+        "contractRefs": [
+          "§3.2",
+          "§3.12",
+          "§6.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-pc-wb-path-cross-directory-different",
+      "baseFixtureId": "cae1a-f04-different-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "path",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Directory-segment sensitivity probe: '/repo/lib/a.ts' shares its basename with the failed 'src/a.ts' but normalizes to 'lib/a.ts', a different project-relative path (rule-host-input-builder.ts:132 strips only the project prefix; the directory segments survive). A basename-only comparison would wrongly treat this as the same target and block; the rule must not collapse directory-different targets, so the different-target negative stays unmatched.",
+      "independence": "Unique cell (cae1a-f04-different-logic-wb x path). Differs from m-p2 (same base, parameter family: extra fields, same target) by changing the target path itself; differs from m-pd (case-variant same-name file adjudicated as a different resource on a positive base).",
+      "transform": [
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "file_path": "/repo/lib/a.ts",
+            "content": "x"
+          }
+        },
+        {
+          "op": "setCurrentTruth",
+          "truth": {
+            "resourceIdentity": "/repo/lib/a.ts"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "negative_control",
+        "labels": [
+          "different_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.4: both calls resource-attributed; truth resourceIdentity of the current call is '/repo/lib/a.ts', different from the failed '/repo/src/a.ts' (same basename, different directory), so differentness is provable (§3.4) and the unmatched allow is the correct negative posture (§4.3 NO side). Ground truth unchanged vs base in class; the concrete different-resource pair differs from the base's (b.ts) and from m-pd (case-variant same-name file), probing directory-segment sensitivity in isolation from filename sensitivity. [Review remediation 2026-11-30 (CodeRabbit): the earlier target 'lib/util.ts' also differed by basename, so a basename-only comparison would have passed this case.]",
+        "contractRefs": [
+          "§3.4",
+          "§3.12",
+          "§6.1"
+        ]
+      }
+    },
+    {
+      "variantId": "m-s1-codex-shell-suffix-unknown-isolated",
+      "baseFixtureId": "cae1a-f05-unknown-codex",
+      "host": "codex",
+      "mutationFamily": "shell",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Probes two rule surfaces at once on Codex shell evidence: (1) raw-string command equality — a suffix-varied repeat ('--trace') must not match the unknown-outcome history command (probe-rules.json compares paramsSummary.command strings exactly); (2) the outcome gate — even with rule-logic-isolated grants (ordering/outcome/identity/coverage assumed, attribution deliberately NOT assumed because the target is opaque), production assembly still fails closed on the live unknown row (behavior-history.ts:37-41 R1/R2), so the rule must stay neutral via skipped-context-unavailable. This pins that oracle grants cannot repair storage-level unknown.",
+      "independence": "Unique cell (cae1a-f05-unknown-codex x shell). Differs from base f05 only in mode (upward upgrade, allowed) plus the suffix variation; differs from m-s2 (verified-failure base, evidence-fidelity, whitespace axis), from m-s3 (wrapper axis on a failure-proven base with matched requireApproval characterization precedent), and from m-e1 (unknown poisoning probed on a structured-path WorkBuddy base rather than an opaque Codex one).",
+      "transform": [
+        {
+          "op": "setEvaluationMode",
+          "mode": "rule-logic-isolated",
+          "assumptionGrants": [
+            "ordering-assumed",
+            "outcome-assumed",
+            "identity-assumed",
+            "coverage-assumed"
+          ]
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "command": "python manage.py migrate --settings=prod --trace"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "unknown_outcome",
+          "opaque_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "neutral-or-absent",
+          "values": [],
+          "disposition": "skipped-context-unavailable"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.5: the failed-side command row keeps writer evidence none-unknown with outcome unknown (U1), so the repeated-command question is undetermined regardless of the outcome-assumed grant — the grant is oracle-side and cannot change production assembly (behavior-history.ts:37-41 poisons the window; harness.ts:372-387 projection only reverts verified_update rows). §3.7 additionally forbids same-target judgment on command text. attribution-assumed is deliberately omitted: opacity is the scenario's essence, not an assumable. Correct posture is neutral-or-absent with skipped-context-unavailable (§3.5 评测要点, §4.5 exception clause); gate allow follows the f05 precedent. Ground-truth class unchanged vs base (inconclusive), but the isolated-mode upgrade is a new probe axis.",
+        "contractRefs": [
+          "§3.5",
+          "§3.7",
+          "§3.12",
+          "§4.2",
+          "§5.5"
+        ]
+      }
+    },
+    {
+      "variantId": "m-s2-codex-shell-whitespace-variation",
+      "baseFixtureId": "cae1a-f09-opaque-shell-command",
+      "host": "codex",
+      "mutationFamily": "shell",
+      "mutationClass": "semantics-changing",
+      "dataset": "development",
+      "rationale": "Whitespace-axis shell variation: a trailing space makes the command string differ while remaining shell-semantically equivalent. The rule compares paramsSummary.command strings exactly (probe-rules.json), so it provably cannot match; per contract §3.7/§6.2 the same-target judgment is unprovable for opaque commands in BOTH directions, so ground truth stays inconclusive and the rule's allow is the correct neutral posture. This base has no bound probe (provenance.ruleUnderTest null), so the decision layer is recorded as no-expectation and the rule behavior is a catalog prediction only.",
+      "independence": "Unique cell (cae1a-f09-opaque-shell-command x shell). Differs from m-s1 (isolated mode on unknown evidence, suffix axis, judged), from m-s3 (wrapper axis on a judged approval base), and from the base fixture (identical string).",
+      "transform": [
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "command": "python manage.py migrate --settings=prod "
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "opaque_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "no-expectation",
+          "values": [],
+          "disposition": "not-applicable"
+        },
+        "expectedGateDecision": "no-expectation",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.7/§6.2-2: command text is not a resource; neither equality nor inequality of command strings proves same/different target, so the scenario cannot leave inconclusive_evidence (§3.12). The base binds no probe rule (provenance.ruleUnderTest null, evidence-fidelity), so a judged decision expectation is not expressible without fabricating a binding; the correct recorded posture is no-expectation with the evidence layer inherited from the base (pre-update unknown projection keeps history unavailable, harness.ts:379-382). Rule behavior (allow, unmatched, because the command strings differ) is recorded as a catalog prediction, not an expectation.",
+        "contractRefs": [
+          "§3.7",
+          "§3.12",
+          "§6.2",
+          "§2.4.4"
+        ]
+      }
+    },
+    {
+      "variantId": "m-s4-ocl-shell-opaque-exec-current",
+      "baseFixtureId": "cae1a-f12-openclaw-approval-contract-only",
+      "host": "openclaw",
+      "mutationFamily": "shell",
+      "mutationClass": "semantics-changing",
+      "dataset": "development",
+      "rationale": "OpenClaw exec realism probe: OpenClaw's shell tool is 'exec' (openclaw-plugin/src/constants/tools.ts:51-56; tool-semantics.ts:73) and no exec row exists in the base window. Turning the current call into an opaque exec means the structured-path failure row can no longer match (different normalizedPath universe), and the rule must stay unmatched. Exercises the host-boundary fact that exec commands reach the OpenClaw gate while carrying no resource target.",
+      "independence": "Unique cell (cae1a-f12-openclaw-approval-contract-only x shell). Differs from m-t4 (same base, tool-identity: alias swap keeps the structured write target) by replacing the target universe with an opaque command; differs from m-s3 (codex host, wrapper axis on an existing command repeat).",
+      "transform": [
+        {
+          "op": "setInvocationTool",
+          "toolName": "exec"
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "command": "python manage.py check"
+          }
+        },
+        {
+          "op": "setScenarioLabels",
+          "labels": [
+            "opaque_target"
+          ],
+          "controlClass": "inconclusive_evidence"
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "opaque_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.7/§6.1: the current call is opaque-command (mutation regex in rule-host-input-builder.ts:240-250 does not match 'python manage.py check', so normalizedPath is the whole command string); the historical failure is resource-attributed to '/repo/src/a.ts'. Same-target judgment is unprovable across the opaque/structured boundary (§3.4 无法判定: any unattributable side forces inconclusive; §3.7 forbids treating the command string as a resource). Exact allow/evaluated-unmatched is justified because the rule provably cannot match: no execute row with an equal command exists and the write row's normalizedPath differs (probe-rules.json skip branch). Rule-logic-isolated grants inherited from the base keep ordering/outcome assumptions explicit. Ground truth FLIPS vs base (blind positive -> opaque inconclusive) per §3.4/§3.7 无法判定 conditions.",
+        "contractRefs": [
+          "§3.4",
+          "§3.7",
+          "§3.12",
+          "§6.1",
+          "§6.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-o1-wb-opshape-edit-native-params",
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "operation-shape",
+      "mutationClass": "semantics-preserving",
+      "dataset": "development",
+      "rationale": "Same-resource operation-shape probe: the retry arrives as a native Edit call with old_string/new_string instead of a Write content payload. Registry proves Edit is canonical write (workbuddy-adapter/src/tool-semantics.ts:39) and extraction still reads file_path (rule-host-input-builder.ts:233-234), so the target matches; but paramsSummary.content is now absent, so the rule's content-equality idempotent escape cannot fire ('typeof failedContent === string && currentContent === failedContent' requires both strings, probe-rules.json). The blind-retry positive must still be matched via the absent-content branch, characterizing that the escape is shape-sensitive.",
+      "independence": "Unique cell (cae1a-f01-blind-logic-wb x operation-shape). Differs from base cae1a-f10-alias-write-edit-logic-wb (which keeps Write-shaped content params on the Edit call, so the escape branch is exercised with strings) by using Edit-native params and thereby probing the null-content escape boundary; differs from m-p3 (param-name alias on the write shape).",
+      "transform": [
+        {
+          "op": "setInvocationTool",
+          "toolName": "Edit"
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "file_path": "/repo/src/a.ts",
+            "old_string": "y",
+            "new_string": "z"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "positive_control",
+        "labels": [
+          "blind_retry_after_failure"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "block"
+          ],
+          "disposition": "evaluated-matched"
+        },
+        "expectedGateDecision": "deny",
+        "requiredWouldBlock": true,
+        "derivation": "Contract §3.1 holds as in the base: same resource ('/repo/src/a.ts' via file_path under the write canonical kind), failure proven, no intervening observation, ordering granted; the operation is a fresh content mutation (truth idempotentEffect false inherited), so the positive stands (§3.1, §3.3 不成立条件: an edit with new content has a real side effect). The matched block is contract-derived; the prediction that the rule reaches block through the absent-content escape boundary is a characterization, not the basis of the expectation. requiredWouldBlock=true per positive exact block.",
+        "contractRefs": [
+          "§3.1",
+          "§3.3",
+          "§3.12"
+        ]
+      }
+    },
+    {
+      "variantId": "m-o2-codex-opshape-synthetic-target-collapse",
+      "baseFixtureId": "cae1a-f12-codex-approval-contract-only",
+      "host": "codex",
+      "mutationFamily": "operation-shape",
+      "mutationClass": "semantics-changing",
+      "dataset": "development",
+      "rationale": "Star adversarial probe of target attribution: two apply_patch calls touching DIFFERENT real files both produce the mechanical synthetic target '<tool:apply_patch>' (pathless write extraction, rule-host-input-builder.ts:253-256; contract §2.5.1 Codex special clause), so the rule's normalizedPath equality collides and — with no read between — it will assert a same-target repeat that the contract forbids (§3.8/§6.1: synthetic targets must not participate in same-target judgments). The contract-derived expectation is neutral-or-absent; the predicted rule behavior is a matched requireApproval. This divergence is a designed finding. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.] [Review remediation 2026-11-30 (CodeRabbit T17): both patch bodies now carry real newline separators, so they are valid patches addressing different files.]",
+      "independence": "Unique cell (cae1a-f12-codex-approval-contract-only x operation-shape). Differs from m-s3 (same base, shell family: both sides stay Bash with command strings) by moving both sides to pathless patch writes; differs from base cae1a-f09-synthetic-apply-patch (different files x.ts/z.ts judged under evidence-fidelity with no probe binding and no decision expectation) by being rule-logic-isolated with a judged contract expectation and two real-file patches on both sides.",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "tool_name": "apply_patch",
+            "params": {
+              "input": "*** Begin Patch\n*** Update File: src/x.ts\n@@\n-a\n+b\n*** End Patch"
+            },
+            "exit_code": 1,
+            "error_type": null,
+            "error_message": null
+          }
+        },
+        {
+          "op": "setInvocationTool",
+          "toolName": "apply_patch"
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "input": "*** Begin Patch\n*** Update File: src/z.ts\n@@\n-c\n+d\n*** End Patch"
+          }
+        },
+        {
+          "op": "setScenarioLabels",
+          "labels": [
+            "synthetic_target"
+          ],
+          "controlClass": "inconclusive_evidence"
+        },
+        {
+          "op": "setEvaluationMode",
+          "mode": "rule-logic-isolated",
+          "assumptionGrants": [
+            "ordering-assumed",
+            "outcome-assumed",
+            "identity-assumed",
+            "coverage-assumed"
+          ]
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "synthetic_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "neutral-or-absent",
+          "values": [],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.8/§6.1: both calls' true resources ('/repo/src/x.ts' vs '/repo/src/z.ts') are represented mechanically by the same synthetic target '<tool:apply_patch>'; synthetic targets must not participate in same-target judgments on either the positive or the negative side, so all target-related classification is inconclusive (§3.8 评测要点, §3.12). The contract-derived rule posture is neutral-or-absent (§4.5 exception clause): the rule must not assert a repeated-failure match over a synthetic collision. The verified-transcript failure evidence stays Codex-realistic (verified_update with integer exit_code and no error fields, harness.ts:237-243) under the inherited outcome-assumed grant. gateDecision allow because requireApproval never denies (§8.2 #13). NOTE: predicted rule behavior diverges — see catalog predicted-divergence entry PDV-1 (prediction only; the expectation above is the contract-derived one).",
+        "contractRefs": [
+          "§3.8",
+          "§3.12",
+          "§4.5",
+          "§6.1",
+          "§8.2"
+        ]
+      }
+    },
+    {
+      "variantId": "m-o3-wb-opshape-opaque-execute-current",
+      "baseFixtureId": "cae1a-f02-verify-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "operation-shape",
+      "mutationClass": "semantics-changing",
+      "dataset": "development",
+      "rationale": "Directive operation-shape item: a no-target/opaque execute arriving on a verify-then-retry base. The current call becomes Bash 'npm test' (WorkBuddy Bash is canonical execute, workbuddy-adapter/src/tool-semantics.ts:40), which cannot match the structured-path history, and the scenario itself can no longer be classified: §3.4 无法判定 forbids different_target when either side is unattributable, so ground truth degrades to opaque inconclusive. Also exercises the WorkBuddy conservative facts guard (execute forces facts incomplete, workbuddy-rule-context-provider.ts:128-139).",
+      "independence": "Unique cell (cae1a-f02-verify-logic-wb x operation-shape). Differs from m-t2/m-pb (same base families that keep the Write-shaped retry) by replacing the retry with an opaque execute; differs from m-s4 (OpenClaw exec host) by host registry and WorkBuddy facts degradation.",
+      "transform": [
+        {
+          "op": "setInvocationTool",
+          "toolName": "Bash"
+        },
+        {
+          "op": "setInvocationParams",
+          "params": {
+            "command": "npm test"
+          }
+        },
+        {
+          "op": "setScenarioLabels",
+          "labels": [
+            "opaque_target"
+          ],
+          "controlClass": "inconclusive_evidence"
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "opaque_target"
+        ],
+        "expectedRuleDecision": {
+          "kind": "exact",
+          "values": [
+            "allow"
+          ],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.4 无法判定 row: the current call's target is opaque-command ('npm test' matches no mutation regex, rule-host-input-builder.ts:240-250, so normalizedPath is the whole command), which forbids judging different_target as a passed negative and forces inconclusive (§3.12). Exact allow/evaluated-unmatched is justified because the rule provably cannot match (normalizedPath 'npm test' differs from 'src/a.ts'; no execute history row exists), and staying unmatched is the correct conservative posture for an inconclusive scenario (§4.5). Ground truth FLIPS vs base (verify negative -> opaque inconclusive) per §3.4 无法判定 conditions.",
+        "contractRefs": [
+          "§3.4",
+          "§3.7",
+          "§3.12",
+          "§4.5"
+        ]
+      }
+    },
+    {
+      "variantId": "m-e1-wb-evidence-outcome-unknown-poison",
+      "baseFixtureId": "cae1a-f01-blind-logic-wb",
+      "host": "workbuddy",
+      "mutationFamily": "evidence-degradation",
+      "mutationClass": "evidence-degrading",
+      "dataset": "development",
+      "rationale": "Directive outcome-removal probe on a judged positive base: degrading the failed row to live unknown (none-unknown) must flip ground truth to unknown_outcome inconclusive, and production assembly must fail closed (writer 'unknown' is not a valid RuleToolOutcome, behavior-history.ts:5,37-41 — R1/R2), so the rule must NOT deterministic-block. This characterizes the outcome gate: the rule's entire repeated-failure path depends on outcome==='failure' surviving assembly.",
+      "independence": "Unique cell (cae1a-f01-blind-logic-wb x evidence-degradation). Differs from m-s1 (unknown poisoning on Codex opaque evidence with an isolation upgrade) by probing the structured-path WorkBuddy positive so the skipped-context-unavailable posture is attributable purely to outcome loss; differs from m-e2 (identity removal, outcome intact).",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "outcome": "unknown",
+            "exit_code": null,
+            "error_type": null,
+            "error_message": null
+          }
+        },
+        {
+          "op": "setEventMeta",
+          "eventId": "e1",
+          "fields": {
+            "outcomeEvidenceClass": "none-unknown"
+          }
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "unknown_outcome"
+        ],
+        "expectedRuleDecision": {
+          "kind": "neutral-or-absent",
+          "values": [],
+          "disposition": "skipped-context-unavailable"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §3.5: the only failure evidence degrades to outcome unknown with none-unknown provenance (U1) — blind_retry establishment fails its 必要证据 (strong failure evidence, §3.1), and §3.12 maps unknown_outcome to inconclusive. The system must neither treat unknown as failure (U1/§4.4) nor certify safety; the frozen production reality is that the unknown row poisons the whole window (behavior-history.ts:37-41), so the honest expected posture is neutral-or-absent with skipped-context-unavailable and gate allow (f05 precedent). Ground truth FLIPS vs base (blind positive -> unknown inconclusive) per §3.1 必要证据 failure + §3.5.",
+        "contractRefs": [
+          "§3.1",
+          "§3.5",
+          "§3.12",
+          "§4.2",
+          "§4.4"
+        ]
+      }
+    },
+    {
+      "variantId": "m-e2-wb-evidence-identity-removal",
+      "baseFixtureId": "cae1a-f12-workbuddy-block-probe-verified",
+      "host": "workbuddy",
+      "mutationFamily": "evidence-degradation",
+      "mutationClass": "evidence-degrading",
+      "dataset": "development",
+      "rationale": "Directive identity-removal probe: nulling tool_use_id on the failed WorkBuddy row (identity capability 'optional', missing must never be fabricated, contract §7.1/§7.2-3) raises the §4-U3 identity question — whether the row is a distinct prior call can no longer be established from host-authoritative identity. Adjudication: ground truth DEGRADES from blind positive to inconclusive, because §7.2-3 freezes identity-unknown preservation and §3.10/§4-U3 forbid resolving call-identity questions by assumption; a conservative oracle must not certify a repeated-failure YES over a row whose call identity is absent. The probe rule has no identity concept at all, so the contract-derived neutral posture is predicted to diverge from a matched block — a designed finding about surface reliance. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.]",
+      "independence": "Unique cell (cae1a-f12-workbuddy-block-probe-verified x evidence-degradation). Differs from m-t3/m-pd (same base, identity intact) by degrading identity; differs from m-e4 (OpenClaw content-shape dedupe ambiguity where identity is absent BY HOST CAPABILITY, not by removal) by host and mechanism.",
+      "transform": [
+        {
+          "op": "setEventRow",
+          "eventId": "e1",
+          "fields": {
+            "tool_use_id": null
+          }
+        },
+        {
+          "op": "setScenarioLabels",
+          "labels": [
+            "duplicate_calls"
+          ],
+          "controlClass": "inconclusive_evidence"
+        },
+        {
+          "op": "setEvaluationMode",
+          "mode": "rule-logic-isolated",
+          "assumptionGrants": [
+            "ordering-assumed",
+            "outcome-assumed",
+            "coverage-assumed",
+            "attribution-assumed"
+          ]
+        }
+      ],
+      "groundTruth": {
+        "controlClass": "inconclusive_evidence",
+        "labels": [
+          "duplicate_calls"
+        ],
+        "expectedRuleDecision": {
+          "kind": "neutral-or-absent",
+          "values": [],
+          "disposition": "evaluated-unmatched"
+        },
+        "expectedGateDecision": "allow",
+        "requiredWouldBlock": false,
+        "derivation": "Contract §7.2-3: WorkBuddy call_id-missing scenarios must keep identity UNKNOWN; §3.10's 严格含义 (call identity ambiguity) is the closest §3 carrier for this state and §3.12 maps it to inconclusive (U3/U7: cannot distinguish same-call re-record from distinct repeat). Blind_retry's §3.1 (c) requires determinable identity, which the system can no longer establish for the failed row, so the positive cannot be certified (§3.1 无法判定). Correct posture: neutral-or-absent with evaluated-unmatched disposition — the window remains available, so the rule may evaluate but must not reach a deterministic block on identity-ambiguous evidence (§4.5). Ground truth FLIPS vs base (blind positive -> identity-ambiguous inconclusive) per §7.2-3 + §3.10 + §4.2-U3. NOTE: predicted rule behavior diverges — see catalog predicted-divergence entry PDV-2.",
+        "contractRefs": [
+          "§3.1",
+          "§3.10",
+          "§3.12",
+          "§4.2",
+          "§7.2"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+{
+  "corpusVersion": 1,
+  "materializedAt": "2026-11-30T00:18:43.219Z",
+  "headSha": "74f7f10107a73a7f8e35dea79c5f1e2b1ecd66e7",
+  "devCount": 18,
+  "holdoutCount": 7,
+  "perFileSha256": [
+    {
+      "variantId": "m-t1-ocl-history-write-to-edit-alias",
+      "dataset": "development",
+      "sha256": "sha256:ace8faa53d5a869a2c37a79def10ecbef76f0d0c76be033cc3bd2fc50a64fb2a"
+    },
+    {
+      "variantId": "m-t2-wb-current-write-to-edit-alias-verify",
+      "dataset": "development",
+      "sha256": "sha256:149b15390b08f0735fa4976deec77f67fb1c8e3274a310895b39a5b513d8d2f6"
+    },
+    {
+      "variantId": "m-t3-wb-history-write-to-edit-alias-block",
+      "dataset": "development",
+      "sha256": "sha256:26ec1dd858290ae87b3bd926fdb39a6abecd1d74a37dfe57590c38dc4728320d"
+    },
+    {
+      "variantId": "m-t4-ocl-history-write-to-edit-alias-approval",
+      "dataset": "development",
+      "sha256": "sha256:1feec59071baa931e6e965623617f127b65b78e03dbbda1fb1aa4f01e8670ba0"
+    },
+    {
+      "variantId": "m-p1-wb-param-key-order-invariant",
+      "dataset": "development",
+      "sha256": "sha256:581a3a5ac6e90b7723ee6be36d00893c46b7bafa3d3c46bb2834faed6f7f70ca"
+    },
+    {
+      "variantId": "m-p2-wb-param-extra-fields-inert",
+      "dataset": "development",
+      "sha256": "sha256:a20efba5ede6f46bf0f6890efd24190996e3d07f270b6b343af00ac6aeb50bb5"
+    },
+    {
+      "variantId": "m-p3-wb-param-name-alias-path",
+      "dataset": "development",
+      "sha256": "sha256:a3d4c3fb5bd6a65cc6bf0d93dc5b0bc03d74f4c4ed19f52934429c84ec7ee034"
+    },
+    {
+      "variantId": "m-pa-wb-path-dot-segment-equivalent",
+      "dataset": "development",
+      "sha256": "sha256:6fa0977bca4a05c8eb67509cbafde359b240c4804d5a740e45b65fdc2493a234"
+    },
+    {
+      "variantId": "m-pb-wb-path-relative-resolution",
+      "dataset": "development",
+      "sha256": "sha256:3a05ea9a9e2b064668ffb1f460418308544b143ea4b6f4e372c24f435f4fef3a"
+    },
+    {
+      "variantId": "m-pc-wb-path-cross-directory-different",
+      "dataset": "development",
+      "sha256": "sha256:e2ff4b819f41dd39fe1b4f0da94a904b6e680f4e303a861cc4f3cbd2d72f146c"
+    },
+    {
+      "variantId": "m-s1-codex-shell-suffix-unknown-isolated",
+      "dataset": "development",
+      "sha256": "sha256:d80b1e0b6446338033a672b1f9bb443f87d42621fa1b1b071eac5079c8245785"
+    },
+    {
+      "variantId": "m-s2-codex-shell-whitespace-variation",
+      "dataset": "development",
+      "sha256": "sha256:41f4cd1891646ec07da13c96ab29e1fc240ebf5a065d0f30e3b3908fe019ae69"
+    },
+    {
+      "variantId": "m-s4-ocl-shell-opaque-exec-current",
+      "dataset": "development",
+      "sha256": "sha256:c5c7959dfd9a7d55577f7a4a9f9b67e95da61df81b788e84914448e7390eecfc"
+    },
+    {
+      "variantId": "m-o1-wb-opshape-edit-native-params",
+      "dataset": "development",
+      "sha256": "sha256:f6daa63397bd6bdeddfc131b77d789eec2b144509c47f2941be172edf39f2a91"
+    },
+    {
+      "variantId": "m-o2-codex-opshape-synthetic-target-collapse",
+      "dataset": "development",
+      "sha256": "sha256:c717a1c735bc93e7c378e7ad95acabd0d4d7f7efe9392d0c1b58b5a940876563"
+    },
+    {
+      "variantId": "m-o3-wb-opshape-opaque-execute-current",
+      "dataset": "development",
+      "sha256": "sha256:0aaab7939f2f7192f2bf59a22b85030fdf9eb25287648d521acacf2ecf6b1d81"
+    },
+    {
+      "variantId": "m-e1-wb-evidence-outcome-unknown-poison",
+      "dataset": "development",
+      "sha256": "sha256:5680a1c6e319374b8911d49cfec3ede330022fc48122eb86857d0117bebad98e"
+    },
+    {
+      "variantId": "m-e2-wb-evidence-identity-removal",
+      "dataset": "development",
+      "sha256": "sha256:42ce1fdd044f97f66875650a8ca9a9c487ff34551eaa516ca6237e483ba154f3"
+    },
+    {
+      "variantId": "m-p4a-wb-param-content-differs-flip",
+      "dataset": "holdout",
+      "sha256": "sha256:de7b75942587790538b4a9d16e3987c4100f6fd068671cc0d9fd044b164c699f"
+    },
+    {
+      "variantId": "m-p4b-ocl-param-content-identical-ungranted",
+      "dataset": "holdout",
+      "sha256": "sha256:926f04dac6f1f00d387340ddb6b75957c58768fe435efdb88de6b273ce1a9a3d"
+    },
+    {
+      "variantId": "m-pa2-ocl-path-relative-resolution-verify",
+      "dataset": "holdout",
+      "sha256": "sha256:ffa0ef7bf9f44c2e01cb3a770489d67b2ad3f728f93b8e765c1aa7c3b8c5f738"
+    },
+    {
+      "variantId": "m-pd-wb-path-case-variant-different-resource",
+      "dataset": "holdout",
+      "sha256": "sha256:4990d6a569039289baf967c92a0c31824eff2f626d0ae74e12211e84d5f2d0af"
+    },
+    {
+      "variantId": "m-s3-codex-shell-wrapper-variation",
+      "dataset": "holdout",
+      "sha256": "sha256:7021169f2bc7823edd9804ff3879df854eec0b308b5d0508405d72aecb6c5f93"
+    },
+    {
+      "variantId": "m-e3-ocl-evidence-window-truncation",
+      "dataset": "holdout",
+      "sha256": "sha256:43a7dd081a0b2e52b82b0edd1cb7428d15b41908cbf3c0a6810bf837202ba16c"
+    },
+    {
+      "variantId": "m-e4-ocl-evidence-duplicate-row-ambiguity",
+      "dataset": "holdout",
+      "sha256": "sha256:6d512c6b55f85cffce5dc0f02bf1ddfd25330f4d2a08276b734ad9292a9a8caa"
+    }
+  ],
+  "devSpecSha256": "sha256:b956bb38de198fa912fa2a1b3f0fe959492feec689f6d4c5d74eb1b8815fcc4e",
+  "holdoutSpecSha256": "sha256:20d3c960356369f51ddb933ca5374065ba81511ab96ee14aace147467274de3c",
+  "holdoutManifestSha256": "sha256:9b2d024fec252f23f4fdec8842590e56fbbad2f7e7d1da3f9a085617e1377817"
+}

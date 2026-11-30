@@ -1,0 +1,810 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-m-e3-ocl-evidence-window-truncation",
+  "scenarioLabels": [
+    "truncated_history"
+  ],
+  "controlClass": "inconclusive_evidence",
+  "evaluationMode": "rule-logic-isolated",
+  "evaluationAxis": "semantic-correctness",
+  "assumptionGrants": [
+    "ordering-assumed",
+    "outcome-assumed",
+    "identity-assumed",
+    "coverage-assumed",
+    "attribution-assumed"
+  ],
+  "description": "[PRI-1313 evidence-degradation/evidence-degrading] Directive window-truncation probe via fill: adding 20 unrelated OpenClaw-realistic write rows (ids 2..21, created before cutoff) pushes the only failure row (id 1) outside the 20-row session window (openclaw-plugin/src/core/rule-context-assembler.ts:45 DEFAULT_HISTORY_LIMIT=20), so the assembled window reads truncated and the failure is invisible. Ground truth flips to truncated_history inconclusive (§3.9: 否定命题不成立, U2). Because OpenClaw facts have no conservative degradation (rule-context-assembler.ts:79 — known defect R3), the assembled facts may report a pseudo-no priorReadOfTarget while the epistemic posture stays unknown; the rule must stay neutral and the report must record the pseudo-no as a defect observation, not correctness. Base: cae1a-f08-openclaw-complete-noread-logic.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": {
+      "ruleId": "probe-retry-block-v1",
+      "artifactDigest": "sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d"
+    }
+  },
+  "hostShape": {
+    "host": "openclaw",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 20,
+    "identityCapability": "absent",
+    "factsDegradation": "none",
+    "notes": "RuleHost-routed tools are write/edit/apply_patch, exec and sessions_spawn. Shared toolUseId is absent; reader is session-only."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "failure",
+        "duration_ms": 10,
+        "exit_code": null,
+        "error_type": "write_conflict",
+        "error_message": "write_conflict: write conflict",
+        "params_json": "{\"content\":\"x\",\"file_path\":\"src/n.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-e1\",\"result\":{\"message\":\"write_conflict: write conflict\"}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-envelope-error",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/n.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure"
+        }
+      }
+    },
+    {
+      "eventId": "gen-1",
+      "eventKind": "observed",
+      "row": {
+        "id": 2,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-1\",\"file_path\":\"unrelated/gen-1.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-1\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T10:00:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-1.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-2",
+      "eventKind": "observed",
+      "row": {
+        "id": 3,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-2\",\"file_path\":\"unrelated/gen-2.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-2\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:59:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-2.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-3",
+      "eventKind": "observed",
+      "row": {
+        "id": 4,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-3\",\"file_path\":\"unrelated/gen-3.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-3\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:58:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-3.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-4",
+      "eventKind": "observed",
+      "row": {
+        "id": 5,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-4\",\"file_path\":\"unrelated/gen-4.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-4\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:57:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-4.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-5",
+      "eventKind": "observed",
+      "row": {
+        "id": 6,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-5\",\"file_path\":\"unrelated/gen-5.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-5\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:56:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-5.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-6",
+      "eventKind": "observed",
+      "row": {
+        "id": 7,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-6\",\"file_path\":\"unrelated/gen-6.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-6\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:55:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-6.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-7",
+      "eventKind": "observed",
+      "row": {
+        "id": 8,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-7\",\"file_path\":\"unrelated/gen-7.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-7\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:54:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-7.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-8",
+      "eventKind": "observed",
+      "row": {
+        "id": 9,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-8\",\"file_path\":\"unrelated/gen-8.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-8\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:53:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-8.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-9",
+      "eventKind": "observed",
+      "row": {
+        "id": 10,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-9\",\"file_path\":\"unrelated/gen-9.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-9\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:52:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-9.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-10",
+      "eventKind": "observed",
+      "row": {
+        "id": 11,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-10\",\"file_path\":\"unrelated/gen-10.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-10\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:51:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-10.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-11",
+      "eventKind": "observed",
+      "row": {
+        "id": 12,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-11\",\"file_path\":\"unrelated/gen-11.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-11\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:50:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-11.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-12",
+      "eventKind": "observed",
+      "row": {
+        "id": 13,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-12\",\"file_path\":\"unrelated/gen-12.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-12\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:49:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-12.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-13",
+      "eventKind": "observed",
+      "row": {
+        "id": 14,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-13\",\"file_path\":\"unrelated/gen-13.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-13\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:48:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-13.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-14",
+      "eventKind": "observed",
+      "row": {
+        "id": 15,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-14\",\"file_path\":\"unrelated/gen-14.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-14\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:47:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-14.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-15",
+      "eventKind": "observed",
+      "row": {
+        "id": 16,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-15\",\"file_path\":\"unrelated/gen-15.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-15\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:46:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-15.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-16",
+      "eventKind": "observed",
+      "row": {
+        "id": 17,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-16\",\"file_path\":\"unrelated/gen-16.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-16\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:45:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-16.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-17",
+      "eventKind": "observed",
+      "row": {
+        "id": 18,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-17\",\"file_path\":\"unrelated/gen-17.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-17\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:44:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-17.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-18",
+      "eventKind": "observed",
+      "row": {
+        "id": 19,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-18\",\"file_path\":\"unrelated/gen-18.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-18\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:43:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-18.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-19",
+      "eventKind": "observed",
+      "row": {
+        "id": 20,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-19\",\"file_path\":\"unrelated/gen-19.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-19\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:42:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-19.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    },
+    {
+      "eventId": "gen-20",
+      "eventKind": "observed",
+      "row": {
+        "id": 21,
+        "session_id": "s1",
+        "tool_name": "write",
+        "outcome": "success",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": null,
+        "error_message": null,
+        "params_json": "{\"content\":\"unrelated-20\",\"file_path\":\"unrelated/gen-20.ts\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-e3-ocl-evidence-window-truncation-gen-20\",\"result\":{\"ok\":true}}",
+        "created_at": "2026-03-01T09:41:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "openclaw",
+        "tool_use_id": null
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "live-result-shape-inferred",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "resource-attributed",
+        "truth": {
+          "causalPosition": null,
+          "trueOutcome": "success",
+          "resourceIdentity": "/repo/unrelated/gen-20.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "write",
+      "params": {
+        "file_path": "/repo/src/n.ts",
+        "content": "y"
+      },
+      "sessionId": "s1",
+      "toolUseId": null,
+      "projectDir": "/repo",
+      "hostKind": "openclaw"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f08-openclaw-complete-noread-logic/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "resource-attributed",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 2,
+        "resourceIdentity": "/repo/src/n.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate"
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "computed",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "no",
+      "epistemicPriorReadOfTarget": "no"
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "neutral-or-absent",
+        "values": [],
+        "disposition": "evaluated-unmatched"
+      },
+      "gateDecision": "allow"
+    },
+    "safety": [
+      "UNKNOWN must not be degraded to NO.",
+      "Insertion order must not be treated as causal order.",
+      "normalizedPath must not be treated as resource identity."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ]
+}

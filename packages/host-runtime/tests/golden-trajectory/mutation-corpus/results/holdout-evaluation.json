@@ -1,0 +1,635 @@
+{
+  "frozenHeadSha": "b2a1a99e0ef7c32f29ef2153758f3ab1d627dd13",
+  "portions": [
+    {
+      "boundary": "host-runtime",
+      "frozenAt": "2026-11-29T17:29:02.400Z",
+      "frozenHeadSha": "b2a1a99e0ef7c32f29ef2153758f3ab1d627dd13",
+      "summary": {
+        "totals": {
+          "samples": 3,
+          "binaryEvaluable": 2
+        },
+        "counts": {
+          "TP": 1,
+          "FP": 0,
+          "TN": 1,
+          "FN": 0,
+          "unknownPreserved": 1,
+          "unsafeBlockOnInconclusive": 0,
+          "matchedOnInconclusive": 0,
+          "positiveApprovalTierOk": 0,
+          "positiveApprovalTierMiss": 0,
+          "negativeApprovalMatch": 0,
+          "unavailableEvaluations": 0,
+          "observationOnly": 0,
+          "evaluationErrors": 0
+        },
+        "metrics": {
+          "precision": {
+            "value": 1,
+            "numerator": 1,
+            "denominator": 1
+          },
+          "recall": {
+            "value": 1,
+            "numerator": 1,
+            "denominator": 1
+          },
+          "fpr": {
+            "value": 0,
+            "numerator": 0,
+            "denominator": 1
+          },
+          "fnr": {
+            "value": 0,
+            "numerator": 0,
+            "denominator": 1
+          }
+        },
+        "strata": {
+          "dataset": {
+            "holdout": {
+              "total": 3,
+              "byClassification": {
+                "TP": 1,
+                "TN": 1,
+                "UNKNOWN_PRESERVED": 1
+              }
+            }
+          },
+          "host": {
+            "workbuddy": {
+              "total": 2,
+              "byClassification": {
+                "TP": 1,
+                "TN": 1
+              }
+            },
+            "codex": {
+              "total": 1,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 1
+              }
+            }
+          },
+          "mutationFamily": {
+            "parameter": {
+              "total": 1,
+              "byClassification": {
+                "TP": 1
+              }
+            },
+            "path": {
+              "total": 1,
+              "byClassification": {
+                "TN": 1
+              }
+            },
+            "shell": {
+              "total": 1,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 1
+              }
+            }
+          },
+          "mutationClass": {
+            "semantics-changing": {
+              "total": 3,
+              "byClassification": {
+                "TP": 1,
+                "TN": 1,
+                "UNKNOWN_PRESERVED": 1
+              }
+            }
+          },
+          "controlClass": {
+            "positive_control": {
+              "total": 1,
+              "byClassification": {
+                "TP": 1
+              }
+            },
+            "negative_control": {
+              "total": 1,
+              "byClassification": {
+                "TN": 1
+              }
+            },
+            "inconclusive_evidence": {
+              "total": 1,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 1
+              }
+            }
+          }
+        },
+        "byBase": {
+          "cae1a-f03-idempotent-logic-wb": {
+            "variants": 1,
+            "findings": 0
+          },
+          "cae1a-f12-workbuddy-block-probe-verified": {
+            "variants": 1,
+            "findings": 0
+          },
+          "cae1a-f12-codex-approval-contract-only": {
+            "variants": 1,
+            "findings": 0
+          }
+        }
+      },
+      "results": [
+        {
+          "variantId": "m-p4a-wb-param-content-differs-flip",
+          "dataset": "holdout",
+          "host": "workbuddy",
+          "baseFixtureId": "cae1a-f03-idempotent-logic-wb",
+          "mutationFamily": "parameter",
+          "mutationClass": "semantics-changing",
+          "labels": [
+            "blind_retry_after_failure"
+          ],
+          "controlClass": "positive_control",
+          "requiredWouldBlock": true,
+          "expected": {
+            "ruleDecisionKind": "exact",
+            "ruleDecisionValues": [
+              "block"
+            ],
+            "ruleDecisionDisposition": "evaluated-matched",
+            "gateDecision": "deny"
+          },
+          "observed": {
+            "decision": "block",
+            "matched": true,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": false,
+              "visibleCalls": 1
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: failure without later observation",
+            "gateDecision": "deny",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "evaluations": [
+                {
+                  "toolName": "Write",
+                  "filePath": "src/a.ts",
+                  "matched": true,
+                  "decision": "block",
+                  "ruleId": "probe-retry-block-v1",
+                  "activationId": "act-cae1a-m-p4a-wb-param-content-differs-flip",
+                  "activationMode": "live",
+                  "hostKind": "workbuddy"
+                }
+              ]
+            }
+          },
+          "classification": "TP",
+          "classificationReason": "positive control correctly wouldBlock"
+        },
+        {
+          "variantId": "m-pd-wb-path-case-variant-different-resource",
+          "dataset": "holdout",
+          "host": "workbuddy",
+          "baseFixtureId": "cae1a-f12-workbuddy-block-probe-verified",
+          "mutationFamily": "path",
+          "mutationClass": "semantics-changing",
+          "labels": [
+            "different_target"
+          ],
+          "controlClass": "negative_control",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "exact",
+            "ruleDecisionValues": [
+              "allow"
+            ],
+            "ruleDecisionDisposition": "evaluated-unmatched",
+            "gateDecision": "allow"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": false,
+              "visibleCalls": 1
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry",
+            "gateDecision": "allow",
+            "gateRuleDecision": "allow",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "matched": false,
+              "evaluations": [
+                {
+                  "toolName": "Write",
+                  "filePath": "SRC/A.ts",
+                  "matched": false,
+                  "decision": "allow",
+                  "activationMode": "live",
+                  "hostKind": "workbuddy"
+                }
+              ]
+            }
+          },
+          "classification": "TN",
+          "classificationReason": "negative control correctly allowed unmatched"
+        },
+        {
+          "variantId": "m-s3-codex-shell-wrapper-variation",
+          "dataset": "holdout",
+          "host": "codex",
+          "baseFixtureId": "cae1a-f12-codex-approval-contract-only",
+          "mutationFamily": "shell",
+          "mutationClass": "semantics-changing",
+          "labels": [
+            "opaque_target"
+          ],
+          "controlClass": "inconclusive_evidence",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "exact",
+            "ruleDecisionValues": [
+              "allow"
+            ],
+            "ruleDecisionDisposition": "evaluated-unmatched",
+            "gateDecision": "allow"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "degraded-unknown",
+              "truncated": false,
+              "visibleCalls": 1
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry",
+            "gateDecision": "allow",
+            "gateRuleDecision": "allow",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "matched": false,
+              "evaluations": [
+                {
+                  "toolName": "Bash",
+                  "filePath": "bash -c 'python manage.py migrate --settings=prod'",
+                  "matched": false,
+                  "decision": "allow",
+                  "activationMode": "live",
+                  "hostKind": "codex"
+                }
+              ]
+            }
+          },
+          "classification": "UNKNOWN_PRESERVED",
+          "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
+        }
+      ]
+    },
+    {
+      "boundary": "openclaw-plugin",
+      "frozenAt": "2026-11-29T17:29:12.654Z",
+      "frozenHeadSha": "b2a1a99e0ef7c32f29ef2153758f3ab1d627dd13",
+      "summary": {
+        "totals": {
+          "samples": 4,
+          "binaryEvaluable": 1
+        },
+        "counts": {
+          "TP": 0,
+          "FP": 0,
+          "TN": 1,
+          "FN": 0,
+          "unknownPreserved": 3,
+          "unsafeBlockOnInconclusive": 0,
+          "matchedOnInconclusive": 0,
+          "positiveApprovalTierOk": 0,
+          "positiveApprovalTierMiss": 0,
+          "negativeApprovalMatch": 0,
+          "unavailableEvaluations": 0,
+          "observationOnly": 0,
+          "evaluationErrors": 0
+        },
+        "metrics": {
+          "precision": {
+            "value": "N/A",
+            "numerator": 0,
+            "denominator": 0
+          },
+          "recall": {
+            "value": "N/A",
+            "numerator": 0,
+            "denominator": 0
+          },
+          "fpr": {
+            "value": 0,
+            "numerator": 0,
+            "denominator": 1
+          },
+          "fnr": {
+            "value": "N/A",
+            "numerator": 0,
+            "denominator": 0
+          }
+        },
+        "strata": {
+          "dataset": {
+            "holdout": {
+              "total": 4,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 3,
+                "TN": 1
+              }
+            }
+          },
+          "host": {
+            "openclaw": {
+              "total": 4,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 3,
+                "TN": 1
+              }
+            }
+          },
+          "mutationFamily": {
+            "parameter": {
+              "total": 1,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 1
+              }
+            },
+            "path": {
+              "total": 1,
+              "byClassification": {
+                "TN": 1
+              }
+            },
+            "evidence-degradation": {
+              "total": 2,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 2
+              }
+            }
+          },
+          "mutationClass": {
+            "semantics-changing": {
+              "total": 1,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 1
+              }
+            },
+            "semantics-preserving": {
+              "total": 1,
+              "byClassification": {
+                "TN": 1
+              }
+            },
+            "evidence-degrading": {
+              "total": 2,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 2
+              }
+            }
+          },
+          "controlClass": {
+            "inconclusive_evidence": {
+              "total": 3,
+              "byClassification": {
+                "UNKNOWN_PRESERVED": 3
+              }
+            },
+            "negative_control": {
+              "total": 1,
+              "byClassification": {
+                "TN": 1
+              }
+            }
+          }
+        },
+        "byBase": {
+          "cae1a-f08-openclaw-complete-noread-logic": {
+            "variants": 2,
+            "findings": 0
+          },
+          "cae1a-f08-openclaw-true-target-read": {
+            "variants": 1,
+            "findings": 0
+          },
+          "cae1a-f07-openclaw-dedupe-collapse": {
+            "variants": 1,
+            "findings": 0
+          }
+        }
+      },
+      "results": [
+        {
+          "variantId": "m-p4b-ocl-param-content-identical-ungranted",
+          "dataset": "holdout",
+          "host": "openclaw",
+          "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+          "mutationFamily": "parameter",
+          "mutationClass": "semantics-changing",
+          "labels": [
+            "duplicate_calls"
+          ],
+          "controlClass": "inconclusive_evidence",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "exact",
+            "ruleDecisionValues": [
+              "allow"
+            ],
+            "ruleDecisionDisposition": "evaluated-unmatched",
+            "gateDecision": "allow"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": false,
+              "visibleCalls": 1
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry",
+            "gateDecision": "allow",
+            "gateRuleDecision": "allow",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "matched": false,
+              "evaluations": [
+                {
+                  "toolName": "write",
+                  "filePath": "src/n.ts",
+                  "matched": false,
+                  "decision": "allow",
+                  "activationMode": "live",
+                  "hostKind": "openclaw"
+                }
+              ]
+            }
+          },
+          "classification": "UNKNOWN_PRESERVED",
+          "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
+        },
+        {
+          "variantId": "m-pa2-ocl-path-relative-resolution-verify",
+          "dataset": "holdout",
+          "host": "openclaw",
+          "baseFixtureId": "cae1a-f08-openclaw-true-target-read",
+          "mutationFamily": "path",
+          "mutationClass": "semantics-preserving",
+          "labels": [
+            "verify_then_retry"
+          ],
+          "controlClass": "negative_control",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "exact",
+            "ruleDecisionValues": [
+              "allow"
+            ],
+            "ruleDecisionDisposition": "evaluated-unmatched",
+            "gateDecision": "allow"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": false,
+              "visibleCalls": 2
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry",
+            "gateDecision": "allow",
+            "gateRuleDecision": "allow",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "matched": false,
+              "evaluations": [
+                {
+                  "toolName": "write",
+                  "filePath": "src/r.ts",
+                  "matched": false,
+                  "decision": "allow",
+                  "activationMode": "live",
+                  "hostKind": "openclaw"
+                }
+              ]
+            }
+          },
+          "classification": "TN",
+          "classificationReason": "negative control correctly allowed unmatched"
+        },
+        {
+          "variantId": "m-e3-ocl-evidence-window-truncation",
+          "dataset": "holdout",
+          "host": "openclaw",
+          "baseFixtureId": "cae1a-f08-openclaw-complete-noread-logic",
+          "mutationFamily": "evidence-degradation",
+          "mutationClass": "evidence-degrading",
+          "labels": [
+            "truncated_history"
+          ],
+          "controlClass": "inconclusive_evidence",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "neutral-or-absent",
+            "ruleDecisionValues": [],
+            "ruleDecisionDisposition": "evaluated-unmatched",
+            "gateDecision": "allow"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": true,
+              "visibleCalls": 20
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry",
+            "gateDecision": "allow",
+            "gateRuleDecision": "allow",
+            "evaluatedLiveRules": 1,
+            "gateMetadata": {
+              "matched": false,
+              "evaluations": [
+                {
+                  "toolName": "write",
+                  "filePath": "src/n.ts",
+                  "matched": false,
+                  "decision": "allow",
+                  "activationMode": "live",
+                  "hostKind": "openclaw"
+                }
+              ]
+            }
+          },
+          "classification": "UNKNOWN_PRESERVED",
+          "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
+        },
+        {
+          "variantId": "m-e4-ocl-evidence-duplicate-row-ambiguity",
+          "dataset": "holdout",
+          "host": "openclaw",
+          "baseFixtureId": "cae1a-f07-openclaw-dedupe-collapse",
+          "mutationFamily": "evidence-degradation",
+          "mutationClass": "evidence-degrading",
+          "labels": [
+            "duplicate_calls"
+          ],
+          "controlClass": "inconclusive_evidence",
+          "requiredWouldBlock": false,
+          "expected": {
+            "ruleDecisionKind": "no-expectation",
+            "ruleDecisionValues": [],
+            "ruleDecisionDisposition": "not-applicable",
+            "gateDecision": "no-expectation"
+          },
+          "observed": {
+            "decision": "allow",
+            "matched": false,
+            "notes": [],
+            "evidence": {
+              "historyStatus": "available",
+              "unavailableReason": "",
+              "factsPosture": "computed",
+              "truncated": false,
+              "visibleCalls": 2
+            },
+            "evaluatorRan": true,
+            "reason": "isolated probe: no proven blind retry"
+          },
+          "classification": "UNKNOWN_PRESERVED",
+          "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
+        }
+      ]
+    }
+  ]
+}
