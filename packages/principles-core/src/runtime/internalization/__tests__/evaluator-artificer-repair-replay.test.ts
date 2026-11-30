@@ -310,7 +310,9 @@ describe('PRI-634 PR-A: FAIL → durable evidence → repair retrieval → PASS 
     expect(eval1Content.evaluation?.decision).toBe(decision); // semantic verdict not overwritten by system replay
     expect(eval1Content.adversarialResult?.passed).toBe(false);
     const failedCases = eval1Content.adversarialResult?.failedCases ?? [];
-    expect(failedCases).toHaveLength(4); // Owner positive + Owner negative + 2 context-availability cases all crashed
+    // PRI-1326: Owner positive + Owner negative + 2 context-availability cases
+    // + the 14-case target-evidence matrix — all crashed on this fixture rule.
+    expect(failedCases).toHaveLength(18);
     for (const failure of failedCases) {
       expect(typeof failure.errorType).toBe('string');           // SPEC §14: errorType is its own field
       expect(failure.errorType).toBe('runtime_error');

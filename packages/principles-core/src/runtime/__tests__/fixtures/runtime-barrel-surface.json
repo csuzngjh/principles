@@ -1,6 +1,6 @@
 {
   "barrel": "src/runtime/index.ts",
-  "count": 2081,
+  "count": 2082,
   "names": [
     "ADAPTIVE_DELIVERY_RECORD_ENUMS",
     "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -430,6 +430,7 @@
     "EvidenceChainState",
     "EvidenceChainStateSchema",
     "EvidenceClass",
+    "EvidenceCompatibilityReport",
     "EvidenceReadiness",
     "EvidenceReadinessInput",
     "EvidenceState",
