@@ -183,7 +183,8 @@ export interface ManagedExecutionRecord {
 export interface ManagedRunStatusSection {
   readonly triggerSource: ServiceRunTriggerSource;
   readonly perWorkspaceTimeoutMs: number;
-  readonly progressCarryVerdict: 'ok' | 'missing' | 'corrupt' | 'unreadable';
+  /** `not_evaluated` means the run refused/failed before the progress store was read; never use `missing` as a placeholder for an unread witness. */
+  readonly progressCarryVerdict: 'ok' | 'missing' | 'corrupt' | 'unreadable' | 'not_evaluated';
   /**
    * Set when NO workspace was in the service_host_owned state this run —
    * the legal empty execution (task §4): no Worker started, nothing failed.

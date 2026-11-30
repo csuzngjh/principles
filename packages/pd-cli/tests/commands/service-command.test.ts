@@ -272,7 +272,7 @@ describe('run-once managed/dry-run behavior through the real action', () => {
       nextAction?: string;
       discovery?: { incomplete?: boolean; discoveredTotal?: number };
       workspaces?: unknown[];
-      managed?: { executions?: unknown[] };
+      managed?: { executions?: unknown[]; progressCarryVerdict?: string };
     };
     expect(status).toMatchObject({
       schemaVersion: 'pd.service-run-status.v1',
@@ -285,6 +285,7 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(status.discovery?.discoveredTotal).toBe(0);
     expect(status.workspaces).toEqual([]);
     expect(status.managed?.executions).toEqual([]);
+    expect(status.managed?.progressCarryVerdict).toBe('not_evaluated');
   });
 
   it('built CLI scheduler-quiet stays silent when the refusal status write itself fails', () => {

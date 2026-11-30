@@ -400,7 +400,7 @@ describe('fail-closed trusted prefix', () => {
       nextAction: string;
       discovery: { incomplete: boolean; discoveredTotal: number };
       workspaces: unknown[];
-      managed?: { triggerSource: string; executions: unknown[] };
+      managed?: { triggerSource: string; executions: unknown[]; progressCarryVerdict?: string };
     };
     expect(persisted.schemaVersion).toBe('pd.service-run-status.v1');
     expect(persisted.outcome).toBe('refused');
@@ -408,6 +408,7 @@ describe('fail-closed trusted prefix', () => {
     expect(persisted.nextAction).toContain('Inspect the run lock');
     expect(persisted.managed?.triggerSource).toBe('scheduler');
     expect(persisted.managed?.executions).toEqual([]);
+    expect(persisted.managed?.progressCarryVerdict).toBe('not_evaluated');
     // Discovery never ran: the empty workspace projection is explicitly
     // incomplete evidence, not a false "zero workspaces" claim.
     expect(persisted.discovery.incomplete).toBe(true);

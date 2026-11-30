@@ -211,7 +211,7 @@ function buildManagedStatus(args: {
   bindingDiagnostics: readonly BindingReadDiagnostic[];
   timeoutMs: number;
   executions: readonly ManagedExecutionRecord[];
-  progressCarryVerdict: ShadowProgressVerdict;
+  progressCarryVerdict: ShadowProgressVerdict | 'not_evaluated';
   emptyReason?: 'no_service_host_owned_workspaces';
   /** Structured terminal refusal/failure reason (never console-only). */
   reason?: string;
@@ -299,7 +299,7 @@ function persistPreLockRefusalStatus(args: {
     bindingDiagnostics: [],
     timeoutMs: args.timeoutMs,
     executions: [],
-    progressCarryVerdict: 'missing',
+    progressCarryVerdict: 'not_evaluated',
     reason: args.reason,
     discoveryIncomplete: true,
     nextAction: args.nextAction,
@@ -383,7 +383,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       bindingDiagnostics: [],
       timeoutMs,
       executions: [],
-      progressCarryVerdict: 'missing',
+      progressCarryVerdict: 'not_evaluated',
       reason: args.reason,
       discoveryIncomplete: args.discovery === undefined,
       nextAction: args.nextAction,
@@ -758,7 +758,7 @@ export async function runServiceManagedOnce(options: ManagedRunOptions): Promise
           bindingDiagnostics: [],
           timeoutMs: configuredTimeoutMs,
           executions: [],
-          progressCarryVerdict: 'missing',
+          progressCarryVerdict: 'not_evaluated',
           reason: 'internal_error',
           discoveryIncomplete: true,
           nextAction: 'The managed run terminated with an internal error before completion — the failure itself is recorded as outcome=failed. Inspect the error and the service directory before the next trigger.',
