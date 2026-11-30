@@ -23,6 +23,7 @@ import {
   validateRuleBehaviorFacts,
   validateRuleContextV2,
   computeBehaviorFacts,
+  computeConservativeBehaviorFacts,
   UNAVAILABLE_RULE_CONTEXT,
 } from '../rule-context-v2.js';
 import type {
@@ -633,6 +634,33 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const legacy = makeAvailableWindow([legacyWrite]);
     expect(computeBehaviorFacts(legacy, null, 0).uniqueWritePathCount).toBeNull();
     expect(computeBehaviorFacts(legacy, { path: null, evidence: 'structured_path' }, 0).uniqueWritePathCount).toBeNull();
+  });
+
+  it('computeConservativeBehaviorFacts degrades exact facts when execute/other rows or truncation make history incomplete', () => {
+    const read = makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', sequenceId: 1 });
+    const write = makeCall({ canonicalKind: 'write', normalizedPath: 'src/a.ts', sequenceId: 2 });
+    const complete = makeAvailableWindow([read, write]);
+    expect(computeConservativeBehaviorFacts(complete, { path: 'src/a.ts', evidence: 'structured_path' }, 1)).toMatchObject({
+      priorReadOfTarget: 'yes',
+      readCount: 1,
+      writeCount: 1,
+      uniqueWritePathCount: 1,
+      sameActionBlockCount: 1,
+    });
+
+    for (const history of [
+      makeAvailableWindow([read, write, makeCall({ canonicalKind: 'execute', sequenceId: 3 })]),
+      makeAvailableWindow([read, write, makeCall({ canonicalKind: 'other', sequenceId: 3 })]),
+      { ...makeAvailableWindow([read, write]), truncated: true },
+    ]) {
+      expect(computeConservativeBehaviorFacts(history, { path: 'src/a.ts', evidence: 'structured_path' }, 1)).toEqual({
+        priorReadOfTarget: 'unknown',
+        readCount: null,
+        writeCount: null,
+        uniqueWritePathCount: null,
+        sameActionBlockCount: null,
+      });
+    }
   });
 });
 
