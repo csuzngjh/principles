@@ -82,9 +82,11 @@ async function collectViolations({ fast = false } = {}) {
   try {
     ctx = await getGitContext(process.cwd());
   } catch (err) {
-    const detail = err && err.message ? err.message : '';
+    const gitErrorDetail = err && err.message ? err.message : '';
+    const gitdirTarget = gitdirPointerTarget(process.cwd());
+    const detail = (gitdirTarget ? 'gitdir pointer: ' + gitdirTarget + '\n' : '') + gitErrorDetail;
     const boundaryPath = findWslWindowsDriveMountPath(
-      [process.cwd(), gitdirPointerTarget(process.cwd())],
+      [process.cwd(), gitdirTarget],
       process.env
     );
     if (boundaryPath) {
