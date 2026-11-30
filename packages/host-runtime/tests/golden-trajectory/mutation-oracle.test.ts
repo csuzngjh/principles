@@ -9,6 +9,7 @@ import {
   assembleHostFixture,
   insertRowsIntoTrajectoryDb,
   projectedRows,
+  PROBE_PATH,
 } from './harness.js';
 import {
   GENERATED_DEV_DIR,
@@ -292,6 +293,7 @@ describe('PRI-1313 development evaluation (Codex/WorkBuddy; OpenClaw variants ru
       fs.writeFileSync(DEV_RESULTS_PATH, JSON.stringify({
         frozenAt: new Date().toISOString(),
         headSha: execSync('git rev-parse HEAD').toString().trim(),
+        probeRulesSha256: sha256File(PROBE_PATH),
         note: 'Observation pins of the REAL evaluator on the development dataset. These are NOT desired values; ground-truth divergences are evaluation findings reported in docs/reviews/PRI-1313-EVALUATION-RESULTS.md, not CI failures.',
         summary,
         results,

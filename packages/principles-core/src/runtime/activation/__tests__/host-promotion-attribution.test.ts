@@ -649,6 +649,17 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     if (!result.ok) expect(result.reason).toContain(scenario);
   });
 
+  it('does not reject a rule that requires both shell history and an exact write-path count when production cannot combine them', () => {
+    const code = `function evaluate(input) {
+      var calls = input.context && input.context.history ? input.context.history.calls : [];
+      var hasBlockedShell = calls.some(function(call) { return (call.canonicalKind === 'execute' || call.canonicalKind === 'other') && call.outcome === 'blocked'; });
+      var exactCount = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount === 1 : false;
+      var blocks = hasBlockedShell && exactCount;
+      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'shell plus exact count' : 'neutral' };
+    }`;
+    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'shell-plus-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
+  });
+
   it('accepts context-independent control exemptions through the full mixed rule composition', () => {
     const validCode = `function evaluate(input) {
       var gate = input.context?.facts?.designGate;

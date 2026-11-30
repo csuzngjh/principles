@@ -2707,7 +2707,7 @@
     {
       "entry": "./runtime/internalization/rule-context-v2",
       "source": "src/runtime/internalization/rule-context-v2.ts",
-      "count": 19,
+      "count": 20,
       "symbols": [
         "CanonicalKind",
         "EvidenceState",
@@ -2724,6 +2724,7 @@
         "ValidationResult",
         "canonicalizeToolKind",
         "computeBehaviorFacts",
+        "computeConservativeBehaviorFacts",
         "validateRuleBehaviorFacts",
         "validateRuleContextV2",
         "validateRuleHistoryWindow",
