@@ -20,9 +20,6 @@
 ### product/
 产品定义:PRODUCT_IDENTITY
 
-### superpowers/
-设计 spec 与 plan(原位保留)
-
 ### plans/
 历史 plan 归档(原位保留)
 
@@ -46,6 +43,8 @@
 ### archive/
 历史归档:
 - `specs/` — 已交付完成或已被同族新版取代的 SPEC(69 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
+- `superpowers/` — 原 `docs/superpowers/` 的设计 spec 与 plan，归档说明见 [`archive/superpowers/README.md`](archive/superpowers/README.md)
+- `fix/` — 历史修复报告与迁移计划
 - `LEGACY_ENTRYPOINT_CENSUS.md`
 - `architecture-audit-2026-06.md`
 - `post-commit-bug-analysis/2026-06-28-report.md`
