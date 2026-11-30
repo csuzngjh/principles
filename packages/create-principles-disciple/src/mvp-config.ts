@@ -685,7 +685,7 @@ export function readEnabledChannelsFromConfigYaml(workspaceDir: string): string[
 //
 // The feature registry in principles-core remains the ONLY authority for
 // runtime defaults and effective flag behavior. This package deliberately has
-// no runtime dependency on @principles/core (see the packaging-boundary note
+// no runtime dependency on the core runtime package (see the packaging-boundary note
 // in tests/j12-fresh-install-defaults.test.ts), so the installer keeps a
 // narrow read-only projection of the three states a first-install operator
 // must understand. It never writes config and never turns an unreadable or
