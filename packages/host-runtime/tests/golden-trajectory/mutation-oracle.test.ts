@@ -20,6 +20,7 @@ import {
   loadBaseFixtures,
   materializeVariant,
   sha256File,
+  sha256FileHex,
   validateSpecStructural,
 } from './mutation-corpus/generator.js';
 import {
@@ -86,6 +87,7 @@ function sealedHoldoutV2Manifest(): any {
     expectedDataset: 'holdout-v2',
   });
   expect(sealing.sealed, sealing.reason ?? 'holdout v2 sealed').toBe(true);
+  expect(freeze?.implementationFreeze?.probeRulesSha256).toBe(sha256FileHex(PROBE_PATH));
   return manifest;
 }
 
@@ -293,7 +295,7 @@ describe('PRI-1313 development evaluation (Codex/WorkBuddy; OpenClaw variants ru
       fs.writeFileSync(DEV_RESULTS_PATH, JSON.stringify({
         frozenAt: new Date().toISOString(),
         headSha: execSync('git rev-parse HEAD').toString().trim(),
-        probeRulesSha256: sha256File(PROBE_PATH),
+        probeRulesSha256: sha256FileHex(PROBE_PATH),
         note: 'Observation pins of the REAL evaluator on the development dataset. These are NOT desired values; ground-truth divergences are evaluation findings reported in docs/reviews/PRI-1313-EVALUATION-RESULTS.md, not CI failures.',
         summary,
         results,
@@ -303,7 +305,7 @@ describe('PRI-1313 development evaluation (Codex/WorkBuddy; OpenClaw variants ru
     }
     const snapshot = readJsonIfExists(DEV_RESULTS_PATH);
     expect(snapshot, 'development snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1 to create it').toBeTruthy();
-    expect(snapshot.probeRulesSha256).toBe(sha256File(PROBE_PATH));
+    expect(snapshot.probeRulesSha256).toBe(sha256FileHex(PROBE_PATH));
     expect(snapshot.summary.counts).toEqual(summary.counts);
     expect(pinnedResultProblems(snapshot, results, 'development')).toEqual([]);
   }, 120_000);

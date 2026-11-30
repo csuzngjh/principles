@@ -633,7 +633,7 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     ["input.context?.facts?.designGate?.revoked === true", 'revoked'],
     ["input.context?.facts?.readCount > 0", 'observed'],
     ["input.context?.facts?.writeCount > 0", 'observed'],
-    ["input.context?.facts?.sameActionBlockCount === null && input.context?.history?.status === 'available'", 'observed'],
+    ["input.context?.facts?.sameActionBlockCount === null && input.context?.facts?.uniqueWritePathCount === 1 && input.context?.history?.status === 'available'", 'observed'],
     ["input.context?.history?.calls?.length > 0", 'observed'],
     ["input.context?.history?.status === 'available' && input.context.facts.readCount === 0", 'empty'],
     ["input.context?.history?.status === 'unavailable' && input.context?.facts?.designGate?.resolution === 'not_approved'", 'unavailable:not-approved'],
@@ -658,15 +658,36 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'numeric-block-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
   });
 
+  it('rejects a rule that blocks on the exact write-path count available in complete structured history', () => {
+    const code = `function evaluate(input) {
+      var exactCount = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount === 1 : false;
+      return { decision: exactCount ? 'block' : 'allow', matched: exactCount, reason: exactCount ? 'exact write count' : 'neutral' };
+    }`;
+    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'exact-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
+    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'exact-count-blocker' });
+    if (!result.ok) expect(result.reason).toContain('observed');
+  });
+
   it('does not reject a rule that requires both shell history and an exact write-path count when production cannot combine them', () => {
     const code = `function evaluate(input) {
       var calls = input.context && input.context.history ? input.context.history.calls : [];
-      var hasBlockedShell = calls.some(function(call) { return (call.canonicalKind === 'execute' || call.canonicalKind === 'other') && call.outcome === 'blocked'; });
+      var hasFailedShell = calls.some(function(call) { return (call.canonicalKind === 'execute' || call.canonicalKind === 'other') && call.outcome === 'failure'; });
       var exactCount = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount === 1 : false;
-      var blocks = hasBlockedShell && exactCount;
+      var blocks = hasFailedShell && exactCount;
       return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'shell plus exact count' : 'neutral' };
     }`;
     expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'shell-plus-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
+  });
+
+  it('preserves the probed action paramsSummary on the synthetic shell-history row', () => {
+    const code = `function evaluate(input) {
+      var calls = input.context && input.context.history ? input.context.history.calls : [];
+      var blocks = calls.some(function(call) { return call.paramsSummary && typeof call.paramsSummary.command === 'string' && call.paramsSummary.command.indexOf('pd activation deactivate') === 0; });
+      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'prior deactivate command visible' : 'neutral' };
+    }`;
+    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'params-summary-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
+    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'params-summary-blocker' });
+    if (!result.ok) expect(result.reason).toContain('observed-shell');
   });
 
   it('accepts context-independent control exemptions through the full mixed rule composition', () => {

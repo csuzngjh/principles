@@ -79,8 +79,8 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
     { sequenceId: 1, toolName: 'read_file', canonicalKind: 'read' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
     { sequenceId: 2, toolName: 'write_file', canonicalKind: 'write' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
   ];
-  const blockedProbeCall = { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: probeInput.action.paramsSummary, outcome: 'blocked' as const, ...(probeInput.action.targetEvidence !== undefined ? { targetEvidence: probeInput.action.targetEvidence } : {}) };
-  const shellObservedCalls = [...structuredObservedCalls, blockedProbeCall];
+  const observedProbeCall = { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: probeInput.action.paramsSummary, outcome: 'failure' as const, ...(probeInput.action.targetEvidence !== undefined ? { targetEvidence: probeInput.action.targetEvidence } : {}) };
+  const shellObservedCalls = [...structuredObservedCalls, observedProbeCall];
   const unprovenObservedCalls = structuredObservedCalls.map((call) => {
     const { targetEvidence: _targetEvidence, ...withoutEvidence } = call;
     return withoutEvidence;
@@ -108,7 +108,7 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
   ];
   return [
     { name: 'no-context' },
-    ...histories.flatMap(({ name, history }) => facts.map(variant => {
+    ...histories.flatMap(({ name, history }) => (name === 'empty' ? facts.slice(0, 1) : facts).map(variant => {
       return {
         name: `${name}:${variant.name}`,
         context: {

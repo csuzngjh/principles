@@ -13,6 +13,7 @@ import {
   loadBaseFixtures,
   materializeVariant,
   sha256File,
+  sha256FileHex,
 } from '../../../host-runtime/tests/golden-trajectory/mutation-corpus/generator.js';
 import {
   evaluateVariant,
@@ -101,7 +102,7 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
       fs.writeFileSync(OPENCLAW_RESULTS_PATH, JSON.stringify({
         frozenAt: new Date().toISOString(),
         headSha: execSync('git rev-parse HEAD').toString().trim(),
-        probeRulesSha256: sha256File(PROBE_PATH),
+        probeRulesSha256: sha256FileHex(PROBE_PATH),
         note: 'Observation pins of the REAL evaluator (OpenClaw plugin reader boundary) on the development dataset. NOT desired values.',
         summary,
         results,
@@ -111,7 +112,7 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
     }
     const snapshot = readJsonIfExists(OPENCLAW_RESULTS_PATH);
     expect(snapshot, 'openclaw snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1').toBeTruthy();
-    expect(snapshot.probeRulesSha256).toBe(sha256File(PROBE_PATH));
+    expect(snapshot.probeRulesSha256).toBe(sha256FileHex(PROBE_PATH));
     expect(snapshot.summary.counts).toEqual(summary.counts);
     expect(pinnedResultProblems(snapshot, results, 'openclaw development')).toEqual([]);
   }, 120_000);
