@@ -336,7 +336,7 @@ REFUTED   : A（预算不够）、D（selector 无效）
 
 ### 6.1 首要结论：**不要新建 Selector 设计**
 
-`docs/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（**v0.2**，状态 `Proposal — Hold`）**已存在且自洽**，且其 §1.1 在 2026-08-22 就已把本审计的问题定义为"预算截断相关性盲"。本审计在 `ccc69252` / 生产 `2.1.0(e5e2b16b)` 上逐项复核，**SPEC §5.2 的代码事实断言仍然成立**。
+`docs/archive/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（**v0.2**，状态 `Proposal — Hold`）**已存在且自洽**，且其 §1.1 在 2026-08-22 就已把本审计的问题定义为"预算截断相关性盲"。本审计在 `ccc69252` / 生产 `2.1.0(e5e2b16b)` 上逐项复核，**SPEC §5.2 的代码事实断言仍然成立**。
 
 按 AGENTS.md（P3 最小变更面、P7 无投机抽象、MVP-first）与 SPEC 自身的阶段纪律：
 

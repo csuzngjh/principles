@@ -14,7 +14,7 @@ import {
   type SchedulerLifecycleOperation,
   type SchedulerLifecycleResult,
 } from '../services/service-host/index.js';
-import { SERVICE_HOST_STATUS_SCHEMA_VERSION, type ServiceHostStatusDocument } from '../services/service-host/index.js';
+import { SERVICE_HOST_STATUS_SCHEMA_VERSION, type ServiceHostStatusDocument, type ServiceHostStatusWorkspace } from '../services/service-host/index.js';
 import { resolveCoordinatorInstallIdentity } from '../services/service-host/install-identity.js';
 import { acquireServiceRunLock, releaseServiceRunLock } from '../services/service-host/locking/service-run-lock.js';
 
@@ -174,6 +174,62 @@ export async function handleServiceLifecycle(operation: SchedulerLifecycleOperat
   process.exitCode = result.ok ? 0 : 1;
 }
 
+/** Compact human duration: 45s / 12m / 2.3h / 1.5d — operator scanning, not machine parsing. */
+function formatCompactMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '?';
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
+  if (ms < 86_400_000) return `${(ms / 3_600_000).toFixed(1)}h`;
+  return `${(ms / 86_400_000).toFixed(1)}d`;
+}
+
+/**
+ * Compact per-workspace execution-observability lines (human mode only —
+ * the JSON document carries the full structure). Precise labels, never
+ * interpretations: pending is a status count, retry_wait is backoff
+ * evidence, zero is a real empty queue (the store WAS read).
+ */
+function printHumanObservability(ws: ServiceHostStatusWorkspace): void {
+  const obs = ws.executionObservability;
+  if (obs === undefined) return;
+  if (obs.state === 'unavailable') {
+    if (obs.reason === 'state_db_missing') {
+      console.log('      observability: no state.db — no persisted runtime facts in this workspace yet');
+    } else {
+      console.log(`      observability: UNAVAILABLE (${obs.reason}) — ${obs.detail}`);
+    }
+    return;
+  }
+  const q = obs.queue;
+  const oldest = q.oldestWaiting !== null
+    ? `oldest-wait ${q.oldestWaiting.ageMs !== null ? formatCompactMs(q.oldestWaiting.ageMs) : '?'} (${q.oldestWaiting.taskKind}/${q.oldestWaiting.status})`
+    : 'nothing waiting';
+  const capped = q.leasedScanReachedLimit || q.retryWaitScanReachedLimit ? ' [scan limit reached — counts are lower bounds]' : '';
+  const readiness = q.readiness.available
+    ? 'ready=' + String(q.readiness.readyCount ?? '?')
+      + ' blocked=' + String(q.readiness.blockedCount)
+      + ' retry-not-due=' + String(q.readiness.retryWaitPendingCount)
+      + ' dependency-failed=' + String(q.readiness.dependencyFailedCount)
+    : 'ready=unavailable (' + (q.readiness.reason ?? 'unknown') + ')';
+  console.log('      readiness: ' + readiness);
+  console.log(
+    `      queue(obs):  pending=${q.statusPendingCount} retry_wait=${q.retryWaitCount}(due=${q.retryWaitDueCount} backoff=${q.retryWaitInBackoffCount}) `
+    + `leased=${q.leasedCount}(expired=${q.expiredActiveLeaseCount}) failed=${q.failedCount} review=${q.needsHumanReviewCount}; ${oldest}${capped}`,
+  );
+  const r = obs.runs;
+  const extras = Object.entries(r.countsByExecutionStatus)
+    .filter(([status, count]) => count > 0 && status !== 'succeeded' && status !== 'failed' && status !== 'running' && status !== 'queued')
+    .map(([status, count]) => ` ${status}=${count}`)
+    .join('');
+  const slowest = r.slowestRunner !== null
+    ? `; slowest=${r.slowestRunner.taskKind} max ${formatCompactMs(r.slowestRunner.durationMs)}`
+    : '';
+  const capNote = r.windowSampleCapHit ? ' [window sample cap hit — counts are lower bounds]' : '';
+  console.log(
+    `      runs(${r.windowHours}h):  attempted=${r.attemptedCount} succeeded=${r.succeededCount} failed=${r.failedCount}${extras} active=${r.activeRunCount}${slowest}${capNote}`,
+  );
+}
+
 function printHumanStatus(status: ServiceHostStatusDocument): void {
   const s = status.scheduler;
   console.log(`pd service status (${status.platform}) — generated ${status.generatedAt}`);
@@ -192,6 +248,16 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
   }
   if (status.lastRun !== null) {
     console.log(`  lastRun:       ${status.lastRun.mode}/${status.lastRun.outcome} via ${status.lastRun.triggerSource} at ${status.lastRun.startedAt} (${status.lastRun.durationMs}ms)`);
+    if (status.lastRun.managed !== undefined) {
+      const { executions } = status.lastRun.managed;
+      const executed = executions.filter((execution) => execution.admission === 'executed').length;
+      const skipped = executions.filter((execution) => execution.admission === 'skipped');
+      console.log(`  lastAdmission: executed=${executed} skipped=${skipped.length}${status.lastRun.managed.emptyReason !== undefined ? ` empty=${status.lastRun.managed.emptyReason}` : ''}`);
+      for (const execution of skipped.slice(0, 3)) {
+        console.log(`    skipped: ${execution.canonicalDir} — ${execution.skipReason ?? 'no_reason'}; next: ${execution.skipNextAction ?? 'none recorded'}`);
+      }
+      if (skipped.length > 3) console.log(`    skipped: ... ${skipped.length - 3} more (see --json)`);
+    }
   } else {
     console.log(`  lastRun:       none recorded (${status.lastRunRead})`);
   }
@@ -200,6 +266,7 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
     console.log(`  workspaces:`);
     for (const ws of status.workspaces) {
       console.log(`    [${ws.discoveryVerdict}] ${ws.canonicalDir} — owner=${ws.ownerState} (effectiveOwner=${ws.effectiveOwner}); hosts: ${ws.hosts.join(', ') || 'none'}; binding=${ws.hostBindingState}`);
+      printHumanObservability(ws);
     }
   } else {
     console.log(`  workspaces:    none discovered`);

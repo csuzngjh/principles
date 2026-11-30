@@ -537,4 +537,40 @@ describe('workspace-health (integration)', () => {
     expect(orphan?.reasons).toContain('no-pr-found');
     expect(out.residue).toEqual([]);
   });
+
+  it('snapshot and health return structured boundary JSON before any fetch/prune mutation', async () => {
+    await git(fixture.primary, 'update-ref', 'refs/remotes/origin/stale-boundary', 'HEAD');
+    const env = {
+      ...SKIP_GH,
+      WSL_DISTRO_NAME: 'Ubuntu',
+      PD_WORKTREE_ROOT: '/mnt/d/pools/pd',
+    };
+
+    for (const script of ['worktree-snapshot.mjs', 'workspace-health.mjs'] as const) {
+      const r = await runDevScript(script, ['--json'], { cwd: fixture.primary, env });
+      expect(r.code, script + ' stdout/stderr: ' + r.stdout + r.stderr).toBe(1);
+      const out = JSON.parse(r.stdout) as { ok: boolean; code: string; error: string; nextAction?: string };
+      expect(out.ok).toBe(false);
+      expect(out.code).toBe('ENVIRONMENT_INVALID');
+      expect(out.error).toContain('WSL/Windows path boundary');
+      expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+      expect(r.stderr).not.toMatch(/^\s*at\s/m);
+    }
+
+    const stale = await git(fixture.primary, 'rev-parse', '--verify', 'refs/remotes/origin/stale-boundary');
+    expect(stale.trim().length).toBeGreaterThan(0);
+  });
+
+  it('snapshot and health classify a relative pool override as invalid environment JSON', async () => {
+    const env = { ...SKIP_GH, PD_WORKTREE_ROOT: 'relative-pool' };
+    for (const script of ['worktree-snapshot.mjs', 'workspace-health.mjs'] as const) {
+      const r = await runDevScript(script, ['--json'], { cwd: fixture.primary, env });
+      expect(r.code).toBe(1);
+      const out = JSON.parse(r.stdout) as { ok: boolean; code: string; error: string; nextAction?: string };
+      expect(out.ok).toBe(false);
+      expect(out.code).toBe('ENVIRONMENT_INVALID');
+      expect(out.error).toContain('must be an absolute path');
+      expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+    }
+  });
 });

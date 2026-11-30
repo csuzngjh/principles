@@ -149,6 +149,49 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('a service-host-owned workspace with no host binding is a normal waiting state (exit 0)', async () => {
+    const home = tempHome();
+    const ws = path.join(home, 'hostless-sh-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'service_host_owned');
+    pinnedHomedir = home;
+
+    const parsed = await parseOneJson(findServiceRunOnce(), ['--json']) as {
+      managed?: { executions?: Array<{ admission: string; workspaceState: string; skipReason?: string }> };
+    };
+
+    expect(parsed.managed?.executions?.[0]).toMatchObject({
+      admission: 'skipped',
+      workspaceState: 'waiting_for_host_binding',
+    });
+    expect(parsed.managed?.executions?.[0]?.skipReason).toMatch(/^no_adapter_supports_workspace:/);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('a service-host-owned workspace that fails admission is not hidden by admission=skipped (exit 1)', async () => {
+    const home = tempHome();
+    const ws = path.join(home, 'missing-sh-ws');
+    // Intentionally no workspace/.pd directory: the owner record says Service
+    // Host should consume it, but discovery cannot authorize the workspace.
+    writeInstall(home, ws, 'service_host_owned');
+    pinnedHomedir = home;
+
+    const parsed = await parseOneJson(findServiceRunOnce(), ['--json']) as {
+      nextAction?: string;
+      managed?: {
+        emptyReason?: string;
+        executions?: Array<{ admission: string; workspaceState: string; skipReason?: string }>;
+      };
+    };
+
+    expect(parsed.managed?.executions?.[0]?.admission).toBe('skipped');
+    expect(parsed.managed?.executions?.[0]?.skipReason).toMatch(/^workspace_not_authorized:/);
+    expect(parsed.managed?.emptyReason).toBeUndefined();
+    expect(parsed.nextAction).toContain('Fix the workspace registration/on-disk state');
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+  });
+
   it('transition-state residue is skipped by binary admission, never consumed as service-host-owned', async () => {
     const home = tempHome();
     const ws = path.join(home, 'residue-ws');

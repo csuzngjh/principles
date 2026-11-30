@@ -17,7 +17,7 @@
  *   - rc-2: no `as` casts on parsed input.
  *   - rc-5: Object.hasOwn / Object.keys over the `in` operator.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
  */
 
 import type { GoldenTraceCaseInput } from './artificer-output.js';

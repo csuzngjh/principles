@@ -12,7 +12,7 @@
  *   - ERR-025: callers use recordToolCall → getRuleHostContextRows → this
  *     assembler, covering the full production chain.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.
  */
 
 import {

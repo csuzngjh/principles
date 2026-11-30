@@ -124,11 +124,12 @@ Windows Scheduled Task 是**独立于 CLI 版本持久化**的 OS 对象。只�
 | `hostBindingState` | 该 Workspace 的已验证 claim（`bound`）或缺失（`waiting_for_host_binding`）。Service-Host-only 安装的正常状态，不是错误 |
 | 最近一次安装 provisioning | `<pdHome>/service/install-provisioning.json`（安装证据，非所有权权威；所有者仍以 manifest `backgroundExecutions` 为准） |
 | 待恢复的 Workspace | `<pdHome>/service/pending-provisioning.json`（按规范化 Workspace 分条记录，含原目标宿主；多宿主安装不再互相覆盖。仍是提示，不是所有权权威） |
+| executionObservability | 每个 Workspace 自己的 `.pd/state.db` 的只读投影：runner 任务状态计数、精确可执行 readiness、24h 运行状态/耗时。缺失/损坏/不可读的 state.db 是 unavailable+reason，不伪造为 0；缺 state.db 只表示无持久化事实，不算 witness degradation |
 
 - registered ≠ enabled ≠ running ≠ completed ≠ business_progress；状态读取失败记 degraded（`degradedReasons`），权限拒绝**绝不**显示为未安装。
 - **Console**：`GET /api/service-host/status`（只读，转调同一 CLI 实现；无任何生命周期写面）。
 - **Companion**：读取同一契约（`pd service status --json` / 状态文档）；不拥有调度器生命周期、不建第二套定时器、不接管 Worker。Companion 内嵌 UI 面板为后续项（本阶段交付契约与 Console 路由）。
-- 状态查询不启动 Worker、不写业务数据。
+- 状态查询不启动 Worker、不写业务数据；executionObservability 使用只读 SQLite 连接且不为缺失 state.db 执行 bootstrap。statusPendingCount 是原始状态见证，queue.readiness 才是依赖/退避/可执行性判定；skip 事件没有跨宿主持久化事实，因此状态契约不伪造按周期 skip 计数。
 
 ## 6. 故障排查速查
 

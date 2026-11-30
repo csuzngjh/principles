@@ -84,6 +84,27 @@ describe('PRI-645 installer bootstrap config ↔ registry sparse-override contra
     expect(orphans, `installer writes flags unknown to the registry: ${orphans.join(', ')}`).toEqual([]);
   });
 
+  it('pins the installer Pain-automation display mirror to the registry defaults it projects', () => {
+    // create-principles-disciple cannot import @principles/core at runtime,
+    // so its read-only install projection mirrors exactly three defaults.
+    // This core-side contract is the drift guard for that deliberate mirror.
+    const mirrorPattern = /(?:signalCollection|automaticPainSubmission|internalizationAutoConsumer):\s*\{\s*id:\s*'([a-z0-9_]+)',\s*enabled:\s*(true|false)\s*\}/g;
+    const mirrored = [...source.matchAll(mirrorPattern)].map((match) => ({ id: match[1]!, enabled: match[2] === 'true' }));
+    expect(mirrored.map((entry) => entry.id).sort()).toEqual([
+      'automatic_pain_submission',
+      'internalization_auto_consumer',
+      'signal_collector',
+    ]);
+    for (const entry of mirrored) {
+      const registry = REGISTRY_BY_ID.get(entry.id);
+      expect(registry, `mirror references unknown registry flag ${entry.id}`).toBeDefined();
+      expect(
+        entry.enabled,
+        `installer Pain projection mirror for ${entry.id} drifted from the registry default`,
+      ).toBe(registry?.enabled);
+    }
+  });
+
   it('every bootstrap entry differs from the registry default (intentional override only)', () => {
     // Contract C: a bootstrap entry is legal only as a DELIBERATE deviation.
     // There is no allowlist: if an entry equals the default, Contract A

@@ -2,7 +2,7 @@
 
 ## PD v2 决策与实施入口（待评审）
 
-[架构决策索引](architecture/README.md) → [证据与投递 ADR-0027](adr/0027-principle-intervention-evidence-and-delivery-contract.md) / [资产与演进 ADR-0028](adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 SPEC §13](superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。当前实现、Phase 1 待实施概念和未来目标分层阅读；文档不是运行验收。
+[架构决策索引](architecture/README.md) → [证据与投递 ADR-0027](adr/0027-principle-intervention-evidence-and-delivery-contract.md) / [资产与演进 ADR-0028](adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 SPEC §13](archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。当前实现、Phase 1 待实施概念和未来目标分层阅读；文档不是运行验收。
 
 > 本文件是 docs/ 目录的导航索引。公开 docs 全部被 git 跟踪;私人 docs 在独立仓库,通过 `$PD_PRIVATE_DOCS_DIR`(环境变量,默认 `~/principles-private/docs`)直接访问。
 
@@ -19,9 +19,6 @@
 
 ### product/
 产品定义:PRODUCT_IDENTITY
-
-### superpowers/
-设计 spec 与 plan(原位保留)
 
 ### plans/
 历史 plan 归档(原位保留)
@@ -45,7 +42,9 @@
 
 ### archive/
 历史归档:
-- `specs/` — 已交付完成或已被同族新版取代的 SPEC(53 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
+- `specs/` — 已交付完成或已被同族新版取代的 SPEC(69 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
+- `superpowers/` — 原 `docs/superpowers/` 的设计 spec 与 plan，归档说明见 [`archive/superpowers/README.md`](archive/superpowers/README.md)
+- `fix/` — 历史修复报告与迁移计划
 - `LEGACY_ENTRYPOINT_CENSUS.md`
 - `architecture-audit-2026-06.md`
 - `post-commit-bug-analysis/2026-06-28-report.md`

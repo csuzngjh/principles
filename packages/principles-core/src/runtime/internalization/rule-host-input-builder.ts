@@ -232,21 +232,20 @@ function extractFilePathInput(
 ): ExtractedFilePathInput {
   // 1. Direct path-like params. The established contract is explicit priority
   // order (file_path → path → file → target), so multiple string keys are not
-  // an unresolved conflict. A truthy malformed winner is unproven rather than
-  // silently becoming no-target.
-  let directPath: unknown;
-  let directPathSeen = false;
+  // an unresolved conflict. Malformed non-string values must not end lookup:
+  // the legacy extractor fell through to later keys and the bash branch. If no
+  // concrete fallback exists, their presence still makes target evidence
+  // unproven rather than a clean no-target.
+  let malformedDirectPathSeen = false;
   for (const key of ['file_path', 'path', 'file', 'target']) {
-    if (!directPathSeen && Object.hasOwn(params, key) && params[key] !== undefined && params[key] !== null && params[key] !== '') {
-      directPath = params[key];
-      directPathSeen = true;
+    if (!Object.hasOwn(params, key)) continue;
+    const candidate = params[key];
+    if (typeof candidate === 'string' && candidate.length > 0) {
+      return { value: candidate, isPath: true, evidence: 'structured_path' };
     }
-  }
-  if (typeof directPath === 'string' && directPath.length > 0) {
-    return { value: directPath, isPath: true, evidence: 'structured_path' };
-  }
-  if (directPathSeen) {
-    return { value: null, isPath: true, evidence: 'unproven' };
+    if (candidate !== undefined && candidate !== null && candidate !== '') {
+      malformedDirectPathSeen = true;
+    }
   }
 
   // 2. Bash command mutation regex. A regex hit is a heuristic candidate, not
@@ -264,12 +263,18 @@ function extractFilePathInput(
   }
 
   // 3. Synthetic label for pathless write tools. It remains a compatibility
-  // display label but is explicitly not comparable resource evidence.
+  // display label but is explicitly not comparable resource evidence. A malformed
+  // direct-path param degrades the provenance further: the synthetic label is
+  // only a fallback display value, not proof that the tool had no intended file.
   if (options.isWriteTool && options.toolName) {
-    return { value: `<tool:${options.toolName}>`, isPath: true, evidence: 'synthetic_tool_label' };
+    return {
+      value: `<tool:${options.toolName}>`,
+      isPath: true,
+      evidence: malformedDirectPathSeen ? 'unproven' : 'synthetic_tool_label',
+    };
   }
 
-  return { value: null, isPath: true, evidence: 'no_target' };
+  return { value: null, isPath: true, evidence: malformedDirectPathSeen ? 'unproven' : 'no_target' };
 }
 
 /**

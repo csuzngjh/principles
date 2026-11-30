@@ -3,7 +3,7 @@
  *
  * TDD RED — asserts behavior not yet implemented in v2-adversarial-cases.ts.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md
  *   - §7.4 Evaluator: generic generation is limited to context-availability
  *     boundaries. Principle-specific action outcomes come from Owner evidence.
  *

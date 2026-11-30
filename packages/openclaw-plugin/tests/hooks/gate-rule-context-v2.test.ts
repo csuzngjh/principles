@@ -17,7 +17,7 @@
  *   - ERR-024: context assembly failure (throw) must not skip rule evaluation
  *   - v1 regression: flag OFF → engine input.context === undefined
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';

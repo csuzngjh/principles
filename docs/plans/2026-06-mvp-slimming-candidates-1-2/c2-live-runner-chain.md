@@ -4,6 +4,21 @@
 **Date**: 2026-06-24
 **Type**: Read-only spike — no production code changed
 
+> **⚠️ SUPERSEDED — historical snapshot, do not read as current behavior.**
+> This spike pinned the chain as of 2026-06-24, when the auto-consumer was
+> dreamer-only and `rollout_reviewer` was excluded from `MVP_CORE_TASK_KINDS`.
+> Both are no longer true: under `internalization_full_chain` (core flag,
+> **default ON** since 2026-08-12) the auto-consumer scans and advances the
+> full chain dreamer→philosopher→scribe→artificer→evaluator→rollout_reviewer
+> (flag-off reverts to dreamer-only), and `rollout_reviewer` IS in
+> `MVP_CORE_TASK_KINDS` — an AI review stage whose `approve_rollout` output only
+> dispatches a recommendation into the Owner approval queue (the human gate,
+> PRI-811 Phase B). Chain topology is also channel-aware since PRI-720
+> (prompt/defer_archive: dreamer→philosopher→scribe→rollout_reviewer).
+> Current truth: `internalization-consumer-decision.ts`,
+> `internalization-job-graph.ts`, `queue-actionability.ts`, and
+> `docs/architecture/ACTIVATION_CHANNELS.md` §2.1.
+
 ## Purpose
 
 Pin the exact set of peer runners that actually execute for each MVP activation

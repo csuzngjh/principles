@@ -19,7 +19,7 @@
  * ERR-025: at least one test must cover recordToolCall → before_tool_call
  * with a production-schema-initialized workspace.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §6.3, §10.2 layer-4
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §6.3, §10.2 layer-4
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';

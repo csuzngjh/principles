@@ -5946,6 +5946,14 @@ export interface InstallResult {
   /** ADR-0020 §2.3: Host-side install results (one per HostInstaller). */
   hostResults?: HostInstallResult[];
   /**
+   * Sibling-host refresh results produced after the shared runtime was
+   * replaced. Separate from requested-host results because these are upgrade
+   * convergence facts: a failure here means an existing host binding may be
+   * stale even when the requested install target succeeded. Machine consumers
+   * must not have to parse human hostSummary prose to detect that state.
+   */
+  hostRefreshResults?: HostInstallResult[];
+  /**
    * PRI-1249: every host warning this run produced (requested host AND the
    * sibling hosts refreshed against the new shared runtime), flattened so a
    * machine consumer can see a degradation that still ended in success.
@@ -6213,7 +6221,17 @@ export async function runHostInstallers(
         ? { ...ctx, workspaceDir: overrides.codexWorkspaceDir }
         : ctx;
       const result = await installer.install(installerCtx);
-      results.push(result);
+      // OpenClaw uses the context workspace directly; Codex may have been
+      // redirected by materialization. Record that actual target instead of
+      // forcing the CLI summary to rediscover it. WorkBuddy owns a separate
+      // governance workspace resolution and is not blindly annotated here.
+      const contextWorkspace = installer.hostId === 'openclaw' || installer.hostId === 'codex'
+        ? installerCtx.workspaceDir
+        : undefined;
+      results.push({
+        ...result,
+        ...(result.workspaceDir === undefined && contextWorkspace !== undefined ? { workspaceDir: contextWorkspace } : {}),
+      });
     } catch (err) {
       // rc-9: never silently swallow — record as failure with reason.
       results.push({
@@ -7672,6 +7690,7 @@ export async function install(
       nextAction: nextActions.join(' | '),
       consoleUrl: launchResult.consoleUrl,
       hostResults,
+      ...(refreshedResults.length > 0 ? { hostRefreshResults: refreshedResults } : {}),
       ...(hostWarnings.length > 0 ? { hostWarnings } : {}),
       hostSummary,
       ...(compatibilityVisibility.lines.length > 0 ? { compatibilityWarnings: compatibilityVisibility.lines } : {}),
