@@ -45,7 +45,7 @@
 
 ### archive/
 历史归档:
-- `specs/` — 已交付完成或已被同族新版取代的 SPEC(53 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
+- `specs/` — 已交付完成或已被同族新版取代的 SPEC(69 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
 - `LEGACY_ENTRYPOINT_CENSUS.md`
 - `architecture-audit-2026-06.md`
 - `post-commit-bug-analysis/2026-06-28-report.md`
