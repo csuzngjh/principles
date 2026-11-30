@@ -14,16 +14,12 @@ pd service status     [--pd-home <dir>] [--json]
 pd service uninstall  [--pd-home <dir>] [--json]
 
 pd service run-once   [--json] [--trigger manual|scheduler|installer] [--pd-home <dir>]   # managed（OS 调度器入口 / 安装器首次周期）
-pd service run-once   --dry-run [--json]                                        # Phase 1 只读发现
-pd service run-once   --shadow --workspace <dir> [--host …] [--timeout-ms <ms>] # Phase 2 人工 shadow
-
-pd service handover   --workspace <dir> [--json]   # 已有 Workspace 的正式交接（LEGACY → SERVICE_HOST）
-pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
+pd service run-once   --dry-run [--json]                                        # 只读发现
 ```
 
 - 全部生命周期操作**幂等**；`service install` 单独使用时默认创建 **installed_disabled**（不自动启用）。
 - `enable` 从不创建注册（未注册时 fail-closed）；`disable` 只停未来触发，保留注册与全部数据；`uninstall` 只撤销本安装的注册（Workspace 数据 / `.pd/state.db` / Ledger / Trajectory / 证据一律不动）。
-- `--pd-home` 是**可信注入**（调度器注册、安装器与自动化使用）；身份绝不由 `HOME`/`USERPROFILE`/`PD_EXPERIMENT_ROOT` 推断。
+- `--pd-home` 是**可信注入的 home root**（调度器注册、安装器与自动化使用），不是 `<home>/.pd`；CLI 会从该 root 派生 canonical `<home>/.pd`。身份绝不由 `HOME`/`USERPROFILE`/`PD_EXPERIMENT_ROOT` 推断。
 - 间隔默认 **120,000 ms**（对齐现有 Codex/WorkBuddy worker 节奏），下限 **60,000 ms**（Windows Task Scheduler 重复间隔真实下限 PT1M，实测 HRESULT 0x80041318）。120s 是默认值，不是性能 SLA。
 
 ## 2. 平台支持矩阵（如实声明）
@@ -39,7 +35,7 @@ pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
 ## 3. 注册身份与安全边界
 
 - 调度器是**安装级对象**（非每 Workspace 一个）；注册身份由 canonical pdHome 派生（sha256 前 10 hex），同一用户多安装互不覆盖。
-- 注册命令行钉定**绝对路径**：`<node> <active-release pd-cli>/dist/index.js service run-once --json --trigger scheduler --scheduler-quiet --pd-home <pdHome>`。不依赖 PATH、不依赖 cwd、不携带任何 API Key/Token/凭据。Windows 注册使用 `--scheduler-quiet`：权威结果写入 `<pdHome>/service/run-once-status.json`，调度进程不依赖交互式 console 输出，并在 managed run settle 后显式退出。
+- 注册命令行钉定**绝对路径**：`<node> <active-release pd-cli>/dist/index.js service run-once --json --trigger scheduler --scheduler-quiet --pd-home <trusted-home-root>`。不依赖 PATH、不依赖 cwd、不携带任何 API Key/Token/凭据。Windows 注册使用 `--scheduler-quiet`：权威结果写入 `<trusted-home-root>/.pd/service/run-once-status.json`，调度进程不依赖交互式 console 输出，并在 managed run settle 后显式退出。
 - 同名但内容不引用本安装入口的注册视为**外部任务**：fail-closed 拒绝（不覆盖、不删除）。**三平台统一按结构化解析判定归属**：Windows 解码任务 XML `<Command>`/`<Arguments>`（CommandLineToArgvW 语义）比对 cliEntry + 参数向量；macOS 解析 plist `ProgramArguments`；Linux 解析 unit `ExecStart=`（含 `$`/`%` 转义还原与 `Unit=` 指针核对）。无法解析的注册一律按外来处理。
 - macOS 生命周期序列：install=写 plist 并**钉 disabled 状态**（不 bootstrap）；enable=归属验证→`launchctl enable`→`bootstrap`→verifyLoaded；disable=`launchctl disable`（持久禁用）→`bootout`→verifyUnloaded；uninstall=完整撤销+删 plist。install 同时预建 `<pdHome>/service` 日志目录，目录创建失败则不写任何文件。
 - Linux 生命周期：install 同写 `.service`+`.timer` 并以 `systemctl --user cat` **双侧证**两个 unit 被 manager 可见（含 `Unit=` 指针核对）；status 中 enabled 与 active 独立取证、独立失败分类（OS 查询失败≠未注册）。uninstall=disable 结果核对→not-enabled/not-active 复核→删 unit→daemon-reload→cat 复核为零。
@@ -71,7 +67,7 @@ pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
 
 - 保留既有 `backgroundExecutions`、既有注册与 enabled 状态；**绝不**把 `legacy_owned` 静默翻转，**绝不**静默创建/启用调度器。
 - 已有注册 → refresh-if-registered（从实时状态读回 intervalMs，保留 enabled；不可读则 fail-closed 保留原注册）。
-- 输出仍需迁移的 Workspace 列表与迁移入口：`pd service handover --workspace <dir>`。
+- 输出仍需迁移的 Workspace 列表。当前没有独立的 `handover` 子命令；Operator 明确停止/quiesce 旧宿主后台进程后，通过官方 installer 重跑 `npx create-principles-disciple install --enable-service-host --workspace <dir>` 完成同一条 provisioning/CAS 链。
 - 显式 `--enable-service-host` 是唯一允许在升级时启用调度器的来源。
 
 ### 4.4 CLI 同意语义
@@ -137,13 +133,13 @@ Windows Scheduled Task 是**独立于 CLI 版本持久化**的 OS 对象。只�
 |---|---|---|
 | `scheduler_query_failed:AccessDenied` | OS 拒绝读取/注册（非"未安装"） | 确认当前用户与任务存储权限；加固主机上非提升注册会被策略拒绝，需在允许的用户上下文操作 |
 | `scheduler_task_name_conflict_foreign_task` | 同名任务非本安装所有 | 手工检查（`Export-ScheduledTask`）；PD 不覆盖外部任务 |
-| `no_service_host_owned_workspaces` | 合法空执行 | 无需处置；尚未交接的 Workspace 保持 legacy（`pd service handover` 显式迁移） |
+| `no_service_host_owned_workspaces` | 合法空执行 | 无需处置；尚未交接的 Workspace 保持 legacy。需要迁移时，停止旧宿主后台进程并重跑官方 installer（`--enable-service-host`）完成 provisioning |
 | 安装摘要 `Workspace owner: not provisioned` + `consent_required` | 非交互安装未携带启用同意 | 重跑安装并加 `--enable-service-host`（同一 run 会恢复所有 pending 的新 Workspace；仅启用调度器不会改变所有权） |
 | `pendingReason: binding_unverifiable` | 恢复时无法可信读取原宿主绑定（文件损坏/不可读） | 修复对应宿主绑定文件后重跑；安装器**不会**在未验证绑定时翻转所有权 |
-| `pendingReason: legacy_consumer_running` | 原 OpenClaw Gateway 仍在运行，可能仍有在途消费 | 走受控交接：`pd service handover --workspace <dir>`（等待 quiesce ack）；或 `openclaw gateway stop` 后重跑安装 |
+| `pendingReason: legacy_consumer_running` / `openclaw_gateway_unproven` | 原 OpenClaw Gateway 仍在运行，可能仍有在途消费 | `openclaw gateway stop` 后重跑官方 installer（`--enable-service-host`），由 installer 的 quiesce 证据与 provisioning CAS 完成交接 |
 | 恢复时未传 `--host` | 以 Workspace 当前真实绑定为准执行探针；无任何绑定时才进入 `waiting_for_host_binding` | 无需补 `--host`；若绑定已迁移到另一个宿主，会按新宿主探测 |
 | `readiness: waiting_for_host_binding` | Service-Host-only / 该 Workspace 无宿主 claim | 正常状态；安装宿主 Adapter 并绑定 Workspace 后才会出现可执行 Worker |
-| `provision_fresh_install` 被拒（`unexpected_state`） | Workspace 已有 ownership 历史（升级用户） | 不静默迁移：使用 `pd service handover --workspace <dir>`（含旧消费者停止验证） |
+| `provision_fresh_install` 被拒（`unexpected_state`） | Workspace ownership 记录不符合当前 CAS 前置条件 | 不静默迁移：保留现场并按 `nextAction` 诊断；当前没有独立 `handover` 子命令，显式迁移应通过停止旧宿主后台进程后的官方 installer provisioning 完成 |
 | `install_manifest_*` / `active_release_*` 拒绝 | 可信前缀 fail-closed | 修复安装（`npx create-principles-disciple`）后再触发 |
 | `already_running`（退出码 0） | 重叠触发被单实例锁收敛 | 正常行为，无需处置 |
 | `service_host_cli_unparsable_json` / `service_host_cli_no_json:*` / `service_host_cli_schema_violation:*` | 桥接/Console 侧 stdout 契约失败：恰好一个 JSON 文档、post-parse schema 校验；多文档/混入日志/截断/空输出/非法字段各自分类 | 检查安装的 pd-cli dist 是否损坏或被替换；重新安装；**绝不**按“未注册”处理 |
