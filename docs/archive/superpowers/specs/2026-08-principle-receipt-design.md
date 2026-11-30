@@ -1,6 +1,6 @@
 # 原则回执 (Principle Receipt) — 设计文档
 
-> **2026-10-07 对齐状态**：Draft — PD v2 Phase 1 SPEC，待既有评审流程通过。架构依据：[ADR-0027](../../adr/0027-principle-intervention-evidence-and-delivery-contract.md)、[ADR-0028](../../adr/0028-owner-principle-assets-and-evolution.md)。实施入口是本文 §13；原 §1–12 及其 P0/P1/P2 是旧回执方案的历史阶段编号，不等同于 PD v2 Phase 1。旧字段和既有 BDD 语义保持原样；新增审计按 §13 区分来源与证明强度。
+> **2026-10-07 对齐状态**：Draft — PD v2 Phase 1 SPEC，待既有评审流程通过。架构依据：[ADR-0027](../../../adr/0027-principle-intervention-evidence-and-delivery-contract.md)、[ADR-0028](../../../adr/0028-owner-principle-assets-and-evolution.md)。实施入口是本文 §13；原 §1–12 及其 P0/P1/P2 是旧回执方案的历史阶段编号，不等同于 PD v2 Phase 1。旧字段和既有 BDD 语义保持原样；新增审计按 §13 区分来源与证明强度。
 
 - **日期**: 2026-08-15
 - **状态**: Draft — 待 Owner 审阅
