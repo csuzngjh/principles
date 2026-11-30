@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 4.6.1
+
+### Patch Changes
+
+- 316a743: Preserve unproven call-identity and target-attribution evidence in RuleContext v2 instead of collapsing it into unsafe deterministic retry/target decisions.
+
 ## 4.6.0
 
 ### Minor Changes

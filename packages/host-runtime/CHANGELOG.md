@@ -1,5 +1,13 @@
 # @principles/host-runtime
 
+## 4.9.1
+
+### Patch Changes
+
+- 316a743: Preserve unproven call-identity and target-attribution evidence in RuleContext v2 instead of collapsing it into unsafe deterministic retry/target decisions.
+- Updated dependencies [316a743]
+  - @principles/core@8.5.1
+
 ## 4.9.0
 
 ### Minor Changes

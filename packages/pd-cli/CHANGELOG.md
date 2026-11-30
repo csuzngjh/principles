@@ -1,5 +1,15 @@
 # @principles/pd-cli
 
+## 2.14.1
+
+### Patch Changes
+
+- 0a6cd2a: PRI-1325: harden the Windows Service Host scheduler run-once lifecycle. Windows scheduler registrations now use an explicit quiet batch mode that does not depend on interactive-console stdout, exits deterministically after the managed run has settled, and can refresh exact pre-quiet PD registrations without weakening foreign-task protection. Early lock-acquisition refusals now persist structured reason/nextAction diagnostics to run-once-status.json when the status location is writable, without fabricating discovery or execution evidence.
+- Updated dependencies [316a743]
+  - @principles/core@8.5.1
+  - @principles/host-runtime@4.9.1
+  - principles-disciple@4.6.1
+
 ## 2.14.0
 
 ### Minor Changes
