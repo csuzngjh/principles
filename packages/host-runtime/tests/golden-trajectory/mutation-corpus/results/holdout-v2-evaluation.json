@@ -1,10 +1,10 @@
 {
-  "frozenHeadSha": "3a25df19adeae82aceec38fc26e995a704ffafaf",
+  "frozenHeadSha": "c4eab8cc641a29d7ceaa837e74530e67f46a9cc5",
   "portions": [
     {
       "boundary": "host-runtime",
-      "frozenAt": "2026-11-30T04:12:45.328Z",
-      "frozenHeadSha": "3a25df19adeae82aceec38fc26e995a704ffafaf",
+      "frozenAt": "2026-11-30T04:58:45.317Z",
+      "frozenHeadSha": "c4eab8cc641a29d7ceaa837e74530e67f46a9cc5",
       "summary": {
         "totals": {
           "samples": 4,

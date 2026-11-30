@@ -1,14 +1,15 @@
 {
-  "frozenAt": "2026-11-30T04:12:09.626Z",
-  "headSha": "3a25df19adeae82aceec38fc26e995a704ffafaf",
-  "headShaNote": "Implementation freeze head: commit 3a25df19adeae82aceec38fc26e995a704ffafaf contains the complete PRI-1324 implementation and the immutable v2 spec/manifest/generated corpus. This freeze marker and the single formal evaluation results are committed as follow-up evidence artifacts; they do not alter the frozen implementation.",
+  "frozenAt": "2026-11-30T04:57:48.220Z",
+  "headSha": "c4eab8cc641a29d7ceaa837e74530e67f46a9cc5",
+  "headShaNote": "Implementation freeze head: commit c4eab8cc641a29d7ceaa837e74530e67f46a9cc5 contains the complete PRI-1324 implementation, review remediation, LF-normalized immutable v2 spec/manifest/generated corpus, and formal-write governance. This freeze marker and the single formal evaluation results are committed as follow-up evidence artifacts; they do not alter the frozen implementation.",
   "implementationFreeze": {
     "probeRulesSha256": "26bf68998d65f462bfcf1456cbb7b09bf41e62fba5d6596fb09035561e4d6688",
-    "holdoutSpecSha256Hex": "ae793b90c39af4a6e3d6da78f338c3f8e029717c78930bca4ea08472fa758c8b",
-    "holdoutManifestSha256Hex": "cf32863fd4286d5776eec9d858d927392d0ab78dbd844bff922b089d13990d99",
+    "holdoutSpecSha256Hex": "ae61081742539855a7420bb93e89b3155183efaeecaa528c9042ae0bcb961cdc",
+    "holdoutManifestSha256Hex": "4f1675ab083271ad37c769b91dc05a3919dc353e309b7effbd0d5271468b5dc3",
     "v1Independence": "The v1 holdout spec, manifest, generated/holdout envelopes, holdout-evaluation.json, and HOLDOUT-FROZEN.json are not inputs to or outputs of this v2 freeze. v2 uses disjoint v1-holdout base scenarios and mutation families."
   },
   "sealingVerification": "verifyHoldoutSealing(holdout-v2-spec.json, holdout-v2-manifest.json, frozenDigest, {expectedVersion: 2, expectedDataset: 'holdout-v2'}) === sealed:true before any v2 run (enforced by mutation-oracle.test.ts)",
   "singleFormalRun": true,
-  "noTuningAgainstHoldout": "No rule, spec, or ground-truth change may be made in response to holdout v2 results; later iteration requires another explicitly versioned holdout rather than editing this parallel v2 or the append-frozen v1 artifacts."
+  "noTuningAgainstHoldout": "No rule, spec, or ground-truth change may be made in response to holdout v2 results; later iteration requires another explicitly versioned holdout rather than editing this parallel v2 or the append-frozen v1 artifacts.",
+  "formalWriteGovernance": "The development snapshot switch PD1313_WRITE_SNAPSHOT never writes formal holdout v2 results. The single formal host-runtime write requires PD1324_WRITE_HOLDOUT_V2=1, refuses to replace an existing results file, and verifies git HEAD exactly equals the frozen implementation head before writing."
 }
