@@ -27,8 +27,6 @@ import {
 } from './commands/trajectory-retention.js';
 import { handleHistoryQuery } from './commands/history.js';
 import { handleContextBuild } from './commands/context.js';
-import { handleLegacyImportOpenClaw } from './commands/legacy-import.js';
-import { handleLegacyCleanup } from './commands/legacy-cleanup.js';
 import { handleDiagnoseStatus, handleDiagnoseRun } from './commands/diagnose.js';
 import { registerRuntimeProbeCommand } from './commands/runtime.js';
 import { handleFlowShow } from './commands/flow.js';
@@ -347,25 +345,6 @@ contextCmd
   .option('--json', 'Output raw JSON')
   .action(async (taskId, opts) => {
     await handleContextBuild(taskId, opts);
-  });
-
-// ── Legacy import command ──────────────────────────────────────────────────────鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-const legacyCmd = program
-  .command('legacy', { hidden: true })
-  .description('Legacy data management (import and cleanup)');
-
-const importCmd = legacyCmd.command('import');
-importCmd
-  .command('openclaw')
-  .description(
-    'Import OpenClaw legacy data into PD Runtime v2 SQLite. ' +
-      'Run this once per workspace before using trajectory/history/context commands.',
-  )
-  .option('-w, --workspace <path>', 'Workspace directory (required)')
-  .option('--json', 'Output raw JSON')
-  .action(async (opts) => {
-    await handleLegacyImportOpenClaw(opts);
   });
 
 // ── Diagnostician run/status commands ─────────────────────────────────────────鈹€鈹€鈹€鈹€
@@ -1379,37 +1358,6 @@ artifactCmd
   .option('--json', 'Output raw JSON')
   .action(async (artifactId, opts) => {
     await handleArtifactShow({ artifactId, ...opts });
-  });
-
-const _legacyCleanupCmd = legacyCmd
-  .command('cleanup')
-  .description('Clean legacy empathy/diagnostician artifacts and V1 Artificer artifacts from workspace')
-  .requiredOption('-w, --workspace <path>', 'Workspace directory')
-  .option('--dry-run', 'Show what would be cleaned without applying (default)')
-  .option('--apply', 'Actually apply the cleanup')
-  .option('--json', 'Output raw JSON')
-  .action(async (opts) => {
-    // CLI gate rule 4: --dry-run and --apply are mutually exclusive
-    if (opts.dryRun && opts.apply) {
-      const msg = 'Error: --dry-run and --apply are mutually exclusive';
-      if (opts.json) {
-        console.log(JSON.stringify({ status: 'failed', reason: msg, nextAction: 'Specify either --dry-run or --apply, not both' }, null, 2));
-      } else {
-        console.error(msg);
-      }
-      process.exitCode = 1;
-      return;
-    }
-    // Default to dry-run if neither flag is set (CLI gate rule 4).
-    // Pass undefined through — the handler's logic
-    // (opts.apply === true ? false : opts.dryRun !== false) correctly
-    // defaults to dry-run when both are undefined.
-    await handleLegacyCleanup({
-      workspacePath: opts.workspace,
-      dryRun: opts.dryRun,
-      apply: opts.apply,
-      json: opts.json ?? false,
-    });
   });
 
 // ─── MVP Smoke (PRI-397) ────────────────────────────────────────────────────
