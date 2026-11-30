@@ -27,6 +27,7 @@
 import {
   runServiceRunOnce,
   runServiceManagedOnce,
+  isManagedExecutionFailure,
   type RunOnceResult,
   type ManagedRunResult,
   type ServiceRunTriggerSource,
@@ -363,16 +364,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     } else {
       printHumanManagedUnlessQuiet(args, result);
     }
-    // Exit-code policy: 0 only when the status write succeeded AND every
-    // EXECUTED workspace ended completed/paused — or is truthfully WAITING for
-    // a host binding (Service-Host-only install, PRI-1278 Phase 5). Skips
-    // (non-service_host_owned states) are by-design non-executions, not
-    // failures; a run with zero service_host_owned workspaces is a legal empty
-    // success.
-    const executed = result.executions.filter((e) => e.admission === 'executed');
-    const allHealthy = executed.every((e) => e.workspaceState === 'completed'
-      || e.workspaceState === 'paused'
-      || e.workspaceState === 'waiting_for_host_binding');
+    // Exit-code policy: use the same health classification as the managed-run
+    // recovery summary. `admission` is only dispatch evidence, not health:
+    // timeout-budget exhaustion and adapter throws are truthful adapter skips
+    // but failed dispatches; unmanaged workspaces are by-design skips; and a
+    // hostless service-owned workspace is a normal waiting state.
+    const allHealthy = result.executions.every((e) => !isManagedExecutionFailure(e));
     const statusFailed = !result.statusWrite.ok;
     const managedExitCode = !statusFailed && allHealthy ? 0 : 1;
     process.exitCode = managedExitCode;

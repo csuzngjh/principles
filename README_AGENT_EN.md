@@ -205,9 +205,11 @@ All Pain capture, assessment, and dataset work must follow the [Behavior-Deviati
 
 | Channel | Strength | What happens | Owner approval? |
 |---------|----------|--------------|-----------------|
-| **Prompt** | soft | an injected reminder in your context | no (automatic) |
-| **RuleHost** (`code_tool_hook`) | hard | hooks block/warn violating tool calls | yes |
-| **Defer / Archive** | none | deliberately skipped, candidate archived | no |
+| **Prompt** | soft | an injected reminder in your context | yes |
+| **RuleHost** (`code_tool_hook`) | hard | hooks block/warn violating tool calls | yes (plus a shadow-mode observation period) |
+| **Defer / Archive** | none | deliberately skipped, candidate archived | yes |
+
+Same for every channel: the AI rollout review only produces a recommendation, and every recommendation enters the owner approval queue — there is no automatic activation channel; a principle goes live only after the owner approves it.
 
 When blocked: read the reason → adjust per the principle; if the principle itself seems wrong, tell the owner — the owner rolls it back (`pd activation` CLI or the console).
 

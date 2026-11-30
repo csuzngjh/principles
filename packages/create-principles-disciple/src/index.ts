@@ -16,6 +16,8 @@ import {
   getHomeDir,
   getInstallManifestPath,
   isValidHttpBaseUrl,
+  projectPainAutomation,
+  type PainAutomationProjection,
 } from './mvp-config.js';
 import { setLanguage, t, getLanguage, isLanguage } from './i18n.js';
 import { formatHostStateSummary, buildPostInstallGuidance, formatPostInstallGuidanceLines } from './install-summary.js';
@@ -49,14 +51,137 @@ if (typeof pkgVersionValue !== 'string' || pkgVersionValue.length === 0) {
 }
 const pkgVersion = pkgVersionValue;
 
+type InstallerResult = Awaited<ReturnType<typeof install>>;
+type InstallerHostResult = NonNullable<InstallerResult['hostResults']>[number];
+
+/**
+ * Machine-output projection of facts the host installers already returned.
+ * This deliberately does not infer host loading, binding, enablement or
+ * readiness: absent evidence stays absent, and manual/failed results keep
+ * success=false.
+ */
+function projectHostInstallForJson(host: InstallerHostResult): Record<string, unknown> {
+  return {
+    hostId: host.hostId,
+    success: host.success,
+    ...(host.workspaceDir !== undefined ? { workspaceDir: host.workspaceDir } : {}),
+    ...(host.configPath !== undefined ? { configPath: host.configPath } : {}),
+    configAction: host.configAction,
+    ...(host.pluginState !== undefined ? { pluginState: { ...host.pluginState } } : {}),
+    ...(host.governance !== undefined ? { governance: { ...host.governance } } : {}),
+    ...(host.manualActionRequired !== undefined ? { manualActionRequired: host.manualActionRequired } : {}),
+    ...(host.reason !== undefined ? { reason: host.reason } : {}),
+    nextAction: host.nextAction,
+    ...(host.warnings !== undefined ? { warnings: [...host.warnings] } : {}),
+  };
+}
+
+/**
+ * hostResults is the production host ledger; manualActions is a partitioned
+ * view of the same rows. Merge by hostId so a manual action is represented
+ * exactly once even when a direct caller supplies only the partitioned view.
+ */
+function projectHostInstallsForJson(result: InstallerResult): Record<string, unknown>[] {
+  const byHost = new Map<string, InstallerHostResult>();
+  for (const host of result.hostResults ?? []) byHost.set(host.hostId, host);
+  for (const host of result.manualActions ?? []) {
+    if (!byHost.has(host.hostId)) byHost.set(host.hostId, host);
+  }
+  return [...byHost.values()].map(projectHostInstallForJson);
+}
+
+function painAutomationWorkspaceDir(result: InstallerResult, operatorWorkspaceDir: string | undefined): string {
+  return operatorWorkspaceDir !== undefined && operatorWorkspaceDir.trim().length > 0
+    ? operatorWorkspaceDir
+    : result.workspaceDir;
+}
+
+/**
+ * Workspaces whose Pain authorization the install summary must represent.
+ * Host results carry the installer-proven target when Codex was redirected;
+ * never re-resolve that target by guessing. The operator/console workspace is
+ * retained as the fallback for hostless and legacy-shaped results.
+ */
+function painAutomationWorkspaceDirs(result: InstallerResult, operatorWorkspaceDir: string | undefined): string[] {
+  const fallback = painAutomationWorkspaceDir(result, operatorWorkspaceDir);
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string | undefined): void => {
+    if (candidate === undefined || candidate.trim().length === 0) return;
+    const key = path.resolve(candidate);
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(candidate);
+  };
+  for (const host of result.hostResults ?? []) {
+    if (host.workspaceDir !== undefined) add(host.workspaceDir);
+  }
+  if (dirs.length === 0) add(fallback);
+  // Upgrade refreshes can touch sibling host workspaces outside this run's
+  // host selection. They carry installer-proven targets too, so their Pain
+  // state belongs in the summary; the fallback/current workspace above stays
+  // present for hostless upgrades.
+  for (const host of result.hostRefreshResults ?? []) {
+    if (host.success && host.workspaceDir !== undefined) add(host.workspaceDir);
+  }
+  return dirs;
+}
+
 export function toInstallJsonOutput(
   result: Awaited<ReturnType<typeof install>>,
-  options: { operatorWorkspaceDir?: string } = {},
+  options: { operatorWorkspaceDir?: string; validatePainAutomationWithRuntime?: boolean } = {},
 ): Record<string, unknown> {
   // The runtime actually deployed (success, or explicit partial completion
   // with pending manual host steps) → agents get the executable checklist.
   const runtimeUsable = result.success
     || (result.manualActions !== undefined && result.manualActions.length > 0);
+  const hostInstalls = runtimeUsable ? projectHostInstallsForJson(result) : undefined;
+  const hostRefreshInstalls = runtimeUsable && result.hostRefreshResults !== undefined
+    ? result.hostRefreshResults.map(projectHostInstallForJson)
+    : undefined;
+  const painAutomationDirs = painAutomationWorkspaceDirs(result, options.operatorWorkspaceDir);
+  const painAutomationProjections = runtimeUsable
+    ? painAutomationDirs.map((workspaceDir) => projectPainAutomation(workspaceDir, {
+        validateWithInstalledRuntime: options.validatePainAutomationWithRuntime === true,
+      }))
+    : [];
+  const operatorPainWorkspace = painAutomationWorkspaceDir(result, options.operatorWorkspaceDir);
+  const selectedHostPainWorkspace = result.hostResults?.find((host) => host.workspaceDir !== undefined)?.workspaceDir;
+  const primaryPainWorkspace = selectedHostPainWorkspace ?? operatorPainWorkspace;
+  const painAutomation = runtimeUsable
+    ? painAutomationProjections.find((projection) => path.resolve(projection.workspaceDir) === path.resolve(primaryPainWorkspace))
+      ?? painAutomationProjections[0]
+    : undefined;
+  const painAutomationByWorkspace = runtimeUsable && painAutomationProjections.length > 1
+    ? painAutomationProjections
+    : undefined;
+  // host=none means no NEW host was selected in this run; it is not evidence
+  // that the workspace is unbound. An upgrade may refresh pre-existing sibling
+  // bindings in the same transaction, so binding state stays unknown unless a
+  // real host-workspace witness proves it.
+  const bindingWorkspaceDir = painAutomationWorkspaceDir(result, options.operatorWorkspaceDir);
+  const successfulRefreshWorkspaces = new Set(
+    (result.hostRefreshResults ?? [])
+      .filter((host) => host.success)
+      .map((host) => host.workspaceDir)
+      .filter((workspaceDir): workspaceDir is string => workspaceDir !== undefined)
+      .map((workspaceDir) => path.resolve(workspaceDir)),
+  );
+  const workspaceHasRefreshEvidence = successfulRefreshWorkspaces.has(path.resolve(bindingWorkspaceDir));
+  const hostBinding = runtimeUsable && result.hostAdapter === 'none'
+    ? {
+        hostAdapter: 'none',
+        state: 'no_new_host_selected',
+        bound: workspaceHasRefreshEvidence ? true : null,
+        evidence: workspaceHasRefreshEvidence
+          ? 'host=none selected no new host; a pre-existing host binding for this workspace was refreshed in this run'
+          : 'host=none selected no new host; no workspace binding state was inferred from the host selection alone',
+        workspaceDir: bindingWorkspaceDir,
+        nextAction: workspaceHasRefreshEvidence
+          ? 'Existing host binding evidence was refreshed; verify the host with the printed post-install checklist.'
+          : `If this workspace has no previous host binding, run npx create-principles-disciple install --host openclaw --workspace "${bindingWorkspaceDir}" (or use --host codex / --host workbuddy)`,
+      }
+    : undefined;
   return {
     success: result.success,
     workspace: result.workspaceDir,
@@ -70,6 +195,11 @@ export function toInstallJsonOutput(
     ...(result.hostWarnings !== undefined && result.hostWarnings.length > 0
       ? { hostWarnings: result.hostWarnings }
       : {}),
+    ...(hostInstalls !== undefined ? { hostInstalls } : {}),
+    ...(hostBinding !== undefined ? { hostBinding } : {}),
+    ...(hostRefreshInstalls !== undefined ? { hostRefreshInstalls } : {}),
+    ...(painAutomation !== undefined ? { painAutomation } : {}),
+    ...(painAutomationByWorkspace !== undefined ? { painAutomationByWorkspace } : {}),
     ...(runtimeUsable
       ? {
           postInstall: buildPostInstallGuidance({
@@ -122,6 +252,55 @@ export function resolvePrePromptInstallMode(input: {
   if (input.smart) return 'smart';
   if (!input.nonInteractive) return undefined;
   return input.workspaceInfo.isFirstInstall ? 'force' : 'smart';
+}
+
+function painAutomationSourceText(source: PainAutomationProjection['signalCollection']['source']): string {
+  if (source === 'registry_default') return t('pain_automation_source_registry_default');
+  if (source === 'workspace_override') return t('pain_automation_source_workspace_override');
+  return t('pain_automation_source_unavailable');
+}
+
+function painAutomationStateText(feature: PainAutomationProjection['signalCollection']): string {
+  if (feature.enabled === null) return t('pain_automation_state_unknown');
+  return feature.enabled ? t('pain_automation_state_on') : t('pain_automation_state_off');
+}
+
+/** Owner-facing three-row Pain capability block (each row is an independent fact). */
+export function formatPainAutomationLines(projection: PainAutomationProjection): string[] {
+  const lines = [
+    '',
+    t('pain_automation_title'),
+    `  ${t('pain_automation_signal_collection')} ............... ${painAutomationStateText(projection.signalCollection)} (${painAutomationSourceText(projection.signalCollection.source)})`,
+    `  ${t('pain_automation_auto_submission')} ............... ${painAutomationStateText(projection.automaticPainSubmission)} (${painAutomationSourceText(projection.automaticPainSubmission.source)})`,
+    `  ${t('pain_automation_internalization_consumer')} ............... ${painAutomationStateText(projection.internalizationAutoConsumer)} (${painAutomationSourceText(projection.internalizationAutoConsumer.source)})`,
+  ];
+  if (projection.automaticPainSubmission.enabled === false) {
+    lines.push(`  ${t('pain_automation_off_impact')}`);
+    lines.push(`  ${t('pain_automation_enable_hint').replace('{configPath}', projection.configPath)}`);
+  } else if (projection.automaticPainSubmission.enabled === null) {
+    lines.push(`  ${t('pain_automation_unavailable_hint').replace('{configPath}', projection.configPath)}`);
+  }
+  return lines;
+}
+
+function printPainAutomationBlocks(result: InstallerResult, operatorWorkspaceDir: string): void {
+  const workspaceDirs = painAutomationWorkspaceDirs(result, operatorWorkspaceDir);
+  for (const workspaceDir of workspaceDirs) {
+    const projection = projectPainAutomation(workspaceDir, { validateWithInstalledRuntime: true });
+    if (workspaceDirs.length > 1) console.log(`  ${t('pain_automation_workspace')}: ${projection.workspaceDir}`);
+    for (const line of formatPainAutomationLines(projection)) console.log(line);
+  }
+}
+
+export function formatHostNoneInstallLines(workspaceDir: string): string[] {
+  return [
+    '',
+    t('host_none_title'),
+    `  ${t('host_none_core_installed')}`,
+    `  ${t('host_none_no_adapter')}`,
+    `  ${t('host_none_waiting')}`,
+    `  ${t('host_none_next').replace('{workspace}', workspaceDir)}`,
+  ];
 }
 
 /**
@@ -522,7 +701,7 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
     : null;
 
   if (jsonMode) {
-    const output = toInstallJsonOutput(result, { operatorWorkspaceDir });
+    const output = toInstallJsonOutput(result, { operatorWorkspaceDir, validatePainAutomationWithRuntime: true });
     console.log(JSON.stringify(output, null, 2));
     if (!result.success) {
       process.exit(1);
@@ -577,6 +756,10 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       // INDEPENDENT facts — the summary never infers one from another, and it
       // prints nothing when the install failed.
       for (const line of formatHostStateSummary(result.hostResults, result.success)) console.log(line);
+      if (installOptions.host === 'none') {
+        for (const line of formatHostNoneInstallLines(operatorWorkspaceDir)) console.log(line);
+      }
+      printPainAutomationBlocks(result, operatorWorkspaceDir);
       // PRI-1278 Phase 5: the background-execution fact block.
       if (result.serviceHost !== undefined) {
         printServiceHostSummary(result.serviceHost);
@@ -611,6 +794,15 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       console.log(`  Configuration .................. ${result.verification.features}`);
       console.log(`  Demo verification .............. ${result.verification.storyA}${result.verification.storyASkipReason ? ` (${result.verification.storyASkipReason})` : ''}`);
       console.log();
+      // Runtime-usable partial completions need the same truthful host/Pain
+      // state as the success branch; a pending manual host step must not hide
+      // the workspace authorization facts that are already knowable.
+      if (postInstallGuidance !== null) {
+        if (installOptions.host === 'none') {
+          for (const line of formatHostNoneInstallLines(operatorWorkspaceDir)) console.log(line);
+        }
+        printPainAutomationBlocks(result, operatorWorkspaceDir);
+      }
       console.log(t('not_ready_for_release'));
       console.log(`${t('diagnostics')}: ${diagCmd}`);
       // Marketplace contract (2026-11-07): a pending manual step (e.g. the

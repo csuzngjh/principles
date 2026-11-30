@@ -59,6 +59,17 @@ export {
   type ServiceRunTriggerSource,
 } from './status/service-run-status.js';
 export {
+  EXECUTION_OBSERVABILITY_WINDOW_HOURS,
+  EXECUTION_OBSERVABILITY_RUN_SAMPLE_LIMIT,
+  projectExecutionObservability,
+  readWorkspaceExecutionObservability,
+  type ExecutionObservabilityQueue,
+  type ExecutionObservabilityRuns,
+  type WorkspaceExecutionObservability,
+  type WorkspaceExecutionObservabilityOk,
+  type WorkspaceExecutionObservabilityUnavailable,
+} from './status/execution-observability.js';
+export {
   runServiceRunOnce,
   type RunOnceOptions,
   type RunOnceResult,
@@ -110,7 +121,10 @@ export {
 } from './workspace-dispatch.js';
 export {
   DEFAULT_MANAGED_WORKSPACE_TIMEOUT_MS,
+  classifyManagedExecutionHealth,
+  isManagedExecutionFailure,
   runServiceManagedOnce,
+  type ManagedExecutionHealth,
   type ManagedRunOptions,
   type ManagedRunProbes,
   type ManagedRunResult,
