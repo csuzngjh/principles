@@ -296,7 +296,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         emitRunOnceJson(args, output);
       } else {
         printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
-        if (result.statusWrite !== undefined && !result.statusWrite.ok) {
+        if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
           console.error(`  status write FAILED: ${result.statusWrite.reason}`);
         }
       }

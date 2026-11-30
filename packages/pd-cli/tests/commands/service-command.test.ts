@@ -93,6 +93,14 @@ function writeInstall(home: string, workspace: string, ownershipState: string): 
   }), 'utf8');
 }
 
+function writeCorruptStaleLock(serviceDir: string): void {
+  mkdirSync(serviceDir, { recursive: true });
+  const lockPath = path.join(serviceDir, 'service-run.lock');
+  writeFileSync(lockPath, 'anonymous corrupt holder body', 'utf8');
+  const stale = new Date(Date.now() - 31 * 60_000);
+  utimesSync(lockPath, stale, stale);
+}
+
 async function parseOneJson(runOnce: Command, args: string[]): Promise<Record<string, unknown>> {
   const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   try {
@@ -240,11 +248,7 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     mkdirSync(path.join(ws, '.pd'), { recursive: true });
     writeInstall(home, ws, 'legacy_owned');
     const serviceDir = path.join(home, '.pd', 'service');
-    mkdirSync(serviceDir, { recursive: true });
-    const lockPath = path.join(serviceDir, 'service-run.lock');
-    writeFileSync(lockPath, 'anonymous corrupt holder body', 'utf8');
-    const stale = new Date(Date.now() - 31 * 60_000);
-    utimesSync(lockPath, stale, stale);
+    writeCorruptStaleLock(serviceDir);
 
     const result = spawnSync(process.execPath, [
       getBuiltPdCliPath(),
@@ -281,6 +285,53 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(status.discovery?.discoveredTotal).toBe(0);
     expect(status.workspaces).toEqual([]);
     expect(status.managed?.executions).toEqual([]);
+  });
+
+  it('built CLI scheduler-quiet stays silent when the refusal status write itself fails', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+    const serviceDir = path.join(home, '.pd', 'service');
+    writeCorruptStaleLock(serviceDir);
+    // A directory at the atomic-write target makes the status persistence
+    // fail while leaving the service directory itself writable.
+    mkdirSync(path.join(serviceDir, 'run-once-status.json'));
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--trigger', 'scheduler',
+      '--scheduler-quiet',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(1);
+    expect(result.stdout, 'quiet mode must not write stdout even when diagnostics cannot persist').toBe('');
+    expect(result.stderr, 'quiet mode must not write stderr even when diagnostics cannot persist').toBe('');
+  });
+
+  it('built CLI non-quiet refusal keeps the interactive status-write failure diagnostic', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+    const serviceDir = path.join(home, '.pd', 'service');
+    writeCorruptStaleLock(serviceDir);
+    mkdirSync(path.join(serviceDir, 'run-once-status.json'));
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--trigger', 'scheduler',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(1);
+    expect(result.stderr).toContain('service_run_lock_corrupt:');
+    expect(result.stderr).toContain('status write FAILED:');
   });
 
   it('built CLI scheduler-quiet exits even when another event-loop handle remains active', () => {
