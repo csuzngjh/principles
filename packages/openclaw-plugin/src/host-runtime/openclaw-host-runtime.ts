@@ -218,6 +218,15 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         ...(afterEvent !== undefined ? {
           toolInput: afterToolInput,
           toolOutput: { error: afterEvent.error, result: afterEvent.result, durationMs: afterEvent.durationMs },
+          // PD Phase 1.5 (review round 2): forward the host's agent run id so
+          // the shared evidence writer persists tool_calls.turn_id — the same
+          // value the assistant turn records in assistant_turns.run_id. The
+          // plugin-local trajectory path is disabled for the formal hook
+          // (pain.ts), so without this forwarding the column stays NULL and
+          // the exact Turn→ToolCall join never lands for formal-hook runs.
+          // Absent/blank host id → no turnId (unknown stays unknown, never
+          // synthesized), same discipline as the HostEventContext contract.
+          ...(typeof afterEvent.runId === 'string' && afterEvent.runId.trim().length > 0 ? { turnId: afterEvent.runId } : {}),
         } : {}),
         ...(modelContext !== undefined ? { modelContext } : {}),
       },

@@ -430,6 +430,14 @@ export function buildWorld(label, options) {
   const stateDbSha = sha256File(path.join(snapshotDir, 'state.db'));
   const trajectoryDbSha = sha256File(path.join(snapshotDir, 'trajectory.db'));
   const blobManifestSha = dbOnly ? null : sha256File(path.join(snapshotDir, 'blob-manifest.json'));
+  // PD Phase 1.5 (review round 2): WAL worlds declare their sidecar state.
+  // keepOpen worlds keep an ACTIVE sidecar for the probe to recover →
+  // CAPTURED. A clean close checkpoints and REMOVES the sidecars (header
+  // stays WAL-mode) → ABSENT. journal-delete worlds have no sidecar → no
+  // declaration needed.
+  const trajectoryWal = options.journalMode === 'wal'
+    ? (options.keepOpen === true ? 'CAPTURED' : 'ABSENT')
+    : undefined;
   const snapshotManifest = {
     schema: 'pd-lab-snapshot.v1',
     snapshotId: `synthetic-${label}`,
@@ -438,7 +446,12 @@ export function buildWorld(label, options) {
     consistencyStatus: 'CONSISTENT_WITHIN_WINDOW',
     components: {
       stateDb: { status: 'CAPTURED', path: 'state.db', sha256: stateDbSha },
-      trajectoryDb: { status: 'CAPTURED', path: 'trajectory.db', sha256: trajectoryDbSha },
+      trajectoryDb: {
+        status: 'CAPTURED',
+        path: 'trajectory.db',
+        sha256: trajectoryDbSha,
+        ...(trajectoryWal !== undefined ? { wal: trajectoryWal } : {}),
+      },
       blobStore: dbOnly
         ? {
             status: 'NOT_CAPTURED',
@@ -493,7 +506,13 @@ export function buildWorld(label, options) {
       components: {
         ...snapshotManifest.components,
         stateDb: { status: 'CAPTURED', path: 'state.db', sha256: sha256File(path.join(snapshotDir, 'state.db')) },
-        trajectoryDb: { status: 'CAPTURED', path: 'trajectory.db', sha256: sha256File(path.join(snapshotDir, 'trajectory.db')) },
+        trajectoryDb: {
+          status: 'CAPTURED',
+          path: 'trajectory.db',
+          sha256: sha256File(path.join(snapshotDir, 'trajectory.db')),
+          // Preserve the WAL binding declaration across re-materialize.
+          ...(snapshotManifest.components.trajectoryDb.wal !== undefined ? { wal: snapshotManifest.components.trajectoryDb.wal } : {}),
+        },
         blobStore: dbOnly
           ? snapshotManifest.components.blobStore
           : { ...snapshotManifest.components.blobStore, manifestSha256: sha256File(path.join(snapshotDir, 'blob-manifest.json')) },
@@ -553,12 +572,21 @@ export function d6FixtureArgs(world, overrides = {}) {
     // an existing fixture decision from an earlier call in this process is
     // reused as-is; probing by READ avoids the exists-then-write TOCTOU.
     fs.readFileSync(file, 'utf8');
-  } catch {
-    // 'wx': exclusive create — a concurrent creator wins loudly instead of
-    // being silently overwritten.
-    fs.writeFileSync(file, JSON.stringify(d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose } }), null, 2), { encoding: 'utf8', flag: 'wx' });
+  } catch (err) {
+    // Review round 2: create ONLY on ENOENT — any other read failure (a
+    // locked/corrupt file) must surface as itself, not be masked by an
+    // EEXIST from an exclusive create.
+    if (isPlainObjectErr(err) && err.code === 'ENOENT') {
+      fs.writeFileSync(file, JSON.stringify(d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose } }), null, 2), { encoding: 'utf8', flag: 'wx' });
+    } else {
+      throw err;
+    }
   }
   return ['--d6-decision', file];
+}
+
+function isPlainObjectErr(value) {
+  return typeof value === 'object' && value !== null && Object.hasOwn(value, 'code');
 }
 
 /** Read the probe's output artifacts. */

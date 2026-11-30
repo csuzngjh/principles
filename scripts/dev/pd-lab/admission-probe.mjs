@@ -157,9 +157,11 @@ const USAGE = `usage: admission-probe.mjs \\
   [--snapshot-manifest <file>]        explicit pd-lab-snapshot.v1 manifest path \\
                                       (default <snapshot>/snapshot-manifest.json) \\
   [--fixture]                         declares the dataset+snapshot as SYNTHETIC \\
-                                      fixture-exercise input; without it, a \\
-                                      NON-redacted dataset and no --d6-decision \\
-                                      is refused at the entry (fail-closed) \\
+                                      fixture-exercise input; the entry requires \\
+                                      --fixture or --d6-decision for EVERY run that \\
+                                      opens a snapshot — dataset redaction markers \\
+                                      do not exempt it (they prove nothing about \\
+                                      the snapshot bytes) \\
   [--expectations <file>]             per-case expectation records (CONTRACT §2.3) \\
   [--authorizations <file>]           per-case authorization records; each grant \\
                                       must bind decisionId to the run's D6 \\
@@ -924,6 +926,15 @@ function loadSnapshotManifest(snapshotDir, explicitPath) {
 
   const stateDb = verifyComponentFile('stateDb', components.stateDb, true);
   const trajectoryDb = verifyComponentFile('trajectoryDb', components.trajectoryDb, true);
+  // PD Phase 1.5 (review round 2): optional WAL binding declaration —
+  // 'ABSENT' (no sidecar allowed) or 'CAPTURED' (the producer asserts this
+  // sidecar belongs to the snapshot). Validated against the real files in
+  // main before any DB open.
+  const declaredWalRaw = isPlainObject(components.trajectoryDb) ? components.trajectoryDb.wal : undefined;
+  if (declaredWalRaw !== undefined && declaredWalRaw !== 'ABSENT' && declaredWalRaw !== 'CAPTURED') {
+    structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest components.trajectoryDb.wal must be "ABSENT" or "CAPTURED" when present', { file, declared: declaredWalRaw });
+  }
+  const trajectoryWal = declaredWalRaw;
 
   const blobStoreRaw = components.blobStore;
   if (!isPlainObject(blobStoreRaw)) {
@@ -992,18 +1003,15 @@ function loadSnapshotManifest(snapshotDir, explicitPath) {
   const capture = isPlainObject(parsed.capture) ? parsed.capture : null;
   const decisionRefs = isPlainObject(capture?.decisionRefs) ? capture.decisionRefs : null;
   if (parsed.fidelityMode === 'FULL_FIDELITY') {
-    if (!nonEmptyString(decisionRefs?.d3) || !nonEmptyString(decisionRefs?.d6)) {
-      // Review (CodeRabbit major, round 1): the producer's NOT_PROVIDED
-      // placeholder is a non-empty string — accepting it would let a
-      // capture without recorded governance decisions pass as
-      // FULL_FIDELITY. The placeholder and an absent ref both fail; only a
-      // real decision-register reference verifies (re-take with
-      // --d3-ref/--d6-ref).
-      const declaredRefs = isPlainObject(capture?.decisionRefs) ? capture.decisionRefs : null;
-      const refIsReal = (v) => nonEmptyString(v) && v !== 'NOT_PROVIDED';
-      if (!refIsReal(declaredRefs?.d3) || !refIsReal(declaredRefs?.d6)) {
-        structuralFailure('snapshot_manifest_invalid_structure', 'a FULL_FIDELITY snapshot manifest must carry REAL capture.decisionRefs.d3 and .d6 — an absent reference or the NOT_PROVIDED placeholder cannot back full-fidelity admission', { file, declared: capture?.decisionRefs ?? null });
-      }
+    // Review round 2 (R1002-1005 — VALID, the round-1 fix was dead code):
+    // the placeholder check was nested inside the empty-string rejection
+    // branch, so a non-empty NOT_PROVIDED placeholder never reached it.
+    // ONE unified check: absent, empty, OR the producer's NOT_PROVIDED
+    // placeholder all fail; only a real decision-register reference
+    // verifies (re-take with --d3-ref/--d6-ref).
+    const refIsReal = (v) => nonEmptyString(v) && v !== 'NOT_PROVIDED';
+    if (!refIsReal(decisionRefs?.d3) || !refIsReal(decisionRefs?.d6)) {
+      structuralFailure('snapshot_manifest_invalid_structure', 'a FULL_FIDELITY snapshot manifest must carry REAL capture.decisionRefs.d3 and .d6 — an absent reference or the NOT_PROVIDED placeholder cannot back full-fidelity admission', { file, declared: capture?.decisionRefs ?? null });
     }
   }
   const scope = isPlainObject(parsed.scope) ? parsed.scope : null;
@@ -1016,7 +1024,7 @@ function loadSnapshotManifest(snapshotDir, explicitPath) {
     fidelityMode: parsed.fidelityMode,
     capturedAt: parsed.capturedAt,
     consistencyStatus: parsed.consistencyStatus,
-    components: { stateDb, trajectoryDb, blobStore },
+    components: { stateDb, trajectoryDb, trajectoryWal, blobStore },
     decisionRefs: decisionRefs !== null ? { d3: decisionRefs.d3 ?? null, d6: decisionRefs.d6 ?? null } : null,
     captureExecutor: capture !== null && typeof capture.executor === 'string' ? capture.executor : null,
     captureToolVersion: capture !== null && typeof capture.toolVersion === 'string' ? capture.toolVersion : null,
@@ -2432,14 +2440,11 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
     }
     return { pathReadiness, pathBlockers, executable, completeness, notEvaluatedReason: 'blob_store_not_captured_db_only_snapshot' };
   }
-  if (snapshotIntegrityDown) {
-    for (const p of PATHS) {
-      pathReadiness[p] = 'BLOCKED';
-      pathBlockers[p] = [];
-      executable[p] = false;
-    }
-    return { pathReadiness, pathBlockers, executable, completeness, datasetIntegrityFailure: true };
-  }
+  // PD Phase 1.5 (review round 2): a dataset-level integrity failure is
+  // applied AFTER the per-path sample rules so pathBlockers keep their
+  // per-path reasons — the researchers still see WHAT each path is missing
+  // beyond the broken snapshot; only readiness/executable are overridden.
+  // (The early-return version erased sample-specific blockers.)
 
   const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
 
@@ -2479,6 +2484,17 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   const behaviorBlocking = [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE'];
   pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
   pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+
+  if (snapshotIntegrityDown) {
+    for (const p of PATHS) {
+      pathReadiness[p] = 'BLOCKED';
+      executable[p] = false;
+      // pathBlockers[p] keeps whatever sample-specific codes this path's own
+      // rules produced above (EXPECTATION_UNRESOLVED, INGRESS_HOST_…, …) so
+      // fixing the snapshot still leaves an accurate per-path to-do list.
+    }
+    return { pathReadiness, pathBlockers, executable, completeness, datasetIntegrityFailure: true };
+  }
 
   // SPEC §5.2 separates the capability labels: EXECUTABLE_FOR_DECLARED_PATH
   // means everything THAT path needs is in place; completeness stays the
@@ -3059,6 +3075,37 @@ function main() {
   // NOT_EVALUATED, while a FULL_FIDELITY declaration still requires the full
   // blob contract.
   const snapshotManifest = loadSnapshotManifest(snapshotDir, options['snapshot-manifest']);
+  // PD Phase 1.5 (review round 2 — WAL binding): a committed trajectory row
+  // can live in the -wal sidecar without ever reaching the main file, so the
+  // manifest-bound main-db digest alone does NOT bind what this probe will
+  // actually read. The snapshot contract therefore declares the WAL: a
+  // FULL_FIDELITY manifest without a wal declaration refuses an on-disk WAL
+  // sidecar (trajectory_wal_unbound), ABSENT refuses any sidecar file, and
+  // CAPTURED asserts the producer captured THIS sidecar as part of the
+  // snapshot (copy consistency + the declaration carry the binding; the
+  // read-only staging itself is unchanged). Legacy manifests without the
+  // field keep working for sidecar-less (checkpointed) snapshots.
+  const declaredWal = snapshotManifest.components.trajectoryWal;
+  if (declaredWal !== undefined || snapshotManifest.fidelityMode === 'FULL_FIDELITY') {
+    const walFingerprint = fingerprintFile(path.join(snapshotDir, 'trajectory.db-wal'));
+    const actualWalState = classifyWalSidecar(walFingerprint); // absent | quiet | active | unverifiable
+    const walFilePresent = actualWalState === 'quiet' || actualWalState === 'active';
+    if (declaredWal === undefined) {
+      if (walFilePresent || actualWalState === 'unverifiable') {
+        structuralFailure('trajectory_wal_unbound', 'the snapshot manifest declares no WAL binding but a trajectory.db-wal sidecar exists — committed rows in the WAL are not bound to the verified main-db digest; re-take the snapshot with a WAL declaration (or checkpoint before capture)', { snapshotDir, walState: actualWalState });
+      }
+    } else if (declaredWal === 'ABSENT') {
+      if (walFilePresent || actualWalState === 'unverifiable') {
+        structuralFailure('trajectory_wal_unbound', 'the snapshot manifest declares the trajectory WAL ABSENT but a sidecar exists on disk — the declaration disagrees with the files', { snapshotDir, walState: actualWalState });
+      }
+    } else if (declaredWal === 'CAPTURED') {
+      if (!walFilePresent) {
+        structuralFailure('trajectory_wal_unbound', 'the snapshot manifest declares the trajectory WAL CAPTURED but no sidecar exists on disk — the declaration disagrees with the files', { snapshotDir, walState: actualWalState });
+      }
+    } else {
+      structuralFailure('snapshot_manifest_invalid_structure', 'snapshot-manifest components.trajectoryDb.wal must be "ABSENT" or "CAPTURED" when present', { file: snapshotManifest.file, declared: declaredWal });
+    }
+  }
   const blobManifest = snapshotManifest.components.blobStore.status === 'CAPTURED'
     ? (() => {
       // Review (CodeRabbit major, round 1): the manifest file was digest-
@@ -3350,7 +3397,14 @@ function main() {
     const classification = classifySample(
       sample,
       problems,
-      { dependsOnToolOutput: expectationAnalysis.dependsOnToolOutput, blobRefCount: sessionAnalysis.blobRefCount },
+      {
+        dependsOnToolOutput: expectationAnalysis.dependsOnToolOutput,
+        // Review round 2: blob-dependence is derived from TURN blob_refs AND
+        // the sample's own structured blob: evidenceRefs — a sample that
+        // only cites a blob as evidence is just as unevaluable in a DB_ONLY
+        // snapshot as one whose turns carry blob_refs.
+        blobRefCount: sessionAnalysis.blobRefCount + sample.evidenceRefs.filter((r) => r.startsWith('blob:')).length,
+      },
       redaction.redacted,
       facts !== null ? prefixCompleteness : 'UNKNOWN',
       snapshotIntegrityFailed
@@ -3510,7 +3564,10 @@ function main() {
   if (options.fixture === true) {
     limitations.push('Fixture mode declared: the caller asserts this input is synthetic; the report must not be cited as a real-data probe.');
   }
-  if (pathResults.PIPELINE_REPLAY.status === 'READY' && previewReadyWithPartialToolOutputs(counts)) {
+  // Review round 2: disclose preview-only gaps whenever ANY sample is
+  // replay-ready (the earlier gate required ALL paths READY, which hid the
+  // gap in mixed batches behind an unrelated blocked sample).
+  if (pathResults.PIPELINE_REPLAY.ready > 0 && previewReadyWithPartialToolOutputs(counts)) {
     limitations.push('PIPELINE_REPLAY READY with partial tool outputs: TOOL_RESULT_* codes do not block replay (CONTRACT §2.4 — the production entry reads the same preview); sample completeness is INCOMPLETE and full tool outputs are not in this snapshot.');
   }
   const reportOk = allRequestedReady

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import {
   applyTrajectorySchemaBase,
+  ensureForwardEvidenceSchema,
   migrateLegacyGfiSchema,
   recordEnvironmentSnapshot,
   TRAJECTORY_REQUIRED_COLUMNS,
@@ -276,6 +277,53 @@ describe('Phase 1.5: forward evidence schema (SPEC R9/R10)', () => {
       capturedAt: '2026-11-29T00:00:00.000Z',
       payload: { repoCommit: 12345 as unknown as string }, // non-string is a contract violation, never coerced
     })).toThrow(/repoCommit/);
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot rejects a NON-STRING top-level value instead of silently recording NULL (review round 2, rc-9)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    expect(() => recordEnvironmentSnapshot(db, {
+      sessionId: 's',
+      captureKind: 'after_tool_call',
+      repoCommit: 12345 as unknown as string, // malformed adapter value
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: {},
+    })).toThrow(/repoCommit/);
+    const rows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+    expect(rows.n).toBe(0); // nothing recorded as unknown behind the caller's back
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot is IDEMPOTENT per (session, host, capture kind) — DB-enforced across handlers (review round 2)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    const input = {
+      sessionId: 'sess-idem',
+      captureKind: 'after_tool_call',
+      hostKind: 'codex',
+      hostVersion: 'v1',
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: {},
+    };
+    expect(recordEnvironmentSnapshot(db, input)).toBe(1);
+    expect(recordEnvironmentSnapshot(db, input)).toBe(0); // second handler process sees the first capture
+    const rows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+    expect(rows.n).toBe(1);
+    db.close();
+  });
+
+  it('ensureForwardEvidenceSchema converges a pre-Phase-1.5 database in ONE call (single migration authority, review round 2)', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, params_json TEXT NOT NULL, created_at TEXT NOT NULL)');
+    ensureForwardEvidenceSchema(db);
+    const toolColumns = (db.prepare('PRAGMA table_info(tool_calls)').all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(toolColumns).toContain('turn_id');
+    const indexes = (db.prepare('PRAGMA index_list(environment_snapshots)').all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(indexes).toContain('idx_environment_snapshots_capture_identity');
+    expect(() => ensureForwardEvidenceSchema(db)).not.toThrow(); // idempotent
     db.close();
   });
 

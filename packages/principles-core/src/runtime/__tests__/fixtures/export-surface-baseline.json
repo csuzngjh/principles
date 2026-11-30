@@ -2877,7 +2877,7 @@
     {
       "entry": "./runtime/trajectory-schema",
       "source": "src/runtime/trajectory-schema.ts",
-      "count": 9,
+      "count": 10,
       "symbols": [
         "TRAJECTORY_REQUIRED_COLUMNS",
         "TRAJECTORY_SCHEMA_VERSION",
@@ -2886,6 +2886,7 @@
         "TrajectorySchemaApplyResult",
         "applyTrajectorySchemaBase",
         "convergeTrajectorySchemaVersion",
+        "ensureForwardEvidenceSchema",
         "migrateLegacyGfiSchema",
         "recordEnvironmentSnapshot"
       ]

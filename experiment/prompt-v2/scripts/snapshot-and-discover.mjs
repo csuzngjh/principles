@@ -1430,7 +1430,17 @@ export async function runSnapshotPipeline(options, hooks = {}) {
       consistencyStatus: status,
       components: {
         stateDb: { status: 'CAPTURED', path: 'state.db', sha256: report.snapshots.state.sha256 },
-        trajectoryDb: { status: 'CAPTURED', path: 'trajectory.db', sha256: report.snapshots.trajectory.sha256 },
+        trajectoryDb: {
+          status: 'CAPTURED',
+          path: 'trajectory.db',
+          sha256: report.snapshots.trajectory.sha256,
+          // PD Phase 1.5 (review round 2 — WAL binding): declared from the
+          // ACTUAL staging state. The backup-API copy is a complete
+          // checkpointed image (WAL content is folded in by SQLite itself),
+          // so a sidecar here is only present if one was copied alongside —
+          // either way the declaration tells the probe what to expect.
+          wal: existsSync(path.join(stagingDir, 'snapshot', 'trajectory.db-wal')) ? 'CAPTURED' : 'ABSENT',
+        },
         blobStore: {
           status: 'CAPTURED',
           manifestPath: 'blob-manifest.json',

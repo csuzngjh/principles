@@ -1064,18 +1064,22 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
   const stateDbTarget = path.join(ws, stateDbRel);
   const stateRecord = provenance[stateDbRel];
   let stateState;
-  if (fs.existsSync(stateDbTarget)) {
+  // force is an INTERNAL harness capability (the ab-run CLI exposes no
+  // switch for it — see the refusal nextActions below); it re-seeds with the
+  // same provenance record an ordinary seed would write, so the record chain
+  // stays intact.
+  if (fs.existsSync(stateDbTarget) && force !== true) {
     const seeded = typeof stateRecord === 'object' && stateRecord !== null && !Array.isArray(stateRecord) && stateRecord.seeded === true;
     const boundSha = seeded && typeof stateRecord.snapshotStateSha256 === 'string' ? stateRecord.snapshotStateSha256 : null;
     if (!seeded) {
       throw new Error(`refusing to reuse ${stateDbRel}: no seed provenance record — the live state.db was created by the runtime (or predates the Phase 1.5 seed contract), `
         + 'so this arm carries NO historical runs from the snapshot and the replay would silently run half-initialized '
-        + '(phase=materialize:state-db:unseeded) [nextAction: use a fresh experiment root/shard workspace, or re-materialize with force to accept an explicit non-seeded state]');
+        + '(phase=materialize:state-db:unseeded) [nextAction: use a fresh experiment root or an unused shard id — the ab-run CLI exposes no force switch for this]');
     }
     if (boundSha !== snapshotStateSha) {
       throw new Error(`refusing to reuse ${stateDbRel}: its seed is bound to snapshot state sha256 ${boundSha}, but the configured snapshot's state.db is ${snapshotStateSha} — `
         + 'replaying against a different snapshot state must not continue on an arm seeded from the old one '
-        + '(phase=materialize:state-db:snapshot-mismatch) [nextAction: use a fresh experiment root/shard workspace for the new snapshot, or re-materialize with force]');
+        + '(phase=materialize:state-db:snapshot-mismatch) [nextAction: use a fresh experiment root or an unused shard id for the new snapshot — the ab-run CLI exposes no force switch for this]');
     }
     // Bound record matches THIS snapshot: the live runtime database stays as
     // the run left it (same-run retries keep their runtime writes).

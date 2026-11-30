@@ -8,7 +8,7 @@ import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
-import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion, ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
   CorrectionSampleReviewStatus,
@@ -519,25 +519,11 @@ export class TrajectoryDatabase {
    * (legacy rows stay NULL; never backfilled).
    */
   private ensureTurnIdColumn(): void {
-    // rc-2: PRAGMA rows stay unknown — read fields through hasOwn guards,
-    // never an `as` cast (runtime-contract guard; same discipline as
-    // host-runtime's pragmaField).
-    const columns: unknown[] = this.db.prepare('PRAGMA table_info(tool_calls)').all();
-    const hasColumn = columns.some(
-      (row) =>
-        typeof row === 'object' &&
-        row !== null &&
-        Object.hasOwn(row, 'name') &&
-        Object.getOwnPropertyDescriptor(row, 'name')?.value === 'turn_id',
-    );
-    if (hasColumn) return;
-    try {
-      this.db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
-      this.db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');
-    } catch {
-      // A concurrent writer may have added it between the check and the
-      // ALTER; the INSERT below fails loud if it is truly absent.
-    }
+    // PD Phase 1.5 (review round 2 — single migration authority): the local
+    // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
+    // (@principles/core/runtime/trajectory-schema) and covers the turn_id
+    // column, its index, and the environment_snapshots table.
+    ensureForwardEvidenceSchema(this.db);
   }
 
   recordPainEvent(input: TrajectoryPainEventInput): number {

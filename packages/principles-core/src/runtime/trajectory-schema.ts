@@ -347,6 +347,13 @@ export function applyTrajectorySchemaBase(
   // time, not redacted after the fact.
   db.exec('CREATE TABLE IF NOT EXISTS environment_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, capture_kind TEXT NOT NULL, host_kind TEXT, host_version TEXT, runtime_version TEXT, agent_config_digest TEXT, model_config_digest TEXT, repo_commit TEXT, workspace_state_digest TEXT, feature_flags_digest TEXT, capture_schema_version TEXT NOT NULL, captured_at TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_environment_snapshots_session ON environment_snapshots(session_id)');
+  // PD Phase 1.5 (review round 2): DB-enforced capture idempotency. Each host
+  // hook dispatch constructs a FRESH handler process, so an in-process
+  // dedup set cannot see across dispatches — the DATABASE must guarantee
+  // one capture per (session, host, capture kind). NULL session rows never
+  // collide (SQLite NULL≠NULL in unique indexes), which is acceptable: an
+  // unbound capture has no session to be duplicated against.
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_environment_snapshots_capture_identity ON environment_snapshots(session_id, host_kind, capture_kind)');
 
   // Secondary indexes (creation order preserved from the pre-convergence copy).
   db.exec('CREATE INDEX IF NOT EXISTS idx_assistant_turns_session_id ON assistant_turns(session_id)');
@@ -427,6 +434,10 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
   // the allow-list because only these keys are serialized. The allow-list
   // keys are exactly the optional top-level interface fields, so the lookup
   // is a guarded property read (rc-2: no `as` re-typing).
+  // Review round 2 (rc-9): ONLY undefined/null mean "unknown" — any other
+  // non-string value (a number where a digest belongs) is a capture CONTRACT
+  // violation and fails loud here, so the caller's degradation warning
+  // reports a real capture failure instead of silently recording NULL.
   const payload: Record<string, string | null> = {};
   for (const key of ENVIRONMENT_SNAPSHOT_PAYLOAD_KEYS) {
     const fromPayload = input.payload[key];
@@ -435,7 +446,10 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
       continue;
     }
     const fromInput: unknown = Object.hasOwn(input, key) ? Object.getOwnPropertyDescriptor(input, key)?.value : undefined;
-    payload[key] = typeof fromInput === 'string' ? fromInput : null;
+    if (fromInput !== undefined && fromInput !== null && typeof fromInput !== 'string') {
+      throw new Error(`recordEnvironmentSnapshot: payload.${key} must be a string or null`);
+    }
+    payload[key] = fromInput ?? null;
   }
   for (const [key, value] of Object.entries(payload)) {
     if (value !== null && typeof value !== 'string') {
@@ -444,6 +458,17 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
   }
   const payloadJson = JSON.stringify(payload);
   const payloadSha256 = createHash('sha256').update(payloadJson, 'utf8').digest('hex');
+  // Review round 2: capture idempotency is enforced by the DATABASE (the
+  // unique capture-identity index above) plus this same-transaction probe —
+  // a second handler process for the same session/host/kind sees the first
+  // capture's row here and skips instead of duplicating. Returns 0 when the
+  // capture already exists (a valid idempotent no-op, never an error).
+  const existing = db.prepare(
+    'SELECT id FROM environment_snapshots WHERE session_id IS ? AND host_kind IS ? AND capture_kind = ?',
+  ).get(input.sessionId, payload.hostKind, input.captureKind);
+  if (existing !== undefined) {
+    return 0;
+  }
   const result = db.prepare(
     'INSERT INTO environment_snapshots (session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
@@ -463,4 +488,25 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
     payloadSha256,
   );
   return Number(result.changes);
+}
+
+/**
+ * PD Phase 1.5 (review round 2 — single migration authority): the ONE
+ * forward-evidence schema ensure, owned here with the DDL itself. Raw
+ * trajectory.db open paths that do not run applyTrajectorySchemaBase call
+ * this instead of re-declaring the migrations locally (the previous
+ * three-copy shape: host-runtime ensures ×2 + a plugin writer guard). All
+ * statements are additive and idempotent; legacy rows keep NULL turn_id and
+ * are never backfilled.
+ */
+export function ensureForwardEvidenceSchema(db: Database): void {
+  try {
+    db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
+  } catch (err: unknown) {
+    if (!isDuplicateColumnError(err)) throw err;
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');
+  db.exec('CREATE TABLE IF NOT EXISTS environment_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, capture_kind TEXT NOT NULL, host_kind TEXT, host_version TEXT, runtime_version TEXT, agent_config_digest TEXT, model_config_digest TEXT, repo_commit TEXT, workspace_state_digest TEXT, feature_flags_digest TEXT, capture_schema_version TEXT NOT NULL, captured_at TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_environment_snapshots_session ON environment_snapshots(session_id)');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_environment_snapshots_capture_identity ON environment_snapshots(session_id, host_kind, capture_kind)');
 }

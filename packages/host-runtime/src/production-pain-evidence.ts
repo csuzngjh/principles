@@ -11,7 +11,7 @@ import {
 // PRI-1135: the canonical column declaration lives with the DDL owner. Import
 // the subpath directly so the public runtime barrel surface stays unchanged.
 import { TRAJECTORY_REQUIRED_COLUMNS } from '@principles/core/runtime/trajectory-schema';
-import { recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
+import { ensureForwardEvidenceSchema, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { HostEvent, HostEventEmitter, HostEventResult } from '@principles/core/host';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -282,8 +282,7 @@ function hasCanonicalSchema(db: Database.Database): boolean {
  * ensure covers the raw production-handler open, which historically opens
  * trajectory.db without running the schema apply.
  */
-function ensureToolCallsToolUseIdColumn(db: Database.Database): void {
-  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
+function ensureToolCallsToolUseIdColumn(db: Database.Database): void {  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
   if (columns.some((row) => pragmaField(row, 'name') === 'tool_use_id')) return;
   try {
     db.exec('ALTER TABLE tool_calls ADD COLUMN tool_use_id TEXT');
@@ -322,47 +321,12 @@ function ensureToolCallsHostKindColumn(db: Database.Database): void {
 }
 
 /**
- * PD Phase 1.5 (SPEC §R9): additive migration for the host turn identity.
- * The value joins tool_calls back to the exact assistant_turns.run_id turn;
- * legacy rows stay NULL and are never backfilled by time-proximity guessing.
- * Same raw-open coverage contract as the sibling ensures above.
+ * PD Phase 1.5 (review round 2 — single migration authority): the local
+ * turn_id / environment_snapshots ensures were REMOVED — the migration lives
+ * only in @principles/core/runtime/trajectory-schema. Re-exported here so
+ * the governance admission store's existing import keeps working.
  */
-function ensureToolCallsTurnIdColumn(db: Database.Database): void {
-  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
-  if (columns.some((row) => pragmaField(row, 'name') === 'turn_id')) return;
-  try {
-    db.exec('ALTER TABLE tool_calls ADD COLUMN turn_id TEXT');
-    db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_turn_id ON tool_calls(session_id, turn_id)');
-  } catch {
-    // Same concurrent-writer contract as the sibling migrations above.
-  }
-}
-
-/**
- * PD Phase 1.5 (SPEC §R10): additive migration for the forward environment
- * evidence table on raw-open databases (the schema owner creates it for
- * every managed open). Same contract as the sibling ensures above.
- */
-function ensureEnvironmentSnapshotsTable(db: Database.Database): void {
-  const tables: unknown[] = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'environment_snapshots'").all();
-  if (tables.length > 0) return;
-  try {
-    db.exec('CREATE TABLE IF NOT EXISTS environment_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, capture_kind TEXT NOT NULL, host_kind TEXT, host_version TEXT, runtime_version TEXT, agent_config_digest TEXT, model_config_digest TEXT, repo_commit TEXT, workspace_state_digest TEXT, feature_flags_digest TEXT, capture_schema_version TEXT NOT NULL, captured_at TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL)');
-    db.exec('CREATE INDEX IF NOT EXISTS idx_environment_snapshots_session ON environment_snapshots(session_id)');
-  } catch {
-    // Same concurrent-writer contract as the sibling migrations above.
-  }
-}
-
-/**
- * PD Phase 1.5: the forward-evidence schema ensures as ONE call for raw open
- * paths that do not write tool evidence themselves (the governance admission
- * store) but must pass the same canonical readiness probe.
- */
-export function ensureForwardEvidenceSchema(db: Database.Database): void {
-  ensureToolCallsTurnIdColumn(db);
-  ensureEnvironmentSnapshotsTable(db);
-}
+export { ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
 
 /** One host-verified tool outcome (SPEC-CODEX-PAIN-CLOSURE-001 CR-01). */
 export interface VerifiedToolOutcomeInput {
@@ -530,8 +494,10 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
       ensureToolCallsToolUseIdColumn(db);
       ensureToolCallsProjectDirColumn(db);
       ensureToolCallsHostKindColumn(db);
-      ensureToolCallsTurnIdColumn(db);
-      ensureEnvironmentSnapshotsTable(db);
+      // PD Phase 1.5 (review round 2 — single migration authority): the
+      // turn_id column + environment_snapshots table come from the ONE core
+      // ensure (re-exported below).
+      ensureForwardEvidenceSchema(db);
       // GFI-COMPLETE-REMOVAL-001: v1 databases are migrated before the canonical
       // verdict; a failed migration is reported by name and never downgraded
       // into "canonical" (rc-9 — no silent fallback).

@@ -3912,3 +3912,164 @@ describe('Phase 1.5: report state model and ok semantics', () => {
     expect(out.report.perSample[0].pathBlockers.PIPELINE_REPLAY).toContain('SOURCE_GAP');
   });
 });
+
+// ── Review round 2: WAL binding, placeholder decision refs, per-path
+// blockers under a broken snapshot, evidenceRefs-only blob dependence, and
+// the mixed-batch preview disclosure. ─────────────────────────────────────
+
+describe('Phase 1.5 review round 2: snapshot contract hardening', () => {
+  it('WAL binding: a sidecar WITHOUT a manifest declaration is refused (trajectory_wal_unbound)', () => {
+    const world = buildWorld('r2-wal-unbound', {
+      journalMode: 'wal',
+      keepOpen: true,
+      sessions: [{ sessionId: 'sess-w2', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-w2' }],
+    });
+    // The fixture declares CAPTURED for a wal world — strip the declaration
+    // to simulate a legacy manifest over a sidecar-bearing snapshot.
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    delete manifest.components.trajectoryDb.wal;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('trajectory_wal_unbound');
+    world.db?.close();
+  });
+
+  it('WAL binding: declared ABSENT with a sidecar on disk is refused', () => {
+    const world = buildWorld('r2-wal-absent', {
+      journalMode: 'wal',
+      keepOpen: true,
+      sessions: [{ sessionId: 'sess-w3', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-w3' }],
+    });
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.components.trajectoryDb.wal = 'ABSENT';
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('trajectory_wal_unbound');
+    world.db?.close();
+  });
+
+  it('WAL binding: declared CAPTURED is accepted and the probe reads WAL-committed rows', () => {
+    const world = buildWorld('r2-wal-captured', {
+      journalMode: 'wal',
+      keepOpen: true,
+      omitSampleRows: ['S01'],
+      sessions: [{ sessionId: 'sess-w4', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-w4' }],
+    });
+    // omitSampleRows suppressed the pain row only; the session and its turns
+    // already exist. Commit the pain through the open writer so it lives in
+    // the WAL (autocheckpoint off).
+    world.db?.prepare("INSERT INTO pain_events (id, session_id, source, score, created_at) VALUES (77, 'sess-w4', 'user_frustration', 80, ?)").run(PAIN_AT);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(0);
+    expect(readOut(world.outDir).report.snapshot.readPlan).toBe('stage');
+    world.db?.close();
+  });
+
+  it('placeholder decision refs: a single NOT_PROVIDED ref fails the FULL_FIDELITY manifest', () => {
+    const world = buildHealthyWorld('r2-ref-one-placeholder');
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.capture.decisionRefs = { d3: 'D3-b-real-record', d6: 'NOT_PROVIDED' };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_invalid_structure');
+  });
+
+  it('placeholder decision refs: BOTH refs as NOT_PROVIDED fail the FULL_FIDELITY manifest', () => {
+    const world = buildHealthyWorld('r2-ref-both-placeholder');
+    const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.capture.decisionRefs = { d3: 'NOT_PROVIDED', d6: 'NOT_PROVIDED' };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run).reason).toBe('snapshot_manifest_invalid_structure');
+  });
+
+  it('a broken payload keeps PER-PATH blockers alongside the dataset integrity failure', () => {
+    const blobName = `assistant-${'b'.repeat(64)}.txt`;
+    const world = buildWorld('r2-blockers-kept', {
+      sessions: [{ sessionId: 'sess-bk', startedAt: T0, userTurns: [{ turnIndex: 0, blobRef: blobName }, { turnIndex: 1 }], assistantTurns: [{ createdAt: T0 }, { createdAt: T1 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-bk' }],
+    });
+    fs.rmSync(path.join(world.snapshotDir, 'blobs', blobName));
+    // An independent EXPECTATION problem: unresolved expectation record.
+    const expFile = writeJson(world.root, 'exp.json', { S01: { expectationId: 'e', basis: 'EXPLICIT_AT_TIME', resolved: false, visibleAt: T0 } });
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.integrityStatus).toBe('FAIL');
+    const sample = report.perSample[0];
+    expect(sample.datasetIntegrityFailure).toBe(true);
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('BLOCKED');
+    expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('BLOCKED');
+    // The per-path reasons survive the override: labeling still shows WHY.
+    expect(sample.pathBlockers.EXPECTATION_LABELING).toContain('EXPECTATION_UNRESOLVED');
+    expect(sample.pathBlockers.PIPELINE_REPLAY).toContain('TURN_BLOB_MISSING');
+    expect(sample.pathBlockers.BEHAVIOR_BRANCH).toContain('ENVIRONMENT_UNAVAILABLE');
+  });
+
+  it('DB_ONLY: a sample whose ONLY blob tie is an evidenceRefs blob: entry is NOT_EVALUATED, not BLOCKED', () => {
+    const world = buildWorld('r2-dbonly-ref', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [
+        { sessionId: 'sess-dr', startedAt: T0, userTurns: [{ turnIndex: 0 }, { turnIndex: 1, createdAt: T1 }], assistantTurns: [{ createdAt: T0 }, { createdAt: T1 }] },
+      ],
+      samples: [{ caseId: 'S01', sessionId: 'sess-dr', evidenceRefs: ['blob:some-evidence-file.txt'] }],
+    });
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(0);
+    const sample = readOut(world.outDir).report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY).toBe('NOT_EVALUATED');
+    expect(sample.notEvaluatedReason).toBe('blob_store_not_captured_db_only_snapshot');
+    // The structured problem for the reference itself is still recorded.
+    expect(codesOf(readOut(world.outDir), 'S01')).toContain('REFERENCE_UNAVAILABLE');
+  });
+
+  it('mixed batch: the preview-only disclosure fires when ANY sample is replay-ready', () => {
+    const trunc = `${'y'.repeat(497)}...`;
+    const world = buildWorld('r2-mixed-batch', {
+      sessions: [
+        {
+          sessionId: 'sess-ok',
+          startedAt: T0,
+          userTurns: [{ turnIndex: 0 }],
+          assistantTurns: [{ createdAt: T0 }],
+        },
+        {
+          sessionId: 'sess-prev',
+          startedAt: T0,
+          userTurns: [{ turnIndex: 0 }],
+          assistantTurns: [{ createdAt: T0 }],
+          toolCalls: [{ paramsJson: '{"cmd":"big"}', resultPreview: trunc }],
+        },
+      ],
+      samples: [
+        { caseId: 'S01', sessionId: 'sess-ok', createdAt: PAIN_AT },
+        { caseId: 'S02', sessionId: 'sess-prev', createdAt: '2026-09-01T09:00:00.000Z' },
+      ],
+    });
+    // Make S02 unresolvable independently (dangling session) so the batch is
+    // mixed: one READY replay, one blocked sample.
+    const dbFile = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    dbFile.prepare("DELETE FROM sessions WHERE session_id = 'sess-prev'").run();
+    dbFile.prepare('PRAGMA journal_mode = DELETE').run();
+    dbFile.close();
+    world.refreshSnapshotManifest();
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.pathResults.PIPELINE_REPLAY.ready).toBeGreaterThan(0);
+    expect(report.pathResults.PIPELINE_REPLAY.status).not.toBe('READY'); // mixed batch
+    expect(report.limitations.join('\n')).toContain('partial tool outputs');
+  });
+});

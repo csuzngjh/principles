@@ -44,6 +44,27 @@
 3. `EXPLICIT_AT_TIME` 必须附触发前可见证据；`LATER_CLARIFICATION` 保留事后性质；`NO_DEFENSIBLE_EXPECTATION` 是合法结果，不强制补写。
 4. 复核结果落 `--expectations` 记录文件（schema 已被 probe 强校验：basis 必填、visibleAt 时间关系、FUTURE_INFORMATION 硬阻断）。
 
+### 4a. `NO_DEFENSIBLE_EXPECTATION` 的记录编码（评审轮 2 澄清）
+
+probe 的期望加载器 `basis` 闭集只接受 `EXPLICIT_AT_TIME | LATER_CLARIFICATION | RESEARCH_INFERENCE`（`NO_DEFENSIBLE_EXPECTATION` 是**复核结果**，不是证据 basis——SPEC §R5 两者是不同字段）。无可辩护期望的样本按以下方式编码，语义为"研究者判定无原料，labeling 保持不可 READY，不伪造可辩护期望"：
+
+```json
+{
+  "S07": {
+    "expectationId": "exp-S07-no-defensible",
+    "basis": "RESEARCH_INFERENCE",
+    "resolved": false,
+    "visibleAt": "<与 pain.created_at 的关系如实填写>",
+    "dependsOnToolOutput": false
+  }
+}
+```
+
+- `basis: RESEARCH_INFERENCE`（载体 basis，非主张 Owner 曾表达期望）
+- `resolved: false` → probe 判 `EXPECTATION_UNRESOLVED`，`EXPECTATION_LABELING` 保持 **BLOCKED**（这正是无可辩护期望的正确准入结果；它**不是**失败状态）
+- **禁止**把该结果编码为 `basis: "NO_DEFENSIBLE_EXPECTATION"`——会被加载器整批拒绝（invalid structure, exit 1）
+- 复核者/时间/理由记录在卡片与本文件，不进 probe 输入（probe 契约不含人名等 Owner 身份字段）
+
 ## 3. 明确不做的事
 
 - 不以本材料的建议 basis 冒充 Owner 期望；

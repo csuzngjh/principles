@@ -612,14 +612,84 @@ describe('Phase 1.5 forward evidence: environment_snapshots capture', () => {
 
   it('a capture failure degrades to a warning and never blocks the tool evidence write', async () => {
     const workspaceDir = workspaceWithTrajectory();
+    // Review round 2: the failure is INJECTED for real — a provider that
+    // THROWS inside the guarded capture. The tool evidence write must land
+    // and the degradation must be observable (rc-9), not silently dropped.
+    let captureAttempts = 0;
     const runtime = createProductionHostRuntime({
       hostKind: 'codex',
-      // A provider that throws — the row write fails INSIDE the guarded capture.
       painDatabaseFactory: (dbPath) => new Database(dbPath),
+      afterToolCallEnvironment: (() => {
+        let calls = 0;
+        return {
+          get hostVersion() {
+            calls += 1;
+            captureAttempts = calls;
+            throw new Error('injected-capture-failure');
+          },
+        } as { hostVersion: string };
+      })(),
     });
     const result = await runtime.dispatch(failedWrite(workspaceDir));
     expect(result.decision).toBe('observe');
     expect(result.metadata).toMatchObject({ outcome: 'failure', duplicate: false });
+    expect(captureAttempts).toBeGreaterThan(0); // the capture actually ran and threw
+    expect((result.warnings ?? []).some((w) => w.startsWith('environment_snapshot_failed:injected-capture-failure'))).toBe(true);
     expect(counts(workspaceDir, 'tool_calls')).toBe(1); // the tool evidence landed
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const envRows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+      expect(envRows.n).toBe(0); // the failed capture wrote nothing
+    } finally {
+      db.close();
+    }
+  });
+
+  it('TWO independent runtimes dispatching different tool calls for one session capture the environment ONCE (DB-enforced idempotency, review round 2)', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    // Each real host hook dispatch constructs a FRESH runtime — the in-process
+    // dedup set cannot see across dispatches; the DATABASE must enforce it.
+    const runtimeOne = createProductionHostRuntime({
+      hostKind: 'codex',
+      afterToolCallEnvironment: { hostVersion: 'codex-cli-1' },
+    });
+    const runtimeTwo = createProductionHostRuntime({
+      hostKind: 'codex',
+      afterToolCallEnvironment: { hostVersion: 'codex-cli-1' },
+    });
+    await runtimeOne.dispatch(failedWrite(workspaceDir));
+    const second = failedWrite(workspaceDir);
+    (second.context as { toolName?: string }).toolName = 'run_command';
+    await runtimeTwo.dispatch(second);
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const tools = db.prepare('SELECT COUNT(*) AS n FROM tool_calls').get() as { n: number };
+      expect(tools.n).toBe(2); // both tool calls landed
+      const envRows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+      expect(envRows.n).toBe(1); // exactly ONE environment capture for the session
+    } finally {
+      db.close();
+    }
+  });
+
+  it('a NON-STRING environment value is a contract violation: capture rejected, warning emitted, tool evidence still lands (review round 2, rc-9)', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      // A malformed adapter value (number where a digest belongs) — the
+      // writer must REFUSE it instead of silently recording NULL.
+      afterToolCallEnvironment: { repoCommit: 12345 as unknown as string },
+    });
+    const result = await runtime.dispatch(failedWrite(workspaceDir));
+    expect(result.decision).toBe('observe');
+    expect((result.warnings ?? []).some((w) => w.startsWith('environment_snapshot_failed:') && w.includes('repoCommit'))).toBe(true);
+    expect(counts(workspaceDir, 'tool_calls')).toBe(1);
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const rows = db.prepare('SELECT repo_commit FROM environment_snapshots').all() as Array<{ repo_commit?: string | null }>;
+      expect(rows.length).toBe(0); // nothing silently recorded as unknown
+    } finally {
+      db.close();
+    }
   });
 });
