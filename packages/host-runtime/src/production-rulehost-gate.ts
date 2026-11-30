@@ -21,6 +21,7 @@ import {
   type GovernanceHostKind,
 } from '@principles/core/runtime';
 import { buildRuleHostInput, isRuleHostEvaluableKind } from '@principles/core/runtime/internalization/rule-host-input-builder';
+import type { RuleTargetEvidence } from '@principles/core/runtime/internalization/rule-context-v2';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { scanRetiredContractSymbols } from './legacy-rule-contract-symbols.js';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
@@ -187,7 +188,7 @@ export interface ProductionRuleContextRequest {
   toolName: string;
   rawPayload: unknown;
   /** Provenance of targetPath when produced by the shared action builder; absent only for legacy/test providers. */
-  targetEvidence?: RuleHostInput['action']['targetEvidence'];
+  targetEvidence?: RuleTargetEvidence;
 }
 
 export type RuleContextProvider = (request: ProductionRuleContextRequest) => unknown | Promise<unknown>;

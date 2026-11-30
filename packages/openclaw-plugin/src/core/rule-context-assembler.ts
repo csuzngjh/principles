@@ -17,6 +17,7 @@
 
 import {
   UNAVAILABLE_RULE_CONTEXT,
+  type RuleTargetEvidence,
 } from '@principles/core/runtime/internalization/rule-context-v2';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from '@principles/host-runtime/behavior-history';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
@@ -65,7 +66,7 @@ export function buildProductionRuleContext(
   source: RuleContextDataSource,
   projectDir: string,
   limit: number = DEFAULT_HISTORY_LIMIT,
-  targetEvidence?: RuleHostInput['action']['targetEvidence'],
+  targetEvidence?: RuleTargetEvidence,
 ): RuleContextV2 {
   // Guard: no session → no context
   if (!sessionId || typeof sessionId !== 'string' || sessionId.length === 0) {

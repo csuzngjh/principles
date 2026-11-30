@@ -1,7 +1,8 @@
 /** Shared validated history assembly; host vocabulary is supplied by its owner. */
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { computeBehaviorFacts } from '@principles/core/runtime/internalization/rule-context-v2';
-import type { CanonicalKind, RuleBehaviorFacts, RuleBehaviorFactsTarget, RuleHistoryWindow, RuleToolCallRecord, RuleToolOutcome, ToolSemanticRegistry } from '@principles/core/runtime';
+import type { CanonicalKind, RuleBehaviorFacts, RuleHistoryWindow, RuleToolCallRecord, RuleToolOutcome, ToolSemanticRegistry } from '@principles/core/runtime';
+import type { RuleBehaviorFactsTarget, RuleCallIdentityRelation } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { RuleHostContextRow } from '@principles/core/trajectory-types';
 const VALID_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -90,7 +91,7 @@ export function assembleBehaviorHistory(
     // Use the shared action builder so history and live/replay preserve the
     // same distinction between extracted paths and opaque shell commands.
     const action = buildRuleHostAction(toolName, parsedParams, projectDir, { canonicalKind });
-    const callIdentityRelation = typeof currentToolUseId === 'string' && currentToolUseId.length > 0
+    const callIdentityRelation: RuleCallIdentityRelation = typeof currentToolUseId === 'string' && currentToolUseId.length > 0
       && typeof row.toolUseId === 'string' && row.toolUseId.length > 0
       && row.toolUseId !== currentToolUseId
       ? 'distinct_from_current' as const
