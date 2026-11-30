@@ -4,12 +4,13 @@
  * truthful triggerSource record, progress carry-forward, per-workspace
  * failure isolation, and the fail-closed manifest/marker behavior.
  */
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runServiceManagedOnce, type ManagedRunResult } from '../../../src/services/service-host/managed-run.js';
 import { serviceRunStatusPath } from '../../../src/services/service-host/status/service-run-status.js';
+import { serviceRunLockPath } from '../../../src/services/service-host/locking/service-run-lock.js';
 import { shadowProgressPath } from '../../../src/services/service-host/shadow-progress-store.js';
 import type { AdapterCycleResult, WorkerAdapter, WorkspaceDescriptor, AdapterSupport } from '../../../src/services/service-host/worker-adapter.js';
 import { WORKER_ADAPTER_CONTRACT_VERSION } from '../../../src/services/service-host/worker-adapter.js';
@@ -369,6 +370,49 @@ describe('fail-closed trusted prefix', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/^active_release_/);
+  });
+
+  it('persists a structured refused status when lock acquisition fails on a corrupt stale lock', async () => {
+    const home = tempHome();
+    const ws = codexWorkspace(home, 'sh-owned');
+    const pdDir = installSandbox(home, [ws], { [ws]: { state: 'service_host_owned' } });
+    const lockPath = serviceRunLockPath(pdDir);
+    mkdirSync(path.dirname(lockPath), { recursive: true });
+    writeFileSync(lockPath, 'anonymous corrupt holder body', 'utf8');
+    const stale = new Date(Date.now() - 31 * 60_000);
+    utimesSync(lockPath, stale, stale);
+
+    const result = await runServiceManagedOnce({
+      triggerSource: 'scheduler',
+      trustedHomeDir: home,
+      probes: { adapters: { codex: fakeAdapter('codex'), workbuddy: fakeAdapter('workbuddy') } },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.outcome).toBe('refused');
+    expect(result.reason).toMatch(/^service_run_lock_corrupt:/);
+    expect(result.statusWrite?.ok, 'pre-lock refusal must be persisted, not console-only').toBe(true);
+
+    const persisted = JSON.parse(readFileSync(serviceRunStatusPath(pdDir), 'utf8')) as {
+      schemaVersion: string;
+      outcome: string;
+      reason?: string;
+      nextAction: string;
+      discovery: { incomplete: boolean; discoveredTotal: number };
+      workspaces: unknown[];
+      managed?: { triggerSource: string; executions: unknown[] };
+    };
+    expect(persisted.schemaVersion).toBe('pd.service-run-status.v1');
+    expect(persisted.outcome).toBe('refused');
+    expect(persisted.reason).toMatch(/^service_run_lock_corrupt:/);
+    expect(persisted.nextAction).toContain('Inspect the run lock');
+    expect(persisted.managed?.triggerSource).toBe('scheduler');
+    expect(persisted.managed?.executions).toEqual([]);
+    // Discovery never ran: the empty workspace projection is explicitly
+    // incomplete evidence, not a false "zero workspaces" claim.
+    expect(persisted.discovery.incomplete).toBe(true);
+    expect(persisted.discovery.discoveredTotal).toBe(0);
+    expect(persisted.workspaces).toEqual([]);
   });
 });
 

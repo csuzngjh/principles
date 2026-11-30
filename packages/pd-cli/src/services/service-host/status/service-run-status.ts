@@ -151,6 +151,12 @@ export interface ServiceRunStatus {
    * contract applies (no payloads, no env values).
    */
   readonly managed?: ManagedRunStatusSection;
+  /**
+   * Structured terminal reason for `refused`/`failed` runs. Optional for
+   * backward compatibility with status files written before refusal
+   * diagnostics were persisted; completed runs normally omit it.
+   */
+  readonly reason?: string;
   readonly nextAction: string;
 }
 

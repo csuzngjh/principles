@@ -459,6 +459,33 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(mutation).toContain('Unregister-ScheduledTask');
   });
 
+  it('rollback-order rehearsal: the quiet registration is still owned and uninstallable by the new CLI before any binary rollback', async () => {
+    const registration = makeRegistration();
+    const quietXml = oursXml(registration);
+    expect(quietXml).toContain('--scheduler-quiet');
+    const { runner, calls } = sequentialRunner([
+      psResult({ found: true, state: 'Ready', xml: quietXml, lastResult: 0 }),
+      psResult({ done: true }),
+      psResult({ found: false }),
+    ]);
+    const adapter = createWindowsSchedulerAdapter({ runner, fileIo: new FakeFileIo() });
+
+    const result = await adapter.uninstall(registration);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.changed).toBe(true);
+    expect(result.facts.registered).toBe(false);
+    const mutation = scriptAt(calls, 1);
+    expect(mutation).toContain('Disable-ScheduledTask');
+    expect(mutation).toContain('Unregister-ScheduledTask');
+    // This is the first step of the documented rollback order: remove the
+    // persistent quiet-shaped OS registration while the new CLI can still
+    // prove ownership. The legacy shape is what the pre-quiet CLI recreates
+    // only AFTER the binary rollback.
+    expect(schedulerInvocationArgs(registration)).not.toContain('--scheduler-quiet');
+  });
+
   it('status maps a structured AccessDenied to command_failed and never to "not registered"', async () => {
     const registration = makeRegistration();
     const { runner } = sequentialRunner([psResult({ ok: false, errorId: 'AccessDenied', message: 'Access is denied.' })]);

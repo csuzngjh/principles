@@ -39,7 +39,7 @@ pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
 ## 3. 注册身份与安全边界
 
 - 调度器是**安装级对象**（非每 Workspace 一个）；注册身份由 canonical pdHome 派生（sha256 前 10 hex），同一用户多安装互不覆盖。
-- 注册命令行钉定**绝对路径**：`<node> <active-release pd-cli>/dist/index.js service run-once --json --trigger scheduler --pd-home <pdHome>`。不依赖 PATH、不依赖 cwd、不携带任何 API Key/Token/凭据。
+- 注册命令行钉定**绝对路径**：`<node> <active-release pd-cli>/dist/index.js service run-once --json --trigger scheduler --scheduler-quiet --pd-home <pdHome>`。不依赖 PATH、不依赖 cwd、不携带任何 API Key/Token/凭据。Windows 注册使用 `--scheduler-quiet`：权威结果写入 `<pdHome>/service/run-once-status.json`，调度进程不依赖交互式 console 输出，并在 managed run settle 后显式退出。
 - 同名但内容不引用本安装入口的注册视为**外部任务**：fail-closed 拒绝（不覆盖、不删除）。**三平台统一按结构化解析判定归属**：Windows 解码任务 XML `<Command>`/`<Arguments>`（CommandLineToArgvW 语义）比对 cliEntry + 参数向量；macOS 解析 plist `ProgramArguments`；Linux 解析 unit `ExecStart=`（含 `$`/`%` 转义还原与 `Unit=` 指针核对）。无法解析的注册一律按外来处理。
 - macOS 生命周期序列：install=写 plist 并**钉 disabled 状态**（不 bootstrap）；enable=归属验证→`launchctl enable`→`bootstrap`→verifyLoaded；disable=`launchctl disable`（持久禁用）→`bootout`→verifyUnloaded；uninstall=完整撤销+删 plist。install 同时预建 `<pdHome>/service` 日志目录，目录创建失败则不写任何文件。
 - Linux 生命周期：install 同写 `.service`+`.timer` 并以 `systemctl --user cat` **双侧证**两个 unit 被 manager 可见（含 `Unit=` 指针核对）；status 中 enabled 与 active 独立取证、独立失败分类（OS 查询失败≠未注册）。uninstall=disable 结果核对→not-enabled/not-active 复核→删 unit→daemon-reload→cat 复核为零。
@@ -90,6 +90,27 @@ pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
 - 仅当共享 Runtime 将被移除时，先于 Runtime 移除撤销调度器注册；host-scoped 卸载（其他 Host 仍用共享 Runtime）**保留**注册。
 - 撤销失败 → 告警 + 手工移除指引（`schtasks /Delete` / `launchctl bootout` + 删 plist / `systemctl --user disable --now` + 删 unit）。
 
+### 4.6 回退到 pre-`--scheduler-quiet` CLI 的强制顺序
+
+Windows Scheduled Task 是**独立于 CLI 版本持久化**的 OS 对象。只替换/回退 CLI 或 runtime 不会改写既有任务参数；pre-`--scheduler-quiet` 的旧 CLI 既不认识该参数，也不能把带该参数的任务当成自己的注册。因此回退顺序不可逆：
+
+1. **先撤销新形态注册**：在包含 `--scheduler-quiet` 的新 CLI 仍安装时，执行
+   ```text
+   pd service uninstall --pd-home <trusted-home-root> --json
+   ```
+   这里的 `--pd-home` 是可信 home root，不是 `<home>/.pd`。新 CLI 同时识别 quiet 与 pre-quiet 两种本安装注册，因此这是最后一次能用 PD 所有权校验安全撤销 quiet task 的机会。
+2. **确认撤销结果**：`pd service status --pd-home <trusted-home-root> --json` 应显示未注册；若撤销失败或被 Windows 权限拒绝，**停止回滚**，先按 `schtasks /Delete /TN <taskName>` 手工移除或由有权限的当前用户上下文处理。不要带着 quiet task 回退二进制。
+3. **再回退 CLI/runtime** 到目标旧版本。
+4. **用旧 CLI 重建旧形态注册并启用**：
+   ```text
+   pd service install --pd-home <trusted-home-root> --json
+   pd service enable --pd-home <trusted-home-root> --json
+   ```
+   旧 CLI 会重新创建不含 `--scheduler-quiet` 的注册。
+5. **复核**：`pd service status --pd-home <trusted-home-root> --json` 确认 registered/enabled 与下一次 OS 触发结果。
+
+若回滚目标是**永久停止后台调度**而不是恢复旧版调度，则第 1–2 步完成后即可停止；不要执行第 4 步。任何时候都不要先替换二进制再试图清理 quiet task：那会把一个本可由新 CLI 安全识别/撤销的注册变成旧 CLI 的外部任务。
+
 ## 5. 状态契约与读取（Companion / Console / CLI 同源）
 
 统一只读契约：`pd service status --json`（`pd.service-status.v1`）。每个子句来自**自己的见证**：
@@ -97,7 +118,7 @@ pd service rollback   --workspace <dir> [--json]   # SERVICE_HOST → LEGACY
 | 字段 | 见证来源 |
 |---|---|
 | registered / enabled / **osActive** / triggerInterval / OS lastRun | OS 调度器本体（Task Scheduler / launchctl / systemctl；enabled 与 osActive 独立见证，任一查询失败 → `null`+degradedReasons，绝不由另一字段推断） |
-| lastRun（outcome/mode/triggerSource/triggerSourceCredibility） | `<pdHome>/service/run-once-status.json`（版本化运行状态；`triggerSourceCredibility:"self-declared"`——triggerSource 是运行方自报字段，非 OS 见证，审计时降级采信；refusal 同样落盘 outcome:`refused`） |
+| lastRun（outcome/mode/triggerSource/triggerSourceCredibility/reason） | `<pdHome>/service/run-once-status.json`（版本化运行状态；`triggerSourceCredibility:"self-declared"`——triggerSource 是运行方自报字段，非 OS 见证，审计时降级采信；refusal 同样落盘 outcome:`refused`，lock corrupt/unwritable 等早期拒绝尽量同时落盘结构化 `reason`+`nextAction`，且不伪造 discovery/execution） |
 | lastProgressAt | 跨运行进展存储（`service/shadow-progress.json`）+ 最近 managed 执行 |
 | Workspace owner 状态 | 现场只读发现（manifest + 已验证 claims） |
 | `hostBindingState` | 该 Workspace 的已验证 claim（`bound`）或缺失（`waiting_for_host_binding`）。Service-Host-only 安装的正常状态，不是错误 |

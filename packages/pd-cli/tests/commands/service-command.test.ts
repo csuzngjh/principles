@@ -5,7 +5,7 @@
  * modes remain, while shadow and ownership-transition commands are absent.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -232,6 +232,55 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
     expect(result.stdout).toBe('');
     expect(result.stderr).toBe('');
+  });
+
+  it('built CLI scheduler-quiet persists structured lock refusal diagnostics without console output', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+    const serviceDir = path.join(home, '.pd', 'service');
+    mkdirSync(serviceDir, { recursive: true });
+    const lockPath = path.join(serviceDir, 'service-run.lock');
+    writeFileSync(lockPath, 'anonymous corrupt holder body', 'utf8');
+    const stale = new Date(Date.now() - 31 * 60_000);
+    utimesSync(lockPath, stale, stale);
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--trigger', 'scheduler',
+      '--scheduler-quiet',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(1);
+    expect(result.stdout, 'quiet refusal must not depend on stdout').toBe('');
+    expect(result.stderr, 'quiet refusal must not depend on stderr').toBe('');
+    const statusPath = path.join(serviceDir, 'run-once-status.json');
+    expect(existsSync(statusPath), 'quiet refusal must leave a persistent structured witness').toBe(true);
+    const status = JSON.parse(readFileSync(statusPath, 'utf8')) as {
+      schemaVersion?: string;
+      outcome?: string;
+      triggerSource?: string;
+      reason?: string;
+      nextAction?: string;
+      discovery?: { incomplete?: boolean; discoveredTotal?: number };
+      workspaces?: unknown[];
+      managed?: { executions?: unknown[] };
+    };
+    expect(status).toMatchObject({
+      schemaVersion: 'pd.service-run-status.v1',
+      outcome: 'refused',
+      triggerSource: 'scheduler',
+    });
+    expect(status.reason).toMatch(/^service_run_lock_corrupt:/);
+    expect(status.nextAction).toContain('Inspect the run lock');
+    expect(status.discovery?.incomplete).toBe(true);
+    expect(status.discovery?.discoveredTotal).toBe(0);
+    expect(status.workspaces).toEqual([]);
+    expect(status.managed?.executions).toEqual([]);
   });
 
   it('built CLI scheduler-quiet exits even when another event-loop handle remains active', () => {

@@ -86,6 +86,7 @@ export interface ServiceHostStatusDocument {
     readonly startedAt: string;
     readonly completedAt: string;
     readonly durationMs: number;
+    readonly reason?: string;
     readonly nextAction: string;
   } | null;
   readonly lastRunRead: 'ok' | 'missing' | 'unreadable' | 'corrupt';
@@ -199,6 +200,7 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
         startedAt: lastRunRead.status.startedAt,
         completedAt: lastRunRead.status.completedAt,
         durationMs: lastRunRead.status.durationMs,
+        ...(lastRunRead.status.reason !== undefined ? { reason: lastRunRead.status.reason } : {}),
         nextAction: lastRunRead.status.nextAction,
       }
     : null;
