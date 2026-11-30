@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript（strict）、vitest、better-sqlite3、TypeBox（运行时校验）、PiAiRuntimeAdapter（LLM 适配，走 startRun/pollRun/fetchOutput）。
 
-**Spec:** `docs/superpowers/specs/2026-06-30-signal-collector-unified-detection-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-06-30-signal-collector-unified-detection-design.md`
 
 ---
 

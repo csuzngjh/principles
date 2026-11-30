@@ -13,7 +13,7 @@
  *   - ERR-076 (structural validation): prototype-pollution keys
  *     (__proto__, constructor, prototype) are rejected by structure.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
  */
 import { describe, it, expect } from 'vitest';
 import {

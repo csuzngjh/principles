@@ -15,7 +15,7 @@
  *   - rc-2: no `as` casts on parsed input.
  *   - rc-5: Object.hasOwn / Object.keys over the `in` operator.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §4.
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §4.
  */
 
 import { baselineToolAlias as TOOL_ALIAS } from './tool-semantic-baseline.js';

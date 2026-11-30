@@ -6,7 +6,7 @@
   entry, this document's APPROVED status) were applied to the repository in the
   2026-08-29 Gate Closure change.
 - **Date prepared:** 2026-08-28
-- **SPEC revision this decision identifies:** `docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` rev 2 (merged as PR #1437, merge commit `00eabfc7`)
+- **SPEC revision this decision identifies:** `docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` rev 2 (merged as PR #1437, merge commit `00eabfc7`)
 - **Evidence:** G1 probe report `docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md` (G1 = GO);
   fixtures `packages/codex-adapter/tests/fixtures/g1-contract/`
 

@@ -6,7 +6,7 @@
 > **Decision basis**: Owner-provided R7 findings, PD v2 architecture freeze, and Phase 1 Evidence Foundation design. This records a target contract, not a new runtime acceptance result.
 > **Supersedes**: ADR-0013's proposed attribution architecture and automatic governance consequences, upon acceptance. Its ADR-0014 deferral history remains preserved.
 > **Related**: [ADR-0014](0014-mvp-first-strategy-and-product-pivot.md), [ADR-0020](0020-codex-cli-host-adapter.md), [ADR-0028](0028-owner-principle-assets-and-evolution.md)
-> **Existing contracts**: [Core Value Pipeline Governance SPEC](../specs/PD_CORE_VALUE_PIPELINE_GOVERNANCE_SPEC.md), [Principle Receipt design](../superpowers/specs/2026-08-principle-receipt-design.md), [Behavioral Learning acceptance](../specs/BEHAVIORAL_LEARNING_MVP_ACCEPTANCE_v3.md)
+> **Existing contracts**: [Core Value Pipeline Governance SPEC](../specs/PD_CORE_VALUE_PIPELINE_GOVERNANCE_SPEC.md), [Principle Receipt design](../archive/superpowers/specs/2026-08-principle-receipt-design.md), [Behavioral Learning acceptance](../specs/BEHAVIORAL_LEARNING_MVP_ACCEPTANCE_v3.md)
 
 ## 1. Context
 

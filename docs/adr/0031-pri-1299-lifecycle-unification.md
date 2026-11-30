@@ -523,6 +523,6 @@ Future implementation acceptance is defined in SPEC v1.1 §24.
 
 ### Documents
 
-- `docs/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md` — historical investigation snapshot
+- `docs/archive/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md` — historical investigation snapshot
 - `docs/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.1.md` — current decision-ready revision
 - `docs/specs/PRI-1299-PHASE0-SUBAGENT-INVESTIGATION-SUMMARY-v1.0.md` — evidence integration report

@@ -57,7 +57,7 @@ git rev-parse --show-toplevel
 - rev 2 SPEC；
 - `docs/product/PRODUCT_IDENTITY.md`；
 - `docs/adr/0014-mvp-first-strategy-and-product-pivot.md`；
-- `docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md`；
+- `docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md`；
 - `docs/process/error-management/ERROR_PATTERN_INDEX.md` 中与证据断链、静默降级、lineage、重试状态相关的条目；
 - private emotional-value guide；
 - 所有当前 production emitters、直接调用方、stores、payload readers、tests 和 package/build wiring。

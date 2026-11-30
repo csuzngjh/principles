@@ -51,9 +51,16 @@ interface RunOnceOptions {
 const OWNER = 'pd-cli-internalization-run-once';
 const RUNTIME_KIND = 'local-worker';
 
-// PRI-458: philosopher, evaluator, rollout_reviewer are MVP-Quiet (default off).
-// They remain supported via --runner for manual operation but are not auto-dispatched.
-// See docs/plans/2026-06-mvp-slimming-candidates-1-2/c2-live-runner-chain.md
+// All six peer runner kinds are supported via --runner. run-once is explicit
+// operator execution: it is NOT gated by internalization_full_chain (that flag
+// scopes only the auto-consumer's automatic scan — default ON = the full
+// dreamer→…→rollout_reviewer chain, flag-off = dreamer-only; see
+// FULL_CHAIN_CONSUMER_RUNNER_KINDS in internalization-consumer-decision.ts).
+// rollout_reviewer in particular is an AI review stage, not a manual Owner
+// gate: its approve_rollout output only dispatches a recommendation into the
+// Owner approval queue (the human gate), whether it runs here or in the
+// auto-consumer. Historical topology evidence (pre-full-chain, superseded):
+// docs/plans/2026-06-mvp-slimming-candidates-1-2/c2-live-runner-chain.md
 const SUPPORTED_RUNNERS = new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer']);
 
 interface RunOnceOutput {
@@ -618,11 +625,14 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
   // ignoring per-agent runtimeProfile declarations (EP002-R2 F4). On any
   // resolution error, fall back to the 300s default rather than refusing the
   // run: the flag-off/legacy behavior was 300s.
-  // PRI-719 review: explicit run-once is a PEER execution path — its scope
-  // is the internalization_full_chain flag, not agents[kind].enabled (the
-  // shipped default disables evaluator/rolloutReviewer, which must not block
-  // an explicit stage run). Same ignoreAgentEnabled semantics as the
-  // auto-consumer; `enabled` keeps gating the diagnostician bridge.
+  // PRI-719 review: explicit run-once is a PEER execution path — like the
+  // auto-consumer, its per-stage execution is not gated by agents[kind].enabled
+  // (the shipped default disables evaluator/rolloutReviewer, which must not
+  // block an explicit stage run). The auto-consumer additionally scopes its
+  // automatic scan by the internalization_full_chain flag; run-once never reads
+  // that flag because the operator already named the stage. Same
+  // ignoreAgentEnabled semantics as the auto-consumer; `enabled` keeps gating
+  // the diagnostician bridge.
   const runnerAgentName = AGENT_NAME_FOR_TASK_KIND[runnerKind];
   let profileTimeoutMs: number | undefined;
   if (effectiveConfig && runnerAgentName !== undefined) {

@@ -1,6 +1,6 @@
 # Plan: Signal Keywords Management Page
 
-> **Spec**: [`docs/superpowers/specs/2026-07-01-signal-keywords-page-design.md`](../specs/2026-07-01-signal-keywords-page-design.md)
+> **Spec**: [`docs/archive/superpowers/specs/2026-07-01-signal-keywords-page-design.md`](../specs/2026-07-01-signal-keywords-page-design.md)
 > **Tracking**: Task 1-8 (linked below per task)
 > **PRD**: PRI-1132 (SignalCollector unified signal collection layer) — this plan implements the frontend governance page
 

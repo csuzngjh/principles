@@ -2,14 +2,14 @@
 
 > **状态**: Draft — 待用户审阅
 > **创建**: 2026-07-03
-> **关联**: [SECURITY_ARCHITECTURE.md](../../architecture/SECURITY_ARCHITECTURE.md)、[ADR-0014](../../adr/0014-mvp-first-strategy-and-product-pivot.md)、[post-mvp-conditional-roadmap.md](../../plans/post-mvp-conditional-roadmap.md)
+> **关联**: [SECURITY_ARCHITECTURE.md](../../../architecture/SECURITY_ARCHITECTURE.md)、[ADR-0014](../../../adr/0014-mvp-first-strategy-and-product-pivot.md)、[post-mvp-conditional-roadmap.md](../../../plans/post-mvp-conditional-roadmap.md)
 > **范围**: MVP-Core 安全加固,不突破 ADR-0014 边界
 
 ---
 
 ## 0. 目的与定位
 
-PD 已有完整的 [SECURITY_ARCHITECTURE.md](../../architecture/SECURITY_ARCHITECTURE.md)(17 节,威胁模型 T-1~T-10,约束 ID WS/SBX/APR/PII/SEC/CFG/INJ/NET/ART/IMPL),但实施进度表中多项 `❌ 待建`,且这些未实施项多数属 post-MVP 基础设施(dual approval / rate limit / hash chain / PII scanner),在 ADR-0014 MVP-First 阶段不能启动。
+PD 已有完整的 [SECURITY_ARCHITECTURE.md](../../../architecture/SECURITY_ARCHITECTURE.md)(17 节,威胁模型 T-1~T-10,约束 ID WS/SBX/APR/PII/SEC/CFG/INJ/NET/ART/IMPL),但实施进度表中多项 `❌ 待建`,且这些未实施项多数属 post-MVP 基础设施(dual approval / rate limit / hash chain / PII scanner),在 ADR-0014 MVP-First 阶段不能启动。
 
 本基线是 SECURITY_ARCHITECTURE.md 的**子集 + 截止日期 + CI 守护**:
 
@@ -82,13 +82,13 @@ PD 已有完整的 [SECURITY_ARCHITECTURE.md](../../architecture/SECURITY_ARCHIT
 
 ## 5. 沙箱层(SEC-BASE-2,vm 纵深防御)
 
-**真实姿态**(代码确认,[rule-implementation-runtime.ts](../../../packages/openclaw-plugin/src/core/rule-implementation-runtime.ts)):
+**真实姿态**(代码确认,[rule-implementation-runtime.ts](../../../../packages/openclaw-plugin/src/core/rule-implementation-runtime.ts)):
 
 - `loadRuleImplementationModule` 编译阶段:`nodeVm.createContext(Object.create(null))` + `runInContext({timeout: 1000})`
 - `callEvaluate` 执行阶段:`spawnSync` 起子进程(`--max-old-space-size=32`、`timeout: 3000`、`maxBuffer: 1MB`、`windowsHide: true`)
 - 子进程内:`vm.createContext(Object.create(null))` + `runInContext({timeout: 1000})`
 - helpers:`Object.freeze`,白名单 7 个 getter(isRiskPath / getToolName / getEstimatedLineChanges / getBashRisk / hasPlanFile / getPlanStatus / getEpTier)
-- forbidden patterns 在 [rule-code-validator.ts](../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts)(core 纯逻辑)
+- forbidden patterns 在 [rule-code-validator.ts](../../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts)(core 纯逻辑)
 
 **基线动作**(不替换 vm,加固纵深):
 
@@ -110,7 +110,7 @@ PD 已有完整的 [SECURITY_ARCHITECTURE.md](../../architecture/SECURITY_ARCHIT
 
 | 控制项 | 现状 | 本轮动作 | CI 守护 |
 |--------|------|----------|---------|
-| PII 脱敏(基础)| ✅ 已做([message-sanitize.ts](../../../packages/openclaw-plugin/src/hooks/message-sanitize.ts) 委托 core) | — | SEC-BASE-3 断言 email/phone/card/ip 正则存在并被 sanitizeValue 调用 |
+| PII 脱敏(基础)| ✅ 已做([message-sanitize.ts](../../../../packages/openclaw-plugin/src/hooks/message-sanitize.ts) 委托 core) | — | SEC-BASE-3 断言 email/phone/card/ip 正则存在并被 sanitizeValue 调用 |
 | PII 扫描器 | ❌ 待建 | **本轮不实施**(post-MVP,model_training 通道未激活) | 基线文档标注 post-MVP |
 | log sanitizer 核心 | ❌ 待建(SEC-5) | **本轮不实施**核心 sanitizer,加守护测试 | SEC-BASE-4 扫描现有 logger 调用,断言敏感字段(api_key/token/secret/password)不出现明文 |
 | SQLite parameterized query | ✅ better-sqlite3 默认安全 | 文档化声明 + 守护测试 | SEC-BASE-4 断言 core 无字符串拼接 SQL(grep `SELECT.*\+`、`INSERT.*\+`) |
@@ -161,7 +161,7 @@ PD 已有完整的 [SECURITY_ARCHITECTURE.md](../../architecture/SECURITY_ARCHIT
 
 ### 8.2 `architecture-regression.test.ts` 新增 describe 块
 
-在现有 [architecture-regression.test.ts](../../../packages/principles-core/src/runtime-v2/__tests__/architecture-regression.test.ts) 尾部追加 5 个 describe 块(遵循现有 `PRI-*` 命名风格,改用 `SEC-BASE-*` 前缀):
+在现有 [architecture-regression.test.ts](../../../../packages/principles-core/src/runtime-v2/__tests__/architecture-regression.test.ts) 尾部追加 5 个 describe 块(遵循现有 `PRI-*` 命名风格,改用 `SEC-BASE-*` 前缀):
 
 ```text
 describe('SEC-BASE-1: supply chain provenance guards', () => { ... })  // 校验 publish workflow 字段
@@ -189,7 +189,7 @@ describe('SEC-BASE-5: network & config isolation', () => { ... })       // bind_
 4. **P1** — `pr-checks.yml` 加 `npm audit --audit-level=high`
 5. **P1** — `architecture-regression.test.ts` 新增 SEC-BASE-2 sandbox escape regression(最高运行时风险点)
 6. **P2** — `architecture-regression.test.ts` 新增 SEC-BASE-3/4/5(PII/log/network 守护)
-7. **P2** — forbidden patterns 升级([rule-code-validator.ts](../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts))
+7. **P2** — forbidden patterns 升级([rule-code-validator.ts](../../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts))
 8. **P3** — `docs/architecture/SECURITY_BASELINE.md` 文档(汇总声明,放最后,前面动作确定文档内容)
 
 ---
@@ -219,7 +219,7 @@ describe('SEC-BASE-5: network & config isolation', () => { ... })       // bind_
 
 - **残余风险**:node:vm 0day V8 逃逸(§5.5 已声明);GitHub repo settings(secret scanning push protection)无法 CI 守护,依赖人工启用一次
 - **不突破 MVP 边界**:不引入新 functional subsystem / hook / writer / reader;不实施 dual approval / rate limit / hash chain / PII scanner / isolated-vm 迁移;不新增 feature flag(本轮全是 CI 守护 + 文档 + 守护测试,无运行时行为变化)
-- **不违反 core 边界**:forbidden patterns 升级在 [rule-code-validator.ts](../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts)(core 纯逻辑),守护测试在 architecture-regression(core 测试目录),CI 脚本在 scripts/(工具链)。无 I/O 进 core
+- **不违反 core 边界**:forbidden patterns 升级在 [rule-code-validator.ts](../../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts)(core 纯逻辑),守护测试在 architecture-regression(core 测试目录),CI 脚本在 scripts/(工具链)。无 I/O 进 core
 - **ERR 考量**:本轮无运行时逻辑变更,主要风险是守护测试误报。ERR-001/005(as bypass)在守护测试中应避免——守护测试用 `unknown` + 类型守卫处理读到的文件内容;ERR-009(fail-loud-missing)在 check 脚本中落实——缺失文件直接 exit 1 + JSON reason
 
 ---
@@ -247,5 +247,5 @@ describe('SEC-BASE-5: network & config isolation', () => { ... })       // bind_
 - [ ] `npm run verify:merge` 包含 `check:security-baseline` 且整体 green
 - [ ] `architecture-regression.test.ts` 含 SEC-BASE-1~5 五个 describe,全部 pass
 - [ ] `sandbox-escape-regression.test.ts` 存在且 pass
-- [ ] [rule-code-validator.ts](../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts) forbidden patterns 含 `import.meta`/`Reflect`/`Proxy`/`WeakRef`/`FinalizationRegistry`/`SharedArrayBuffer`/`Atomics`
+- [ ] [rule-code-validator.ts](../../../../packages/principles-core/src/runtime-v2/internalization/rule-code-validator.ts) forbidden patterns 含 `import.meta`/`Reflect`/`Proxy`/`WeakRef`/`FinalizationRegistry`/`SharedArrayBuffer`/`Atomics`
 - [ ] `docs/architecture/SECURITY_BASELINE.md` 存在,含四层基线声明 + post-MVP 项 + 残余风险声明 + 用户操作指引

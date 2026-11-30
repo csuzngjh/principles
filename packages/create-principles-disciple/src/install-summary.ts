@@ -159,7 +159,7 @@ export function formatHostStateSummary(
 
 export interface PostInstallHostGuidance {
   readonly hostId: string;
-  readonly state: 'installed' | 'manual_action_required' | 'failed';
+  readonly state: 'installed' | 'pending_first_start' | 'manual_action_required' | 'failed';
   /** Whether the host must restart (or start a new session) before PD is live. */
   readonly restartRequired: boolean;
   /** Human/agent-readable way to make the install take effect. */
@@ -183,6 +183,7 @@ export interface PostInstallGuidance {
 interface PostInstallHostInput {
   readonly hostId: string;
   readonly success: boolean;
+  readonly configAction?: string;
   readonly reason?: string;
   readonly nextAction?: string;
   readonly manualActionRequired?: boolean;
@@ -251,14 +252,21 @@ export function buildPostInstallGuidance(input: {
       });
       continue;
     }
-    // OpenClaw's gateway restart is automatic; the degraded case (restart
-    // failed → gatewayNotice) is the ONLY restart-required variant.
-    const restartRequired = hostId === 'openclaw' ? input.gatewayNotice !== undefined : semantics.required;
+    // OpenClaw has three distinct take-effect states: the installer restarted
+    // the gateway (no action), the installer failed to bring it back up
+    // (manual restart), or openclaw.json did not exist yet (first gateway
+    // start still required). The third case is NOT "in effect".
+    const openclawFirstStartPending = hostId === 'openclaw' && host.configAction === 'skipped';
+    const restartRequired = hostId === 'openclaw'
+      ? input.gatewayNotice !== undefined || openclawFirstStartPending
+      : semantics.required;
     const restartHint = hostId === 'openclaw' && input.gatewayNotice !== undefined
       ? `OpenClaw gateway did not come back up — run: openclaw gateway start (${input.gatewayNotice})`
-      : semantics.hint;
+      : openclawFirstStartPending
+        ? host.nextAction ?? 'Start OpenClaw gateway once so it creates openclaw.json and loads the PD plugin registration, then verify: openclaw plugin list'
+        : semantics.hint;
     const state: PostInstallHostGuidance['state'] = host.success
-      ? 'installed'
+      ? openclawFirstStartPending ? 'pending_first_start' : 'installed'
       : host.manualActionRequired === true
         ? 'manual_action_required'
         : 'failed';
@@ -291,9 +299,11 @@ export function formatPostInstallGuidanceLines(guidance: PostInstallGuidance, he
   for (const host of guidance.hosts) {
     const stateLabel = host.state === 'installed'
       ? host.restartRequired ? 'installed — host restart needed' : 'installed — in effect'
-      : host.state === 'manual_action_required'
-        ? 'manual action required'
-        : 'failed';
+      : host.state === 'pending_first_start'
+        ? 'installed — first host start required'
+        : host.state === 'manual_action_required'
+          ? 'manual action required'
+          : 'failed';
     lines.push(`  ${host.hostId} ... ${stateLabel}`);
     if (host.restartHint !== null) lines.push(`    take effect: ${host.restartHint}`);
     if (host.nextAction !== undefined) lines.push(`    next: ${host.nextAction}`);

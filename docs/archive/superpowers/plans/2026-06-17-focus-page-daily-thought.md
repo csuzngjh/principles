@@ -386,8 +386,8 @@ Expected only:
 - `packages/pd-console/src/ui/i18n/en.json`
 - `packages/pd-console/src/ui/styles/globals.css`
 - `packages/pd-console/tests/ui/daily-thought.test.ts`
-- `docs/superpowers/specs/2026-06-17-focus-page-daily-thought-design.md`
-- `docs/superpowers/plans/2026-06-17-focus-page-daily-thought.md`
+- `docs/archive/superpowers/specs/2026-06-17-focus-page-daily-thought-design.md`
+- `docs/archive/superpowers/plans/2026-06-17-focus-page-daily-thought.md`
 
 - [ ] **Step 2: Do NOT stage other dev's files**
 
@@ -407,8 +407,8 @@ git add packages/pd-console/src/ui/data/daily-thoughts.ts \
   packages/pd-console/src/ui/i18n/en.json \
   packages/pd-console/src/ui/styles/globals.css \
   packages/pd-console/tests/ui/daily-thought.test.ts \
-  docs/superpowers/specs/2026-06-17-focus-page-daily-thought-design.md \
-  docs/superpowers/plans/2026-06-17-focus-page-daily-thought.md
+  docs/archive/superpowers/specs/2026-06-17-focus-page-daily-thought-design.md \
+  docs/archive/superpowers/plans/2026-06-17-focus-page-daily-thought.md
 ```
 
 ---

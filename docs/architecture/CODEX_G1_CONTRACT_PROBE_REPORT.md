@@ -4,7 +4,7 @@
   evidence map in §10 for exactly which statements are on-device evidence,
   which are source-backed contract, and which are executable tests)
 - **Date:** 2026-08-28 (rev 2: evidence-completion fixes after Owner review of PR #1440)
-- **SPEC:** `docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` §3 (G1), rev 2 (merged as PR #1437)
+- **SPEC:** `docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` §3 (G1), rev 2 (merged as PR #1437)
 - **Fixtures:** `packages/codex-adapter/tests/fixtures/g1-contract/` (see its README for provenance and sanitization)
 - **Executable evidence:** `tests/g1-contract-fixtures.test.ts` (28 tests, on-device fixtures) + `tests/g1-host-runtime-contract.test.ts` (10 tests, runtime contract)
 
