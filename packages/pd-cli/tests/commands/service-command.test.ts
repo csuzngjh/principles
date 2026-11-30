@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Command, Option } from 'commander';
 import { buildPdProgram } from '../../src/program.js';
@@ -211,6 +212,47 @@ describe('run-once managed/dry-run behavior through the real action', () => {
       triggerSource: 'scheduler',
     });
     expect(status.managed?.emptyReason).toBe('no_service_host_owned_workspaces');
+  });
+
+  it('built CLI subprocess stays silent in scheduler-quiet mode even without --json', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--trigger', 'scheduler',
+      '--scheduler-quiet',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
+  it('built CLI scheduler-quiet exits even when another event-loop handle remains active', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+    const wrapper = path.join(home, 'quiet-active-handle-wrapper.mjs');
+    writeFileSync(wrapper, [
+      "setInterval(() => {}, 60_000);",
+      `process.argv = [process.execPath, 'pd', 'service', 'run-once', '--json', '--trigger', 'scheduler', '--scheduler-quiet', '--pd-home', ${JSON.stringify(home)}];`,
+      `await import(${JSON.stringify(pathToFileURL(getBuiltPdCliPath()).href)});`,
+      ''
+    ].join('\n'), 'utf8');
+
+    const result = spawnSync(process.execPath, [wrapper], { encoding: 'utf8', timeout: 10_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
   });
 
   it('an invalid trigger is refused fail-closed', async () => {

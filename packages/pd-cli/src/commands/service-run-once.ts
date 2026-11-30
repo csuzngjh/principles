@@ -217,6 +217,16 @@ export function printHumanManaged(result: Extract<ManagedRunResult, { outcome: '
   console.log(`  next:          ${result.status.nextAction}`);
 }
 
+function printHumanRefusalUnlessQuiet(args: ServiceRunOnceArgs, reason: string, nextAction: string): void {
+  if (args.schedulerQuiet === true) return;
+  printHumanRefusal(reason, nextAction);
+}
+
+function printHumanManagedUnlessQuiet(args: ServiceRunOnceArgs, result: Extract<ManagedRunResult, { outcome: 'completed' }>): void {
+  if (args.schedulerQuiet === true) return;
+  printHumanManaged(result);
+}
+
 export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<void> {
   // Invalid --trigger value: fail closed before any mode runs (cli-6).
   if (args.invalidTrigger !== undefined) {
@@ -226,7 +236,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason, nextAction };
       emitRunOnceJson(args, output);
     } else {
-      printHumanRefusal(reason, nextAction);
+      printHumanRefusalUnlessQuiet(args, reason, nextAction);
     }
     process.exitCode = 1;
     exitSchedulerQuietProcess(args, 1);
@@ -244,7 +254,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         const output: JsonOutput = { schemaVersion: 'pd.service-run-status.v1', outcome: 'refused', dryRun: false, runId: 'n/a', reason: timeout.reason, nextAction: timeout.nextAction };
         emitRunOnceJson(args, output);
       } else {
-        printHumanRefusal(timeout.reason, timeout.nextAction);
+        printHumanRefusalUnlessQuiet(args, timeout.reason, timeout.nextAction);
       }
       process.exitCode = 1;
       exitSchedulerQuietProcess(args, 1);
@@ -285,7 +295,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         };
         emitRunOnceJson(args, output);
       } else {
-        printHumanRefusal(result.reason, result.nextAction);
+        printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
         if (result.statusWrite !== undefined && !result.statusWrite.ok) {
           console.error(`  status write FAILED: ${result.statusWrite.reason}`);
         }
@@ -306,7 +316,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
           nextAction: result.nextAction,
         };
         emitRunOnceJson(args, output);
-      } else {
+      } else if (args.schedulerQuiet !== true) {
         console.log(`pd service run-once (managed): already running (lock held).`);
         console.log(`  holder: ${result.holderBodyHash}`);
         console.log(`  next:   ${result.nextAction}`);
@@ -342,7 +352,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       };
       emitRunOnceJson(args, output, true);
     } else {
-      printHumanManaged(result);
+      printHumanManagedUnlessQuiet(args, result);
     }
     // Exit-code policy: 0 only when the status write succeeded AND every
     // EXECUTED workspace ended completed/paused — or is truthfully WAITING for
@@ -379,7 +389,7 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       };
       emitRunOnceJson(args, output);
     } else {
-      printHumanRefusal(result.reason, result.nextAction);
+      printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
       if (result.statusWrite !== undefined && !result.statusWrite.ok) {
         console.error(`  status write FAILED: ${result.statusWrite.reason}`);
       }
