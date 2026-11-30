@@ -252,7 +252,7 @@ Useful heuristic:
 * one implementation → question whether the seam is needed;
 * two materially different implementations → likely real seam.
 
-Do not mechanically delete existing seams without checking consumers, compatibility and ownership.
+Do not mechanically delete existing seams without checking consumers and ownership. During Clean-Slate, check currently active consumers and ownership; historical-data backward compatibility alone does not justify retaining a dead seam or an old-format branch.
 
 ---
 
@@ -281,6 +281,19 @@ Changes to engineering constitution rules require explicit Owner approval. This 
 AI agents may propose changes, but must not silently weaken or replace these rules.
 
 `.github/CODEOWNERS` routes `AGENTS.md` changes to the Owner for review. This rule adds no new approval framework — it makes the existing Owner-review obligation explicit and enforceable.
+
+---
+
+# 2A. Clean-Slate 演进纪律（无存量用户期）
+
+PD currently has no external production installed-user base. While this Clean-Slate period remains in force:
+
+1. When changing a schema, CLI argument or output contract, configuration format, or installation layout, make the new contract the single current path and remove the old path in the same change. Do not keep a parallel old-format branch for hypothetical historical data.
+2. Do not add `legacy`, `compat`, `fallback`, `backfill`, or historical-data migration code without explicit written Owner approval. Approval must name the variation axis, owning consumer, and retirement condition.
+3. Keep one-time debugging reports, PR acceptance logs, and audit artifacts out of the repository root. Put durable engineering facts in the owning process or architecture document; keep ephemeral evidence in the PR or external issue.
+4. Rollback in this period means reversible deactivation/rollback of currently active, Owner-approved principles. It does not require compatibility code for historical schemas or deleted formats.
+
+This discipline does not authorize physical deletion of active Owner governance evidence; §18 still governs cleanup of live governance assets.
 
 ---
 
@@ -379,7 +392,7 @@ Prefer:
 1. existing controlling mechanism;
 2. existing feature flag;
 3. reversible state/deactivation;
-4. backward-compatible rollback;
+4. backward-compatible rollback — during Clean-Slate, reversible deactivation/rollback of currently active, Owner-approved principles, not historical-schema compatibility code;
 5. new feature flag only when independent runtime disablement adds meaningful risk control.
 
 Do not create feature flags merely because “we may want to turn this off later”.
@@ -991,7 +1004,7 @@ Prefer:
 
 1. existing owning flag/configuration;
 2. existing deactivation/state mechanism;
-3. backward-compatible rollback;
+3. backward-compatible rollback — during Clean-Slate, reversible deactivation/rollback of currently active, Owner-approved principles, not historical-schema compatibility code;
 4. new feature flag only when independent runtime disablement adds meaningful risk control.
 
 Do not create a flag for every bug fix, refactor, reader or helper.

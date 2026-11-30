@@ -137,7 +137,7 @@ Pain 提交总量            107
 - **历史配置（照录批次，非默认值）**：`experiment/prompt-v2/configs/prompt-v2-round1.json`、`configs/dreamer-v21-round2.json`。两者 `_note` 均声明：历史快照无 blob-manifest（空摘要占位，加载即 fail-closed）、experimentRoot 位于臂 worktree 内不满足 v0.3 隔离契约（T3a 已披露）、缺失路径机器上 `lab:preflight` 会逐项报告缺失并非零退出。
 - **双臂执行器**：`experiment/prompt-v2/scripts/ab/ab-grid.mjs`（grid 驱动）+ `ab-run.mjs`（单臂执行器）。`ab-run.mjs:7-8` 自述执行路径：「pd diagnose run（Stage A/B/C + candidate intake + dreamer seeding）→ pd runtime internalization run-once --runner dreamer|philosopher|scribe」。历史两臂同档模型（zai glm-5.3），`diagnostician_async_cli: true` 为两臂共同 override。
 - **已知的拓扑硬编码缺口（对本评估直接相关）**：`ab-run.mjs:197,206-207,213-216,235,500` 硬编码派生 `diag_rootcause-{taskId}` / `diag_distiller-{taskId}` / `diag_router-{taskId}` 三个子任务 ID 做产物收集、schema 校验与恢复核查（`ab-run.mjs:262` 按 `diag_<stage>-` 前缀分桶）；formation 侧 `ab-run.mjs:537` 只驱动 `dreamer|philosopher|scribe` 三个 runner（不含 rollout_reviewer）。**含义**：候选 A 的 candidate 臂若改为合并拓扑，产物收集层必须做有界的拓扑感知扩展（预注册后实施）——这是对既有收集层的适配，不是新建 Runner；候选 B 的链在 lab:run 中止于 scribe，对测量 dreamer/philosopher 合并足够。
-- **隔离/审计**：`experiment/prompt-v2/isolation/EXPERIMENT_ISOLATION_REPORT.md`、`EXPERIMENT_CURRENT_STATE_AUDIT.md`、`EXPERIMENT_INTEGRITY_REMEDIATION_REPORT.md`（v0.3 隔离契约缺口的历史披露）。
+- **隔离/审计**：`experiment/prompt-v2/isolation/EXPERIMENT_ISOLATION_REPORT.md`、`experiment/prompt-v2/EXPERIMENT_CURRENT_STATE_AUDIT.md`、`experiment/prompt-v2/EXPERIMENT_INTEGRITY_REMEDIATION_REPORT.md`（v0.3 隔离契约缺口的历史披露）。
 
 ### 2.3 数据集 / 快照 / 样本
 
