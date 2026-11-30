@@ -13,7 +13,7 @@
 
 # v0.4 变更摘要（2026-09-24）
 
-> **v0.5 阅读规则**：[ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md)、[ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) 承载本轮决定，状态以原文为准。既有 INV/章节编号保持不变。长期因果契约不当作 Phase 1 已成立；本期仅建事实链，见 [回执 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
+> **v0.5 阅读规则**：[ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md)、[ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) 承载本轮决定，状态以原文为准。既有 INV/章节编号保持不变。长期因果契约不当作 Phase 1 已成立；本期仅建事实链，见 [回执 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
 
 三层分开：Current Implementation 保留 workspace 账本与字段；Phase 1 Added Concepts 是证据关联、Episode/Effect/Outcome 和基础 Delivery；Future Target Model 才是 Owner Asset、正式不可变 Revision/Binding 与 Evaluation 学习闭环。UUID 不变，摘要不授予批准，新版本不自动替换 Activation。Observation、Evaluation、Owner Decision 分开；模型不创建正式版本、不扩大范围、不停用原则。
 

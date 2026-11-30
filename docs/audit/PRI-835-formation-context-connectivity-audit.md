@@ -63,7 +63,7 @@ PROBE_HARNESS           = D:\pd-probe-835\   (repo 外，符合隔离要求)
 
 **是。设计完整，且已实装过，然后被删除。**
 
-- **设计**：`docs/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md`（871 行，**在 origin/main 中**）。标题即「内化管道上下文工程：渐进式披露设计方案」，针对工单族 **PRI-511/512/513「信息共享池三层级」**。设计出三层信息架构（TL;DR / 结构化摘要 / 原始详情）+ ContextManifest 声明式需求 + PromptBudgetManager 硬预算 + CandidateLineage 跨级回溯 + 两阶段评估。
+- **设计**：`docs/archive/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md`（871 行，**在 origin/main 中**）。标题即「内化管道上下文工程：渐进式披露设计方案」，针对工单族 **PRI-511/512/513「信息共享池三层级」**。设计出三层信息架构（TL;DR / 结构化摘要 / 原始详情）+ ContextManifest 声明式需求 + PromptBudgetManager 硬预算 + CandidateLineage 跨级回溯 + 两阶段评估。
 - **实装**：`1ce9d825 / d83cb2bb`（PRI-634 PR A/B，2026-09-03 合并）把 Layer 2（CandidateLineage ancestry）接进真实 Agent 生产上下文路径，完成三层 fact-acquisition 通道合成。principles-core 8 个文件 +1860/−57 行。
 - **删除**：`0a8fa715`（PRI-819 R-06，2026-09-18）以「dormant 从未 graduation」为由，删除 `context-manifest(s).ts` / `context-resolution.ts` / `resolve-injection.ts` / `prompt-budget-manager.ts` / `candidate-lineage.ts` / `progressive-evaluator.ts` / `attach-summary-envelope.ts`，并把三个 flag 转为 `gone` 墓碑。
 
@@ -139,7 +139,7 @@ Artificer （产出 RuleCode）                            ← 拿到 pain linea
 
 > **关键区分**：PD 的 `lineage` 词汇在生产中主要指 **身份管道**（谁是谁的父），**不是内容管道**。`resolveLineageArtifactIds` 的注释是 "Resolve artifact IDs from predecessor tasks for **lineage tracking**"，返回 `{ ids, hasRejected }` 写进 `pi_artifacts.lineage_artifact_ids`。它不把任何前驱**内容**送进 prompt。
 
-## 2.3 三层架构的原始设计（`docs/superpowers/specs/2026-07-14-...-design.md`）
+## 2.3 三层架构的原始设计（`docs/archive/superpowers/specs/2026-07-14-...-design.md`）
 
 | 层 | 原设计内容 | 对应 flag | 现状 |
 |---|---|---|---|
@@ -525,8 +525,8 @@ git ls-remote origin refs/heads/main
 git grep -l -i -- "ContextManifest\|CandidateLineage\|PromptBudgetManager" origin/main -- 'packages/**/*.ts'
 
 # B3 共享信息平面设计文档（在 main 中）
-git cat-file -e origin/main:docs/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md
-git show origin/main:docs/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md | sed -n '123,200p'
+git cat-file -e origin/main:docs/archive/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md
+git show origin/main:docs/archive/superpowers/specs/2026-07-14-internalization-progressive-disclosure-design.md | sed -n '123,200p'
 
 # B4 R-06 退役的完整影响面
 git show --stat 0a8fa715

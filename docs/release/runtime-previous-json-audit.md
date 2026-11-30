@@ -24,7 +24,7 @@ PRI-920 拓扑审计（R-4）发现：install-layout 声明了 `previousRecordPa
 | `packages/create-principles-disciple/src/update/transaction-journal.ts` | 380-470 | 纯函数消费者 | `recoverUnfinishedTransaction` 以 `previousRecord` 为入参（非文件耦合） |
 | `packages/create-principles-disciple/tests/bdd/update-system.steps.ts` | 132, 333 | test writer+reader | fixture 用 `copyFileSync(active→previous)` **手工制造**前置态，驱动 `old_confirmed` 场景 |
 | `packages/create-principles-disciple/tests/helpers/shadow-release-fixture.ts` | 206 | test writer | `writeActiveRecord(paths.previousRecordPath, …)` |
-| `docs/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md` | 122, 130 | 文档 | layout 清单列出 previous.json；retention 政策"current + one previous" |
+| `docs/archive/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md` | 122, 130 | 文档 | layout 清单列出 previous.json；retention 政策"current + one previous" |
 | `docs/release/runtime-topology-audit.md` | 55, 103, 139 | 文档 | PRI-920 已标注"有 reader 无 writer → 幽灵槽位"（R-4，本票前传） |
 
 **Production writer: NONE FOUND。**

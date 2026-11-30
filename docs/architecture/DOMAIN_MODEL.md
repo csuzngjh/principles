@@ -12,7 +12,7 @@
 
 Effect 是观察，Evaluation 是解释，Owner Decision 是治理。自述不等于 Runtime 执行。Candidate 仍是提案，不自动成为正式 Revision。目标生命周期分别为 Principle 在用/退役、Revision 内容不可变而授权可撤销、Binding 配置有历史、Activation 启用/暂停/结束。新版本不自动替换旧 Activation。
 
-本节不改写旧字段，也不证明后文当前/历史模型已经逐项重新验收。新增语义遵守 LOCKED-ONTOLOGY 原有评审要求。实施规格见 [回执 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
+本节不改写旧字段，也不证明后文当前/历史模型已经逐项重新验收。新增语义遵守 LOCKED-ONTOLOGY 原有评审要求。实施规格见 [回执 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
 
 > **状态**: LOCKED-ONTOLOGY（强制执行）
 > **最后更新**: 2026-05-23（与 ADR-0005 / ADR-0006 / ADR-0007 / ADR-0012 对齐）

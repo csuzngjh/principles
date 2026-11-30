@@ -142,7 +142,7 @@ create-principles-disciple─▶ @principles/install-layout（^0.2.0）
 | 7 | 安装态 `~/.pd/active.json`（productVersion/releaseId/generation） | 本机 1.74.1（据 audit） | installer 提交点（`installer.ts:305`→`transaction-journal.ts:289` `writeActiveRecord`，journal-first） | `ReleaseManager.check/apply`（`release-manager.ts:229,376`） |
 | 8 | 签名渠道元数据 `channels/<channel>.json`、`releases/<id>/metadata.json`（gh-pages） | — | `publish-release-metadata.mjs`（`release-metadata.yml:555`，需 `PD_RELEASE_SIGNING_KEY`） | `ReleaseManager.check()`（`release-manager.ts:523`，TUF 验签） |
 
-**架构规则（有据）**：组件包版本明确**不得**充当产品版本。`docs/adr/0023-pd-installation-architecture-decisions.md`：组件 package.json version 是"发布过程的输入，不得充当产品版本"；更新系统设计文档：`"a release never borrows its product version from an npm package's latest"`（`docs/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md`）。
+**架构规则（有据）**：组件包版本明确**不得**充当产品版本。`docs/adr/0023-pd-installation-architecture-decisions.md`：组件 package.json version 是"发布过程的输入，不得充当产品版本"；更新系统设计文档：`"a release never borrows its product version from an npm package's latest"`（`docs/archive/superpowers/specs/2026-08-25-commercial-grade-update-system-design.md`）。
 
 **已知漂移（事实记录在案）**：`docs/audit/update-chain-expert-brief-20260919.md` §3.4"版本号四张皮"——active.json 1.74.1 / main 根 manifest 1.76.1 / npm `principles-disciple` 2.0.0（9/19 由 push 自动列车经 major 发布）/ npm installer 线另有 1.143.2、1.284.20 等；遗留单 PRI-849"版本权威统一"未闭环。
 

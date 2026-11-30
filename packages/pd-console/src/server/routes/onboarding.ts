@@ -1,7 +1,7 @@
 /**
  * Onboarding route - POST /api/onboarding/run-demo
  *
- * Spec: docs/superpowers/specs/2026-06-30-new-user-onboarding-design.md 6.3 change 5
+ * Spec: docs/archive/superpowers/specs/2026-06-30-new-user-onboarding-design.md 6.3 change 5
  *
  * Spawns `pd demo story-a --workspace <path> --json` as a subprocess, waits for
  * it to complete, validates the JSON stdout, and returns 200 with the demo
