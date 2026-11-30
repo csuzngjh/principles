@@ -1,5 +1,14 @@
 # create-principles-disciple
 
+## 1.157.6
+
+### Patch Changes
+
+- 5f4952c: Update archived documentation references embedded in source comments, test fixtures, feature-flag descriptions, and operator-facing next-action text after legacy specs and fix reports moved under docs/archive.
+- b1b59eb: Reconcile the console release lock for the lucide-react dependency bump: the self-contained installer payload now resolves lucide-react 1.84.x (satisfying ^1.82.0) instead of the stale 1.78.0 entry that broke release staging.
+- 0906c31: Keep malformed direct-path fallbacks reachable and align recovery composition probes with conservative history-completeness facts.
+- 75f7541: Improve installation status clarity, Pain authorization visibility, and read-only service execution observability while preserving existing safety gates and runtime behavior.
+
 ## 1.157.5
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # principles-disciple
 
+## 4.6.2
+
+### Patch Changes
+
+- 5f4952c: Update archived documentation references embedded in source comments, test fixtures, feature-flag descriptions, and operator-facing next-action text after legacy specs and fix reports moved under docs/archive.
+- 0906c31: Keep malformed direct-path fallbacks reachable and align recovery composition probes with conservative history-completeness facts.
+
 ## 4.6.1
 
 ### Patch Changes
