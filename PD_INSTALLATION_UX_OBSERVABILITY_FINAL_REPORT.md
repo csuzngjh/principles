@@ -60,6 +60,8 @@
 - `packages/create-principles-disciple/tests/install-output-ux.test.ts`（新增）
 - `packages/create-principles-disciple/tests/install-summary.test.ts`
 - `packages/create-principles-disciple/tests/service-host-provisioning.test.ts`
+- `packages/create-principles-disciple/tests/smoke-packaged-install.test.ts`（redirected-Codex 工作区证据断言）
+- `packages/principles-core/src/host/host-installer.ts`（HostInstallResult 增加可选 actual `workspaceDir` 证据）
 
 ### P3 — 后台执行观测
 
@@ -67,7 +69,8 @@
 - `packages/pd-cli/src/services/service-host/status/execution-observability.ts`（新增）
 - `packages/pd-cli/src/services/service-host/scheduler/service-status.ts`
 - `packages/pd-cli/src/services/service-host/index.ts`
-- `packages/pd-cli/src/services/service-host/managed-run.ts`（admission 语义修正，不改变调度/执行策略）
+- `packages/pd-cli/src/services/service-host/managed-run.ts`（admission/健康分类修正，不改变调度/执行策略）
+- `packages/pd-cli/src/commands/service-run-once.ts`（退出码复用同一健康分类）
 - `packages/pd-cli/src/commands/service-lifecycle.ts`
 - `packages/pd-cli/tests/services/service-host/execution-observability.test.ts`（新增）
 - `packages/pd-cli/tests/services/service-host/service-status-observability.test.ts`（新增）
@@ -100,19 +103,20 @@
 安装成功且结果 runtime-usable 时，JSON 新增向后兼容字段：
 
 - `hostInstalls`：按宿主投射已有安装/手动动作证据；`host=none` 为 `[]`，不伪造宿主接入。
-- `hostBinding`：仅 `host=none` 时出现的显式非绑定证据（`state=no_host_selected`、`bound=false`、workspace、真实 installer 下一步），让机器消费者不必把空数组解释为“证据缺失”。
+- `hostBinding`：仅 `host=none` 时出现的显式“本次未选择新宿主”证据（`state=no_new_host_selected`）。它不再把 host 选择误当作 workspace 绑定状态：没有实际 binding 证据时 `bound=null`；只有同次 refresh 成功且 refresh 结果带有该 workspace 的实际 target 证据时才报告 `bound=true`。
 - `hostRefreshInstalls`：升级导致 sibling host binding 需要刷新时，逐 host 投射 refresh 成功/失败证据；不再要求机器消费者解析人类 `hostSummary` 文案。该字段是证据补全，不改变既有 refresh best-effort 策略。
 - `painAutomation`：workspace-scoped 三开关投影：
   - Signal Collection（registry default ON）
   - Automatic Pain Submission（registry default OFF）
   - Internalization Auto Consumer（registry default ON）
+- `painAutomationByWorkspace`：当多个实际 host workspace 不同时分别投影，避免把 operator workspace 的授权误贴到 redirected Codex workspace。
 
 失败、未提交或不可 runtime-use 的安装不输出这些“可用安装”投影，避免把失败伪装为成功。
 
 人类可读输出现在明确说明：
 
-- hostless 安装已安装 PD core，但未接入宿主；
-- workspace 等待 host binding；
+- hostless 安装已安装 PD core，本次未选择/安装新的宿主适配器；
+- 如果该 workspace 没有历史绑定，则处于等待 host binding；文本不再把“本次未选宿主”伪造成“已验证无绑定”；
 - 下一步只能通过真实支持的 installer `--host openclaw|codex|workbuddy` 路径绑定；
 - 三个 Pain/内部化能力互相独立；
 - Automatic Pain Submission 默认 OFF 时，观察不等于 Pain 提交，也不会创建 Diagnostician task；
@@ -152,7 +156,7 @@ OpenClaw readiness failure 现在保留具体失败检查项，例如 `declarati
 - per-runner duration stats；
 - slowest runner witness。
 
-缺失、损坏或不可读的 `state.db` 会 truthful degraded/unavailable；不会伪造为健康零值。缺失 DB 不创建文件，也不算 witness failure；损坏/不可读只 degrade 对应 workspace 子句，不让整个 status 读取失败。评审后另补充：`pd service status` 的 `lastRun.managed` 现在投射最近一次 service cycle 的 per-workspace admission/skipReason/skipNextAction（不复制 execution payload）；managed-run 中 budget exhausted、adapter throw before structured result、no supporting adapter 三类未真正执行 Worker 的记录从 `executed` 修正为 `skipped`。exact readiness 也改为读取该 workspace 的实际 enabledChannels，而不是硬编码默认通道集合；六个 runner 范围外的 suppressed 诊断不再混入 in-scope `suppressedCount`；latest run failed/refused 时 status `nextAction` 指向该 run 的恢复动作，而不是泛化“状态一致”；所有 observability 异常原因使用封闭分类，不透传 SQLite/read-model 原始错误文本（避免 task/run/pain id 泄漏）。
+缺失、损坏或不可读的 `state.db` 会 truthful degraded/unavailable；不会伪造为健康零值。缺失 DB 只在真实 ENOENT/ENOTDIR 时报告 `state_db_missing`，不创建文件，也不算 witness failure；EACCES/EPERM/非文件路径报告 `state_db_unreadable` 并进入 degraded witness；损坏/不可读只 degrade 对应 workspace 子句，不让整个 status 读取失败。评审后另补充：`pd service status` 的 `lastRun.managed` 现在投射最近一次 service cycle 的 per-workspace admission/skipReason/skipNextAction（不复制 execution payload）；managed-run 中 budget exhausted、adapter throw before structured result、no supporting adapter 三类未真正执行 Worker 的记录从 `executed` 修正为 `skipped`。exact readiness 也改为读取该 workspace 的实际 enabledChannels，而不是硬编码默认通道集合；六个 runner 范围外的 suppressed 诊断不再混入 in-scope `suppressedCount`；latest run failed/refused 时 status `nextAction` 指向该 run 的恢复动作，而不是泛化“状态一致”；所有 observability 异常原因使用封闭分类，不透传 SQLite/read-model 原始错误文本（避免 task/run/pain id 泄漏）。`admission=skipped` 不再是统一非故障：`workspace_timeout_budget_exhausted`、adapter throw before structured result、discovery admission failure 和 invalid host binding 都会使真实命令处理器 exit 1 并进入恢复摘要；正常 `waiting_for_host_binding` 与 by-design `workspace_not_service_host_owned` 仍 exit 0。
 
 ## 4. 修改前后的安装体验对比
 
@@ -168,8 +172,8 @@ OpenClaw readiness failure 现在保留具体失败检查项，例如 `declarati
 hostless 成功安装会明确表达：
 
 - PD core installed；
-- no host adapter selected/installed；
-- workspace waiting for host binding；
+- 本次未选择/安装新的宿主适配器；
+- 如果没有历史绑定，workspace waiting for host binding；
 - 下一步运行 installer 并显式选择真实宿主。
 
 JSON 示例语义：
@@ -179,8 +183,8 @@ JSON 示例语义：
   "hostInstalls": [],
   "hostBinding": {
     "hostAdapter": "none",
-    "state": "no_host_selected",
-    "bound": false
+    "state": "no_new_host_selected",
+    "bound": null
   },
   "painAutomation": {
     "scope": "workspace",
@@ -227,23 +231,25 @@ runs(24h):  attempted=0 succeeded=0 failed=0 active=0
 
 已通过：
 
-- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 62 passed，3 skipped。
+- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 67 passed，3 skipped；其中 `install-output-ux` 16 passed，覆盖 runtime full-config validation rejected/valid/unavailable、divergent workspace projection、host=none binding evidence。
 - create installer 相关回归：51 passed（由 P2 实现代理执行）。
-- `packages/pd-cli` service-host/observability focused tests：48 passed（`execution-observability`、`service-status-observability`、`service-status-compose`、`managed-run`）。
+- `packages/pd-cli` service-host/observability focused tests：50 passed（`execution-observability` 22、`managed-run` 15、`service-status-observability` 5、`service-status-compose` 8）。
+- `service-command` 真实命令处理器内新增的 hostless-waiting exit 0 与 service-owned admission failure exit 1 回归均通过；该文件内既有的 built-CLI subprocess 用例在本 WSL `/mnt/d` 环境中超时，不能作为本地负证据，CI Linux `Test pd-cli` 仍是端到端仲裁。
 - `packages/principles-core` installer config parity：5 passed（包含 Pain 三开关默认值 drift guard）。
 - `packages/host-runtime` full-chain scope tests：3 passed。
 - 既有 sibling fairness suite：7 passed（Phase 1 验证）。
 - `queue-actionability`：7 passed（Phase 1 验证）。
 - `pd-console agent-metadata`：17 passed（Phase 1 验证）。
 - `npx tsc --noEmit`：`principles-core`、`create-principles-disciple`、`pd-cli` 在评审修复后通过；`pd-console`、`host-runtime` 的最终相关变更均在此前 typecheck 通过时已经存在。
-- `packages/create-principles-disciple` build 通过（P2 实现代理验证）。
-- `packages/pd-cli` build 通过，dist hygiene 检查通过。
-- `git diff --check` 在评审修复前通过；最终交付前复跑。
+- `packages/create-principles-disciple` build 通过；`packages/pd-cli` build 通过且 dist hygiene PASS。
+- targeted ESLint（本轮回撤/新增触及的 create 与 pd-cli 文件）：0 errors；仅有既有的 `in`-operator warning，无新增 error。CodeQL 报告的 config stat/read race 已改为单 fd open+fstat+read。
+- `git diff --check`：PASS。
+- readiness 性能实测：2000 个有效 pending tasks（无依赖）snapshot 约 12.5ms；2000 个链式单依赖 tasks 约 57.7ms。该测量支持保留 exact/unbounded read model，同时在输出 notes 明确上限语义。
 - 真实 CLI smoke：`service status --json` exit 0 且 stdout 可 JSON parse；human smoke 展示 readiness/queue/run 行。
 
 P1 新 full-chain scope 测试还做过双向 mutation 验证：always-full-chain 使 explicit-off 测试变红；always-dreamer-only 使 default/sparse-config 测试变红。
 
-`npm run error:context -- --base origin/main` 已运行。HIGH hits：EP-03、EP-02、EP-04、EP-06、EP-14、EP-12、EP-09、EP-05、EP-11、EP-07。处置要点：生产入口由 built CLI smoke 与 composer/provisioning 集成测试覆盖；JSON 契约保持 additive 且人类输出与 JSON 语义一致；新增用户字符串走 `t()` 且中英 key 对齐；create/pd-cli build 与 dist hygiene 通过；installer 写宿主路径由既有 sandboxed provisioning/host tests 覆盖；负控覆盖 malformed config、missing/corrupt state.db、explicit false override、non-supporting adapter、manual/failed host result。仍未完全机械化的是完整 built-CLI + seeded workspace 的 CI 级 contract test，已列为未完成事项。
+`npm run error:context -- --base origin/main` 已在最终 diff 上复跑。HIGH hits 包括 EP-12、EP-05、EP-07、EP-11、EP-01、EP-08（以及此前已 reconciled 的 EP-02/03/04/06/09/14）。本轮新增处置：runtime-features probe 使用 argv/no-shell、`windowsHide:true`、10s bounded timeout，不输出 config 内容；JSON.parse 后只读取封闭 status/source 见证，未验证字段一律 unavailable；config 读取改为单 fd open/fstat/read，消除 stat(path)→read(path) race； observability 错误仍使用封闭分类，不透传第三方原文；新增用户字符串均有中英 locale key；host 写入仍由 sandboxed HOME/PD_EXPERIMENT_ROOT 测试和 packaged smoke 覆盖。仍未完全机械化的是完整 built-CLI + seeded workspace 的 CI 级 contract test，已列为未完成事项。
 
 ## 8. 未完成事项及原因
 
@@ -251,7 +257,7 @@ P1 新 full-chain scope 测试还做过双向 mutation 验证：always-full-chai
 2. **没有真实 OS scheduler 注册/启用。** 为避免修改真实机器调度器，只做了 injected temp-home CLI smoke 和单元/集成测试。
 3. **runner-level per-cycle skip 计数仍不能从 `runs` 表还原。** 本次已投射 service-cycle admission skip 证据，但 runner 内部 skip 事件仍无跨宿主统一持久化事实；不能伪造任务级 skip 总数。
 4. **Console 页面未新增独立观测页。** 按最小变更原则复用 `pd service status`；Console 已可读取同一 service-status 契约，但专门 UI polish 不属于本次最小交付。
-5. **installer Pain projection 仍是本地镜像，但已有 drift guard。** 因 installer 不能 runtime-depend on `@principles/core`，镜像保留；新增 core-side parity test 将三个默认值钉到 registry。
+5. **installer Pain projection 仍保留一个小的本地取值投影，但不再把它当作完整验证权威。** installer 包仍不能 runtime-depend on core；安装输出现在通过刚安装的 `pd runtime features --json` 做只读 full-config validation witness。整份配置被 runtime 拒绝或 witness 不可用时，三开关全部 unknown/unavailable；只有 witness 接受完整配置后才使用本地投影提取展示值。core-side parity test 仍钉住三个 registry 默认值。
 6. **sibling-host refresh failure 的 aggregate success 语义未在本任务重定义。** 本次把 refresh 结果补成 typed `hostRefreshInstalls` 证据，但是否应让 refresh failure 改变 overall `success` 属于既有安装事务语义决策，需单独评估兼容性；本任务没有静默隐藏该失败。
 7. **copy/paste 命令的跨平台 shell quoting 仍是遗留硬化项。** 现有 installer 输出大量使用双引号包路径；本次没有建立统一 platform-aware shell quoting helper。普通路径可正常工作，但含 shell 元字符的路径在手工复制到 shell 时仍需用户谨慎；这不是自动执行路径，installer 本身不会 eval 这些字符串。
 8. **full-chain 生产路径测试证明 philosopher 被纳入扫描，但未构造到 terminal rollout_reviewer 的完整长链。** 代码语义审查确认六 runner 范围；终端长链仍建议作为后续更强集成测试。
@@ -294,8 +300,8 @@ P1 新 full-chain scope 测试还做过双向 mutation 验证：always-full-chai
 
 ### 剩余风险
 
-- installer 三开关默认值镜像仍有长期维护风险，但现有 core-side parity test 会在 drift 时失败；runtime registry 仍是权威。
-- exact readiness 需要读取 queue read model；在极端锁竞争或 DB 异常下会 truthful unavailable，但不会伪造 ready。
+- installer 三开关展示仍依赖 runtime-features CLI witness 可用；witness 缺失/超时/输出不可解析时状态 truthful unknown，而不是错误 ON/OFF。core-side parity test 继续防止默认值 drift。
+- exact readiness 需要读取 queue read model；在极端锁竞争或 DB 异常下会 truthful unavailable，但不会伪造 ready。实测 2000 个有效 pending tasks（无依赖）snapshot 约 12.5ms；2000 个链式单依赖 tasks 约 57.7ms。该扫描仍为 exact/unbounded，并已在输出 notes 中明确；当前测量未证明需要静默截断，截断反而会破坏 exactness。
 - 24h run metrics 受 run sample limit 限制；达到上限时输出明确 lower-bound/cap 标记。
 - 真实 OpenClaw/Codex/WorkBuddy 生产组合仍需真实环境验收；文档和测试通过不等于生产验收完成。
 

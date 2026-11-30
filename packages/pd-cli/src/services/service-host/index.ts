@@ -121,7 +121,10 @@ export {
 } from './workspace-dispatch.js';
 export {
   DEFAULT_MANAGED_WORKSPACE_TIMEOUT_MS,
+  classifyManagedExecutionHealth,
+  isManagedExecutionFailure,
   runServiceManagedOnce,
+  type ManagedExecutionHealth,
   type ManagedRunOptions,
   type ManagedRunProbes,
   type ManagedRunResult,

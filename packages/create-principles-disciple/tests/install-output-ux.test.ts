@@ -80,10 +80,11 @@ describe('toInstallJsonOutput installation UX projections', () => {
     });
     expect(roundTripped.hostBinding).toMatchObject({
       hostAdapter: 'none',
-      state: 'no_host_selected',
-      bound: false,
+      state: 'no_new_host_selected',
+      bound: null,
       workspaceDir,
     });
+    expect((roundTripped.hostBinding as { evidence: string }).evidence).toContain('no workspace binding state was inferred');
     expect((roundTripped.hostBinding as { nextAction: string }).nextAction).toContain('npx create-principles-disciple install --host openclaw');
     expect(roundTripped.postInstall).toBeDefined();
 
@@ -181,6 +182,69 @@ describe('toInstallJsonOutput installation UX projections', () => {
     expect(projection.internalizationAutoConsumer).toMatchObject({ enabled: true, source: 'registry_default' });
   });
 
+  it('does not report a locally valid Pain slice as effective when installed-runtime full validation rejects the config', () => {
+    const workspaceDir = tempWorkspace();
+    writeFreshConfig(workspaceDir, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: true };
+    });
+    const home = tempWorkspace();
+    const cliDir = path.join(home, '.pd', 'runtime', 'pd-cli', 'dist');
+    fs.mkdirSync(cliDir, { recursive: true });
+    fs.writeFileSync(path.join(cliDir, 'index.js'), 'process.stdout.write(JSON.stringify({status:"failed",source:"malformed",features:[]}));\n', 'utf8');
+    const originalHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const projection = projectPainAutomation(workspaceDir, { validateWithInstalledRuntime: true });
+      expect(projection.configStatus).toBe('malformed');
+      expect(projection.automaticPainSubmission).toMatchObject({ enabled: null, source: 'unavailable' });
+      expect(projection.signalCollection).toMatchObject({ enabled: null, source: 'unavailable' });
+      expect(projection.notes.join('\n')).toContain('full config validation rejected');
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+    }
+  });
+
+  it('uses the local workspace values only after the installed-runtime witness validates the whole config', () => {
+    const workspaceDir = tempWorkspace();
+    writeFreshConfig(workspaceDir, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: true };
+    });
+    const home = tempWorkspace();
+    const cliDir = path.join(home, '.pd', 'runtime', 'pd-cli', 'dist');
+    fs.mkdirSync(cliDir, { recursive: true });
+    fs.writeFileSync(path.join(cliDir, 'index.js'), 'process.stdout.write(JSON.stringify({status:"ok",source:"user_config",features:[]}));\n', 'utf8');
+    const originalHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const projection = projectPainAutomation(workspaceDir, { validateWithInstalledRuntime: true });
+      expect(projection.configStatus).toBe('read');
+      expect(projection.automaticPainSubmission).toMatchObject({ enabled: true, source: 'workspace_override' });
+      expect(projection.notes.join('\n')).toContain('full config validation accepted');
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+    }
+  });
+
+  it('marks runtime validation as unavailable rather than trusting the local slice when the installed CLI witness cannot be read', () => {
+    const workspaceDir = tempWorkspace();
+    writeFreshConfig(workspaceDir, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: true };
+    });
+    const home = tempWorkspace();
+    const originalHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const projection = projectPainAutomation(workspaceDir, { validateWithInstalledRuntime: true });
+      expect(projection.configStatus).toBe('validation_unavailable');
+      expect(projection.automaticPainSubmission).toMatchObject({ enabled: null, source: 'unavailable' });
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+    }
+  });
+
   it('projects host facts exactly, deduplicates manual actions, and never upgrades manual/failure results to success', () => {
     const workspaceDir = tempWorkspace();
     writeFreshConfig(workspaceDir);
@@ -269,6 +333,50 @@ describe('toInstallJsonOutput installation UX projections', () => {
     })]);
   });
 
+  it('separates no-new-host selection from binding state and reports positive binding only from refresh evidence', () => {
+    const workspaceDir = tempWorkspace();
+    writeFreshConfig(workspaceDir);
+    const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {
+      hostAdapter: 'none',
+      hostResults: [],
+      hostRefreshResults: [{
+        success: true,
+        hostId: 'openclaw',
+        workspaceDir,
+        configAction: 'updated',
+        nextAction: 'verify existing binding',
+      }],
+    }), { operatorWorkspaceDir: workspaceDir });
+
+    expect(output.hostBinding).toMatchObject({
+      state: 'no_new_host_selected',
+      bound: true,
+      workspaceDir,
+    });
+    expect((output.hostBinding as { evidence: string }).evidence).toContain('pre-existing host binding');
+  });
+
+  it('projects Pain authorization separately for divergent actual host workspaces instead of reusing the operator directory', () => {
+    const workspaceDir = tempWorkspace();
+    const codexWorkspace = tempWorkspace();
+    writeFreshConfig(workspaceDir);
+    writeFreshConfig(codexWorkspace, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: true };
+    });
+    const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {
+      hostAdapter: 'all',
+      hostResults: [
+        { success: true, hostId: 'openclaw', workspaceDir, configAction: 'updated', nextAction: 'verify' },
+        { success: true, hostId: 'codex', workspaceDir: codexWorkspace, configAction: 'updated', nextAction: 'verify' },
+      ],
+    }), { operatorWorkspaceDir: workspaceDir });
+
+    const byWorkspace = output.painAutomationByWorkspace as PainAutomationProjection[];
+    expect(byWorkspace).toHaveLength(2);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(false);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === codexWorkspace)?.automaticPainSubmission.enabled).toBe(true);
+  });
+
   it('omits the additive runtime-use projections when the install is not committed/runtime-usable', () => {
     const workspaceDir = tempWorkspace();
     const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {
@@ -306,7 +414,7 @@ describe('human install output projections', () => {
     const text = formatHostNoneInstallLines(workspaceDir).join('\n');
 
     expect(text).toContain('PD core installed');
-    expect(text).toContain('No host adapter was selected or installed');
+    expect(text).toContain('No new host adapter was selected or installed in this run');
     expect(text).toContain('waiting for host binding');
     expect(text).toContain(`npx create-principles-disciple install --host openclaw --workspace "${workspaceDir}"`);
     expect(text).toContain('--host codex / --host workbuddy');

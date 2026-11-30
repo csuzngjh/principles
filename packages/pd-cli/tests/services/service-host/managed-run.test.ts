@@ -323,7 +323,7 @@ describe('ownership admission matrix (task §4)', () => {
     // The summary must name BOTH classes; a waiting workspace is not an excuse
     // to stop reporting a real failure.
     expect(result.status.nextAction).toContain('waiting for a host binding');
-    expect(result.status.nextAction).toContain('unhealthy workspace execution');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
   });
 });
 
@@ -497,6 +497,7 @@ describe('status contract + progress projection', () => {
     expect(failedRecord?.skipReason).toContain('<redacted>');
     expect((failedRecord?.skipReason ?? '').length).toBeLessThan(220);
     expect(failedRecord?.workspaceState).toBe('failed');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
     const healthy = result.executions.find((e) => e.workspaceState === 'completed');
     expect(healthy, 'the OTHER workspace still completed (FR-07)').toBeDefined();
   });

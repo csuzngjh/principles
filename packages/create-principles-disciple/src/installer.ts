@@ -6221,7 +6221,17 @@ export async function runHostInstallers(
         ? { ...ctx, workspaceDir: overrides.codexWorkspaceDir }
         : ctx;
       const result = await installer.install(installerCtx);
-      results.push(result);
+      // OpenClaw uses the context workspace directly; Codex may have been
+      // redirected by materialization. Record that actual target instead of
+      // forcing the CLI summary to rediscover it. WorkBuddy owns a separate
+      // governance workspace resolution and is not blindly annotated here.
+      const contextWorkspace = installer.hostId === 'openclaw' || installer.hostId === 'codex'
+        ? installerCtx.workspaceDir
+        : undefined;
+      results.push({
+        ...result,
+        ...(result.workspaceDir === undefined && contextWorkspace !== undefined ? { workspaceDir: contextWorkspace } : {}),
+      });
     } catch (err) {
       // rc-9: never silently swallow — record as failure with reason.
       results.push({

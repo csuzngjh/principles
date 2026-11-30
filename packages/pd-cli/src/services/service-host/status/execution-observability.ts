@@ -282,6 +282,8 @@ function summarizeDurations(samples: readonly number[]): ExecutionObservabilityD
 
 const OBSERVABILITY_NOTES: readonly string[] = [
   'statusPendingCount is a status witness, not proof a task is dependency-ready or otherwise actionable; queue.readiness is the exact actionable-readiness witness when available.',
+  'queue.readiness describes eligibility inside the internalization queue only; it does not prove the next background cycle will scan or dispatch those kinds because consumer feature flags, host binding, ownership admission and scheduler state are separate witnesses.',
+  'exact readiness reuses the production queue read model; its candidate scan is currently unbounded by design (exactness), while run samples/leased/retry scans in this section are explicitly capped.',
   'retry_wait rows are recovering after transient failures (backoff evidence), not failures.',
   'leased rows are in-flight or stale lease witnesses, not successful executions.',
   'an empty queue is an empty queue — zero counts here were really read from state.db; they are not a backlog and not a fabrication.',
@@ -459,24 +461,44 @@ export interface ReadExecutionObservabilityOptions {
   readonly runSampleLimit?: number;
 }
 
-function unavailable(
-  reason: WorkspaceExecutionObservabilityUnavailable['reason'],
-  detail: string,
-  nextAction: string,
-  nowMs: number,
-): WorkspaceExecutionObservabilityUnavailable {
+function unavailable(input: {
+  readonly reason: WorkspaceExecutionObservabilityUnavailable['reason'];
+  readonly detail: string;
+  readonly nextAction: string;
+  readonly nowMs: number;
+}): WorkspaceExecutionObservabilityUnavailable {
   return {
     state: 'unavailable',
     scope: 'internalization_runner_tasks',
-    reason,
-    detail: bounded(detail, 200),
-    nextAction,
-    generatedAt: new Date(nowMs).toISOString(),
+    reason: input.reason,
+    detail: bounded(input.detail, 200),
+    nextAction: input.nextAction,
+    generatedAt: new Date(input.nowMs).toISOString(),
   };
 }
 
 function isCorruptionMessage(message: string): boolean {
   return /not a database|database disk image is malformed|database is corrupt/i.test(message);
+}
+
+export type StateDbPresence = 'present' | 'missing' | 'unreadable' | 'not_file';
+
+/**
+ * Presence inspection that preserves filesystem failure semantics. `existsSync`
+ * folds EACCES/EPERM into false, which would falsely turn an unreadable store
+ * into "no persisted facts"; this probe only reports `missing` for genuine
+ * ENOENT/ENOTDIR and keeps permission/I-O failures observable.
+ */
+export function inspectStateDbPresence(
+  dbPath: string,
+  statLike: (candidate: string) => { isFile(): boolean } = (candidate) => fs.statSync(candidate),
+): StateDbPresence {
+  try {
+    return statLike(dbPath).isFile() ? 'present' : 'not_file';
+  } catch (error) {
+    const { code } = error as { readonly code?: unknown };
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable';
+  }
 }
 
 /**
@@ -557,15 +579,26 @@ export async function readWorkspaceExecutionObservability(
   const runSampleLimit = options?.runSampleLimit ?? EXECUTION_OBSERVABILITY_RUN_SAMPLE_LIMIT;
 
   const dbPath = resolveStateDbPath(workspaceDir);
-  if (!fs.existsSync(dbPath)) {
+  const presence = inspectStateDbPresence(dbPath);
+  if (presence === 'missing') {
     // Absence is not corruption and not a fake zero: no runtime facts were
     // ever persisted here, and this reader must not create the file.
-    return unavailable(
-      'state_db_missing',
-      `no state.db at ${bounded(dbPath, 120)} — no persisted runtime facts exist for this workspace`,
-      'No tasks or runs were ever persisted here. Once background execution (pd service run-once / worker) processes work in this workspace, state.db appears and this section fills in.',
+    return unavailable({
+      reason: 'state_db_missing',
+      detail: `no state.db at ${bounded(dbPath, 120)} — no persisted runtime facts exist for this workspace`,
+      nextAction: 'No tasks or runs were ever persisted here. Once background execution (pd service run-once / worker) processes work in this workspace, state.db appears and this section fills in.',
       nowMs,
-    );
+    });
+  }
+  if (presence === 'unreadable' || presence === 'not_file') {
+    return unavailable({
+      reason: 'state_db_unreadable',
+      detail: presence === 'not_file'
+        ? 'state.db path exists but is not a regular file.'
+        : 'state.db existence could not be verified because the workspace state path is unreadable.',
+      nextAction: 'Inspect .pd/state.db and its parent directory permissions. This is an unreadable witness, not proof that no tasks or runs were ever persisted; background execution is unaffected by this read failure.',
+      nowMs,
+    });
   }
 
   let connection: SqliteConnection | null = null;
@@ -612,14 +645,14 @@ export async function readWorkspaceExecutionObservability(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const reason = isCorruptionMessage(message) ? 'state_db_corrupt' : 'state_db_unreadable';
-    return unavailable(
+    return unavailable({
       reason,
-      reason === 'state_db_corrupt'
+      detail: reason === 'state_db_corrupt'
         ? 'state.db exists but SQLite reported database corruption or an invalid database format.'
         : 'state.db exists but could not be opened or read within the bounded readonly attempt.',
-      'Inspect .pd/state.db in this workspace (permissions, corruption, a process holding an exclusive lock). Background execution is unaffected by this read failure; other workspaces are still reported.',
+      nextAction: 'Inspect .pd/state.db in this workspace (permissions, corruption, a process holding an exclusive lock). Background execution is unaffected by this read failure; other workspaces are still reported.',
       nowMs,
-    );
+    });
   } finally {
     if (connection !== null) {
       try {

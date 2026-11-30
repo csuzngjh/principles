@@ -307,6 +307,38 @@ function persistPreLockRefusalStatus(args: {
   return writeServiceRunStatus(args.identity.pdHome, status);
 }
 
+export type ManagedExecutionHealth =
+  | 'successful'
+  | 'waiting_for_host_binding'
+  | 'not_managed_skip'
+  | 'failed';
+
+/**
+ * Shared outcome classification for managed-run status, operator recovery
+ * text and the run-once exit code. `admission` only says whether a worker
+ * adapter was entered; it is NOT a health verdict. In particular, timeout
+ * budget exhaustion and adapter throws are truthful skips of that adapter
+ * attempt but failed dispatches, while unmanaged workspaces are by-design
+ * non-executions and a hostless service-owned workspace is a normal waiting
+ * state.
+ */
+export function classifyManagedExecutionHealth(record: ManagedExecutionRecord): ManagedExecutionHealth {
+  if (record.workspaceState === 'waiting_for_host_binding') return 'waiting_for_host_binding';
+  if (record.admission === 'executed') {
+    return record.workspaceState === 'completed' || record.workspaceState === 'paused'
+      ? 'successful'
+      : 'failed';
+  }
+  if (record.skipReason !== undefined && record.skipReason.startsWith('workspace_not_service_host_owned:')) {
+    return 'not_managed_skip';
+  }
+  return 'failed';
+}
+
+export function isManagedExecutionFailure(record: ManagedExecutionRecord): boolean {
+  return classifyManagedExecutionHealth(record) === 'failed';
+}
+
 function managedNextAction(executions: readonly ManagedExecutionRecord[], empty: boolean): string {
   if (empty) {
     return 'No workspace is currently owned by the Service Host (service_host_owned). This is a legal empty managed run — no Worker started and nothing was consumed. Provision workspaces with the PD installer; unprovisioned workspaces simply do not consume.';
@@ -327,9 +359,9 @@ function managedNextAction(executions: readonly ManagedExecutionRecord[], empty:
   if (notAuthorized.length > 0) {
     parts.push(`Refused ${notAuthorized.length} service_host_owned workspace(s) whose discovery verdict is not authorized (${notAuthorized.map((e) => e.skipReason).join('; ')}). Fix the workspace registration/on-disk state before the next cycle; other workspaces were unaffected.`);
   }
-  const unhealthy = executions.filter((e) => e.admission === 'executed' && (e.workspaceState === 'failed' || e.workspaceState === 'degraded' || e.workspaceState === 'unavailable'));
+  const unhealthy = executions.filter(isManagedExecutionFailure);
   if (unhealthy.length > 0) {
-    parts.push(`${unhealthy.length} unhealthy workspace execution(s); inspect each execution's reason and nextAction. Pending tasks are not lost — the next trigger retries from persisted task/lease state.`);
+    parts.push(`${unhealthy.length} failed workspace dispatch/execution record(s); inspect each execution's reason and nextAction. Pending tasks are not lost — the next trigger retries from persisted task/lease state.`);
   }
   return parts.length > 0
     ? `Managed run completed. ${parts.join(' ')}`

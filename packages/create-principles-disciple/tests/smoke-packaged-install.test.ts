@@ -494,6 +494,15 @@ describe('Real packaged install smoke test', () => {
     const binding = JSON.parse(fs.readFileSync(path.join(pluginDataRoot, 'mcp-binding.json'), 'utf8')) as { workspaceDir?: unknown };
     expect(path.resolve(String(binding.workspaceDir))).toBe(path.resolve(redirectedWorkspace));
 
+    // Review regression: the install output must use the installer's ACTUAL
+    // redirected Codex workspace, not the OpenClaw-owned operator directory.
+    const hostInstalls = parsed.hostInstalls as Array<{ hostId?: unknown; workspaceDir?: unknown }> | undefined;
+    expect(path.resolve(String(hostInstalls?.find((entry) => entry.hostId === 'codex')?.workspaceDir))).toBe(path.resolve(redirectedWorkspace));
+    const painAutomation = parsed.painAutomation as { workspaceDir?: unknown; configStatus?: unknown; automaticPainSubmission?: { enabled?: unknown } } | undefined;
+    expect(path.resolve(String(painAutomation?.workspaceDir))).toBe(path.resolve(redirectedWorkspace));
+    expect(painAutomation?.configStatus).toBe('read');
+    expect(painAutomation?.automaticPainSubmission?.enabled).toBe(false);
+
     const manifestPath = path.join(tempHomeDir, '.pd', 'install.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { workspaces?: unknown };
     expect(Array.isArray(manifest.workspaces) ? manifest.workspaces.map((entry) => path.resolve(String(entry))) : []).toContain(path.resolve(redirectedWorkspace));

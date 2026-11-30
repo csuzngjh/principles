@@ -249,7 +249,7 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
   if (status.lastRun !== null) {
     console.log(`  lastRun:       ${status.lastRun.mode}/${status.lastRun.outcome} via ${status.lastRun.triggerSource} at ${status.lastRun.startedAt} (${status.lastRun.durationMs}ms)`);
     if (status.lastRun.managed !== undefined) {
-      const executions = status.lastRun.managed.executions;
+      const { executions } = status.lastRun.managed;
       const executed = executions.filter((execution) => execution.admission === 'executed').length;
       const skipped = executions.filter((execution) => execution.admission === 'skipped');
       console.log(`  lastAdmission: executed=${executed} skipped=${skipped.length}${status.lastRun.managed.emptyReason !== undefined ? ` empty=${status.lastRun.managed.emptyReason}` : ''}`);

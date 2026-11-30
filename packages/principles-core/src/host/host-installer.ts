@@ -93,6 +93,8 @@ export interface HostInstallResult {
   readonly success: boolean;
   /** Host identifier (matches HostInstaller.hostId), e.g. 'openclaw' | 'codex' | 'workbuddy'. */
   readonly hostId: string;
+  /** Actual PD workspace this host install/refresh targeted, when the installer can prove it. */
+  readonly workspaceDir?: string;
   /** Path to the host-specific config file that was written/merged, if any. */
   readonly configPath?: string;
   /** What was done to the host config. */

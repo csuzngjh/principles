@@ -24,6 +24,7 @@ import { RuntimeStateManager, createPITaskDiagnosticJson, getDefaultPdConfig } f
 import {
   projectExecutionObservability,
   readWorkspaceExecutionObservability,
+  inspectStateDbPresence,
   EXECUTION_OBSERVABILITY_RUN_SAMPLE_LIMIT,
   type ExecutionObservabilityProjectionInput,
 } from '../../../src/services/service-host/status/execution-observability.js';
@@ -322,6 +323,27 @@ describe('readWorkspaceExecutionObservability — real state.db, readonly', () =
     expect(out.reason).toBe('state_db_missing');
     expect(out.nextAction.length).toBeGreaterThan(0);
     expect(existsSync(path.join(workspace, '.pd', 'state.db'))).toBe(false);
+  });
+
+  it('presence inspection preserves EACCES/EPERM as unreadable instead of missing', () => {
+    const permissionError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    expect(inspectStateDbPresence('/workspace/.pd/state.db', () => { throw permissionError; })).toBe('unreadable');
+    const enoent = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    expect(inspectStateDbPresence('/workspace/.pd/state.db', () => { throw enoent; })).toBe('missing');
+  });
+
+  it('an unreadable state.db parent/path degrades as unreadable, never as no-history missing', async () => {
+    const workspace = tempDir();
+    mkdirSync(path.join(workspace, '.pd'), { recursive: true });
+    // A directory at the state.db path is a real non-file witness. It proves
+    // the reader does not use existsSync-style false => "no history" semantics.
+    mkdirSync(path.join(workspace, '.pd', 'state.db'));
+    const out = await readWorkspaceExecutionObservability(workspace);
+    expect(out.state).toBe('unavailable');
+    if (out.state !== 'unavailable') return;
+    expect(out.reason).toBe('state_db_unreadable');
+    expect(out.detail).not.toContain('no persisted runtime facts');
+    expect(out.nextAction).toContain('permissions');
   });
 
   it('an existing EMPTY store is a true empty queue: state ok, zero counts — not unavailable, not a backlog', async () => {
