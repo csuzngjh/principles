@@ -622,11 +622,12 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     const positives = cases.filter((c) => c.kind === 'positive');
     expect(positives.length).toBeGreaterThanOrEqual(1);
     // All adversarial cases preserved as negative. PRI-485 Phase 6: the runner
-    // now auto-generates 2 context-availability cases and prepends them to the
-    // LLM-supplied 3 adversarial cases, so this legacy fixture has 5 negatives.
+    // auto-generates 2 context-availability cases; PRI-1326 adds the 14-case
+    // target-evidence/call-identity matrix, so this legacy fixture now has
+    // 5 + 14 = 19 negatives.
     const negatives = cases.filter((c) => c.kind === 'negative');
-    expect(negatives.length).toBe(5);
-    // PRI-485: only the two context-availability templates are generated.
+    expect(negatives.length).toBe(19);
+    // PRI-485: the two context-availability templates remain generated.
     const v2CaseIds = ['v2-unavailable', 'v2-truncated'];
     for (const id of v2CaseIds) {
       expect(negatives.find((c) => c.caseId === id), `v2 case ${id} missing`).toBeDefined();
@@ -636,6 +637,18 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
       const v2Case = negatives.find((c) => c.caseId === id);
       expect(v2Case?.ruleContext, `v2 case ${id} missing ruleContext`).toBeDefined();
     }
+    // PRI-1326: the target-evidence matrix is appended alongside the context
+    // cases; every matrix case is a negative expecting allow with provenance
+    // overrides where the dimension needs them.
+    const matrixIds = negatives
+      .map((c) => c.caseId)
+      .filter((id) => id.startsWith('te-v2-'));
+    expect(matrixIds.length).toBe(14);
+    const currentHeuristic = negatives.find((c) => c.caseId === 'te-v2-current-heuristic_path');
+    expect(currentHeuristic?.actionTargetEvidence).toBe('heuristic_path');
+    expect(currentHeuristic?.expectedDecision).toBe('allow');
+    const identityAbsent = negatives.find((c) => c.caseId === 'te-v2-identity-absent');
+    expect(identityAbsent?.ruleContext?.history.calls[0]?.callIdentityRelation).toBeUndefined();
   });
 
   it('PRI-485 Phase 6: v2 cases skipped when artificer is V1 (no affectedTools/goldenTraceCases)', async () => {

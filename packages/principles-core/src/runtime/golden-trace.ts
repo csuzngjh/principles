@@ -1,7 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { RuleHostInput } from './internalization/rule-host-contracts.js';
-import type { RuleContextV2 } from './internalization/rule-context-v2.js';
+import type { RuleContextV2, RuleTargetEvidence } from './internalization/rule-context-v2.js';
 import type { GoldenTraceCaseInput } from './internalization/artificer-output.js';
 import { buildRuleHostAction, buildRuleHostInput } from './internalization/rule-host-input-builder.js';
 import { classifyBashRisk } from './internalization/bash-risk.js';
@@ -10,6 +10,21 @@ import type { ToolSemanticRegistry } from './internalization/tool-semantic-regis
 
 const UnknownRecordSchema = Type.Record(Type.String(), Type.Unknown());
 const ISO_8601_UTC_PATTERN = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z$';
+
+/**
+ * PRI-1326: the closed RuleTargetEvidence set, mirrored from
+ * internalization/rule-context-v2 for golden-trace case validation (the
+ * contract owner remains rule-context-v2; this is a validation mirror, not a
+ * second semantic authority).
+ */
+const TARGET_EVIDENCE_KINDS: ReadonlySet<string> = new Set([
+  'structured_path',
+  'heuristic_path',
+  'synthetic_tool_label',
+  'opaque_command',
+  'no_target',
+  'unproven',
+]);
 
 /**
  * PRI-1187 (Owner review): reserved caseId prefix for host-injected synthetic
@@ -54,6 +69,15 @@ export const GoldenTraceCaseSchema = Type.Object({
     auditEventId: Type.Optional(Type.String({ minLength: 1 })),
   })),
   ruleContext: Type.Optional(Type.Unknown()),
+  /**
+   * PRI-1326: optional provenance override for the case's CURRENT action.
+   * Evidence-aware replay matrix cases use it to exercise a rule against
+   * heuristic/opaque/unproven current-target attributions that params alone
+   * cannot express for write-kind tools. Validated (against the closed
+   * RuleTargetEvidence set) by validateGoldenTraceCase; applied as an
+   * action-snapshot override in createSyntheticRuleHostInput.
+   */
+  actionTargetEvidence: Type.Optional(Type.Unknown()),
 });
 
 export const GoldenTraceSchema = Type.Object({
@@ -69,8 +93,10 @@ export const GoldenTraceSchema = Type.Object({
 export type CorrectionApplicationMode = Static<typeof CorrectionApplicationModeSchema>;
 export type GoldenTraceDecision = Static<typeof GoldenTraceDecisionSchema>;
 export type GoldenTraceCaseKind = Static<typeof GoldenTraceCaseKindSchema>;
-export type GoldenTraceCase = Omit<Static<typeof GoldenTraceCaseSchema>, 'ruleContext'> & {
+export type GoldenTraceCase = Omit<Static<typeof GoldenTraceCaseSchema>, 'ruleContext' | 'actionTargetEvidence'> & {
   readonly ruleContext?: RuleContextV2;
+  /** PRI-1326: provenance override for the case's current action (see schema). */
+  readonly actionTargetEvidence?: RuleTargetEvidence;
 };
 export type GoldenTrace = Omit<Static<typeof GoldenTraceSchema>, 'cases'> & {
   cases: GoldenTraceCase[];
@@ -92,6 +118,8 @@ export interface SyntheticRuleHostInputOverrides {
   evolution?: Partial<RuleHostInput['evolution']>;
   derived?: Partial<RuleHostInput['derived']>;
   normalizedPath?: string | null;
+  /** PRI-1326: provenance override for the current action's target evidence. */
+  actionTargetEvidence?: RuleTargetEvidence;
   context?: RuleContextV2;
 }
 
@@ -160,6 +188,15 @@ export function validateGoldenTraceCase(input: unknown): GoldenTraceValidationRe
     if (input.kind === 'positive' && input.expectedDecision !== 'allow') {
       errors.push('positive cases must expect allow');
     }
+    // PRI-1326: when present, the provenance override must be a member of the
+    // closed RuleTargetEvidence set (rc-3/rc-4 — unknown values fail loud).
+    if (Object.hasOwn(input, 'actionTargetEvidence') && input.actionTargetEvidence !== undefined) {
+      const { actionTargetEvidence } = input;
+      if (typeof actionTargetEvidence !== 'string'
+        || !TARGET_EVIDENCE_KINDS.has(actionTargetEvidence)) {
+        errors.push('actionTargetEvidence must be a valid RuleTargetEvidence when present');
+      }
+    }
   }
   return { valid: errors.length === 0, errors };
 }
@@ -207,7 +244,7 @@ export function createSyntheticRuleHostInput(
   // same builder call production makes, so hint derivation + canonicalKind
   // echo are identical on both paths.
   const canonicalKind = options.toolSemantics?.resolve(snapshot.toolName);
-  const action =
+  const builtAction =
     options.projectDir && overrides.normalizedPath === undefined
       ? buildRuleHostAction(snapshot.toolName, snapshot.params, options.projectDir,
         canonicalKind !== undefined ? { canonicalKind } : {})
@@ -217,6 +254,12 @@ export function createSyntheticRuleHostInput(
           paramsSummary: { ...snapshot.params },
           ...(canonicalKind !== undefined ? { canonicalKind } : {}),
         };
+  // PRI-1326: an explicit provenance override (adversarial evidence matrix)
+  // wins over the params-derived classification, mirroring how production
+  // treats its own extraction as the only other source of this field.
+  const action = overrides.actionTargetEvidence !== undefined
+    ? { ...builtAction, targetEvidence: overrides.actionTargetEvidence }
+    : builtAction;
 
   // PRI-1208 Stage 2: replay and the production gate share ONE non-action
   // assembly. `isRiskPath` is derived from the same normalized action path in

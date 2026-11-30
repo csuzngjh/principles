@@ -80,7 +80,7 @@ import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
 import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
 // PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
 // alias/path/combination) to defend against false-positive blocks.
-import { generateV2ContextAdversarialCases } from './v2-adversarial-cases.js';
+import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialCases } from './v2-adversarial-cases.js';
 import { deriveRuleCodeVerification } from './rulecode-verification-obligations.js';
 import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
 import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
@@ -3648,7 +3648,15 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       hasWritePositive = true;
       const targetPath = resolveCasePathParam(positiveCase.params);
       if (targetPath === null) continue;
-      return [...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind })];
+      // PRI-1326: the two context-availability cases are joined by the
+      // target-evidence/call-identity degradation matrix — every case where
+      // the rule cannot PROVE its Owner condition from the provided evidence
+      // must allow (weak evidence is never positive proof). Semantics only;
+      // no Owner business policy is invented here.
+      return [
+        ...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
+        ...generateTargetEvidenceAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
+      ];
     }
     return {
       reason: hasWritePositive ? 'paired_positive_case_has_no_path_param' : 'no_write_kind_positive_case_for_v2_adversarial_cases',

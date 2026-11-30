@@ -168,6 +168,8 @@ function evaluateCaseWithTimeout(
     { toolName: traceCase.toolName, params: traceCase.params },
     {
       ...(traceCase.ruleContext !== undefined ? { context: traceCase.ruleContext } : {}),
+      // PRI-1326: provenance override from the target-evidence matrix.
+      ...(traceCase.actionTargetEvidence !== undefined ? { actionTargetEvidence: traceCase.actionTargetEvidence } : {}),
     },
     {
       // A synthetic root keeps replay on the same normalized action path

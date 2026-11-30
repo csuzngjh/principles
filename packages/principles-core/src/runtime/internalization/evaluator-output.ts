@@ -2,7 +2,7 @@ import { isRuleCodeVerificationCoverage } from './rulecode-verification-obligati
 import type { RuleCodeVerificationCoverage } from './rulecode-verification-obligations.js';
 import { Type } from '@sinclair/typebox';
 import type { GoldenTraceDecision } from '../golden-trace.js';
-import type { RuleContextV2 } from './rule-context-v2.js';
+import type { RuleContextV2, RuleTargetEvidence } from './rule-context-v2.js';
 import { validateRuleContextV2 } from './rule-context-v2.js';
 
 /**
@@ -28,6 +28,14 @@ export interface AdversarialCase {
    * cases for backward compatibility. Runtime-validated via validateRuleContextV2.
    */
   readonly ruleContext?: RuleContextV2;
+  /**
+   * PRI-1326: optional provenance override for the case's CURRENT action, used
+   * by the target-evidence adversarial matrix to exercise a rule against
+   * heuristic/opaque/unproven current-target attributions that params alone
+   * cannot express for write-kind tools. Absent → the action's evidence is
+   * derived from params exactly as before (backward compatible).
+   */
+  readonly actionTargetEvidence?: RuleTargetEvidence;
 }
 
 export interface AdversarialFailedCase {
@@ -268,6 +276,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const ADVERSARIAL_ATTACK_TYPES: ReadonlySet<string> = new Set(['boundary', 'omission', 'inversion']);
 const GOLDEN_TRACE_DECISIONS: ReadonlySet<string> = new Set(['allow', 'block', 'propose_correction']);
+/** PRI-1326: closed provenance set mirror (contract owner: rule-context-v2). */
+const TARGET_EVIDENCE_KINDS: ReadonlySet<string> = new Set([
+  'structured_path',
+  'heuristic_path',
+  'synthetic_tool_label',
+  'opaque_command',
+  'no_target',
+  'unproven',
+]);
 const SCOPE_VERDICTS: ReadonlySet<string> = new Set(['precise', 'too_broad', 'too_narrow']);
 
 function validateCodeReview(raw: unknown): string[] {
@@ -365,6 +382,14 @@ function validateAdversarialCases(raw: unknown): string[] {
       const ctxResult = validateRuleContextV2(entry.ruleContext);
       if (!ctxResult.valid) {
         errors.push(`${prefix}.ruleContext invalid: ${ctxResult.errors.join('; ')}`);
+      }
+    }
+    // PRI-1326: optional current-action provenance override. Absent is valid
+    // (backward compat); present must be a member of the closed set.
+    if (Object.hasOwn(entry, 'actionTargetEvidence') && entry.actionTargetEvidence !== undefined) {
+      const { actionTargetEvidence } = entry;
+      if (typeof actionTargetEvidence !== 'string' || !TARGET_EVIDENCE_KINDS.has(actionTargetEvidence)) {
+        errors.push(`${prefix}.actionTargetEvidence must be a valid RuleTargetEvidence when present, got ${String(actionTargetEvidence)}`);
       }
     }
   });

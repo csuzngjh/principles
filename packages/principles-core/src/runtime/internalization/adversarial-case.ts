@@ -14,11 +14,20 @@
  * replayed. This is pinned by adversarial-case.test.ts.
  */
 import type { GoldenTrace, GoldenTraceCase, GoldenTraceDecision } from '../golden-trace.js';
-import type { RuleContextV2 } from './rule-context-v2.js';
+import type { RuleContextV2, RuleTargetEvidence } from './rule-context-v2.js';
 import { validateRuleContextV2 } from './rule-context-v2.js';
 
 const ADVERSARIAL_ATTACK_TYPES: ReadonlySet<string> = new Set(['boundary', 'omission', 'inversion']);
 const GOLDEN_TRACE_DECISIONS: ReadonlySet<string> = new Set(['allow', 'block', 'propose_correction']);
+/** PRI-1326: closed provenance set for the optional action evidence override. */
+const TARGET_EVIDENCE_KINDS: ReadonlySet<string> = new Set([
+  'structured_path',
+  'heuristic_path',
+  'synthetic_tool_label',
+  'opaque_command',
+  'no_target',
+  'unproven',
+]);
 
 function isGoldenTraceDecision(v: string): v is GoldenTraceDecision {
   return GOLDEN_TRACE_DECISIONS.has(v);
@@ -38,6 +47,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  */
 function isRuleContextV2(value: unknown): value is RuleContextV2 {
   return validateRuleContextV2(value).valid;
+}
+
+/** PRI-1326 type guard for the closed provenance set (rc-2 — no `as` casts). */
+function isRuleTargetEvidence(value: string): value is RuleTargetEvidence {
+  return TARGET_EVIDENCE_KINDS.has(value);
 }
 
 /**
@@ -101,6 +115,17 @@ export function adversarialCasesToGoldenTrace(cases: unknown): AdversarialConver
       ruleContext = rawCtx;
     }
 
+    // PRI-1326: carry the optional current-action provenance override through
+    // to the replayed case (validated against the same closed set).
+    let actionTargetEvidence: RuleTargetEvidence | undefined;
+    if (Object.hasOwn(entry, 'actionTargetEvidence') && entry.actionTargetEvidence !== undefined) {
+      const {actionTargetEvidence: rawEvidence} = entry;
+      if (typeof rawEvidence !== 'string' || !isRuleTargetEvidence(rawEvidence)) {
+        return { ok: false, reason: `${prefix}.actionTargetEvidence must be a valid RuleTargetEvidence when present` };
+      }
+      actionTargetEvidence = rawEvidence;
+    }
+
     mappedCases.push({
       caseId: entry.caseId,
       // All adversarial cases are attacks → negative expectations.
@@ -110,6 +135,7 @@ export function adversarialCasesToGoldenTrace(cases: unknown): AdversarialConver
       // Narrowed by isGoldenTraceDecision above (Runtime Contract Rule 2).
       expectedDecision: entry.expectedDecision,
       ...(ruleContext !== undefined ? { ruleContext } : {}),
+      ...(actionTargetEvidence !== undefined ? { actionTargetEvidence } : {}),
     });
   }
 
