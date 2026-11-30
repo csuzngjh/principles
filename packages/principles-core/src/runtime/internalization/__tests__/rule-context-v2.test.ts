@@ -475,7 +475,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('yes');
   });
 
@@ -483,7 +483,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/other.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
   });
 
@@ -491,7 +491,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts.bak', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
   });
 
@@ -499,7 +499,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts.bak', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts.bak', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
   });
 
@@ -507,7 +507,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'write', normalizedPath: 'src/a.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
   });
 
@@ -515,7 +515,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'search', normalizedPath: 'src/a.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('yes');
   });
 
@@ -524,7 +524,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       const window = makeAvailableWindow([
         makeCall({ canonicalKind: kind, normalizedPath: 'src/a.ts', sequenceId: 1 }),
       ]);
-      const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+      const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
       expect(facts.priorReadOfTarget).toBe('no');
     }
   });
@@ -533,7 +533,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, null, 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('unknown');
   });
 
@@ -544,7 +544,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       makeCall({ canonicalKind: 'write', sequenceId: 3 }),
       makeCall({ canonicalKind: 'execute', sequenceId: 4 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.readCount).toBe(2);
   });
 
@@ -554,7 +554,7 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       makeCall({ canonicalKind: 'write', sequenceId: 2 }),
       makeCall({ canonicalKind: 'read', sequenceId: 3 }),
     ]);
-    const facts = computeBehaviorFacts(window, null, 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 0);
     expect(facts.writeCount).toBe(2);
   });
 
@@ -565,14 +565,14 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       makeCall({ canonicalKind: 'write', normalizedPath: 'src/b.ts', sequenceId: 3 }),
       makeCall({ canonicalKind: 'write', normalizedPath: null, targetEvidence: 'no_target', sequenceId: 4 }),
     ]);
-    const facts = computeBehaviorFacts(window, null, 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 0);
     expect(facts.uniqueWritePathCount).toBe(2);
   });
 
   it('echoes sameActionBlockCount back unchanged', () => {
     const window = makeAvailableWindow([]);
-    expect(computeBehaviorFacts(window, null, 0, 'structured_path').sameActionBlockCount).toBe(0);
-    expect(computeBehaviorFacts(window, null, 3, 'structured_path').sameActionBlockCount).toBe(3);
+    expect(computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 0).sameActionBlockCount).toBe(0);
+    expect(computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 3).sameActionBlockCount).toBe(3);
   });
 
   it('returns the all-null unavailable posture when window.status=unavailable', () => {
@@ -594,8 +594,8 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', targetEvidence: 'structured_path', sequenceId: 1 }),
     ]);
-    expect(computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path').priorReadOfTarget).toBe('yes');
-    expect(computeBehaviorFacts(window, 'src/a.ts', 0, 'opaque_command').priorReadOfTarget).toBe('unknown');
+    expect(computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0).priorReadOfTarget).toBe('yes');
+    expect(computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'opaque_command' }, 0).priorReadOfTarget).toBe('unknown');
   });
 
   it('evidence-aware facts do not convert synthetic, opaque, heuristic or absent target evidence into a positive or negative read fact', () => {
@@ -603,12 +603,12 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       const window = makeAvailableWindow([
         makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', targetEvidence, sequenceId: 1 }),
       ]);
-      expect(computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path').priorReadOfTarget).toBe('unknown');
+      expect(computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0).priorReadOfTarget).toBe('unknown');
     }
     const legacyCall = makeCall({ canonicalKind: 'read', normalizedPath: 'src/a.ts', sequenceId: 1 });
     delete legacyCall.targetEvidence;
     const legacy = makeAvailableWindow([legacyCall]);
-    expect(computeBehaviorFacts(legacy, 'src/a.ts', 0, 'structured_path').priorReadOfTarget).toBe('unknown');
+    expect(computeBehaviorFacts(legacy, { path: 'src/a.ts', evidence: 'structured_path' }, 0).priorReadOfTarget).toBe('unknown');
     expect(computeBehaviorFacts(legacy, 'src/a.ts', 0).priorReadOfTarget).toBe('unknown');
   });
 
@@ -619,20 +619,20 @@ describe('PRI-480 computeBehaviorFacts — acceptance D', () => {
       makeCall({ canonicalKind: 'write', normalizedPath: 'src/b.ts', targetEvidence: 'structured_path', sequenceId: 3 }),
       makeCall({ canonicalKind: 'write', normalizedPath: null, targetEvidence: 'no_target', sequenceId: 4 }),
     ]);
-    expect(computeBehaviorFacts(structured, null, 0, 'structured_path').uniqueWritePathCount).toBe(2);
+    expect(computeBehaviorFacts(structured, { path: null, evidence: 'structured_path' }, 0).uniqueWritePathCount).toBe(2);
 
     for (const targetEvidence of ['synthetic_tool_label', 'opaque_command', 'heuristic_path', 'unproven'] as const) {
       const window = makeAvailableWindow([
         makeCall({ canonicalKind: 'write', normalizedPath: '<tool:apply_patch>', targetEvidence, sequenceId: 1 }),
       ]);
-      expect(computeBehaviorFacts(window, null, 0, 'structured_path').uniqueWritePathCount).toBeNull();
+      expect(computeBehaviorFacts(window, { path: null, evidence: 'structured_path' }, 0).uniqueWritePathCount).toBeNull();
     }
 
     const legacyWrite = makeCall({ canonicalKind: 'write', normalizedPath: '<tool:apply_patch>', sequenceId: 1 });
     delete legacyWrite.targetEvidence;
     const legacy = makeAvailableWindow([legacyWrite]);
     expect(computeBehaviorFacts(legacy, null, 0).uniqueWritePathCount).toBeNull();
-    expect(computeBehaviorFacts(legacy, null, 0, 'structured_path').uniqueWritePathCount).toBeNull();
+    expect(computeBehaviorFacts(legacy, { path: null, evidence: 'structured_path' }, 0).uniqueWritePathCount).toBeNull();
   });
 });
 
@@ -643,7 +643,7 @@ describe('PRI-480 computeBehaviorFacts — null-path calls', () => {
     const window = makeAvailableWindow([
       makeCall({ canonicalKind: 'read', normalizedPath: null, sequenceId: 1 }),
     ]);
-    const facts = computeBehaviorFacts(window, 'src/a.ts', 0, 'structured_path');
+    const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
   });
 });

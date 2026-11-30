@@ -23,7 +23,6 @@
  * `@principles/core/runtime` → `behavior-example-pack.ts`.
  */
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
-import { computeBehaviorFacts } from '@principles/core/runtime/internalization/rule-context-v2';
 import { validateBehaviorExamplePack } from '@principles/core/runtime/internalization/behavior-example-pack';
 // Factory lives in evidence-readiness.ts (the classification authority); it is
 // consumed through its registered LEAF subpath. A VALUE import of the
@@ -40,7 +39,7 @@ import type {
   RuleHostEvidenceRow,
   RuleHostContextRow,
 } from '@principles/core/trajectory-types';
-import { assembleBehaviorHistory } from './behavior-history.js';
+import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from './behavior-history.js';
 import type { ToolSemanticRegistry } from '@principles/core/runtime';
 
 // ── public types ───────────────────────────────────────────────────────────
@@ -357,7 +356,7 @@ export class BehaviorExamplePackAssembler {
     );
     const history = assembleBehaviorHistory(historyResult.rows, historyResult.truncated, { projectDir, toolSemantics: this.toolSemantics });
     const action = buildRuleHostAction(row.toolName, redaction.redacted, projectDir, { canonicalKind: this.toolSemantics.resolve(row.toolName) });
-    const ruleContext: RuleContextV2 = { version: 2, history, facts: computeBehaviorFacts(history, action.normalizedPath || null, null, action.targetEvidence) };
+    const ruleContext: RuleContextV2 = { version: 2, history, facts: computeConservativeBehaviorFacts(history, { path: action.normalizedPath || null, evidence: action.targetEvidence }, null) };
     return { ...base, params: redaction.redacted, ruleContext };
   }
 }

@@ -1,6 +1,7 @@
 /** Shared validated history assembly; host vocabulary is supplied by its owner. */
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
-import type { CanonicalKind, RuleHistoryWindow, RuleToolCallRecord, RuleToolOutcome, ToolSemanticRegistry } from '@principles/core/runtime';
+import { computeBehaviorFacts } from '@principles/core/runtime/internalization/rule-context-v2';
+import type { CanonicalKind, RuleBehaviorFacts, RuleBehaviorFactsTarget, RuleHistoryWindow, RuleToolCallRecord, RuleToolOutcome, ToolSemanticRegistry } from '@principles/core/runtime';
 import type { RuleHostContextRow } from '@principles/core/trajectory-types';
 const VALID_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -16,6 +17,26 @@ function unavailable(reason: string): RuleHistoryWindow {
     truncated: false,
     calls: [],
   };
+}
+
+export function computeConservativeBehaviorFacts(
+  history: RuleHistoryWindow,
+  target: string | null | RuleBehaviorFactsTarget,
+  sameActionBlockCount: number | null,
+): RuleBehaviorFacts {
+  const incomplete = history.truncated || history.calls.some((call) => call.canonicalKind === 'execute' || call.canonicalKind === 'other');
+  if (incomplete) {
+    return {
+      priorReadOfTarget: 'unknown',
+      readCount: null,
+      writeCount: null,
+      uniqueWritePathCount: null,
+      sameActionBlockCount: null,
+    };
+  }
+  return target !== null && typeof target === 'object'
+    ? computeBehaviorFacts(history, target, sameActionBlockCount)
+    : computeBehaviorFacts(history, target, sameActionBlockCount);
 }
 
 

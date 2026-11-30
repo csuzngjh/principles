@@ -274,7 +274,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       paramsJson: { file_path: 'src/other.ts' },
     });
 
-    const ctx = buildProductionRuleContext('s1', 'src/auth.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/auth.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.version).toBe(2);
     expect(ctx.history.status).toBe('available');
@@ -311,7 +311,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       raw.close();
     }
 
-    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls).toHaveLength(1);
@@ -362,7 +362,7 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
       paramsJson: { file_path: 'src/target.ts' },
     });
 
-    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir);
+    const ctx = buildProductionRuleContext('s1', 'src/target.ts', db, workspaceDir, undefined, 'structured_path');
 
     expect(ctx.history.status).toBe('available');
     expect(ctx.history.calls).toHaveLength(2);
@@ -403,15 +403,15 @@ describe('buildProductionRuleContext (PRI-482 Phase 3)', () => {
   });
 
   // ── PRI-1309 characterization: OpenClaw assembled facts vs epistemic facts ──
-  // The production OpenClaw assembler passes history + targetPath directly to
-  // computeBehaviorFacts. Unlike the Codex/WorkBuddy providers it does not
-  // conservatively degrade truncated windows or windows containing execute /
-  // other calls. These tests pin that current pseudo-negative behavior; they
-  // are not approval of its epistemic meaning and must not be read as a fix.
+  // The production OpenClaw assembler passes the current target evidence into
+  // computeBehaviorFacts and conservatively degrades truncated windows or
+  // windows containing execute / other calls. These tests pin the resulting
+  // epistemic posture; structured-path rows may still produce exact yes/no
+  // facts when the current target is itself structured.
 
   function contextForRows(rows: readonly RuleHostContextRow[], truncated: boolean, targetPath = 'src/target.ts') {
     const source = { getRuleHostContextRows: () => ({ rows, truncated }) };
-    return buildProductionRuleContext('s-pri1309', targetPath, source, PROJECT_DIR);
+    return buildProductionRuleContext('s-pri1309', targetPath, source, PROJECT_DIR, undefined, 'structured_path');
   }
 
   it('complete window without target read: assembledPriorReadOfTarget=no; epistemicPriorReadOfTarget=no only under the explicit complete-window fixture assumption', () => {

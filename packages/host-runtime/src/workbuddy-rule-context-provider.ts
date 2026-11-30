@@ -6,7 +6,7 @@ import {
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
 import type { ProductionRuleContextRequest, RuleContextProvider } from './production-rulehost-gate.js';
-import { assembleBehaviorHistory } from './behavior-history.js';
+import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from './behavior-history.js';
 import { readWorkspaceRuleContextRowsBefore } from './workspace-behavior-evidence.js';
 
 const HISTORY_LIMIT = 100;
@@ -126,18 +126,7 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
       // may read or mutate files, so target-read absence and exact action
       // counts cannot be asserted from this partial semantic view (same
       // conservative rule as the Codex provider).
-      const factsIncomplete = history.truncated || history.calls.some((call) =>
-        call.canonicalKind === 'execute' || call.canonicalKind === 'other');
-      const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : request.targetPath, null, request.targetEvidence);
-      const facts = factsIncomplete
-        ? {
-          priorReadOfTarget: 'unknown' as const,
-          readCount: null,
-          writeCount: null,
-          uniqueWritePathCount: null,
-          sameActionBlockCount: null,
-        }
-        : computedFacts;
+      const facts = computeConservativeBehaviorFacts(history, { path: request.targetPath, evidence: request.targetEvidence }, null);
       return {
         version: 2,
         history,

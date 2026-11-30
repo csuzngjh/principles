@@ -39,6 +39,7 @@ import type { SpecFile, VariantSpec } from './mutation-corpus/spec-types.js';
 
 const MATERIALIZE_ENV = 'PD1313_MATERIALIZE';
 const SNAPSHOT_ENV = 'PD1313_WRITE_SNAPSHOT';
+const HOLDOUT_V2_WRITE_ENV = 'PD1324_WRITE_HOLDOUT_V2';
 const DEV_SPEC_PATH = path.join(SPEC_DIR, 'development-spec.json');
 const HOLDOUT_SPEC_PATH = path.join(SPEC_DIR, 'holdout-spec.json');
 const HOLDOUT_MANIFEST_PATH = path.join(SPEC_DIR, 'holdout-manifest.json');
@@ -394,7 +395,10 @@ describe('PRI-1324 holdout v2 gate', () => {
     for (const variant of holdoutV2Variants) results.push(await evaluateThroughHostRuntime(variant, 'holdout-v2'));
     expectHoldoutV2SemanticPosture(results);
     const summary = summarize(results);
-    if (process.env[SNAPSHOT_ENV] === '1') {
+    if (process.env[HOLDOUT_V2_WRITE_ENV] === '1') {
+      const currentHeadSha = execSync('git rev-parse HEAD').toString().trim();
+      expect(currentHeadSha, 'formal holdout v2 writes must run exactly at the frozen implementation head').toBe(freeze.headSha);
+      expect(readJsonIfExists(HOLDOUT_V2_RESULTS_PATH), 'formal holdout v2 results already exist; refusing to replace them').toBeUndefined();
       // Same locked portion format as v1, in a physically separate results file.
       mergeHoldoutPortion({ resultsPath: HOLDOUT_V2_RESULTS_PATH, boundary: 'host-runtime', frozenHeadSha: freeze.headSha, summary, results });
       console.log('[PRI-1324] holdout v2 host-runtime portion written');

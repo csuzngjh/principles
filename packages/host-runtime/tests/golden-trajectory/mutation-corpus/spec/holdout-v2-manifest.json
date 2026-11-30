@@ -40,6 +40,6 @@
       "dataset": "holdout-v2"
     }
   ],
-  "sha256": "ae793b90c39af4a6e3d6da78f338c3f8e029717c78930bca4ea08472fa758c8b",
+  "sha256": "ae61081742539855a7420bb93e89b3155183efaeecaa528c9042ae0bcb961cdc",
   "note": "Parallel PRI-1324 holdout v2. sha256 is over the exact holdout-v2-spec.json file bytes. v2 is physically independent of the append-frozen v1 spec/manifest/results: it uses disjoint base scenarios and disjoint mutation families while leaving the v1 artifacts sealed in place."
 }

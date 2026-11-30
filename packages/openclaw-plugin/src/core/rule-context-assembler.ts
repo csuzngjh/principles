@@ -16,10 +16,9 @@
  */
 
 import {
-  computeBehaviorFacts,
   UNAVAILABLE_RULE_CONTEXT,
 } from '@principles/core/runtime/internalization/rule-context-v2';
-import { assembleBehaviorHistory } from '@principles/host-runtime/behavior-history';
+import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from '@principles/host-runtime/behavior-history';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   RuleContextV2,
@@ -81,19 +80,8 @@ export function buildProductionRuleContext(
     // structured read/write vocabulary, and a truncated window cannot prove
     // absence. Match the Codex/WorkBuddy conservative degradation instead of
     // turning partial visibility into negative or exact-count facts.
-    const factsIncomplete = history.truncated || history.calls.some((call) =>
-      call.canonicalKind === 'execute' || call.canonicalKind === 'other');
-    const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : targetPath, null, targetEvidence);
     // sameActionBlockCount = null (spec §5.4 — no reliable per-action source)
-    const facts = factsIncomplete
-      ? {
-        priorReadOfTarget: 'unknown' as const,
-        readCount: null,
-        writeCount: null,
-        uniqueWritePathCount: null,
-        sameActionBlockCount: null,
-      }
-      : computedFacts;
+    const facts = computeConservativeBehaviorFacts(history, { path: targetPath, evidence: targetEvidence }, null);
 
     return {
       version: 2,

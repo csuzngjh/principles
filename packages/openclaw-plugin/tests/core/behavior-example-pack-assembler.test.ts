@@ -10,6 +10,7 @@ import {
 } from '@principles/core/runtime/internalization/evidence-readiness';
 import { TrajectoryDatabase, TrajectoryRegistry } from '../../src/core/trajectory.js';
 import { BehaviorExamplePackAssembler } from '../../src/core/behavior-example-pack-assembler.js';
+import { buildProductionRuleContext } from '../../src/core/rule-context-assembler.js';
 
 describe('BehaviorExamplePackAssembler — Owner-labelled examples', () => {
   let workspaceDir: string | undefined;
@@ -90,6 +91,38 @@ describe('BehaviorExamplePackAssembler — Owner-labelled examples', () => {
     expect(positiveContext?.history.calls.map((call) => call.sequenceId)).toEqual([readId]);
     expect(positiveContext?.facts.priorReadOfTarget).toBe('yes');
     expect(pack.sourceNegativeCase.ruleContext?.history.calls.map((call) => call.sequenceId)).toEqual([readId, positiveId]);
+  });
+
+  it('matches the production provider degradation when the visible history contains exec', () => {
+    const { db, assembler, projectDir } = setup();
+    const sessionId = 'session-exec-incomplete-history';
+    const target = path.join(projectDir, 'src', 'a.ts');
+    db.recordToolCall({ sessionId, toolName: 'exec', outcome: 'success', paramsJson: { command: 'npm run build' } });
+    const negativeId = db.recordToolCall({ sessionId, toolName: 'write_file', outcome: 'success', paramsJson: { path: target } });
+    const positiveId = db.recordToolCall({ sessionId, toolName: 'write_file', outcome: 'success', paramsJson: { path: path.join(projectDir, 'src', 'b.ts') } });
+    seedPain(db, sessionId);
+
+    const pack = assembler.assemble({
+      sourcePainId: 'pain-owner-1',
+      ownerDesiredOutcome: 'Require a prior read.',
+      sourceNegativeToolCallId: negativeId,
+      positiveToolCallIds: [positiveId],
+      projectDir,
+    });
+
+    const sampleFacts = pack.sourceNegativeCase.ruleContext?.facts;
+    expect(sampleFacts).toEqual({
+      priorReadOfTarget: 'unknown',
+      readCount: null,
+      writeCount: null,
+      uniqueWritePathCount: null,
+      sameActionBlockCount: null,
+    });
+    const source = {
+      getRuleHostContextRows: () => db.getRuleHostContextRowsBefore(sessionId, negativeId, 100),
+    };
+    const productionContext = buildProductionRuleContext(sessionId, 'src/a.ts', source, projectDir, undefined, 'structured_path');
+    expect(productionContext.facts).toEqual(sampleFacts);
   });
 
   it('fails loud when a selected call belongs to another session', () => {

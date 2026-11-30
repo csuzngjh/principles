@@ -80,6 +80,11 @@ export interface RuleBehaviorFacts {
   designGate?: DesignGateFact;
 }
 
+export interface RuleBehaviorFactsTarget {
+  path: string | null;
+  evidence?: RuleTargetEvidence;
+}
+
 export interface RuleContextV2 {
   version: 2;
   history: RuleHistoryWindow;
@@ -345,12 +350,15 @@ export function validateRuleContextV2(value: unknown): ValidationResult {
 
 // ── computeBehaviorFacts (pure) ────────────────────────────────────────────
 
+export function computeBehaviorFacts(window: RuleHistoryWindow, targetPath: string | null, sameActionBlockCount: number | null): RuleBehaviorFacts;
+export function computeBehaviorFacts(window: RuleHistoryWindow, target: RuleBehaviorFactsTarget, sameActionBlockCount: number | null): RuleBehaviorFacts;
 export function computeBehaviorFacts(
   window: RuleHistoryWindow,
-  targetPath: string | null,
+  target: string | null | RuleBehaviorFactsTarget,
   sameActionBlockCount: number | null,
-  currentTargetEvidence?: RuleTargetEvidence,
 ): RuleBehaviorFacts {
+  const targetPath = target !== null && typeof target === 'object' ? target.path : target;
+  const currentTargetEvidence = target !== null && typeof target === 'object' ? target.evidence : undefined;
   if (window.status === 'unavailable') {
     return {
       priorReadOfTarget: 'unknown',

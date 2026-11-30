@@ -136,9 +136,9 @@ describe('assembleBehaviorHistory', () => {
       makeRow({ file_path: '/work/project/c.ts' }, { id: 3, toolName: 'Write', toolUseId: 'current' }),
     ], false, { ...options, currentToolUseId: 'current' });
 
+    expect(history.calls.map((call) => call.sequenceId)).toEqual([1, 2]);
     expect(history.calls.map((call) => call.callIdentityRelation)).toEqual([
       'distinct_from_current',
-      'unproven',
       'unproven',
     ]);
     expect(history.calls.every((call) => !Object.hasOwn(call, 'toolUseId'))).toBe(true);

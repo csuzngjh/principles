@@ -74,13 +74,20 @@ function parseImplementationCode(artifact: RecoveryCompositionArtifact): string 
 /** Synthetic control-safety scenarios, never production or historical approvals. */
 function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; context?: RuleContextV2 }[] {
   const target = probeInput.action.normalizedPath;
+  const observedFilePath = 'src/recovery-composition-example.ts';
+  const structuredObservedCalls = [
+    { sequenceId: 1, toolName: 'read_file', canonicalKind: 'read' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
+    { sequenceId: 2, toolName: 'write_file', canonicalKind: 'write' as const, normalizedPath: observedFilePath, paramsSummary: { file_path: observedFilePath }, outcome: 'success' as const, targetEvidence: 'structured_path' as const },
+    { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: {}, outcome: 'blocked' as const, ...(probeInput.action.targetEvidence !== undefined ? { targetEvidence: probeInput.action.targetEvidence } : {}) },
+  ];
+  const unprovenObservedCalls = structuredObservedCalls.map((call) => {
+    const { targetEvidence: _targetEvidence, ...withoutEvidence } = call;
+    return withoutEvidence;
+  });
   const histories: readonly { name: string; history: RuleHistoryWindow }[] = [
     { name: 'empty', history: { status: 'available', truncated: false, calls: [] } },
-    { name: 'observed', history: { status: 'available', truncated: false, calls: [
-      { sequenceId: 1, toolName: 'read_file', canonicalKind: 'read', normalizedPath: target, paramsSummary: {}, outcome: 'success' },
-      { sequenceId: 2, toolName: 'write_file', canonicalKind: 'write', normalizedPath: target, paramsSummary: {}, outcome: 'success' },
-      { sequenceId: 3, toolName: probeInput.action.toolName, canonicalKind: probeInput.action.canonicalKind ?? 'other', normalizedPath: target, paramsSummary: {}, outcome: 'blocked' },
-    ] } },
+    { name: 'observed', history: { status: 'available', truncated: false, calls: structuredObservedCalls } },
+    { name: 'observed-unproven', history: { status: 'available', truncated: false, calls: unprovenObservedCalls } },
     { name: 'unavailable', history: UNAVAILABLE_RULE_CONTEXT.history },
   ];
   const base: DesignGateFact = {
@@ -103,7 +110,7 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
       name: `${name}:${variant.name}`,
       context: {
         version: 2 as const, history,
-        facts: { ...computeBehaviorFacts(history, target, history.status === 'unavailable' ? null : name === 'observed' ? 1 : 0), ...(variant.fact ? { designGate: variant.fact } : {}) },
+        facts: { ...computeBehaviorFacts(history, { path: target, evidence: probeInput.action.targetEvidence }, history.status === 'unavailable' ? null : name === 'observed' || name === 'observed-unproven' ? 1 : 0), ...(variant.fact ? { designGate: variant.fact } : {}) },
       },
     }))),
   ];

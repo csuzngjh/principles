@@ -814,6 +814,7 @@ export type {
   RuleToolCallRecord,
   RuleHistoryWindow,
   RuleBehaviorFacts,
+  RuleBehaviorFactsTarget,
   RuleContextV2,
   ValidationResult as RuleContextValidationResult,
 } from './internalization/rule-context-v2.js';
