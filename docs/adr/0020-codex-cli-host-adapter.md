@@ -375,9 +375,9 @@ single-sourced while preserving existing OpenClaw installs.
 > [PRI-617](https://linear.app/principlesdisciple/issue/PRI-617) (G0) and
 > [PRI-619](https://linear.app/principlesdisciple/issue/PRI-619) (G2A), against
 > Codex Governance Closure SPEC rev 2
-> (`docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md`, merged
+> (`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md`, merged
 > as PR #1437, `00eabfc7`) and the G0+G2A decision package
-> (`docs/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md`,
+> (`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md`,
 > merged as PR #1440, `9af500d2`). Owner wording:
 > 「允许，我认为这个是要获得高质量的原则必须付出的代价」.
 > **Supersedes within this ADR**: only the two §10.3 deferrals narrowed in

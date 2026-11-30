@@ -22,7 +22,7 @@
  * ERR-025: E2E covers recordToolCall → before_tool_call → block
  * ERR-024: flag OFF suspends the v2 activation before VM execution.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §6.3, §10.2 layer-3
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §6.3, §10.2 layer-3
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';

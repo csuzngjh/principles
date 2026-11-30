@@ -754,4 +754,4 @@ Rollback assets: all activations produced during acceptance can be deactivated; 
 
 ## Execution Handoff
 
-Plan complete and saved to `docs/superpowers/plans/2026-07-03-pri-442-seed-release-acceptance-execution.md`.
+Plan complete and saved to `docs/archive/superpowers/plans/2026-07-03-pri-442-seed-release-acceptance-execution.md`.

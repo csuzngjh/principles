@@ -916,7 +916,7 @@ git commit -m "feat(pd-console): complete data integration for gate blocks, empa
 
 ## 执行选项
 
-**Plan complete and saved to `docs/superpowers/plans/2026-05-14-pd-console-data-integration.md`. Two execution options:**
+**Plan complete and saved to `docs/archive/superpowers/plans/2026-05-14-pd-console-data-integration.md`. Two execution options:**
 
 **1. Subagent-Driven (recommended)** - I dispatch a fresh subagent per task, review between tasks, fast iteration
 

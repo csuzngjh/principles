@@ -2,7 +2,7 @@
 
 - **Date:** 2026-09-11
 - **Gate:** Codex Governance Closure SPEC rev 2 §3 R1 (rollout gate)
-- **Authority:** `docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` (rev 2, contract frozen)
+- **Authority:** `docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` (rev 2, contract frozen)
 - **Machine:** Windows 11 x64 (dev+dogfood machine), Node v26.7.0, Codex CLI 0.154.0
 - **Installed runtime under test:** `~/.pd/runtime` — pd-cli 1.147.14 (installer app stamp 1.233.0), codex-adapter pd-hook, host-runtime. Published to npm 2026-09-10T03:19Z; Slice D (PR #1536, merge commit `3ec948741`) is included. The installed pd-cli exposes the full `pd codex setup` consent surface (verified via `--help` and behavior probes).
 
@@ -46,7 +46,7 @@ Run: `node scripts/dev/codex-r1-installed-gate.mjs --evidence-out r1-evidence.js
 {"gate":"G1-disclosure","status":"passed","detail":{"frozenTextByteEqual":true,"disclosureVersion":"g2a-2026-08-28","ordering":"disclosure presented before accept; granted only after explicit accept","flagEnabled":true}}
 ```
 
-- `pd codex setup --show-disclosure` (installed binary) output is **byte-equal** to the frozen Chinese text re-extracted from the G2A decision package (`docs/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md` § "Frozen consent disclosure text").
+- `pd codex setup --show-disclosure` (installed binary) output is **byte-equal** to the frozen Chinese text re-extracted from the G2A decision package (`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md` § "Frozen consent disclosure text").
 - The grant exists only via an explicit accept; the consent record carries `disclosureVersion g2a-2026-08-28` and `decidedVia: pd_codex_setup`.
 - The plugin `$pd-setup` surface presents the same frozen text before invoking the non-interactive accept/decline (the two flags exist exactly for that presentation-then-decide split; machine mode without a decision refuses with `decision_required` — proven by the BDD decision-guard scenario).
 

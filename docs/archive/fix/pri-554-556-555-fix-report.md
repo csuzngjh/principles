@@ -96,7 +96,7 @@
 
 ### 生产 dry-run 结果（2026-08-21，`D:\.openclaw\workspace`，只读）
 
-Plan 文件: `docs/fix/migration-plan.json`
+Plan 文件: `docs/archive/fix/migration-plan.json`
 
 | 项 | 数值 |
 |---|---|
@@ -168,7 +168,7 @@ Plan 文件: `docs/fix/migration-plan.json`
 - `packages/pd-cli/src/index.ts`（命令注册）
 - `packages/pd-cli/tests/commands/runtime-artifact-repair.test.ts`（新增）
 - `packages/pd-cli/tests/commands/runtime-artifact-repair-registration.test.ts`（新增，cli-7）
-- `docs/fix/migration-plan.json`（生产 dry-run 输出，Owner 审阅用）
+- `docs/archive/fix/migration-plan.json`（生产 dry-run 输出，Owner 审阅用）
 
 **未提交、未建 PR、未动生产 state.db。**
 

@@ -16,7 +16,7 @@
 | SPEC v1.1 | `docs/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.1.md` | completed |
 | Subagent investigation summary | `docs/specs/PRI-1299-PHASE0-SUBAGENT-INVESTIGATION-SUMMARY-v1.0.md` | completed |
 | Phase 0 acceptance report | `docs/specs/PRI-1299-PHASE0-ACCEPTANCE-REPORT-v1.0.md` | completed |
-| SPEC v1.0 | `docs/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md` | preserved unchanged |
+| SPEC v1.0 | `docs/archive/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md` | preserved unchanged |
 | Architecture documentation index | `docs/architecture/README.md` | added ADR-0031 index row |
 
 `docs/architecture/README.md` 含有 ADR 查阅表，因此已登记 ADR-0031；未改动其他历史 ADR 缺口。

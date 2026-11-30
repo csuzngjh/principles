@@ -480,7 +480,7 @@ export async function handleRuntimeArtifactRepair(opts: ArtifactRepairOptions): 
     // PRI-555 phase 1 is dry-run only: applying a plan mutates production
     // state.db and must stay a deliberate, owner-approved follow-up.
     const reason = '--confirm is not implemented: artifact repair ships dry-run only in PRI-555 phase 1';
-    const nextAction = 'Review migration-plan.json with the owner; apply confirmed entries via the runbook in docs/fix/pri-554-556-555-fix-report.md.';
+    const nextAction = 'Review migration-plan.json with the owner; apply confirmed entries via the runbook in docs/archive/fix/pri-554-556-555-fix-report.md.';
     if (opts.json ?? false) {
       console.log(JSON.stringify({ ok: false, reason, nextAction }, null, 2));
     } else {

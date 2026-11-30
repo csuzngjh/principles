@@ -3,7 +3,7 @@
 > **最后更新**: 2026-11-19（新增 Service Host 架构入口）
 > **维护**: 由架构维护组负责
 
-> **2026-10-07 PD v2 阅读路径**：[ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec) → 工程实现与真实宿主验收。公开仓库 `docs/adr/` 是本轮正式 ADR 唯一入口；私库历史材料保持只读，不维护第二份。ADR 为 Proposed，SPEC 为 Draft，目标不等于已实现。
+> **2026-10-07 PD v2 阅读路径**：[ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec) → 工程实现与真实宿主验收。公开仓库 `docs/adr/` 是本轮正式 ADR 唯一入口；私库历史材料保持只读，不维护第二份。ADR 为 Proposed，SPEC 为 Draft，目标不等于已实现。
 
 本目录包含 Principles Disciple（PD）项目的**全部架构文档**。它是项目设计意图、决策、契约的权威来源。
 

@@ -32,6 +32,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isInside } from './lib/readiness.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(scriptDir, '..', '..');
@@ -64,7 +65,7 @@ for (const binary of [PD_CLI, PD_HOOK]) {
 }
 
 // ── Frozen disclosure SSoT extraction (mirrors codex-disclosure-g2a-guard.test.ts) ──
-const DECISION_PACKAGE = path.join(ROOT, 'docs', 'superpowers', 'specs', '2026-08-28-codex-governance-closure-g0-g2a-decision.md');
+const DECISION_PACKAGE = path.join(ROOT, 'docs', 'archive', 'superpowers', 'specs', '2026-08-28-codex-governance-closure-g0-g2a-decision.md');
 const FROZEN_HEADING = '## Frozen consent disclosure text (setup will show this verbatim)';
 const FROZEN_SECTION_END_MARKER = '*(English rendering';
 const frozenDisclosure = (() => {
@@ -87,6 +88,10 @@ const sandbox = mkdtempSync(path.join(tmpdir(), 'pd-r1-gate-'));
 const require = createRequire(path.join(ROOT, 'package.json'));
 const yaml = require('js-yaml');
 const { getDefaultPdConfig } = await import(pathToFileURL(path.join(ROOT, 'packages', 'principles-core', 'dist', 'runtime', 'index.js')));
+const runtimeRoot = isInside(sandbox, PD_CLI) ? ROOT : path.resolve(PD_CLI, '..', '..', '..');
+const selectedHostRuntimeDist = path.join(runtimeRoot, 'host-runtime', 'dist', 'index.js');
+const hostRuntimeDist = existsSync(selectedHostRuntimeDist) ? selectedHostRuntimeDist : path.join(ROOT, 'packages', 'host-runtime', 'dist', 'index.js');
+const hostRuntime = require(hostRuntimeDist);
 
 function makeWorkspace(name, { enableIngestion = false } = {}) {
   const ws = path.join(sandbox, name);
@@ -107,13 +112,9 @@ function makeWorkspace(name, { enableIngestion = false } = {}) {
   // assertion must be able to DETECT a write, so a masked empty-file DB is
   // not enough. Schema bootstrap is test infrastructure; the dist it loads
   // follows the selected installation (installed-mode consistency).
-  const runtimeRoot = PD_CLI.startsWith(sandbox) ? ROOT : path.resolve(PD_CLI, '..', '..', '..');
-  const hostRuntimeDist = path.join(runtimeRoot, 'host-runtime', 'dist', 'index.js');
-  const schemaAuthority = existsSync(hostRuntimeDist) ? hostRuntimeDist : path.join(ROOT, 'packages', 'host-runtime', 'dist', 'index.js');
   const Database = require('better-sqlite3');
-  const { ensureGovernanceSchema } = require(schemaAuthority);
   const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-  ensureGovernanceSchema(db);
+  hostRuntime.ensureGovernanceSchema(db);
   db.close();
   return ws;
 }
@@ -139,11 +140,9 @@ function runCliJson(cliArgs, ws, extraEnv = {}) {
   return { ...result, json };
 }
 function readConsentRecord(ws) {
-  try {
-    return JSON.parse(readFileSync(path.join(ws, '.pd', 'codex-ingestion-consent.json'), 'utf8'));
-  } catch {
-    return null;
-  }
+  const read = hostRuntime.readCodexIngestionConsent(ws);
+  if (!read.ok) return { readError: read.reason };
+  return read.record;
 }
 function readConfigLines(ws) {
   return readFileSync(path.join(ws, '.pd', 'config.yaml'), 'utf8').replace(/\r\n/g, '\n').split('\n');

@@ -11,7 +11,7 @@
  *   1. context query p50/p95: 100 history rows → 100 buildProductionRuleContext calls
  *   2. cold-start: empty workspace → first recordToolCall (schema init)
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §10.3
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §10.3
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';

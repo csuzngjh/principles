@@ -1,7 +1,7 @@
 # G1 Contract Fixtures — Codex Governance Closure Slice 0
 
 These fixtures are the frozen G1 evidence required by
-`docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` §3 (G1) and
+`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` §3 (G1) and
 `docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`. They are derived from
 **real on-device Codex runs**, not hand-written ideal payloads.
 

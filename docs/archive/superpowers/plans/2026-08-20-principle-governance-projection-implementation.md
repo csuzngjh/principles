@@ -1,6 +1,6 @@
 # Principle Governance Projection Implementation Plan
 
-> Design authority: `docs/superpowers/specs/2026-08-20-principle-governance-projection-contract.md`
+> Design authority: `docs/archive/superpowers/specs/2026-08-20-principle-governance-projection-contract.md`
 > Linear: PRI-549, implemented in dependency order PRI-550 → PRI-551 → PRI-552 → PRI-553.
 
 ## Fixed boundaries

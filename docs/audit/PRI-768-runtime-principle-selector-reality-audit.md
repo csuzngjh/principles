@@ -19,7 +19,7 @@
 3. **2000c 是最终截断器，不是选择预算**。`trimToBudget`（`prompt-activation-reader-contract.ts:115-141`）按传入顺序首个装不下的条目即 `break`（比 legacy 选择器的"继续尝试更小的"更硬），后续原则全部出局。语义是 `load all → sort by activation ASC → truncate`，不是 `rank → pack`。
 4. **v6-02 已在 live 数据上精确复现**。`D:/.openclaw/workspace` live 库 + events 日志：09-20/21 共 **574 次注入事件签名完全相同**（10 条 / 1905c / `v2Truncated=true` / 新原则缺席）；新原则 09-21 19:20:48 激活后 5 次注入仍被拒；19:33 退役 2 条最老激活，**41 秒后**（19:33:58）注入面立即变为 10 条 / 1864c / 不截断 / 新原则在场。用 live 库真实文本模拟 `trimToBudget`：装箱在第 11 位（「指令模糊时先确认意图边界…」，09-19 批准、早已被饿死 574 次注入）处 break，第 12 位的新原则**从未被评估**。
 
-设计意图与现实的关系：PD **有过**任务感知 Selector 的完整设计——`docs/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（Working Set Selector，v0.2），且该 SPEC §1.1 早已把本次审计的问题陈述为结构性缺陷（"预算截断相关性盲"）。但 SPEC 状态为 **Proposal — Hold**（Phase 1/2 需 Owner `mvp-exception`，登记于 post-mvp-conditional-roadmap §23，PRI-562~565）。只有 Phase 0（观测）已落地（`pd principles stats` 命令、receipt flags）。**上下文盲截断因此是"已诊断、已设计、按 MVP 纪律被刻意搁置"的现状，不是接线事故。**
+设计意图与现实的关系：PD **有过**任务感知 Selector 的完整设计——`docs/archive/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（Working Set Selector，v0.2），且该 SPEC §1.1 早已把本次审计的问题陈述为结构性缺陷（"预算截断相关性盲"）。但 SPEC 状态为 **Proposal — Hold**（Phase 1/2 需 Owner `mvp-exception`，登记于 post-mvp-conditional-roadmap §23，PRI-562~565）。只有 Phase 0（观测）已落地（`pd principles stats` 命令、receipt flags）。**上下文盲截断因此是"已诊断、已设计、按 MVP 纪律被刻意搁置"的现状，不是接线事故。**
 
 ```text
 SELECTOR_AUDIT_RESULT=NO_REAL_RUNTIME_SELECTOR
@@ -326,7 +326,7 @@ v6-02 报告断言逐条在本审计中用 live 生产数据复核（`D:/.opencl
 
 ## Designed Intent vs Production Reality
 
-**DESIGNED INTENT**（`docs/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md` v0.2，状态 **Proposal — Hold**；登记 `post-mvp-conditional-roadmap.md` §23；Linear PRI-562/563/564/565）：
+**DESIGNED INTENT**（`docs/archive/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md` v0.2，状态 **Proposal — Hold**；登记 `post-mvp-conditional-roadmap.md` §23；Linear PRI-562/563/564/565）：
 
 - 明确诊断了本审计确认的现状（SPEC §1.1/§5.2，代码基线 8c0dada1/a36b26a7 逐行核对，本审计在 4072eee7 复核仍然成立）："当预算截断发生时，谁被丢掉完全由优先级和新旧程度决定，与当前任务无关"。
 - 设计的解法：Working Set Selector——hook 侧内部 Agent（`principle-selector`），输入 INTENT + CURRENT_FOCUS + 任务摘要 + Candidate Cards + 上一 Working Set，输出 0–3 条 selected[]（含 reason+confidence）+ discarded[]；shadow→live 双 flag；fail-open + rc-9 skipReason；双路径 parity。

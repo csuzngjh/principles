@@ -1,6 +1,6 @@
 # Post-MVP Conditional Roadmap
 
-> **2026-10-07 alignment (pending review)**: [ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) replaces the historical attribution design upon acceptance, without activating its scheduler/automatic governance. [Phase 1 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec) is bounded observation, not scores, causal evaluation or delivery tier scheduling. [ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) is the future asset/evolution direction; migration and later learning require separate authorization. Existing deferred items do not become active merely because these documents are linked.
+> **2026-10-07 alignment (pending review)**: [ADR-0027](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) replaces the historical attribution design upon acceptance, without activating its scheduler/automatic governance. [Phase 1 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec) is bounded observation, not scores, causal evaluation or delivery tier scheduling. [ADR-0028](../adr/0028-owner-principle-assets-and-evolution.md) is the future asset/evolution direction; migration and later learning require separate authorization. Existing deferred items do not become active merely because these documents are linked.
 
 > **Status**: Active
 > **Date**: 2026-05-24
@@ -590,7 +590,7 @@ The following work remains subject to external evidence and is not authorized by
 
 ## 23. Principle Working Set / 注意力治理层（Working Set Selector）
 
-> **Source**: `docs/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（v0.2，2026-08-22 代码核对修订）
+> **Source**: `docs/archive/superpowers/specs/2026-08-22-principle-working-set-selector-spec.md`（v0.2，2026-08-22 代码核对修订）
 > **Added**: 2026-08-22
 > **Linear**: PRI-562（Phase 0，Todo）/ PRI-563（Phase 1）/ PRI-564（Phase 2）/ PRI-565（Phase 3）——均基于 SPEC v0.1 创建；实施前须按 §0 规则 4 补触发条件 checklist，并对照 SPEC v0.2 修订（见各工单 2026-08-22 评论）
 > **Status**: Hold（Phase 0 观测子集可按 AGENTS.md「evidence collection」例外先行，见 SPEC §6）
@@ -621,7 +621,7 @@ The following work remains subject to external evidence and is not authorized by
 
 ## 24. Codex Governance Closure — 对话观察治理闭环（Slices A–D + R1）
 
-> **Source**: `docs/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` rev 2（PR #1437，merge `00eabfc7`）；G0+G2A decision package（PR #1440，merge `9af500d2`）；G1 probe report `docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`
+> **Source**: `docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-spec.md` rev 2（PR #1437，merge `00eabfc7`）；G0+G2A decision package（PR #1440，merge `9af500d2`）；G1 probe report `docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`
 > **Added**: 2026-08-29（Owner 批准于 2026-08-28）
 > **Linear**: [PRI-617](https://linear.app/principlesdisciple/issue/PRI-617) / [PRI-618](https://linear.app/principlesdisciple/issue/PRI-618) / [PRI-619](https://linear.app/principlesdisciple/issue/PRI-619) / [PRI-620](https://linear.app/principlesdisciple/issue/PRI-620)（`mvp-exception`）
 > **Status**: **Active by explicit Owner exception — 仅限冻结 SPEC 定义的窄闭环**
@@ -656,4 +656,4 @@ The following work remains subject to external evidence and is not authorized by
 
 ### 24.5 关联
 
-ADR-0020 §11；`docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`；`docs/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md`；SPEC §20（delivery slices）；SPEC §3（gates）
+ADR-0020 §11；`docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`；`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md`；SPEC §20（delivery slices）；SPEC §3（gates）

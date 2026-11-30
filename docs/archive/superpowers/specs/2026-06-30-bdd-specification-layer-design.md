@@ -8,7 +8,7 @@
 >
 > 适用范围：MVP-Core 用户旅程（后端切面 + 前端切面）+ CLI/Operator 命令契约
 >
-> 关联文档：[ADR-0014 MVP-First](../../adr/0014-mvp-first-strategy-and-product-pivot.md)、[PRODUCT_IDENTITY](../../product/PRODUCT_IDENTITY.md)、[TESTING](../../process/TESTING.md)、[AGENTS.md](../../../AGENTS.md)、[ERROR_PATTERN_INDEX](../../process/error-management/ERROR_PATTERN_INDEX.md)
+> 关联文档：[ADR-0014 MVP-First](../../../adr/0014-mvp-first-strategy-and-product-pivot.md)、[PRODUCT_IDENTITY](../../../product/PRODUCT_IDENTITY.md)、[TESTING](../../../process/TESTING.md)、[AGENTS.md](../../../../AGENTS.md)、[ERROR_PATTERN_INDEX](../../../process/error-management/ERROR_PATTERN_INDEX.md)
 
 ## 0. 决策摘要
 
@@ -35,7 +35,7 @@
 
 本设计**不**把 PD 变成 BDD 工具栈。`.feature` 是规约载体，不是新的执行框架；现有 200+ 单元测试、`verify:merge` 9 道门、Playwright e2e 启动逻辑全部不动。
 
-**关键诚实声明**：Phase 1 的 BDD 场景**不**在 `verify:merge` 合并门禁内。它们随 CI 的 per-package test job 跑（`test-principles-core`、`test-pd-cli`）和独立 workflow（`pd-console-e2e.yml`），但 `verify:merge` 本身只跑 9 个静态检查（见 [package.json verify:merge](../../../package.json) L23）。要让 BDD 成为合并门禁，必须显式修改 CI required checks，Phase 1 不做这件事。
+**关键诚实声明**：Phase 1 的 BDD 场景**不**在 `verify:merge` 合并门禁内。它们随 CI 的 per-package test job 跑（`test-principles-core`、`test-pd-cli`）和独立 workflow（`pd-console-e2e.yml`），但 `verify:merge` 本身只跑 9 个静态检查（见 [package.json verify:merge](../../../../package.json) L23）。要让 BDD 成为合并门禁，必须显式修改 CI required checks，Phase 1 不做这件事。
 
 ## 1. 问题定义
 
@@ -44,7 +44,7 @@
 PD 当前测试体系存在三类痛点，BDD 是针对性解法：
 
 **痛点 1：Owner 看不懂验收标准。**
-PRD 验收矩阵以注释形式散落在 [story-a-acceptance.test.ts](../../../packages/principles-core/src/runtime-v2/activation/__tests__/story-a-acceptance.test.ts) 第 17-26 行（"owner reject: does not activate" 等 8 项）。Owner 无法独立审阅这些标准，"做完"的定义事实上由开发者解释。
+PRD 验收矩阵以注释形式散落在 [story-a-acceptance.test.ts](../../../../packages/principles-core/src/runtime-v2/activation/__tests__/story-a-acceptance.test.ts) 第 17-26 行（"owner reject: does not activate" 等 8 项）。Owner 无法独立审阅这些标准，"做完"的定义事实上由开发者解释。
 
 **痛点 2：AI 助手跨 session 反复犯同类错误。**
 Error Handbook 中 ERR-001/005/007（as bypass validation）、ERR-015/018/019（stale loop state）等高频复现类，根因是 AI 助手没有"不可破坏的行为契约"作为护栏。Runtime Contract rc-1~rc-9 是评审检查表，不是可执行场景。
@@ -65,7 +65,7 @@ Error Handbook 中 ERR-001/005/007（as bypass validation）、ERR-015/018/019�
 | `mvp-q-3-how-disabled` | 如何禁用？—— 必须显式 `@disabled(reason,owner,date)` 标签 + runner skip report，不允许通过删除 `.feature` 让测试绿（详见 3.2）。 |
 | `mvp-q-4-emotional-value` | 情感价值？—— 降低失控感（Owner 看懂验收标准）、提升沉淀感（行为契约变成可读文档）。依据见 `docs/.private/product/emotional-value.md`（private junction，主 worktree 可读）。 |
 
-四个问题都能回答，且答案直接对应 [PRODUCT_IDENTITY.md](../../product/PRODUCT_IDENTITY.md) 的"owner-governed, reversible"承诺。引入合规。
+四个问题都能回答，且答案直接对应 [PRODUCT_IDENTITY.md](../../../product/PRODUCT_IDENTITY.md) 的"owner-governed, reversible"承诺。引入合规。
 
 ### 1.3 反模式自检
 
@@ -76,7 +76,7 @@ Error Handbook 中 ERR-001/005/007（as bypass validation）、ERR-015/018/019�
 
 ### 1.4 关键风险：ERR-025 / ERR-088（BDD 假护栏）
 
-本设计最大的风险是变成"测试框架看起来存在，但没有真正守住生产路径和合并门禁"——这正是 [ERROR_PATTERN_INDEX.md](../../process/error-management/ERROR_PATTERN_INDEX.md) EP-07 中 ERR-025 / ERR-088 描述的失败模式。
+本设计最大的风险是变成"测试框架看起来存在，但没有真正守住生产路径和合并门禁"——这正是 [ERROR_PATTERN_INDEX.md](../../../process/error-management/ERROR_PATTERN_INDEX.md) EP-07 中 ERR-025 / ERR-088 描述的失败模式。
 
 缓解措施（贯穿全文）：
 1. **不**声称 BDD 自动进入 `verify:merge`，明确说清合并门禁边界（§0、§5）；
@@ -489,7 +489,7 @@ Scenario: 审批的 lineage 不匹配时被拒绝
 | `pd-console-e2e.yml`（独立 workflow） | 前端 BDD（随 `npm run test:e2e`） | **否**（独立 workflow） |
 
 **关键诚实声明**（对应 ERR-025/088 风险）：
-- `verify:merge`（[package.json L23](../../../package.json)）只跑 9 个静态检查：`check:generated-artifacts`、`check:error-handbook`、`check:repo-hygiene`、`check:runtime-contract`、`check:docs-structure`、`lint`、`build`、`build:pd-cli`、`typecheck:openclaw-plugin`、`typecheck:pd-console`。
+- `verify:merge`（[package.json L23](../../../../package.json)）只跑 9 个静态检查：`check:generated-artifacts`、`check:error-handbook`、`check:repo-hygiene`、`check:runtime-contract`、`check:docs-structure`、`lint`、`build`、`build:pd-cli`、`typecheck:openclaw-plugin`、`typecheck:pd-console`。
 - CI 第 105 行明确注释："verify:merge does NOT run package tests"。
 - **BDD 场景不在 `verify:merge` 合并门禁内**。它们随 CI per-package test job 跑，但这些 job 是否被 GitHub 配为 required check，决定了 BDD 是否真正阻塞合并。
 - Phase 1 不改 required checks 配置。如果 Owner 希望某条 BDD 场景成为合并门禁，需显式在 GitHub branch protection 添加对应 job 为 required check，并在 PR 模板注明。
@@ -660,14 +660,14 @@ AI 助手在 PD 项目改代码时的新流程（写到 AGENTS.md）：
 
 ## 10. 参考文档
 
-- [PRODUCT_IDENTITY.md](../../product/PRODUCT_IDENTITY.md) — 产品边界
-- [ADR-0014 MVP-First](../../adr/0014-mvp-first-strategy-and-product-pivot.md) — MVP-First 战略
-- [TESTING.md](../../process/TESTING.md) — 测试基础设施
-- [ERROR_PATTERN_INDEX.md](../../process/error-management/ERROR_PATTERN_INDEX.md) — 错误模式索引（EP-07 / ERR-025 / ERR-088）
-- [AGENTS.md](../../../AGENTS.md) — AI 助手工作流
-- [package.json verify:merge](../../../package.json) — 合并门禁脚本（L23）
-- [ci.yml](../../../.github/workflows/ci.yml) — CI 配置（L105 注释"verify:merge does NOT run package tests"）
-- [pd-console-e2e.yml](../../../.github/workflows/pd-console-e2e.yml) — 前端 e2e 独立 workflow
-- [story-a-acceptance.test.ts](../../../packages/principles-core/src/runtime-v2/activation/__tests__/story-a-acceptance.test.ts) — 后端切面 step 池
-- [focus-approve-flow.spec.ts](../../../packages/pd-console/tests/e2e/focus-approve-flow.spec.ts) — 前端切面 step 池
+- [PRODUCT_IDENTITY.md](../../../product/PRODUCT_IDENTITY.md) — 产品边界
+- [ADR-0014 MVP-First](../../../adr/0014-mvp-first-strategy-and-product-pivot.md) — MVP-First 战略
+- [TESTING.md](../../../process/TESTING.md) — 测试基础设施
+- [ERROR_PATTERN_INDEX.md](../../../process/error-management/ERROR_PATTERN_INDEX.md) — 错误模式索引（EP-07 / ERR-025 / ERR-088）
+- [AGENTS.md](../../../../AGENTS.md) — AI 助手工作流
+- [package.json verify:merge](../../../../package.json) — 合并门禁脚本（L23）
+- [ci.yml](../../../../.github/workflows/ci.yml) — CI 配置（L105 注释"verify:merge does NOT run package tests"）
+- [pd-console-e2e.yml](../../../../.github/workflows/pd-console-e2e.yml) — 前端 e2e 独立 workflow
+- [story-a-acceptance.test.ts](../../../../packages/principles-core/src/runtime-v2/activation/__tests__/story-a-acceptance.test.ts) — 后端切面 step 池
+- [focus-approve-flow.spec.ts](../../../../packages/pd-console/tests/e2e/focus-approve-flow.spec.ts) — 前端切面 step 池
 - `docs/.private/product/emotional-value.md` — 情感价值设计指南（private junction）

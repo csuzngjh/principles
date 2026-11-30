@@ -7,7 +7,7 @@
 事实证明状态行普遍陈旧——例如 test-temp SPEC 自称「草案（未实施）」而 `scripts/test/temp-lifecycle.mjs`
 已被 11 处 vitest 配置接线；OWNER_DECISION_EXPERIENCE_V1 自称「未实施」而 PR#1856 早已并入。
 
-**归档范围**：①已实现并交付完成；②已被同族新版取代的旧稿。
+**归档范围**：①已实现并交付完成；②已被同族新版取代的旧稿；③新版明确要求保留的历史调查/决策快照。
 未实现、部分实现、仍是现行权威契约、被硬引用钉住的 SPEC 全部留在 `docs/specs/`。
 
 ---
@@ -75,6 +75,29 @@
 | SPEC-PD-CROSS-HOST-KEYWORD-PAIN-001-v0.1.md | v0.2 | §3.1 四词白名单被 v0.2 §1 显式替换 |
 | PRI-788-correction-signal-optimization-spec.md | PAIN-SEMANTICS v0.3 Phase B | G3「TP≥3 且零 FP 直通」已被 `4257de8d7` 显式逆转（`governance-signal-admission.ts:175-186`） |
 
+## B2. 2026-11-30 追加归档：被同族新版取代（15 篇）
+
+本轮归档的“取代”关系不据此断言新版已经实现；实现状态仍以生产代码、PR 与验收证据另行判定。大多数取代者仍留在 `docs/specs/` 作为现行入口；若取代者本身已因实现交付而归档，在表中显式标注。
+
+| 旧稿 | 取代者 / 现行入口 |
+|---|---|
+| PD Adaptive Activation SPEC v0.3.md / v0.4.md / v0.5.md | PD Adaptive Activation SPEC v0.6.md |
+| PD Principle Context SPEC v1.0.md | PD Principle Context SPEC v1.1.md |
+| PD-AA-PRI-1109-JOURNAL-RECONCILE-DESIGN-v0.1.md | PD-AA-PRI-1109-JOURNAL-RECONCILE-DESIGN-v0.2.md |
+| PD-AA-PRI-1114-BEHAVIOR-EVIDENCE-LINK-DESIGN-v0.1.md | PD-AA-PRI-1114-BEHAVIOR-EVIDENCE-LINK-DESIGN-v0.2.md |
+| PD-AA-PRI-1122-SINGLE-MODEL-BUDGET-CARD-v0.1.md | PD-AA-PRI-1122-SINGLE-MODEL-BUDGET-CARD-v0.2.md |
+| PD-Console-SPEC-v0.4.md / v0.5.md | PD-Console-SPEC-v0.6.md（SPEC-PD-RULE-ASSOCIATION-005 v0.6） |
+| SPEC-PD-LAB-EXPERIMENT-INTEGRATION-001-v0.2.md | SPEC-PD-LAB-EXPERIMENT-INTEGRATION-001-v0.3.md |
+| PRI-917-semantic-reuse-adjudication-v0.3.2.md | PRI-917-semantic-reuse-adjudication-v0.3.3.md |
+| SPEC-CODEX-PAIN-CLOSURE-001-v0.1.md | SPEC-CODEX-PAIN-CLOSURE-001-v0.2.md（已归档实现版，见 A 段） |
+| SPEC-PD-EXAMINER-001 v0.7.md / v0.9.md / v0.10.1.md（带空格重复稿） | SPEC-PD-EXAMINER-001-v0.10.1.md（现行连字符命名稿） |
+
+## B3. 2026-11-30 追加归档：历史调查快照（1 篇）
+
+| 文档 | 归档理由 |
+|---|---|
+| PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md | v1.1 明确“不取代 v1.0；v1.0 保留为历史调查快照”。因此 v1.1 是现行入口，v1.0 只保留调查时点、证据链与后续变更对照，不按“被新版取代”理解。 |
+
 ## C. 留在 docs/specs/ 的硬约束（不得移动）
 
 | 文档 | 为什么不能动 |
@@ -99,7 +122,7 @@
 **未实现或仅部分实现，剩余范围明确未开工（15 篇）**
 
 - 未实现：`SPEC-OGQ-001-…-v1.2.md`（PR 至今未并入 main）、`PRI-932-*` 4 篇（激活生命周期权威重建，生产零命中）、`diagnostician-artifact-store-convergence.md`（双写拓扑原样在）、`SPEC-PD-CODEMODE-001-v0.2.md`（裁决为 NO-GO）。
-- 部分实现：`PD-Console-SPEC-v0.5.md`、`SPEC-PD-CONSOLE-READABILITY-002-v1.2.md`（切片 2/3 未做，且 R5 有反向证据）、`SPEC-PD-CONSOLE-READABILITY-002-Reality-Audit-指令.md`（其交付物报告在库中不存在）、`SPEC-PD-PI12-COMPAT-001-v0.2.md`（缺 AC-6 闭环）、`PRI-769-feature-flag-lifecycle-governance-spec.md`、`PRI_815_TRINITY_…v0.3.md`（Phase B 未落）、`PD_CORE_VALUE_PIPELINE_GOVERNANCE_SPEC.md`、`SPEC-PD-RULE-ASSOCIATION-005-shadow-implementation.md`（按设计未接生产）。
+- 部分实现：`SPEC-PD-CONSOLE-READABILITY-002-v1.2.md`（切片 2/3 未做，且 R5 有反向证据）、`SPEC-PD-CONSOLE-READABILITY-002-Reality-Audit-指令.md`（其交付物报告在库中不存在）、`SPEC-PD-PI12-COMPAT-001-v0.2.md`（缺 AC-6 闭环）、`PRI-769-feature-flag-lifecycle-governance-spec.md`、`PRI_815_TRINITY_…v0.3.md`（Phase B 未落）、`PD_CORE_VALUE_PIPELINE_GOVERNANCE_SPEC.md`、`SPEC-PD-RULE-ASSOCIATION-005-shadow-implementation.md`（按设计未接生产）。
 
 ## D. 归档后的引用约定
 

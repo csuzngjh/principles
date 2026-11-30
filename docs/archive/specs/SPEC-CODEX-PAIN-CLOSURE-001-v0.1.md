@@ -131,7 +131,7 @@ Owner 提交反馈
 
 ### 6.3 与既有契约的关系
 
-本条是对 `docs/superpowers/specs/2026-09-01-pain-evidence-ingress-contract-spec.md` §7.4/§8.1 中“reason 不等于轨迹证据”的明确补充，并保留原规定：reason 本身仍不能被塞入 entries。
+本条是对 `docs/archive/superpowers/specs/2026-09-01-pain-evidence-ingress-contract-spec.md` §7.4/§8.1 中“reason 不等于轨迹证据”的明确补充，并保留原规定：reason 本身仍不能被塞入 entries。
 
 审批本 SPEC 前此调整不生效。实施必须同步入口 payload 校验、上下文读取、retry/恢复消费者、CLI 和相关行为文档；不得悄悄把所有历史 manual 信号解释成 Owner 陈述。OpenClaw 现有行为作兼容性回归，不自动扩大其授权范围。
 
