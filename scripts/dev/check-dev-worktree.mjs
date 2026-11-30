@@ -68,9 +68,7 @@ function sameGitPathLexical(a, b) {
 
 function gitdirPointerTarget(cwd) {
   try {
-    const marker = path.join(cwd, '.git');
-    if (!fs.existsSync(marker) || !fs.statSync(marker).isFile()) return null;
-    const text = fs.readFileSync(marker, 'utf-8');
+    const text = fs.readFileSync(path.join(cwd, '.git'), 'utf-8');
     const match = /^gitdir:\s*(.+?)\s*$/im.exec(text);
     return match ? match[1] : null;
   } catch {

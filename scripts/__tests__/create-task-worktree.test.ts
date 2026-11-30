@@ -132,6 +132,20 @@ describe('create-task-worktree', () => {
       .rejects.toThrow(/git rev-parse --verify refs\/heads\/ai\/PRI-958-wsl-double-slash failed/);
   }, 60_000);
 
+  it('returns override recovery guidance for a relative pool override', async () => {
+    const r = await runDevScript(
+      'create-task-worktree.mjs',
+      ['PRI-957', 'relative-pool', '--base', 'origin/nope', '--offline', '--skip-bootstrap', '--json'],
+      { cwd: primary, env: { PD_WORKTREE_ROOT: 'relative-pool' } }
+    );
+    expect(r.code).toBe(1);
+    const out = JSON.parse(r.stdout) as { ok: boolean; code: string; error: string; nextAction?: string };
+    expect(out.ok).toBe(false);
+    expect(out.code).toBe('ENVIRONMENT_INVALID');
+    expect(out.error).toContain('must be an absolute path');
+    expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+  }, 60_000);
+
   it('refuses a duplicate branch name (branch collision)', async () => {
     const r = await runDevScript('create-task-worktree.mjs', ['PRI-999', 'fix-thing', '--skip-bootstrap', '--json'], {
       cwd: primary,

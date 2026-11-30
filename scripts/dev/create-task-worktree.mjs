@@ -203,12 +203,11 @@ async function main() {
     poolRoot = resolved.root;
     poolSource = resolved.source;
   } catch (err) {
-    const boundary = err && err.code === 'WSL_WINDOWS_PATH_BOUNDARY';
     fail(
       args,
       CODES.ENVIRONMENT_INVALID,
       String((err && err.message) || err),
-      boundary ? (err && err.nextAction) || null : null
+      (err && err.nextAction) || null
     );
   }
   const worktreePath = worktreePathFor({ root: poolRoot, dirName });
