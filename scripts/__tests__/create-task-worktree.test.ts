@@ -108,7 +108,8 @@ describe('create-task-worktree', () => {
     expect(out.error).toContain('WSL/Windows path boundary');
     expect(out.error).toContain('/mnt/d/pools/pd');
     expect(out.nextAction).toContain('Windows PowerShell');
-    await expect(git(primary, 'rev-parse', '--verify', 'refs/heads/ai/PRI-959-wsl-mount')).rejects.toThrow();
+    await expect(git(primary, 'rev-parse', '--verify', 'refs/heads/ai/PRI-959-wsl-mount'))
+      .rejects.toThrow(/git rev-parse --verify refs\/heads\/ai\/PRI-959-wsl-mount failed/);
   }, 60_000);
 
   it('refuses a duplicate branch name (branch collision)', async () => {
