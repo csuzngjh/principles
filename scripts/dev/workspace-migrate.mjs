@@ -30,6 +30,7 @@ import { gitCommonDirAbsolute, listWorktrees, runGit, sameGitPath } from './lib/
 import { collectPrIndex, readLeaseState } from './lib/workspace-lifecycle.mjs';
 import { resolveWorktreeRoot, taskIdentityFromBranch } from './lib/worktree-root.mjs';
 import { withMutationLock } from './lib/git-mutation-lock.mjs';
+import { emitCliFailure } from './lib/preflight.mjs';
 
 function parseArgs(argv) {
   const args = { apply: false, json: false, skipGh: false };
@@ -216,5 +217,11 @@ async function main() {
 
 const isMain = process.argv[1] && process.argv[1].endsWith('workspace-migrate.mjs');
 if (isMain) {
-  await main();
+  const jsonMode = process.argv.includes('--json');
+  try {
+    await main();
+  } catch (err) {
+    emitCliFailure({ json: jsonMode, prefix: 'workspace-migrate', error: err });
+    process.exitCode = 1;
+  }
 }

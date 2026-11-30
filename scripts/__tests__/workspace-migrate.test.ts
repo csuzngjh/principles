@@ -120,4 +120,18 @@ describe('workspace migration', () => {
     const snapOut = JSON.parse(snap.stdout) as { unknownResidue: Array<{ path: string }> };
     expect(snapOut.unknownResidue.some((x) => normalizeGitPath(x.path) === normalizeGitPath(residue))).toBe(true);
   }, 120_000);
+
+  it('returns structured boundary JSON instead of an exception stack', async () => {
+    const r = await runDevScript('workspace-migrate.mjs', ['--skip-gh', '--json'], {
+      cwd: primary,
+      env: { WSL_DISTRO_NAME: 'Ubuntu', PD_WORKTREE_ROOT: '/mnt/d/pools/pd' },
+    });
+    expect(r.code).toBe(1);
+    const out = JSON.parse(r.stdout) as { ok: boolean; code: string; error: string; nextAction?: string };
+    expect(out.ok).toBe(false);
+    expect(out.code).toBe('ENVIRONMENT_INVALID');
+    expect(out.error).toContain('WSL/Windows path boundary');
+    expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+    expect(r.stderr).not.toMatch(/^\s*at\s/m);
+  }, 60_000);
 });

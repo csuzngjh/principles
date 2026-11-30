@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import {
   POOL_DIRNAME,
   WORKTREE_ROOT_ENV,
+  findWslWindowsDriveMountPath,
+  isWslWindowsDriveMountPath,
   resolveTaskIdentity,
   resolveWorktreeRoot,
   taskIdentityFromBranch,
@@ -65,6 +67,83 @@ describe('resolveWorktreeRoot (git-10)', () => {
     const notAbsoluteHere = process.platform === 'win32' ? 'pools\\pd' : 'D:/pools/pd';
     expect(() => resolveWorktreeRoot({ primaryPath: PRIMARY, env: { [WORKTREE_ROOT_ENV]: notAbsoluteHere } }))
       .toThrow(/must be an absolute path/);
+  });
+
+  it('refuses WSL Windows-drive mount paths instead of reinterpreting them as local paths', () => {
+    const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu' };
+    expect(() => resolveWorktreeRoot({ primaryPath: '/mnt/d/Code/principles', env: wslEnv }))
+      .toThrow(/WSL\/Windows path boundary/);
+    expect(() => resolveWorktreeRoot({
+      primaryPath: PRIMARY,
+      env: { ...wslEnv, [WORKTREE_ROOT_ENV]: '/mnt/d/pools/pd' },
+    })).toThrow(/WSL\/Windows path boundary/);
+  });
+
+  it('refuses a WSL mount after redundant slashes are normalized away', () => {
+    const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu' };
+    expect(() => resolveWorktreeRoot({
+      primaryPath: PRIMARY,
+      env: { ...wslEnv, [WORKTREE_ROOT_ENV]: '/mnt//d/pools/pd' },
+    })).toThrow(/WSL\/Windows path boundary/);
+    expect(() => resolveWorktreeRoot({ primaryPath: '/mnt//d/Code/principles', env: wslEnv }))
+      .toThrow(/WSL\/Windows path boundary/);
+  });
+
+  it('does not reinterpret a Windows UNC pool as a WSL mount, while WSL still refuses the same spelling', () => {
+    expect(findWslWindowsDriveMountPath(['//mnt/d/pools/pd'], {}, '10.0.22631', 'win32')).toBeNull();
+    expect(findWslWindowsDriveMountPath(['//mnt/d/pools/pd'], { WSL_DISTRO_NAME: 'Ubuntu' }, '5.15.0-microsoft-standard-WSL2', 'linux'))
+      .toBe('/mnt/d/pools/pd');
+    if (process.platform === 'win32') {
+      const resolved = resolveWorktreeRoot({
+        primaryPath: PRIMARY,
+        env: { [WORKTREE_ROOT_ENV]: '//mnt/d/pools/pd' },
+      });
+      expect(resolved.root).toBe(path.win32.resolve('//mnt/d/pools/pd'));
+    }
+  });
+
+  it('marks an invalid override as environment configuration with an override-specific next action', () => {
+    try {
+      resolveWorktreeRoot({ primaryPath: PRIMARY, env: { [WORKTREE_ROOT_ENV]: 'relative-pool' } });
+      expect.unreachable('relative pool must be rejected');
+    } catch (err) {
+      const e = err as { code?: string; nextAction?: string };
+      expect(e.code).toBe('ENVIRONMENT_INVALID');
+      expect(e.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+    }
+
+    try {
+      resolveWorktreeRoot({
+        primaryPath: PRIMARY,
+        env: { WSL_DISTRO_NAME: 'Ubuntu', [WORKTREE_ROOT_ENV]: '/mnt/d/pools/pd' },
+      });
+      expect.unreachable('boundary override must be rejected');
+    } catch (err) {
+      const e = err as { code?: string; nextAction?: string };
+      expect(e.nextAction).toContain('Unset PD_WORKTREE_ROOT');
+      expect(e.nextAction).not.toContain('rerun the repository command');
+    }
+  });
+
+  it('distinguishes the Windows-drive mount from legitimate WSL-native paths', () => {
+    expect(isWslWindowsDriveMountPath('/mnt/d/Code/principles')).toBe(true);
+    expect(isWslWindowsDriveMountPath('/mnt/D')).toBe(true);
+    expect(isWslWindowsDriveMountPath('/mnt/dd/Code/principles')).toBe(false);
+    expect(isWslWindowsDriveMountPath('/home/agent/principles')).toBe(false);
+    expect(isWslWindowsDriveMountPath('D:/Code/principles')).toBe(false);
+    expect(findWslWindowsDriveMountPath(['/home/agent/principles'], { WSL_DISTRO_NAME: 'Ubuntu' })).toBeNull();
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '5.15.0-generic', 'linux')).toBeNull();
+  });
+
+  it('refuses mount-shaped paths on Windows even without WSL environment markers', () => {
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '10.0.22631', 'win32'))
+      .toBe('/mnt/d/Code/principles');
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '5.15.0-generic', 'linux'))
+      .toBeNull();
+    if (process.platform === 'win32') {
+      expect(() => resolveWorktreeRoot({ primaryPath: '/mnt/d/Code/principles', env: {} }))
+        .toThrow(/WSL\/Windows path boundary/);
+    }
   });
 });
 

@@ -32,6 +32,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getGitContext, listWorktrees, runGit, sameGitPath } from './lib/git.mjs';
+import { findWslWindowsDriveMountPath, isWslWindowsDriveMountPath } from './lib/worktree-root.mjs';
 import { evaluateLeaseForGuard } from './lib/workspace-lease.mjs';
 
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
@@ -56,18 +57,55 @@ function parseArgs(argv) {
   return args;
 }
 
+function sameGitPathLexical(a, b) {
+  if (!a || !b) return false;
+  const normalize = (p) => {
+    const resolved = path.resolve(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+}
+
+function gitdirPointerTarget(cwd) {
+  try {
+    const text = fs.readFileSync(path.join(cwd, '.git'), 'utf-8');
+    const match = /^gitdir:\s*(.+?)\s*$/im.exec(text);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 async function collectViolations({ fast = false } = {}) {
   const violations = [];
   let ctx = null;
   try {
     ctx = await getGitContext(process.cwd());
   } catch (err) {
-    violations.push({
-      rule: 'not-a-repo',
-      message: 'Not inside a git repository (git rev-parse failed).',
-      nextAction: 'Run this guard from a PD worktree. See AGENTS.md §23A.',
-      detail: err && err.message ? err.message : '',
-    });
+    const gitErrorDetail = err && err.message ? err.message : '';
+    const gitdirTarget = gitdirPointerTarget(process.cwd());
+    const detail = (gitdirTarget ? 'gitdir pointer: ' + gitdirTarget + '\n' : '') + gitErrorDetail;
+    const boundaryPath = findWslWindowsDriveMountPath(
+      [process.cwd(), gitdirTarget],
+      process.env
+    );
+    if (boundaryPath) {
+      violations.push({
+        rule: 'wsl-windows-path-boundary',
+        message:
+          'Git cannot read this checkout across the WSL/Windows path boundary: ' + boundaryPath,
+        nextAction:
+          'Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.',
+        detail,
+      });
+    } else {
+      violations.push({
+        rule: 'not-a-repo',
+        message: 'Not inside a git repository (git rev-parse failed).',
+        nextAction: 'Run this guard from a PD worktree. See AGENTS.md §23A.',
+        detail,
+      });
+    }
     return { violations, ctx: null };
   }
 
@@ -109,6 +147,16 @@ async function collectViolations({ fast = false } = {}) {
     });
   }
 
+  const wslBoundaryPath = findWslWindowsDriveMountPath([ctx.toplevel, ctx.cwd].filter(Boolean), process.env);
+  if (wslBoundaryPath) {
+    violations.push({
+      rule: 'wsl-windows-path-boundary',
+      message: 'This checkout is being accessed through a WSL Windows-drive mount: ' + wslBoundaryPath,
+      nextAction:
+        'Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.',
+    });
+  }
+
   // Write-lease drift (AGENTS.md §23A git-9): the guard cannot see filesystem
   // mutation, but it CAN see the branch a live lease was taken for no longer
   // being checked out — the structural signature of a concurrent-session
@@ -123,12 +171,27 @@ async function collectViolations({ fast = false } = {}) {
   // uncommitted work) must become visible FAST instead of surfacing days
   // later as an unrecoverable surprise.
   const warnings = [];
-  if (fast) return { violations, warnings, ctx, lease: lease.summary };
   try {
     const worktrees = await listWorktrees(ctx.cwd);
     for (const wt of worktrees) {
       if (wt.bare) continue;
-      if (sameGitPath(wt.path, ctx.toplevel || ctx.cwd, ctx.cwd)) continue; // self — proven working
+      // Self comparison is lexical in fast mode: canonicalizing every sibling
+      // path would touch each sibling filesystem even though their status
+      // probes are deliberately skipped. Full mode keeps the canonical check.
+      const isSelf = fast
+        ? sameGitPathLexical(wt.path, ctx.toplevel || ctx.cwd)
+        : sameGitPath(wt.path, ctx.toplevel || ctx.cwd, ctx.cwd);
+      if (isSelf) continue; // self — proven working
+      if (isWslWindowsDriveMountPath(wt.path)) {
+        warnings.push({
+          rule: 'wsl-windows-path-metadata',
+          message: 'Registered worktree metadata uses a WSL Windows-drive path: ' + wt.path,
+          nextAction:
+            'Inspect and repair the worktree metadata from Windows PowerShell with Windows Git so every repository path is Windows-native; keep WSL work inside a WSL-native clone.',
+        });
+        continue;
+      }
+      if (fast) continue; // fast mode scans cheap metadata shapes but skips sibling status probes
       if (!fs.existsSync(wt.path)) continue; // missing dir is prune's legitimate job
       const probe = await runGit(['status', '--porcelain'], { cwd: wt.path, allowFailure: true });
       if (probe === null) {

@@ -196,7 +196,20 @@ async function main() {
     );
   }
 
-  const { root: poolRoot, source: poolSource } = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
+  let poolRoot;
+  let poolSource;
+  try {
+    const resolved = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
+    poolRoot = resolved.root;
+    poolSource = resolved.source;
+  } catch (err) {
+    fail(
+      args,
+      CODES.ENVIRONMENT_INVALID,
+      String((err && err.message) || err),
+      (err && err.nextAction) || null
+    );
+  }
   const worktreePath = worktreePathFor({ root: poolRoot, dirName });
 
   // ---- Preflight: toolchain, BEFORE anything touches the filesystem ----
