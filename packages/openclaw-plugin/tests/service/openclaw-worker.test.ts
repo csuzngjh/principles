@@ -203,14 +203,27 @@ describe('computeOpenClawWorkerReadiness (no-consume self-check)', () => {
   });
 
 
-  it('is degraded while the workspace has no declaration / trajectory / credentials', async () => {
+  it('initializes the declaration during no-consume readiness without consuming tasks', async () => {
     const readiness = await computeOpenClawWorkerReadiness(workspaceDir, { ownership: ownership(SERVICE_HOST_OWNED) });
     expect(readiness.mode).toBe('degraded');
     expect(readiness.checks.workspaceDirectory).toBe(true);
     expect(readiness.checks.ownership).toBe(true);
+    expect(readiness.checks.declaration).toBe(true);
+    expect(fs.existsSync(path.join(workspaceDir, '.pd', 'host-tool-semantics', 'openclaw.json'))).toBe(true);
+    expect(readiness.checks.evidencePort).toBe(false);
+    expect(readiness.checks.credentials).toBe(false);
+    expect(readiness.reason).not.toContain('declaration');
+    expect(readiness.nextAction).toBeDefined();
+  });
+
+  it('still fails declaration when the host-fact declaration cannot be persisted', async () => {
+    const readiness = await computeOpenClawWorkerReadiness(workspaceDir, {
+      ownership: ownership(SERVICE_HOST_OWNED),
+      persistDeclaration: () => ({ ok: false, reason: 'read_only_fixture' }),
+    });
+    expect(readiness.mode).toBe('degraded');
     expect(readiness.checks.declaration).toBe(false);
     expect(readiness.reason).toContain('declaration');
-    expect(readiness.nextAction).toBeDefined();
   });
 
   it('becomes ready once declaration, trajectory db and credentials exist', async () => {

@@ -450,7 +450,7 @@ export function generateConfigYamlContent(
       'pd.default': {
         type: 'pi-ai',
         provider: runtimeProfile?.provider ?? '',
-        model: runtimeProfile?.model ?? '',
+        model: runtimeProfile?.model ?? (runtimeProfile?.provider ? resolveDefaultModelForProvider(runtimeProfile.provider) : ''),
         apiKeyEnv: runtimeProfile?.apiKeyEnv ?? '',
         // Custom endpoint only when collected — an empty baseUrl must not be
         // written (the resolver treats presence as "skip catalog validation").

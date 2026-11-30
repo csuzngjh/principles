@@ -1546,6 +1546,14 @@ describe('--lang validation rejects invalid values (P2 fix)', () => {
 // ── PRI-308: config.yaml generation (replaces feature-flags.yaml) ──────────
 
 describe('generateConfigYamlContent produces valid .pd/config.yaml', () => {
+  it('applies the per-provider default model when a fresh runtime profile omits --model', () => {
+    const parsed = yaml.load(generateConfigYamlContent({ provider: 'deepseek', apiKeyEnv: 'DEEPSEEK_API_KEY' })) as Record<string, unknown>;
+    const profiles = parsed.runtimeProfiles as Record<string, Record<string, unknown>>;
+    expect(profiles['pd.default']!.provider).toBe('deepseek');
+    expect(profiles['pd.default']!.model).toBe('deepseek-chat');
+    expect(profiles['pd.default']!.apiKeyEnv).toBe('DEEPSEEK_API_KEY');
+  });
+
   it('produces valid YAML with version, features, runtimeProfiles, internalAgents, ui', () => {
     const content = generateConfigYamlContent();
     const parsed = yaml.load(content);
