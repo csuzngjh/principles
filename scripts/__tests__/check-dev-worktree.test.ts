@@ -225,4 +225,41 @@ describe('check-dev-worktree guard', () => {
       fs.writeFileSync(siblingGitFile, gitPointer, 'utf-8');
     }
   }, 60_000);
+
+  it('WARNs without blocking when registered worktree metadata uses a WSL Windows-drive path', async () => {
+    const repo = path.join(root, 'guard-wsl-metadata');
+    await initRepo(repo);
+    await commitFile(repo, 'a.txt');
+    const writer = path.join(root, 'guard-wsl-metadata-writer');
+    await git(repo, 'worktree', 'add', '-b', 'work/guard-wsl-writer', writer);
+    const siblingWt = path.join(root, 'guard-wsl-metadata-sibling');
+    await git(repo, 'worktree', 'add', '-b', 'work/guard-wsl-sibling', siblingWt);
+
+    const pointer = fs.readFileSync(path.join(siblingWt, '.git'), 'utf-8');
+    const adminMatch = /^gitdir:\s*(.+)$/m.exec(pointer);
+    expect(adminMatch).not.toBeNull();
+    const gitdirFile = path.join(adminMatch![1].trim(), 'gitdir');
+    const originalGitdir = fs.readFileSync(gitdirFile, 'utf-8');
+    fs.writeFileSync(gitdirFile, '/mnt/d/Code/_worktrees/principles/wsl-polluted-sibling/.git\n', 'utf-8');
+
+    try {
+      const r = await runDevScript('check-dev-worktree.mjs', ['--json'], { cwd: writer });
+      expect(r.code).toBe(0);
+      const out = JSON.parse(r.stdout) as {
+        violations: Array<{ rule: string }>;
+        warnings: Array<{ rule: string; message: string }>;
+      };
+      expect(out.violations).toEqual([]);
+      const warning = out.warnings.find((w) => w.rule === 'wsl-windows-path-metadata');
+      expect(warning).toBeDefined();
+      expect(warning?.message).toContain('/mnt/d/Code/_worktrees/principles/wsl-polluted-sibling');
+
+      const fast = await runDevScript('check-dev-worktree.mjs', ['--json', '--fast'], { cwd: writer });
+      expect(fast.code).toBe(0);
+      const fastOut = JSON.parse(fast.stdout) as { warnings: Array<{ rule: string }> };
+      expect(fastOut.warnings.some((w) => w.rule === 'wsl-windows-path-metadata')).toBe(true);
+    } finally {
+      fs.writeFileSync(gitdirFile, originalGitdir, 'utf-8');
+    }
+  }, 60_000);
 });

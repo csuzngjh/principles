@@ -92,6 +92,25 @@ describe('create-task-worktree', () => {
     expect(fs.existsSync(out.worktree)).toBe(true);
   }, 120_000);
 
+  it('refuses a WSL Windows-drive pool override before any filesystem mutation', async () => {
+    const r = await runDevScript(
+      'create-task-worktree.mjs',
+      ['PRI-959', 'wsl-mount', '--base', 'origin/nope', '--offline', '--skip-bootstrap', '--json'],
+      {
+        cwd: primary,
+        env: { WSL_DISTRO_NAME: 'Ubuntu', PD_WORKTREE_ROOT: '/mnt/d/pools/pd' },
+      }
+    );
+    expect(r.code).toBe(1);
+    const out = JSON.parse(r.stdout) as { ok: boolean; code: string; error: string; nextAction?: string };
+    expect(out.ok).toBe(false);
+    expect(out.code).toBe('ENVIRONMENT_INVALID');
+    expect(out.error).toContain('WSL/Windows path boundary');
+    expect(out.error).toContain('/mnt/d/pools/pd');
+    expect(out.nextAction).toContain('Windows PowerShell');
+    await expect(git(primary, 'rev-parse', '--verify', 'refs/heads/ai/PRI-959-wsl-mount')).rejects.toThrow();
+  }, 60_000);
+
   it('refuses a duplicate branch name (branch collision)', async () => {
     const r = await runDevScript('create-task-worktree.mjs', ['PRI-999', 'fix-thing', '--skip-bootstrap', '--json'], {
       cwd: primary,

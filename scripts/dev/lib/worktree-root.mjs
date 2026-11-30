@@ -24,6 +24,7 @@
 
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 
 export const WORKTREE_ROOT_ENV = 'PD_WORKTREE_ROOT';
 export const POOL_DIRNAME = '_worktrees';
@@ -34,6 +35,49 @@ export const ADHOC_TASK = 'adhoc';
 // and the CLI cannot drift apart.
 export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+const WSL_WINDOWS_DRIVE_MOUNT_RE = /^\/mnt\/[a-zA-Z](?:\/|$)/;
+
+/**
+ * True only for the default WSL Windows-drive mount shape: /mnt/<letter>/...
+ * This is intentionally narrower than "any Linux absolute path" — a WSL-native
+ * repository under /home is a legitimate checkout, while /mnt/<drive> is the
+ * cross-boundary case that writes Windows-drive metadata with POSIX-shaped
+ * absolute paths.
+ */
+export function isWslWindowsDriveMountPath(p) {
+  return typeof p === 'string' && WSL_WINDOWS_DRIVE_MOUNT_RE.test(p);
+}
+
+/** WSL detection without shelling out: the distro env marker plus os.release fallback. */
+export function isWslEnvironment(env = process.env, release = os.release()) {
+  return Boolean(env && env.WSL_DISTRO_NAME) || /microsoft|wsl/i.test(String(release || ''));
+}
+
+/**
+ * Return the first Windows-drive mount path that would cross the WSL/Windows
+ * boundary. It is unsafe in WSL and also unsafe on Windows, where Node would
+ * reinterpret the POSIX-shaped path beneath the current drive.
+ */
+export function findWslWindowsDriveMountPath(
+  paths,
+  env = process.env,
+  release = os.release(),
+  platform = process.platform
+) {
+  if (platform !== 'win32' && !isWslEnvironment(env, release)) return null;
+  return (paths || []).find((p) => isWslWindowsDriveMountPath(p)) || null;
+}
+
+function wslWindowsBoundaryError(badPath) {
+  const err = new Error(
+    'WSL/Windows path boundary refused: ' +
+      JSON.stringify(badPath) +
+      ' is a Windows drive mount. Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.'
+  );
+  err.code = 'WSL_WINDOWS_PATH_BOUNDARY';
+  return err;
+}
 
 /**
  * Resolve the pool root for a given primary checkout.
@@ -60,6 +104,10 @@ export function resolveWorktreeRoot({ primaryPath, env = process.env } = {}) {
   }
   const primary = path.resolve(primaryPath);
   const override = env[WORKTREE_ROOT_ENV];
+  const boundaryCandidates = [primaryPath];
+  if (typeof override === 'string' && override.trim().length > 0) boundaryCandidates.push(override.trim());
+  const boundaryPath = findWslWindowsDriveMountPath(boundaryCandidates, env);
+  if (boundaryPath) throw wslWindowsBoundaryError(boundaryPath);
   if (typeof override === 'string' && override.trim().length > 0) {
     // PRI-796 review: same trap as primaryPath — a relative pool root resolves
     // against the CURRENT process directory, so one config value yields a

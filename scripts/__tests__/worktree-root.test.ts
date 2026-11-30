@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import {
   POOL_DIRNAME,
   WORKTREE_ROOT_ENV,
+  findWslWindowsDriveMountPath,
+  isWslWindowsDriveMountPath,
   resolveTaskIdentity,
   resolveWorktreeRoot,
   taskIdentityFromBranch,
@@ -65,6 +67,37 @@ describe('resolveWorktreeRoot (git-10)', () => {
     const notAbsoluteHere = process.platform === 'win32' ? 'pools\\pd' : 'D:/pools/pd';
     expect(() => resolveWorktreeRoot({ primaryPath: PRIMARY, env: { [WORKTREE_ROOT_ENV]: notAbsoluteHere } }))
       .toThrow(/must be an absolute path/);
+  });
+
+  it('refuses WSL Windows-drive mount paths instead of reinterpreting them as local paths', () => {
+    const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu' };
+    expect(() => resolveWorktreeRoot({ primaryPath: '/mnt/d/Code/principles', env: wslEnv }))
+      .toThrow(/WSL\/Windows path boundary/);
+    expect(() => resolveWorktreeRoot({
+      primaryPath: PRIMARY,
+      env: { ...wslEnv, [WORKTREE_ROOT_ENV]: '/mnt/d/pools/pd' },
+    })).toThrow(/WSL\/Windows path boundary/);
+  });
+
+  it('distinguishes the Windows-drive mount from legitimate WSL-native paths', () => {
+    expect(isWslWindowsDriveMountPath('/mnt/d/Code/principles')).toBe(true);
+    expect(isWslWindowsDriveMountPath('/mnt/D')).toBe(true);
+    expect(isWslWindowsDriveMountPath('/mnt/dd/Code/principles')).toBe(false);
+    expect(isWslWindowsDriveMountPath('/home/agent/principles')).toBe(false);
+    expect(isWslWindowsDriveMountPath('D:/Code/principles')).toBe(false);
+    expect(findWslWindowsDriveMountPath(['/home/agent/principles'], { WSL_DISTRO_NAME: 'Ubuntu' })).toBeNull();
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '5.15.0-generic', 'linux')).toBeNull();
+  });
+
+  it('refuses mount-shaped paths on Windows even without WSL environment markers', () => {
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '10.0.22631', 'win32'))
+      .toBe('/mnt/d/Code/principles');
+    expect(findWslWindowsDriveMountPath(['/mnt/d/Code/principles'], {}, '5.15.0-generic', 'linux'))
+      .toBeNull();
+    if (process.platform === 'win32') {
+      expect(() => resolveWorktreeRoot({ primaryPath: '/mnt/d/Code/principles', env: {} }))
+        .toThrow(/WSL\/Windows path boundary/);
+    }
   });
 });
 

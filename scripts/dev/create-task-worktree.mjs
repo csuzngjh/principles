@@ -196,7 +196,23 @@ async function main() {
     );
   }
 
-  const { root: poolRoot, source: poolSource } = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
+  let poolRoot;
+  let poolSource;
+  try {
+    const resolved = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
+    poolRoot = resolved.root;
+    poolSource = resolved.source;
+  } catch (err) {
+    const boundary = err && err.code === 'WSL_WINDOWS_PATH_BOUNDARY';
+    fail(
+      args,
+      CODES.ENVIRONMENT_INVALID,
+      String((err && err.message) || err),
+      boundary
+        ? 'Open Windows PowerShell on the Windows host and rerun npm run dev:worktree there, or use a WSL-native clone inside the WSL filesystem.'
+        : null
+    );
+  }
   const worktreePath = worktreePathFor({ root: poolRoot, dirName });
 
   // ---- Preflight: toolchain, BEFORE anything touches the filesystem ----

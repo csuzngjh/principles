@@ -32,6 +32,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getGitContext, listWorktrees, runGit, sameGitPath } from './lib/git.mjs';
+import { findWslWindowsDriveMountPath, isWslWindowsDriveMountPath } from './lib/worktree-root.mjs';
 import { evaluateLeaseForGuard } from './lib/workspace-lease.mjs';
 
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
@@ -109,6 +110,16 @@ async function collectViolations({ fast = false } = {}) {
     });
   }
 
+  const wslBoundaryPath = findWslWindowsDriveMountPath([ctx.toplevel, ctx.cwd].filter(Boolean), process.env);
+  if (wslBoundaryPath) {
+    violations.push({
+      rule: 'wsl-windows-path-boundary',
+      message: 'This checkout is being accessed through a WSL Windows-drive mount: ' + wslBoundaryPath,
+      nextAction:
+        'Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.',
+    });
+  }
+
   // Write-lease drift (AGENTS.md §23A git-9): the guard cannot see filesystem
   // mutation, but it CAN see the branch a live lease was taken for no longer
   // being checked out — the structural signature of a concurrent-session
@@ -123,12 +134,21 @@ async function collectViolations({ fast = false } = {}) {
   // uncommitted work) must become visible FAST instead of surfacing days
   // later as an unrecoverable surprise.
   const warnings = [];
-  if (fast) return { violations, warnings, ctx, lease: lease.summary };
   try {
     const worktrees = await listWorktrees(ctx.cwd);
     for (const wt of worktrees) {
       if (wt.bare) continue;
       if (sameGitPath(wt.path, ctx.toplevel || ctx.cwd, ctx.cwd)) continue; // self — proven working
+      if (isWslWindowsDriveMountPath(wt.path)) {
+        warnings.push({
+          rule: 'wsl-windows-path-metadata',
+          message: 'Registered worktree metadata uses a WSL Windows-drive path: ' + wt.path,
+          nextAction:
+            'Inspect and repair the worktree metadata from Windows PowerShell with Windows Git so every repository path is Windows-native; keep WSL work inside a WSL-native clone.',
+        });
+        continue;
+      }
+      if (fast) continue; // fast mode scans cheap metadata shapes but skips sibling status probes
       if (!fs.existsSync(wt.path)) continue; // missing dir is prune's legitimate job
       const probe = await runGit(['status', '--porcelain'], { cwd: wt.path, allowFailure: true });
       if (probe === null) {
