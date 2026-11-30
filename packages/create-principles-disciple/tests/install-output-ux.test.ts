@@ -389,7 +389,7 @@ describe('toInstallJsonOutput installation UX projections', () => {
       hostResults: [{ success: true, hostId: 'openclaw', workspaceDir, configAction: 'updated', nextAction: 'verify' }],
       hostRefreshResults: [{
         success: true,
-        hostId: 'codex',
+        hostId: 'workbuddy',
         workspaceDir: refreshedWorkspace,
         configAction: 'updated',
         nextAction: 'verify',
