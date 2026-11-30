@@ -235,8 +235,11 @@ describe('Runtime Config Contract (PRI-103)', () => {
       expect(mockCompleteSimple).toHaveBeenCalledTimes(1);
       const [, , options] = mockCompleteSimple.mock.calls[0] as [unknown, unknown, Record<string, unknown>];
       // The effectiveTimeoutMs passed through completeWithRetry → completeSimple
-      // must equal the runner input, not the adapter config
-      expect(options.timeoutMs).toBe(inputTimeout);
+      // must come from the runner input, not the adapter config. The adapter
+      // caps each attempt to the remaining deadline, so a few milliseconds may
+      // elapse before the first provider call receives its option.
+      expect(options.timeoutMs).toBeGreaterThan(inputTimeout - 1_000);
+      expect(options.timeoutMs).toBeLessThanOrEqual(inputTimeout);
     });
 
     it('PDRuntimeAdapter interface defines timeoutMs as required field in StartRunInput', async () => {
