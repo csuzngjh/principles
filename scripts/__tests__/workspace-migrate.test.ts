@@ -131,7 +131,7 @@ describe('workspace migration', () => {
     expect(out.ok).toBe(false);
     expect(out.code).toBe('ENVIRONMENT_INVALID');
     expect(out.error).toContain('WSL/Windows path boundary');
-    expect(out.nextAction).toContain('Windows PowerShell');
+    expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
     expect(r.stderr).not.toMatch(/^\s*at\s/m);
   }, 60_000);
 });

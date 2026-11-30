@@ -38,7 +38,8 @@ export const CODES = Object.freeze({
  */
 export function emitCliFailure({ json, prefix, error, defaultCode = CODES.CHECK_FAILED }) {
   const boundary = error && error.code === 'WSL_WINDOWS_PATH_BOUNDARY';
-  const code = boundary ? CODES.ENVIRONMENT_INVALID : defaultCode;
+  const environment = boundary || (error && error.code === CODES.ENVIRONMENT_INVALID);
+  const code = environment ? CODES.ENVIRONMENT_INVALID : defaultCode;
   const message = String((error && error.message) || error || 'unknown error');
   const nextAction =
     (error && error.nextAction) ||

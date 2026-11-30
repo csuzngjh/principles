@@ -208,9 +208,7 @@ async function main() {
       args,
       CODES.ENVIRONMENT_INVALID,
       String((err && err.message) || err),
-      boundary
-        ? 'Open Windows PowerShell on the Windows host and rerun npm run dev:worktree there, or use a WSL-native clone inside the WSL filesystem.'
-        : null
+      boundary ? (err && err.nextAction) || null : null
     );
   }
   const worktreePath = worktreePathFor({ root: poolRoot, dirName });

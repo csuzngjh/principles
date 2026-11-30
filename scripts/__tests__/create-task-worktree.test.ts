@@ -107,7 +107,7 @@ describe('create-task-worktree', () => {
     expect(out.code).toBe('ENVIRONMENT_INVALID');
     expect(out.error).toContain('WSL/Windows path boundary');
     expect(out.error).toContain('/mnt/d/pools/pd');
-    expect(out.nextAction).toContain('Windows PowerShell');
+    expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
     await expect(git(primary, 'rev-parse', '--verify', 'refs/heads/ai/PRI-959-wsl-mount'))
       .rejects.toThrow(/git rev-parse --verify refs\/heads\/ai\/PRI-959-wsl-mount failed/);
   }, 60_000);
@@ -127,7 +127,7 @@ describe('create-task-worktree', () => {
     expect(out.code).toBe('ENVIRONMENT_INVALID');
     expect(out.error).toContain('WSL/Windows path boundary');
     expect(out.error).not.toContain("Base ref 'origin/nope' does not resolve");
-    expect(out.nextAction).toContain('Windows PowerShell');
+    expect(out.nextAction).toContain('Unset PD_WORKTREE_ROOT');
     await expect(git(primary, 'rev-parse', '--verify', 'refs/heads/ai/PRI-958-wsl-double-slash'))
       .rejects.toThrow(/git rev-parse --verify refs\/heads\/ai\/PRI-958-wsl-double-slash failed/);
   }, 60_000);

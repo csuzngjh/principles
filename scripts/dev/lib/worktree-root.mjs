@@ -65,10 +65,15 @@ export function findWslWindowsDriveMountPath(
   release = os.release(),
   platform = process.platform
 ) {
-  if (platform !== 'win32' && !isWslEnvironment(env, release)) return null;
+  const wsl = isWslEnvironment(env, release);
+  if (platform !== 'win32' && !wsl) return null;
+  const windowsHost = platform === 'win32' && !wsl;
   for (const p of paths || []) {
     if (isWslWindowsDriveMountPath(p)) return p;
     if (typeof p !== 'string') continue;
+    // On a real Windows host, leading //server/share is a native UNC path, not
+    // a POSIX mount spelling. Never POSIX-normalize away that distinction.
+    if (windowsHost && /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+(?:[\\/]|$)/.test(p)) continue;
     // posix.normalize is host-independent detection-only normalization: in a
     // real WSL process it matches what path.resolve returned, and on Windows it
     // still rejects a pasted POSIX-shaped override instead of letting drive
@@ -79,15 +84,27 @@ export function findWslWindowsDriveMountPath(
   return null;
 }
 
-function wslWindowsBoundaryError(badPath) {
+function wslWindowsBoundaryError(badPath, source = 'primary') {
+  const nextAction =
+    source === 'override'
+      ? 'Unset ' + WORKTREE_ROOT_ENV + ' or replace it with an absolute path native to the current host.'
+      : 'Open Windows PowerShell on the Windows host and rerun the repository command there, or use a WSL-native clone inside the WSL filesystem.';
   const err = new Error(
     'WSL/Windows path boundary refused: ' +
       JSON.stringify(badPath) +
-      ' is a Windows drive mount. Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.'
+      ' is a Windows drive mount. ' + nextAction
   );
   err.code = 'WSL_WINDOWS_PATH_BOUNDARY';
-  err.nextAction =
-    'Open Windows PowerShell on the Windows host and rerun the repository command there, or use a WSL-native clone inside the WSL filesystem.';
+  err.nextAction = nextAction;
+  return err;
+}
+
+function invalidWorktreeRootOverrideError(trimmed) {
+  const err = new Error(
+    WORKTREE_ROOT_ENV + ' must be an absolute path for this platform (got ' + JSON.stringify(trimmed) + ')'
+  );
+  err.code = 'ENVIRONMENT_INVALID';
+  err.nextAction = 'Unset ' + WORKTREE_ROOT_ENV + ' or replace it with an absolute path native to the current host.';
   return err;
 }
 
@@ -116,14 +133,14 @@ export function resolveWorktreeRoot({ primaryPath, env = process.env } = {}) {
   }
   const primary = path.resolve(primaryPath);
   const override = env[WORKTREE_ROOT_ENV];
-  const boundaryCandidates = [primaryPath];
+  const primaryBoundary = findWslWindowsDriveMountPath([primaryPath], env);
+  if (primaryBoundary) throw wslWindowsBoundaryError(primaryBoundary, 'primary');
   let trimmedOverride = null;
   if (typeof override === 'string' && override.trim().length > 0) {
     trimmedOverride = override.trim();
-    boundaryCandidates.push(trimmedOverride);
+    const overrideBoundary = findWslWindowsDriveMountPath([trimmedOverride], env);
+    if (overrideBoundary) throw wslWindowsBoundaryError(overrideBoundary, 'override');
   }
-  const boundaryPath = findWslWindowsDriveMountPath(boundaryCandidates, env);
-  if (boundaryPath) throw wslWindowsBoundaryError(boundaryPath);
   if (trimmedOverride !== null) {
     // PRI-796 review: same trap as primaryPath — a relative pool root resolves
     // against the CURRENT process directory, so one config value yields a
@@ -131,9 +148,7 @@ export function resolveWorktreeRoot({ primaryPath, env = process.env } = {}) {
     // The pool root must be an explicit absolute path.
     const trimmed = trimmedOverride;
     if (!path.isAbsolute(trimmed)) {
-      throw new Error(
-        WORKTREE_ROOT_ENV + ' must be an absolute path for this platform (got ' + JSON.stringify(trimmed) + ')'
-      );
+      throw invalidWorktreeRootOverrideError(trimmed);
     }
     return { root: path.resolve(trimmed), source: 'env', primaryPath: primary };
   }
