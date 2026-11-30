@@ -1550,7 +1550,7 @@ describe('generateConfigYamlContent produces valid .pd/config.yaml', () => {
     const parsed = yaml.load(generateConfigYamlContent({ provider: 'deepseek', apiKeyEnv: 'DEEPSEEK_API_KEY' })) as Record<string, unknown>;
     const profiles = parsed.runtimeProfiles as Record<string, Record<string, unknown>>;
     expect(profiles['pd.default']!.provider).toBe('deepseek');
-    expect(profiles['pd.default']!.model).toBe('deepseek-chat');
+    expect(profiles['pd.default']!.model).toBe('deepseek-flash');
     expect(profiles['pd.default']!.apiKeyEnv).toBe('DEEPSEEK_API_KEY');
   });
 

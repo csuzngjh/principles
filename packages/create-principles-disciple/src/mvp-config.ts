@@ -384,7 +384,7 @@ export interface RuntimeProfileInput {
 export function resolveDefaultModelForProvider(provider: string): string {
   return provider === 'openai' ? 'gpt-4o-mini'
     : provider === 'anthropic' ? 'claude-3-5-haiku-latest'
-    : provider === 'deepseek' ? 'deepseek-chat'
+    : provider === 'deepseek' ? 'deepseek-flash'
     : '';
 }
 
