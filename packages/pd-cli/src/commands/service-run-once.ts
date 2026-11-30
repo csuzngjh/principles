@@ -272,12 +272,21 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
 
     let result: ManagedRunResult;
     try {
-      result = await runServiceManagedOnce({
-        triggerSource,
-        timeoutMs: timeout.timeoutMs,
-        ...(signal !== undefined ? { signal } : {}),
-        ...(args.pdHome !== undefined ? { trustedHomeDir: args.pdHome } : {}),
-      });
+      try {
+        result = await runServiceManagedOnce({
+          triggerSource,
+          timeoutMs: timeout.timeoutMs,
+          ...(signal !== undefined ? { signal } : {}),
+          ...(args.pdHome !== undefined ? { trustedHomeDir: args.pdHome } : {}),
+        });
+      } catch (error) {
+        if (args.schedulerQuiet === true) {
+          process.exitCode = 1;
+          exitSchedulerQuietProcess(args, 1);
+          return;
+        }
+        throw error;
+      }
     } finally {
       unwireOsSignals?.();
     }
