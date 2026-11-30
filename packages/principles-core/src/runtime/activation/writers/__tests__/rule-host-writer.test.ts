@@ -1338,3 +1338,157 @@ describe('legacy-signature RuleCode anti-regression (2026-08-19 validator harden
     expect(result.reason).toContain('gate_decision_not_accepted_shadow:rejected_runtime_error');
   });
 });
+
+describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () => {
+  async function importWriter() {
+    const { RuleHostWriter } = await import('../rule-host-writer.js');
+    return { RuleHostWriter };
+  }
+
+  const RAW_PATH_RULE = `function evaluate(input) {
+    if (input.action.normalizedPath === '/etc/passwd') {
+      return { decision: 'block', matched: true, reason: 'sensitive path' };
+    }
+    return { decision: 'allow', matched: false, reason: 'ok' };
+  }`;
+
+  /** v1-shaped artifact with raw-path target logic (the audit F-1 class). */
+  function makeRawPathArtifact(overrides: Partial<PIArtifactSnapshot> = {}): PIArtifactSnapshot {
+    const goldenTrace = makeGoldenTrace();
+    return makeRuleArtifact({
+      artifactId: 'art-rule-rawpath-001',
+      contentJson: JSON.stringify({
+        implementationCode: RAW_PATH_RULE,
+        goldenTrace,
+        ruleHostGateDecision: 'accepted_shadow',
+        affectedTools: ['edit_file'],
+      }),
+      ...overrides,
+    });
+  }
+
+  /** Evidence-aware v2 rule: structured_path guards on both sides +
+   *  callIdentityRelation before failure evidence (mirrors probe-rules.json). */
+  const EVIDENCE_AWARE_V2_CODE = `function evaluate(input) {
+    var currentEvidence = input.action.targetEvidence || 'unproven';
+    if (currentEvidence !== 'structured_path') {
+      return { decision: 'allow', matched: false, reason: 'target_attribution_unproven' };
+    }
+    var calls = input.context && input.context.history ? input.context.history.calls : [];
+    for (var i = 0; i < calls.length; i++) {
+      var call = calls[i];
+      var sameTarget = call.targetEvidence === 'structured_path' && call.normalizedPath === input.action.normalizedPath;
+      if (!sameTarget) continue;
+      if (call.canonicalKind === 'write' && call.outcome === 'failure') {
+        if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        return { decision: 'block', matched: true, reason: 'proven failed write to target' };
+      }
+    }
+    return { decision: 'allow', matched: false, reason: 'no proven fact' };
+  }`;
+
+  function makeEvidenceAwareV2Artifact(): PIArtifactSnapshot {
+    const goldenTrace = makeGoldenTrace();
+    return {
+      artifactId: 'art-rule-evidence-001',
+      artifactKind: 'rule',
+      sourceTaskId: 'task-evidence-001',
+      sourcePrincipleId: RULE_PRINCIPLE_ID,
+      sourceRuleId: 'R_evidence',
+      lineageArtifactIds: [],
+      validationStatus: 'validated',
+      contentJson: JSON.stringify({
+        implementationCode: EVIDENCE_AWARE_V2_CODE,
+        goldenTrace,
+        ruleHostGateDecision: 'accepted_shadow',
+        affectedTools: ['edit_file'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1', 'tool_call:abc'],
+      }),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+  }
+
+  it('rejects a raw-path comparison rule with a structured reason (AC-05)', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const result = await writer.canActivate(makeRawPathArtifact());
+    expect(result.ok).toBe(false);
+    expect(result.riskLevel).toBe('high');
+    expect(result.reason).toContain('evidence_semantics_incompatible:raw_normalized_path_comparison');
+    expect(result.reason).toContain('nextAction=');
+  });
+
+  it('rejects before the sandbox runs (static gate precedes replay cost)', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const gateDeps = makeGateDeps();
+    const writer = new RuleHostWriter({ gateDeps });
+    const result = await writer.canActivate(makeRawPathArtifact());
+    expect(result.ok).toBe(false);
+    expect(gateDeps.evaluateInSandbox).not.toHaveBeenCalled();
+  });
+
+  it('rejects a v1 rule reading input.context (hidden context read, fail closed)', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const goldenTrace = makeGoldenTrace();
+    const artifact = makeRuleArtifact({
+      artifactId: 'art-rule-hiddenctx-001',
+      contentJson: JSON.stringify({
+        implementationCode: `function evaluate(input) {
+          if (input.context && input.context.facts.readCount !== null) {
+            return { decision: 'block', matched: true, reason: 'reads seen' };
+          }
+          return { decision: 'allow', matched: false, reason: 'ok' };
+        }`,
+        goldenTrace,
+        ruleHostGateDecision: 'accepted_shadow',
+        affectedTools: ['read_file'],
+      }),
+    });
+    const result = await writer.canActivate(artifact);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('evidence_semantics_incompatible:hidden_context_read');
+  });
+
+  it('rejects fail-closed when requiresContextVersion is missing but context is read', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const goldenTrace = makeGoldenTrace();
+    const artifact = makeRuleArtifact({
+      artifactId: 'art-rule-nodecl-001',
+      contentJson: JSON.stringify({
+        implementationCode: `function evaluate(input) {
+          return { decision: 'allow', matched: false, reason: input.context ? 'ctx' : 'none' };
+        }`,
+        goldenTrace,
+        ruleHostGateDecision: 'accepted_shadow',
+        affectedTools: ['read_file'],
+      }),
+    });
+    const result = await writer.canActivate(artifact);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('hidden_context_read');
+  });
+
+  it('accepts an evidence-aware v2 rule when the flag is on (healthy rules unaffected, AC-14)', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({
+      gateDeps: makeGateDeps(),
+      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
+    });
+    const result = await writer.canActivate(makeEvidenceAwareV2Artifact());
+    expect(result.ok).toBe(true);
+  });
+
+  it('is idempotent for the same artifact (reactivation gets the same verdict)', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const first = await writer.canActivate(makeRawPathArtifact());
+    const second = await writer.canActivate(makeRawPathArtifact());
+    expect(first.ok).toBe(false);
+    expect(second.ok).toBe(false);
+    expect(first.reason).toBe(second.reason);
+  });
+});

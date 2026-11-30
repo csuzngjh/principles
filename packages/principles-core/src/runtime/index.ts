@@ -771,6 +771,10 @@ export { createRuleHostHelpers } from './internalization/rule-host-helpers.js';
 // detection for runtime load backstops and upgrade preflights.
 export type { LegacyRuleContractSymbol, LegacyRuleContractRuleSource, LegacyRuleContractFinding } from './internalization/legacy-rule-contract-scanner.js';
 export { scanLegacyRuleContractDependencies, formatLegacyRuleContractRemediation } from './internalization/legacy-rule-contract-scanner.js';
+// PRI-1326 evidence-semantics scanner: NOT barrel-exported — its consumers
+// (RuleHostWriter gate + ActivationCompatibilityReadModel) import it
+// core-internally; operator surfaces consume the ActivationCompatibilityScanResult
+// object below, which already embeds the EvidenceCompatibilityReport shape.
 // Correction proposal (PRI-114)
 export type { CorrectionProposal, CorrectionProposalValidationResult, PathValidationResult } from './internalization/correction-proposal.js';
 export { validateProposedParams, validateCorrectionProposal, isPathWithinWorkspace, validateProposedPathBounds } from './internalization/correction-proposal.js';
@@ -1798,7 +1802,10 @@ export type { SchemaConformanceResult, SchemaConformanceTableResult, SchemaConfo
 // Activation compatibility read model (2026-08-19) — upgrade preflight /
 // operator scan over active code_tool_hook RuleCode.
 export { ActivationCompatibilityReadModel } from './activation-compatibility-read-model.js';
-export type { ActivationCompatibilityScanResult } from './activation-compatibility-read-model.js';
+export type { ActivationCompatibilityScanResult, EvidenceCompatibilityReport } from './activation-compatibility-read-model.js';
+// EvidenceCompatibilityReport rides along: it is the type of the public
+// `evidenceCompatibility` field above, so pd-cli/pd-console handlers that
+// consume the result object by its published type can name the section type.
 
 // ── Internalization Chain Integrity Read Model (PRI-97) ─────────────────────
 

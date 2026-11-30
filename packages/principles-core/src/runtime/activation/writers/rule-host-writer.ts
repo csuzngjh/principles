@@ -4,6 +4,7 @@ import type { RefinerRuleHostGateDeps, RefinerRuleHostGateResult } from '../../i
 import { evaluateRefinerRuleHostGate } from '../../internalization/refiner-rulehost-gate.js';
 import type { ToolSemanticRegistry } from '../../internalization/tool-semantic-registry.js';
 import { validateRuleReliability } from '../../internalization/rule-reliability-validation.js';
+import { scanEvidenceSemanticsCompatibility, evidenceSemanticsNextAction, type EvidenceSemanticsFinding } from '../../internalization/evidence-semantics-scanner.js';
 import type { GoldenTrace } from '../../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX, validateGoldenTrace } from '../../golden-trace.js';
 
@@ -268,6 +269,47 @@ export class RuleHostWriter implements ChannelWriter {
       if (v2Violation) {
         return { ok: false, reason: v2Violation, riskLevel: 'high' };
       }
+    }
+
+    // PRI-1326 — evidence-semantics compatibility gate (audit F-2).
+    //
+    // RuleCode that contradicts the PRI-1324 evidence semantics frozen in
+    // rule-context-v2 (raw normalizedPath identity, paramsSummary path/command
+    // fallback as target proof, historical evidence used without
+    // callIdentityRelation, hidden input.context reads in non-v2 rules)
+    // executes without throwing: it silently converts weak evidence into
+    // positive proofs and changes owner-approved decisions. Validated status
+    // does not answer this question (audit F-1: all five historical OpenClaw
+    // artifacts were validated, one previously reached live activation), so
+    // the check runs unconditionally for v1 AND v2 artifacts, BEFORE the
+    // sandbox — reactivations and shadow→live promotion route through this
+    // same canActivate seam (validateProductionArtifact wiring), so a single
+    // choke point covers every activation entry.
+    //
+    // EP002-R4-style evidence refs are unaffected; the scan is static and
+    // cheap. Rollback = revert this commit; no flag, matching the
+    // retired-contract backstop precedent.
+    const evidenceFindings: EvidenceSemanticsFinding[] = scanEvidenceSemanticsCompatibility([
+      {
+        artifactId: artifact.artifactId,
+        ...(typeof artifact.sourceRuleId === 'string' && artifact.sourceRuleId.trim().length > 0
+          ? { ruleId: artifact.sourceRuleId }
+          : {}),
+        ...(typeof artifact.sourcePrincipleId === 'string' && artifact.sourcePrincipleId.trim().length > 0
+          ? { principleId: artifact.sourcePrincipleId }
+          : {}),
+        implementationCode,
+        requiresContextVersion: parsed.requiresContextVersion,
+      },
+    ]);
+    if (evidenceFindings.length > 0) {
+      const defectClasses = [...new Set(evidenceFindings.map((finding) => finding.defectClass))];
+      const nextActions = [...new Set(defectClasses.map((defectClass) => evidenceSemanticsNextAction(defectClass)))];
+      return {
+        ok: false,
+        reason: `evidence_semantics_incompatible:${defectClasses.join('+')} (nextAction=${nextActions[0] ?? 'regenerate or deactivate the rule'})`,
+        riskLevel: 'high',
+      };
     }
 
     // PRI-634-F Phase 3 — deterministic Rule Reliability Validation before the

@@ -317,3 +317,111 @@ describe('ActivationCompatibilityReadModel', () => {
     }
   });
 });
+
+// ── PRI-1326: evidence-semantics classification (active AND historical) ─────
+
+describe('ActivationCompatibilityReadModel — evidence compatibility (PRI-1326)', () => {
+  const RAW_PATH_CODE = `function evaluate(input) {
+    if (input.action.normalizedPath === '/etc/passwd') {
+      return { decision: 'block', matched: true, reason: 'sensitive path' };
+    }
+    return { decision: 'allow', matched: false, reason: 'ok' };
+  }`;
+
+  it('classifies an ACTIVE raw-path artifact as evidence_incompatible with activation attribution', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-active', ruleId: 'rule-ev-active', implementationCode: RAW_PATH_CODE, activationId: 'act-ev-active' });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.status).toBe('evidence_incompatible');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(1);
+      expect(result.evidenceCompatibility.findings).toHaveLength(1);
+      expect(result.evidenceCompatibility.findings[0]).toMatchObject({
+        artifactId: 'art-ev-active',
+        activationId: 'act-ev-active',
+        defectClass: 'raw_normalized_path_comparison',
+      });
+      expect(result.evidenceCompatibility.nextAction).toMatch(/\S/);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('classifies a DEACTIVATED raw-path artifact as evidence_incompatible (historical reactivation hazard)', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-hist', ruleId: 'rule-ev-hist', implementationCode: RAW_PATH_CODE, activationId: 'act-ev-hist' });
+      ws.connection.getDb().prepare('UPDATE activations SET deactivated_at = ? WHERE activation_id = ?')
+        .run(new Date().toISOString(), 'act-ev-hist');
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      // The retired-contract dimension sees no ACTIVE rows...
+      expect(result.status).toBe('clean');
+      expect(result.scannedActivations).toBe(0);
+      // ...but the evidence dimension still classifies the persisted artifact.
+      expect(result.evidenceCompatibility.status).toBe('evidence_incompatible');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(1);
+      expect(result.evidenceCompatibility.findings[0]).toMatchObject({
+        artifactId: 'art-ev-hist',
+        defectClass: 'raw_normalized_path_comparison',
+      });
+      expect(result.evidenceCompatibility.findings[0]?.activationId).toBeUndefined();
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('reports evidence clean for a validated artifact that only reads retired-session fields (dimension separation)', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-retired', ruleId: 'rule-retired-only', implementationCode: LEGACY_RECENT_THINKING_CODE, activationId: 'act-ev-retired' });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.status).toBe('legacy_dependency');
+      expect(result.evidenceCompatibility.status).toBe('clean');
+      expect(result.evidenceCompatibility.findings).toEqual([]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('reports evidence incomplete (never clean) when a validated artifact is unreadable', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedRawContentRule(ws, { artifactId: 'art-ev-bad', activationId: 'act-ev-bad', contentJson: '{not json' });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.status).toBe('incomplete');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(0);
+      expect(result.evidenceCompatibility.skipped).toEqual([
+        { reason: 'artifact_invalid_content_json', count: 1, sampleArtifactIds: ['art-ev-bad'] },
+      ]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('reports evidence clean with zero scanned artifacts on a fresh workspace (no_state_db)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-compat-ev-empty-'));
+    try {
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: tmpDir }).scan();
+      expect(result.status).toBe('no_state_db');
+      expect(result.evidenceCompatibility.status).toBe('clean');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('never mutates governance state while classifying (artifacts and activations intact)', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-mut', ruleId: 'rule-ev-mut', implementationCode: RAW_PATH_CODE, activationId: 'act-ev-mut' });
+      new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      const db = ws.connection.getDb();
+      const artifacts = db.prepare("SELECT validation_status, COUNT(*) AS n FROM pi_artifacts GROUP BY validation_status").all();
+      expect(artifacts).toEqual([{ validation_status: 'validated', n: 1 }]);
+      const activations = db.prepare('SELECT deactivated_at, COUNT(*) AS n FROM activations GROUP BY deactivated_at').all();
+      expect(activations).toEqual([{ deactivated_at: null, n: 1 }]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+});

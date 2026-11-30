@@ -22,6 +22,11 @@ const defaultScanner: CompatibilityScanner = workspaceDir =>
   new ActivationCompatibilityReadModel({ workspaceDir }).scan();
 
 export function toCompatibilityScanView(result: ActivationCompatibilityScanResult): CompatibilityScanViewData {
+  const { evidenceCompatibility } = result;
+  const byClass: Record<string, number> = {};
+  for (const finding of evidenceCompatibility.findings) {
+    byClass[finding.defectClass] = (byClass[finding.defectClass] ?? 0) + 1;
+  }
   return {
     status: result.status,
     scannedActivations: result.scannedActivations,
@@ -31,6 +36,19 @@ export function toCompatibilityScanView(result: ActivationCompatibilityScanResul
       sampleActivationIds: [...sampleActivationIds],
     })),
     findingsTotal: result.findings.length,
+    evidence: {
+      status: evidenceCompatibility.status,
+      scannedArtifacts: evidenceCompatibility.scannedArtifacts,
+      findingsTotal: evidenceCompatibility.findings.length,
+      byClass,
+      activeArtifactIds: [...new Set(
+        evidenceCompatibility.findings
+          .filter((finding) => finding.activationId !== undefined)
+          .map((finding) => finding.artifactId),
+      )],
+      unverifiedCount: evidenceCompatibility.skipped.reduce((sum, entry) => sum + entry.count, 0),
+      ...(evidenceCompatibility.nextAction !== undefined ? { nextAction: evidenceCompatibility.nextAction } : {}),
+    },
     ...(result.reason !== undefined ? { reason: result.reason } : {}),
     ...(result.nextAction !== undefined ? { nextAction: result.nextAction } : {}),
   };
