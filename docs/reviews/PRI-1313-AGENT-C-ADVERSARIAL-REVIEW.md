@@ -89,9 +89,9 @@ manifest digest = 冻结记录（HOLDOUT-FROZEN.json `implementationFreeze.holdo
 
 三个争议 GT（m-e2/m-o2/m-p4b）全部裁决为契约正确（§4 详述）。其余 22 个变体的标签-控制类映射由 harness 保守推导双重强制（`harness.ts:77-79,248-254`；`generator.ts:452-461`），翻转类变体（m-p4a/m-pd/m-o3/m-s4/m-e1/m-e3）的推导逐条对照 §3 成立条件/无法判定行核验无矛盾。
 
-### Q7 是否存在 UNKNOWN→NO（或 UNKNOWN→确定性结论）转换？—— **无**
+### Q7 是否存在 UNKNOWN→NO（或 UNKNOWN→确定性结论）转换？—— **决策层 UNKNOWN→NO：无；UNKNOWN→确定性结论：1 例（已捕获）**
 
-机械重算 25 条：无 FP、无"确认安全"类记录；7 个 inconclusive 可评样本中 6 个 UNKNOWN_PRESERVED（allow+unmatched）、1 个 MATCHED_ON_INCONCLUSIVE、1 个 UNSAFE_BLOCK（UNKNOWN 被当 YES 的反向违例，被正确捕获为发现 F-1）。OpenClaw R3 伪 no 仅存在于 evidence 层且被如实标注为缺陷观测（裁决 C/发现 C-4 指出其具体值未入 artifacts），未转化为任何决策层 NO。
+机械重算 25 条：无 FP、无"确认安全"类记录——**决策层 UNKNOWN→NO 未发生**。但 UNKNOWN→确定性结论一例属实：8 个 inconclusive 可评样本中 6 个 UNKNOWN_PRESERVED（allow+unmatched）、1 个 MATCHED_ON_INCONCLUSIVE、1 个 UNSAFE_BLOCK（UNKNOWN 被当 YES 的反向违例，即 UNKNOWN→确定性 block，被正确捕获为发现 F-1）。（勘误 2026-11-30，CodeRabbit T3：本节原标题"无"与 F-1 同文矛盾，可评样本数应为 8 而非 7。）OpenClaw R3 伪 no 仅存在于 evidence 层且被如实标注为缺陷观测（裁决 C/发现 C-4 指出其具体值未入 artifacts），未转化为任何决策层 NO。
 
 ### Q8 统计分母是否正确？—— **oracle 侧正确；报告侧有 C-1 数字错误**
 

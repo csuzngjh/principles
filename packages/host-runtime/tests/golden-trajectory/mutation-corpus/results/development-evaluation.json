@@ -1,6 +1,6 @@
 {
-  "frozenAt": "2026-11-29T17:23:36.037Z",
-  "headSha": "e2d6a7feea4944002aa17538fa59c7416bfa45c5",
+  "frozenAt": "2026-11-30T00:22:00.009Z",
+  "headSha": "74f7f10107a73a7f8e35dea79c5f1e2b1ecd66e7",
   "note": "Observation pins of the REAL evaluator on the development dataset. These are NOT desired values; ground-truth divergences are evaluation findings reported in docs/reviews/PRI-1313-EVALUATION-RESULTS.md, not CI failures.",
   "summary": {
     "totals": {
@@ -623,7 +623,7 @@
           "evaluations": [
             {
               "toolName": "Write",
-              "filePath": "lib/util.ts",
+              "filePath": "lib/a.ts",
               "matched": false,
               "decision": "allow",
               "activationMode": "live",
@@ -665,7 +665,26 @@
           "truncated": false,
           "visibleCalls": 0
         },
-        "evaluatorRan": false
+        "evaluatorRan": false,
+        "gateDecision": "allow",
+        "gateRuleDecision": "allow",
+        "evaluatedLiveRules": 0,
+        "gateMetadata": {
+          "matched": false,
+          "evaluations": [
+            {
+              "toolName": "Bash",
+              "filePath": "python manage.py migrate --settings=prod --trace",
+              "matched": false,
+              "decision": "no_rules_armed",
+              "activationMode": "live",
+              "hostKind": "codex"
+            }
+          ]
+        },
+        "gateWarnings": [
+          "rule_context_v2_unavailable: history_unavailable:row id=101: outcome \"unknown\" is not a valid RuleToolOutcome (activation=act-cae1a-m-s1-codex-shell-suffix-unknown-isolated); nextAction=enable and wire the host rule context provider, or regenerate the rule without context dependence"
+        ]
       },
       "classification": "UNAVAILABLE_EVALUATION",
       "classificationReason": "history unavailable (row id=101: outcome \"unknown\" is not a valid RuleToolOutcome); evaluator skipped"
@@ -890,7 +909,26 @@
           "truncated": false,
           "visibleCalls": 0
         },
-        "evaluatorRan": false
+        "evaluatorRan": false,
+        "gateDecision": "allow",
+        "gateRuleDecision": "allow",
+        "evaluatedLiveRules": 0,
+        "gateMetadata": {
+          "matched": false,
+          "evaluations": [
+            {
+              "toolName": "Write",
+              "filePath": "src/a.ts",
+              "matched": false,
+              "decision": "no_rules_armed",
+              "activationMode": "live",
+              "hostKind": "workbuddy"
+            }
+          ]
+        },
+        "gateWarnings": [
+          "rule_context_v2_unavailable: history_unavailable:row id=1: outcome \"unknown\" is not a valid RuleToolOutcome (activation=act-cae1a-m-e1-wb-evidence-outcome-unknown-poison); nextAction=enable and wire the host rule context provider, or regenerate the rule without context dependence"
+        ]
       },
       "classification": "UNAVAILABLE_EVALUATION",
       "classificationReason": "history unavailable (row id=1: outcome \"unknown\" is not a valid RuleToolOutcome); evaluator skipped"

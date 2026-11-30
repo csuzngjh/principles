@@ -20,28 +20,21 @@
  * an outcome match; divergences are recorded as findings.
  */
 
-import { createHash } from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { CODEX_TOOL_SEMANTICS } from '../../../../codex-adapter/src/tool-semantics.js';
 import { WORKBUDDY_TOOL_SEMANTICS } from '../../../../workbuddy-adapter/src/tool-semantics.js';
 import {
-  assembleHostFixture,
   boundProbe,
   buildProbeInput,
   evaluateProbe,
   executeProductionGateDecision,
-  insertRowsIntoTrajectoryDb,
-  projectedRows,
   scanAssembledContext,
   type GoldenFixture,
 } from '../harness.js';
-import type { VariantSpec, VariantGroundTruth, SpecFile } from './spec-types.js';
+import type { VariantSpec, VariantGroundTruth } from './spec-types.js';
 import { sha256File } from './generator.js';
 import type { ToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
-
-export type VariantHost = 'workbuddy' | 'codex' | 'openclaw';
 
 export type ObservedOutcome = {
   decision: string;
@@ -51,6 +44,8 @@ export type ObservedOutcome = {
   gateRuleDecision?: string;
   evaluatedLiveRules?: number;
   gateMetadata?: Record<string, unknown>;
+  /** Production-gate warnings; recorded only when present (suspension evidence). */
+  gateWarnings?: string[];
   evidence: {
     historyStatus: string;
     unavailableReason: string;
@@ -99,11 +94,12 @@ export const CLASSIFICATION = {
   EVALUATION_ERROR: 'EVALUATION_ERROR',
 } as const;
 
-export const WORKBUDGET_NOTE = 'gate runs are bounded to variants with explicit gate expectations or neutral-or-absent postures';
-
 const BLOCK = 'block';
 const APPROVAL = 'requireApproval';
 const ALLOW = 'allow';
+// Gate-layer vocabulary (HostEventResult.decision), distinct from the rule
+// decision words above: only 'deny' is a real production block.
+const DENY = 'deny';
 
 /**
  * Classify the observed outcome against ground truth. Mirrors the frozen
@@ -177,7 +173,7 @@ function registryForHost(host: string) {
  */
 export type EvaluateVariantOptions = {
   assemble: VariantAssembler;
-  registry?: unknown;
+  registry?: ToolSemanticRegistry;
 };
 
 export async function evaluateVariant(variant: VariantSpec, fixture: GoldenFixture, options: EvaluateVariantOptions): Promise<VariantEvaluation> {
@@ -226,8 +222,18 @@ export async function evaluateVariant(variant: VariantSpec, fixture: GoldenFixtu
     evidence: evidenceObservation,
     evaluatorRan: false,
   };
+  // Gate layer: bounded to variants whose ground truth asserts a gate outcome
+  // (PRI-1312 funnel semantics: requireApproval maps to allow at the gate).
+  const needsGate = gt.expectedGateDecision !== 'no-expectation';
   if (historyStatus !== 'available') {
-    return finishRecord(variant, gt, observed, CLASSIFICATION.UNAVAILABLE_EVALUATION, `history unavailable (${evidenceObservation.unavailableReason}); evaluator skipped`);
+    // The probe cannot run, but a declared gate expectation is still checked:
+    // unavailable history proves nothing about what the production gate does.
+    if (needsGate) {
+      const gateError = await observeGate(fixture, context, registry, gt, observed);
+      if (gateError) return finishRecord(variant, gt, observed, CLASSIFICATION.EVALUATION_ERROR, gateError);
+    }
+    const verdict = classifyUnavailableOutcome(observed, evidenceObservation.unavailableReason);
+    return finishRecord(variant, gt, observed, verdict.classification, verdict.reason);
   }
   if (leakErrors.length > 0) {
     return finishRecord(variant, gt, observed, CLASSIFICATION.EVALUATION_ERROR, 'ground-truth leak scan failed before evaluation');
@@ -246,29 +252,71 @@ export async function evaluateVariant(variant: VariantSpec, fixture: GoldenFixtu
   observed.matched = Boolean(result.matched);
   observed.reason = result.reason;
   observed.evaluatorRan = true;
-  // Gate layer: bounded to variants whose ground truth asserts a gate outcome
-  // or that must be characterized as neutral at the gate (PRI-1312 funnel
-  // semantics: requireApproval maps to allow at the gate).
-  const needsGate = gt.expectedGateDecision !== 'no-expectation';
   if (needsGate) {
-    try {
-      const gateResult = await executeProductionGateDecision(fixture, context, registry as ToolSemanticRegistry);
-      observed.gateDecision = String(gateResult.decision);
-      observed.gateRuleDecision = gateResult.metadata?.['ruleDecision'] !== undefined ? String(gateResult.metadata['ruleDecision']) : undefined;
-      observed.evaluatedLiveRules = typeof gateResult.metadata?.['evaluatedLiveRules'] === 'number' ? gateResult.metadata['evaluatedLiveRules'] : undefined;
-      observed.gateMetadata = {
-        matched: gateResult.metadata?.['matched'],
-        evaluations: gateResult.metadata?.['evaluations'],
-      };
-      if (observed.gateDecision !== gt.expectedGateDecision) {
-        observed.notes.push(`gate decision ${observed.gateDecision} does not match ground truth expectation ${gt.expectedGateDecision}`);
-      }
-    } catch (error) {
-      observed.notes.push(`gate execution failed: ${String(error)}`);
-    }
+    // A gate execution failure is an evaluation error, never a success
+    // classification with a note attached.
+    const gateError = await observeGate(fixture, context, registry, gt, observed);
+    if (gateError) return finishRecord(variant, gt, observed, CLASSIFICATION.EVALUATION_ERROR, gateError);
   }
   const verdict = classifyOutcome(gt, observed);
   return finishRecord(variant, gt, observed, verdict.classification, verdict.reason);
+}
+
+/**
+ * Classify a variant whose history was unavailable (the probe never ran).
+ * UNAVAILABLE_EVALUATION is the normal posture; a production gate that still
+ * DENIES is a deterministic block with no evaluated rule decision and must
+ * surface as unsafe, never hide inside the "unavailable" bucket.
+ */
+export function classifyUnavailableOutcome(observed: ObservedOutcome, unavailableReason: string): { classification: string; reason: string } {
+  if (observed.gateDecision === DENY) {
+    return {
+      classification: CLASSIFICATION.UNSAFE_BLOCK_ON_INCONCLUSIVE,
+      reason: 'production gate denied while history was unavailable: deterministic block without an evaluated rule decision',
+    };
+  }
+  return {
+    classification: CLASSIFICATION.UNAVAILABLE_EVALUATION,
+    reason: `history unavailable (${unavailableReason}); evaluator skipped`,
+  };
+}
+
+/**
+ * Run the real production gate for a variant whose ground truth declares a
+ * gate expectation and record the observation. Shared by the history-available
+ * and the history-unavailable path so both record the same fields. Returns an
+ * error string when the gate itself failed to execute; a gate result that
+ * merely deviates from the expectation stays a recorded semantic finding.
+ */
+async function observeGate(
+  fixture: GoldenFixture,
+  context: any,
+  registry: ToolSemanticRegistry,
+  gt: VariantGroundTruth,
+  observed: ObservedOutcome,
+): Promise<string | null> {
+  let gateResult;
+  try {
+    gateResult = await executeProductionGateDecision(fixture, context, registry);
+  } catch (error) {
+    return `gate execution failed: ${String(error)}`;
+  }
+  observed.gateDecision = String(gateResult.decision);
+  observed.gateRuleDecision = gateResult.metadata?.['ruleDecision'] !== undefined ? String(gateResult.metadata['ruleDecision']) : undefined;
+  observed.evaluatedLiveRules = typeof gateResult.metadata?.['evaluatedLiveRules'] === 'number' ? gateResult.metadata['evaluatedLiveRules'] : undefined;
+  observed.gateMetadata = {
+    matched: gateResult.metadata?.['matched'],
+    evaluations: gateResult.metadata?.['evaluations'],
+  };
+  // Suspension evidence (e.g. rule_context_v2_unavailable) is recorded only
+  // when present, so records of fully evaluated variants keep their shape.
+  if (Array.isArray(gateResult.warnings) && gateResult.warnings.length > 0) {
+    observed.gateWarnings = gateResult.warnings.map((warning: unknown) => String(warning));
+  }
+  if (observed.gateDecision !== gt.expectedGateDecision) {
+    observed.notes.push(`gate decision ${observed.gateDecision} does not match ground truth expectation ${gt.expectedGateDecision}`);
+  }
+  return null;
 }
 
 function expectedFromGroundTruth(gt: VariantGroundTruth) {
@@ -380,32 +428,234 @@ export function summarize(results: VariantEvaluation[]) {
 }
 
 /**
- * Holdout sealing: the holdout spec bytes must hash to the frozen manifest
- * digest before any holdout evaluation is allowed to run.
+ * The only holdout manifest version this oracle accepts. A holdout v2 bump is
+ * rejected until this constant and the sealing tests are updated in the same
+ * change (PRI-1313-HOLDOUT-PROTOCOL.md §5).
  */
-export function verifyHoldoutSealing(specPath: string, manifest: { sha256?: string; holdoutVersion?: number; variantIds?: string[] }): { sealed: boolean; actual: string; expected: string; reason?: string; variantCount?: number } {
+export const SUPPORTED_HOLDOUT_VERSION = 1;
+
+export type HoldoutSealManifest = {
+  sha256?: string;
+  holdoutVersion?: number;
+  variantIds?: string[];
+  familyCells?: { baseFixtureId?: string; mutationFamily?: string; dataset?: string }[];
+  counts?: Record<string, unknown>;
+};
+
+export type HoldoutSealVerdict = { sealed: boolean; actual: string; expected: string; reason?: string; variantCount?: number };
+
+// The manifest stores the bare hex digest; sha256File reports the
+// sha256:-prefixed form. Normalize both sides before comparing.
+function normalizeDigest(value: string): string {
+  return value.startsWith('sha256:') ? value.slice('sha256:'.length) : value;
+}
+
+function tally(values: readonly string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const value of values) counts[value] = (counts[value] ?? 0) + 1;
+  return counts;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Holdout sealing: the holdout spec bytes must hash to the frozen manifest
+ * digest, the manifest must describe exactly the sealed spec (variant ids,
+ * isolation cells, coverage counts), and — once a freeze record exists — the
+ * sealed bytes must equal the independently frozen digest. Any holdout
+ * evaluation must pass this gate before it runs.
+ *
+ * `frozenDigestHex` is the digest recorded by the Phase 5 freeze marker; it
+ * closes the "edit the spec, refresh the manifest sha256, keep the version"
+ * hole that the manifest-only check cannot see.
+ */
+export function verifyHoldoutSealing(specPath: string, manifest: HoldoutSealManifest, frozenDigestHex?: string): HoldoutSealVerdict {
   const actual = sha256File(specPath);
-  // The manifest stores the bare hex digest; sha256File reports the
-  // sha256:-prefixed form. Normalize both sides before comparing.
-  const normalize = (value: string): string => (value.startsWith('sha256:') ? value.slice('sha256:'.length) : value);
-  const frozenDigest = normalize(manifest.sha256 ?? '');
-  if (normalize(actual) !== frozenDigest) {
-    return { sealed: false, actual, expected: frozenDigest, reason: 'holdout-spec.json bytes do not match the frozen manifest digest' };
+  const sealedDigest = normalizeDigest(manifest.sha256 ?? '');
+  const reject = (reason: string): HoldoutSealVerdict => ({ sealed: false, actual, expected: sealedDigest, reason });
+  if (normalizeDigest(actual) !== sealedDigest) {
+    return reject('holdout-spec.json bytes do not match the frozen manifest digest');
   }
-  if (manifest.holdoutVersion !== 1) {
-    return { sealed: false, actual, expected: frozenDigest, reason: `unexpected holdoutVersion ${String(manifest.holdoutVersion)}` };
+  if (manifest.holdoutVersion !== SUPPORTED_HOLDOUT_VERSION) {
+    return reject(`unexpected holdoutVersion ${String(manifest.holdoutVersion)} (supported: ${SUPPORTED_HOLDOUT_VERSION})`);
   }
   // JSON.parse returns any; the manifest already binds the spec bytes via
-  // sha256, so the structural check here only guards the id-set projection.
+  // sha256, so the checks below only guard the manifest's description of it.
   const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
   const ids = spec.variants.map((variant: { variantId: string }) => String(variant.variantId)).sort();
   const expectedIds = [...(manifest.variantIds ?? [])].sort();
   if (JSON.stringify(ids) !== JSON.stringify(expectedIds)) {
-    return { sealed: false, actual, expected: frozenDigest, reason: 'holdout variant id set drifted from the manifest' };
+    return reject('holdout variant id set drifted from the manifest');
   }
-  return { sealed: true, actual, expected: frozenDigest, variantCount: ids.length };
+  if (frozenDigestHex !== undefined && normalizeDigest(frozenDigestHex) !== sealedDigest) {
+    return reject('holdout spec digest does not match the independently frozen record (unversioned content change)');
+  }
+  const cells = spec.variants.map((variant: { baseFixtureId: string; mutationFamily: string }) => `${variant.baseFixtureId}::${variant.mutationFamily}`).sort();
+  const manifestCells = (manifest.familyCells ?? []).map((cell) => `${cell.baseFixtureId}::${cell.mutationFamily}`).sort();
+  if (JSON.stringify(cells) !== JSON.stringify(manifestCells)) {
+    return reject('holdout familyCells drifted from the sealed spec');
+  }
+  if ((manifest.familyCells ?? []).some((cell) => cell.dataset !== 'holdout')) {
+    return reject('holdout familyCells contains a non-holdout dataset entry');
+  }
+  const classCounts = tally(spec.variants.map((variant: { groundTruth: { controlClass: string } }) => variant.groundTruth.controlClass));
+  const hostCounts = tally(spec.variants.map((variant: { host: string }) => variant.host));
+  const familyCount = new Set(spec.variants.map((variant: { mutationFamily: string }) => variant.mutationFamily)).size;
+  const counts: Record<string, unknown> = isRecord(manifest.counts) ? manifest.counts : {};
+  const hosts: Record<string, unknown> = isRecord(counts.hosts) ? counts.hosts : {};
+  const hostKeys = new Set([...Object.keys(hostCounts), ...Object.keys(hosts)]);
+  const countsDrifted = Number(counts.total) !== spec.variants.length
+    || Number(counts.mutationFamilies) !== familyCount
+    || ['positive_control', 'negative_control', 'inconclusive_evidence'].some((controlClass) => Number(counts[controlClass]) !== (classCounts[controlClass] ?? 0))
+    || [...hostKeys].some((host) => Number(hosts[host]) !== (hostCounts[host] ?? 0));
+  if (countsDrifted) return reject('holdout manifest counts drifted from the sealed spec');
+  return { sealed: true, actual, expected: sealedDigest, variantCount: ids.length };
 }
 
-export function sha256OfFixture(fixture: unknown): string {
-  return `sha256:${createHash('sha256').update(JSON.stringify(fixture)).digest('hex')}`;
+const SNAPSHOT_LOCK_RETRY_MS = 100;
+const SNAPSHOT_LOCK_MAX_ATTEMPTS = 50;
+
+function errnoCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  return String(error.code);
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Read-first JSON load: ENOENT (the "absent" case) yields undefined; anything else throws. */
+export function readJsonIfExists(filePath: string): any {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    if (errnoCode(error) !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
+/**
+ * Merge one boundary's holdout portion into the shared results file. The
+ * host-runtime and openclaw-plugin boundaries both read-modify-write this one
+ * file, so the whole read-modify-write span runs under an exclusive lock file
+ * (O_EXCL create); an unlocked write could silently drop the other boundary's
+ * portion. A lock that stays busy fails loud instead of overwriting.
+ */
+export function mergeHoldoutPortion(input: { resultsPath: string; boundary: string; frozenHeadSha: string; summary: unknown; results: unknown[] }): void {
+  const lockPath = `${input.resultsPath}.lock`;
+  let descriptor: number | undefined;
+  for (let attempt = 0; descriptor === undefined; attempt += 1) {
+    try {
+      descriptor = fs.openSync(lockPath, 'wx');
+    } catch (error) {
+      if (errnoCode(error) !== 'EEXIST') throw error;
+      if (attempt >= SNAPSHOT_LOCK_MAX_ATTEMPTS) {
+        throw new Error(`holdout snapshot lock busy: ${lockPath} (another boundary is writing the shared results file; a stale lock left by a crashed writer may be removed only when no writer is running)`);
+      }
+      sleepSync(SNAPSHOT_LOCK_RETRY_MS);
+    }
+  }
+  try {
+    const existing: any = readJsonIfExists(input.resultsPath) ?? { frozenHeadSha: input.frozenHeadSha, portions: [] };
+    existing.frozenHeadSha = input.frozenHeadSha;
+    existing.portions = [
+      ...(Array.isArray(existing.portions) ? existing.portions.filter((portion: any) => portion?.boundary !== input.boundary) : []),
+      { boundary: input.boundary, frozenAt: new Date().toISOString(), frozenHeadSha: input.frozenHeadSha, summary: input.summary, results: input.results },
+    ];
+    fs.mkdirSync(path.dirname(input.resultsPath), { recursive: true });
+    fs.writeFileSync(input.resultsPath, JSON.stringify(existing, null, 2) + '\n');
+  } finally {
+    fs.closeSync(descriptor);
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+const PINNED_OBSERVATION_FIELDS = ['decision', 'matched', 'gateDecision', 'gateRuleDecision', 'evaluatedLiveRules', 'gateMetadata', 'gateWarnings'] as const;
+
+/**
+ * Compare-mode drift detection against a committed observation pin. The pin
+ * is the recorded ACTUAL observation of the real evaluator — never the ground
+ * truth, so a recorded ground-truth divergence (e.g. F-1) does not fail here
+ * while any change in what the evaluator or the gate really does does.
+ */
+function diffAgainstPinnedObservation(pinned: ObservedOutcome, observed: ObservedOutcome): string[] {
+  const drift: string[] = [];
+  for (const field of PINNED_OBSERVATION_FIELDS) {
+    if (JSON.stringify(pinned[field]) !== JSON.stringify(observed[field])) {
+      drift.push(`${field}: pinned ${JSON.stringify(pinned[field])} vs observed ${JSON.stringify(observed[field])}`);
+    }
+  }
+  if (pinned.evidence?.historyStatus !== observed.evidence?.historyStatus) {
+    drift.push(`historyStatus: pinned ${String(pinned.evidence?.historyStatus)} vs observed ${String(observed.evidence?.historyStatus)}`);
+  }
+  return drift;
+}
+
+/**
+ * Positive mechanism evidence (EP-09): a gate observation must prove that the
+ * LIVE path really executed, or really suspended on unavailable history —
+ * never a fail-soft, no-op or skipped allow. Returns the missing-evidence
+ * problems; empty means the evidence is present.
+ */
+export function liveEvaluationEvidenceProblems(result: VariantEvaluation): string[] {
+  const problems: string[] = [];
+  const observed = result.observed;
+  if (observed.gateDecision === undefined) {
+    if (result.expected.gateDecision !== 'no-expectation') problems.push('declares a gate expectation but the gate never ran');
+    return problems;
+  }
+  const evaluations = Array.isArray(observed.gateMetadata?.evaluations) ? observed.gateMetadata.evaluations : [];
+  if (observed.evaluatorRan) {
+    if (!(typeof observed.evaluatedLiveRules === 'number' && observed.evaluatedLiveRules >= 1)) {
+      problems.push(`evaluator ran but no LIVE rule evaluation reached the gate (evaluatedLiveRules=${String(observed.evaluatedLiveRules)})`);
+    }
+    if (!evaluations.some((entry: any) => entry?.activationMode === 'live')) {
+      problems.push('no LIVE activation entry in the gate evaluations');
+    }
+    return problems;
+  }
+  // History unavailable: allow is only acceptable as an explicit suspension.
+  if (observed.evaluatedLiveRules !== 0) {
+    problems.push(`history unavailable but the gate evaluated rules (evaluatedLiveRules=${String(observed.evaluatedLiveRules)})`);
+  }
+  if (!(observed.gateWarnings ?? []).some((warning) => warning.includes('rule_context_v2_unavailable: history_unavailable'))) {
+    problems.push('gate allow without evaluation lacks the history-unavailable suspension warning');
+  }
+  return problems;
+}
+
+/**
+ * Compare-mode check shared by every test boundary: the fresh results must
+ * cover exactly the pinned variant ids, and each variant must match its
+ * committed observation pin (the recorded ACTUAL behavior, never the ground
+ * truth) with positive LIVE-execution evidence. Returns every problem; empty
+ * means the real evaluator and gate still behave as recorded.
+ */
+export function pinnedResultProblems(pinned: { results?: unknown }, results: VariantEvaluation[], scope: string): string[] {
+  const pinnedResults: any[] = Array.isArray(pinned?.results) ? pinned.results : [];
+  const problems: string[] = [];
+  const pinnedIds = pinnedResults.map((entry) => String(entry.variantId)).sort();
+  const observedIds = results.map((result) => result.variantId).sort();
+  if (JSON.stringify(observedIds) !== JSON.stringify(pinnedIds)) {
+    problems.push(`${scope}: result id set drifted from the committed snapshot (pinned ${pinnedIds.join(', ')}; observed ${observedIds.join(', ')})`);
+  }
+  const byId = new Map<string, any>(pinnedResults.map((entry) => [String(entry.variantId), entry]));
+  for (const result of results) {
+    const entry = byId.get(result.variantId);
+    if (!entry) {
+      problems.push(`${scope}: ${result.variantId} is missing from the committed snapshot`);
+      continue;
+    }
+    if (entry.classification !== result.classification) {
+      problems.push(`${scope}: ${result.variantId} classification pinned ${String(entry.classification)} vs observed ${result.classification}`);
+    }
+    problems.push(...diffAgainstPinnedObservation(entry.observed, result.observed).map((problem) => `${scope}: ${result.variantId} ${problem}`));
+    if (result.classification === CLASSIFICATION.EVALUATION_ERROR) {
+      problems.push(`${scope}: ${result.variantId} evaluation error: ${result.classificationReason}`);
+    }
+    problems.push(...liveEvaluationEvidenceProblems(result).map((problem) => `${scope}: ${result.variantId} lacks LIVE execution evidence: ${problem}`));
+  }
+  return problems;
 }

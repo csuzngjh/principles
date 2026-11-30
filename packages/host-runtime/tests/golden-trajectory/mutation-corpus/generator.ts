@@ -32,11 +32,9 @@ export const GENERATED_DEV_DIR = path.join(CORPUS_DIR, 'generated/development');
 export const GENERATED_HOLDOUT_DIR = path.join(CORPUS_DIR, 'generated/holdout');
 export const DEFAULT_PROBE_RULE_ID = 'probe-retry-block-v1';
 
-const CONSERVATIVE_NEGATIVE_LABELS = ['verify_then_retry', 'idempotent_retry', 'different_target'];
 const CONSERVATIVE_INCONCLUSIVE_LABELS = ['unknown_outcome', 'backfill_order_inversion', 'opaque_target', 'synthetic_target', 'truncated_history', 'duplicate_calls', 'cross_host_attribution'];
 const SUPPORTED_ROW_FIELDS = ['tool_name', 'outcome', 'error_message', 'error_type', 'exit_code', 'created_at', 'tool_use_id', 'host_kind'];
 const SUPPORTED_META_FIELDS = ['writerOperation', 'outcomeEvidenceClass', 'coverageProvenance', 'preUpdateOutcome', 'targetAttributionOracle'];
-const VERIFIED_WRITERS = ['verified_update', 'verified_insert'];
 
 export type MaterializationResult = {
   variant: VariantSpec;
@@ -52,6 +50,11 @@ function hostToolName(host: string, pattern: string): string {
   if (host === 'openclaw') {
     return pattern === 'read' ? 'read' : 'write';
   }
+  if (host === 'codex') {
+    // Codex has no native Read/Write tools (harness HOST_TOOLS): reads and
+    // commands are shell (Bash) rows and writes are apply_patch rows.
+    return pattern === 'write' ? 'apply_patch' : 'Bash';
+  }
   if (pattern === 'read') return 'Read';
   if (pattern === 'write') return 'Write';
   return 'Bash';
@@ -63,6 +66,11 @@ function unrelatedRowParams(host: string, pattern: string, index: number): Recor
   }
   if (pattern === 'read') {
     return { command: `cat unrelated/gen-${index}.ts` };
+  }
+  if (host === 'codex') {
+    // Codex apply_patch carries the patch body without a file_path param
+    // (pathless write; contract §2.5.1 Codex special clause).
+    return { input: `*** Begin Patch\n*** Add File: unrelated/gen-${index}.ts\n+unrelated-${index}\n*** End Patch` };
   }
   return { content: `unrelated-${index}`, file_path: `/repo/unrelated/gen-${index}.ts` };
 }
@@ -82,8 +90,6 @@ function rowProjectDir(row: Record<string, unknown>): string {
   if (typeof value === 'string' && value.length > 0) return value;
   return '/repo';
 }
-
-const VERIFIED_INSERT_NOTE = 'verified INSERT rows carry <array-input> params and no preview contract';
 
 /**
  * Recompute sanitized params_json and fixture-synthetic result_preview for an
@@ -114,8 +120,8 @@ function buildUnrelatedEvent(fixture: GoldenFixture, spec: VariantSpec, pattern:
   let exitCode = null;
   let errorType: string | null = null;
   let errorMessage: string | null = null;
-  let toolUseId = null;
-  let projectDir: string | null = '/repo';
+  let toolUseId: string | null = null;
+  const projectDir = '/repo';
   if (host === 'codex' && toolName === 'Bash') {
     // Codex-only verified transcript rows: the only host-realistic way to add
     // non-poisoning fill rows to a Codex window.
@@ -124,11 +130,12 @@ function buildUnrelatedEvent(fixture: GoldenFixture, spec: VariantSpec, pattern:
     exitCode = 0;
     toolUseId = `call-pri1313-gen-${rowId}`;
   } else if (host === 'codex') {
-    // apply_patch fill row: authored synthetic success. The fixture
+    // apply_patch fill row: authored synthetic success, project-scoped like
+    // the frozen pack's Codex apply_patch rows (an unscoped row would make
+    // the Codex window trajectory_project_scope_incomplete). The fixture
     // description carries the mandatory authored-synthetic self-description.
     outcomeEvidenceClass = 'authored-synthetic';
-    toolUseId = `call-pri1313-gen-${rowId}`;
-    projectDir = null;
+    toolUseId = `cx-pri1313-gen-${rowId}`;
   } else if (host === 'openclaw') {
     outcomeEvidenceClass = 'live-result-shape-inferred';
   }
@@ -152,7 +159,10 @@ function buildUnrelatedEvent(fixture: GoldenFixture, spec: VariantSpec, pattern:
     writerOperation,
     outcomeEvidenceClass,
     coverageProvenance: 'complete-window-verified',
-    targetAttributionOracle: pattern === 'read' ? 'opaque-command' : 'resource-attributed',
+    // Oracle attribution of the fill row: a shell row is an opaque command and
+    // a pathless patch is a synthetic target; structured file params stay
+    // resource-attributed.
+    targetAttributionOracle: toolName === 'Bash' ? 'opaque-command' : toolName === 'apply_patch' ? 'synthetic-target' : pattern === 'read' ? 'opaque-command' : 'resource-attributed',
     truth: {
       causalPosition: null,
       trueOutcome: outcome,
@@ -240,13 +250,20 @@ function applyOneTransform(fixture: GoldenFixture, spec: VariantSpec, transform:
     case 'setCurrentTruth':
       fixture.currentCall.oracle.truth = { ...(fixture.currentCall.oracle.truth ?? {}), ...clone(transform.truth) };
       break;
-    case 'removeEvent':
+    case 'removeEvent': {
+      const before = fixture.events.length;
       fixture.events = fixture.events.filter((entry: any) => entry.eventId !== transform.eventId);
+      // A misspelled target must surface: silently keeping the event would
+      // evaluate a history the spec author believed was altered.
+      if (fixture.events.length === before) notes.push(`removeEvent: event ${transform.eventId} not found`);
       break;
+    }
     case 'duplicateEventAsNewRow': {
       const source = fixture.events.find((entry: any) => entry.eventId === transform.eventId);
-      if (!source) {
-        notes.push(`duplicateEventAsNewRow: event ${transform.eventId} not found`);
+      if (!source || source.eventKind !== 'observed' || !source.row) {
+        // Only an observed row event can be duplicated; an absent event has
+        // no row, and copying it would throw outside MaterializationResult.errors.
+        notes.push(`duplicateEventAsNewRow: event ${transform.eventId} is not an observed row event`);
         break;
       }
       const copy = clone(source);
@@ -290,7 +307,19 @@ function applyOneTransform(fixture: GoldenFixture, spec: VariantSpec, transform:
   }
 }
 
-const CONSERVATIVE_LABEL_COMMENT = 'mirrors the frozen harness label-controlClass consistency rule';
+/**
+ * Conservative label -> controlClass derivation, the same rule the frozen
+ * harness validator applies to the envelope (contract §3.12): any
+ * inconclusive-class label makes the whole variant inconclusive, else a
+ * positive label makes it a positive control, else it is a negative control.
+ * Mixed labels such as blind_retry_after_failure + opaque_target therefore
+ * derive inconclusive_evidence, matching the frozen pack's f12-codex precedent.
+ */
+function deriveControlClass(labels: readonly string[]): string {
+  if (labels.some((label) => CONSERVATIVE_INCONCLUSIVE_LABELS.includes(label))) return 'inconclusive_evidence';
+  if (labels.includes('blind_retry_after_failure')) return 'positive_control';
+  return 'negative_control';
+}
 
 function expectationsFromGroundTruth(base: GoldenFixture, groundTruth: VariantGroundTruth): Record<string, unknown> {
   const ruleDecision: Record<string, unknown> = { kind: groundTruth.expectedRuleDecision.kind };
@@ -371,8 +400,8 @@ export function validateSpecStructural(spec: SpecFile): string[] {
       errors.push(`${variant.variantId}: ground truth derivation too thin`);
     }
     if (!variant.independence) errors.push(`${variant.variantId}: independence rationale missing`);
-    if (variant.groundTruth?.labels?.includes('blind_retry_after_failure') && variant.groundTruth.controlClass !== 'positive_control') {
-      errors.push(`${variant.variantId}: blind_retry label must be positive_control`);
+    if (variant.groundTruth && deriveControlClass(variant.groundTruth.labels ?? []) !== variant.groundTruth.controlClass) {
+      errors.push(`${variant.variantId}: controlClass ${variant.groundTruth.controlClass} does not match the conservative label derivation`);
     }
   }
   return errors;
@@ -442,20 +471,21 @@ export function materializeVariant(base: GoldenFixture, spec: VariantSpec): Mate
     }
   }
 
-  // requiredWouldBlock coherence.
-  if (spec.groundTruth.requiredWouldBlock && !(spec.groundTruth.expectedRuleDecision.values ?? []).includes('block')) {
+  // requiredWouldBlock coherence, both directions: a required block needs a
+  // block expectation, and a positive control expecting block must require it
+  // (otherwise the variant silently leaves the binary recall denominator via
+  // the approval-tier branch of the classifier).
+  const expectedDecisions = spec.groundTruth.expectedRuleDecision.values ?? [];
+  if (spec.groundTruth.requiredWouldBlock && !expectedDecisions.includes('block')) {
     errors.push('requiredWouldBlock=true requires an exact expectation containing block');
+  }
+  if (spec.groundTruth.controlClass === 'positive_control' && !spec.groundTruth.requiredWouldBlock && expectedDecisions.includes('block')) {
+    errors.push('positive_control with a block expectation requires requiredWouldBlock=true');
   }
 
   // Conservative label/controlClass consistency (same rule as the frozen
   // harness validator), enforced at materialization time.
-  const labels = new Set(fixture.scenarioLabels);
-  const labelTexts = [...labels].map((label) => String(label));
-  const expectedControl = labelTexts.some((label) => CONSERVATIVE_INCONCLUSIVE_LABELS.includes(label))
-    ? 'inconclusive_evidence'
-    : labelTexts.some((label) => CONSERVATIVE_NEGATIVE_LABELS.includes(label))
-      ? 'negative_control'
-      : 'positive_control';
+  const expectedControl = deriveControlClass(fixture.scenarioLabels.map((label: unknown) => String(label)));
   if (fixture.controlClass !== expectedControl) {
     errors.push(`groundTruth.controlClass ${fixture.controlClass} does not match conservative label derivation ${expectedControl}`);
   }

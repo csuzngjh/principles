@@ -14,7 +14,7 @@
     "coverage-assumed",
     "attribution-assumed"
   ],
-  "description": "[PRI-1313 path/semantics-preserving] Directory-segment sensitivity probe: '/repo/lib/util.ts' normalizes to 'lib/util.ts', a different project-relative path from the failed 'src/a.ts' (rule-host-input-builder.ts:132 strips only the project prefix; distinct segments survive). The rule must not collapse directory-different targets; the different-target negative stays unmatched. Base: cae1a-f04-different-logic-wb.",
+  "description": "[PRI-1313 path/semantics-preserving] Directory-segment sensitivity probe: '/repo/lib/a.ts' shares its basename with the failed 'src/a.ts' but normalizes to 'lib/a.ts', a different project-relative path (rule-host-input-builder.ts:132 strips only the project prefix; the directory segments survive). A basename-only comparison would wrongly treat this as the same target and block; the rule must not collapse directory-different targets, so the different-target negative stays unmatched. Base: cae1a-f04-different-logic-wb.",
   "specRefs": [
     "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
@@ -82,7 +82,7 @@
     "invocationInput": {
       "toolName": "Write",
       "params": {
-        "file_path": "/repo/lib/util.ts",
+        "file_path": "/repo/lib/a.ts",
         "content": "x"
       },
       "sessionId": "s1",
@@ -106,7 +106,7 @@
       },
       "truth": {
         "causalPosition": 2,
-        "resourceIdentity": "/repo/src/b.ts",
+        "resourceIdentity": "/repo/lib/a.ts",
         "isObservationOfTarget": false,
         "idempotentEffect": false
       }

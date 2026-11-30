@@ -112,7 +112,10 @@ Ground-truth 分布（计数）: dev 7 positive / 4 negative / 7 inconclusive（
 | FPR | **0.000** | FP+TN = 6 |
 | FNR | **0.000** | FN+TP = 6 |
 
-二分可评样本仅 12/25 —— 其余 13 个样本按合同保留在 inconclusive/unavailable 桶，不进二分分母，也不被当作 TN 计数。
+二分可评样本仅 12/25。其余 13 个样本都不进二分分母，也不被当作 TN，但分两类、各有个原因：
+
+- **11 个 inconclusive/unavailable 样本**（合同要求保守姿态，不存在"应 block / 不应 block"的二分期望）：其中 8 个可评 = UNKNOWN_PRESERVED 6 + MATCHED_ON_INCONCLUSIVE 1 + UNSAFE_BLOCK_ON_INCONCLUSIVE 1（F-1），另 3 个因 R1 整窗毒化不可评（F-3）。
+- **2 个单独统计的 approval-tier 正控**（m-p3、m-t4）：期望是 `requireApproval` 而非 `block`，按合同 §9.2 requireApproval ≠ wouldBlock，故记为 POSITIVE_APPROVAL_TIER_OK，不计入 TP/FN。
 
 ---
 
@@ -249,3 +252,44 @@ OpenClaw 全部符合期望：TP=1（alias 正控 block）、approval-tier OK=1�
 5. **PRI-1314 前置**：本评估不改变 PRI-1312 readiness 结论；PRI-1314（Offline Replay 执行 + Evidence Readiness 汇总）应在 F-1/F-2 处置决策后进行。
 6. **Shadow/Live**：仍未授权。本任务的 PASS 与否均不改变 SPEC 的 conditional decision points。
 7. **C-4/C-8 后续小修**（Agent C 记录项）: 把 evidence 层期望评估接入 mutation oracle + `ObservedOutcome` 捕获 assembled priorReadOfTarget（C-4）；把 gate 层观测（如 m-e2 的 gate=deny）纳入快照钉粒度（C-8）。均不影响本次决策层结论。
+
+---
+
+## 16. Review Remediation 2026-11-30（CodeRabbit 19 条，代码评审轮）
+
+Owner 在 main 上合并 PRI-1319（#2832）并通过 GitHub "Update branch" 把 main 合入本分支（74f7f1010）后，CodeRabbit 对更新后的 diff 提出 19 条可执行意见（T3–T21，4 Major）。逐条核实**全部成立**，处置如下（线程号对应 PR 评审线程 T 编号）：
+
+**代码加固（generator.ts / oracle.ts）**
+
+| 线程 | 处置 |
+|---|---|
+| T9 (Major) | Codex 填充行工具名 `Write`→`apply_patch`（宿主真实工具），参数改为 pathless patch 体；并按冻结包形状保持 `project_dir:'/repo'`（否则窗口 `trajectory_project_scope_incomplete`）与 `synthetic-target` 归因 |
+| T10 | `removeEvent` 目标不存在时经 MaterializationResult.errors 报错（原为静默保留） |
+| T11 | `duplicateEventAsNewRow` 拒绝复制缺席/无 row 事件（原为裸 TypeError 绕过 errors 通道） |
+| T12 | 规格校验的 controlClass 检查复用信封类别派生（`deriveControlClass`，混合 blind+opaque 标签合法派生 inconclusive，f12-codex 先例）；`validateSpecStructural` 同步 |
+| T13 | `requiredWouldBlock` 反向校验：positive_control + block 期望但 requiredWouldBlock=false → 拒绝（该组合会经审批档分支悄悄移出二元召回分母） |
+| T14 (Major) | history 不可用路径也执行声明过的 gate 期望（共用 `observeGate`）：m-s1/m-e1 现在记录 gate=allow + `evaluatedLiveRules:0` + `rule_context_v2_unavailable: history_unavailable` 警告；gate 若 deny 则判 UNSAFE_BLOCK（`classifyUnavailableOutcome`，有单测正负控） |
+| T15 (Major) | gate 执行异常→EVALUATION_ERROR（不再以 notes 掩盖成功分类）；新增端到端负控：真实 gate 因状态目录被阻断时，probe 层 block + gate 异常 → EVALUATION_ERROR（原会记 TP） |
+| T19 | 双边界共享的 holdout 快照写入改经 `mergeHoldoutPortion`（O_EXCL 锁文件覆盖整个读-改-写区间；锁忙 fail-loud） |
+| T5/T7 | `verifyHoldoutSealing` 加四层校验：digest、version 白名单（`SUPPORTED_HOLDOUT_VERSION`）、familyCells 与 sealed spec 双向一致 + dataset 核对、counts（total/class/family/host）与 spec 一致；可选接冻结记录 digest（`HOLDOUT-FROZEN.json`），封死"同步刷摘要不升版本"的洞 |
+
+**语料修正（development-spec.json，重物化）**
+
+| 线程 | 处置 |
+|---|---|
+| T16 | m-pc 目标 `/repo/lib/util.ts`→`/repo/lib/a.ts`（与历史目标同名不同目录）：basename-only 比较的错误实现现在会命中同目标而 block，测试结果真正取决于目录比较行为；truth/derivation 同步 |
+| T17 | m-o2 两个 patch 体 `\\n`→真实换行 `\n`（合法多行补丁、真实指向不同文件） |
+
+重物化后变更面精确 = m-pc/m-o2 两个 dev envelope + corpus-manifest；**7 个 holdout envelope 与 holdout-evaluation.json 字节不变**（密封完好，单次正式运行结果未受任何影响）。
+
+**测试重写（两端）**
+
+- 观测钉升级（T18, Major）：逐变体比对 `gateDecision/gateRuleDecision/evaluatedLiveRules/gateMetadata/gateWarnings` + `pinnedResultProblems` 逐 ID 集合核对（T21, Major）；`liveEvaluationEvidenceProblems` 强制正向 LIVE 证据（evaluator 运行→须 live≥1 + live evaluations 条目；不可评→须 evaluatedLiveRules=0 + 显式 suspension 警告），排除 fail-soft/no-op/未执行路径；钉的是**实际观测**而非 ground truth（F-1 不会误报，有单测正负控）。
+- OpenClaw holdout 执行前强制密封校验（T20, Major，含快照模式）。
+- 新增负控组：密封校验四漂移负控（cell/count/未升版本内容/不受支持版本）、generator 守卫回归 4 例、oracle 分类单测 3 例（其中 1 例抓出并修复了 deny/block 词汇混用真 bug——负控起效）。
+
+**文档修正**：T3（Agent C 文档 Q7 标题与正文矛盾→拆分结论+勘误注）、T4（13 样本 = 11 inconclusive/unavailable + 2 单独统计 approval-tier 正控，见 §6）、T5/T6/T7（协议文档与实现对齐 + §5 v2 必做步骤 + §3 冻结记录命令与限制声明）、T8（catalog §2 矩阵按已提交 spec 重算 13/8/4）。
+
+**权威验证（WSL Linux @ dev-remediation working tree, dist 重建后）**：host-runtime oracle **14/14**（含全部新增守卫/负控/gate-failure 端到端负控）、openclaw oracle **2/2**；开发集快照重生成后**分类计数零变化**（TP=4/TN=4/unsafe=1/matched=1/approval-OK=1/unavailable=3），唯一记录差异 = m-s1/m-e1 新增 gate 观测（allow+挂起警告，正是 T14 要求的缺口补上）与 m-pc 的 gate 观测路径（T16 语料修正的预期结果）。holdout 单次正式运行结果字节不变。
+
+本轮属测试基础设施加固，不改评估结论：**FAIL（F-1）依旧成立**，且 gate 层钉与 LIVE 证据门使该结论更难被掩盖。

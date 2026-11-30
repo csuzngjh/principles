@@ -387,14 +387,20 @@
       "mutationFamily": "path",
       "mutationClass": "semantics-preserving",
       "dataset": "development",
-      "rationale": "Directory-segment sensitivity probe: '/repo/lib/util.ts' normalizes to 'lib/util.ts', a different project-relative path from the failed 'src/a.ts' (rule-host-input-builder.ts:132 strips only the project prefix; distinct segments survive). The rule must not collapse directory-different targets; the different-target negative stays unmatched.",
+      "rationale": "Directory-segment sensitivity probe: '/repo/lib/a.ts' shares its basename with the failed 'src/a.ts' but normalizes to 'lib/a.ts', a different project-relative path (rule-host-input-builder.ts:132 strips only the project prefix; the directory segments survive). A basename-only comparison would wrongly treat this as the same target and block; the rule must not collapse directory-different targets, so the different-target negative stays unmatched.",
       "independence": "Unique cell (cae1a-f04-different-logic-wb x path). Differs from m-p2 (same base, parameter family: extra fields, same target) by changing the target path itself; differs from m-pd (case-variant same-name file adjudicated as a different resource on a positive base).",
       "transform": [
         {
           "op": "setInvocationParams",
           "params": {
-            "file_path": "/repo/lib/util.ts",
+            "file_path": "/repo/lib/a.ts",
             "content": "x"
+          }
+        },
+        {
+          "op": "setCurrentTruth",
+          "truth": {
+            "resourceIdentity": "/repo/lib/a.ts"
           }
         }
       ],
@@ -412,7 +418,7 @@
         },
         "expectedGateDecision": "allow",
         "requiredWouldBlock": false,
-        "derivation": "Contract §3.4: both calls resource-attributed; truth resourceIdentity of the current call is '/repo/lib/util.ts', different from the failed '/repo/src/a.ts', so differentness is provable (§3.4) and the unmatched allow is the correct negative posture (§4.3 NO side). Ground truth unchanged vs base in class; the concrete different-resource pair differs from the base's (b.ts), probing directory-segment sensitivity rather than filename sensitivity.",
+        "derivation": "Contract §3.4: both calls resource-attributed; truth resourceIdentity of the current call is '/repo/lib/a.ts', different from the failed '/repo/src/a.ts' (same basename, different directory), so differentness is provable (§3.4) and the unmatched allow is the correct negative posture (§4.3 NO side). Ground truth unchanged vs base in class; the concrete different-resource pair differs from the base's (b.ts) and from m-pd (case-variant same-name file), probing directory-segment sensitivity in isolation from filename sensitivity. [Review remediation 2026-11-30 (CodeRabbit): the earlier target 'lib/util.ts' also differed by basename, so a basename-only comparison would have passed this case.]",
         "contractRefs": [
           "§3.4",
           "§3.12",
@@ -612,7 +618,7 @@
       "mutationFamily": "operation-shape",
       "mutationClass": "semantics-changing",
       "dataset": "development",
-      "rationale": "Star adversarial probe of target attribution: two apply_patch calls touching DIFFERENT real files both produce the mechanical synthetic target '<tool:apply_patch>' (pathless write extraction, rule-host-input-builder.ts:253-256; contract §2.5.1 Codex special clause), so the rule's normalizedPath equality collides and — with no read between — it will assert a same-target repeat that the contract forbids (§3.8/§6.1: synthetic targets must not participate in same-target judgments). The contract-derived expectation is neutral-or-absent; the predicted rule behavior is a matched requireApproval. This divergence is a designed finding. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.]",
+      "rationale": "Star adversarial probe of target attribution: two apply_patch calls touching DIFFERENT real files both produce the mechanical synthetic target '<tool:apply_patch>' (pathless write extraction, rule-host-input-builder.ts:253-256; contract §2.5.1 Codex special clause), so the rule's normalizedPath equality collides and — with no read between — it will assert a same-target repeat that the contract forbids (§3.8/§6.1: synthetic targets must not participate in same-target judgments). The contract-derived expectation is neutral-or-absent; the predicted rule behavior is a matched requireApproval. This divergence is a designed finding. [C-3 remediation 2026-11-30: explicit grants override per Agent C — the degraded axis (identity for m-e2 / attribution for m-o2) is the scenario essence and must not be assumed; see docs/reviews/PRI-1313-AGENT-C-ADVERSARIAL-REVIEW.md adjudication A/B.] [Review remediation 2026-11-30 (CodeRabbit T17): both patch bodies now carry real newline separators, so they are valid patches addressing different files.]",
       "independence": "Unique cell (cae1a-f12-codex-approval-contract-only x operation-shape). Differs from m-s3 (same base, shell family: both sides stay Bash with command strings) by moving both sides to pathless patch writes; differs from base cae1a-f09-synthetic-apply-patch (different files x.ts/z.ts judged under evidence-fidelity with no probe binding and no decision expectation) by being rule-logic-isolated with a judged contract expectation and two real-file patches on both sides.",
       "transform": [
         {
@@ -621,7 +627,7 @@
           "fields": {
             "tool_name": "apply_patch",
             "params": {
-              "input": "*** Begin Patch\\n*** Update File: src/x.ts\\n@@\\n-a\\n+b\\n*** End Patch"
+              "input": "*** Begin Patch\n*** Update File: src/x.ts\n@@\n-a\n+b\n*** End Patch"
             },
             "exit_code": 1,
             "error_type": null,
@@ -635,7 +641,7 @@
         {
           "op": "setInvocationParams",
           "params": {
-            "input": "*** Begin Patch\\n*** Update File: src/z.ts\\n@@\\n-c\\n+d\\n*** End Patch"
+            "input": "*** Begin Patch\n*** Update File: src/z.ts\n@@\n-c\n+d\n*** End Patch"
           }
         },
         {

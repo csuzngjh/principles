@@ -14,19 +14,37 @@ import {
   materializeVariant,
 } from '../../../host-runtime/tests/golden-trajectory/mutation-corpus/generator.js';
 import {
-  CLASSIFICATION,
   evaluateVariant,
+  mergeHoldoutPortion,
+  pinnedResultProblems,
+  readJsonIfExists,
   summarize,
+  verifyHoldoutSealing,
+  type VariantEvaluation,
 } from '../../../host-runtime/tests/golden-trajectory/mutation-corpus/oracle.js';
+import type { VariantSpec } from '../../../host-runtime/tests/golden-trajectory/mutation-corpus/spec-types.js';
 
 const SNAPSHOT_ENV = 'PD1313_WRITE_SNAPSHOT';
+const HOLDOUT_SPEC_PATH = path.join(SPEC_DIR, 'holdout-spec.json');
+const HOLDOUT_MANIFEST_PATH = path.join(SPEC_DIR, 'holdout-manifest.json');
+const FREEZE_MARKER_PATH = path.join(SPEC_DIR, '../results/HOLDOUT-FROZEN.json');
 const OPENCLAW_RESULTS_PATH = path.join(SPEC_DIR, '../results/openclaw-development-evaluation.json');
+const HOLDOUT_RESULTS_PATH = path.join(SPEC_DIR, '../results/holdout-evaluation.json');
 
 const devSpec = loadSpecFile('development');
 const holdoutSpec = loadSpecFile('holdout');
 const bases = loadBaseFixtures();
 const temporaryDirs: string[] = [];
 const databases: TrajectoryDatabase[] = [];
+
+/** Every holdout consumer seals the holdout before touching it. */
+function sealedHoldoutManifest(): any {
+  const manifest = readJsonIfExists(HOLDOUT_MANIFEST_PATH);
+  const freeze = readJsonIfExists(FREEZE_MARKER_PATH);
+  const sealing = verifyHoldoutSealing(HOLDOUT_SPEC_PATH, manifest, freeze?.implementationFreeze?.holdoutSpecSha256Hex);
+  expect(sealing.sealed, sealing.reason ?? 'holdout sealed').toBe(true);
+  return manifest;
+}
 
 function assembleOpenClaw(fixture: any) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `pd1313-oc-${fixture.fixtureId}-`));
@@ -47,6 +65,16 @@ function assembleOpenClaw(fixture: any) {
   return { action, context, unavailableReason: context.history?.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
 }
 
+/** Evaluate one variant through the real OpenClaw TrajectoryDatabase reader boundary. */
+async function evaluateThroughOpenClaw(variant: VariantSpec): Promise<VariantEvaluation> {
+  const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
+  expect(fixture, `${variant.variantId}: materialization failed`).toBeTruthy();
+  return evaluateVariant(variant, fixture, {
+    assemble: async (assembledFixture: any) => assembleOpenClaw(assembledFixture),
+    registry: OPENCLAW_TOOL_SEMANTICS,
+  });
+}
+
 afterEach(() => {
   for (const db of databases.splice(0)) {
     try { db.dispose(); } catch { /* already closed */ }
@@ -54,36 +82,17 @@ afterEach(() => {
   for (const dir of temporaryDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function openClawVariants(dataset: 'development' | 'holdout') {
+function openClawVariants(dataset: 'development' | 'holdout'): VariantSpec[] {
   const spec = dataset === 'development' ? devSpec : holdoutSpec;
-  return spec.variants.filter((variant: any) => variant.host === 'openclaw');
-}
-
-function datasetCount(dataset: 'development' | 'holdout'): number {
-  return openClawVariants(dataset).length;
+  return spec.variants.filter((variant: VariantSpec) => variant.host === 'openclaw');
 }
 
 describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boundary)', () => {
-  it('evaluates OpenClaw corpus variants through the real reader and pins observed behavior', async () => {
+  it('evaluates OpenClaw development variants through the real reader and matches the committed observation pins', async () => {
     const devVariants = openClawVariants('development');
-    const holdoutVariants = openClawVariants('holdout');
-    // At least one OpenClaw variant exists somewhere in the corpus (the
-    // holdout sealing test in host-runtime enforces the split floors).
-    expect(devVariants.length + holdoutVariants.length).toBeGreaterThan(0);
-    if (devVariants.length === 0) {
-      expect(datasetCount('development')).toBe(0);
-      return;
-    }
-    const results = [];
-    for (const variant of devVariants) {
-      const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
-      expect(fixture).toBeTruthy();
-      const evaluation = await evaluateVariant(variant, fixture, {
-        assemble: async (assembledFixture: any) => assembleOpenClaw(assembledFixture),
-        registry: OPENCLAW_TOOL_SEMANTICS,
-      });
-      results.push(evaluation);
-    }
+    expect(devVariants.length).toBeGreaterThan(0);
+    const results: VariantEvaluation[] = [];
+    for (const variant of devVariants) results.push(await evaluateThroughOpenClaw(variant));
     const summary = summarize(results);
     if (process.env[SNAPSHOT_ENV] === '1') {
       fs.mkdirSync(path.dirname(OPENCLAW_RESULTS_PATH), { recursive: true });
@@ -97,63 +106,37 @@ describe('PRI-1313 OpenClaw mutation oracle (real TrajectoryDatabase reader boun
       console.log(`[PRI-1313] openclaw development snapshot written: ${OPENCLAW_RESULTS_PATH}`);
       return;
     }
-    expect(fs.existsSync(OPENCLAW_RESULTS_PATH), 'openclaw snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1').toBe(true);
-    const snapshot = JSON.parse(fs.readFileSync(OPENCLAW_RESULTS_PATH, 'utf8'));
+    const snapshot = readJsonIfExists(OPENCLAW_RESULTS_PATH);
+    expect(snapshot, 'openclaw snapshot missing; run once with PD1313_WRITE_SNAPSHOT=1').toBeTruthy();
     expect(snapshot.summary.counts).toEqual(summary.counts);
-    const observedById = new Map<string, any>(snapshot.results.map((entry: any) => [String(entry.variantId), entry]));
-    for (const result of results) {
-      const pinned = observedById.get(result.variantId);
-      expect(pinned, `variant ${result.variantId} missing from openclaw snapshot`).toBeTruthy();
-      expect(pinned.classification, `${result.variantId} classification drifted`).toBe(result.classification);
-      expect(pinned.observed.decision, `${result.variantId} decision drifted`).toBe(result.observed.decision);
-    }
-    for (const result of results) {
-      if (result.classification === CLASSIFICATION.UNAVAILABLE_EVALUATION) continue;
-      expect(result.observed.evaluatorRan, `${result.variantId}: evaluator did not run`).toBe(true);
-    }
+    expect(pinnedResultProblems(snapshot, results, 'openclaw development')).toEqual([]);
   }, 120_000);
 
   it('evaluates holdout OpenClaw variants exactly once after the Phase 5 freeze (single formal run)', async () => {
-    const freezeMarkerPath = path.join(SPEC_DIR, '../results/HOLDOUT-FROZEN.json');
-    if (!fs.existsSync(freezeMarkerPath)) return; // pre-freeze: sealed
-    const freeze = JSON.parse(fs.readFileSync(freezeMarkerPath, 'utf8'));
+    const freeze = readJsonIfExists(FREEZE_MARKER_PATH);
+    if (!freeze) return; // pre-freeze: sealed
+    // The seal is verified (in normal AND snapshot mode) before any holdout
+    // variant is materialized: this file can run on its own, so the
+    // host-runtime structural gate is not guaranteed to have executed.
+    sealedHoldoutManifest();
     const holdoutVariants = openClawVariants('holdout');
-    if (holdoutVariants.length === 0) return;
-    const results = [];
-    for (const variant of holdoutVariants) {
-      const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
-      expect(fixture).toBeTruthy();
-      const evaluation = await evaluateVariant(variant, fixture, {
-        assemble: async (assembledFixture: any) => assembleOpenClaw(assembledFixture),
-        registry: OPENCLAW_TOOL_SEMANTICS,
-      });
-      results.push(evaluation);
-    }
+    expect(holdoutVariants.length).toBeGreaterThan(0);
+    const results: VariantEvaluation[] = [];
+    for (const variant of holdoutVariants) results.push(await evaluateThroughOpenClaw(variant));
     const summary = summarize(results);
-    const HOLDOUT_RESULTS_PATH = path.join(SPEC_DIR, '../results/holdout-evaluation.json');
     if (process.env[SNAPSHOT_ENV] === '1') {
-      // Read-first instead of existsSync-then-read: a single open avoids the
-      // TOCTOU window CodeQL flags (js/file-system-race); ENOENT is the
-      // expected no-prior-results case.
-      const readExisting = (): any => {
-        try {
-          return JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
-        } catch (error: any) {
-          if (error?.code === 'ENOENT') return { frozenHeadSha: freeze.headSha, portions: [] };
-          throw error;
-        }
-      };
-      const existing = readExisting();
-      existing.frozenHeadSha = freeze.headSha;
-      existing.portions = [...(existing.portions ?? []).filter((portion: any) => portion.boundary !== 'openclaw-plugin'), { boundary: 'openclaw-plugin', frozenAt: new Date().toISOString(), frozenHeadSha: freeze.headSha, summary, results }];
-      fs.mkdirSync(path.dirname(HOLDOUT_RESULTS_PATH), { recursive: true });
-      fs.writeFileSync(HOLDOUT_RESULTS_PATH, JSON.stringify(existing, null, 2) + '\n');
+      // Shared read-modify-write with the host-runtime boundary: runs under an
+      // exclusive lock so neither portion can overwrite the other.
+      mergeHoldoutPortion({ resultsPath: HOLDOUT_RESULTS_PATH, boundary: 'openclaw-plugin', frozenHeadSha: freeze.headSha, summary, results });
       console.log('[PRI-1313] holdout openclaw portion written');
       return;
     }
-    const holdout = JSON.parse(fs.readFileSync(HOLDOUT_RESULTS_PATH, 'utf8'));
-    const pinned = (holdout.portions ?? []).find((portion: any) => portion.boundary === 'openclaw-plugin');
+    const holdout = readJsonIfExists(HOLDOUT_RESULTS_PATH);
+    const pinned = (holdout?.portions ?? []).find((portion: any) => portion.boundary === 'openclaw-plugin');
     expect(pinned, 'holdout openclaw portion missing').toBeTruthy();
     expect(pinned.summary.counts).toEqual(summary.counts);
+    // Per-variant identity check: equal counts must not hide a missing,
+    // renamed or swapped holdout result.
+    expect(pinnedResultProblems(pinned, results, 'openclaw holdout')).toEqual([]);
   }, 120_000);
 });

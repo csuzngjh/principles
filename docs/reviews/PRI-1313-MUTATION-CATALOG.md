@@ -28,12 +28,14 @@ The mutation families are designed so each family attacks exactly one or two of 
 | Family | semantics-preserving | semantics-changing | evidence-degrading | dev | holdout | family total | Rule surface probed |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | tool-identity | 4 | 0 | 0 | 4 | 0 | 4 | history/call canonicalKind + normalizedPath derivation via registry aliases |
-| parameter | 4 | 1 | 0 | 3 | 2 | 5 | paramsSummary content/command equality; param-name extraction; storage canonicalization |
+| parameter | 3 | 2 | 0 | 3 | 2 | 5 | paramsSummary content/command equality; param-name extraction; storage canonicalization |
 | path | 4 | 1 | 0 | 3 | 2 | 5 | normalizedPath normalization (dot segments, relative anchoring, case), target equality |
-| shell | 0 | 3 | 0 | 3 | 1 | 4 | command-string equality; opaque-target neutrality; context poisoning under isolation |
+| shell | 1 | 3 | 0 | 3 | 1 | 4 | command-string equality; opaque-target neutrality; context poisoning under isolation |
 | operation-shape | 1 | 2 | 0 | 3 | 0 | 3 | target attribution across shapes (Edit-native params, pathless apply_patch, opaque execute) |
 | evidence-degradation | 0 | 0 | 4 | 2 | 2 | 4 | outcome gate, call identity, window truncation, dedupe ambiguity |
-| **total** | **9** | **7** | **4** | **18** | **7** | **25** | |
+| **total** | **13** | **8** | **4** | **18** | **7** | **25** | |
+
+Matrix recomputed from the committed specs on 2026-11-30 (CodeRabbit review): the earlier draft mis-tallied the parameter and shell rows (class columns summed to 20); the figures above are the per-variant `mutationClass` values and sum to 25.
 
 Control-class distribution: development = 7 positive / 4 negative / 7 inconclusive; holdout = 1 positive / 2 negative / 4 inconclusive.
 
