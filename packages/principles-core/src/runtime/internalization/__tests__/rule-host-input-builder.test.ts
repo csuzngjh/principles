@@ -369,6 +369,22 @@ describe('PRI-439 Phase 3: buildRuleHostAction — unified action snapshot', () 
     expect(buildRuleHostAction('write', { file_path: 42 }, '/project').targetEvidence).toBe('unproven');
   });
 
+  it('keeps later direct keys and bash extraction reachable when an earlier direct path is malformed', async () => {
+    const { buildRuleHostAction } = await getModule();
+
+    const laterDirect = buildRuleHostAction('write', { file_path: 0, path: '/project/src/b.ts' }, '/project', { isWriteTool: true });
+    expect(laterDirect.targetEvidence).toBe('structured_path');
+    expect(laterDirect.normalizedPath).toBe('src/b.ts');
+
+    const bashMutation = buildRuleHostAction('bash', { file_path: false, command: 'rm src/a.ts' }, '/project', { isBashTool: true });
+    expect(bashMutation.targetEvidence).toBe('heuristic_path');
+    expect(bashMutation.normalizedPath).toBe('src/a.ts');
+
+    const opaqueBash = buildRuleHostAction('bash', { file_path: 123, command: 'npm run build' }, '/project', { isBashTool: true });
+    expect(opaqueBash.targetEvidence).toBe('opaque_command');
+    expect(opaqueBash.normalizedPath).toBe('npm run build');
+  });
+
   it('produces same normalizedPath as direct normalizePathPure call', async () => {
     const { buildRuleHostAction, normalizePathPure } = await getModule();
     const action = buildRuleHostAction('edit', { file_path: '/project/src/test.ts' }, '/project');

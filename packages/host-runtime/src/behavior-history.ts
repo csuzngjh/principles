@@ -1,9 +1,20 @@
 /** Shared validated history assembly; host vocabulary is supplied by its owner. */
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
-import { computeBehaviorFacts } from '@principles/core/runtime/internalization/rule-context-v2';
+import { computeConservativeBehaviorFacts as computeCoreConservativeBehaviorFacts } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { CanonicalKind, RuleBehaviorFacts, RuleHistoryWindow, RuleToolCallRecord, RuleToolOutcome, ToolSemanticRegistry } from '@principles/core/runtime';
 import type { RuleBehaviorFactsTarget, RuleCallIdentityRelation } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { RuleHostContextRow } from '@principles/core/trajectory-types';
+
+export function computeConservativeBehaviorFacts(
+  history: RuleHistoryWindow,
+  target: string | null | RuleBehaviorFactsTarget,
+  sameActionBlockCount: number | null,
+): RuleBehaviorFacts {
+  if (target !== null && typeof target === 'object') {
+    return computeCoreConservativeBehaviorFacts(history, target, sameActionBlockCount);
+  }
+  return computeCoreConservativeBehaviorFacts(history, target, sameActionBlockCount);
+}
 const VALID_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -18,26 +29,6 @@ function unavailable(reason: string): RuleHistoryWindow {
     truncated: false,
     calls: [],
   };
-}
-
-export function computeConservativeBehaviorFacts(
-  history: RuleHistoryWindow,
-  target: string | null | RuleBehaviorFactsTarget,
-  sameActionBlockCount: number | null,
-): RuleBehaviorFacts {
-  const incomplete = history.truncated || history.calls.some((call) => call.canonicalKind === 'execute' || call.canonicalKind === 'other');
-  if (incomplete) {
-    return {
-      priorReadOfTarget: 'unknown',
-      readCount: null,
-      writeCount: null,
-      uniqueWritePathCount: null,
-      sameActionBlockCount: null,
-    };
-  }
-  return target !== null && typeof target === 'object'
-    ? computeBehaviorFacts(history, target, sameActionBlockCount)
-    : computeBehaviorFacts(history, target, sameActionBlockCount);
 }
 
 

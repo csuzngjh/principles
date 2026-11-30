@@ -32,7 +32,7 @@ import type { ToolSemanticRegistry } from '@principles/core/runtime/internalizat
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_DIR = path.resolve(here, '../fixtures/golden-trajectory/v1');
 const SCHEMA_PATH = path.resolve(here, '../fixtures/golden-trajectory/schema/cae-stage1a-envelope-v1.json');
-const PROBE_PATH = path.resolve(here, '../fixtures/golden-trajectory/probe-rules.json');
+export const PROBE_PATH = path.resolve(here, '../fixtures/golden-trajectory/probe-rules.json');
 
 export type GoldenFixture = any;
 
