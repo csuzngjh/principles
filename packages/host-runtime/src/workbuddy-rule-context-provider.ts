@@ -119,6 +119,7 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
       const history = assembleBehaviorHistory(historyRows.rows, historyRows.truncated, {
         projectDir,
         toolSemantics: options.toolSemantics,
+        currentToolUseId: options.currentToolCallId,
       });
       // WorkBuddy exposes its shell as the Bash tool, and MCP-style tools may
       // resolve to 'other' absent from this host's semantic registry. Either
@@ -127,7 +128,7 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
       // conservative rule as the Codex provider).
       const factsIncomplete = history.truncated || history.calls.some((call) =>
         call.canonicalKind === 'execute' || call.canonicalKind === 'other');
-      const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : request.targetPath, null);
+      const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : request.targetPath, null, request.targetEvidence);
       const facts = factsIncomplete
         ? {
           priorReadOfTarget: 'unknown' as const,

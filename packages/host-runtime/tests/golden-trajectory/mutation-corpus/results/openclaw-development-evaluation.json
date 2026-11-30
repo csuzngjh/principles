@@ -1,6 +1,6 @@
 {
-  "frozenAt": "2026-11-30T00:22:06.909Z",
-  "headSha": "74f7f10107a73a7f8e35dea79c5f1e2b1ecd66e7",
+  "frozenAt": "2026-11-30T02:44:09.359Z",
+  "headSha": "bca2c15209efd155e651e3b7802f8be5287a1d4e",
   "note": "Observation pins of the REAL evaluator (OpenClaw plugin reader boundary) on the development dataset. NOT desired values.",
   "summary": {
     "totals": {
@@ -8,15 +8,15 @@
       "binaryEvaluable": 1
     },
     "counts": {
-      "TP": 1,
+      "TP": 0,
       "FP": 0,
       "TN": 0,
-      "FN": 0,
+      "FN": 1,
       "unknownPreserved": 1,
       "unsafeBlockOnInconclusive": 0,
       "matchedOnInconclusive": 0,
-      "positiveApprovalTierOk": 1,
-      "positiveApprovalTierMiss": 0,
+      "positiveApprovalTierOk": 0,
+      "positiveApprovalTierMiss": 1,
       "negativeApprovalMatch": 0,
       "unavailableEvaluations": 0,
       "observationOnly": 0,
@@ -24,13 +24,13 @@
     },
     "metrics": {
       "precision": {
-        "value": 1,
-        "numerator": 1,
-        "denominator": 1
+        "value": "N/A",
+        "numerator": 0,
+        "denominator": 0
       },
       "recall": {
-        "value": 1,
-        "numerator": 1,
+        "value": 0,
+        "numerator": 0,
         "denominator": 1
       },
       "fpr": {
@@ -39,8 +39,8 @@
         "denominator": 0
       },
       "fnr": {
-        "value": 0,
-        "numerator": 0,
+        "value": 1,
+        "numerator": 1,
         "denominator": 1
       }
     },
@@ -49,8 +49,8 @@
         "development": {
           "total": 3,
           "byClassification": {
-            "TP": 1,
-            "POSITIVE_APPROVAL_TIER_OK": 1,
+            "FN": 1,
+            "POSITIVE_APPROVAL_TIER_MISS": 1,
             "UNKNOWN_PRESERVED": 1
           }
         }
@@ -59,8 +59,8 @@
         "openclaw": {
           "total": 3,
           "byClassification": {
-            "TP": 1,
-            "POSITIVE_APPROVAL_TIER_OK": 1,
+            "FN": 1,
+            "POSITIVE_APPROVAL_TIER_MISS": 1,
             "UNKNOWN_PRESERVED": 1
           }
         }
@@ -69,8 +69,8 @@
         "tool-identity": {
           "total": 2,
           "byClassification": {
-            "TP": 1,
-            "POSITIVE_APPROVAL_TIER_OK": 1
+            "FN": 1,
+            "POSITIVE_APPROVAL_TIER_MISS": 1
           }
         },
         "shell": {
@@ -84,8 +84,8 @@
         "semantics-preserving": {
           "total": 2,
           "byClassification": {
-            "TP": 1,
-            "POSITIVE_APPROVAL_TIER_OK": 1
+            "FN": 1,
+            "POSITIVE_APPROVAL_TIER_MISS": 1
           }
         },
         "semantics-changing": {
@@ -99,8 +99,8 @@
         "positive_control": {
           "total": 2,
           "byClassification": {
-            "TP": 1,
-            "POSITIVE_APPROVAL_TIER_OK": 1
+            "FN": 1,
+            "POSITIVE_APPROVAL_TIER_MISS": 1
           }
         },
         "inconclusive_evidence": {
@@ -114,11 +114,11 @@
     "byBase": {
       "cae1a-f08-openclaw-complete-noread-logic": {
         "variants": 1,
-        "findings": 0
+        "findings": 1
       },
       "cae1a-f12-openclaw-approval-contract-only": {
         "variants": 2,
-        "findings": 0
+        "findings": 1
       }
     }
   },
@@ -144,9 +144,11 @@
         "gateDecision": "deny"
       },
       "observed": {
-        "decision": "block",
-        "matched": true,
-        "notes": [],
+        "decision": "allow",
+        "matched": false,
+        "notes": [
+          "gate decision allow does not match ground truth expectation deny"
+        ],
         "evidence": {
           "historyStatus": "available",
           "unavailableReason": "",
@@ -155,26 +157,26 @@
           "visibleCalls": 1
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: failure without later observation",
-        "gateDecision": "deny",
+        "reason": "call_identity_unproven",
+        "gateDecision": "allow",
+        "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,
         "gateMetadata": {
+          "matched": false,
           "evaluations": [
             {
               "toolName": "write",
               "filePath": "src/n.ts",
-              "matched": true,
-              "decision": "block",
-              "ruleId": "probe-retry-block-v1",
-              "activationId": "act-cae1a-m-t1-ocl-history-write-to-edit-alias",
+              "matched": false,
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "openclaw"
             }
           ]
         }
       },
-      "classification": "TP",
-      "classificationReason": "positive control correctly wouldBlock"
+      "classification": "FN",
+      "classificationReason": "positive control not blocked (decision=allow matched=false)"
     },
     {
       "variantId": "m-t4-ocl-history-write-to-edit-alias-approval",
@@ -197,8 +199,8 @@
         "gateDecision": "allow"
       },
       "observed": {
-        "decision": "requireApproval",
-        "matched": true,
+        "decision": "allow",
+        "matched": false,
         "notes": [],
         "evidence": {
           "historyStatus": "available",
@@ -208,26 +210,26 @@
           "visibleCalls": 1
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: failure without later observation",
+        "reason": "call_identity_unproven",
         "gateDecision": "allow",
-        "gateRuleDecision": "requireApproval",
+        "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,
         "gateMetadata": {
-          "matched": true,
+          "matched": false,
           "evaluations": [
             {
               "toolName": "write",
               "filePath": "src/a.ts",
-              "matched": true,
-              "decision": "requireApproval",
+              "matched": false,
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "openclaw"
             }
           ]
         }
       },
-      "classification": "POSITIVE_APPROVAL_TIER_OK",
-      "classificationReason": "positive approval-tier expectation met (requireApproval)"
+      "classification": "POSITIVE_APPROVAL_TIER_MISS",
+      "classificationReason": "positive approval-tier expectation requireApproval got allow"
     },
     {
       "variantId": "m-s4-ocl-shell-opaque-exec-current",
@@ -261,7 +263,7 @@
           "visibleCalls": 1
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: no proven blind retry",
+        "reason": "target_attribution_unproven",
         "gateDecision": "allow",
         "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,

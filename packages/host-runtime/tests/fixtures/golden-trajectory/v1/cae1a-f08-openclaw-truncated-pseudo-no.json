@@ -10,7 +10,7 @@
   "evaluationAxis": "production-conformance",
   "description": "A true verify-then-retry sequence exists in oracle truth but the failure/read rows fall outside the 20-row OpenClaw window. Production assembled facts can say no; epistemically that is pseudo-no.",
   "specRefs": [
-    "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
   ],
   "provenance": {
     "authoredBy": "agent:PRI-1310",
@@ -802,12 +802,12 @@
   "expectations": {
     "evidence": {
       "historyStatus": "available",
-      "factsPosture": "computed",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
       "truncated": true,
-      "assembledPriorReadOfTarget": "no",
+      "assembledPriorReadOfTarget": "unknown",
       "epistemicPriorReadOfTarget": "unknown",
-      "notes": "Known defect R3/D1309-04: OpenClaw emits assembled pseudo-no despite a truncated window; epistemic posture remains unknown."
+      "notes": "PRI-1324 corrected OpenClaw conservative degradation: a truncated window cannot prove target absence or exact counts, so assembled posture now matches the epistemic oracle as unknown."
     },
     "decision": {
       "ruleDecision": {

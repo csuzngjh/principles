@@ -103,6 +103,7 @@ describe('PRI-1311 production assembly parity — Codex/WorkBuddy', () => {
     }
 
     const oracleReplayInput = buildReplayBoundaryInput(fixture, clone(context), semantics);
+    expect(captured.providerRequests[0].targetEvidence).toBe(oracleReplayInput.action.targetEvidence);
     const assemblyExpectation = fixture.assembly.assemblyExpectation;
     if (assemblyExpectation?.currentCanonicalKind !== undefined) expect(oracleReplayInput.action.canonicalKind).toBe(assemblyExpectation.currentCanonicalKind);
     if (assemblyExpectation?.currentNormalizedPath !== undefined) expect(oracleReplayInput.action.normalizedPath).toBe(assemblyExpectation.currentNormalizedPath);
@@ -189,11 +190,11 @@ describe('PRI-1311 production assembly parity — Codex/WorkBuddy', () => {
     expect(summarizeEvidenceFidelityEpistemicLabels(allFixtures)).toEqual({
       total: 14,
       missingLabels: 0,
-      supported: 9,
-      knownProductionLimitation: 5,
+      supported: 13,
+      knownProductionLimitation: 1,
       unexpectedOraclePairs: 0,
     });
-    // The rule-logic population is deliberately absent from the 14/9/5 counts:
+    // The rule-logic population is deliberately absent from the 14/13/1 counts:
     // adding it would make the total 24 and invalidate this assertion.
     expect(summarizeEvidenceFidelityEpistemicLabels(allIsolated).total).toBe(0);
   });

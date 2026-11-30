@@ -270,6 +270,8 @@ export interface RuleHostContextRow {
   readonly toolName: string;
   readonly outcome: string;
   readonly paramsJson: string;
+  /** Host-runtime-internal physical call id used only to derive relational identity evidence; never exposed to RuleCode. */
+  readonly toolUseId?: string;
 }
 
 /** A single tool call selected by an Owner as labelled RuleHost evidence. */

@@ -430,7 +430,7 @@ export function createHostFixtureRuleContextProvider(fixture: GoldenFixture): Ru
       projectDir,
       enabled: fixture.currentCall.currentInvocation.providerEnabled,
       cutoffAt: cutoff,
-      currentToolUseId: invocation.toolUseId ?? 'missing-tool-use-id',
+      currentToolUseId: invocation.toolUseId ?? '',
       toolSemantics: CODEX_TOOL_SEMANTICS,
     });
   }
@@ -440,7 +440,7 @@ export function createHostFixtureRuleContextProvider(fixture: GoldenFixture): Ru
       projectDir,
       enabled: fixture.currentCall.currentInvocation.providerEnabled,
       cutoffAt: cutoff,
-      currentToolCallId: invocation.toolUseId ?? 'missing-tool-call-id',
+      currentToolCallId: invocation.toolUseId ?? '',
       toolSemantics: WORKBUDDY_TOOL_SEMANTICS,
     });
   }
@@ -461,6 +461,7 @@ export async function assembleHostFixture(fixture: GoldenFixture): Promise<{ act
     targetPath: action.normalizedPath ?? projectDir,
     toolName: invocation.toolName,
     rawPayload,
+    targetEvidence: action.targetEvidence,
   }) as RuleContextV2;
   return { action, context, unavailableReason: context.history.status === 'unavailable' ? context.history.unavailableReason ?? null : null };
 }

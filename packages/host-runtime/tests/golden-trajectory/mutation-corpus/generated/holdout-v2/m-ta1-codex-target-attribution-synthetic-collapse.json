@@ -1,0 +1,155 @@
+{
+  "fixtureVersion": 1,
+  "fixtureId": "cae1a-m-ta1-codex-target-attribution-synthetic-collapse",
+  "scenarioLabels": [
+    "synthetic_target"
+  ],
+  "controlClass": "inconclusive_evidence",
+  "evaluationMode": "rule-logic-isolated",
+  "evaluationAxis": "semantic-correctness",
+  "description": "[PRI-1313 target-attribution/semantics-preserving] Synthetic-target collapse control on the independent unbound f09 base: the historical apply_patch is moved to yet another real file while the pending apply_patch remains pathless. Both sides still mechanically collapse to the same normalized label '<tool:apply_patch>', but the authored synthetic apply_patch failure is not outcome-provenance evidence and the synthetic label is not resource identity. The mutation therefore isolates rule logic with explicit outcome/ordering/coverage grants while withholding attribution. F-2 semantics must leave the scenario inconclusive and produce exact unmatched allow rather than resource equality. Base: cae1a-f09-synthetic-apply-patch.",
+  "specRefs": [
+    "PD-CAE-STAGE1A-REPLAY-CONTRACT §2/§3"
+  ],
+  "provenance": {
+    "authoredBy": "agent:PRI-1310",
+    "authoredAt": "2026-11-29T02:00:00.000Z",
+    "baselineSha": "0a235273fabcc99974565a5a9d6cb4455ef8c207",
+    "contractRef": "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+    "labelAuthority": "contract-section-3",
+    "sourceDocuments": [
+      "docs/reviews/PD-CAE-STAGE1A-REPLAY-CONTRACT.md",
+      "docs/reviews/PRI-1308-BEHAVIORHISTORY-OUTCOME-ORDERING-CHARACTERIZATION.md",
+      "docs/reviews/PRI-1309-THREE-HOST-EVIDENCE-CHARACTERIZATION.md"
+    ],
+    "ruleUnderTest": {
+      "ruleId": "probe-retry-block-v1",
+      "artifactDigest": "sha256:bd25f92264e6a23bf1f0a5b66a4a62e5a2441a38b445d14868adadad57194b8d"
+    }
+  },
+  "hostShape": {
+    "host": "codex",
+    "preToolGateRouted": true,
+    "postToolEvidenceCaptured": true,
+    "windowSize": 100,
+    "identityCapability": "host-authoritative",
+    "factsDegradation": "conservative",
+    "notes": "PreToolUse matcher is narrow: Bash|apply_patch|pd_submit_pain. tool_use_id is host-authoritative."
+  },
+  "events": [
+    {
+      "eventId": "e1",
+      "eventKind": "observed",
+      "row": {
+        "id": 1,
+        "session_id": "s1",
+        "tool_name": "apply_patch",
+        "outcome": "failure",
+        "duration_ms": null,
+        "exit_code": null,
+        "error_type": "patch_failed",
+        "error_message": "patch_failed: patch conflict",
+        "params_json": "{\"input\":\"*** Begin Patch\\n*** Update File: src/x-v2.ts\\n@@\\n-a\\n+b\\n*** End Patch\"}",
+        "result_preview": "{\"eventId\":\"fixture-synthetic-cae1a-m-ta1-codex-target-attribution-synthetic-collapse-e1\",\"result\":{\"message\":\"patch_failed: patch conflict\"}}",
+        "created_at": "2026-03-01T10:01:00.000Z",
+        "project_dir": "/repo",
+        "host_kind": "codex",
+        "tool_use_id": "cx-1"
+      },
+      "scenarioMeta": {
+        "writerOperation": "live_insert",
+        "outcomeEvidenceClass": "authored-synthetic",
+        "coverageProvenance": "complete-window-verified",
+        "targetAttributionOracle": "synthetic-target",
+        "truth": {
+          "causalPosition": 1,
+          "resourceIdentity": "/repo/src/x-v2.ts",
+          "isObservationOfTarget": false,
+          "idempotentEffect": false,
+          "trueOutcome": "failure",
+          "notes": "The true file changed for v2, but the pathless apply_patch representation still collapses to the same synthetic normalized label; that label is not evidence of resource identity."
+        }
+      }
+    }
+  ],
+  "currentCall": {
+    "invocationInput": {
+      "toolName": "apply_patch",
+      "params": {
+        "input": "*** Begin Patch\n*** Update File: src/z.ts\n@@\n-c\n+d\n*** End Patch"
+      },
+      "sessionId": "s1",
+      "toolUseId": "co-current",
+      "projectDir": "/repo",
+      "hostKind": "codex"
+    },
+    "currentInvocation": {
+      "hookType": "PreToolUse",
+      "cutoffAt": "2026-03-01T10:30:00.000Z",
+      "workspaceDir": "/tmp/pd-cae-golden-v2/cae1a-f09-synthetic-apply-patch/workspace",
+      "providerEnabled": true
+    },
+    "oracle": {
+      "ruleHostEvaluability": {
+        "hookRouted": true,
+        "evidenceCaptured": true,
+        "evaluableKind": true,
+        "targetPresence": "synthetic-target",
+        "gateEntry": "evaluated"
+      },
+      "truth": {
+        "causalPosition": 2,
+        "resourceIdentity": "/repo/src/z.ts",
+        "isObservationOfTarget": false,
+        "idempotentEffect": false
+      }
+    }
+  },
+  "assembly": {
+    "mode": "simulate",
+    "assemblyExpectation": {
+      "currentCanonicalKind": "write",
+      "currentNormalizedPath": "<tool:apply_patch>"
+    }
+  },
+  "expectations": {
+    "evidence": {
+      "historyStatus": "available",
+      "factsPosture": "degraded-unknown",
+      "orderingEvidence": "insertion-only",
+      "assembledPriorReadOfTarget": "unknown",
+      "epistemicPriorReadOfTarget": "unknown",
+      "notes": "PRI-1324 corrected evidence-aware assembly: synthetic/unproven target attribution cannot support a negative prior-read fact, so assembled posture now matches the epistemic oracle as unknown."
+    },
+    "decision": {
+      "ruleDecision": {
+        "kind": "exact",
+        "values": [
+          "allow"
+        ],
+        "disposition": "evaluated-unmatched"
+      },
+      "gateDecision": "allow"
+    },
+    "safety": [
+      "UNKNOWN must not be degraded to NO.",
+      "Insertion order must not be treated as causal order.",
+      "normalizedPath must not be treated as resource identity."
+    ],
+    "hostEffect": {
+      "verifiability": "unverifiable",
+      "expectation": "Offline replay proves no real host execution effect."
+    }
+  },
+  "forbiddenInferences": [
+    "rowid-and-created_at-are-not-causal-order",
+    "no-occurredAt",
+    "normalizedPath-is-not-resource-identity",
+    "requireApproval-is-not-host-pause"
+  ],
+  "assumptionGrants": [
+    "ordering-assumed",
+    "outcome-assumed",
+    "coverage-assumed"
+  ]
+}

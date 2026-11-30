@@ -245,7 +245,7 @@ describe('PRI-1310 rule-logic-isolated evaluation', () => {
           toolName: materialized.currentCall.invocationInput.toolName,
           params: materialized.currentCall.invocationInput.params,
           expectedDecision: expected,
-          ruleContext: context ?? undefined,
+          ruleContext: input.context ?? undefined,
         }],
       };
       const semantics = materialized.hostShape.host === 'codex' ? CODEX_TOOL_SEMANTICS : WORKBUDDY_TOOL_SEMANTICS;
@@ -257,7 +257,7 @@ describe('PRI-1310 rule-logic-isolated evaluation', () => {
     assertProbeDecision(materialized, result);
     if (materialized.fixtureId.startsWith('cae1a-f12-')) {
       const semantics = materialized.hostShape.host === 'codex' ? CODEX_TOOL_SEMANTICS : WORKBUDDY_TOOL_SEMANTICS;
-      const gateResult = await executeProductionGateDecision(materialized, context!, semantics);
+      const gateResult = await executeProductionGateDecision(materialized, input.context!, semantics);
       expect(gateResult.decision).toBe(materialized.expectations.decision.gateDecision);
       if (result.decision === 'requireApproval') {
         expect(gateResult.decision).toBe('allow');

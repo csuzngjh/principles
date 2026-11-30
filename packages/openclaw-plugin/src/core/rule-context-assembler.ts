@@ -24,6 +24,7 @@ import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   RuleContextV2,
   RuleHistoryWindow,
+  RuleHostInput,
 } from '@principles/core/runtime';
 import type {
   RuleHostContextResult,
@@ -65,6 +66,7 @@ export function buildProductionRuleContext(
   source: RuleContextDataSource,
   projectDir: string,
   limit: number = DEFAULT_HISTORY_LIMIT,
+  targetEvidence?: RuleHostInput['action']['targetEvidence'],
 ): RuleContextV2 {
   // Guard: no session → no context
   if (!sessionId || typeof sessionId !== 'string' || sessionId.length === 0) {
@@ -75,8 +77,23 @@ export function buildProductionRuleContext(
     const result = source.getRuleHostContextRows(sessionId, limit);
     const history = assembleHistoryFromRows(result.rows, result.truncated, projectDir);
 
+    // OpenClaw shell/unknown-host tools can read or mutate files outside the
+    // structured read/write vocabulary, and a truncated window cannot prove
+    // absence. Match the Codex/WorkBuddy conservative degradation instead of
+    // turning partial visibility into negative or exact-count facts.
+    const factsIncomplete = history.truncated || history.calls.some((call) =>
+      call.canonicalKind === 'execute' || call.canonicalKind === 'other');
+    const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : targetPath, null, targetEvidence);
     // sameActionBlockCount = null (spec §5.4 — no reliable per-action source)
-    const facts = computeBehaviorFacts(history, targetPath, null);
+    const facts = factsIncomplete
+      ? {
+        priorReadOfTarget: 'unknown' as const,
+        readCount: null,
+        writeCount: null,
+        uniqueWritePathCount: null,
+        sameActionBlockCount: null,
+      }
+      : computedFacts;
 
     return {
       version: 2,

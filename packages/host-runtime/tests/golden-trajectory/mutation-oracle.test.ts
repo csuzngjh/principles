@@ -13,6 +13,7 @@ import {
 import {
   GENERATED_DEV_DIR,
   GENERATED_HOLDOUT_DIR,
+  GENERATED_HOLDOUT_V2_DIR,
   SPEC_DIR,
   loadSpecFile,
   loadBaseFixtures,
@@ -30,6 +31,7 @@ import {
   readJsonIfExists,
   summarize,
   verifyHoldoutSealing,
+  SUPPORTED_HOLDOUT_V2_VERSION,
   type ObservedOutcome,
   type VariantEvaluation,
 } from './mutation-corpus/oracle.js';
@@ -40,11 +42,15 @@ const SNAPSHOT_ENV = 'PD1313_WRITE_SNAPSHOT';
 const DEV_SPEC_PATH = path.join(SPEC_DIR, 'development-spec.json');
 const HOLDOUT_SPEC_PATH = path.join(SPEC_DIR, 'holdout-spec.json');
 const HOLDOUT_MANIFEST_PATH = path.join(SPEC_DIR, 'holdout-manifest.json');
+const HOLDOUT_V2_SPEC_PATH = path.join(SPEC_DIR, 'holdout-v2-spec.json');
+const HOLDOUT_V2_MANIFEST_PATH = path.join(SPEC_DIR, 'holdout-v2-manifest.json');
 const CORPUS_MANIFEST_PATH = path.join(SPEC_DIR, '../corpus-manifest.json');
 const RESULTS_DIR = path.join(SPEC_DIR, '../results');
 const FREEZE_MARKER_PATH = path.join(RESULTS_DIR, 'HOLDOUT-FROZEN.json');
+const HOLDOUT_V2_FREEZE_MARKER_PATH = path.join(RESULTS_DIR, 'HOLDOUT-V2-FROZEN.json');
 const DEV_RESULTS_PATH = path.join(RESULTS_DIR, 'development-evaluation.json');
 const HOLDOUT_RESULTS_PATH = path.join(RESULTS_DIR, 'holdout-evaluation.json');
+const HOLDOUT_V2_RESULTS_PATH = path.join(RESULTS_DIR, 'holdout-v2-evaluation.json');
 
 function cellOf(variant: { baseFixtureId: string; mutationFamily: string }): string {
   return `${variant.baseFixtureId}::${variant.mutationFamily}`;
@@ -64,12 +70,37 @@ function sealedHoldoutManifest(): any {
   return manifest;
 }
 
+/** The PRI-1324 parallel freeze record (absent before the v2 freeze). */
+function freezeRecordV2(): any {
+  return readJsonIfExists(HOLDOUT_V2_FREEZE_MARKER_PATH);
+}
+
+/** Every v2 consumer seals v2 as v2; neither v1 nor v2 may substitute for the other. */
+function sealedHoldoutV2Manifest(): any {
+  const manifest = readJsonIfExists(HOLDOUT_V2_MANIFEST_PATH);
+  const freeze = freezeRecordV2();
+  const sealing = verifyHoldoutSealing(HOLDOUT_V2_SPEC_PATH, manifest, freeze?.implementationFreeze?.holdoutSpecSha256Hex, {
+    expectedVersion: SUPPORTED_HOLDOUT_V2_VERSION,
+    expectedDataset: 'holdout-v2',
+  });
+  expect(sealing.sealed, sealing.reason ?? 'holdout v2 sealed').toBe(true);
+  return manifest;
+}
+
 function generatedDir(dataset: string): string {
-  return dataset === 'holdout' ? GENERATED_HOLDOUT_DIR : GENERATED_DEV_DIR;
+  if (dataset === 'development') return GENERATED_DEV_DIR;
+  if (dataset === 'holdout') return GENERATED_HOLDOUT_DIR;
+  if (dataset === 'holdout-v2') return GENERATED_HOLDOUT_V2_DIR;
+  throw new Error(`unknown mutation-corpus generated dataset: ${dataset}`);
 }
 
 const devSpec = loadSpecFile('development');
 const holdoutSpec = loadSpecFile('holdout');
+const holdoutV2Spec = loadSpecFile('holdout-v2');
+// v1 is a permanently frozen historical holdout. Its generated envelopes are
+// pinned as artifacts, but they are not re-materialized against the remediated
+// probe implementation. Development and v2 are the live generated corpora.
+const liveGeneratedVariants = [...devSpec.variants, ...holdoutV2Spec.variants];
 const bases = loadBaseFixtures();
 const temporaryDirs: string[] = [];
 
@@ -93,24 +124,76 @@ async function evaluateThroughHostRuntime(variant: VariantSpec, label: string): 
   });
 }
 
+function requireResult(results: readonly VariantEvaluation[], variantId: string): VariantEvaluation {
+  const result = results.find((entry) => entry.variantId === variantId);
+  if (!result) throw new Error(`missing evaluation result for ${variantId}`);
+  return result;
+}
+
+/**
+ * Positive, variant-specific execution-path evidence for PRI-1324. These
+ * assertions run before snapshot writing as well as in compare mode, so a
+ * wrong semantic observation cannot be frozen merely because snapshot mode
+ * was enabled (ERR-088/ERR-178).
+ */
+function expectHoldoutV2SemanticPosture(results: readonly VariantEvaluation[]): void {
+  const distinct = requireResult(results, 'm-ci1-wb-call-identity-distinct-positive');
+  expect(distinct.observed.decision).toBe('block');
+  expect(distinct.observed.matched).toBe(true);
+  expect(distinct.observed.gateDecision).toBe('deny');
+  expect(distinct.classification).toBe(CLASSIFICATION.TP);
+
+  const unprovenIdentity = requireResult(results, 'm-ci2-wb-call-identity-null-unproven');
+  expect(unprovenIdentity.observed.decision).toBe('allow');
+  expect(unprovenIdentity.observed.matched).toBe(false);
+  expect(unprovenIdentity.observed.reason).toBe('call_identity_unproven');
+  expect(unprovenIdentity.observed.gateDecision).toBe('allow');
+  expect(unprovenIdentity.classification).toBe(CLASSIFICATION.UNKNOWN_PRESERVED);
+
+  for (const variantId of ['m-ta1-codex-target-attribution-synthetic-collapse', 'm-ta2-codex-target-attribution-opaque-identical']) {
+    const result = requireResult(results, variantId);
+    expect(result.observed.decision).toBe('allow');
+    expect(result.observed.matched).toBe(false);
+    expect(result.observed.reason).toBe('target_attribution_unproven');
+    expect(result.observed.gateDecision).toBe('allow');
+    expect(result.observed.evidence?.factsPosture).toBe('degraded-unknown');
+    expect(result.classification).toBe(CLASSIFICATION.UNKNOWN_PRESERVED);
+  }
+}
+
 describe('PRI-1313 mutation corpus structural gates', () => {
-  it('validates corpus-wide isolation-cell uniqueness and the sealed holdout manifest', () => {
+  it('validates corpus-wide isolation-cell uniqueness and both sealed holdout manifests', () => {
     const devCells = devSpec.variants.map(cellOf);
     const holdoutCells = holdoutSpec.variants.map(cellOf);
-    const union = [...devCells, ...holdoutCells];
+    const holdoutV2Cells = holdoutV2Spec.variants.map(cellOf);
+    const union = [...devCells, ...holdoutCells, ...holdoutV2Cells];
     expect(new Set(union).size).toBe(union.length);
     expect(validateSpecStructural(devSpec)).toEqual([]);
     expect(validateSpecStructural(holdoutSpec)).toEqual([]);
+    expect(validateSpecStructural(holdoutV2Spec)).toEqual([]);
     sealedHoldoutManifest();
+    sealedHoldoutV2Manifest();
     const devHosts = new Set(devSpec.variants.map((variant) => variant.host));
     const holdoutHosts = new Set(holdoutSpec.variants.map((variant) => variant.host));
+    const holdoutV2Hosts = new Set(holdoutV2Spec.variants.map((variant) => variant.host));
     expect(devHosts.has('workbuddy')).toBe(true);
     expect(holdoutHosts.has('openclaw')).toBe(true);
+    expect(holdoutV2Hosts.has('workbuddy')).toBe(true);
+    expect(holdoutV2Hosts.has('codex')).toBe(true);
+
+    // PRI-1324 v2 is a parallel holdout, not a v1 edit: independence means
+    // disjoint base scenarios AND disjoint mutation-family vocabulary from v1,
+    // not merely formally distinct (base x family) cells.
+    const v1Bases = new Set(holdoutSpec.variants.map((variant) => variant.baseFixtureId));
+    const v1Families = new Set(holdoutSpec.variants.map((variant) => variant.mutationFamily));
+    expect(holdoutV2Spec.variants.filter((variant) => v1Bases.has(variant.baseFixtureId))).toEqual([]);
+    expect(holdoutV2Spec.variants.filter((variant) => v1Families.has(variant.mutationFamily))).toEqual([]);
   });
 
   it('materializes every corpus variant deterministically and matches the committed derived envelopes', () => {
-    const allVariants = [...devSpec.variants, ...holdoutSpec.variants];
+    const allVariants = liveGeneratedVariants;
     sealedHoldoutManifest();
+    sealedHoldoutV2Manifest();
     const firstPass = new Map<string, string>();
     for (const variant of allVariants) {
       const base = bases.get(variant.baseFixtureId);
@@ -130,9 +213,19 @@ describe('PRI-1313 mutation corpus structural gates', () => {
         const targetDir = generatedDir(variant.dataset);
         fs.mkdirSync(targetDir, { recursive: true });
         const targetPath = path.join(targetDir, `${variant.variantId}.json`);
-        fs.writeFileSync(targetPath, JSON.stringify(fixture, null, 2) + '\n');
+        const serialized = JSON.stringify(fixture, null, 2) + '\n';
+        // Materialization is corpus-wide for determinism, but unchanged sealed
+        // artifacts must not be touched merely to refresh their mtimes.
+        if (!fs.existsSync(targetPath) || fs.readFileSync(targetPath, 'utf8') !== serialized) {
+          fs.writeFileSync(targetPath, serialized);
+        }
         written.push({ variantId: variant.variantId, dataset: variant.dataset, sha256: sha256File(targetPath) });
       }
+      const existingCorpusManifest = readJsonIfExists(CORPUS_MANIFEST_PATH);
+      const holdoutV1Ids = new Set(holdoutSpec.variants.map((variant) => variant.variantId));
+      const frozenV1Entries = (existingCorpusManifest?.perFileSha256 ?? []).filter((entry: any) => holdoutV1Ids.has(String(entry.variantId)));
+      expect(frozenV1Entries.length, 'holdout v1 generated-envelope pins must be carried forward, never rewritten').toBe(holdoutSpec.variants.length);
+      written.push(...frozenV1Entries);
       const corpusManifest = {
         corpusVersion: 1,
         materializedAt: new Date().toISOString(),
@@ -141,10 +234,13 @@ describe('PRI-1313 mutation corpus structural gates', () => {
         headSha: execSync('git rev-parse HEAD').toString().trim(),
         devCount: devSpec.variants.length,
         holdoutCount: holdoutSpec.variants.length,
+        holdoutV2Count: holdoutV2Spec.variants.length,
         perFileSha256: written,
         devSpecSha256: sha256File(DEV_SPEC_PATH),
         holdoutSpecSha256: sha256File(HOLDOUT_SPEC_PATH),
         holdoutManifestSha256: sha256File(HOLDOUT_MANIFEST_PATH),
+        holdoutV2SpecSha256: sha256File(HOLDOUT_V2_SPEC_PATH),
+        holdoutV2ManifestSha256: sha256File(HOLDOUT_V2_MANIFEST_PATH),
       };
       fs.writeFileSync(CORPUS_MANIFEST_PATH, JSON.stringify(corpusManifest, null, 2) + '\n');
     }
@@ -160,9 +256,20 @@ describe('PRI-1313 mutation corpus structural gates', () => {
       expect(JSON.stringify(committed), `${variant.variantId}: committed envelope differs from a fresh materialization`).toBe(firstPass.get(variant.variantId));
       expect(sha256File(committedPath), `${variant.variantId}: envelope digest drifted from corpus-manifest.json`).toBe(pinnedDigests.get(variant.variantId));
     }
+    // Holdout v1 is immutable historical evidence, not a regenerable live
+    // corpus artifact. Verify its committed bytes against the carried-forward
+    // pins without requiring them to materialize under the remediated probe.
+    for (const variant of holdoutSpec.variants) {
+      const committedPath = path.join(generatedDir(variant.dataset), `${variant.variantId}.json`);
+      const committed = readJsonIfExists(committedPath);
+      expect(committed, `${variant.variantId}: frozen v1 envelope missing`).toBeTruthy();
+      expect(sha256File(committedPath), `${variant.variantId}: frozen v1 envelope digest drifted`).toBe(pinnedDigests.get(variant.variantId));
+    }
     expect(corpusManifest.devSpecSha256).toBe(sha256File(DEV_SPEC_PATH));
     expect(corpusManifest.holdoutSpecSha256).toBe(sha256File(HOLDOUT_SPEC_PATH));
     expect(corpusManifest.holdoutManifestSha256).toBe(sha256File(HOLDOUT_MANIFEST_PATH));
+    expect(corpusManifest.holdoutV2SpecSha256).toBe(sha256File(HOLDOUT_V2_SPEC_PATH));
+    expect(corpusManifest.holdoutV2ManifestSha256).toBe(sha256File(HOLDOUT_V2_MANIFEST_PATH));
   });
 });
 
@@ -235,26 +342,69 @@ describe('PRI-1313 holdout gate', () => {
     expect(holdout.frozenHeadSha).toBe(freeze.headSha);
   });
 
-  it('evaluates holdout variants exactly once against the frozen implementation head (single formal run)', async () => {
+  it('preserves holdout v1 as immutable historical results instead of re-running it under a new probe digest', () => {
     const freeze = freezeRecord();
     if (!freeze) return; // pre-freeze: sealed
     sealedHoldoutManifest();
-    const holdoutVariants = holdoutSpec.variants.filter((variant: VariantSpec) => variant.host !== 'openclaw');
-    const results: VariantEvaluation[] = [];
-    for (const variant of holdoutVariants) results.push(await evaluateThroughHostRuntime(variant, 'holdout'));
-    const summary = summarize(results);
-    if (process.env[SNAPSHOT_ENV] === '1') {
-      // Shared read-modify-write with the openclaw-plugin boundary: runs
-      // under an exclusive lock so neither portion can overwrite the other.
-      mergeHoldoutPortion({ resultsPath: HOLDOUT_RESULTS_PATH, boundary: 'host-runtime', frozenHeadSha: freeze.headSha, summary, results });
-      console.log('[PRI-1313] holdout host-runtime portion written');
-      return;
-    }
     const holdout = readJsonIfExists(HOLDOUT_RESULTS_PATH);
     const pinned = (holdout?.portions ?? []).find((portion: any) => portion.boundary === 'host-runtime');
     expect(pinned, 'holdout host-runtime portion missing').toBeTruthy();
+    expect(pinned.frozenHeadSha).toBe(freeze.headSha);
+    expect(pinned.results.map((result: any) => String(result.variantId)).sort())
+      .toEqual(holdoutSpec.variants.filter((variant) => variant.host !== 'openclaw').map((variant) => variant.variantId).sort());
+    expect(pinned.summary.counts).toMatchObject({
+      TP: 1,
+      FP: 0,
+      TN: 1,
+      FN: 0,
+      unknownPreserved: 1,
+      unsafeBlockOnInconclusive: 0,
+      matchedOnInconclusive: 0,
+      evaluationErrors: 0,
+    });
+    // The PRI-1324 probe remediation intentionally changes the probe artifact
+    // digest. Re-executing these digest-bound v1 envelopes would either fail
+    // binding for the wrong reason or require rewriting frozen history; both
+    // are prohibited. v2 is the only post-remediation formal holdout.
+  });
+});
+
+describe('PRI-1324 holdout v2 gate', () => {
+  it('keeps holdout v2 bound to its own frozen record without touching the v1 freeze', () => {
+    const freeze = freezeRecordV2();
+    if (!freeze) {
+      // Pre-freeze: no v2 evaluation results may exist.
+      expect(readJsonIfExists(HOLDOUT_V2_RESULTS_PATH), 'holdout v2 results must not exist before the v2 freeze marker').toBeUndefined();
+      return;
+    }
+    expect(freeze.headSha).toBeTruthy();
+    sealedHoldoutV2Manifest();
+    const holdoutV2 = readJsonIfExists(HOLDOUT_V2_RESULTS_PATH);
+    expect(holdoutV2, 'holdout v2 results missing after freeze').toBeTruthy();
+    expect(holdoutV2.frozenHeadSha).toBe(freeze.headSha);
+  });
+
+  it('evaluates holdout v2 variants exactly once against the v2 frozen implementation head', async () => {
+    const freeze = freezeRecordV2();
+    if (!freeze) return; // pre-freeze: sealed
+    sealedHoldoutV2Manifest();
+    const holdoutV2Variants = holdoutV2Spec.variants.filter((variant: VariantSpec) => variant.host !== 'openclaw');
+    expect(holdoutV2Variants.length).toBe(holdoutV2Spec.variants.length);
+    const results: VariantEvaluation[] = [];
+    for (const variant of holdoutV2Variants) results.push(await evaluateThroughHostRuntime(variant, 'holdout-v2'));
+    expectHoldoutV2SemanticPosture(results);
+    const summary = summarize(results);
+    if (process.env[SNAPSHOT_ENV] === '1') {
+      // Same locked portion format as v1, in a physically separate results file.
+      mergeHoldoutPortion({ resultsPath: HOLDOUT_V2_RESULTS_PATH, boundary: 'host-runtime', frozenHeadSha: freeze.headSha, summary, results });
+      console.log('[PRI-1324] holdout v2 host-runtime portion written');
+      return;
+    }
+    const holdoutV2 = readJsonIfExists(HOLDOUT_V2_RESULTS_PATH);
+    const pinned = (holdoutV2?.portions ?? []).find((portion: any) => portion.boundary === 'host-runtime');
+    expect(pinned, 'holdout v2 host-runtime portion missing').toBeTruthy();
     expect(pinned.summary.counts).toEqual(summary.counts);
-    expect(pinnedResultProblems(pinned, results, 'holdout')).toEqual([]);
+    expect(pinnedResultProblems(pinned, results, 'holdout-v2')).toEqual([]);
   }, 120_000);
 });
 
@@ -270,6 +420,20 @@ describe('PRI-1313 holdout seal negative controls', () => {
     expect(unversionedEdit.reason).toContain('independently frozen record');
     const unsupportedVersion = verifyHoldoutSealing(HOLDOUT_SPEC_PATH, { ...manifest, holdoutVersion: 2 });
     expect(unsupportedVersion.reason).toContain('unexpected holdoutVersion 2');
+  });
+
+  it('keeps the parallel v1 and v2 seals non-interchangeable and rejects v2 dataset drift', () => {
+    const v1Manifest = sealedHoldoutManifest();
+    const v2Manifest = sealedHoldoutV2Manifest();
+    const v2Options = { expectedVersion: SUPPORTED_HOLDOUT_V2_VERSION, expectedDataset: 'holdout-v2' };
+    expect(verifyHoldoutSealing(HOLDOUT_V2_SPEC_PATH, v2Manifest, undefined, v2Options).sealed).toBe(true);
+    expect(verifyHoldoutSealing(HOLDOUT_V2_SPEC_PATH, v2Manifest).reason).toContain('unexpected holdoutVersion 2');
+    expect(verifyHoldoutSealing(HOLDOUT_SPEC_PATH, v1Manifest, undefined, v2Options).reason).toContain('unexpected holdoutVersion 1');
+    const wrongDataset = {
+      ...v2Manifest,
+      familyCells: v2Manifest.familyCells.map((cell: any, index: number) => (index === 0 ? { ...cell, dataset: 'holdout' } : cell)),
+    };
+    expect(verifyHoldoutSealing(HOLDOUT_V2_SPEC_PATH, wrongDataset, undefined, v2Options).reason).toContain('non-holdout-v2 dataset entry');
   });
 });
 
@@ -298,6 +462,10 @@ describe('PRI-1313 generator fail-closed guards', () => {
     ...overrides,
   }) as VariantSpec;
   const structural = (variant: VariantSpec): string[] => validateSpecStructural({ specVersion: 1, authoredBy: 'test', authoredAt: '2026-11-30T00:00:00.000Z', variants: [variant] } as SpecFile);
+
+  it('fails closed on an unknown dataset instead of falling back to the development spec', () => {
+    expect(() => loadSpecFile('holdout-typo')).toThrow('unknown mutation-corpus dataset: holdout-typo');
+  });
 
   it('maps Codex fill rows to host-real tools (apply_patch writes, Bash reads and commands)', () => {
     for (const [toolPattern, expectedTool] of [['write', 'apply_patch'], ['read', 'Bash'], ['execute', 'Bash']] as const) {

@@ -809,6 +809,8 @@ export type {
   EvidenceState,
   RuleToolOutcome,
   RuleHistoryStatus,
+  RuleCallIdentityRelation,
+  RuleTargetEvidence,
   RuleToolCallRecord,
   RuleHistoryWindow,
   RuleBehaviorFacts,

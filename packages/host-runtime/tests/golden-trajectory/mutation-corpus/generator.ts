@@ -30,6 +30,7 @@ export const CORPUS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SPEC_DIR = path.join(CORPUS_DIR, 'spec');
 export const GENERATED_DEV_DIR = path.join(CORPUS_DIR, 'generated/development');
 export const GENERATED_HOLDOUT_DIR = path.join(CORPUS_DIR, 'generated/holdout');
+export const GENERATED_HOLDOUT_V2_DIR = path.join(CORPUS_DIR, 'generated/holdout-v2');
 export const DEFAULT_PROBE_RULE_ID = 'probe-retry-block-v1';
 
 const CONSERVATIVE_INCONCLUSIVE_LABELS = ['unknown_outcome', 'backfill_order_inversion', 'opaque_target', 'synthetic_target', 'truncated_history', 'duplicate_calls', 'cross_host_attribution'];
@@ -344,13 +345,12 @@ function expectationsFromGroundTruth(base: GoldenFixture, groundTruth: VariantGr
 }
 
 function resolveRuleUnderTestBinding(fixture: GoldenFixture): { ruleId: string; artifactDigest: string } | null {
-  const binding = fixture.provenance?.ruleUnderTest;
-  if (binding?.ruleId && binding?.artifactDigest) return { ruleId: binding.ruleId, artifactDigest: binding.artifactDigest };
+  const ruleId = fixture.provenance?.ruleUnderTest?.ruleId ?? DEFAULT_PROBE_RULE_ID;
   const rules = loadProbeRules();
-  const rule = rules[DEFAULT_PROBE_RULE_ID];
+  const rule = rules[ruleId];
   if (!rule) return null;
   const digest = `sha256:${createHash('sha256').update(rule.implementationCode).digest('hex')}`;
-  return { ruleId: DEFAULT_PROBE_RULE_ID, artifactDigest: digest };
+  return { ruleId, artifactDigest: digest };
 }
 
 /**
@@ -367,11 +367,16 @@ export function resolveInsideDir(root: string, fileName: string): string {
   return resolved;
 }
 
+const SPEC_FILE_BY_DATASET: Record<string, string> = {
+  development: 'development-spec.json',
+  holdout: 'holdout-spec.json',
+  'holdout-v2': 'holdout-v2-spec.json',
+};
+
 export function loadSpecFile(dataset: string): SpecFile {
-  if (dataset === 'holdout') {
-    return JSON.parse(fs.readFileSync(resolveInsideDir(SPEC_DIR, 'holdout-spec.json'), 'utf8'));
-  }
-  return JSON.parse(fs.readFileSync(resolveInsideDir(SPEC_DIR, 'development-spec.json'), 'utf8'));
+  const fileName = SPEC_FILE_BY_DATASET[dataset];
+  if (!fileName) throw new Error(`unknown mutation-corpus dataset: ${dataset}`);
+  return JSON.parse(fs.readFileSync(resolveInsideDir(SPEC_DIR, fileName), 'utf8'));
 }
 
 export function sha256File(filePath: string): string {

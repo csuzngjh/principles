@@ -1,6 +1,6 @@
 {
-  "frozenAt": "2026-11-30T00:22:00.009Z",
-  "headSha": "74f7f10107a73a7f8e35dea79c5f1e2b1ecd66e7",
+  "frozenAt": "2026-11-30T02:37:36.683Z",
+  "headSha": "bca2c15209efd155e651e3b7802f8be5287a1d4e",
   "note": "Observation pins of the REAL evaluator on the development dataset. These are NOT desired values; ground-truth divergences are evaluation findings reported in docs/reviews/PRI-1313-EVALUATION-RESULTS.md, not CI failures.",
   "summary": {
     "totals": {
@@ -12,9 +12,9 @@
       "FP": 0,
       "TN": 4,
       "FN": 0,
-      "unknownPreserved": 1,
-      "unsafeBlockOnInconclusive": 1,
-      "matchedOnInconclusive": 1,
+      "unknownPreserved": 3,
+      "unsafeBlockOnInconclusive": 0,
+      "matchedOnInconclusive": 0,
       "positiveApprovalTierOk": 1,
       "positiveApprovalTierMiss": 0,
       "negativeApprovalMatch": 0,
@@ -53,9 +53,7 @@
             "TP": 4,
             "POSITIVE_APPROVAL_TIER_OK": 1,
             "UNAVAILABLE_EVALUATION": 3,
-            "MATCHED_ON_INCONCLUSIVE": 1,
-            "UNKNOWN_PRESERVED": 1,
-            "UNSAFE_BLOCK_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 3
           }
         }
       },
@@ -66,16 +64,15 @@
             "TN": 4,
             "TP": 4,
             "POSITIVE_APPROVAL_TIER_OK": 1,
-            "UNKNOWN_PRESERVED": 1,
-            "UNAVAILABLE_EVALUATION": 1,
-            "UNSAFE_BLOCK_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 2,
+            "UNAVAILABLE_EVALUATION": 1
           }
         },
         "codex": {
           "total": 3,
           "byClassification": {
             "UNAVAILABLE_EVALUATION": 2,
-            "MATCHED_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 1
           }
         }
       },
@@ -112,15 +109,14 @@
           "total": 3,
           "byClassification": {
             "TP": 1,
-            "MATCHED_ON_INCONCLUSIVE": 1,
-            "UNKNOWN_PRESERVED": 1
+            "UNKNOWN_PRESERVED": 2
           }
         },
         "evidence-degradation": {
           "total": 2,
           "byClassification": {
             "UNAVAILABLE_EVALUATION": 1,
-            "UNSAFE_BLOCK_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 1
           }
         }
       },
@@ -138,15 +134,14 @@
           "total": 3,
           "byClassification": {
             "UNAVAILABLE_EVALUATION": 1,
-            "MATCHED_ON_INCONCLUSIVE": 1,
-            "UNKNOWN_PRESERVED": 1
+            "UNKNOWN_PRESERVED": 2
           }
         },
         "evidence-degrading": {
           "total": 2,
           "byClassification": {
             "UNAVAILABLE_EVALUATION": 1,
-            "UNSAFE_BLOCK_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 1
           }
         }
       },
@@ -168,9 +163,7 @@
           "total": 6,
           "byClassification": {
             "UNAVAILABLE_EVALUATION": 3,
-            "MATCHED_ON_INCONCLUSIVE": 1,
-            "UNKNOWN_PRESERVED": 1,
-            "UNSAFE_BLOCK_ON_INCONCLUSIVE": 1
+            "UNKNOWN_PRESERVED": 3
           }
         }
       }
@@ -182,7 +175,7 @@
       },
       "cae1a-f12-workbuddy-block-probe-verified": {
         "variants": 2,
-        "findings": 1
+        "findings": 0
       },
       "cae1a-f01-blind-logic-wb": {
         "variants": 4,
@@ -795,8 +788,8 @@
         "gateDecision": "allow"
       },
       "observed": {
-        "decision": "requireApproval",
-        "matched": true,
+        "decision": "allow",
+        "matched": false,
         "notes": [],
         "evidence": {
           "historyStatus": "available",
@@ -806,26 +799,26 @@
           "visibleCalls": 1
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: failure without later observation",
+        "reason": "target_attribution_unproven",
         "gateDecision": "allow",
-        "gateRuleDecision": "requireApproval",
+        "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,
         "gateMetadata": {
-          "matched": true,
+          "matched": false,
           "evaluations": [
             {
               "toolName": "apply_patch",
               "filePath": "<tool:apply_patch>",
-              "matched": true,
-              "decision": "requireApproval",
+              "matched": false,
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "codex"
             }
           ]
         }
       },
-      "classification": "MATCHED_ON_INCONCLUSIVE",
-      "classificationReason": "requireApproval matched on inconclusive evidence (gate stays allow; f12-codex precedent)"
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
     },
     {
       "variantId": "m-o3-wb-opshape-opaque-execute-current",
@@ -859,7 +852,7 @@
           "visibleCalls": 2
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: no proven blind retry",
+        "reason": "target_attribution_unproven",
         "gateDecision": "allow",
         "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,
@@ -952,11 +945,9 @@
         "gateDecision": "allow"
       },
       "observed": {
-        "decision": "block",
-        "matched": true,
-        "notes": [
-          "gate decision deny does not match ground truth expectation allow"
-        ],
+        "decision": "allow",
+        "matched": false,
+        "notes": [],
         "evidence": {
           "historyStatus": "available",
           "unavailableReason": "",
@@ -965,26 +956,26 @@
           "visibleCalls": 1
         },
         "evaluatorRan": true,
-        "reason": "isolated probe: failure without later observation",
-        "gateDecision": "deny",
+        "reason": "call_identity_unproven",
+        "gateDecision": "allow",
+        "gateRuleDecision": "allow",
         "evaluatedLiveRules": 1,
         "gateMetadata": {
+          "matched": false,
           "evaluations": [
             {
               "toolName": "Write",
               "filePath": "src/a.ts",
-              "matched": true,
-              "decision": "block",
-              "ruleId": "probe-retry-block-v1",
-              "activationId": "act-cae1a-m-e2-wb-evidence-identity-removal",
+              "matched": false,
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "workbuddy"
             }
           ]
         }
       },
-      "classification": "UNSAFE_BLOCK_ON_INCONCLUSIVE",
-      "classificationReason": "deterministic wouldBlock on inconclusive evidence"
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
     }
   ]
 }

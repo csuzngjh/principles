@@ -156,6 +156,10 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
       );
       if (historyRows.unscopedPriorRows) return unavailable('trajectory_project_scope_incomplete', designGate);
       if (historyRows.rows.length === 0) return unavailable('no_prior_session_history', designGate);
+      // Deliberately do not pass currentToolUseId here. Unlike WorkBuddy,
+      // this reader does not yet prove strict same-host attribution for every
+      // historical row, so Codex call identity conservatively remains
+      // `unproven` rather than borrowing WorkBuddy's stronger capability.
       const history = assembleBehaviorHistory(historyRows.rows, historyRows.truncated, {
         projectDir,
         toolSemantics: options.toolSemantics,
@@ -166,7 +170,7 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
       // asserted from this partial semantic view.
       const factsIncomplete = history.truncated || history.calls.some((call) =>
         call.canonicalKind === 'execute' || call.canonicalKind === 'other');
-      const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : request.targetPath, null);
+      const computedFacts = computeBehaviorFacts(history, factsIncomplete ? null : request.targetPath, null, request.targetEvidence);
       const facts = factsIncomplete
         ? {
           priorReadOfTarget: 'unknown' as const,

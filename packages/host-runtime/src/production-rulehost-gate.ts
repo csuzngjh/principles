@@ -186,6 +186,8 @@ export interface ProductionRuleContextRequest {
   targetPath: string;
   toolName: string;
   rawPayload: unknown;
+  /** Provenance of targetPath when produced by the shared action builder; absent only for legacy/test providers. */
+  targetEvidence?: RuleHostInput['action']['targetEvidence'];
 }
 
 export type RuleContextProvider = (request: ProductionRuleContextRequest) => unknown | Promise<unknown>;
@@ -379,6 +381,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
     const request: ProductionRuleContextRequest = {
       workspaceDir: event.context.workspaceDir, sessionId: event.context.sessionId,
       targetPath: action.normalizedPath, toolName: input.toolName, rawPayload: event.rawPayload,
+      targetEvidence: action.targetEvidence,
     };
     if (options.ruleInputEnrichmentProvider) {
       try {

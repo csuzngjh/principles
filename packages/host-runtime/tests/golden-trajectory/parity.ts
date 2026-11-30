@@ -27,6 +27,7 @@ import {
 } from '../../src/rule-implementation-runtime.js';
 import {
   boundProbe,
+  loadProbeRules,
   seedProbeActivation,
   type GoldenFixture,
 } from './harness.js';
@@ -135,9 +136,10 @@ export async function captureProductionGateBoundary(
   // fixtures intentionally do not bind a rule-under-test, so arm the existing
   // digest-pinned probe purely as an input-capture carrier. Its decision is not
   // used as assembly or evidence evidence.
+  const carrierRule = loadProbeRules()['probe-retry-block-v1'];
   const seedFixture = fixture.provenance?.ruleUnderTest?.ruleId
     ? fixture
-    : jsonClone({ ...fixture, provenance: { ...fixture.provenance, ruleUnderTest: { ruleId: 'probe-retry-block-v1', artifactDigest: 'sha256:861842507743ee7228fc430a1e021101bce5d57247049710e99d0ed2e1b3080d' } } });
+    : jsonClone({ ...fixture, provenance: { ...fixture.provenance, ruleUnderTest: { ruleId: 'probe-retry-block-v1', artifactDigest: carrierRule.artifactDigest } } });
   const probe = boundProbe(seedFixture);
   await seedProbeActivation(workspaceDir, seedFixture, probe.implementationCode);
 
@@ -256,7 +258,7 @@ export interface EvidenceFidelityEpistemicLabelSummary {
  * Summarize the independent oracle labels for the evidence-fidelity population.
  * Per-fixture tests still compare the real assembled context; this summary is
  * the machine guard that the population itself is complete and that the
- * report's 9/5 split cannot silently drift.
+ * report's 13/1 split cannot silently drift.
  */
 export function summarizeEvidenceFidelityEpistemicLabels(fixtures: readonly GoldenFixture[]): EvidenceFidelityEpistemicLabelSummary {
   const evidence = fixtures.filter((fixture) => fixture.evaluationMode === 'evidence-fidelity');

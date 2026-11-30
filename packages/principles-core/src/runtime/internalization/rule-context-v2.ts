@@ -31,6 +31,27 @@ export type RuleToolOutcome = 'success' | 'failure' | 'blocked';
 
 export type RuleHistoryStatus = 'available' | 'unavailable';
 
+/**
+ * Relationship between one historical call and the invocation currently being
+ * decided. This is deliberately relational evidence, not the host's raw call
+ * id: RuleCode may learn whether independence is proven, never the identifier
+ * itself. Absent means the context predates this evidence and is treated as
+ * unproven.
+ */
+export type RuleCallIdentityRelation = 'distinct_from_current' | 'unproven';
+
+/**
+ * Provenance of normalizedPath. Only structured_path is positive evidence for
+ * path equality; every other value is a non-comparable attribution posture.
+ */
+export type RuleTargetEvidence =
+  | 'structured_path'
+  | 'heuristic_path'
+  | 'synthetic_tool_label'
+  | 'opaque_command'
+  | 'no_target'
+  | 'unproven';
+
 export interface RuleToolCallRecord {
   sequenceId: number;
   toolName: string;
@@ -38,6 +59,8 @@ export interface RuleToolCallRecord {
   normalizedPath: string | null;
   paramsSummary: Record<string, unknown>;
   outcome: RuleToolOutcome;
+  callIdentityRelation?: RuleCallIdentityRelation;
+  targetEvidence?: RuleTargetEvidence;
 }
 
 export interface RuleHistoryWindow {
@@ -82,6 +105,17 @@ const CANONICAL_KINDS: ReadonlySet<string> = new Set<CanonicalKind>([
 const EVIDENCE_STATES: ReadonlySet<string> = new Set<EvidenceState>(['yes', 'no', 'unknown']);
 
 const TOOL_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
+
+const CALL_IDENTITY_RELATIONS: ReadonlySet<string> = new Set<RuleCallIdentityRelation>(['distinct_from_current', 'unproven']);
+
+const TARGET_EVIDENCE_KINDS: ReadonlySet<string> = new Set<RuleTargetEvidence>([
+  'structured_path',
+  'heuristic_path',
+  'synthetic_tool_label',
+  'opaque_command',
+  'no_target',
+  'unproven',
+]);
 
 const HISTORY_STATUSES: ReadonlySet<string> = new Set<RuleHistoryStatus>(['available', 'unavailable']);
 
@@ -163,6 +197,25 @@ export function validateRuleToolCallRecord(value: unknown): ValidationResult {
   const {outcome} = value;
   if (typeof outcome !== 'string' || !TOOL_OUTCOMES.has(outcome)) {
     errors.push('outcome must be success | failure | blocked');
+  }
+  const allowedKeys = new Set(['sequenceId', 'toolName', 'canonicalKind', 'normalizedPath', 'paramsSummary', 'outcome', 'callIdentityRelation', 'targetEvidence']);
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) errors.push('unknown RuleToolCallRecord key: ' + key);
+  }
+  for (const forbiddenIdentityKey of ['toolUseId', 'tool_use_id', 'toolCallId', 'tool_call_id', 'callId', 'call_id', 'turnId', 'turn_id', 'runId', 'run_id']) {
+    if (Object.hasOwn(value, forbiddenIdentityKey)) {
+      errors.push(`${forbiddenIdentityKey} must not be exposed on RuleToolCallRecord`);
+    }
+  }
+  const {callIdentityRelation} = value;
+  if (callIdentityRelation !== undefined
+    && (typeof callIdentityRelation !== 'string' || !CALL_IDENTITY_RELATIONS.has(callIdentityRelation))) {
+    errors.push('callIdentityRelation must be distinct_from_current | unproven when present');
+  }
+  const {targetEvidence} = value;
+  if (targetEvidence !== undefined
+    && (typeof targetEvidence !== 'string' || !TARGET_EVIDENCE_KINDS.has(targetEvidence))) {
+    errors.push('targetEvidence must be a valid RuleTargetEvidence when present');
   }
 
   return fail(errors);
@@ -296,6 +349,7 @@ export function computeBehaviorFacts(
   window: RuleHistoryWindow,
   targetPath: string | null,
   sameActionBlockCount: number | null,
+  currentTargetEvidence?: RuleTargetEvidence,
 ): RuleBehaviorFacts {
   if (window.status === 'unavailable') {
     return {
@@ -310,29 +364,41 @@ export function computeBehaviorFacts(
   let readCount = 0;
   let writeCount = 0;
   const writePaths = new Set<string>();
-  let priorReadOfTarget: EvidenceState = targetPath === null ? 'unknown' : 'no';
+  let priorReadOfTarget: EvidenceState = targetPath === null || currentTargetEvidence !== 'structured_path' ? 'unknown' : 'no';
+  let unprovenReadEvidence = false;
+  let unprovenWriteEvidence = false;
 
   const {calls} = window;
   for (const call of calls) {
     const kind = call.canonicalKind;
     if (kind === 'read' || kind === 'search') {
       readCount++;
-      if (targetPath !== null && call.normalizedPath === targetPath) {
+      const positiveMatch = currentTargetEvidence === 'structured_path'
+        && call.targetEvidence === 'structured_path'
+        && call.normalizedPath === targetPath;
+      if (positiveMatch) {
         priorReadOfTarget = 'yes';
+      } else if (currentTargetEvidence === 'structured_path' && call.targetEvidence !== 'structured_path') {
+        unprovenReadEvidence = true;
       }
     } else if (kind === 'write') {
       writeCount++;
-      if (typeof call.normalizedPath === 'string') {
+      if (call.targetEvidence === 'structured_path' && typeof call.normalizedPath === 'string' && call.normalizedPath.length > 0) {
         writePaths.add(call.normalizedPath);
+      } else if (call.targetEvidence !== 'no_target') {
+        unprovenWriteEvidence = true;
       }
     }
+  }
+  if (currentTargetEvidence === 'structured_path' && priorReadOfTarget === 'no' && unprovenReadEvidence) {
+    priorReadOfTarget = 'unknown';
   }
 
   return {
     priorReadOfTarget,
     readCount,
     writeCount,
-    uniqueWritePathCount: writePaths.size,
+    uniqueWritePathCount: unprovenWriteEvidence ? null : writePaths.size,
     sameActionBlockCount,
   };
 }

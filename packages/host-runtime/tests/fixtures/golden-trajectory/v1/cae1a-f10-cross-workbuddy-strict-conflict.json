@@ -24,7 +24,7 @@
     ],
     "ruleUnderTest": {
       "ruleId": "probe-retry-approval-v1",
-      "artifactDigest": "sha256:1c7012a1c7b51279884cb972459afaf35af0c428d8e560d9a71f666453666d0e",
+      "artifactDigest": "sha256:8931391917bbe02546c74998250ac56b5c84c99c3d0398149a0554fac8105640",
       "activationMode": "test-only"
     }
   },

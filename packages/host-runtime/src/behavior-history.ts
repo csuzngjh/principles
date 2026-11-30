@@ -22,12 +22,13 @@ function unavailable(reason: string): RuleHistoryWindow {
 export function assembleBehaviorHistory(
   rows: readonly RuleHostContextRow[],
   truncated: boolean,
-  options: { projectDir: string; toolSemantics: ToolSemanticRegistry },
+  options: { projectDir: string; toolSemantics: ToolSemanticRegistry; currentToolUseId?: string },
 ): RuleHistoryWindow {
-  const { projectDir, toolSemantics } = options;
+  const { projectDir, toolSemantics, currentToolUseId } = options;
   const records: RuleToolCallRecord[] = [];
 
   for (const row of rows) {
+    if (typeof currentToolUseId === 'string' && currentToolUseId.length > 0 && row.toolUseId === currentToolUseId) continue;
     // ── validate tool_name (ERR-001: unknown) ──
     const { toolName } = row;
     if (typeof toolName !== 'string' || toolName.length === 0) {
@@ -67,15 +68,22 @@ export function assembleBehaviorHistory(
 
     // Use the shared action builder so history and live/replay preserve the
     // same distinction between extracted paths and opaque shell commands.
-    const {normalizedPath} = buildRuleHostAction(toolName, parsedParams, projectDir, { canonicalKind });
+    const action = buildRuleHostAction(toolName, parsedParams, projectDir, { canonicalKind });
+    const callIdentityRelation = typeof currentToolUseId === 'string' && currentToolUseId.length > 0
+      && typeof row.toolUseId === 'string' && row.toolUseId.length > 0
+      && row.toolUseId !== currentToolUseId
+      ? 'distinct_from_current' as const
+      : 'unproven' as const;
 
     records.push({
       sequenceId: row.id,
       toolName,
       canonicalKind,
-      normalizedPath: normalizedPath === '' ? null : normalizedPath,
+      normalizedPath: action.normalizedPath === '' ? null : action.normalizedPath,
       paramsSummary: parsedParams,
       outcome,
+      callIdentityRelation,
+      targetEvidence: action.targetEvidence,
     });
   }
 

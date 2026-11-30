@@ -14,7 +14,11 @@ function makeRow(params: Record<string, unknown>, overrides: Partial<RuleHostCon
   };
 }
 
-const registryResult = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
+const registryResult = buildToolSemanticRegistry([
+  { rawToolName: 'Bash', canonicalKind: 'execute' },
+  { rawToolName: 'Write', canonicalKind: 'write' },
+  { rawToolName: 'apply_patch', canonicalKind: 'write' },
+]);
 if (!registryResult.ok) throw new Error(registryResult.errors.join('; '));
 
 const options = {
@@ -105,5 +109,38 @@ describe('assembleBehaviorHistory', () => {
       sameActionBlockCount: null,
     });
     expect(validateRuleContextV2(context).valid).toBe(true);
+  });
+
+  it('derives target evidence from the shared action builder instead of treating normalizedPath as identity', () => {
+    const history = assembleBehaviorHistory([
+      makeRow({ file_path: '/work/project/src/a.ts' }, { id: 1, toolName: 'Write' }),
+      makeRow({ command: 'touch src/b.ts' }, { id: 2 }),
+      makeRow({ command: 'npm run build' }, { id: 3 }),
+      makeRow({ input: '*** Begin Patch\n*** Update File: src/c.ts\n@@\n-a\n+b\n*** End Patch' }, { id: 4, toolName: 'apply_patch' }),
+    ], false, options);
+
+    expect(history.status).toBe('available');
+    expect(history.calls.map((call) => call.targetEvidence)).toEqual([
+      'structured_path',
+      'heuristic_path',
+      'opaque_command',
+      'synthetic_tool_label',
+    ]);
+    expect(validateRuleContextV2({ version: 2, history, facts: computeBehaviorFacts(history, null, null) }).valid).toBe(true);
+  });
+
+  it('marks relational identity distinct only for a proven non-empty different host call id', () => {
+    const history = assembleBehaviorHistory([
+      makeRow({ file_path: '/work/project/a.ts' }, { id: 1, toolName: 'Write', toolUseId: 'call-1' }),
+      makeRow({ file_path: '/work/project/b.ts' }, { id: 2, toolName: 'Write' }),
+      makeRow({ file_path: '/work/project/c.ts' }, { id: 3, toolName: 'Write', toolUseId: 'current' }),
+    ], false, { ...options, currentToolUseId: 'current' });
+
+    expect(history.calls.map((call) => call.callIdentityRelation)).toEqual([
+      'distinct_from_current',
+      'unproven',
+      'unproven',
+    ]);
+    expect(history.calls.every((call) => !Object.hasOwn(call, 'toolUseId'))).toBe(true);
   });
 });
