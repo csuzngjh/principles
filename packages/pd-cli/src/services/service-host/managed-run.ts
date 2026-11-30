@@ -468,7 +468,6 @@ async function completeManagedRun(identity: InstallIdentity, context: {
   const previousProgress = readPreviousProgress(identity.pdHome);
   const executions: ManagedExecutionRecord[] = [];
   const isAborted = (): boolean => options.signal?.aborted === true;
-  let executedAny = false;
 
   for (const entry of discovery.workspaces) {
     if (isAborted()) break;
@@ -544,7 +543,6 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       for (const { hostKind, outcome } of dispatch.entries) {
         if (outcome.kind === 'unsupported') continue;
         supportedAny = true;
-        executedAny = true;
         if (outcome.kind === 'budget_exhausted') {
           executions.push({
             canonicalDir: entry.canonicalDir,
@@ -583,7 +581,6 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       }
       if (!supportedAny) {
         if (isAborted()) break;
-        executedAny = true; // the workspace WAS admitted; the adapter binding is the problem
         // PRI-1278 Phase 5: a Service-Host-only workspace has NO host binding
         // at all — that is a truthful WAITING state, not a failure. A
         // workspace that HAS claims but no adapter still supports it is a
@@ -638,7 +635,12 @@ async function completeManagedRun(identity: InstallIdentity, context: {
     }
   }
 
-  const empty = !executedAny;
+  // Legal empty means there was genuinely nothing for the Service Host to
+  // consume: zero execution rows, or only by-design non-managed skips. An
+  // admitted workspace that never reached an adapter (authorization failure,
+  // owner conflict, hostless wait) is still managed-run evidence and must not
+  // be summarized as an empty run.
+  const empty = executions.every((record) => classifyManagedExecutionHealth(record) === 'not_managed_skip');
   const status = buildManagedStatus({
     identity,
     runId: context.runId,

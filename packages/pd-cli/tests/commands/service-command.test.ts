@@ -177,11 +177,17 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     pinnedHomedir = home;
 
     const parsed = await parseOneJson(findServiceRunOnce(), ['--json']) as {
-      managed?: { executions?: Array<{ admission: string; workspaceState: string; skipReason?: string }> };
+      nextAction?: string;
+      managed?: {
+        emptyReason?: string;
+        executions?: Array<{ admission: string; workspaceState: string; skipReason?: string }>;
+      };
     };
 
     expect(parsed.managed?.executions?.[0]?.admission).toBe('skipped');
     expect(parsed.managed?.executions?.[0]?.skipReason).toMatch(/^workspace_not_authorized:/);
+    expect(parsed.managed?.emptyReason).toBeUndefined();
+    expect(parsed.nextAction).toContain('Fix the workspace registration/on-disk state');
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
   });

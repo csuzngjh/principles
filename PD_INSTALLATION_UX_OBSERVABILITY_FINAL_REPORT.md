@@ -109,7 +109,7 @@
   - Signal Collection（registry default ON）
   - Automatic Pain Submission（registry default OFF）
   - Internalization Auto Consumer（registry default ON）
-- `painAutomationByWorkspace`：当多个实际 host workspace 不同时分别投影，避免把 operator workspace 的授权误贴到 redirected Codex workspace。
+- `painAutomationByWorkspace`：当多个实际 host workspace 不同时分别投影，避免把 operator workspace 的授权误贴到 redirected Codex workspace；升级刷新 sibling host workspace 时也纳入同一去重投影，同时保留当前/hostless workspace。
 
 失败、未提交或不可 runtime-use 的安装不输出这些“可用安装”投影，避免把失败伪装为成功。
 
@@ -156,7 +156,7 @@ OpenClaw readiness failure 现在保留具体失败检查项，例如 `declarati
 - per-runner duration stats；
 - slowest runner witness。
 
-缺失、损坏或不可读的 `state.db` 会 truthful degraded/unavailable；不会伪造为健康零值。缺失 DB 只在真实 ENOENT/ENOTDIR 时报告 `state_db_missing`，不创建文件，也不算 witness failure；EACCES/EPERM/非文件路径报告 `state_db_unreadable` 并进入 degraded witness；损坏/不可读只 degrade 对应 workspace 子句，不让整个 status 读取失败。评审后另补充：`pd service status` 的 `lastRun.managed` 现在投射最近一次 service cycle 的 per-workspace admission/skipReason/skipNextAction（不复制 execution payload）；managed-run 中 budget exhausted、adapter throw before structured result、no supporting adapter 三类未真正执行 Worker 的记录从 `executed` 修正为 `skipped`。exact readiness 也改为读取该 workspace 的实际 enabledChannels，而不是硬编码默认通道集合；六个 runner 范围外的 suppressed 诊断不再混入 in-scope `suppressedCount`；latest run failed/refused 时 status `nextAction` 指向该 run 的恢复动作，而不是泛化“状态一致”；所有 observability 异常原因使用封闭分类，不透传 SQLite/read-model 原始错误文本（避免 task/run/pain id 泄漏）。`admission=skipped` 不再是统一非故障：`workspace_timeout_budget_exhausted`、adapter throw before structured result、discovery admission failure 和 invalid host binding 都会使真实命令处理器 exit 1 并进入恢复摘要；正常 `waiting_for_host_binding` 与 by-design `workspace_not_service_host_owned` 仍 exit 0。
+缺失、损坏或不可读的 `state.db` 会 truthful degraded/unavailable；不会伪造为健康零值。缺失 DB 只在真实 ENOENT/ENOTDIR 时报告 `state_db_missing`，不创建文件，也不算 witness failure；EACCES/EPERM/非文件路径报告 `state_db_unreadable` 并进入 degraded witness；损坏/不可读只 degrade 对应 workspace 子句，不让整个 status 读取失败。评审后另补充：`pd service status` 的 `lastRun.managed` 现在投射最近一次 service cycle 的 per-workspace admission/skipReason/skipNextAction（不复制 execution payload）；managed-run 中 budget exhausted、adapter throw before structured result、no supporting adapter 三类未真正执行 Worker 的记录从 `executed` 修正为 `skipped`。exact readiness 也改为读取该 workspace 的实际 enabledChannels，而不是硬编码默认通道集合；六个 runner 范围外的 suppressed 诊断不再混入 in-scope `suppressedCount`；latest run failed/refused 时 status `nextAction` 指向该 run 的恢复动作，而不是泛化“状态一致”；所有 observability 异常原因使用封闭分类，不透传 SQLite/read-model 原始错误文本（避免 task/run/pain id 泄漏）。`admission=skipped` 不再是统一非故障：`workspace_timeout_budget_exhausted`、adapter throw before structured result、discovery admission failure 和 invalid host binding 都会使真实命令处理器 exit 1 并进入恢复摘要；正常 `waiting_for_host_binding` 与 by-design `workspace_not_service_host_owned` 仍 exit 0。`emptyReason=no_service_host_owned_workspaces` 现在只在没有任何受管候选/失败证据时出现；受管 workspace admission failure 不再被摘要误报为合法空跑。
 
 ## 4. 修改前后的安装体验对比
 
@@ -231,7 +231,7 @@ runs(24h):  attempted=0 succeeded=0 failed=0 active=0
 
 已通过：
 
-- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 67 passed，3 skipped；其中 `install-output-ux` 16 passed，覆盖 runtime full-config validation rejected/valid/unavailable、divergent workspace projection、host=none binding evidence。
+- `packages/create-principles-disciple` focused UX/provisioning tests：`install-output-ux` + `install-summary` + `service-host-provisioning` 合计 68 passed，3 skipped；其中 `install-output-ux` 17 passed，覆盖 runtime full-config validation rejected/valid/unavailable、divergent workspace projection、host=none binding evidence。
 - create installer 相关回归：51 passed（由 P2 实现代理执行）。
 - `packages/pd-cli` service-host/observability focused tests：50 passed（`execution-observability` 22、`managed-run` 15、`service-status-observability` 5、`service-status-compose` 8）。
 - `service-command` 真实命令处理器内新增的 hostless-waiting exit 0 与 service-owned admission failure exit 1 回归均通过；该文件内既有的 built-CLI subprocess 用例在本 WSL `/mnt/d` 环境中超时，不能作为本地负证据，CI Linux `Test pd-cli` 仍是端到端仲裁。

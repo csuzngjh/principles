@@ -117,6 +117,13 @@ function painAutomationWorkspaceDirs(result: InstallerResult, operatorWorkspaceD
     if (host.workspaceDir !== undefined) add(host.workspaceDir);
   }
   if (dirs.length === 0) add(fallback);
+  // Upgrade refreshes can touch sibling host workspaces outside this run's
+  // host selection. They carry installer-proven targets too, so their Pain
+  // state belongs in the summary; the fallback/current workspace above stays
+  // present for hostless upgrades.
+  for (const host of result.hostRefreshResults ?? []) {
+    if (host.success && host.workspaceDir !== undefined) add(host.workspaceDir);
+  }
   return dirs;
 }
 

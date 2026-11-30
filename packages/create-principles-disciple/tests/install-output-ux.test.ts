@@ -377,6 +377,31 @@ describe('toInstallJsonOutput installation UX projections', () => {
     expect(byWorkspace.find((entry) => entry.workspaceDir === codexWorkspace)?.automaticPainSubmission.enabled).toBe(true);
   });
 
+  it('includes successful sibling refresh workspaces in the Pain projection without dropping the current workspace', () => {
+    const workspaceDir = tempWorkspace();
+    const refreshedWorkspace = tempWorkspace();
+    writeFreshConfig(workspaceDir);
+    writeFreshConfig(refreshedWorkspace, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: true };
+    });
+
+    const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {
+      hostResults: [{ success: true, hostId: 'openclaw', workspaceDir, configAction: 'updated', nextAction: 'verify' }],
+      hostRefreshResults: [{
+        success: true,
+        hostId: 'codex',
+        workspaceDir: refreshedWorkspace,
+        configAction: 'updated',
+        nextAction: 'verify',
+      }],
+    }), { operatorWorkspaceDir: workspaceDir });
+
+    const byWorkspace = output.painAutomationByWorkspace as PainAutomationProjection[];
+    expect(byWorkspace).toHaveLength(2);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(false);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === refreshedWorkspace)?.automaticPainSubmission.enabled).toBe(true);
+  });
+
   it('omits the additive runtime-use projections when the install is not committed/runtime-usable', () => {
     const workspaceDir = tempWorkspace();
     const output = toInstallJsonOutput(baseInstallResult(workspaceDir, {

@@ -273,6 +273,10 @@ describe('ownership admission matrix (task §4)', () => {
     expectCompleted(result);
     expect(dispatched).toBe(0);
     expect(result.executions[0]?.skipReason).toMatch(/^workspace_not_authorized:/);
+    // Admission failure is managed-run evidence, not a legal empty run.
+    expect(result.status.managed?.emptyReason).toBeUndefined();
+    expect(result.status.nextAction).toContain('Fix the workspace registration/on-disk state');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
   });
 
   it('records a service_host_owned workspace with no adapter binding as waiting_for_host_binding (never silently dropped, never a failure)', async () => {
