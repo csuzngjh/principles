@@ -8,6 +8,7 @@
  *  - rate limiting must not consume an attempt,
  *  - TTL / MAX_ATTEMPTS bound the candidate with no Pain and no task.
  */
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,7 +82,8 @@ beforeEach(() => {
   });
   if (!consent.ok) throw new Error(`Codex test consent setup failed: ${consent.reason}`);
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
+  for (const statement of BASELINE_DDL.filter((entry) => entry.includes('governance_observations'))) sqlite.prepare(statement).run();
   sqlite.close();
   const config = getDefaultPdConfig();
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {

@@ -50,7 +50,6 @@ import {
   MAX_EVIDENCE_VALUE_CHARS,
   evaluateStage2ConfidenceGate,
   evaluatePainIngress,
-  migrateLegacyGfiSchema,
   STAGE2_MAX_ATTEMPTS,
   PENDING_CANDIDATE_TTL_MS,
   type GovernanceHostKind,
@@ -66,8 +65,8 @@ import {
 import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
-  ensureForwardEvidenceSchema,
 } from './production-pain-evidence.js';
+import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { promoteGovernanceEvidence, ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
@@ -441,18 +440,11 @@ function openAdmissionStore(workspaceDir: string, factory?: ObservationDatabaseF
   let db: Database.Database | undefined;
   try {
     db = factory ? factory(dbPath) : new Database(dbPath);
+    // Clean-Slate: prove the baseline before WAL/DDL can mutate the file.
+    convergeTrajectorySchemaVersion(db);
     db.pragma('busy_timeout = 5000');
     db.pragma('journal_mode = WAL');
     ensureGovernanceAdmissionSchema(db);
-    // GFI-COMPLETE-REMOVAL-001: the additive governance open does not retire
-    // the GFI columns, so a v1 workspace would be judged non-canonical by
-    // hasProductionPainSchema and refused. Converge it here with the SAME
-    // migration the other raw open paths use (idempotent, no-op on v2).
-    migrateLegacyGfiSchema(db);
-    // PD Phase 1.5: the canonical readiness probe now also proves the
-    // forward-evidence schema (tool_calls.turn_id + environment_snapshots);
-    // converge it here like every other raw open path.
-    ensureForwardEvidenceSchema(db);
     // The reconciliation pass reads observation-owned tables (promotion
     // tails): one open makes the whole governance schema ready.
     ensureGovernanceSchema(db);

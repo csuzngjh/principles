@@ -4,6 +4,7 @@
  * regressions against the production writers (recordVerifiedToolOutcomes +
  * the live PostToolUse handler), never hand-SQL-only assertions.
  */
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

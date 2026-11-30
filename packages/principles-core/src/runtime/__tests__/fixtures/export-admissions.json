@@ -749,19 +749,6 @@
       "alternativeConsidered": "Exporting from the runtime barrel was rejected (the export-surface gate preference for narrow subpaths; the barrel has no consumer for this symbol). A host-local reimplementation was rejected because the payload allow-list is the secret-exclusion contract itself and must live with the DDL owner."
     },
     {
-      "entry": "./runtime/trajectory-schema",
-      "symbol": "ensureForwardEvidenceSchema",
-      "kind": "value",
-      "addedIn": "PRI-1323",
-      "expiresAt": "2027-11-29",
-      "consumers": [
-        "packages/host-runtime/src/production-pain-evidence.ts",
-        "packages/openclaw-plugin/src/core/trajectory.ts"
-      ],
-      "whyNotInternal": "PD Phase 1.5 review round 2 converged the forward-evidence migration (turn_id column + environment_snapshots table) into this single core authority; the host-runtime raw open paths and the OpenClaw plugin writer both call it, and duplicating the ALTER/CREATE sequence per open path was the three-copy drift the review flagged. Keeping it core-internal would force each consumer to re-declare the exact DDL, recreating the divergence.",
-      "alternativeConsidered": "Keeping the per-consumer local ensures was rejected (the review finding itself); exporting through the runtime barrel was rejected by the surface gate preference for narrow subpaths."
-    },
-    {
       "entry": "./runtime/internalization/rule-context-v2",
       "symbol": "RuleBehaviorFactsTarget",
       "kind": "type",
@@ -985,6 +972,30 @@
       "symbol": "workingMemoryToInjection",
       "removedIn": "PRI-1269",
       "changeset": ".changeset/pri-1270-merge-window-removals.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "ensureForwardEvidenceSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
     }
   ]
 }

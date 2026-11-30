@@ -1,3 +1,4 @@
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,7 +43,7 @@ beforeEach(() => {
   seededObservationKeys.clear();
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
   sqlite.close();
   // ADR-0029: admitting a signal creates the Diagnostician continuation through
   // the shared runtime resolver, so the workspace needs a READY profile. The
@@ -169,7 +170,7 @@ function admitDirect(
   return admitGovernanceSignals({ workspaceDir, candidates, now, ...(keywordStore !== undefined ? { keywordStore } : {}) });
 }
 
-it('adds nullable tool-call project scope to legacy trajectory schema without assigning old rows a cwd', () => {
+it('keeps tool-call project scope nullable when no host cwd fact exists', () => {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
   db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at)
     VALUES (?, ?, ?, ?, ?)`)
@@ -186,35 +187,22 @@ it('adds nullable tool-call project scope to legacy trajectory schema without as
 });
 
 /**
- * GFI-COMPLETE-REMOVAL-001 regression: the additive governance open used to
- * leave the retired GFI columns in place, so a v1 workspace was judged
- * non-canonical and every Owner-visible admission was refused with
- * trajectory_schema_invalid. The open must converge the same way the other raw
- * open paths do, and existing tool-call rows must survive the column drop.
+ * Clean-Slate regression: a v1 workspace carrying retired GFI columns is not
+ * migrated in place. Admission fails closed before any governance write.
  */
-it('converges a v1 workspace carrying retired GFI columns before admitting', () => {
+it('rejects a v1 workspace carrying retired GFI columns before admitting', () => {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  db.exec('ALTER TABLE tool_calls ADD COLUMN gfi_before REAL');
-  db.exec('ALTER TABLE tool_calls ADD COLUMN gfi_after REAL');
-  // A v1 workspace also still claims schema version 1.
-  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
-  db.prepare('DELETE FROM schema_version').run();
-  db.prepare('INSERT INTO schema_version (version) VALUES (1)').run();
-  db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, gfi_before, gfi_after)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run('v1-session', 'apply_patch', 'success', '{}', NOW.toISOString(), 0.5, 0.7);
+  db.prepare('UPDATE schema_version SET version = 1').run();
   db.close();
 
   const result = admit([correction()]);
-  expect(result.ok).toBe(true);
-  expect(withTrajectory((sqlite) => sqlite.prepare('PRAGMA table_info(tool_calls)').all()
-    .map((row) => (typeof row === 'object' && row !== null ? Reflect.get(row, 'name') : undefined))
-    .filter((name) => name === 'gfi_before' || name === 'gfi_after')))
-    .toEqual([]);
+  expect(result.ok).toBe(false);
+  expect(result.reason).toContain('schema_version_incompatible');
+  expect(result.nextAction).toBeTruthy();
   expect(withTrajectory((sqlite) => sqlite.prepare('SELECT version FROM schema_version LIMIT 1').get()))
-    .toEqual({ version: TRAJECTORY_SCHEMA_VERSION });
-  expect(withTrajectory((sqlite) => sqlite.prepare('SELECT tool_name FROM tool_calls WHERE session_id = ?').get('v1-session')))
-    .toEqual({ tool_name: 'apply_patch' });
+    .toEqual({ version: 1 });
+  expect(withTrajectory((sqlite) => sqlite.prepare('SELECT COUNT(*) AS count FROM pain_events').get()))
+    .toEqual({ count: 0 });
 });
 
 /**

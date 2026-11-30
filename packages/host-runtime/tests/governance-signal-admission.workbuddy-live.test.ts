@@ -10,6 +10,7 @@
  * 否定 / 条件语境）、原生事件门、双 flag、幂等）——只是准入结果从
  * admitted/pending 变为 abandoned。
  */
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,7 +37,7 @@ beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-wb-live-kw-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
   sqlite.close();
   // 双 flag 开启（quiet、生产默认 OFF——测试显式打开）。
   const config = getDefaultPdConfig();

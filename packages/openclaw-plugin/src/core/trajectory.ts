@@ -8,7 +8,7 @@ import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
-import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion, ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
+import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
   CorrectionSampleReviewStatus,
@@ -157,7 +157,7 @@ function isPainEventRow(value: unknown): value is PainEventRow {
  * (v_daily_metrics) are applied by migrateSchema() in
  * TrajectoryDatabase.initSchema. The schema_version row is NOT written here:
  * core `convergeTrajectorySchemaVersion` is its only writer (PRI-1135), reached
- * through migrateLegacyGfiSchema inside applyTrajectorySchemaBase.
+ * through convergeTrajectorySchemaVersion inside applyTrajectorySchemaBase.
  *
  * Idempotent: all CREATE statements use IF NOT EXISTS; column migrations
  * swallow duplicate-column errors.
@@ -193,6 +193,7 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
   fs.mkdirSync(blobDir, { recursive: true });
   fs.mkdirSync(exportDir, { recursive: true });
 
+  assertExistingTrajectoryBaseline(dbPath);
   const db = new Database(dbPath);
   try {
     db.pragma('journal_mode = WAL');
@@ -203,13 +204,23 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
     // PRI-1135: the version-row write has ONE owner. Both plugin entry points
     // delegate to the core convergence function instead of duplicating the
     // INSERT/UPDATE logic (the raw host-runtime open paths reach it through
-    // migrateLegacyGfiSchema, i.e. already inside applyTrajectorySchema above;
+    // convergeTrajectorySchemaVersion, i.e. already inside applyTrajectorySchema above;
     // this explicit call is idempotent and keeps the contract visible at the
     // entry point).
     convergeTrajectorySchemaVersion(db);
     return result;
   } finally {
     db.close();
+  }
+}
+
+function assertExistingTrajectoryBaseline(dbPath: string): void {
+  if (!fs.existsSync(dbPath)) return;
+  const probe = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    convergeTrajectorySchemaVersion(probe);
+  } finally {
+    try { probe.close(); } catch { /* best-effort */ }
   }
 }
 
@@ -354,6 +365,7 @@ export class TrajectoryDatabase {
     fs.mkdirSync(this.blobDir, { recursive: true });
     fs.mkdirSync(this.exportDir, { recursive: true });
 
+    assertExistingTrajectoryBaseline(this.dbPath);
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
@@ -523,7 +535,7 @@ export class TrajectoryDatabase {
     // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
     // (@principles/core/runtime/trajectory-schema) and covers the turn_id
     // column, its index, and the environment_snapshots table.
-    ensureForwardEvidenceSchema(this.db);
+    convergeTrajectorySchemaVersion(this.db);
   }
 
   recordPainEvent(input: TrajectoryPainEventInput): number {

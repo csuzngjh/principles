@@ -96,7 +96,7 @@ function getSessionsColumns(db: Database.Database): string[] {
  * Activity analytics views were retired (2026-08-19) along with their writer,
  * and no reader needs them on the pain record path.
  *
- * PRI-1135: applyTrajectorySchemaBase ends with migrateLegacyGfiSchema, which
+ * PRI-1135: applyTrajectorySchemaBase ends with convergeTrajectorySchemaVersion, which
  * converges the schema_version ROW through the SAME single writer
  * (convergeTrajectorySchemaVersion) the plugin lifecycle uses. The old
  * "core never touches the version row" P1-A note was stale after PR #2332;

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -16,12 +17,7 @@ function workspaceWithTrajectory(): string {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
   const db = new Database(path.join(stateDir, 'trajectory.db'));
-  db.exec(`
-    CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL);
-    CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
-    CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
-  `);
+  applyTrajectorySchemaBase(db);
   db.close();
   return workspaceDir;
 }
@@ -415,88 +411,46 @@ function factoryFailingOnLegacyColumnDrop(): PainDatabaseFactory {
   };
 }
 
-describe('GFI-COMPLETE-REMOVAL-001 — legacy trajectory databases migrate on the raw open path', () => {
-  it('drops gfi_before/gfi_after and terminalizes only the pending empathy confirmation', async () => {
+describe('Clean-Slate baseline — legacy trajectory databases fail closed', () => {
+  function hashWorkspaceDb(workspaceDir: string): string {
+    return crypto.createHash('sha256').update(fs.readFileSync(path.join(workspaceDir, '.state', 'trajectory.db'))).digest('hex');
+  }
+
+  it('the handler rejects a v1 database before writing and leaves its bytes unchanged', async () => {
     const workspaceDir = workspaceWithLegacyGfiTrajectory();
-    expect(columnsOf(workspaceDir, 'tool_calls')).toEqual(expect.arrayContaining(['gfi_before', 'gfi_after']));
-    // PRI-1139 gate: the round-trip EXPLICITLY starts at the v1 epoch —
-    // capability detection must judge this database non-canonical, migrate
-    // it, and converge the version row to the current epoch (asserted below).
-    expect(schemaVersionOf(workspaceDir)).toBe(1);
-
+    const before = hashWorkspaceDb(workspaceDir);
     const result = await createProductionHostRuntime().dispatch(failedWrite(workspaceDir));
-
-    expect(result.metadata).toEqual(expect.objectContaining({ outcome: 'failure', duplicate: false }));
-    expect(result.warnings ?? []).toEqual([]);
-    expect(columnsOf(workspaceDir, 'tool_calls')).not.toEqual(expect.arrayContaining(['gfi_before']));
-    expect(columnsOf(workspaceDir, 'tool_calls')).not.toEqual(expect.arrayContaining(['gfi_after']));
-    expect(counts(workspaceDir, 'tool_calls')).toBe(1);
-    expect(signalRow(workspaceDir, 'empathy-1')).toEqual(expect.objectContaining({ status: 'abandoned', resolution: 'gfi_removal' }));
-    expect(String(signalRow(workspaceDir, 'empathy-1').resolved_at)).not.toBe('');
-    expect(signalRow(workspaceDir, 'correction-pending')).toEqual(expect.objectContaining({ status: 'pending', resolution: null, resolved_at: null }));
-    expect(signalRow(workspaceDir, 'correction-confirmed')).toEqual(expect.objectContaining({ status: 'confirmed' }));
-    expect(schemaVersionOf(workspaceDir)).toBe(TRAJECTORY_SCHEMA_VERSION);
+    expect(result.decision).toBe('observe');
+    expect(result.metadata).toEqual(expect.objectContaining({ outcome: 'unavailable', duplicate: false }));
+    expect((result.warnings ?? []).some((warning) => warning.includes('schema_version_incompatible'))).toBe(true);
+    expect(counts(workspaceDir, 'tool_calls')).toBe(0);
+    expect(columnsOf(workspaceDir, 'tool_calls')).toEqual(expect.arrayContaining(['gfi_before', 'gfi_after']));
+    expect(hashWorkspaceDb(workspaceDir)).toBe(before);
   });
 
-  it('recordVerifiedToolOutcomes migrates the same legacy database before writing verified rows', () => {
+  it('recordVerifiedToolOutcomes rejects the same legacy database before writing verified rows', () => {
     const workspaceDir = workspaceWithLegacyGfiTrajectory();
-
+    const before = hashWorkspaceDb(workspaceDir);
     const statuses = recordVerifiedToolOutcomes({
       workspaceDir,
       sessionId: 'session-523',
       outcomes: [{ toolUseId: 'call-1', toolName: 'write_file', exitCode: 1 }],
     });
-
-    expect(statuses).toEqual([{ status: 'inserted', id: expect.any(Number) }]);
-    expect(columnsOf(workspaceDir, 'tool_calls')).not.toEqual(expect.arrayContaining(['gfi_before']));
-    expect(columnsOf(workspaceDir, 'tool_calls')).not.toEqual(expect.arrayContaining(['gfi_after']));
-    expect(counts(workspaceDir, 'tool_calls')).toBe(1);
-    expect(schemaVersionOf(workspaceDir)).toBe(TRAJECTORY_SCHEMA_VERSION);
+    expect(statuses).toEqual([expect.objectContaining({ status: 'unavailable', reason: expect.stringContaining('schema_version_incompatible') })]);
+    expect(counts(workspaceDir, 'tool_calls')).toBe(0);
+    expect(columnsOf(workspaceDir, 'tool_calls')).toEqual(expect.arrayContaining(['gfi_before', 'gfi_after']));
+    expect(hashWorkspaceDb(workspaceDir)).toBe(before);
   });
 
-  it('a canonical v2 database is not misjudged as legacy and stays idempotent', async () => {
+  it('a current baseline database is accepted and duplicate behavior stays idempotent', async () => {
     const workspaceDir = workspaceWithCanonicalTrajectory();
-    expect(columnsOf(workspaceDir, 'tool_calls')).not.toEqual(expect.arrayContaining(['gfi_before']));
-
     const first = await createProductionHostRuntime().dispatch(failedWrite(workspaceDir));
     const second = await createProductionHostRuntime().dispatch(failedWrite(workspaceDir));
-
     expect(first.warnings ?? []).toEqual([]);
     expect(first.metadata).toEqual(expect.objectContaining({ outcome: 'failure', duplicate: false }));
     expect(second.metadata?.duplicate).toBe(true);
     expect(counts(workspaceDir, 'tool_calls')).toBe(1);
-    expect(signalRow(workspaceDir, 'correction-pending-v2')).toEqual(expect.objectContaining({ status: 'pending', resolution: null, resolved_at: null }));
-  });
-
-  it('fails loud instead of pretending canonical when the legacy columns cannot be dropped (handler path)', async () => {
-    const workspaceDir = workspaceWithLegacyGfiTrajectory();
-
-    const result = await createProductionHostRuntime({ painDatabaseFactory: factoryFailingOnLegacyColumnDrop() }).dispatch(failedWrite(workspaceDir));
-
-    expect(result.decision).toBe('observe');
-    expect(result.metadata).toEqual(expect.objectContaining({ outcome: 'unavailable', duplicate: false }));
-    expect(result.metadata?.nextAction).toBe('repair the selected PD trajectory database (legacy GFI columns could not be dropped), then retry');
-    expect((result.warnings ?? []).some((warning) => warning.startsWith('trajectory_migration_failed:simulated_legacy_column_drop_failure'))).toBe(true);
-    // No disguised success: no verified row was written and the legacy columns are still there.
-    expect(counts(workspaceDir, 'tool_calls')).toBe(0);
-    expect(columnsOf(workspaceDir, 'tool_calls')).toEqual(expect.arrayContaining(['gfi_before', 'gfi_after']));
-  });
-
-  it('fails loud instead of reporting a successful write when the verified-writer migration fails', () => {
-    const workspaceDir = workspaceWithLegacyGfiTrajectory();
-
-    const statuses = recordVerifiedToolOutcomes({
-      workspaceDir,
-      sessionId: 'session-523',
-      outcomes: [{ toolUseId: 'call-1', toolName: 'write_file', exitCode: 1 }],
-      painDatabaseFactory: factoryFailingOnLegacyColumnDrop(),
-    });
-
-    expect(statuses).toEqual([
-      expect.objectContaining({ status: 'unavailable', reason: expect.stringMatching(/^trajectory_migration_failed:simulated_legacy_column_drop_failure/) }),
-    ]);
-    expect(counts(workspaceDir, 'tool_calls')).toBe(0);
-    expect(columnsOf(workspaceDir, 'tool_calls')).toEqual(expect.arrayContaining(['gfi_before', 'gfi_after']));
+    expect(schemaVersionOf(workspaceDir)).toBe(TRAJECTORY_SCHEMA_VERSION);
   });
 });
 

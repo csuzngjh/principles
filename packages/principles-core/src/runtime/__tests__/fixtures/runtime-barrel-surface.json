@@ -1907,7 +1907,6 @@
     "measureSharedDirectiveBlockChars",
     "mergeDecisions",
     "mergePITaskMetadata",
-    "migrateLegacyGfiSchema",
     "mintObservationKey",
     "missingTrajectoryRetentionIndexes",
     "nextBackoffUntil",

@@ -5,6 +5,7 @@
  * and the provider never supplies a designGate fact (WorkBuddy has no
  * design-gate attestation entry point).
  */
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

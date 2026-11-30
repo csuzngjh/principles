@@ -431,7 +431,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 2081,
+      "count": 2080,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2338,7 +2338,6 @@
         "measureSharedDirectiveBlockChars",
         "mergeDecisions",
         "mergePITaskMetadata",
-        "migrateLegacyGfiSchema",
         "mintObservationKey",
         "missingTrajectoryRetentionIndexes",
         "nextBackoffUntil",
@@ -2881,7 +2880,7 @@
     {
       "entry": "./runtime/trajectory-schema",
       "source": "src/runtime/trajectory-schema.ts",
-      "count": 10,
+      "count": 8,
       "symbols": [
         "TRAJECTORY_REQUIRED_COLUMNS",
         "TRAJECTORY_SCHEMA_VERSION",
@@ -2890,8 +2889,6 @@
         "TrajectorySchemaApplyResult",
         "applyTrajectorySchemaBase",
         "convergeTrajectorySchemaVersion",
-        "ensureForwardEvidenceSchema",
-        "migrateLegacyGfiSchema",
         "recordEnvironmentSnapshot"
       ]
     },
