@@ -1,0 +1,16 @@
+{
+  "frozenAt": "2026-11-30T01:30:00.000Z",
+  "headSha": "b2a1a99e0ef7c32f29ef2153758f3ab1d627dd13",
+  "headShaNote": "Implementation-freeze HEAD (holdout-runner commit b2a1a99e). The freeze marker commit itself necessarily post-dates this HEAD; the marker records the implementation state that holdout evaluation must exercise.",
+  "implementationFreeze": {
+    "probeRulesSha256": "recomputed-per-run-from-probe-rules.json",
+    "holdoutSpecSha256Hex": "20d3c960356369f51ddb933ca5374065ba81511ab96ee14aace147467274de3c",
+    "holdoutManifestSha256Hex": "see corpus-manifest.json",
+    "devEvaluationHead": "e2d6a7feea4944002aa17538fa59c7416bfa45c5",
+    "devEvaluationEvidence": "mutation-corpus/results/development-evaluation.json + openclaw-development-evaluation.json (authoritative Linux/WSL run at HEAD e2d6a7fee)",
+    "devEvaluatedOnWindowsNote": "The codex/workbuddy boundary is environmentally broken on Windows dev machines (path.resolve('/repo') resolves to '<current-drive>:\\repo' while stored rows keep POSIX '/repo'; PRI-1310 suite shows the same 24 local failures). Authoritative runs happen on Linux (WSL, CI-identical)."
+  },
+  "sealingVerification": "verifyHoldoutSealing(holdout-spec.json, holdout-manifest.json) === sealed:true before any holdout run (enforced by mutation-oracle.test.ts)",
+  "singleFormalRun": true,
+  "noTuningAgainstHoldout": "No rule, spec, or ground-truth change may be made in response to holdout results; a post-hoc iteration requires holdout v2 with a versioned manifest (see docs/reviews/PRI-1313-HOLDOUT-PROTOCOL.md)"
+}

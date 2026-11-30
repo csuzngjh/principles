@@ -115,7 +115,11 @@ function liveWriterErrorType(errorMessage: unknown): string | null {
   return typeof errorMessage === 'string' && errorMessage.length > 0 ? errorMessage.split(/[\s:]/, 1)[0] ?? null : null;
 }
 
-function stableSerialize(value: unknown): string {
+/**
+ * PRI-1313: exported for the mutation-corpus generator so derived storage
+ * realism has exactly one implementation (no second truth source).
+ */
+export function stableSerialize(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     if (typeof value === 'string') return JSON.stringify(value.slice(0, 2_000));
     if (typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value);
@@ -126,7 +130,11 @@ function stableSerialize(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${stableSerialize((value as Record<string, unknown>)[key])}`).join(',')}}`;
 }
 
-function syntheticLiveResult(row: Record<string, unknown>, outcomeClass: unknown): unknown {
+/**
+ * PRI-1313: exported for the mutation-corpus generator so derived storage
+ * realism has exactly one implementation (no second truth source).
+ */
+export function syntheticLiveResult(row: Record<string, unknown>, outcomeClass: unknown): unknown {
   // Test-only declared logical result shape. It is intentionally NOT claimed to
   // be a writer-validated host preimage; the preview id uses a fixture-synthetic
   // namespace so these rows cannot be mistaken for exact production-writer output.
