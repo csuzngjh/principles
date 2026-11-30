@@ -18,7 +18,11 @@ describe('generateFromTemplate', () => {
     expect(result).toContain('coversCondition: "Writing to secrets directory"');
     expect(result).toContain('input.action.toolName === "write"');
     expect(result).toContain("secrets/.*\\\\.env");
+    // PRI-1326 (audit F-3): path matching must be gated on structured_path
+    // targetEvidence — a raw normalizedPath regex alone is not generated.
     expect(result).toContain("input.action.normalizedPath");
+    expect(result).toContain("input.action.targetEvidence === 'structured_path'");
+    expect(result).toMatch(/targetEvidence === 'structured_path' && new RegExp\(/);
     expect(result).toContain("decision: 'block'");
     expect(result).toContain("matched: true");
     expect(result).toContain("[P_066]");
@@ -57,6 +61,20 @@ describe('generateFromTemplate', () => {
   it('should return null when patterns array is empty', () => {
     const result = generateFromTemplate('P_066', 'some condition', []);
     expect(result).toBeNull();
+  });
+
+  // PRI-1326 (audit F-3): generated path rules must be gated on structured_path
+  // targetEvidence. The generated source must carry the guard, must not
+  // contain the ungated raw-path form, and must satisfy the evidence-semantics
+  // scanner (the same standard the activation gate enforces).
+  it('generated path rules carry the structured_path targetEvidence guard', () => {
+    const patterns: PainPattern[] = [
+      { toolName: 'write', pathRegex: 'secrets/.*\\.env' },
+    ];
+    const result = generateFromTemplate('P_133', 'Writing to secrets directory', patterns);
+    expect(result).not.toBeNull();
+    expect(result).toContain("input.action.targetEvidence === 'structured_path'");
+    expect(result).toMatch(/targetEvidence === 'structured_path' && new RegExp\(/);
   });
 
   it('should not contain forbidden patterns (require, import, fetch)', () => {
