@@ -217,7 +217,13 @@ describe('PRI-1313 mutation corpus structural gates', () => {
         const serialized = JSON.stringify(fixture, null, 2) + '\n';
         // Materialization is corpus-wide for determinism, but unchanged sealed
         // artifacts must not be touched merely to refresh their mtimes.
-        if (!fs.existsSync(targetPath) || fs.readFileSync(targetPath, 'utf8') !== serialized) {
+        let existingSerialized: string | null = null;
+        try {
+          existingSerialized = fs.readFileSync(targetPath, 'utf8');
+        } catch (error: unknown) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        if (existingSerialized !== serialized) {
           fs.writeFileSync(targetPath, serialized);
         }
         written.push({ variantId: variant.variantId, dataset: variant.dataset, sha256: sha256File(targetPath) });

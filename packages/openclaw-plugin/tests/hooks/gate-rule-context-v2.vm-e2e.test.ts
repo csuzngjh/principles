@@ -215,6 +215,7 @@ function makeRuntime() {
       request.targetPath,
       context.sessionId,
       context.logger,
+      request.targetEvidence,
     ),
     onBeforeToolResult: (event, context, result) => handleSharedRuleHostResult(
       event,
