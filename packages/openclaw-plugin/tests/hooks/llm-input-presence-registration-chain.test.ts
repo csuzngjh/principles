@@ -112,7 +112,6 @@ vi.mock('../../src/core/correction-cue-learner.js', () => ({
   CorrectionCueLearner: { get: vi.fn().mockReturnValue({ recordTruePositive: vi.fn(), flush: vi.fn() }) },
 }));
 
-vi.mock('../../src/core/migration.js', () => ({ migrateDirectoryStructure: vi.fn() }));
 vi.mock('../../src/core/init.js', () => ({ ensureWorkspaceTemplates: vi.fn() }));
 vi.mock('../../src/core/system-logger.js', () => ({ SystemLogger: { log: vi.fn() } }));
 vi.mock('../../src/service/correction-observer-service.js', () => ({
