@@ -12,6 +12,8 @@ import {
   makeTempDir,
   removeFixture,
   runDevScript,
+  runNode,
+  DEV_SCRIPTS_DIR,
 } from './dev-worktree-test-utils';
 import { normalizeGitPath } from '../dev/lib/git.mjs';
 
@@ -31,6 +33,27 @@ function jsonOut(stdout: string): { ok: boolean; violations: Array<{ rule: strin
 }
 
 describe('check-dev-worktree guard', () => {
+  it('reports the WSL/Windows boundary when the .git pointer itself is mount-shaped', async () => {
+    const broken = path.join(root, 'cross-boundary-gitdir');
+    fs.mkdirSync(broken, { recursive: true });
+    fs.writeFileSync(path.join(broken, '.git'), 'gitdir: /mnt/d/nonexistent/.git\n', 'utf-8');
+
+    const r = await runDevScript('check-dev-worktree.mjs', ['--json'], {
+      cwd: broken,
+      env: { WSL_DISTRO_NAME: 'Ubuntu' },
+    });
+    expect(r.code).toBe(1);
+    const out = JSON.parse(r.stdout) as {
+      ok: boolean;
+      violations: Array<{ rule: string; message: string; nextAction: string; detail?: string }>;
+    };
+    expect(out.ok).toBe(false);
+    expect(out.violations.map((v) => v.rule)).toEqual(['wsl-windows-path-boundary']);
+    expect(out.violations[0].message).toContain('WSL/Windows path boundary');
+    expect(out.violations[0].nextAction).toContain('Windows PowerShell');
+    expect(out.violations[0].detail).toContain('/mnt/d/nonexistent/.git');
+  }, 60_000);
+
   it('fails in the primary checkout on a non-protected branch (control plane is read-only)', async () => {
     const repo = path.join(root, 'primary-branch');
     await initRepo(repo);
@@ -261,5 +284,40 @@ describe('check-dev-worktree guard', () => {
     } finally {
       fs.writeFileSync(gitdirFile, originalGitdir, 'utf-8');
     }
+  }, 60_000);
+
+  it('fast mode does not canonicalize sibling worktree filesystem paths', async () => {
+    const repo = path.join(root, 'guard-fast-no-sibling-touch');
+    await initRepo(repo);
+    await commitFile(repo, 'a.txt');
+    const writer = path.join(root, 'guard-fast-no-sibling-touch-writer');
+    await git(repo, 'worktree', 'add', '-b', 'work/guard-fast-writer', writer);
+    const siblingWt = path.join(root, 'guard-fast-no-sibling-touch-sibling');
+    await git(repo, 'worktree', 'add', '-b', 'work/guard-fast-sibling', siblingWt);
+
+    const accessLog = path.join(root, 'guard-fast-realpath-access.log');
+    const instrument = path.join(root, 'guard-fast-realpath-instrument.cjs');
+    fs.writeFileSync(instrument, [
+      "const fs = require('node:fs');",
+      'const original = fs.realpathSync.native;',
+      'const normalize = (value) => String(value).split(String.fromCharCode(92)).join("/").toLowerCase();',
+      'const target = normalize(process.env.PD_TEST_FAST_TARGET || "");',
+      'const logPath = process.env.PD_TEST_FAST_LOG;',
+      'fs.realpathSync.native = function (targetPath, ...args) {',
+      '  const normalized = normalize(targetPath);',
+      '  if (target && logPath && normalized.startsWith(target)) fs.appendFileSync(logPath, normalized + "\\n");',
+      '  return original.call(this, targetPath, ...args);',
+      '};',
+    ].join('\n'), 'utf-8');
+
+    const r = await runNode(
+      ['-r', instrument, path.join(DEV_SCRIPTS_DIR, 'check-dev-worktree.mjs'), '--json', '--fast'],
+      {
+        cwd: writer,
+        env: { PD_TEST_FAST_TARGET: siblingWt, PD_TEST_FAST_LOG: accessLog },
+      }
+    );
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(accessLog)).toBe(false);
   }, 60_000);
 });

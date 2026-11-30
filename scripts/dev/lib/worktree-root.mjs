@@ -66,7 +66,17 @@ export function findWslWindowsDriveMountPath(
   platform = process.platform
 ) {
   if (platform !== 'win32' && !isWslEnvironment(env, release)) return null;
-  return (paths || []).find((p) => isWslWindowsDriveMountPath(p)) || null;
+  for (const p of paths || []) {
+    if (isWslWindowsDriveMountPath(p)) return p;
+    if (typeof p !== 'string') continue;
+    // posix.normalize is host-independent detection-only normalization: in a
+    // real WSL process it matches what path.resolve returned, and on Windows it
+    // still rejects a pasted POSIX-shaped override instead of letting drive
+    // completion hide it. It is never used as the returned pool path.
+    const normalized = path.posix.normalize(p);
+    if (normalized !== p && isWslWindowsDriveMountPath(normalized)) return normalized;
+  }
+  return null;
 }
 
 function wslWindowsBoundaryError(badPath) {
@@ -76,6 +86,8 @@ function wslWindowsBoundaryError(badPath) {
       ' is a Windows drive mount. Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.'
   );
   err.code = 'WSL_WINDOWS_PATH_BOUNDARY';
+  err.nextAction =
+    'Open Windows PowerShell on the Windows host and rerun the repository command there, or use a WSL-native clone inside the WSL filesystem.';
   return err;
 }
 
@@ -105,15 +117,19 @@ export function resolveWorktreeRoot({ primaryPath, env = process.env } = {}) {
   const primary = path.resolve(primaryPath);
   const override = env[WORKTREE_ROOT_ENV];
   const boundaryCandidates = [primaryPath];
-  if (typeof override === 'string' && override.trim().length > 0) boundaryCandidates.push(override.trim());
+  let trimmedOverride = null;
+  if (typeof override === 'string' && override.trim().length > 0) {
+    trimmedOverride = override.trim();
+    boundaryCandidates.push(trimmedOverride);
+  }
   const boundaryPath = findWslWindowsDriveMountPath(boundaryCandidates, env);
   if (boundaryPath) throw wslWindowsBoundaryError(boundaryPath);
-  if (typeof override === 'string' && override.trim().length > 0) {
+  if (trimmedOverride !== null) {
     // PRI-796 review: same trap as primaryPath — a relative pool root resolves
     // against the CURRENT process directory, so one config value yields a
     // different pool from the primary checkout, a task worktree or a subdir.
     // The pool root must be an explicit absolute path.
-    const trimmed = override.trim();
+    const trimmed = trimmedOverride;
     if (!path.isAbsolute(trimmed)) {
       throw new Error(
         WORKTREE_ROOT_ENV + ' must be an absolute path for this platform (got ' + JSON.stringify(trimmed) + ')'

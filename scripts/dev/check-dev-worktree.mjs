@@ -57,18 +57,55 @@ function parseArgs(argv) {
   return args;
 }
 
+function sameGitPathLexical(a, b) {
+  if (!a || !b) return false;
+  const normalize = (p) => {
+    const resolved = path.resolve(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+}
+
+function gitdirPointerTarget(cwd) {
+  try {
+    const marker = path.join(cwd, '.git');
+    if (!fs.existsSync(marker) || !fs.statSync(marker).isFile()) return null;
+    const text = fs.readFileSync(marker, 'utf-8');
+    const match = /^gitdir:\s*(.+?)\s*$/im.exec(text);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 async function collectViolations({ fast = false } = {}) {
   const violations = [];
   let ctx = null;
   try {
     ctx = await getGitContext(process.cwd());
   } catch (err) {
-    violations.push({
-      rule: 'not-a-repo',
-      message: 'Not inside a git repository (git rev-parse failed).',
-      nextAction: 'Run this guard from a PD worktree. See AGENTS.md §23A.',
-      detail: err && err.message ? err.message : '',
-    });
+    const detail = err && err.message ? err.message : '';
+    const boundaryPath = findWslWindowsDriveMountPath(
+      [process.cwd(), gitdirPointerTarget(process.cwd())],
+      process.env
+    );
+    if (boundaryPath) {
+      violations.push({
+        rule: 'wsl-windows-path-boundary',
+        message:
+          'Git cannot read this checkout across the WSL/Windows path boundary: ' + boundaryPath,
+        nextAction:
+          'Run repository commands for this Windows checkout in Windows PowerShell with Windows Git, or use a WSL-native clone inside the WSL filesystem.',
+        detail,
+      });
+    } else {
+      violations.push({
+        rule: 'not-a-repo',
+        message: 'Not inside a git repository (git rev-parse failed).',
+        nextAction: 'Run this guard from a PD worktree. See AGENTS.md §23A.',
+        detail,
+      });
+    }
     return { violations, ctx: null };
   }
 
@@ -138,7 +175,13 @@ async function collectViolations({ fast = false } = {}) {
     const worktrees = await listWorktrees(ctx.cwd);
     for (const wt of worktrees) {
       if (wt.bare) continue;
-      if (sameGitPath(wt.path, ctx.toplevel || ctx.cwd, ctx.cwd)) continue; // self — proven working
+      // Self comparison is lexical in fast mode: canonicalizing every sibling
+      // path would touch each sibling filesystem even though their status
+      // probes are deliberately skipped. Full mode keeps the canonical check.
+      const isSelf = fast
+        ? sameGitPathLexical(wt.path, ctx.toplevel || ctx.cwd)
+        : sameGitPath(wt.path, ctx.toplevel || ctx.cwd, ctx.cwd);
+      if (isSelf) continue; // self — proven working
       if (isWslWindowsDriveMountPath(wt.path)) {
         warnings.push({
           rule: 'wsl-windows-path-metadata',

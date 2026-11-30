@@ -79,6 +79,16 @@ describe('resolveWorktreeRoot (git-10)', () => {
     })).toThrow(/WSL\/Windows path boundary/);
   });
 
+  it('refuses a WSL mount after redundant slashes are normalized away', () => {
+    const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu' };
+    expect(() => resolveWorktreeRoot({
+      primaryPath: PRIMARY,
+      env: { ...wslEnv, [WORKTREE_ROOT_ENV]: '/mnt//d/pools/pd' },
+    })).toThrow(/WSL\/Windows path boundary/);
+    expect(() => resolveWorktreeRoot({ primaryPath: '/mnt//d/Code/principles', env: wslEnv }))
+      .toThrow(/WSL\/Windows path boundary/);
+  });
+
   it('distinguishes the Windows-drive mount from legitimate WSL-native paths', () => {
     expect(isWslWindowsDriveMountPath('/mnt/d/Code/principles')).toBe(true);
     expect(isWslWindowsDriveMountPath('/mnt/D')).toBe(true);
