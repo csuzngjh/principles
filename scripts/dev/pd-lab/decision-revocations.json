@@ -1,0 +1,15 @@
+{
+  "schema": "pd-lab-decision-revocations.v1",
+  "note": [
+    "Phase 1.5 decision revocation registry (admission-probe.mjs).",
+    "Code-traveling, git-protected: this file lives with the lab code and any",
+    "change to it goes through repository review. Entries NEVER modify archived",
+    "decision records; a listed decisionId only ADDS a refusal ground for the",
+    "admission probe. Same pattern as",
+    "scripts/dev/principle-learning-lab/challenge-studies/authorization-revocations.json.",
+    "A revoked decision fails closed even when its decision file still says",
+    "approved:true. PD_LAB_DECISION_REVOCATIONS_FILE overrides the path as a",
+    "TEST seam only; production runs use this file."
+  ],
+  "entries": []
+}

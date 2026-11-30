@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import {
   applyTrajectorySchemaBase,
+  ensureForwardEvidenceSchema,
   migrateLegacyGfiSchema,
+  recordEnvironmentSnapshot,
   TRAJECTORY_REQUIRED_COLUMNS,
   TRAJECTORY_SCHEMA_VERSION,
   TRAJECTORY_TABLES,
@@ -214,6 +217,123 @@ describe('PRI-1135: single schema truth + single version-row writer', () => {
   it('convergeTrajectorySchemaVersion is a no-op when the version table is absent', () => {
     const db = new Database(':memory:');
     expect(() => convergeTrajectorySchemaVersion(db)).not.toThrow();
+    db.close();
+  });
+});
+
+// ── PD Phase 1.5: forward evidence schema + environment snapshot writer ────
+
+describe('Phase 1.5: forward evidence schema (SPEC R9/R10)', () => {
+  it('a fresh schema carries tool_calls.turn_id + the environment_snapshots table', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    const toolColumns = (db.prepare('PRAGMA table_info(tool_calls)').all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(toolColumns).toContain('turn_id');
+    expect(TRAJECTORY_TABLES).toContain('environment_snapshots');
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(tables).toContain('environment_snapshots');
+    db.close();
+  });
+
+  it('an EXISTING pre-Phase-1.5 database converges additively: legacy turn_id stays NULL', () => {
+    const db = new Database(':memory:');
+    // Build a legacy tool_calls without turn_id, then converge through the base apply.
+    db.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)');
+    db.prepare("INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at) VALUES ('s1', 'legacy', 'success', '{}', '2026-01-01T00:00:00.000Z')").run();
+    applyTrajectorySchemaBase(db);
+    const row = db.prepare('SELECT turn_id FROM tool_calls').get() as { turn_id?: string | null };
+    expect(row.turn_id).toBeNull(); // additive ALTER leaves history untouched
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot persists an allow-listed payload with a binding sha256', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    const changes = recordEnvironmentSnapshot(db, {
+      sessionId: 'sess-env',
+      captureKind: 'after_tool_call',
+      hostKind: 'codex',
+      hostVersion: 'codex-cli-1.0',
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: {},
+    });
+    expect(changes).toBe(1);
+    const row = db.prepare('SELECT * FROM environment_snapshots WHERE session_id = ?').get('sess-env') as Record<string, unknown>;
+    expect(row.host_kind).toBe('codex');
+    expect(row.host_version).toBe('codex-cli-1.0');
+    expect(row.runtime_version).toBeNull(); // unknown stays NULL
+    expect(row.payload_sha256).toBe(createHash('sha256').update(String(row.payload_json), 'utf8').digest('hex'));
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot refuses a non-allow-listed payload value type (secrets excluded by construction)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    expect(() => recordEnvironmentSnapshot(db, {
+      sessionId: 's',
+      captureKind: 'after_tool_call',
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: { repoCommit: 12345 as unknown as string }, // non-string is a contract violation, never coerced
+    })).toThrow(/repoCommit/);
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot rejects a NON-STRING top-level value instead of silently recording NULL (review round 2, rc-9)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    expect(() => recordEnvironmentSnapshot(db, {
+      sessionId: 's',
+      captureKind: 'after_tool_call',
+      repoCommit: 12345 as unknown as string, // malformed adapter value
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: {},
+    })).toThrow(/repoCommit/);
+    const rows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+    expect(rows.n).toBe(0); // nothing recorded as unknown behind the caller's back
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot is IDEMPOTENT per (session, host, capture kind) — DB-enforced across handlers (review round 2)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    const input = {
+      sessionId: 'sess-idem',
+      captureKind: 'after_tool_call',
+      hostKind: 'codex',
+      hostVersion: 'v1',
+      captureSchemaVersion: 'pd-environment-snapshot.v1',
+      capturedAt: '2026-11-29T00:00:00.000Z',
+      payload: {},
+    };
+    expect(recordEnvironmentSnapshot(db, input)).toBe(1);
+    expect(recordEnvironmentSnapshot(db, input)).toBe(0); // second handler process sees the first capture
+    const rows = db.prepare('SELECT COUNT(*) AS n FROM environment_snapshots').get() as { n: number };
+    expect(rows.n).toBe(1);
+    db.close();
+  });
+
+  it('ensureForwardEvidenceSchema converges a pre-Phase-1.5 database in ONE call (single migration authority, review round 2)', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, params_json TEXT NOT NULL, created_at TEXT NOT NULL)');
+    ensureForwardEvidenceSchema(db);
+    const toolColumns = (db.prepare('PRAGMA table_info(tool_calls)').all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(toolColumns).toContain('turn_id');
+    const indexes = (db.prepare('PRAGMA index_list(environment_snapshots)').all() as Record<string, unknown>[]).map((row) => row.name);
+    expect(indexes).toContain('idx_environment_snapshots_capture_identity');
+    expect(() => ensureForwardEvidenceSchema(db)).not.toThrow(); // idempotent
+    db.close();
+  });
+
+  it('recordEnvironmentSnapshot validates captureKind, captureSchemaVersion and capturedAt (rc-3 fail loud)', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    const base = { sessionId: 's', captureKind: 'after_tool_call', captureSchemaVersion: 'pd-environment-snapshot.v1', capturedAt: '2026-11-29T00:00:00.000Z', payload: {} };
+    expect(() => recordEnvironmentSnapshot(db, { ...base, captureKind: '' })).toThrow(/captureKind/);
+    expect(() => recordEnvironmentSnapshot(db, { ...base, captureSchemaVersion: '' })).toThrow(/captureSchemaVersion/);
+    expect(() => recordEnvironmentSnapshot(db, { ...base, capturedAt: 'not-a-timestamp' })).toThrow(/capturedAt/);
     db.close();
   });
 });

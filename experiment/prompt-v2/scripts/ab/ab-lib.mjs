@@ -1031,6 +1031,67 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
     return 'created';
   };
   const trajState = placeAtomic(path.join('.state', 'trajectory.db'), (t) => fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm STARTS from the
+  // SAME controlled snapshot for BOTH databases. The old behavior left
+  // .pd/state.db to be created empty by the runtime on first use, so the arm
+  // carried NO historical runs while the trajectory side replayed history —
+  // a silent half-replay.
+  //
+  // SEMANTICS — SEED, bound to the SNAPSHOT's state digest (review
+  // BUG_0001 round 2): state.db is a LIVE runtime database the arm
+  // legitimately mutates from the moment the run starts, so its reuse check
+  // can NEVER re-hash the live file (normal writes would read as
+  // "tampering"). Instead the seed record binds the SEED SOURCE: reuse is
+  // allowed only when a {seeded} provenance record exists AND its
+  // snapshotStateSha256 equals the CURRENTLY configured snapshot's state.db
+  // digest. Everything else fails closed with a nextAction —
+  //   * no record (a pre-Phase-1.5 workspace whose state.db was created
+  //     empty by the runtime: exactly the silent half-replay this contract
+  //     closes) — refuse, point at a fresh workspace or an explicit
+  //     operator-approved force;
+  //   * a record naming a DIFFERENT snapshot — refuse; replaying against a
+  //     new snapshot state must not silently continue on an arm seeded from
+  //     the old one.
+  // Never auto-overwrite: the refusal is the contract; --force remains the
+  // operator's explicit escape hatch.
+  const stateDbRel = path.join('.pd', 'state.db');
+  const snapshotStateDb = path.join(snapshotDir(), 'state.db');
+  if (!fs.existsSync(snapshotStateDb)) {
+    throw new Error('the configured snapshot does not contain state.db — a historical-replay arm needs BOTH databases from the same controlled snapshot '
+      + '(phase=materialize:state-db) [nextAction: re-take the snapshot with the pd-lab snapshot tool, or declare CLEAN_START explicitly in the experiment design before changing this contract]');
+  }
+  const snapshotStateSha = sha256File(snapshotStateDb);
+  const stateDbTarget = path.join(ws, stateDbRel);
+  const stateRecord = provenance[stateDbRel];
+  let stateState;
+  // force is an INTERNAL harness capability (the ab-run CLI exposes no
+  // switch for it — see the refusal nextActions below); it re-seeds with the
+  // same provenance record an ordinary seed would write, so the record chain
+  // stays intact.
+  if (fs.existsSync(stateDbTarget) && force !== true) {
+    const seeded = typeof stateRecord === 'object' && stateRecord !== null && !Array.isArray(stateRecord) && stateRecord.seeded === true;
+    const boundSha = seeded && typeof stateRecord.snapshotStateSha256 === 'string' ? stateRecord.snapshotStateSha256 : null;
+    if (!seeded) {
+      throw new Error(`refusing to reuse ${stateDbRel}: no seed provenance record — the live state.db was created by the runtime (or predates the Phase 1.5 seed contract), `
+        + 'so this arm carries NO historical runs from the snapshot and the replay would silently run half-initialized '
+        + '(phase=materialize:state-db:unseeded) [nextAction: use a fresh experiment root or an unused shard id — the ab-run CLI exposes no force switch for this]');
+    }
+    if (boundSha !== snapshotStateSha) {
+      throw new Error(`refusing to reuse ${stateDbRel}: its seed is bound to snapshot state sha256 ${boundSha}, but the configured snapshot's state.db is ${snapshotStateSha} — `
+        + 'replaying against a different snapshot state must not continue on an arm seeded from the old one '
+        + '(phase=materialize:state-db:snapshot-mismatch) [nextAction: use a fresh experiment root or an unused shard id for the new snapshot — the ab-run CLI exposes no force switch for this]');
+    }
+    // Bound record matches THIS snapshot: the live runtime database stays as
+    // the run left it (same-run retries keep their runtime writes).
+    stateState = 'reused';
+  } else {
+    const tmp = `${stateDbTarget}.${process.pid}.tmp`;
+    fs.copyFileSync(snapshotStateDb, tmp);
+    fs.renameSync(tmp, stateDbTarget); // same-volume atomic placement, same discipline as placeAtomic
+    provenance[stateDbRel] = { seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha };
+    provenanceDirty = true;
+    stateState = 'created';
+  }
   const cfgText = deriveExperimentConfig(ws, arm);
   // PRI-1254 r2 (review 0003): the config artifact is derived from the ARM +
   // CURRENT config, but the workspace path is NOT config-derived — a reused

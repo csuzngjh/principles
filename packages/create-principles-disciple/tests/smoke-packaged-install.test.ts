@@ -213,7 +213,12 @@ afterAll(() => {
   if (tempHomeDir) cleanupDir(tempHomeDir);
   if (tempWorkspaceDir) cleanupDir(tempWorkspaceDir);
   if (hermeticReleaseRoot) cleanupDir(hermeticReleaseRoot);
-}, 120_000);
+  // Review round 2 CI: the default 120s was exceeded by the systemctl
+  // cleanup loop (10s timeout per invocation × 2 per unit) on a slow runner
+  // — every TEST passed; only the afterAll cleanup tripped the budget. The
+  // 300s cap follows the same slack the beforeAll above already grants the
+  // build itself.
+}, 300_000);
 
 describe('Real packaged install smoke test', () => {
   it('tarball contains core/ directory', () => {

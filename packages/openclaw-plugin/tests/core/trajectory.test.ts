@@ -1610,4 +1610,52 @@ describe('correction export after trajectory retention (review finding 11)', () 
       db.dispose();
     }
   });
+
+  it('Phase 1.5: recordToolCall persists the host turnId exactly and keeps omitted turnId NULL', () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
+    const db = new TrajectoryDatabase({ workspaceDir });
+    try {
+      db.recordAssistantTurn({
+        sessionId: 's-turn',
+        runId: 'run-turn-9',
+        provider: 'test',
+        model: 'model',
+        rawText: 'assistant body',
+        sanitizedText: 'assistant body',
+        usageJson: {},
+        empathySignalJson: { detected: false },
+      });
+
+      // PD Phase 1.5: the host turn id (event.runId → turnId) joins the tool
+      // call to the exact assistant_turns.run_id turn.
+      db.recordToolCall({
+        sessionId: 's-turn',
+        toolName: 'edit',
+        outcome: 'success',
+        turnId: 'run-turn-9',
+      });
+      db.recordToolCall({
+        sessionId: 's-turn',
+        toolName: 'read',
+        outcome: 'success',
+        // no turnId — a host without a turn authority stays NULL, never synthesized
+      });
+
+      const dbFile = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+      try {
+        const rows = dbFile.prepare('SELECT tool_name, turn_id FROM tool_calls ORDER BY id').all() as Array<{ tool_name: string; turn_id: string | null }>;
+        expect(rows).toEqual([
+          { tool_name: 'edit', turn_id: 'run-turn-9' },
+          { tool_name: 'read', turn_id: null },
+        ]);
+        // Exact join: the turn_id equals the assistant turn's run_id.
+        const joined = dbFile.prepare("SELECT COUNT(*) AS n FROM tool_calls tc JOIN assistant_turns aturn ON aturn.run_id = tc.turn_id WHERE tc.tool_name = 'edit'").get() as { n: number };
+        expect(joined.n).toBe(1);
+      } finally {
+        dbFile.close();
+      }
+    } finally {
+      db.dispose();
+    }
+  });
 });

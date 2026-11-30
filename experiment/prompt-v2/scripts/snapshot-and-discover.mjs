@@ -143,8 +143,16 @@ const USAGE = [
   '                            the source workspace (checked through junctions',
   '                            and symlinks) and must NOT already exist',
   '                            (write-once; the run publishes atomically).',
+  '  --d3-ref <id>             optional D3 decision-register reference recorded',
+  '                            in snapshot-manifest.json (NOT_PROVIDED default)',
+  '  --d6-ref <id>             optional D6 decision-register reference recorded',
+  '                            in snapshot-manifest.json (NOT_PROVIDED default)',
+  '  --executor <label>        optional executor label recorded in the manifest',
   '',
-  'Both flags are required; there are no defaults.',
+  'Both --source-workspace and --out are required; there are no defaults.',
+  'The run declares the snapshot fidelity contract (pd-lab-snapshot.v1) in',
+  'snapshot/snapshot-manifest.json; the admission probe refuses snapshots',
+  'without it.',
 ].join('\n');
 
 // ── Structured failure (rc-9 / cli-6: reason + next action, fail loud) ──────
@@ -1406,6 +1414,57 @@ export async function runSnapshotPipeline(options, hooks = {}) {
     closeTracked(state);
     closeTracked(trajSnap);
 
+    // ── Phase 8a: snapshot manifest (Phase 1.5 SPEC §R2) ─────────────────────
+    // The fidelity contract of the produced snapshot is DECLARED at capture
+    // time: components, digests, consistency status and the D3/D6 decision
+    // references. The admission probe refuses a snapshot without this
+    // declaration (snapshot_manifest_missing). decisionRefs are recorded
+    // references to the Owner's decision register entries — the probe echoes
+    // them; verifying the referenced decisions is the Owner's register
+    // review, not a local claim.
+    const snapshotManifest = {
+      schema: 'pd-lab-snapshot.v1',
+      snapshotId: `t1-${String(report.takenAt).replace(/[-:.TZ]/g, '')}`,
+      fidelityMode: 'FULL_FIDELITY',
+      capturedAt: report.takenAt,
+      consistencyStatus: status,
+      components: {
+        stateDb: { status: 'CAPTURED', path: 'state.db', sha256: report.snapshots.state.sha256 },
+        trajectoryDb: {
+          status: 'CAPTURED',
+          path: 'trajectory.db',
+          sha256: report.snapshots.trajectory.sha256,
+          // PD Phase 1.5 (review round 2 — WAL binding): declared from the
+          // ACTUAL staging state. The backup-API copy is a complete
+          // checkpointed image (WAL content is folded in by SQLite itself),
+          // so a sidecar here is only present if one was copied alongside —
+          // either way the declaration tells the probe what to expect.
+          wal: existsSync(path.join(stagingDir, 'snapshot', 'trajectory.db-wal')) ? 'CAPTURED' : 'ABSENT',
+        },
+        blobStore: {
+          status: 'CAPTURED',
+          manifestPath: 'blob-manifest.json',
+          manifestSchema: 'pd-lab-blob-manifest.v1',
+          manifestSha256,
+        },
+      },
+      scope: {
+        caseIds: null, // the capture is dataset-agnostic; the probe binds datasets by digest
+        blobSelection: 'REQUIRED_LINKED_TURNS_ONLY',
+      },
+      capture: {
+        executor: typeof options.executor === 'string' && options.executor.length > 0 ? options.executor : 'snapshot-and-discover.mjs',
+        toolVersion: 'pd-lab-snapshot-capture/1.1 (Phase 1.5: + pd-lab-snapshot.v1 manifest)',
+        decisionRefs: {
+          d3: typeof options.d3Ref === 'string' && options.d3Ref.length > 0 ? options.d3Ref : 'NOT_PROVIDED',
+          d6: typeof options.d6Ref === 'string' && options.d6Ref.length > 0 ? options.d6Ref : 'NOT_PROVIDED',
+        },
+      },
+    };
+    assertStagingIntact('snapshot-manifest:pre');
+    writeFileSync(path.join(stagingDir, 'snapshot', 'snapshot-manifest.json'), `${JSON.stringify(snapshotManifest, null, 2)}\n`, 'utf8');
+    assertStagingIntact('snapshot-manifest:post');
+
     // ── Phase 8: README index (AGENTS.md git-16) + report, then publish ─────
     const totalBytesOut =
       report.snapshots.state.sizeBytes
@@ -1430,7 +1489,8 @@ export async function runSnapshotPipeline(options, hooks = {}) {
       `- source latest rows: state=${stateLatestRowAt ?? 'n/a'} trajectory=${trajectoryLatestRowAt ?? 'n/a'}`,
       '',
       'Contents: snapshot/state.db, snapshot/trajectory.db, snapshot/blobs/,',
-      'snapshot/blob-manifest.json, snapshot-report.json. The source workspace was',
+      'snapshot/blob-manifest.json, snapshot/snapshot-manifest.json,',
+      'snapshot-report.json. The source workspace was',
       'opened read-only and never written. Orphan blobs (present in the source blob',
       'dir but referenced by no `blob_ref` row) are intentionally excluded.',
       status === 'PARTIAL_CONSISTENCY'
@@ -1590,6 +1650,9 @@ async function main() {
   }
   const sourceWorkspaceRaw = readOpt('--source-workspace');
   const outRaw = readOpt('--out');
+  const d3RefRaw = readOpt('--d3-ref');
+  const d6RefRaw = readOpt('--d6-ref');
+  const executorRaw = readOpt('--executor');
   if (sourceWorkspaceRaw == null || outRaw == null) {
     console.error(USAGE);
     process.exit(2);
@@ -1597,7 +1660,7 @@ async function main() {
 
   let result;
   try {
-    result = await runSnapshotPipeline({ sourceWorkspace: sourceWorkspaceRaw, outDir: outRaw });
+    result = await runSnapshotPipeline({ sourceWorkspace: sourceWorkspaceRaw, outDir: outRaw, d3Ref: d3RefRaw, d6Ref: d6RefRaw, executor: executorRaw });
   } catch (e) {
     if (e instanceof SnapshotError) {
       console.error(JSON.stringify({ ok: false, reason: e.reason, stage: e.stage, nextAction: e.nextAction }, null, 2));

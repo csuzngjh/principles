@@ -8,7 +8,7 @@ import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
-import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion, ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
   CorrectionSampleReviewStatus,
@@ -480,12 +480,18 @@ export class TrajectoryDatabase {
   recordToolCall(input: TrajectoryToolCallInput): number {
     this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
     const createdAt = input.createdAt ?? nowIso();
+    // PD Phase 1.5: additive turn_id ensure — the plugin's own schema path
+    // (applyTrajectorySchema → applyTrajectorySchemaBase) adds the column,
+    // but a workspace opened by an older plugin build then written by this
+    // one must not fail on the new INSERT. Same guard the raw host-runtime
+    // open paths use.
+    this.ensureTurnIdColumn();
     const rowId = this.withWrite(() => {
       const result = this.db.prepare(`
         INSERT INTO tool_calls (
           session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
-          params_json, result_preview, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          params_json, result_preview, created_at, turn_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         input.sessionId,
         input.toolName,
@@ -497,6 +503,7 @@ export class TrajectoryDatabase {
         safeJson(input.paramsJson),
         input.resultPreview ?? null,
         createdAt,
+        input.turnId ?? null,
       );
       return Number(result.lastInsertRowid);
     });
@@ -505,6 +512,18 @@ export class TrajectoryDatabase {
       this.maybeCreateCorrectionSample(input.sessionId);
     }
     return rowId;
+  }
+
+  /**
+   * PD Phase 1.5: additive turn_id column guard for the plugin write path
+   * (legacy rows stay NULL; never backfilled).
+   */
+  private ensureTurnIdColumn(): void {
+    // PD Phase 1.5 (review round 2 — single migration authority): the local
+    // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
+    // (@principles/core/runtime/trajectory-schema) and covers the turn_id
+    // column, its index, and the environment_snapshots table.
+    ensureForwardEvidenceSchema(this.db);
   }
 
   recordPainEvent(input: TrajectoryPainEventInput): number {

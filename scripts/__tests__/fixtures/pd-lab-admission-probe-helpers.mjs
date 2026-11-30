@@ -111,9 +111,13 @@ export function fingerprintTree(dir) {
 /**
  * Subprocess driver: the REAL CLI through `npm run lab:probe`'s script.
  * Command position is the literal interpreter; all inputs go as argv.
+ * `--fixture` is appended by default: every world this helper builds is
+ * synthetic (REAL schema, synthetic content), and Phase 1.5 makes the probe
+ * refuse a non-redacted dataset that declares neither --fixture nor a D6
+ * decision. Tests that exercise the entry refusal build argv themselves.
  */
 export function runProbe(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args, '--fixture'], {
     encoding: 'utf8',
     timeout: 120_000,
     cwd: REPO_ROOT,
@@ -125,7 +129,7 @@ export function runProbe(args) {
  * package.json wiring is under test, not just the script file.
  */
 export function runNpmLabProbe(args) {
-  return spawnSync('npm', ['run', 'lab:probe', '--', ...args], {
+  return spawnSync('npm', ['run', 'lab:probe', '--', ...args, '--fixture'], {
     encoding: 'utf8',
     timeout: 180_000,
     cwd: REPO_ROOT,
@@ -143,7 +147,7 @@ export function runNpmLabProbe(args) {
  * Extra env is additive.
  */
 export function runProbeWithEnv(args, extraEnv = {}, nodeArgvPrefix = []) {
-  return spawnSync(process.execPath, [...nodeArgvPrefix, SCRIPT, ...args], {
+  return spawnSync(process.execPath, [...nodeArgvPrefix, SCRIPT, ...args, '--fixture'], {
     encoding: 'utf8',
     timeout: 180_000,
     cwd: REPO_ROOT,
@@ -153,10 +157,24 @@ export function runProbeWithEnv(args, extraEnv = {}, nodeArgvPrefix = []) {
 
 /** r3 P1-02: bounded-time CLI run (proves the probe finishes, not hangs). */
 export function runProbeWithTimeout(args, timeoutMs) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], {
+  return spawnSync(process.execPath, [SCRIPT, ...args, '--fixture'], {
     encoding: 'utf8',
     timeout: timeoutMs,
     cwd: REPO_ROOT,
+  });
+}
+
+/**
+ * Phase 1.5: raw driver WITHOUT the implicit --fixture flag — the entry
+ * fail-closed gate tests use this to prove a non-redacted dataset with no
+ * D6 decision and no fixture declaration is refused.
+ */
+export function runProbeRaw(args, extraEnv = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    cwd: REPO_ROOT,
+    env: { ...process.env, ...extraEnv },
   });
 }
 
@@ -359,8 +377,18 @@ export function buildWorld(label, options) {
   for (const [ref, extraBody] of options.blobBodies ?? new Map()) {
     blobFiles.set(ref, extraBody);
   }
+  const dbOnly = options.fidelityMode === 'DB_ONLY';
+  // Phase 1.5 snapshot contract: BOTH modes declare state.db as a captured
+  // component (DB_ONLY = the two DBs without blobs). The synthetic state.db
+  // is an empty (valid) SQLite file — the probe verifies presence + digest,
+  // and the state→trajectory cross-check stays a documented blind spot.
+  const stateDb = new Database(path.join(snapshotDir, 'state.db'));
+  stateDb.close();
   const files = [];
   for (const [ref, body] of blobFiles) {
+    if (dbOnly) {
+      continue; // a DB_ONLY world has no blob store at all
+    }
     fs.writeFileSync(path.join(blobsDir, ref), body, 'utf8');
     files.push({
       path: `blobs/${ref}`,
@@ -379,6 +407,9 @@ export function buildWorld(label, options) {
   if (options.dropBlob) {
     fs.rmSync(path.join(blobsDir, options.dropBlob));
   }
+  const filteredFiles = options.dropManifestEntry
+    ? files.filter((entry) => entry.ref !== options.dropManifestEntry)
+    : files;
   const manifest = {
     schema: 'pd-lab-blob-manifest.v1',
     generatedAt: '2026-11-20T00:00:00.000Z',
@@ -387,10 +418,61 @@ export function buildWorld(label, options) {
     ok: true,
     consistencyStatus: 'CONSISTENT_WITHIN_WINDOW',
     consistencyReasons: [],
-    files,
-    counts: { referencedDistinct: files.length, referencedRows: files.length, copied: files.length, orphansNotCopied: 0 },
+    files: filteredFiles,
+    counts: { referencedDistinct: filteredFiles.length, referencedRows: filteredFiles.length, copied: filteredFiles.length, orphansNotCopied: 0 },
   };
-  fs.writeFileSync(path.join(snapshotDir, 'blob-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+  if (!dbOnly) {
+    fs.writeFileSync(path.join(snapshotDir, 'blob-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+  }
+
+  // Phase 1.5: every world declares its fidelity mode via the pd-lab-snapshot.v1
+  // manifest — the probe refuses a bare DB pair (snapshot_manifest_missing).
+  const stateDbSha = sha256File(path.join(snapshotDir, 'state.db'));
+  const trajectoryDbSha = sha256File(path.join(snapshotDir, 'trajectory.db'));
+  const blobManifestSha = dbOnly ? null : sha256File(path.join(snapshotDir, 'blob-manifest.json'));
+  // PD Phase 1.5 (review round 2): WAL worlds declare their sidecar state.
+  // keepOpen worlds keep an ACTIVE sidecar for the probe to recover →
+  // CAPTURED. A clean close checkpoints and REMOVES the sidecars (header
+  // stays WAL-mode) → ABSENT. journal-delete worlds have no sidecar → no
+  // declaration needed.
+  const trajectoryWal = options.journalMode === 'wal'
+    ? (options.keepOpen === true ? 'CAPTURED' : 'ABSENT')
+    : undefined;
+  const snapshotManifest = {
+    schema: 'pd-lab-snapshot.v1',
+    snapshotId: `synthetic-${label}`,
+    fidelityMode: dbOnly ? 'DB_ONLY' : 'FULL_FIDELITY',
+    capturedAt: '2026-11-20T00:00:00.000Z',
+    consistencyStatus: 'CONSISTENT_WITHIN_WINDOW',
+    components: {
+      stateDb: { status: 'CAPTURED', path: 'state.db', sha256: stateDbSha },
+      trajectoryDb: {
+        status: 'CAPTURED',
+        path: 'trajectory.db',
+        sha256: trajectoryDbSha,
+        ...(trajectoryWal !== undefined ? { wal: trajectoryWal } : {}),
+      },
+      blobStore: dbOnly
+        ? {
+            status: 'NOT_CAPTURED',
+            reason: 'synthetic DB_ONLY fixture: blob store deliberately absent to exercise the DB_ONLY contract',
+            affectedResearchPaths: ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'],
+          }
+        : {
+            status: 'CAPTURED',
+            manifestPath: 'blob-manifest.json',
+            manifestSchema: 'pd-lab-blob-manifest.v1',
+            manifestSha256: blobManifestSha,
+          },
+    },
+    scope: { caseIds: options.samples.map((s) => s.caseId), blobSelection: 'REQUIRED_LINKED_TURNS_ONLY' },
+    capture: {
+      executor: 'pd-lab-probe-test-fixture',
+      toolVersion: 'synthetic',
+      decisionRefs: { d3: 'D3-SYNTHETIC-FIXTURE', d6: 'D6-SYNTHETIC-FIXTURE' },
+    },
+  };
+  fs.writeFileSync(path.join(snapshotDir, 'snapshot-manifest.json'), JSON.stringify(snapshotManifest, null, 2), 'utf8');
 
   const dataset = {
     spec: 'PD-SPEC-001',
@@ -415,6 +497,30 @@ export function buildWorld(label, options) {
   // Active-WAL scenario: the caller receives the OPEN writer connection and
   // must close it itself (world.db.close()) after inserting its own committed
   // rows; those frames stay un-checkpointed in -wal for the probe to recover.
+  // Phase 1.5: after such caller-side writes the snapshot manifest's
+  // trajectory digest no longer matches the checkpointed main file — the
+  // caller invokes world.refreshSnapshotManifest() BEFORE running the probe.
+  const writeSnapshotManifestFile = () => {
+    const updated = {
+      ...snapshotManifest,
+      components: {
+        ...snapshotManifest.components,
+        stateDb: { status: 'CAPTURED', path: 'state.db', sha256: sha256File(path.join(snapshotDir, 'state.db')) },
+        trajectoryDb: {
+          status: 'CAPTURED',
+          path: 'trajectory.db',
+          sha256: sha256File(path.join(snapshotDir, 'trajectory.db')),
+          // Preserve the WAL binding declaration across re-materialize.
+          ...(snapshotManifest.components.trajectoryDb.wal !== undefined ? { wal: snapshotManifest.components.trajectoryDb.wal } : {}),
+        },
+        blobStore: dbOnly
+          ? snapshotManifest.components.blobStore
+          : { ...snapshotManifest.components.blobStore, manifestSha256: sha256File(path.join(snapshotDir, 'blob-manifest.json')) },
+      },
+    };
+    fs.writeFileSync(path.join(snapshotDir, 'snapshot-manifest.json'), JSON.stringify(updated, null, 2), 'utf8');
+    return updated;
+  };
   return {
     root,
     datasetPath,
@@ -423,6 +529,7 @@ export function buildWorld(label, options) {
     bodyMarkers,
     db: options.keepOpen === true ? db : null,
     journalMode: options.journalMode === 'wal' ? 'wal' : 'delete',
+    refreshSnapshotManifest: writeSnapshotManifestFile,
   };
 }
 
@@ -449,6 +556,39 @@ export function writeJson(root, name, value) {
   return file;
 }
 
+/**
+ * Phase 1.5: argv fragment binding a run to the fixture D6 owner decision.
+ * Per-case grants (healthyAuthorizations / fullGrant) carry
+ * HEALTHY_D6_DECISION_ID; this writes the matching decision file (bound to
+ * the world's dataset digest) and returns the argv that passes it. Without
+ * a bound decision, a caller-supplied per-case grant cannot become
+ * `granted` — the probe degrades it to AUTHORIZATION_UNVERIFIED.
+ */
+export function d6FixtureArgs(world, overrides = {}) {
+  const purpose = overrides.purpose ?? 'pd-lab-admission-probe';
+  const file = path.join(world.root, purpose === 'pd-lab-admission-probe' ? 'd6-fixture.json' : `d6-fixture-${purpose}.json`);
+  try {
+    // Read-first (CodeQL js/file-system-race, PRI-1138 single-fd precedent):
+    // an existing fixture decision from an earlier call in this process is
+    // reused as-is; probing by READ avoids the exists-then-write TOCTOU.
+    fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    // Review round 2: create ONLY on ENOENT — any other read failure (a
+    // locked/corrupt file) must surface as itself, not be masked by an
+    // EEXIST from an exclusive create.
+    if (isPlainObjectErr(err) && err.code === 'ENOENT') {
+      fs.writeFileSync(file, JSON.stringify(d6DecisionFixture(sha256File(world.datasetPath), { topLevel: { purpose } }), null, 2), { encoding: 'utf8', flag: 'wx' });
+    } else {
+      throw err;
+    }
+  }
+  return ['--d6-decision', file];
+}
+
+function isPlainObjectErr(value) {
+  return typeof value === 'object' && value !== null && Object.hasOwn(value, 'code');
+}
+
 /** Read the probe's output artifacts. */
 export function readOut(outDir, verifyMode = false) {
   const report = JSON.parse(fs.readFileSync(path.join(outDir, 'admission-report.json'), 'utf8'));
@@ -465,10 +605,44 @@ export function healthyExpectations() {
   return { S01: { expectationId: 'exp-1', basis: 'EXPLICIT_AT_TIME', resolved: true, visibleAt: T0, dependsOnToolOutput: false } };
 }
 
+/** Phase 1.5: the decisionId every healthy per-case grant binds to. */
+export const HEALTHY_D6_DECISION_ID = 'D6-TEST-FIXTURE';
+
+/**
+ * Phase 1.5 D6 owner-decision fixture: the extended record shape the probe
+ * verifies (decisionId / purpose / validity window / approvalEvidence plus
+ * the P1-6 frozen parameters). `datasetSha256` must be the digest of the
+ * dataset the run probes; `expiresAt` defaults far enough out for any test.
+ */
+export function d6DecisionFixture(datasetSha256, overrides = {}) {
+  return {
+    kind: 'owner-decision',
+    approved: true,
+    decisionId: HEALTHY_D6_DECISION_ID,
+    purpose: 'pd-lab-admission-probe',
+    approvalEvidence: 'synthetic fixture: no external Owner approval exists for test worlds',
+    effectiveAt: '2020-01-01T00:00:00.000Z',
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    decidedBy: 'O1',
+    decidedAt: '2026-11-20T00:00:00.000Z',
+    scope: 'd6',
+    parameters: {
+      datasetSha256,
+      sampleRange: 'synthetic-fixture',
+      storageScope: 'artifacts/pd-lab',
+      dataSource: 't1-synthetic-snapshot',
+      retentionDays: 90,
+      ...overrides.parameters,
+    },
+    ...overrides.topLevel,
+  };
+}
+
 export function healthyAuthorizations() {
   // A FULLY verifiable grant (CONTRACT §2.1: scope, purpose, validity window,
-  // withdrawal state): purpose matches the probe's default --study-purpose,
-  // and the window covers any plausible evaluation instant.
+  // withdrawal state) PLUS the Phase 1.5 decisionId binding: the grant
+  // derives from the run's verified D6 decision, so a caller-supplied file
+  // alone never dissolves AUTHORIZATION_UNVERIFIED.
   return {
     S01: {
       status: 'granted',
@@ -476,6 +650,7 @@ export function healthyAuthorizations() {
       purpose: 'pd-lab-admission-probe',
       effectiveAt: '2020-01-01T00:00:00.000Z',
       expiresAt: '2099-01-01T00:00:00.000Z',
+      decisionId: HEALTHY_D6_DECISION_ID,
     },
   };
 }
@@ -488,6 +663,7 @@ export function fullGrant(caseId) {
     purpose: 'pd-lab-admission-probe',
     effectiveAt: '2020-01-01T00:00:00.000Z',
     expiresAt: '2099-01-01T00:00:00.000Z',
+    decisionId: HEALTHY_D6_DECISION_ID,
   };
 }
 

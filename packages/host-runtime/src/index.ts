@@ -327,6 +327,22 @@ export function createProductionHostRuntime(
     hostKind?: GovernanceHostKind;
     /** Host project cwd, distinct from the workspace owning shared PD state. */
     projectDir?: string;
+    /**
+     * PD Phase 1.5 (SPEC R10): adapter-known environment facts captured ONCE
+     * per session into trajectory.db::environment_snapshots. Only these
+     * allow-listed fields exist — an adapter that does not know a fact omits
+     * it and the row records NULL (unknown), never a guess and never a
+     * secret-bearing value.
+     */
+    afterToolCallEnvironment?: {
+      hostVersion?: string | null;
+      runtimeVersion?: string | null;
+      agentConfigDigest?: string | null;
+      modelConfigDigest?: string | null;
+      repoCommit?: string | null;
+      workspaceStateDigest?: string | null;
+      featureFlagsDigest?: string | null;
+    };
     /** PRI-634-F: host-declared tool semantics supplied by the constructing host adapter. */
     toolSemantics?: ToolSemanticRegistry;
     /**
@@ -384,6 +400,7 @@ export function createProductionHostRuntime(
     ...(options.ruleImplementationRuntime ? { implementationRuntime: options.ruleImplementationRuntime } : {}),
     ...(options.toolSemantics ? { toolSemantics: options.toolSemantics } : {}),
   });
+  const {afterToolCallEnvironment} = options;
   return createHostRuntime({
     afterToolCall: options.afterToolCall ?? createProductionPainEvidenceHandler({
       ...(options.painEnrichmentProvider ? { painEnrichmentProvider: options.painEnrichmentProvider } : {}),
@@ -391,6 +408,9 @@ export function createProductionHostRuntime(
       ...(options.hostKind ? { hostKind: options.hostKind } : {}),
       ...(options.projectDir ? { projectDir: options.projectDir } : {}),
       ...(options.events ? { events: options.events } : {}),
+      // PD Phase 1.5 (SPEC R10): adapter-supplied environment facts for the
+      // forward evidence capture; fields the adapter omits stay NULL.
+      ...(afterToolCallEnvironment ? { environmentProvider: () => afterToolCallEnvironment } : {}),
     }),
     beforeToolCall: options.beforeToolCall ?? productionGate,
     async beforePromptBuild(event) {

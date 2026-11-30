@@ -129,3 +129,14 @@ CI release-parity job 实测确认两件事：
    处置：步骤改为文件捕获（tail 展示 + 透传 npm 真实退出码），并新增接线回归测试钉住
    "npm pack 不得再管道进 head"。教训：给构建期新增固定输出前，必须枚举该 stdout 的
    全部 consumer（ERR-140 不变量的行预算变体）。
+
+## 8. PD Phase 1.5 rebaseline（2026-11-29 / PRI-1323）
+
+`rulehost-evidence.js` production 67,422 → **74,568**（+7,146 / +10.6%），max 74,164 → 82,025（沿用 governance-audit 先例的 +10% 余量）；development 570,388 → **636,207**（Windows local 实测，inline sourcemaps），max 保持 71,2985。
+
+增长来源（同一 PR 内可审）：
+1. 共享证据写入路径的 PD Phase 1.5 前向证据契约：`tool_calls.turn_id` 精确 Turn→ToolCall 关联（加性列 + ensure 镜像 ×3 + plugin 写入器本地 guard）；
+2. `environment_snapshots` 白名单采集（core 写入器 + 加性 schema ensure + handler 接线）；
+3. core `trajectory-schema` dist 随上述 DDL/写入器进入 bundle（bundle 内最大输入 37,140 → src/core/trajectory.ts）。
+
+属合法功能增长，非分类器/字符串漂移。创建于 check-satellite-purity.mjs 的同 PR rebaseline 程序（guard 自身的 sanctioned 路径）。

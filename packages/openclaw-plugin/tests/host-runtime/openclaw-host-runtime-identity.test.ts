@@ -170,7 +170,7 @@ afterEach(() => {
 });
 
 describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', () => {
-  it('A: direct normalized-event capture — native event/ctx toolCallId and runId are absent from context and tool_use_id persists NULL', async () => {
+  it('A: direct normalized-event capture — the native runId forwards as turnId (toolCallId/runId stay absent from context) and tool_use_id persists NULL', async () => {
     const workspaceDir = createWorkspace();
     const harness = createObservedRuntime(workspaceDir);
     const sessionId = 'oc-identity-session-a';
@@ -214,7 +214,10 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     // Negative control for synthetic identity: neither native id is copied or
     // reinterpreted as another lineage field on the shared normalized event.
     expect(normalized.context.toolCallId).toBeUndefined();
-    expect(normalized.context.turnId).toBeUndefined();
+    // PD Phase 1.5 (review round 2): turnId IS the forwarded host runId —
+    // the shared writer persists it as tool_calls.turn_id for the exact
+    // Turn→ToolCall join. runId itself is still not copied as a context field.
+    expect(normalized.context.turnId).toBe('run-native-a');
     expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
 
     expect(harness.sharedResults).toHaveLength(1);
@@ -262,7 +265,9 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expect(harness.normalizedEvents).toHaveLength(2);
     for (const normalized of harness.normalizedEvents) {
       expect(normalized.context.toolCallId).toBeUndefined();
-      expect(normalized.context.turnId).toBeUndefined();
+      // Review round 2: turnId = the forwarded host runId (both dispatches
+      // carry run-native-distinct).
+      expect(normalized.context.turnId).toBe('run-native-distinct');
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
     expect(duplicateStatuses(harness.sharedResults)).toEqual([false, false]);
@@ -302,7 +307,9 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expect(harness.normalizedEvents).toHaveLength(2);
     for (const normalized of harness.normalizedEvents) {
       expect(normalized.context.toolCallId).toBeUndefined();
-      expect(normalized.context.turnId).toBeUndefined();
+      // Review round 2: turnId = the forwarded host runId (both dispatches
+      // carry run-native-no-call-id).
+      expect(normalized.context.turnId).toBe('run-native-no-call-id');
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
     expect(duplicateStatuses(harness.sharedResults)).toEqual([false, true]);
@@ -352,7 +359,9 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expect(firstPreview.result).not.toEqual(changedPreview.result);
     for (const normalized of harness.normalizedEvents) {
       expect(normalized.context.toolCallId).toBeUndefined();
-      expect(normalized.context.turnId).toBeUndefined();
+      // Review round 2: turnId = the forwarded host runId (all three
+      // dispatches carry run-native-redelivery).
+      expect(normalized.context.turnId).toBe('run-native-redelivery');
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
   });
