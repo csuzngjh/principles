@@ -430,7 +430,7 @@ If dogfood re-scoring shows the new pipeline does not produce enforceable rules 
 
 > **Status of amendment**: Accepted (owner exception, maintainer-approved)
 > **Maintainer approval evidence**: On 2026-08-21, repository administrator `csuzngjh` explicitly instructed the assistant to complete the formal MVP-Core gate and revise ADR-0014's old Owner-approval UI assumption. GitHub reported `viewerPermission=ADMIN` for `csuzngjh/principles` at the time of approval.
-> **Design source of truth**: `docs/superpowers/specs/2026-08-21-rulecode-owner-live-decision-safety-design.md`
+> **Design source of truth**: `docs/archive/superpowers/specs/2026-08-21-rulecode-owner-live-decision-safety-design.md`
 > **Supersedes**: Only the 2026-06-17 amendment's scope-guard statement **“No owner-approval UI changes”**. The remaining 2026-06-17 scope guards continue to apply unless this amendment explicitly narrows them.
 
 ### A. Context — observed product and safety failure

@@ -618,7 +618,7 @@ PR-04、05 先在固定 fixtures 和显式受控工作区执行。Shadow 不能�
 ## 16. 关联文档与事实核查入口
 
 - docs/archive/specs/OWNER_DECISION_EXPERIENCE_V1.md
-- docs/superpowers/specs/2026-08-20-principle-governance-projection-contract.md
+- docs/archive/superpowers/specs/2026-08-20-principle-governance-projection-contract.md
 - docs/specs/PRI-917-semantic-reuse-adjudication-v0.3.3.md
 - docs/specs/PD_CORE_VALUE_PIPELINE_GOVERNANCE_SPEC.md
 - docs/adr/0024-pd-runtime-mutation-governance.md

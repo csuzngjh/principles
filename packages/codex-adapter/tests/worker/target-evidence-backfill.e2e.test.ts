@@ -56,6 +56,19 @@ const MCP_DIST_ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), '
 
 // ── the rollout: 12 turns with distinct fixed ids and unique markers ────────
 const ROOT_SESSION = 'e27d3a10-0000-4000-8000-1273e2a40001';
+// Operational governance rows expire after seven days. Keep this generated
+// rollout comfortably inside the retention window: the real ingestion path
+// persists transcript timestamps as observed_at, so a frozen historical fixture
+// becomes permanently unbackfillable once that fixture date crosses retention.
+const ROLLOUT_START_MS = Date.now() - 10 * 60_000;
+const ROLLOUT_START_ISO = new Date(ROLLOUT_START_MS).toISOString();
+const ROLLOUT_START_UTC = new Date(ROLLOUT_START_MS);
+const ROLLOUT_SESSION_PARTS = [
+  String(ROLLOUT_START_UTC.getUTCFullYear()),
+  String(ROLLOUT_START_UTC.getUTCMonth() + 1).padStart(2, '0'),
+  String(ROLLOUT_START_UTC.getUTCDate()).padStart(2, '0'),
+];
+const ROLLOUT_FILENAME_TIMESTAMP = ROLLOUT_START_ISO.slice(0, 19).replace(/:/g, '-');
 const turnId = (n: number): string => `e27d3a10-0000-4000-8000-1273e2t${String(n).padStart(4, '0')}`;
 const userMarker = (n: number): string => `E2E-1273-T${n}-USER-MARKER`;
 const assistantMarker = (n: number): string => `E2E-1273-T${n}-ASSISTANT-MARKER`;
@@ -67,18 +80,18 @@ const rolloutLineCount = (turns: number): number => 1 + turns * 5;
 
 function rolloutLines(count: number): string[] {
   const lines: string[] = [{
-    timestamp: '2026-11-23T08:00:00.000Z',
+    timestamp: ROLLOUT_START_ISO,
     ordinal: 0,
     type: 'session_meta',
     payload: {
       session_id: ROOT_SESSION, id: ROOT_SESSION,
-      timestamp: '2026-11-23T08:00:00.000Z', cwd: 'D:\\ws\\e2e',
+      timestamp: ROLLOUT_START_ISO, cwd: 'D:\\ws\\e2e',
       originator: 'codex_exec', cli_version: '0.167.0', source: 'exec',
       thread_source: 'user', model_provider: 'openai', history_mode: 'paginated',
     },
   }];
   let ordinal = 1;
-  let clock = Date.parse('2026-11-23T08:00:01.000Z');
+  let clock = ROLLOUT_START_MS + 1_000;
   for (let n = 1; n <= count; n += 1) {
     const at = (deltaMs: number): string => new Date(clock + deltaMs).toISOString();
     lines.push({ timestamp: at(0), ordinal: ordinal++, type: 'event_msg', payload: { type: 'task_started', turn_id: turnId(n), started_at: Math.floor((clock) / 1000), model_context_window: 258400, collaboration_mode_kind: 'default' } });
@@ -145,9 +158,9 @@ function makeWorkspace(): E2eWorkspace {
 
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-1273-e2e-home-'));
   dirs.push(codexHome);
-  const sessions = path.join(codexHome, 'sessions', '2026', '11', '23');
+  const sessions = path.join(codexHome, 'sessions', ...ROLLOUT_SESSION_PARTS);
   fs.mkdirSync(sessions, { recursive: true });
-  const transcriptPath = path.join(sessions, `rollout-2026-11-23T08-00-00-${ROOT_SESSION}.jsonl`);
+  const transcriptPath = path.join(sessions, `rollout-${ROLLOUT_FILENAME_TIMESTAMP}-${ROOT_SESSION}.jsonl`);
   // Phase A: only turns 1–9 exist yet — the target turn 10 is NOT collected.
   fs.writeFileSync(transcriptPath, `${rolloutLines(9).map((l) => JSON.stringify(l)).join('\n')}\n`);
   return { root, codexHome, transcriptPath };
@@ -577,7 +590,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       // is held. (A MALFORMED line is deliberately NOT used here: SPEC §14.2
       // makes it a stable fail-closed stop, never skipped.)
       const oversizedRecord = `${JSON.stringify({
-        timestamp: '2026-11-23T08:02:00.000Z', ordinal: 900, type: 'event_msg',
+        timestamp: new Date(ROLLOUT_START_MS + 122_000).toISOString(), ordinal: 900, type: 'event_msg',
         payload: { type: 'item_completed', thread_id: ROOT_SESSION, turn_id: turnId(10), item: { type: 'AgentMessage', id: 'msg_oversized_e2e', content: [{ type: 'text', text: `E2E-OVERSIZE-${'x'.repeat(1_500_000)}` }] } },
       })}\n`;
       const turnOf = (line: unknown): string | undefined => {
@@ -727,7 +740,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       // decoder stops at it and never advances past it (the operator remedy
       // is the quarantine command), so turn 10 is not collectable yet.
       fs.appendFileSync(ws.transcriptPath, [
-        '{"timestamp":"2026-11-23T08:01:30.000Z","ordinal":500,"type":"event_msg","payload":{"type":"item_co',
+        `{"timestamp":"${new Date(ROLLOUT_START_MS + 91_000).toISOString()}","ordinal":500,"type":"event_msg","payload":{"type":"item_co`,
         ...rolloutLines(12).slice(rolloutLineCount(9)).map((l) => JSON.stringify(l)),
       ].join('\n') + '\n');
 

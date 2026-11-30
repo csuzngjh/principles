@@ -273,6 +273,10 @@ describe('ownership admission matrix (task §4)', () => {
     expectCompleted(result);
     expect(dispatched).toBe(0);
     expect(result.executions[0]?.skipReason).toMatch(/^workspace_not_authorized:/);
+    // Admission failure is managed-run evidence, not a legal empty run.
+    expect(result.status.managed?.emptyReason).toBeUndefined();
+    expect(result.status.nextAction).toContain('Fix the workspace registration/on-disk state');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
   });
 
   it('records a service_host_owned workspace with no adapter binding as waiting_for_host_binding (never silently dropped, never a failure)', async () => {
@@ -287,8 +291,9 @@ describe('ownership admission matrix (task §4)', () => {
     });
     expectCompleted(result);
     const record = result.executions[0];
-    expect(record?.admission).toBe('executed');
-    // PRI-1278 Phase 5: Service-Host-only is a truthful WAITING state.
+    // No Worker cycle ran: admission is skipped, while the workspace state
+    // remains the truthful Service-Host-only waiting state (not failure).
+    expect(record?.admission).toBe('skipped');
     expect(record?.workspaceState).toBe('waiting_for_host_binding');
     expect(record?.skipReason).toMatch(/^no_adapter_supports_workspace:/);
     // NOT the legal-empty shape: a target existed.
@@ -322,7 +327,7 @@ describe('ownership admission matrix (task §4)', () => {
     // The summary must name BOTH classes; a waiting workspace is not an excuse
     // to stop reporting a real failure.
     expect(result.status.nextAction).toContain('waiting for a host binding');
-    expect(result.status.nextAction).toContain('unhealthy workspace execution');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
   });
 });
 
@@ -496,6 +501,7 @@ describe('status contract + progress projection', () => {
     expect(failedRecord?.skipReason).toContain('<redacted>');
     expect((failedRecord?.skipReason ?? '').length).toBeLessThan(220);
     expect(failedRecord?.workspaceState).toBe('failed');
+    expect(result.status.nextAction).toContain('failed workspace dispatch/execution');
     const healthy = result.executions.find((e) => e.workspaceState === 'completed');
     expect(healthy, 'the OTHER workspace still completed (FR-07)').toBeDefined();
   });

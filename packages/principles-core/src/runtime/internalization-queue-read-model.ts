@@ -343,6 +343,12 @@ export interface InternalizationQueueReadModelHandle {
 export interface CreateQueueReadModelOptions {
   workspaceDir: string;
   readonly?: boolean;
+  /**
+   * Strictly-readonly inspection paths pass false so a missing state.db can
+   * never be bootstrapped as a side effect. Default preserves the historical
+   * createRuntimeStateHandle behavior for existing callers.
+   */
+  bootstrapIfMissing?: boolean;
   /** Enabled activation channels — loaded from feature flags at CLI boundary */
   enabledChannels?: Set<string>;
 }
@@ -350,7 +356,7 @@ export interface CreateQueueReadModelOptions {
 export async function createInternalizationQueueReadModel(
   opts: CreateQueueReadModelOptions,
 ): Promise<InternalizationQueueReadModelHandle> {
-  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, readonly: opts.readonly });
+  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, readonly: opts.readonly, bootstrapIfMissing: opts.bootstrapIfMissing });
   const readModel = new InternalizationQueueReadModel(handle.stateManager);
   readModel.setPolicy({
     enabledChannels: opts.enabledChannels ?? new Set(['prompt', 'code_tool_hook', 'defer_archive']),

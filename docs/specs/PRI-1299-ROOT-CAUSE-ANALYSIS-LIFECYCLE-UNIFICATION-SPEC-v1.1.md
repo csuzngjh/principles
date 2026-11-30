@@ -7,7 +7,7 @@
 **Related PRs：** PR #2803（MERGED）、PR #2805（MERGED）
 **Related ADR：** `docs/adr/0031-pri-1299-lifecycle-unification.md`
 **Supersedes：** 不取代 v1.0；v1.0 保留为历史调查快照
-**Historical snapshot：** `docs/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md`
+**Historical snapshot：** `docs/archive/specs/PRI-1299-ROOT-CAUSE-ANALYSIS-LIFECYCLE-UNIFICATION-SPEC-v1.0.md`
 
 ---
 

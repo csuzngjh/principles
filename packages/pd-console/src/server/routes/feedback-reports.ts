@@ -1,7 +1,7 @@
 // feedback-reports.ts
 // Server route for /api/feedback/reports/*
 // Implements the Console-first feedback draft storage described in
-// docs/superpowers/specs/2026-05-31-feedback-channel-design.md.
+// docs/archive/superpowers/specs/2026-05-31-feedback-channel-design.md.
 //
 // The route is a local-only CRUD over <workspaceDir>/.pd/feedback/drafts/.
 // It MUST NOT reach the network and MUST NOT auto-submit anything.

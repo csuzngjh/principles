@@ -249,6 +249,7 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     const result = await created.installer.install(installCtx(created));
 
     expect(result.success).toBe(true);
+    expect(result.workspaceDir).toBe(path.join(created.home, '.workbuddy', 'pd-workspace'));
     expect(result.reason).toContain('via engine');
     expect(result.configAction).toBe('updated');
 

@@ -4,8 +4,8 @@
 - **Status:** Accepted
 - **Decision Owner:** Maintainer (gong wesley)
 - **Tracking Issue:** [PRI-479](https://linear.app/principlesdisciple/issue/PRI-479) (parent epic: PRI-478)
-- **Spec:** [`docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md`](../superpowers/specs/2026-06-27-rulecode-context-vision-design.md)
-- **Execution Plan:** [`docs/superpowers/plans/2026-06-28-rulecode-context-v2.md`](../superpowers/plans/2026-06-28-rulecode-context-v2.md)
+- **Spec:** [`docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md`](../archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md)
+- **Execution Plan:** [`docs/archive/superpowers/plans/2026-06-28-rulecode-context-v2.md`](../archive/superpowers/plans/2026-06-28-rulecode-context-v2.md)
 
 ## Context
 
@@ -100,11 +100,11 @@ strictest reversible posture.
 
 ## References
 
-- Spec: [`2026-06-27-rulecode-context-vision-design.md`](../superpowers/specs/2026-06-27-rulecode-context-vision-design.md)
+- Spec: [`2026-06-27-rulecode-context-vision-design.md`](../archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md)
 - Parent epic: PRI-478
 - ADR-0014 (MVP-First Strategy) — governs the quiet/core triage used here
 - (Historical note: the original ADR also referenced an execution-plan
-  document under `docs/superpowers/plans/` that was never committed; the
+  document under `docs/archive/superpowers/plans/` that was never committed; the
   dead link was removed in the PRI-780 amendment.)
 
 ## Amendment (2026-09-13): PRI-780 — Default-On Convergence of Runtime Governance Context

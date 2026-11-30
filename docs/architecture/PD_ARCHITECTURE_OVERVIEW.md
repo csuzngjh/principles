@@ -2,7 +2,7 @@
 
 ## PD v2 决策入口（2026-10-07，目标对齐待评审）
 
-阅读路径：[ADR-0027：证据与投递](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028：资产与演进](../adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 实施 SPEC §13](../superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。ADR 状态以原文为准；目录位置不表示已接受或已实现。
+阅读路径：[ADR-0027：证据与投递](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028：资产与演进](../adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 实施 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。ADR 状态以原文为准；目录位置不表示已接受或已实现。
 
 Current Implementation 保留 workspace ledger 与既有管线；Phase 1 Added Concepts 增量连接事实记录；Future Target Model 才涉及 Owner Asset、版本/Binding 迁移和学习 Evaluation。原总览不因此变成已迁移的实现说明。数据与术语分别见 DATA_ARCHITECTURE、DOMAIN_MODEL、GLOSSARY 的分层增补。
 

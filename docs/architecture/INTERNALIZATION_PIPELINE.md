@@ -567,7 +567,7 @@ TaskRecord(taskKind=philosopher) → ... → TaskRecord(rollout_reviewer)
 PIArtifact(各 kind)
     │
     ▼ ActivationDispatcher
-ApprovalRecord（可选） → 实际激活
+ApprovalRecord（必经 — PRI-811 Phase B：rollout 推荐一律入队，Owner 批准后才激活） → 实际激活
 ```
 
 ---
@@ -780,7 +780,7 @@ routing_policy:
 
 至少 3 条端到端集成测试场景：
 
-1. **Pain → Probation → Activated（prompt 通道）**：完整自动链
+1. **Pain → Probation → Activated（prompt 通道）**：自动链推进到 rollout 推荐入队，Owner 批准后激活（PRI-811 Phase B：无任何免审批直通）
 2. **Pain → Probation → Approval Required（code_tool_hook）**：高风险审批分支
 3. **Pain → Rejected by Validator → Retry**：错误恢复路径
 
@@ -811,11 +811,11 @@ routing_policy:
 | RoutingPolicy | ✅ | 可能需要扩展 channel mapping |
 | InternalizationOrchestrator | ✅ | |
 | DreamerRunner | ✅ MVP-Core | |
-| PhilosopherRunner | ✅ MVP-Quiet | default off; not auto-dispatched |
+| PhilosopherRunner | ✅ MVP-Quiet | 在标准链拓扑中；agent binding 虽默认 disabled 但不门控执行——internalization_full_chain（core flag，默认 ON）下由 auto-consumer 自动推进 |
 | ScribeRunner | ✅ MVP-Core | |
 | ArtificerRunner | ✅ MVP-Core | |
-| EvaluatorRunner | ✅ MVP-Quiet | default off; MVP-Core for RuleHost per ADR-0014 amendment |
-| RolloutReviewerRunner | ✅ MVP-Quiet | default off; excluded from MVP_CORE_TASK_KINDS |
+| EvaluatorRunner | ✅ MVP-Quiet | code_tool_hook/skill/full_chain 拓扑；同 philosopher——full_chain（默认 ON）下自动推进，agent binding 不门控执行 |
+| RolloutReviewerRunner | ✅ MVP-Quiet | 在 MVP_CORE_TASK_KINDS 中；链末端 AI 审查阶段，full_chain（默认 ON）下自动推进（agent binding 不门控执行）。approve_rollout 仅为推荐——人工关卡是 Owner 审批队列（PRI-811 Phase B），不是该 runner |
 | TrainerRunner | Deferred | 仅 model_training 通道 |
 | **触发** | | |
 | IdleTrigger | ⚠️ Deprecated | 现存 core 策略为退役对象；不得建立 plugin 宿主适配，改由 PD-owned explicit scheduling |
@@ -846,7 +846,7 @@ routing_policy:
 - [x] `RuleHostWriter` + shadow/live safety gate（PRI-146 / 174 / 185）
 - [x] `ApprovalQueue` 基础队列 + SQLite store
 - [x] pd-console 审批 UI/API 基础版
-- [x] **基于置信度的自动晋升**（Auto-Promotion by Confidence，见 §9.3）基础策略
+- [x] **基于置信度的自动晋升**（Auto-Promotion by Confidence，见 §9.3）基础策略 —— 后被 PRI-811 Phase B 关闭：高置信度不再跳过 Owner 审批
 - [ ] `RejectionFeedback` 结构化反馈闭环
 - [ ] **新 RuntimeAdapter**（Claude Code / Codex CLI 至少各 1 个，ADR-0008）
 - [ ] **DecisionHygieneGate**（high/critical 影响强制触发，ADR-0010）
@@ -931,6 +931,12 @@ code_tool_hook:
 ```
 
 ### 9.3 基于置信度的自动晋升（Auto-Promotion by Confidence）
+
+> **已被取代（PRI-811 Phase B，2026-09-19）**：本节描述的"高置信度跳过人工审批"
+> 机制已被 Owner 治理决策关闭——任何 rollout 推荐（含高置信度）都一律入队 Owner
+> 审批，LLM rollout reviewer 不能直接创建 activation 事实；只有经核验的
+> `approved` 派发（ApprovalCompletionService 路径）才能激活。本节保留为历史设计
+> 记录，不得按其实施。
 
 **问题根源**：如果所有 L2 变更都需要人工审批，操作员会产生"报警疲劳"，要么闭眼 Approve（护栏失效），要么让队列堆满（系统便秘）。
 

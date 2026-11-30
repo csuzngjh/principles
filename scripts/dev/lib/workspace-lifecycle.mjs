@@ -479,6 +479,15 @@ export async function collectWorkspaceState(opts = {}) {
   const cwd = path.resolve(opts.cwd || process.cwd());
   const now = opts.now || Date.now();
   const notes = [];
+
+  // Boundary preflight happens through read-only git queries BEFORE any
+  // fetch/prune writes remote-tracking refs. A cross-boundary pool must be
+  // refused with the repository metadata byte-for-byte untouched.
+  const worktrees = await listWorktrees(cwd);
+  const primary = worktrees.find((w) => !w.bare);
+  if (!primary) throw new Error('No non-bare worktree found — cannot identify the primary checkout.');
+  const { root: poolRoot } = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
+
   const refreshed = await runGit(['fetch', 'origin', '--prune'], { cwd, allowFailure: true });
   if (refreshed === null) {
     notes.push('origin refresh failed — evidence uses the cached origin/main');
@@ -486,10 +495,6 @@ export async function collectWorkspaceState(opts = {}) {
 
   const gh = opts.skipGh ? { available: false, open: new Map(), merged: new Map() } : await collectPrIndex(cwd);
   if (!gh.available) notes.push('GitHub PR evidence unavailable — classification uses git ancestry only');
-
-  const worktrees = await listWorktrees(cwd);
-  const primary = worktrees.find((w) => !w.bare);
-  if (!primary) throw new Error('No non-bare worktree found — cannot identify the primary checkout.');
 
   const records = [];
   const seenBranches = new Set();
@@ -558,7 +563,6 @@ export async function collectWorkspaceState(opts = {}) {
   // Residue shells: report-only, and the ONE class where the lease file is the
   // surviving evidence of the task identity (Reality Audit §2.4 — git cannot
   // recover a fully deleted admin entry, so there is nothing to repair).
-  const { root: poolRoot } = resolveWorktreeRoot({ primaryPath: primary.path, env: process.env });
   let residue = [];
   if (opts.includeResidue !== false) {
     residue = scanResidue(primary.path, { poolRoot, now, registeredPaths: worktrees.map((w) => w.path) });

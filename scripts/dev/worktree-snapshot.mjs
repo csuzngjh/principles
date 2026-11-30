@@ -33,6 +33,7 @@ import {
 import { parseWriterOwner } from './lib/workspace-lease.mjs';
 import { classifyLockAgainstLease } from './lib/worktree-lock.mjs';
 import { taskIdentityFromBranch } from './lib/worktree-root.mjs';
+import { emitCliFailure } from './lib/preflight.mjs';
 
 function parseArgs(argv) {
   const args = { json: false, size: false, graceDays: GRACE_DAYS_DEFAULT, skipGh: false };
@@ -276,5 +277,11 @@ async function main() {
 
 const isMain = process.argv[1] && process.argv[1].endsWith('worktree-snapshot.mjs');
 if (isMain) {
-  await main();
+  const jsonMode = process.argv.includes('--json');
+  try {
+    await main();
+  } catch (err) {
+    emitCliFailure({ json: jsonMode, prefix: 'worktree-snapshot', error: err });
+    process.exitCode = 1;
+  }
 }

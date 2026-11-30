@@ -15,7 +15,7 @@
  *   - rc-2: no `as` casts on parsed input.
  *   - rc-5: Object.hasOwn / Object.keys over the `in` operator.
  *
- * Spec: docs/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §4.
+ * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §4.
  */
 
 import { baselineToolAlias as TOOL_ALIAS } from './tool-semantic-baseline.js';
@@ -409,6 +409,36 @@ export function computeBehaviorFacts(
     uniqueWritePathCount: unprovenWriteEvidence ? null : writePaths.size,
     sameActionBlockCount,
   };
+}
+
+/**
+ * Production history-completeness posture: execute/other rows and truncation
+ * mean the visible window cannot prove exact negative/count facts, even though
+ * computeBehaviorFacts can mechanically count the visible rows. Keep this
+ * degradation in core so live assembly, replay packing, and recovery probes
+ * cannot drift into different epistemic meanings for the same history.
+ */
+export function computeConservativeBehaviorFacts(window: RuleHistoryWindow, targetPath: string | null, sameActionBlockCount: number | null): RuleBehaviorFacts;
+export function computeConservativeBehaviorFacts(window: RuleHistoryWindow, target: RuleBehaviorFactsTarget, sameActionBlockCount: number | null): RuleBehaviorFacts;
+export function computeConservativeBehaviorFacts(
+  window: RuleHistoryWindow,
+  target: string | null | RuleBehaviorFactsTarget,
+  sameActionBlockCount: number | null,
+): RuleBehaviorFacts {
+  const incomplete = window.truncated || window.calls.some((call) => call.canonicalKind === 'execute' || call.canonicalKind === 'other');
+  if (incomplete) {
+    return {
+      priorReadOfTarget: 'unknown',
+      readCount: null,
+      writeCount: null,
+      uniqueWritePathCount: null,
+      sameActionBlockCount: null,
+    };
+  }
+  if (target !== null && typeof target === 'object') {
+    return computeBehaviorFacts(window, target, sameActionBlockCount);
+  }
+  return computeBehaviorFacts(window, target, sameActionBlockCount);
 }
 
 // ── UNAVAILABLE_RULE_CONTEXT sentinel (deep-frozen) ────────────────────────

@@ -14,6 +14,7 @@
 2. **Before handoff / PR**, rerun `npm run error:context` (diff mode), reconcile any new HIGH hit, and record the **actual** router result in the PR's Error Experience / Task Risk Contract.
 3. **Never treat a prose ERR as a control.** Only an executable gate (CI check) or a regression test proven red against the pre-fix state counts as evidence that a risk is covered. `npm run error:hotspots` items marked `ENFORCEMENT DECISION REQUIRED` must be triaged at PR review, not carried silently.
 4. **Below the fold**: §25A (PD-Lab — Agent behavior-experiment infrastructure) sits near the end of this file and may be truncated from injected context. When a change touches the Agent behavior surface, read its authoritative guide `docs/process/PD-LAB-USAGE.md` directly.
+5. **Windows checkout shell boundary**: run repository commands for Windows checkouts in Windows PowerShell with Windows Git and Windows-native paths. A path shaped `/mnt/<drive>/` is a stop signal; continue in Windows PowerShell or use a WSL-native clone. See `git-17-windows-wsl-path-boundary`.
 
 ---
 
@@ -1487,6 +1488,30 @@ full (`/artifacts/` in `.gitignore`) and is local-only by design: never `git add
   delete the source.
 * Prove exclusion before handoff: `git check-ignore -v artifacts/` must hit the
   `/artifacts/` rule and `git status --porcelain` must not list the directory.
+
+## `git-17-windows-wsl-path-boundary`
+
+Operate each checkout with one host path semantics. For a Windows checkout such
+as `D:\Code\principles`, run repository commands in Windows PowerShell with
+Windows Git and Windows-native paths. For a WSL-native checkout inside the WSL
+filesystem (for example under `/home`), WSL-native commands are valid.
+
+The boundary hazard is a Windows drive accessed through WSL as
+`/mnt/<drive>/...`. That shape is a stop signal for repository operations:
+`git worktree add`, `git worktree repair`, cleanup, install/bootstrap, commit,
+and push must continue in Windows PowerShell or in a WSL-native clone, not in
+the cross-boundary shell. Windows Git cannot consume POSIX-shaped `/mnt/<drive>`
+worktree metadata, so one cross-boundary command can make every later Windows
+worktree operation fail.
+
+The creation path must fail closed when WSL resolves a primary checkout or
+`PD_WORKTREE_ROOT` through `/mnt/<drive>/`, and when Windows-native tooling
+receives that POSIX-shaped path. The worktree guard reports:
+
+* `wsl-windows-path-boundary` — blocking violation when the current checkout is
+  being accessed through that mount;
+* `wsl-windows-path-metadata` — non-blocking warning when a registered sibling
+  worktree's metadata already contains that shape.
 
 ---
 

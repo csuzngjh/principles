@@ -3,7 +3,7 @@
 PRI-634-C（2026-09-03）闭环验证沉淀的可复用测试资产。用途：反复验证
 **Experience → Pain → Diagnosis → Principle → Rule → Activation** 管道是否通畅，
 以及被治理 agent 的行为基线是否漂移。全套规划见
-`docs/superpowers/specs/2026-09-03-pipeline-closure-test-harness.md`。
+`docs/archive/superpowers/specs/2026-09-03-pipeline-closure-test-harness.md`。
 
 ## 目录
 

@@ -30,6 +30,28 @@ export const CODES = Object.freeze({
   CHECK_FAILED: 'CHECK_FAILED',
 });
 
+/**
+ * Render a CLI failure through the operator contract shared by the workspace
+ * tools: JSON mode emits exactly one machine-readable object on stdout; human
+ * mode writes the same diagnosis to stderr. Boundary errors carry their own
+ * nextAction from the authority that detected them.
+ */
+export function emitCliFailure({ json, prefix, error, defaultCode = CODES.CHECK_FAILED }) {
+  const boundary = error && error.code === 'WSL_WINDOWS_PATH_BOUNDARY';
+  const environment = boundary || (error && error.code === CODES.ENVIRONMENT_INVALID);
+  const code = environment ? CODES.ENVIRONMENT_INVALID : defaultCode;
+  const message = String((error && error.message) || error || 'unknown error');
+  const nextAction =
+    (error && error.nextAction) ||
+    'Inspect the error above, correct the local environment or input, then rerun the command.';
+  if (json) {
+    console.log(JSON.stringify({ ok: false, code, error: message, nextAction }, null, 2));
+  } else {
+    console.error('[' + prefix + '] FAIL (' + code + '): ' + message);
+    console.error('  next: ' + nextAction);
+  }
+}
+
 export const DEFAULT_REMOTE = 'origin';
 export const DEFAULT_BASE_BRANCH = 'main';
 

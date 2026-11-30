@@ -137,6 +137,27 @@ describe('buildPostInstallGuidance — restart semantics per host', () => {
     expect(openclaw?.verifyCommand).toBe('pd health --host openclaw --workspace "C:\\ws\\demo" --json');
   });
 
+  it('openclaw config skipped because openclaw.json does not exist: first start is required, never reported in effect', () => {
+    const guidance = buildPostInstallGuidance({
+      ...baseInput,
+      hostResults: [{
+        hostId: 'openclaw',
+        success: true,
+        configAction: 'skipped',
+        reason: 'openclaw.json does not exist yet — PD plugin entries will be registered when OpenClaw gateway first starts.',
+        nextAction: 'Start OpenClaw gateway (openclaw gateway start), then verify: openclaw plugin list',
+      }],
+    });
+    const openclaw = guidance.hosts.find((host) => host.hostId === 'openclaw');
+    expect(openclaw?.state).toBe('pending_first_start');
+    expect(openclaw?.restartRequired).toBe(true);
+    expect(openclaw?.restartHint).toContain('openclaw gateway start');
+    expect(openclaw?.nextAction).toContain('openclaw gateway start');
+    const rendered = formatPostInstallGuidanceLines(guidance, 'Post-install checklist:').join('\n');
+    expect(rendered).toContain('openclaw ... installed — first host start required');
+    expect(rendered).not.toContain('openclaw ... installed — in effect');
+  });
+
   it('openclaw with a gatewayNotice flips to restart-required with the manual start hint', () => {
     const guidance = buildPostInstallGuidance({
       ...baseInput,
