@@ -242,6 +242,27 @@ describe('run-once managed/dry-run behavior through the real action', () => {
     expect(result.stderr).toBe('');
   });
 
+  it('built CLI dry-run scheduler-quiet also stays silent and exits deterministically', () => {
+    const home = tempHome();
+    const ws = path.join(home, 'legacy-ws');
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    writeInstall(home, ws, 'legacy_owned');
+
+    const result = spawnSync(process.execPath, [
+      getBuiltPdCliPath(),
+      'service', 'run-once',
+      '--dry-run',
+      '--trigger', 'scheduler',
+      '--scheduler-quiet',
+      '--pd-home', home,
+    ], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
   it('built CLI scheduler-quiet persists structured lock refusal diagnostics without console output', () => {
     const home = tempHome();
     const ws = path.join(home, 'legacy-ws');

@@ -390,11 +390,12 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       emitRunOnceJson(args, output);
     } else {
       printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
-      if (result.statusWrite !== undefined && !result.statusWrite.ok) {
+      if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
         console.error(`  status write FAILED: ${result.statusWrite.reason}`);
       }
     }
     process.exitCode = 1;
+    exitSchedulerQuietProcess(args, 1);
     return;
   }
 
@@ -409,13 +410,14 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
         nextAction: result.nextAction,
       };
       emitRunOnceJson(args, output);
-    } else {
+    } else if (args.schedulerQuiet !== true) {
       console.log(`pd service run-once: already running (lock held).`);
       console.log(`  holder: ${result.holderBodyHash}`);
       console.log(`  next:   ${result.nextAction}`);
     }
     // Mutual exclusion worked as designed — a normal outcome (AC-08), not an error.
     process.exitCode = 0;
+    exitSchedulerQuietProcess(args, 0);
     return;
   }
 
@@ -441,12 +443,14 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       ...(result.statusWrite.ok ? { statusPath: result.statusWrite.path } : {}),
     };
     emitRunOnceJson(args, output, true);
-  } else {
+  } else if (args.schedulerQuiet !== true) {
     printHumanCompleted(result);
   }
   // P2-3: a completed run whose operational status could NOT be persisted
   // failed its real contract — the exit code must be non-zero, and the JSON
   // above already carries both the real outcome and the write failure
   // reason. No fake statusPath is emitted (the field is absent).
-  process.exitCode = result.statusWrite.ok ? 0 : 1;
+  const dryRunExitCode = result.statusWrite.ok ? 0 : 1;
+  process.exitCode = dryRunExitCode;
+  exitSchedulerQuietProcess(args, dryRunExitCode);
 }
