@@ -20,7 +20,7 @@
 
 - 24 个 golden fixture 的离线 envelope/schema/evidence 验证；
 - 真实 production provider / assembler / gate / RuleCode runtime 的离线 replay 边界；
-- unavailable history 时暂停 context-dependent RuleCode evaluation，并以可观测 warning/fault 记录；这不是 host block，实际执行仍是 neutral allow；在 history unavailable 路径不把 UNKNOWN 当 NO（但 OpenClaw dedupe collapse 仍登记 1 个已知生产限制）；
+- unavailable history 时暂停 history-dependent / generic context-v2 RuleCode evaluation（production 仅保留明确的 narrow designGate-only exception），并以可观测 warning/fault 记录；这不是 host block，实际执行仍是 neutral allow；在 history unavailable 路径不把 UNKNOWN 当 NO（但 OpenClaw dedupe collapse 仍登记 1 个已知生产限制）；
 - structured-path-only 的 same-target 正证据约束；
 - WorkBuddy 在严格身份与归因条件下的窄正控能力；
 - digest-sealed mutation/holdout drift detection；

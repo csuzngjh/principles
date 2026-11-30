@@ -326,7 +326,7 @@ Combined v1 formal holdout (not re-run under the remediated probe digest):
 | matchedOnInconclusive | 0 |
 | evaluationErrors | 0 |
 
-The original PRI-1313 overall FAIL remains historical truth: development sample `m-e2` was deterministically blocked under inconclusive identity evidence before remediation. The clean v1 confusion matrix never erased that semantic defect.
+The original PRI-1313 overall FAIL remains historical truth: development sample `m-e2` was deterministically blocked under inconclusive identity evidence before remediation. The clean v1 confusion matrix never erased that semantic defect. One immutable v1 generated artifact (`m-e3-ocl-evidence-window-truncation`) also carries an internal epistemic-label inconsistency (`assembledPriorReadOfTarget:"no"` and `epistemicPriorReadOfTarget:"no"` even though the spec rationale says the epistemic posture remains `unknown`); because that variant is rule-logic-isolated historical evidence, v1 must not be cited as evidence-layer epistemic correctness for that case.
 
 ### 12.3 Holdout v2 — narrow post-remediation regression slice
 
@@ -414,7 +414,7 @@ Existing adapter telemetry is insufficient as a denominator because early skips 
 
 ## 15. NOT MEASURED Items
 
-The following are explicitly **NOT MEASURED** in this task and must not be inferred from 24 fixtures:
+The following high-level items are explicitly **NOT MEASURED** in this task and must not be inferred from 24 fixtures. This section is a decision-point subset, not the complete register; the more detailed unmeasured/evidence-gap rows remain in `docs/reviews/PD-CAE-STAGE1A-COVERAGE-MATRIX.md`:
 
 - real unknown-outcome prevalence;
 - real verified-upgrade rate and lag;
