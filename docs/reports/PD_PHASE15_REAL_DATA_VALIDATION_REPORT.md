@@ -1,0 +1,159 @@
+# PD Phase 1.5 — Real Data Validation Report（PREFLIGHT_BLOCKED_WITH_EVIDENCE）
+
+**日期：** 2026-12-01  
+**工单：** PRI-1328  
+**执行者：** Zcode on `SK-20230410INTQ`  
+**状态：** `PREFLIGHT_BLOCKED_WITH_EVIDENCE` — 未执行 T1 采集、未执行 Admission Probe、未生成真实 Probe 派生产物、未完成 Gate 4/5/6。  
+**关键结论：** 这不是研究阴性结果，也不是数据不可分析结论；这是两个授权前安全/基线硬门在 Phase 0 触发的 fail-closed 停止。
+
+## 1. 执行环境与代码事实
+
+| 项 | 实测 |
+|---|---|
+| 机器 hostname | `SK-20230410INTQ` |
+| OS | Windows 10 Pro (`10.0.26100.1`) |
+| 执行 shell / runtime | Windows PowerShell 7.6.6 / Windows Node `v26.12.1` / Windows Git `2.40.0.windows.1` |
+| 代码 HEAD | `1830115b8cde1ab370ba6541e070b7be394eb253` (`origin/main`) |
+| 工作区 | `D:\Code\_worktrees\principles\PRI-1328-gate-4-6-real-data` |
+| worktree readiness | READY（L1/L2/L3 均通过，无 primary leakage） |
+| PR #2831 | MERGED，merge commit `c748a695d3ed8f3e1b3f9237f8a801b09b00880f`，为 `origin/main` ancestor |
+| PR #2854 | MERGED，merge commit `3d0034c4f28437813066cd72479a2596a6f7980b`，为 `origin/main` ancestor |
+
+本次使用的主要实现文件（位于上述 HEAD 的独立 worktree）：
+
+| 文件 | SHA-256 |
+|---|---|
+| `experiment/prompt-v2/scripts/snapshot-and-discover.mjs` | `74c02efaa6ebf3b9d421f8feac1a8e63c03a13212aacbb3266712404000b31bd` |
+| `scripts/dev/pd-lab/admission-probe.mjs` | `50743442df063b48bda13952971b56ece1553af93ec045616b697a94dbe21543` |
+| `scripts/dev/pd-lab/decision-revocations.json` | `055282a2a4d721043fa9d2d40de21719e141be636fc4379dec176e26063e1530` |
+
+撤回注册表存在且可读取，schema 为 `pd-lab-decision-revocations.v1`，当前 `entries=[]`。本次没有登记 D6-b/D3-b，也没有向注册表写入任何条目。
+
+## 2. Owner 授权边界核对
+
+Owner 授权评论：PRI-1328 comment `d09beef4-3535-43e3-9f54-a5f1e7be7147`（2026-12-01T08:17:01.993Z）。
+
+已确认的授权要点：
+
+- purpose 必须逐字为 `phase1-historical-dataset-audit`；
+- 唯一数据源 Workspace：`D:\.openclaw\workspace`；
+- 唯一分析数据集：`D:\Code\principles\artifacts\pri-1245-prompt-v2-fidelity-backup\prompt-v2-inventory\pain-dataset.full.json`；
+- 物理快照范围是整个 Workspace 的双 DB 与被引用 Blob，研究分析限 S01–S16；
+- 存储必须在当前 Windows PC 的加密、本地、非云同步 NTFS 卷上的独立 ACL 受限目录；
+- 如果无法确认本地磁盘加密或无法排除云同步，禁止执行数据采集；
+- 如果源 Workspace 不满足 PR #2854 后的数据库 baseline，必须 fail-closed，不得迁移、bootstrap、schema repair 或回填。
+
+## 3. 全保真数据集核验（结构元数据，不含正文）
+
+文件真实存在：
+
+`D:\Code\principles\artifacts\pri-1245-prompt-v2-fidelity-backup\prompt-v2-inventory\pain-dataset.full.json`
+
+| 项 | 实测 |
+|---|---|
+| 文件大小 | 1,090,717 bytes |
+| SHA-256 | `0db86954ab6c22474de64188142aed10df8479ab6c797634bb27ee54baec7d6b` |
+| frozenAt | `2026-11-15T02:45:25.423Z` |
+| 样本数 | 16 |
+| 样本 ID | `S01`–`S16` 精确匹配 |
+| 重复样本 ID | 无 |
+| 缺失/额外样本 | 无 |
+| S01 host_kind | `null`（保持 NULL） |
+| S08 host_kind | `null`（保持 NULL） |
+
+本次没有使用 `experiment/prompt-v2/dataset/pain-dataset.json` 脱敏公开版替代全保真数据集。除上述结构元数据外，没有提取、复制或外传原始正文。
+
+## 4. 硬性阻断 1：无法确认本地加密 NTFS 卷
+
+D: 卷事实：
+
+| 项 | 实测 |
+|---|---|
+| Drive | `D:` |
+| File system | NTFS |
+| Drive type | Fixed |
+| Health | Healthy |
+| 路径性质 | 非 OneDrive/云同步命名空间；候选受控目录可放在源 Workspace 与 Git 仓库之外 |
+
+但加密状态不能被确认：
+
+- `Get-BitLockerVolume -MountPoint D:` 返回访问拒绝/无关联 BitLocker 卷；
+- `Get-BitLockerVolume -MountPoint C:` 同样无法确认；
+- `manage-bde -status D:` / `manage-bde -status C:` 返回 “required resource was denied / Check that you have administrative rights”；
+- 当前进程为 Medium Integrity，`BUILTIN\Administrators` 对当前 token 是 deny-only；
+- `cipher /c D:\` 显示 `New files added to this directory will not be encrypted`。
+
+因此不能满足“加密、本地、非云同步 NTFS 卷”的正向证明。Owner 授权明确要求无法确认时禁止采集。本任务没有创建受控原始快照目录，也没有采集任何数据库或 Blob 副本。
+
+## 5. 硬性阻断 2：源 Workspace 数据库 baseline 不满足 PR #2854
+
+使用 SQLite `immutable=1` 只读方式仅读取 schema/metadata；未执行迁移、修复、bootstrap、写入或回填。
+
+| 数据库 | 实测 schema_version | 要求 baseline | integrity_check | 判定 |
+|---|---:|---:|---|---|
+| `D:\.openclaw\workspace\.pd\state.db` | `003` | `004` | `ok` | **FAIL-CLOSED** |
+| `D:\.openclaw\workspace\.state\trajectory.db` | `2` | `3` | `ok` | **FAIL-CLOSED** |
+
+只读结构计数（仅用于基线核验，不是 Probe 结果）：
+
+| 数据库 | 结构事实 |
+|---|---|
+| state.db | 24 tables / 80 schema objects；`tasks=1535`, `runs=2342`, `artifacts=83`, `approvals=63` |
+| trajectory.db | 24 tables / 50 schema objects；`sessions=882`, `pain_events=107`, `user_turns=1268`, `assistant_turns=4591`, `tool_calls=22798`；无 `environment_snapshots` 表 |
+
+补充观察：预检期间 `state.db` 文件时间戳继续变化，提示源 Workspace 可能有活动写入者；即使没有前两个阻断，也必须依赖 producer 的一致性窗口验证，不能把文件存在当作一致性证明。
+
+## 6. 未执行事项与 Gate 状态
+
+由于上述任一硬门都足以禁止采集，本次未执行以下动作：
+
+1. 未登记 D6-b / D3-b 决策文件；
+2. 未生成 per-case authorization 文件；
+3. 未运行 `snapshot-and-discover.mjs`；
+4. 未创建或复制 `state.db` / `trajectory.db` / Blob 快照；
+5. 未运行 `admission-probe.mjs`；
+6. 未生成 `PROBE_EXECUTION` provenance 的 Inventory / Source Groups / Remediation Queue / Quality Summary；
+7. 未读取 Turn 正文或 Blob 内容；
+8. 未生成新的 Expectation Owner Review 原始证据卡；
+9. 未进行最终 Probe 或 Gate 6 验收。
+
+| Gate | 状态 | 原因 |
+|---|---|---|
+| Gate 4 Blob-aware T1 | `BLOCKED_WITH_EVIDENCE` | 加密卷不可证 + schema baseline 不满足 |
+| Gate 5 Real Probe | `NOT_RUN` | Gate 4 前置失败；无合规快照 |
+| Gate 6 Expectation Review | `NOT_RUN` | 不读取原始 Turn/Blob；Owner 语义裁决材料未生成 |
+
+## 7. 可以得出的结论与不能得出的结论
+
+可以得出：
+
+- 指定全保真数据集文件存在，digest 可复算，样本集合精确为 S01–S16，S01/S08 host_kind 仍为 NULL；
+- 当前 `origin/main` 已包含 PR #2831 与 PR #2854；
+- 当前源 Workspace 不满足 clean-slate baseline：state.db `003`、trajectory.db `2`；
+- 当前执行环境无法正向证明本地卷加密；
+- 本次没有任何生产数据库写入、迁移、修复、回填或原始正文外传。
+
+不能得出：
+
+- 不能得出历史数据完整、可分析或可准入；
+- 不能得出 PIPELINE_REPLAY / EXPECTATION_LABELING / BEHAVIOR_BRANCH 的任何真实 READY/BLOCKED 分布；
+- 不能得出 Expectation 是同期显式、事后澄清还是研究推断；
+- 不能得出 PD 能改善 Agent 行为，更不能得出原则长期有效性的因果证据；
+- 不能把本报告描述成一次已执行的真实 Probe。
+
+## 8. 原始数据删除/保留记录
+
+- 本次未创建原始快照或派生 raw-text 材料，因此没有需要删除的受控原始副本；
+- 原冻结归档 `D:\Code\principles\artifacts\pri-1245-prompt-v2-fidelity-backup\` 未修改、未删除；
+- 源 Workspace `D:\.openclaw\workspace` 未修改；
+- 没有网络上传、外部模型/API 调用、MCP 传输、云同步写入或 Git 明文正文写入。
+
+## 9. 解除阻塞所需的下一步（不是本任务擅自执行的范围）
+
+1. 由 Owner/机器管理员提供可验证的本地加密证据（例如在 elevated shell 中确认 BitLocker/等效卷加密状态），或指定一个已满足该条件的加密 NTFS 卷；否则仍不得采集。
+2. 对 `D:\.openclaw\workspace` 的 state.db/trajectory.db 基线差异进行独立处置。该处置必须走明确批准的 Workspace 初始化/恢复流程；PRI-1328 明确禁止在本任务中迁移、bootstrap、schema repair 或回填。
+3. 两项前置条件均解除后，才能在同一授权边界内登记 D6-b/D3-b、执行一次性 Blob-aware T1 snapshot，并继续 initial Probe、Owner Expectation Review、final Probe 与 Gate 4–6 验收。
+
+## 10. Error Experience / Task Risk Contract
+
+Pass 1 `npm run error:context` 触发：`EP-10 — HIGH`（path signal: `scripts/dev`）。EP-10 的主要证据要求是 worktree 删除/清理安全。本任务没有删除任何 Git-registered worktree、unknown residue 或用户文件；数据采集在清理前即 fail-closed。因此 EP-10 的删除安全要求没有可适用动作。相关工作区 lease 与输出均保留，未做任何未知状态清理。
