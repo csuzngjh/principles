@@ -65,10 +65,10 @@ function validateSuggestedTarget(value: unknown): RuleBindingSuggestedTargetView
     || !stringOrNull(value.recommendationRef)
     || !stringOrNull(value.targetCandidateId)
     || typeof value.ambiguityWarning !== 'boolean') return 'invalid';
-  if (value.status === 'proposed' && (value.principleId === null || value.principleId.trim() === '' || value.ambiguityWarning)) {
+  if (value.status === 'proposed' && (value.reason !== 'canonical_identity_proposed' || value.principleId === null || value.principleId.trim() === '' || value.ambiguityWarning)) {
     return 'invalid';
   }
-  if (value.status === 'unresolved' && value.principleId !== null) {
+  if (value.status === 'unresolved' && (value.principleId !== null || value.principleText !== null || value.targetCandidateId !== null)) {
     return 'invalid';
   }
   return {

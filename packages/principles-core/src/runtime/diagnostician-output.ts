@@ -209,7 +209,7 @@ export type DiagnosticianOutputV2 = Static<typeof DiagnosticianOutputV2Schema>;
  * MUST go through `readDiagnosticianOutputFromEnvelope` instead of checking
  * persisted artifact JSON against the schema directly.
  */
-export const DIAGNOSTICIAN_ENVELOPE_KEYS = ['trustedContextReceipt', 'associationValidation', 'intentSnapshot'] as const;
+export const DIAGNOSTICIAN_ENVELOPE_KEYS = ['trustedContextReceipt', 'associationValidation', 'intentSnapshot', 'evidenceVisibility'] as const;
 
 /**
  * Read a persisted diagnostician payload as a validated DiagnosticianOutputV2.

@@ -72,6 +72,12 @@ interface PhilosopherContext {
    */
   readonly diagnosisArtifactId?: string;
   readonly diagnosisArtifact?: string;
+  /**
+   * Non-null when a succeeded diagnostic dependency existed on the dreamer
+   * chain, yet its persisted artifact was missing/purged — authorization of
+   * upstream source evidence cannot be verified (fail closed before startRun).
+   */
+  readonly diagnosisAuthorizationUnverifiableReason?: string;
 }
 
 // ── Result Types (backward-compatible exports) ───────────────────────────────
@@ -215,16 +221,18 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
         // rejects that edge), so this resolves the existing chain instead of
         // adding a dependency at every seeding entry point.
         const diagnosis = await this.resolveDiagnosisArtifact(firstArtifact.sourceTaskId, taskId);
-        const contextRefs = diagnosis === null
+        const contextRefs = diagnosis.status !== 'ok'
           ? [artifactRef]
           : [artifactRef, diagnosis.artifactId];
         return {
           contextHash: BasePeerRunner.hashContextRefs(contextRefs),
           dreamerArtifact: firstArtifact.contentJson,
           sourceDreamerArtifactId: firstArtifact.artifactId,
-          ...(diagnosis !== null
+          ...(diagnosis.status === 'ok'
             ? { diagnosisArtifactId: diagnosis.artifactId, diagnosisArtifact: diagnosis.contentJson }
-            : {}),
+            : diagnosis.status === 'purged_or_missing'
+              ? { diagnosisAuthorizationUnverifiableReason: diagnosis.reason }
+              : {}),
         };
       }
     }
@@ -240,7 +248,11 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
   private async resolveDiagnosisArtifact(
     dreamerTaskId: string,
     taskId: string,
-  ): Promise<{ readonly artifactId: string; readonly contentJson: string } | null> {
+  ): Promise<
+    | { readonly status: 'ok'; readonly artifactId: string; readonly contentJson: string }
+    | { readonly status: 'purged_or_missing'; readonly reason: string }
+    | { readonly status: 'no_stage' }
+  > {
     const dreamerTask = await this.lookupFormationTask(dreamerTaskId);
     if (!dreamerTask) {
       this.emitEvent('diagnosis_unavailable', taskId, {
@@ -248,7 +260,7 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
         dreamerTaskId,
         nextAction: 'Inspect the dreamer lineage; the Philosopher ran without the Stage A strategic basis.',
       });
-      return null;
+      return { status: 'no_stage' };
     }
     const diagnosisDep = await resolveDiagnosisDependency(dreamerTask, (id) => this.lookupFormationTask(id));
     if (!diagnosisDep) {
@@ -257,7 +269,7 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
         dreamerTaskId,
         nextAction: 'Inspect the seeded chain; the Philosopher ran without the Stage A strategic basis.',
       });
-      return null;
+      return { status: 'no_stage' };
     }
     const artifacts = await this.artifactStore.listBySourceTaskId(diagnosisDep.taskId);
     const [artifact] = artifacts;
@@ -268,9 +280,12 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
         diagnosisStage: diagnosisDep.taskKind,
         nextAction: 'Repair the diagnosis artifact and re-run the Philosopher; no strategic basis was available.',
       });
-      return null;
+      return {
+        status: 'purged_or_missing',
+        reason: `diagnosis artifact for succeeded stage ${diagnosisDep.taskKind} (${diagnosisDep.taskId}) is missing or purged`,
+      };
     }
-    return { artifactId: artifact.artifactId, contentJson: artifact.contentJson };
+    return { status: 'ok', artifactId: artifact.artifactId, contentJson: artifact.contentJson };
   }
 
   /** Narrow task view for diagnosis resolution (phase identity lives on the task row). */
@@ -287,6 +302,13 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
   async invokeRuntime(taskId: string, context: PhilosopherContext): Promise<RunHandle> {
     const {coreGrounding, outputLanguage} = this.resolvedOptions;
 
+    if (context.diagnosisAuthorizationUnverifiableReason !== undefined) {
+      throw new PDRuntimeError(
+        'input_invalid',
+        `source_authorization_unverifiable: ${context.diagnosisAuthorizationUnverifiableReason}; Philosopher model input for task ${taskId} is blocked.`,
+      );
+    }
+
     let parsedDreamerArtifact: unknown;
     try {
       parsedDreamerArtifact = JSON.parse(context.dreamerArtifact);
@@ -299,7 +321,12 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       try {
         parsedDiagnosisArtifact = JSON.parse(context.diagnosisArtifact);
       } catch {
-        parsedDiagnosisArtifact = context.diagnosisArtifact;
+        // Fail closed: raw unparseable diagnosis JSON cannot be checked by
+        // assertArtifactEvidenceAuthorized and must not reach the LLM.
+        throw new PDRuntimeError(
+          'input_invalid',
+          `source_authorization_unverifiable: diagnosis artifact ${context.diagnosisArtifactId ?? 'unknown'} contains unparseable JSON; Philosopher model input for task ${taskId} is blocked.`,
+        );
       }
       // P1-2: with `intent_engineering` off the strategic half of Stage A's
       // artifact must not reach the Philosopher prompt; root cause / evidence /

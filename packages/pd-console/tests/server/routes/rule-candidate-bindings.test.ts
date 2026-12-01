@@ -449,5 +449,64 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     });
     expect(overrideRes.status).toBe(200);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]?.revisions[0]?.principleId).toBe(OTHER_PID);
+
+    // Scenario E (P2-3): once bound, GET /review short-circuits suggestedTarget to null.
+    const boundReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
+    expect(boundReview.suggestedTarget).toBeNull();
+
+    // Scenario F (P0-A): unexposed canonical_principle in trustedContextReceipt MUST NOT pre-fill!
+    const unexposedCandidates = await seedShadowScenario({
+      taskId: 'diag-router-shadow-unexposed', runId: 'run-shadow-unexposed', output: uniqueOut,
+      exposedPrinciples: [], // PID was NOT exposed at diagnosis time!
+      evidenceRefs: ['trace:1'],
+    });
+    const unexposedRule = unexposedCandidates.find(c => c.rawRecommendationKind === 'rule')!;
+    const unexposedReview = data(await (await fetch(`${collectionBase}/${unexposedRule.candidateId}/review`)).json());
+    expect(unexposedReview.suggestedTarget).toMatchObject({
+      mode: 'shadow',
+      source: 'source_declared_relation',
+      authorizesGeneration: false,
+      status: 'unresolved',
+      reason: 'principle_not_in_context',
+      principleId: null,
+      ambiguityWarning: true,
+    });
+
+    // Scenario G (P1-5): status-active principle lacking derivedFromPainIds (ineligible binding target) MUST downgrade to unresolved target_ineligible.
+    const UNBINDABLE_PID = '77777777-8888-4888-8888-888888888888';
+    addPrincipleToLedger(join(workspaceDir, '.state'), { id: UNBINDABLE_PID, version: 1, text: 'Legacy unbindable principle.', triggerPattern: 'write', action: 'check', status: 'active', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
+    const unbindableOut: DiagnosticianOutputV2 = {
+      ...uniqueOut,
+      diagnosisId: 'diag-shadow-unbindable',
+      violatedPrinciples: [{ principleId: UNBINDABLE_PID, rationale: 'Referenced legacy principle' }],
+      recommendations: [
+        {
+          kind: 'rule', recommendationRef: 'rule-1', description: 'Enforce legacy principle.',
+          triggerPattern: 'write_file', action: 'block',
+          principleAssociation: {
+            status: 'linked', relation: 'implements',
+            target: { type: 'canonical_principle', principleId: UNBINDABLE_PID },
+            rationale: 'Points to a legacy principle excluded by eligibleBindingTarget.',
+            evidenceRefs: ['trace:1'],
+          },
+        },
+      ],
+    };
+    const unbindableCandidates = await seedShadowScenario({
+      taskId: 'diag-router-shadow-unbindable', runId: 'run-shadow-unbindable', output: unbindableOut,
+      exposedPrinciples: [{ principleId: UNBINDABLE_PID, status: 'active', version: 1, text: 'Legacy unbindable principle.' }],
+      evidenceRefs: ['trace:1'],
+    });
+    const unbindableRule = unbindableCandidates.find(c => c.rawRecommendationKind === 'rule')!;
+    const unbindableReview = data(await (await fetch(`${collectionBase}/${unbindableRule.candidateId}/review`)).json());
+    expect(unbindableReview.suggestedTarget).toMatchObject({
+      mode: 'shadow',
+      source: 'source_declared_relation',
+      authorizesGeneration: false,
+      status: 'unresolved',
+      reason: 'target_ineligible',
+      principleId: null,
+      ambiguityWarning: true,
+    });
   });
 });

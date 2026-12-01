@@ -96,6 +96,7 @@ export function boundCorrectionEvidenceText(
 export interface PainEvidenceEntry {
   sourceRef: string;
   note: string;
+  capturedAt?: string;
 }
 
 /**

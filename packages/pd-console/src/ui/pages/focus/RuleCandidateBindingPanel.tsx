@@ -111,13 +111,15 @@ export function canOfferSourceCorrection(item: Pick<RuleBindingQueueItem, 'bindi
 /**
  * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 2 (PRI-1146):
  * Derive the initial form radio selection from the read-only shadow association
- * suggestion. Prefills ONLY on a unique, unambiguous `proposed` hit whose
- * `principleId` appears in `review.eligibleTargets` while `authorizesGeneration`
- * is `false` and the candidate is not already bound. Never prefills on
- * ambiguous/dangling/unresolved suggestions, and never triggers any write.
+ * suggestion. Prefills ONLY on a fresh, never-bound/never-revoked review with a
+ * unique, unambiguous `proposed` hit whose `principleId` appears in
+ * `review.eligibleTargets` while `authorizesGeneration` is `false`. Never
+ * prefills after revocation (prevents one-click re-binding of a revoked target),
+ * never prefills on ambiguous/dangling/unresolved suggestions, and never triggers
+ * any write.
  */
 export function deriveInitialSelectedTargetId(review: Pick<RuleBindingReviewView, 'currentBinding' | 'suggestedTarget' | 'eligibleTargets'>): string {
-  if (review.currentBinding?.action === 'bind') return '';
+  if (review.currentBinding?.action === 'bind' || review.currentBinding?.action === 'revoke') return '';
   const suggestion = review.suggestedTarget;
   if (!suggestion || suggestion.status !== 'proposed' || suggestion.authorizesGeneration !== false || suggestion.ambiguityWarning) {
     return '';
@@ -125,6 +127,21 @@ export function deriveInitialSelectedTargetId(review: Pick<RuleBindingReviewView
   if (!suggestion.principleId) return '';
   return review.eligibleTargets.some(target => target.principleId === suggestion.principleId)
     ? suggestion.principleId
+    : '';
+}
+
+/**
+ * Preserve an Owner's manual target choice across search reloads when that
+ * selection is still visible in the filtered targets; never snap back to the
+ * read-only suggestion after the Owner explicitly chose another principle.
+ */
+export function resolveSelectedTargetAfterSearch(
+  previousSelectedId: string,
+  review: Pick<RuleBindingReviewView, 'eligibleTargets'>,
+): string {
+  if (!previousSelectedId) return '';
+  return review.eligibleTargets.some(target => target.principleId === previousSelectedId)
+    ? previousSelectedId
     : '';
 }
 
@@ -207,18 +224,20 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
     else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
   }); return () => { active = false; }; }, [t]);
 
-  async function load(candidateId: string, query = '') {
+  async function load(candidateId: string, query = '', options: { preserveSelection?: boolean } = {}) {
     setBusy(true); setError('');
     const result = await fetchRuleBindingReview(candidateId, query);
     if (result.success) {
       setReview(result.data);
       setOpenCandidateId(candidateId);
-      setSelectedId(deriveInitialSelectedTargetId(result.data));
+      setSelectedId(current => options.preserveSelection
+        ? resolveSelectedTargetAfterSearch(current, result.data)
+        : deriveInitialSelectedTargetId(result.data));
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
     setBusy(false);
   }
   useEffect(() => { if (candidateId) void load(candidateId); }, [candidateId]);
-  function closeReview() { setOpenCandidateId(''); setReview(null); setSearch(''); setReason(''); }
+  function closeReview() { setOpenCandidateId(''); setReview(null); setSearch(''); setSelectedId(''); setReason(''); }
   async function refreshQueue() {
     const result = await fetchRuleBindingQueue();
     if (result.success) { setQueue(result.data); onChanged?.(); }
@@ -236,6 +255,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
     if (result.success) {
       setMessage(action === 'revoke' ? t('pages.focus.ruleBinding.revoked')
         : result.data.revisionStatus === 'refused' ? t('pages.focus.ruleBinding.resumeFailed') : t('pages.focus.ruleBinding.bound'));
+      setReason('');
       await load(review.candidateId, search);
       await refreshQueue();
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
@@ -398,41 +418,54 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
               </p>}
               {review.generation?.stage === 'in_progress' && <p className="mt-3 text-caption text-ink-3">{t('pages.focus.ruleBinding.nextBoundGenerating')}</p>}
             </>}
-            {!bound && <>
-              {review.suggestedTarget?.status === 'proposed' && <div className="mt-3 rounded border border-gov/40 bg-surface/60 px-3 py-2 text-caption leading-relaxed" data-testid="rule-binding-suggested-target">
+            {!bound && (() => {
+              const suggested = review.suggestedTarget;
+              const suggestedInList = Boolean(
+                suggested?.status === 'proposed' && suggested.principleId
+                && review.eligibleTargets.some(target => target.principleId === suggested.principleId),
+              );
+              const suggestedTitle = suggested?.principleText
+                ? splitReadingTitleBody(suggested.principleText).title
+                : (suggested?.principleId
+                    ? (review.eligibleTargets.find(target => target.principleId === suggested.principleId)?.text ?? suggested.principleId)
+                    : null);
+              return <>
+              {suggested?.status === 'proposed' && <div className="mt-3 rounded border border-gov/40 bg-surface/60 px-3 py-2 text-caption leading-relaxed" data-testid="rule-binding-suggested-target">
                 <div className="font-medium text-ink">
                   {t('pages.focus.ruleBinding.suggestedTargetTitle')}
                   {' · '}
-                  <span className="font-mono text-gov">{review.suggestedTarget.status}</span>
+                  <span className="font-mono text-gov">{t('pages.focus.ruleBinding.suggestedStatusProposed')}</span>
                 </div>
                 <p className="mt-1 text-ink-3">{t('pages.focus.ruleBinding.suggestedTargetReadonlyNote')}</p>
-                {review.suggestedTarget.principleText && <p className="mt-1 text-ink-2">{splitReadingTitleBody(review.suggestedTarget.principleText).title}</p>}
+                {suggestedTitle && <p className="mt-1 text-ink-2">{suggestedTitle}</p>}
+                {!suggestedInList && <p className="mt-1 text-amber" data-testid="rule-binding-suggested-not-in-list">
+                  {t('pages.focus.ruleBinding.suggestedTargetNotInList')}
+                </p>}
               </div>}
-              {review.suggestedTarget?.status === 'unresolved' && <div className={`mt-3 rounded border px-3 py-2 text-caption leading-relaxed ${review.suggestedTarget.ambiguityWarning ? 'border-amber/60 text-amber' : 'border-line text-ink-3'}`} data-testid="rule-binding-suggested-target-warning" role={review.suggestedTarget.ambiguityWarning ? 'alert' : undefined}>
+              {suggested?.status === 'unresolved' && <div className={`mt-3 rounded border px-3 py-2 text-caption leading-relaxed ${suggested.ambiguityWarning ? 'border-amber/60 text-amber' : 'border-line text-ink-3'}`} data-testid="rule-binding-suggested-target-warning" role={suggested.ambiguityWarning ? 'alert' : undefined}>
                 <div className="font-medium">
-                  {review.suggestedTarget.ambiguityWarning
+                  {suggested.ambiguityWarning
                     ? t('pages.focus.ruleBinding.suggestedTargetAmbiguityTitle')
                     : t('pages.focus.ruleBinding.suggestedTargetUnresolvedTitle')}
                   {' · '}
-                  <span className="font-mono">{review.suggestedTarget.status}</span>
+                  <span className="font-mono">{t('pages.focus.ruleBinding.suggestedStatusUnresolved')}</span>
                 </div>
                 <p className="mt-1">
                   {t('pages.focus.ruleBinding.suggestedTargetUnresolvedReason', {
-                    reason: codeText(t, 'pages.focus.ruleBinding.suggestionReason', review.suggestedTarget.reason),
+                    reason: codeText(t, 'pages.focus.ruleBinding.suggestionReason', suggested.reason),
                   })}
                 </p>
-                {review.suggestedTarget.nextAction && <p className="mt-0.5 text-ink-3">{review.suggestedTarget.nextAction}</p>}
               </div>}
               <p className="mt-3 text-sm text-ink-3">{t('pages.focus.ruleBinding.chooseTarget')}</p>
-              <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void load(review.candidateId, search); }}>
+              <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void load(review.candidateId, search, { preserveSelection: true }); }}>
                 <input value={search} onChange={event => setSearch(event.target.value)} maxLength={200} aria-label={t('pages.focus.ruleBinding.search')} className="border border-line p-2 text-sm" />
                 <button disabled={busy} type="submit">{t('pages.focus.ruleBinding.search')}</button>
               </form>
               {review.eligibleTargets.length === 0 && <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.noTarget')} <Link to="/principles" className="underline">{t('pages.focus.ruleBinding.formation')}</Link></p>}
               {review.eligibleTargets.map(target => {
-                const isSuggested = review.suggestedTarget?.status === 'proposed' && review.suggestedTarget.principleId === target.principleId;
+                const isSuggested = suggested?.status === 'proposed' && suggested.principleId === target.principleId;
                 return <label key={target.principleId} className={`my-3 block border p-3 text-sm ${isSuggested ? 'border-gov/60 bg-surface/40' : 'border-line'}`}>
-                  <input type="radio" name="binding-target" value={target.principleId} checked={selectedId === target.principleId} onChange={() => setSelectedId(target.principleId)} />
+                  <input type="radio" name={`binding-target-${review.candidateId}`} value={target.principleId} checked={selectedId === target.principleId} onChange={() => setSelectedId(target.principleId)} />
                   <span className="ml-2">{t(`principles.status${target.status[0]?.toUpperCase()}${target.status.slice(1)}`, { defaultValue: target.status })} · {t('pages.focus.ruleBinding.version')} {target.version}</span>
                   {isSuggested && <span className="ml-2 inline-flex items-center rounded-[2px] border border-gov/40 px-1.5 py-0.5 font-mono text-eyebrow text-gov" data-testid="rule-binding-suggested-badge">{t('pages.focus.ruleBinding.suggestedTargetBadge')}</span>}
                   <p className="mt-2 whitespace-pre-wrap">{target.text}</p>
@@ -440,7 +473,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
               })}
               <p className="mt-3 text-sm text-ink-3">{review.resumeNotice}</p>
               <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.declaration')}</p>
-            </>}
+            </>; })()}
             <label className="mt-3 block text-sm">{t('pages.focus.ruleBinding.reason')}<textarea className="mt-1 block w-full border border-line p-2" maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} /></label>
             <div className="mt-3 flex gap-2 flex-wrap">
               {!bound && <button type="button" className="rounded border border-gov px-3 py-2 text-sm disabled:opacity-50" disabled={busy || !reason.trim() || !selectedId} onClick={() => void decide('bind')}>

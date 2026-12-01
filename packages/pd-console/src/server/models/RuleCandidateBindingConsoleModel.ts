@@ -16,15 +16,17 @@ import type {
 } from '../../shared/rule-candidate-binding-contract.js';
 import { ActivationsConsoleModel } from './ActivationsConsoleModel.js';
 
-/** Shadow resolution failure reasons that indicate an ambiguous, conflicting, stale, or dangling target reference. */
-const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set([
+/** Shadow resolution failure reasons that indicate an ambiguous, conflicting, stale, corrupt, or dangling target reference. */
+export const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set([
   'ambiguous',
   'ambiguous_target',
   'conflicting_authorities',
   'target_missing',
   'target_ineligible',
   'candidate_mapping_invalid',
+  'candidate_material_invalid',
   'recommendation_target_invalid',
+  'source_relation_invalid',
   'source_relation_stale',
   'related_candidate_unresolved',
   'principle_not_in_context',
@@ -32,6 +34,11 @@ const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set([
   'duplicate_recommendation_ref',
   'run_output_content_mismatch',
   'run_output_recommendation_ref_mismatch',
+  'context_receipt_invalid',
+  'context_receipt_lineage_mismatch',
+  'run_lineage_mismatch',
+  'artifact_output_invalid',
+  'run_output_invalid',
 ]);
 
 function parseJsonSafe(raw: string): unknown {
@@ -363,55 +370,108 @@ export class RuleCandidateBindingConsoleModel {
       const boundPrinciple = isBound && currentBinding
         ? boundPrincipleView(ledgerState, { candidateId, principleId: currentBinding.principleId, revision: currentBinding.revision })
         : null;
-      const candidateTaskId = stringField(material.candidate, 'taskId');
-      const candidateArtifactId = stringField(material.candidate, 'artifactId');
-      const candidateRunId = stringField(material.candidate, 'sourceRunId');
-      const siblingCandidates = candidateTaskId
-        ? (await stateManager.getCandidatesByTaskId(candidateTaskId)).filter(c => c.artifactId === candidateArtifactId)
-        : [];
-      const shadow = ledger.resolveRuleCandidateShadowAssociation({
-        candidateId,
-        artifactId: candidateArtifactId,
-        taskId: candidateTaskId,
-        runId: candidateRunId,
-        envelope: parseJsonSafe(stringField(material.artifact, 'contentJson')),
-        runOutput: parseJsonSafe(stringField(material.run, 'outputPayload')),
-        candidates: siblingCandidates.map(c => ({
-          candidateId: c.candidateId,
-          artifactId: c.artifactId,
-          recommendationKind: c.rawRecommendationKind,
-          sourceRecommendationJson: c.sourceRecommendationJson,
-        })),
-      });
-      const suggestedTarget: RuleBindingSuggestedTargetView = shadow.status === 'proposed'
-        ? {
-          mode: 'shadow',
-          source: 'source_declared_relation',
-          authorizesGeneration: false,
-          status: 'proposed',
-          reason: shadow.reason,
-          nextAction: null,
-          principleId: shadow.principleId,
-          principleText: ledgerState.availability.status !== 'unreadable' && Object.hasOwn(ledgerState.ledger.tree.principles, shadow.principleId)
-            ? (ledgerState.ledger.tree.principles[shadow.principleId]?.text ?? null)
-            : null,
-          recommendationRef: shadow.recommendationRef,
-          targetCandidateId: shadow.targetCandidateId ?? null,
-          ambiguityWarning: false,
+      let eligibleTargets = result.eligibleTargets.map(({ principle, reviewedPrincipleDigest }) => ({
+        principleId: principle.id, text: principle.text, status: principle.status, version: principle.version, digest: reviewedPrincipleDigest,
+      }));
+      // P2-3: already-bound reviews (including pruned historical material for
+      // revocation reachability) do not need shadow suggestions — short-circuit
+      // to null without extra SQLite/ledger reads.
+      let suggestedTarget: RuleBindingSuggestedTargetView | null = null;
+      if (!isBound) {
+        const candidateTaskId = stringField(material.candidate, 'taskId');
+        const candidateArtifactId = stringField(material.candidate, 'artifactId');
+        const candidateRunId = stringField(material.candidate, 'sourceRunId');
+        const rawSiblings = candidateTaskId
+          ? (await stateManager.getCandidatesByTaskId(candidateTaskId)).filter(c => c.artifactId === candidateArtifactId)
+          : [];
+        // NIT: dedupe join rows by canonical candidateId while keeping distinct
+        // candidateIds intact so duplicate-candidate corruption still fails loud.
+        const siblingMap = new Map(rawSiblings.map(c => [c.candidateId, c]));
+        const siblingCandidates = [...siblingMap.values()];
+        const shadow = ledger.resolveRuleCandidateShadowAssociation({
+          candidateId,
+          artifactId: candidateArtifactId,
+          taskId: candidateTaskId,
+          runId: candidateRunId,
+          envelope: parseJsonSafe(stringField(material.artifact, 'contentJson')),
+          runOutput: parseJsonSafe(stringField(material.run, 'outputPayload')),
+          candidates: siblingCandidates.map(c => ({
+            candidateId: c.candidateId,
+            artifactId: c.artifactId,
+            recommendationKind: c.rawRecommendationKind,
+            sourceRecommendationJson: c.sourceRecommendationJson,
+          })),
+        });
+        if (shadow.status === 'proposed') {
+          // P1-1 + P1-3: verify the shadow-proposed principle satisfies the
+          // authoritative `eligibleBindingTarget` rule (e.g. derivedFromPainIds
+          // provenance), and when unfiltered (`search === ''`) ensure a valid
+          // target truncated past the 20-item cap is included in eligibleTargets.
+          let inEligible = eligibleTargets.some(t => t.principleId === shadow.principleId);
+          let bindableTarget = inEligible;
+          if (!inEligible) {
+            const probe = await ledger.createRuleCandidateBindingReview(candidateId, { search: shadow.principleId, limit: 20 });
+            const matched = probe.ok
+              ? probe.eligibleTargets.find(({ principle }) => principle.id === shadow.principleId)
+              : undefined;
+            if (matched) {
+              bindableTarget = true;
+              if (search.trim() === '') {
+                const targetView = {
+                  principleId: matched.principle.id,
+                  text: matched.principle.text,
+                  status: matched.principle.status,
+                  version: matched.principle.version,
+                  digest: matched.reviewedPrincipleDigest,
+                };
+                eligibleTargets = [targetView, ...eligibleTargets.slice(0, 19)];
+                inEligible = true;
+              }
+            }
+          }
+          suggestedTarget = bindableTarget
+            ? {
+              mode: 'shadow',
+              source: 'source_declared_relation',
+              authorizesGeneration: false,
+              status: 'proposed',
+              reason: shadow.reason,
+              nextAction: null,
+              principleId: shadow.principleId,
+              principleText: shadow.principleText,
+              recommendationRef: shadow.recommendationRef,
+              targetCandidateId: shadow.targetCandidateId ?? null,
+              ambiguityWarning: false,
+            }
+            : {
+              mode: 'shadow',
+              source: 'source_declared_relation',
+              authorizesGeneration: false,
+              status: 'unresolved',
+              reason: 'target_ineligible',
+              nextAction: 'The declared principle does not satisfy binding target eligibility; select an eligible target manually.',
+              principleId: null,
+              principleText: null,
+              recommendationRef: shadow.recommendationRef,
+              targetCandidateId: null,
+              ambiguityWarning: true,
+            };
+        } else {
+          suggestedTarget = {
+            mode: 'shadow',
+            source: 'source_declared_relation',
+            authorizesGeneration: false,
+            status: 'unresolved',
+            reason: shadow.reason,
+            nextAction: shadow.nextAction,
+            principleId: null,
+            principleText: null,
+            recommendationRef: shadow.recommendationRef ?? null,
+            targetCandidateId: null,
+            ambiguityWarning: SHADOW_AMBIGUITY_OR_DANGLING_REASONS.has(shadow.reason),
+          };
         }
-        : {
-          mode: 'shadow',
-          source: 'source_declared_relation',
-          authorizesGeneration: false,
-          status: 'unresolved',
-          reason: shadow.reason,
-          nextAction: shadow.nextAction,
-          principleId: null,
-          principleText: null,
-          recommendationRef: shadow.recommendationRef ?? null,
-          targetCandidateId: null,
-          ambiguityWarning: SHADOW_AMBIGUITY_OR_DANGLING_REASONS.has(shadow.reason),
-        };
+      }
       const chainContext = buildChainContext(await stateManager.listTasks());
       const generation = isBound ? deriveGeneration(candidateId, chainContext) : null;
       const resume = isBound ? await deriveResume(stateManager, candidateId) : null;
@@ -426,9 +486,7 @@ export class RuleCandidateBindingConsoleModel {
         currentRevision: result.currentRevision,
         currentBinding,
         boundPrinciple,
-        eligibleTargets: result.eligibleTargets.map(({ principle, reviewedPrincipleDigest }) => ({
-          principleId: principle.id, text: principle.text, status: principle.status, version: principle.version, digest: reviewedPrincipleDigest,
-        })),
+        eligibleTargets,
         suggestedTarget,
         generation,
         resume,

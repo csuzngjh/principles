@@ -297,6 +297,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // (e.g. a diagnostic task's own empty system/assistant stubs) must not
     // starve the diagnosis of the session's original turns.
     const historyHasUsableText = conversationEntries.some((entry) => typeof entry.text === 'string' && entry.text.trim().length > 0);
+    let usedTrajectoryFallback = false;
     if (!usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
@@ -309,6 +310,7 @@ export class SqliteContextAssembler implements ContextAssembler {
           );
         }
         conversationEntries = trajectoryEntries;
+        usedTrajectoryFallback = true;
         // Remove the "No conversation history" note since we now have entries
         const noHistIdx = ambiguityNotes.findIndex((n) => n.includes('No conversation history'));
         if (noHistIdx !== -1) {
@@ -316,10 +318,6 @@ export class SqliteContextAssembler implements ContextAssembler {
         }
       }
     }
-
-    // Compute contextHash after trajectory fallback so it reflects final conversationWindow
-    const serialized = JSON.stringify(conversationEntries);
-    const contextHash = createHash('sha256').update(serialized).digest('hex');
 
     // PRI-255: For CLI-only pain, add explicit degradation note about missing trace
     // and SKIP source trace lookup entirely — no-host-trace pain must not attempt
@@ -370,13 +368,25 @@ export class SqliteContextAssembler implements ContextAssembler {
     // Deterministically establish `decisionBoundaryAt` (reviewed tool call or
     // host assistant response timestamp) and tag evidence / conversation entries
     // by `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
+    // CR-10: do not let empty-text diagnostician run stubs set the host
+    // decision boundary; when the window came from run-history AND a real
+    // source `fullTrace` is present, prefer `fullTrace.timeline` over run-history.
+    const hostBoundaryWindow = usedPromotedWindow || usedTrajectoryFallback
+      ? conversationEntries
+      : (fullTrace === null && historyHasUsableText
+          ? conversationEntries.filter((entry) =>
+              (typeof entry.text === 'string' && entry.text.trim().length > 0)
+              || (entry.role === 'tool' && (entry.toolName !== undefined || entry.toolResultSummary !== undefined)),
+            )
+          : undefined);
     const decisionBoundaryAt = resolveDecisionBoundaryAt({
       persistedDecisionBoundaryAt: dt.decisionBoundaryAt,
-      conversationWindow: conversationEntries,
+      conversationWindow: hostBoundaryWindow,
       fullTraceTimeline: fullTrace?.timeline
         .filter((entry): entry is typeof entry & { at: string } => typeof entry.at === 'string' && entry.at.length > 0)
         .map((entry) => ({ ts: entry.at, kind: entry.kind })),
       correctionOccurredAt: diagnosisTarget.correctionEvidence?.occurredAt,
+      correctionText: diagnosisTarget.correctionEvidence?.text,
     });
     if (decisionBoundaryAt !== undefined) {
       diagnosisTarget.decisionBoundaryAt = decisionBoundaryAt;
@@ -414,6 +424,11 @@ export class SqliteContextAssembler implements ContextAssembler {
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }
+
+    // Compute contextHash after trajectory fallback and visibility tagging so it
+    // reflects the final serialized conversationWindow (CR-11).
+    const serialized = JSON.stringify(conversationEntries);
+    const contextHash = createHash('sha256').update(serialized).digest('hex');
 
     // PRI-1283 R2: sourceRefs mirror the (already filtered) diagnosisTarget
     // evidence — a revoked source's ref must not survive as a payload ref.
@@ -769,7 +784,12 @@ export class SqliteContextAssembler implements ContextAssembler {
             evidence: SqliteContextAssembler.extractEvidence(parsed),
             decisionBoundaryAt: (() => {
               const raw = SqliteContextAssembler.extractStringField(parsed, 'decisionBoundaryAt');
-              return parseIsoTimestampMs(raw) !== null ? raw?.trim() : undefined;
+              if (raw === undefined) return undefined;
+              if (parseIsoTimestampMs(raw) !== null) return raw.trim();
+              ambiguityNotes.push(
+                `diagnosticJson for task ${task.taskId} carries an unreadable decisionBoundaryAt; ignored`,
+              );
+              return undefined;
             })(),
             correctionEvidence: SqliteContextAssembler.extractCorrectionEvidence(parsed),
           };

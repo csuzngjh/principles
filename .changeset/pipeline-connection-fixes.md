@@ -2,6 +2,7 @@
 "@principles/core": minor
 "@principles/host-runtime": minor
 "@principles/pd-cli": minor
+"principles-disciple": minor
 "create-principles-disciple": minor
 ---
 

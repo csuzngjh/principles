@@ -56,6 +56,7 @@ const DREAMER_FOCUSED_RECOMMENDATION_BLOCK = `FOCUSED RECOMMENDATION SCOPE:
 - Anchor your exploration and candidate generation strictly to alternative decision mechanisms that operationalize or address \`focusedRecommendation\`.
 - Treat the rest of \`predecessorOutput\` (including rootCause, evidence, violatedPrinciples, intentSnapshot, and any OTHER recommendations listed in \`predecessorOutput.recommendations\`) strictly as supporting background context.
 - Do NOT answer, duplicate, or hijack OTHER independent recommendations from the same diagnosis — those belong to their own separate Dreamer chains.
+- Apply the global 1-5 candidate limit strictly within the scope of \`focusedRecommendation\`, not across unrelated sibling recommendations in \`predecessorOutput\`.
 - Preserve factual grounding from \`predecessorOutput\` evidence; do not invent failures, agent actions, or capabilities absent from the supplied input.`;
 
 export interface DreamerFocusedRecommendation {

@@ -145,10 +145,14 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   }
 
   /** One file snapshot; never combine availability and identity from separate reads. */
-  resolveCandidatePrincipleIdentity(candidateId: string, candidateKind: unknown): CandidatePrincipleIdentityResolution {
+  resolveCandidatePrincipleIdentity(
+    candidateId: string,
+    candidateKind: unknown,
+    preloadedState?: ReturnType<typeof readLedgerFileState>,
+  ): CandidatePrincipleIdentityResolution {
     const unresolved = (reason: Extract<CandidatePrincipleIdentityResolution, { status: 'unresolved' }>['reason']): CandidatePrincipleIdentityResolution =>
       ({ status: 'unresolved', reason, nextAction: 'Review the candidate identity and current ledger evidence in the Owner Console.' });
-    const state = readLedgerFileState(this.#stateDir);
+    const state = preloadedState ?? readLedgerFileState(this.#stateDir);
     if (state.availability.status === 'unreadable') return unresolved(state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable');
     if (!candidateId.trim()) return unresolved('candidate_missing');
     // A candidate's DELIVERY channel is not its ledger identity. Lineage
@@ -227,6 +231,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       readonly status: 'proposed';
       readonly reason: 'canonical_identity_proposed';
       readonly principleId: string;
+      readonly principleText: string | null;
       readonly recommendationRef: string;
       readonly targetCandidateId?: string;
       readonly semanticCorrectness: 'not_evaluated';
@@ -297,6 +302,9 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       if (ledgerState.availability.status === 'unreadable') {
         return { eligible: false, reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
       }
+      if (!isCanonicalBindingPrincipleId(principleId)) {
+        return { eligible: false, reason: 'ineligible' };
+      }
       const entry = Object.hasOwn(ledgerState.ledger.tree.principles, principleId)
         ? ledgerState.ledger.tree.principles[principleId]
         : undefined;
@@ -314,7 +322,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       runId: input.runId,
       artifactId: input.artifactId,
       resolvePrincipleCandidate: (targetCandidateId) =>
-        this.resolveCandidatePrincipleIdentity(targetCandidateId, 'principle'),
+        this.resolveCandidatePrincipleIdentity(targetCandidateId, 'principle', ledgerState),
       resolveCanonicalEligibility,
     });
     if (!resolved.ok) {
@@ -328,12 +336,17 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       );
     }
     if (match.status === 'proposed') {
+      const principleText = ledgerState.availability.status !== 'unreadable'
+        && Object.hasOwn(ledgerState.ledger.tree.principles, match.principleId)
+        ? (ledgerState.ledger.tree.principles[match.principleId]?.text ?? null)
+        : null;
       return {
         mode: 'shadow',
         source: 'source_declared_relation',
         status: 'proposed',
         reason: 'canonical_identity_proposed',
         principleId: match.principleId,
+        principleText,
         recommendationRef: match.recommendationRef,
         ...(match.targetCandidateId !== undefined ? { targetCandidateId: match.targetCandidateId } : {}),
         semanticCorrectness: 'not_evaluated',

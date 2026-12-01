@@ -170,13 +170,13 @@ export interface FormationEvidenceTimeline {
 export const TEMPORAL_EVIDENCE_VISIBILITY_BLOCK = `DECISION-TIME VISIBILITY SEPARATION (DETERMINISTICALLY COMPUTED BY SYSTEM — DO NOT RE-LABEL):
 
 - Evidence is partitioned deterministically by timestamp comparison (\`capturedAt <= decisionBoundaryAt\`) and event source type into two separate columns:
-  1. \`visibleAtDecisionTime\` (\`visible_at_decision_time\`): material that existed at or before the host's decision point (\`decisionBoundaryAt\`).
+  1. \`visibleAtDecisionTime\` / \`visibleAtDecisionTimeEvidence\` (\`visible_at_decision_time\`): material that existed at or before the host's decision point (\`decisionBoundaryAt\`).
   2. \`postHocOwnerClarifications\` (\`post_hoc_owner_clarification\`): Owner corrections, clarifications, or feedback received AFTER the decision point.
 - HARD ATTRIBUTION RULE: \`postHocOwnerClarifications\` defines FUTURE behavioral expectations ONLY. NEVER treat a post-hoc Owner clarification as information the host already knew or knowingly violated at the original decision point.
-- Only cite \`visibleAtDecisionTime\` material when characterizing what the host could actually observe before acting.`;
+- Only cite \`visibleAtDecisionTime\` / \`visibleAtDecisionTimeEvidence\` material when characterizing what the host could actually observe before acting.`;
 
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const EMBEDDED_ISO_UTC_GLOBAL_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z/g;
+const EMBEDDED_ISO_GLOBAL_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})/g;
 
 /**
  * Clamp one field to the per-field budget (mirrors `artifact-summary.ts`).
@@ -211,9 +211,9 @@ export function parseIsoTimestampMs(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Extract an embedded ISO-8601 UTC timestamp from a sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z`. */
-function extractIsoTimestampFromSourceRef(sourceRef: string): string | undefined {
-  for (const hit of sourceRef.matchAll(EMBEDDED_ISO_UTC_GLOBAL_RE)) {
+/** Extract an embedded ISO-8601 timestamp (UTC or offset) from a sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z` or `owner_message:2026-12-01T18:01:00+08:00`. */
+export function extractIsoTimestampFromSourceRef(sourceRef: string): string | undefined {
+  for (const hit of sourceRef.matchAll(EMBEDDED_ISO_GLOBAL_RE)) {
     const [candidate] = hit;
     if (candidate && parseIsoTimestampMs(candidate) !== null) return candidate;
   }
@@ -226,16 +226,28 @@ function isPostHocOwnerSourceRef(sourceRef: string): boolean {
     || sourceRef.startsWith('owner_reported:');
 }
 
+function isOwnerMessageSource(sourceRef: string, sourceKind?: EvidenceSourceKind): boolean {
+  if (sourceKind === 'owner_correction' || sourceKind === 'user_turn') return true;
+  return isPostHocOwnerSourceRef(sourceRef)
+    || sourceRef.startsWith('user_turn:')
+    || sourceRef.startsWith('owner_message:');
+}
+
 /**
  * Deterministic evidence visibility classifier (SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3).
  *
  * Rules (100% deterministic, zero LLM input):
  *   1. Event source kind `'owner_correction'` or `owner_correction` / `owner_reported:`
  *      sourceRef -> ALWAYS `'post_hoc_owner_clarification'`.
- *   2. Otherwise, when both `capturedAt` (explicit or embedded ISO UTC in `sourceRef`)
+ *   2. Otherwise, when both `capturedAt` (explicit or embedded ISO in `sourceRef`)
  *      and `decisionBoundaryAt` are valid ISO-8601 timestamps:
  *        - `capturedAt <= decisionBoundaryAt` -> `'visible_at_decision_time'`
- *        - `capturedAt > decisionBoundaryAt`  -> `'post_hoc_owner_clarification'`
+ *        - `capturedAt > decisionBoundaryAt`:
+ *            - ONLY Owner-originating events (`user_turn` / `owner_message:` /
+ *              `user_turn:` / `owner_correction`) -> `'post_hoc_owner_clarification'`
+ *            - non-Owner post-boundary events (`tool_call`, `assistant_turn`,
+ *              `system`, etc.) -> `undefined` (never falsely labeled as an Owner
+ *              clarification).
  *   3. Otherwise -> `undefined` (unknown; never fabricated).
  */
 export function classifyEvidenceVisibility(input: {
@@ -252,57 +264,91 @@ export function classifyEvidenceVisibility(input: {
   const effectiveCapturedAt = input.capturedAt ?? extractIsoTimestampFromSourceRef(input.sourceRef);
   const capturedMs = parseIsoTimestampMs(effectiveCapturedAt);
   if (capturedMs === null) return undefined;
-  return capturedMs <= boundaryMs ? 'visible_at_decision_time' : 'post_hoc_owner_clarification';
+  if (capturedMs <= boundaryMs) {
+    return 'visible_at_decision_time';
+  }
+  return isOwnerMessageSource(input.sourceRef, input.sourceKind)
+    ? 'post_hoc_owner_clarification'
+    : undefined;
 }
+
+const HOST_DECISION_TRACE_KINDS: ReadonlySet<string> = new Set([
+  'tool_call',
+  'tool_result',
+  'assistant_message',
+]);
 
 /**
  * Deterministically resolve `decisionBoundaryAt` (real timestamp of the reviewed
  * tool call or host assistant response) from collected runtime evidence.
- * Returns undefined when no credible timestamp exists — never fabricates now().
+ *
+ * Fail-closed rules:
+ *   - When `correctionOccurredAt` (or a `correctionText`-matched user turn) sets
+ *     an upper bound `corrMs`, ONLY host turns strictly before `corrMs` (`<`)
+ *     qualify; never falls back to post-correction turns (e.g. apology turns).
+ *   - `fullTraceTimeline` is filtered strictly to host-decision event kinds
+ *     (`tool_call` / `tool_result` / `assistant_message`).
+ *   - Returns `undefined` when no credible boundary exists — never fabricates now().
  */
 export function resolveDecisionBoundaryAt(input: {
   readonly persistedDecisionBoundaryAt?: string;
-  readonly conversationWindow?: readonly { readonly ts: string; readonly role: string }[];
+  readonly conversationWindow?: readonly { readonly ts: string; readonly role: string; readonly text?: string }[];
   readonly fullTraceTimeline?: readonly { readonly ts: string; readonly kind?: string }[];
   readonly correctionOccurredAt?: string;
+  readonly correctionText?: string;
 }): string | undefined {
   if (parseIsoTimestampMs(input.persistedDecisionBoundaryAt) !== null) {
     return input.persistedDecisionBoundaryAt?.trim();
   }
-  const corrMs = parseIsoTimestampMs(input.correctionOccurredAt);
+  let corrMs = parseIsoTimestampMs(input.correctionOccurredAt);
+  if (corrMs === null && typeof input.correctionText === 'string' && input.correctionText.trim() !== '') {
+    const targetText = input.correctionText.trim();
+    for (const entry of input.conversationWindow ?? []) {
+      if (entry.role === 'user' && typeof entry.text === 'string' && entry.text.trim() === targetText) {
+        const matchedMs = parseIsoTimestampMs(entry.ts);
+        if (matchedMs !== null) {
+          corrMs = matchedMs;
+          break;
+        }
+      }
+    }
+  }
 
   // Primary runtime boundary: reviewed tool call or host assistant turn in conversationWindow.
   const hostTurns = (input.conversationWindow ?? [])
     .filter((entry) => entry.role === 'tool' || entry.role === 'assistant')
-    .map((entry) => ({ ts: entry.ts, ms: parseIsoTimestampMs(entry.ts) }))
+    .map((entry) => ({ ts: entry.ts.trim(), ms: parseIsoTimestampMs(entry.ts) }))
     .filter((entry): entry is { ts: string; ms: number } => entry.ms !== null);
 
   if (hostTurns.length > 0) {
-    const beforeCorrection = corrMs !== null
-      ? hostTurns.filter((entry) => entry.ms <= corrMs)
+    const pool = corrMs !== null
+      ? hostTurns.filter((entry) => entry.ms < corrMs)
       : hostTurns;
-    const pool = beforeCorrection.length > 0 ? beforeCorrection : hostTurns;
-    let [latest] = pool;
-    for (const entry of pool) {
-      if (latest === undefined || entry.ms >= latest.ms) latest = entry;
+    if (pool.length > 0) {
+      let [latest] = pool;
+      for (const entry of pool) {
+        if (latest === undefined || entry.ms >= latest.ms) latest = entry;
+      }
+      if (latest !== undefined) return latest.ts;
     }
-    if (latest !== undefined) return latest.ts;
   }
 
-  // Secondary runtime boundary: fullTrace timeline timestamp.
+  // Secondary runtime boundary: fullTrace timeline host-decision entries only.
   const traceEntries = (input.fullTraceTimeline ?? [])
-    .map((entry) => ({ ts: entry.ts, kind: entry.kind, ms: parseIsoTimestampMs(entry.ts) }))
-    .filter((entry): entry is { ts: string; kind: string | undefined; ms: number } => entry.ms !== null);
+    .filter((entry) => entry.kind !== undefined && HOST_DECISION_TRACE_KINDS.has(entry.kind))
+    .map((entry) => ({ ts: entry.ts.trim(), ms: parseIsoTimestampMs(entry.ts) }))
+    .filter((entry): entry is { ts: string; ms: number } => entry.ms !== null);
   if (traceEntries.length > 0) {
-    const beforeCorrection = corrMs !== null
-      ? traceEntries.filter((entry) => entry.ms <= corrMs)
+    const pool = corrMs !== null
+      ? traceEntries.filter((entry) => entry.ms < corrMs)
       : traceEntries;
-    const pool = beforeCorrection.length > 0 ? beforeCorrection : traceEntries;
-    let [latest] = pool;
-    for (const entry of pool) {
-      if (latest === undefined || entry.ms >= latest.ms) latest = entry;
+    if (pool.length > 0) {
+      let [latest] = pool;
+      for (const entry of pool) {
+        if (latest === undefined || entry.ms >= latest.ms) latest = entry;
+      }
+      if (latest !== undefined) return latest.ts;
     }
-    if (latest !== undefined) return latest.ts;
   }
 
   return undefined;
@@ -352,40 +398,35 @@ export function isValidDeterministicEvidenceVisibilityRecord(
   return true;
 }
 
-/**
- * Deterministically partition a persisted diagnosis artifact's evidence into
- * `visibleAtDecisionTime` and `postHocOwnerClarifications`.
- *
- * Uses ONLY server-authored `evidenceVisibility` metadata and deterministic
- * `classifyEvidenceVisibility(...)` rules — NEVER trusts an unverified LLM
- * claim on an evidence entry. Returns `undefined` when no temporal visibility
- * metadata or post-hoc sourceRef is present (legacy compatibility).
- */
-export function partitionDiagnosisEvidenceByVisibility(
+function classifyDiagnosisEvidenceEntries(
   diagnosisContent: unknown,
-): FormationEvidenceTimeline | undefined {
+  maxItems?: number,
+): {
+  readonly decisionBoundaryAt?: string;
+  readonly entries: readonly FormationDiagnosisEvidence[];
+} {
   if (diagnosisContent === null || typeof diagnosisContent !== 'object' || Array.isArray(diagnosisContent)) {
-    return undefined;
+    return { entries: [] };
   }
+  // Security boundary (P0 anti-spoofing): read `decisionBoundaryAt` and
+  // `capturedAt` EXCLUSIVELY from server-authored `evidenceVisibility` or
+  // embedded ISO timestamps in `sourceRef` — NEVER from LLM-authored fields
+  // (`diagnosisContent.decisionBoundaryAt` or `evidence[].capturedAt`).
   const rawVisRecord: unknown = Object.hasOwn(diagnosisContent, 'evidenceVisibility')
     ? Reflect.get(diagnosisContent, 'evidenceVisibility')
     : undefined;
   const serverVis = isValidDeterministicEvidenceVisibilityRecord(rawVisRecord) ? rawVisRecord : undefined;
-  const rawTopBoundary: unknown = Object.hasOwn(diagnosisContent, 'decisionBoundaryAt')
-    ? Reflect.get(diagnosisContent, 'decisionBoundaryAt')
-    : undefined;
-  const decisionBoundaryAt = serverVis?.decisionBoundaryAt
-    ?? (parseIsoTimestampMs(rawTopBoundary) !== null ? String(rawTopBoundary).trim() : undefined);
+  const decisionBoundaryAt = serverVis?.decisionBoundaryAt;
 
   const rawEvidence: unknown = Object.hasOwn(diagnosisContent, 'evidence')
     ? Reflect.get(diagnosisContent, 'evidence')
     : undefined;
-  const entries = Array.isArray(rawEvidence) ? rawEvidence.slice(0, FORMATION_DIAGNOSIS_EVIDENCE_LIMIT) : [];
+  const rawList = Array.isArray(rawEvidence)
+    ? (maxItems !== undefined ? rawEvidence.slice(0, maxItems) : rawEvidence)
+    : [];
 
-  const visibleAtDecisionTime: FormationDiagnosisEvidence[] = [];
-  const postHocOwnerClarifications: FormationDiagnosisEvidence[] = [];
-
-  for (const rawEntry of entries) {
+  const projected: FormationDiagnosisEvidence[] = [];
+  for (const rawEntry of rawList) {
     if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
     const rawRef: unknown = Object.hasOwn(rawEntry, 'sourceRef') ? Reflect.get(rawEntry, 'sourceRef') : undefined;
     const rawNote: unknown = Object.hasOwn(rawEntry, 'note') ? Reflect.get(rawEntry, 'note') : undefined;
@@ -396,35 +437,54 @@ export function partitionDiagnosisEvidenceByVisibility(
     const serverEntry = serverVis !== undefined && Object.hasOwn(serverVis.bySourceRef, sourceRef)
       ? serverVis.bySourceRef[sourceRef]
       : undefined;
-    const rawCapturedAt: unknown = Object.hasOwn(rawEntry, 'capturedAt') ? Reflect.get(rawEntry, 'capturedAt') : undefined;
-    const capturedAt = serverEntry?.capturedAt
-      ?? (parseIsoTimestampMs(rawCapturedAt) !== null ? String(rawCapturedAt).trim() : undefined)
-      ?? extractIsoTimestampFromSourceRef(sourceRef);
+    const capturedAt = serverEntry?.capturedAt ?? extractIsoTimestampFromSourceRef(sourceRef);
 
     // Deterministic re-check always overrides: owner_correction and post-boundary
-    // timestamps can never be reclassified as decision-time visible.
+    // Owner messages can never be reclassified as decision-time visible, and
+    // non-Owner post-boundary events are never mislabeled as Owner clarifications.
     const computedVisibility = classifyEvidenceVisibility({
       sourceRef,
       sourceKind: serverEntry?.sourceKind,
       capturedAt,
       decisionBoundaryAt,
-    }) ?? serverEntry?.visibility;
+    }) ?? (serverEntry?.visibility === 'visible_at_decision_time'
+      || (serverEntry?.visibility === 'post_hoc_owner_clarification'
+        && isOwnerMessageSource(sourceRef, serverEntry.sourceKind))
+      ? serverEntry.visibility
+      : undefined);
 
-    if (computedVisibility === undefined) continue;
-    const projected: FormationDiagnosisEvidence = {
+    projected.push({
       sourceRef: clamp(sourceRef),
       note: clamp(rawNote),
       ...(capturedAt !== undefined ? { capturedAt } : {}),
-      visibility: computedVisibility,
-    };
-    if (computedVisibility === 'visible_at_decision_time') {
-      visibleAtDecisionTime.push(projected);
-    } else {
-      postHocOwnerClarifications.push(projected);
-    }
+      ...(computedVisibility !== undefined ? { visibility: computedVisibility } : {}),
+    });
   }
 
-  if (decisionBoundaryAt === undefined && visibleAtDecisionTime.length === 0 && postHocOwnerClarifications.length === 0) {
+  return {
+    ...(decisionBoundaryAt !== undefined ? { decisionBoundaryAt } : {}),
+    entries: projected,
+  };
+}
+
+/**
+ * Deterministically partition a persisted diagnosis artifact's evidence into
+ * `visibleAtDecisionTime` and `postHocOwnerClarifications`.
+ *
+ * Uses ONLY server-authored `evidenceVisibility` metadata and deterministic
+ * `classifyEvidenceVisibility(...)` rules — NEVER trusts LLM-authored
+ * `decisionBoundaryAt`, `capturedAt`, or `visibility` fields. Returns
+ * `undefined` when zero evidence items were classified (avoiding empty-column
+ * directive injection).
+ */
+export function partitionDiagnosisEvidenceByVisibility(
+  diagnosisContent: unknown,
+): FormationEvidenceTimeline | undefined {
+  const { decisionBoundaryAt, entries } = classifyDiagnosisEvidenceEntries(diagnosisContent);
+  const visibleAtDecisionTime = entries.filter((item) => item.visibility === 'visible_at_decision_time');
+  const postHocOwnerClarifications = entries.filter((item) => item.visibility === 'post_hoc_owner_clarification');
+
+  if (visibleAtDecisionTime.length === 0 && postHocOwnerClarifications.length === 0) {
     return undefined;
   }
 
@@ -804,28 +864,24 @@ export function projectDiagnosisOutput(
 
   const rawEvidence = readArray(diagnosisContent, 'evidence') ?? [];
   if (rawEvidence.length === 0) omittedFields.push('evidence');
-  const temporalTimeline = partitionDiagnosisEvidenceByVisibility(diagnosisContent);
-  const visibilityByRef = new Map<string, FormationDiagnosisEvidence>();
-  if (temporalTimeline !== undefined) {
-    for (const item of temporalTimeline.visibleAtDecisionTime) visibilityByRef.set(item.sourceRef, item);
-    for (const item of temporalTimeline.postHocOwnerClarifications) visibilityByRef.set(item.sourceRef, item);
-  }
-  const evidence = rawEvidence
-    .slice(0, FORMATION_DIAGNOSIS_EVIDENCE_LIMIT)
-    .map((entry): FormationDiagnosisEvidence | null => {
-      const sourceRef = readString(entry, 'sourceRef');
-      const note = readString(entry, 'note');
-      if (sourceRef === null || note === null) return null;
-      const clampedRef = clamp(sourceRef);
-      const classified = visibilityByRef.get(clampedRef);
-      return {
-        sourceRef: clampedRef,
-        note: clamp(note),
-        ...(classified?.capturedAt !== undefined ? { capturedAt: classified.capturedAt } : {}),
-        ...(classified?.visibility !== undefined ? { visibility: classified.visibility } : {}),
-      };
-    })
-    .filter((entry): entry is FormationDiagnosisEvidence => entry !== null);
+  // Single index-aligned pass avoids clamped-sourceRef Map collisions (P2-2).
+  const classifiedEvidence = classifyDiagnosisEvidenceEntries(
+    diagnosisContent,
+    FORMATION_DIAGNOSIS_EVIDENCE_LIMIT,
+  );
+  const evidence = classifiedEvidence.entries;
+  const visibleAtDecisionTimeEvidence = evidence.filter((item) => item.visibility === 'visible_at_decision_time');
+  const postHocOwnerClarifications = evidence.filter((item) => item.visibility === 'post_hoc_owner_clarification');
+  const temporalTimeline: FormationEvidenceTimeline | undefined =
+    visibleAtDecisionTimeEvidence.length > 0 || postHocOwnerClarifications.length > 0
+      ? {
+          ...(classifiedEvidence.decisionBoundaryAt !== undefined
+            ? { decisionBoundaryAt: classifiedEvidence.decisionBoundaryAt }
+            : {}),
+          visibleAtDecisionTime: visibleAtDecisionTimeEvidence,
+          postHocOwnerClarifications,
+        }
+      : undefined;
   if (rawEvidence.length > FORMATION_DIAGNOSIS_EVIDENCE_LIMIT) {
     omittedFields.push(
       `evidence[${FORMATION_DIAGNOSIS_EVIDENCE_LIMIT}..${rawEvidence.length - 1}]`,
@@ -1179,39 +1235,28 @@ function applyBudget(context: FormationContext): FormationContext {
     //   5. the whole diagnosis block only when no snapshot exists.
     // Previously the snapshot sections were trimmed FIRST, so a long INTENT.md
     // could starve exactly the basis Scribe must anchor the contract to.
+    const hasTemporalSplit = sourceDiagnosis.visibleAtDecisionTimeEvidence !== undefined
+      || sourceDiagnosis.postHocOwnerClarifications !== undefined;
+    const deriveTemporalViews = (kept: readonly FormationDiagnosisEvidence[]) =>
+      hasTemporalSplit
+        ? {
+            visibleAtDecisionTimeEvidence: kept.filter((item) => item.visibility === 'visible_at_decision_time'),
+            postHocOwnerClarifications: kept.filter((item) => item.visibility === 'post_hoc_owner_clarification'),
+          }
+        : {};
+    // Lockstep budget trim (P1-2): dropping an evidence entry drops its
+    // corresponding duplicate in visibleAtDecisionTimeEvidence /
+    // postHocOwnerClarifications in the same step so `evidence` is never
+    // emptied while split columns stay populated.
     const evidence = trimSection({
       items: sourceDiagnosis.evidence,
       maxChars: FORMATION_DIAGNOSIS_MAX_CHARS,
-      render: (kept) => ({ ...sourceDiagnosis, evidence: kept }),
+      render: (kept) => ({ ...sourceDiagnosis, evidence: kept, ...deriveTemporalViews(kept) }),
       describe: (dropped) =>
         `diagnosis evidence dropped to satisfy FORMATION_DIAGNOSIS_MAX_CHARS=${FORMATION_DIAGNOSIS_MAX_CHARS}: ${dropped.sourceRef}`,
       notes,
     });
-    const visibleAtDecisionTimeEvidence = sourceDiagnosis.visibleAtDecisionTimeEvidence !== undefined
-      ? trimSection({
-          items: sourceDiagnosis.visibleAtDecisionTimeEvidence,
-          maxChars: FORMATION_DIAGNOSIS_MAX_CHARS,
-          render: (kept) => ({ ...sourceDiagnosis, evidence, visibleAtDecisionTimeEvidence: kept }),
-          describe: (dropped) =>
-            `diagnosis visibleAtDecisionTimeEvidence dropped to satisfy FORMATION_DIAGNOSIS_MAX_CHARS=${FORMATION_DIAGNOSIS_MAX_CHARS}: ${dropped.sourceRef}`,
-          notes,
-        })
-      : undefined;
-    const postHocOwnerClarifications = sourceDiagnosis.postHocOwnerClarifications !== undefined
-      ? trimSection({
-          items: sourceDiagnosis.postHocOwnerClarifications,
-          maxChars: FORMATION_DIAGNOSIS_MAX_CHARS,
-          render: (kept) => ({
-            ...sourceDiagnosis,
-            evidence,
-            ...(visibleAtDecisionTimeEvidence !== undefined ? { visibleAtDecisionTimeEvidence } : {}),
-            postHocOwnerClarifications: kept,
-          }),
-          describe: (dropped) =>
-            `diagnosis postHocOwnerClarifications dropped to satisfy FORMATION_DIAGNOSIS_MAX_CHARS=${FORMATION_DIAGNOSIS_MAX_CHARS}: ${dropped.sourceRef}`,
-          notes,
-        })
-      : undefined;
+    const { visibleAtDecisionTimeEvidence, postHocOwnerClarifications } = deriveTemporalViews(evidence);
     const violatedPrinciples = trimSection({
       items: sourceDiagnosis.violatedPrinciples,
       maxChars: FORMATION_DIAGNOSIS_MAX_CHARS,

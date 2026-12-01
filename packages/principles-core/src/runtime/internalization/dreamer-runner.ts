@@ -73,12 +73,19 @@ interface DreamerContext {
   readonly focusedRecommendation?: DreamerFocusedRecommendation;
 }
 
-function readOwnTrimmedString(source: Record<string, unknown>, key: string): string | undefined {
+const FOCUSED_REC_DESCRIPTION_MAX_CHARS = 800;
+const FOCUSED_REC_FIELD_MAX_CHARS = 400;
+
+function clampFocusedField(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
+}
+
+function readOwnTrimmedString(source: Record<string, unknown>, key: string, maxChars: number = FOCUSED_REC_FIELD_MAX_CHARS): string | undefined {
   if (!Object.hasOwn(source, key)) return undefined;
   const value: unknown = Reflect.get(source, key);
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
+  return trimmed === '' ? undefined : clampFocusedField(trimmed, maxChars);
 }
 
 /**
@@ -124,13 +131,13 @@ function parseFocusedRecommendationFromCandidate(
     return null;
   }
   const obj: Record<string, unknown> = Object.fromEntries(Object.entries(parsed));
-  const description = readOwnTrimmedString(obj, 'description');
+  const description = readOwnTrimmedString(obj, 'description', FOCUSED_REC_DESCRIPTION_MAX_CHARS);
   if (description === undefined) return null;
 
   const recommendationRef = readOwnTrimmedString(obj, 'recommendationRef');
   const kind = readOwnTrimmedString(obj, 'kind');
   const title = typeof candidate.title === 'string' && candidate.title.trim() !== ''
-    ? candidate.title.trim()
+    ? clampFocusedField(candidate.title.trim(), FOCUSED_REC_FIELD_MAX_CHARS)
     : undefined;
   const triggerPattern = readOwnTrimmedString(obj, 'triggerPattern');
   const action = readOwnTrimmedString(obj, 'action');
@@ -291,7 +298,12 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
               try {
                 parsedContent = JSON.parse(first.contentJson);
               } catch {
-                parsedContent = first.contentJson;
+                // Fail closed: raw unparseable diagnosis JSON cannot be checked
+                // by assertArtifactEvidenceAuthorized and must not reach the LLM.
+                throw new PDRuntimeError(
+                  'input_invalid',
+                  `source_authorization_unverifiable: predecessor artifact ${first.artifactId} contains unparseable JSON; Dreamer model input for task ${taskId} is blocked.`,
+                );
               }
               // P1-2: with `intent_engineering` off the strategic half of the
               // predecessor artifact must not reach the Dreamer prompt. Ordinary

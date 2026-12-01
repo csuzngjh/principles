@@ -39,9 +39,16 @@ import {
   partitionDiagnosisEvidenceByVisibility,
   projectDiagnosisOutput,
   resolveDecisionBoundaryAt,
+  resolveFormationContext,
   FORMATION_DIAGNOSIS_EVIDENCE_LIMIT,
+  FORMATION_DIAGNOSIS_MAX_CHARS,
+  FORMATION_TOTAL_MAX_CHARS,
   TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
 } from '../internalization/formation-context.js';
+import { DreamerPromptBuilder } from '../internalization/dreamer-prompt-builder.js';
+import { readDiagnosticianOutputFromEnvelope } from '../diagnostician-output.js';
+import { DiagRootCauseRunner } from '../internalization/diag-rootcause-runner.js';
+import { DefaultDiagRootCauseValidator } from '../diagnostician/diag-rootcause-output.js';
 import { SqliteContextAssembler } from '../store/context/sqlite-context-assembler.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
@@ -881,5 +888,473 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       visibleAtDecisionTimeEvidence: [expect.objectContaining({ sourceRef: 'tool_call:edit-config-1', visibility: 'visible_at_decision_time' })],
       postHocOwnerClarifications: [expect.objectContaining({ sourceRef: 'owner_correction', visibility: 'post_hoc_owner_clarification' })],
     });
+  });
+
+  // ── Review P0-B / P1 / CR regressions ────────────────────────────────────
+
+  it('P0-B anti-spoofing: ignores LLM-forged evidence[].capturedAt and top-level decisionBoundaryAt', () => {
+    const forgedWithoutServerVis = {
+      valid: true,
+      diagnosisId: 'diag-spoof-1',
+      summary: 'Spoof attempt',
+      rootCause: 'Assumption: spoof',
+      violatedPrinciples: [],
+      decisionBoundaryAt: '2099-12-31T23:59:59.000Z',
+      evidence: [
+        {
+          sourceRef: 'user_turn:2026-12-01T10:01:00.000Z',
+          note: 'Post-hoc user clarification',
+          capturedAt: '2026-12-01T09:00:00.000Z',
+          visibility: 'visible_at_decision_time',
+        },
+      ],
+      recommendations: [],
+      confidence: 0.8,
+    };
+    // Without server-authored `evidenceVisibility`, top-level LLM `decisionBoundaryAt` is ignored completely.
+    expect(partitionDiagnosisEvidenceByVisibility(forgedWithoutServerVis)).toBeUndefined();
+
+    const forgedWithServerVis = {
+      ...forgedWithoutServerVis,
+      evidenceVisibility: {
+        decisionBoundaryAt: '2026-12-01T10:00:10.000Z',
+        bySourceRef: {
+          'user_turn:2026-12-01T10:01:00.000Z': {
+            visibility: 'post_hoc_owner_clarification' as const,
+            sourceKind: 'user_turn' as const,
+          },
+        },
+      },
+    };
+    // Even if serverEntry omitted `capturedAt` and LLM forged `09:00:00Z <= 10:00:10Z`,
+    // embedded ref timestamp (`10:01:00Z`) + server entry keeps it post-hoc!
+    const timeline = partitionDiagnosisEvidenceByVisibility(forgedWithServerVis);
+    expect(timeline?.decisionBoundaryAt).toBe('2026-12-01T10:00:10.000Z');
+    expect(timeline?.visibleAtDecisionTime).toHaveLength(0);
+    expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual(['user_turn:2026-12-01T10:01:00.000Z']);
+  });
+
+  it('CR-4 & P1-1 & P1-3: post-boundary non-Owner tool_call is NOT labeled Owner clarification, post-correction turns fail closed, and non-Z offsets classify cleanly', () => {
+    const boundary = '2026-12-01T10:00:10.000Z';
+    // CR-4: post-boundary tool_call / assistant_turn is NOT an Owner clarification.
+    expect(classifyEvidenceVisibility({
+      sourceRef: 'tool_call:after-1',
+      sourceKind: 'tool_call',
+      capturedAt: '2026-12-01T10:00:30.000Z',
+      decisionBoundaryAt: boundary,
+    })).toBeUndefined();
+    expect(classifyEvidenceVisibility({
+      sourceRef: 'agent_turn:2026-12-01T10:01:05.000Z',
+      sourceKind: 'assistant_turn',
+      capturedAt: '2026-12-01T10:01:05.000Z',
+      decisionBoundaryAt: boundary,
+    })).toBeUndefined();
+
+    // P1-3: non-Z timezone offsets (+08:00) embedded in sourceRef are supported.
+    expect(classifyEvidenceVisibility({
+      sourceRef: 'owner_message:2026-12-01T18:01:00.000+08:00',
+      decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00',
+    })).toBe('post_hoc_owner_clarification');
+
+    // P1-1: never fall back to post-correction host turns when no pre-correction turn exists;
+    // reject same-millisecond tie; ignore non-host fullTraceTimeline kinds (user_message).
+    expect(resolveDecisionBoundaryAt({
+      conversationWindow: [
+        { ts: '2026-12-01T10:01:00.000Z', role: 'user' },
+        { ts: '2026-12-01T10:01:05.000Z', role: 'assistant' },
+      ],
+      correctionOccurredAt: '2026-12-01T10:01:00.000Z',
+    })).toBeUndefined();
+    expect(resolveDecisionBoundaryAt({
+      conversationWindow: [
+        { ts: '2026-12-01T10:01:00.000Z', role: 'assistant' },
+      ],
+      correctionOccurredAt: '2026-12-01T10:01:00.000Z',
+    })).toBeUndefined();
+    expect(resolveDecisionBoundaryAt({
+      fullTraceTimeline: [
+        { ts: '2026-12-01T10:00:05.000Z', kind: 'user_message' },
+      ],
+    })).toBeUndefined();
+    // When correctionOccurredAt is absent, match correctionText to avoid picking a trailing apology turn.
+    expect(resolveDecisionBoundaryAt({
+      conversationWindow: [
+        { ts: '2026-12-01T10:00:10.000Z', role: 'assistant', text: 'Done.' },
+        { ts: '2026-12-01T10:01:00.000Z', role: 'user', text: 'Never edit config without asking.' },
+        { ts: '2026-12-01T10:01:05.000Z', role: 'assistant', text: 'Sorry, I will ask next time.' },
+      ],
+      correctionText: 'Never edit config without asking.',
+    })).toBe('2026-12-01T10:00:10.000Z');
+  });
+
+  it('P1-2 & P2-2: applyBudget keeps evidence and temporal split columns synchronized within FORMATION_DIAGNOSIS_MAX_CHARS and avoids >400-char ref collisions', async () => {
+    const sharedLongPrefix = 'governance_observation:codex|very-long-workspace-path/' + 'x'.repeat(400);
+    const refA = `${sharedLongPrefix}|early`;
+    const refB = `${sharedLongPrefix}|late`;
+    const oversizedDiag = {
+      valid: true,
+      diagnosisId: 'diag-budget-1',
+      summary: 'S'.repeat(350),
+      rootCause: 'Design: ' + 'R'.repeat(350),
+      violatedPrinciples: [],
+      evidence: [
+        { sourceRef: refA, note: 'N1 '.repeat(120) },
+        { sourceRef: refB, note: 'N2 '.repeat(120) },
+        { sourceRef: 'tool_call:extra-1', note: 'N3 '.repeat(120) },
+        { sourceRef: 'tool_call:extra-2', note: 'N4 '.repeat(120) },
+        { sourceRef: 'owner_correction', note: 'Owner clarified: ' + 'C'.repeat(300) },
+      ],
+      evidenceVisibility: {
+        decisionBoundaryAt: '2026-12-01T10:00:10.000Z',
+        bySourceRef: {
+          [refA]: { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:05.000Z', sourceKind: 'tool_call' as const },
+          [refB]: { visibility: 'post_hoc_owner_clarification' as const, capturedAt: '2026-12-01T10:01:00.000Z', sourceKind: 'user_turn' as const },
+          'tool_call:extra-1': { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:06.000Z', sourceKind: 'tool_call' as const },
+          'tool_call:extra-2': { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:07.000Z', sourceKind: 'tool_call' as const },
+          owner_correction: { visibility: 'post_hoc_owner_clarification' as const, capturedAt: '2026-12-01T10:01:05.000Z', sourceKind: 'owner_correction' as const },
+        },
+      },
+      recommendations: [{ kind: 'principle', description: 'Check first.' }],
+      confidence: 0.9,
+    };
+
+    // P2-2: index-aligned classification preserves distinct visibilities for >400-char prefix-colliding refs.
+    const rawProjection = projectDiagnosisOutput(oversizedDiag, {
+      artifactId: 'pi-art-diag-b',
+      taskId: 'diag-b',
+      stage: 'diag_router',
+    });
+    expect(rawProjection.evidence[0]?.visibility).toBe('visible_at_decision_time');
+    expect(rawProjection.evidence[1]?.visibility).toBe('post_hoc_owner_clarification');
+
+    // P1-2: resolveFormationContext runs applyBudget; evidence and split columns must remain synchronized & bounded.
+    const artifactStore = new MemoryPIArtifactStore();
+    await artifactStore.upsertArtifact({
+      artifactId: 'pi-art-diag-b',
+      artifactKind: 'principle',
+      sourceTaskId: 'diag-b',
+      lineageArtifactIds: [],
+      validationStatus: 'validated',
+      contentJson: JSON.stringify(oversizedDiag),
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    });
+    await artifactStore.upsertArtifact({
+      artifactId: 'pi-art-dreamer-b',
+      artifactKind: 'principle',
+      sourceTaskId: 'dreamer-b',
+      lineageArtifactIds: ['pi-art-diag-b'],
+      validationStatus: 'pending',
+      contentJson: JSON.stringify(makeDreamerOutput('dreamer-b')),
+      createdAt: '2026-12-01T10:01:00.000Z',
+      updatedAt: '2026-12-01T10:01:00.000Z',
+    });
+
+    const ctx = await resolveFormationContext({
+      sourceDreamerArtifactId: 'pi-art-dreamer-b',
+      artifactStore,
+      lookupTask: async (id) => {
+        if (id === 'dreamer-b') return { taskKind: 'dreamer', status: 'succeeded', dependencyTaskIds: ['diag-b'] };
+        if (id === 'diag-b') return { taskKind: 'diag_router', status: 'succeeded', dependencyTaskIds: [] };
+        return null;
+      },
+      emitEvent: vi.fn(),
+      taskId: 'scribe-b',
+    });
+    expect(ctx).toBeDefined();
+    expect(JSON.stringify(ctx).length).toBeLessThanOrEqual(FORMATION_TOTAL_MAX_CHARS);
+    if (ctx?.sourceDiagnosis) {
+      expect(JSON.stringify(ctx.sourceDiagnosis).length).toBeLessThanOrEqual(FORMATION_DIAGNOSIS_MAX_CHARS);
+      const visibleCount = ctx.sourceDiagnosis.visibleAtDecisionTimeEvidence?.length ?? 0;
+      const postHocCount = ctx.sourceDiagnosis.postHocOwnerClarifications?.length ?? 0;
+      // Lockstep invariant: split columns can NEVER contain items dropped from canonical `evidence`.
+      expect(visibleCount + postHocCount).toBeLessThanOrEqual(ctx.sourceDiagnosis.evidence.length);
+    }
+  });
+
+  it('P1-4 & CR-8/CR-9: fail-closed default when sourceMaterialAuthorization omitted, Scribe unbounded dreamerContextRefs, and revocation during resolveRevisionFeedback', async () => {
+    const artifactStore = new MemoryPIArtifactStore();
+    const diagTaskId = 'diag-fc-1';
+    const dreamerTaskId = 'dreamer-fc-1';
+    const philoTaskId = 'philo-fc-1';
+    const scribeTaskId = 'scribe-fc-1';
+
+    await artifactStore.upsertArtifact({
+      artifactId: 'pi-art-diag-fc-1',
+      artifactKind: 'principle',
+      sourceTaskId: diagTaskId,
+      lineageArtifactIds: [],
+      validationStatus: 'validated',
+      contentJson: JSON.stringify({
+        valid: true,
+        diagnosisId: 'diag-fc-1',
+        summary: 'Governed ref diagnosis',
+        rootCause: 'Design: missing check',
+        violatedPrinciples: [],
+        evidence: [{ sourceRef: 'governance_observation:codex|r1|t1|user', note: 'Excerpt' }],
+        recommendations: [{ kind: 'principle', recommendationRef: 'principle-1', description: 'Check.' }],
+        confidence: 0.85,
+      }),
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    });
+
+    // Dreamer without sourceMaterialAuthorization -> fail-closed authorization_unavailable.
+    const dreamerTask = {
+      ...createMinimalPITaskRecord(dreamerTaskId, 'dreamer', 'prompt'),
+      status: 'leased' as const,
+      attemptCount: 1,
+      maxAttempts: 3,
+      diagnosticJson: serializePITaskMetadata({
+        dependencyTaskIds: [diagTaskId],
+        channel: 'prompt',
+        timeoutMs: 60_000,
+        inputArtifactRefs: [],
+        outputArtifactRefs: [],
+      }),
+    };
+    const diagTask = { ...createMinimalPITaskRecord(diagTaskId, 'diag_router', 'prompt'), status: 'succeeded' as const };
+    const dreamerState = fenced({
+      acquireLease: vi.fn().mockResolvedValue(dreamerTask),
+      getTask: vi.fn(async (id: string) => (id === diagTaskId ? diagTask : id === dreamerTaskId ? dreamerTask : null)),
+      getRunsByTask: vi.fn().mockResolvedValue([{ runId: 'run-step3-1', taskId: dreamerTaskId }]),
+      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [{ runId: 'run-step3-1', taskId: dreamerTaskId }], degradedRuns: [] }),
+      updateRunOutput: vi.fn().mockResolvedValue(undefined),
+      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+      markTaskFailed: vi.fn().mockResolvedValue(undefined),
+      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+    });
+    const capturedFc: StartRunInput[] = [];
+    const adapterFc = makeAdapterCapturing(capturedFc, (id) => makeDreamerOutput(id));
+    const fcRes = await new DreamerRunner(
+      {
+        stateManager: dreamerState,
+        runtimeAdapter: adapterFc,
+        eventEmitter: makeEventEmitter(),
+        validator: new DefaultDreamerValidator(),
+        artifactStore,
+        // Intentionally omitted: must fail closed!
+      },
+      { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 10, timeoutMs: 5_000 },
+    ).run(dreamerTaskId);
+    expect(fcRes.status).toBe('failed');
+    expect(fcRes.failureReason).toContain('authorization_unavailable');
+    expect(adapterFc.startRun).not.toHaveBeenCalled();
+
+    // CR-8 + CR-9: Scribe with 9 dreamerContextRefs (index 8 governed) AND consent revoked during resolveRevisionFeedback.
+    const nineRefs = [
+      ...Array.from({ length: 8 }, (_, i) => `safe-ref-${i}`),
+      'governance_observation:codex|rollout-9|turn-9|user',
+    ];
+    await artifactStore.upsertArtifact({
+      artifactId: 'pi-art-dreamer-fc-1',
+      artifactKind: 'principle',
+      sourceTaskId: dreamerTaskId,
+      lineageArtifactIds: ['pi-art-diag-fc-1'],
+      validationStatus: 'pending',
+      contentJson: JSON.stringify({ ...makeDreamerOutput(dreamerTaskId), contextRefs: nineRefs }),
+      createdAt: '2026-12-01T10:01:00.000Z',
+      updatedAt: '2026-12-01T10:01:00.000Z',
+    });
+    await artifactStore.upsertArtifact({
+      artifactId: 'pi-art-philo-fc-1',
+      artifactKind: 'principle',
+      sourceTaskId: philoTaskId,
+      lineageArtifactIds: ['pi-art-dreamer-fc-1'],
+      validationStatus: 'pending',
+      contentJson: JSON.stringify(makePhilosopherOutput(philoTaskId, 'pi-art-dreamer-fc-1')),
+      createdAt: '2026-12-01T10:02:00.000Z',
+      updatedAt: '2026-12-01T10:02:00.000Z',
+    });
+    const philoTask = {
+      ...createMinimalPITaskRecord(philoTaskId, 'philosopher', 'prompt'),
+      status: 'succeeded' as const,
+      diagnosticJson: serializePITaskMetadata({ dependencyTaskIds: [dreamerTaskId], channel: 'prompt', timeoutMs: 60_000, inputArtifactRefs: [], outputArtifactRefs: [] }),
+    };
+    const scribeTask = {
+      ...createMinimalPITaskRecord(scribeTaskId, 'scribe', 'prompt'),
+      status: 'leased' as const,
+      attemptCount: 1,
+      maxAttempts: 3,
+      diagnosticJson: serializePITaskMetadata({ dependencyTaskIds: [philoTaskId], channel: 'prompt', timeoutMs: 60_000, inputArtifactRefs: [], outputArtifactRefs: [] }),
+    };
+
+    // Flip consent to revoked RIGHT when Scribe calls getTask(scribeTaskId) inside resolveRevisionFeedback!
+    let codexAllowed = true;
+    let scribeGetCalls = 0;
+    const scribeTasks = new Map<string, TaskRecord>([
+      [diagTaskId, diagTask],
+      [dreamerTaskId, { ...dreamerTask, status: 'succeeded' }],
+      [philoTaskId, philoTask],
+      [scribeTaskId, scribeTask],
+    ]);
+    const scribeState = fenced({
+      acquireLease: vi.fn().mockResolvedValue(scribeTask),
+      getTask: vi.fn(async (id: string) => {
+        if (id === scribeTaskId) {
+          scribeGetCalls += 1;
+          // 1st getTask is buildContext; 2nd getTask is resolveRevisionFeedback inside invokeRuntime.
+          if (scribeGetCalls >= 2) codexAllowed = false;
+        }
+        return scribeTasks.get(id) ?? null;
+      }),
+      getRunsByTask: vi.fn().mockResolvedValue([{ runId: 'run-step3-1', taskId: scribeTaskId }]),
+      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [{ runId: 'run-step3-1', taskId: scribeTaskId }], degradedRuns: [] }),
+      updateRunOutput: vi.fn().mockResolvedValue(undefined),
+      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+      markTaskFailed: vi.fn().mockResolvedValue(undefined),
+      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+    });
+    const scribeCapturedToctou: StartRunInput[] = [];
+    const scribeAdapterToctou = makeAdapterCapturing(scribeCapturedToctou, (id) =>
+      makeScribeOutput(id, 'pi-art-philo-fc-1', 'pi-art-dreamer-fc-1'),
+    );
+    const dynamicAuth: SourceMaterialAuthorizationPort = {
+      isHostSourceMaterialAuthorized: () => (codexAllowed ? { authorized: true } : { authorized: false, reason: 'consent_revoked' }),
+    };
+    const scribeRes = await new ScribeRunner(
+      {
+        stateManager: scribeState,
+        runtimeAdapter: scribeAdapterToctou,
+        eventEmitter: makeEventEmitter(),
+        validator: new DefaultScribeValidator(),
+        artifactStore,
+        sourceMaterialAuthorization: dynamicAuth,
+      },
+      { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 10, timeoutMs: 5_000 },
+    ).run(scribeTaskId);
+    expect(scribeRes.status).toBe('failed');
+    expect(scribeRes.failureReason).toContain('source_authorization_revoked');
+    expect(scribeAdapterToctou.startRun).not.toHaveBeenCalled();
+  });
+
+  it('P1-4: real DiagRootCauseRunner strips LLM-forged capturedAt/decisionBoundaryAt, builds server evidenceVisibility from conversationWindow, and DreamerPromptBuilder renders focusedRecommendation + evidenceTimeline together', async () => {
+    const artifactStore = new MemoryPIArtifactStore();
+    const stageATaskId = 'diag-rootcause-e2e-1';
+    const stageATask = {
+      ...createMinimalPITaskRecord(stageATaskId, 'diag_rootcause', 'prompt'),
+      status: 'leased' as const,
+      attemptCount: 1,
+      maxAttempts: 3,
+    };
+    const stageAState = fenced({
+      acquireLease: vi.fn().mockResolvedValue(stageATask),
+      getTask: vi.fn().mockResolvedValue(stageATask),
+      getRunsByTask: vi.fn().mockResolvedValue([{ runId: 'run-step3-1', taskId: stageATaskId }]),
+      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [{ runId: 'run-step3-1', taskId: stageATaskId }], degradedRuns: [] }),
+      runStore: { updateRun: vi.fn().mockResolvedValue(undefined) },
+      updateRunOutput: vi.fn().mockResolvedValue(undefined),
+      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+      markTaskFailed: vi.fn().mockResolvedValue(undefined),
+      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+    });
+    const contextAssembler = {
+      assemble: vi.fn().mockResolvedValue({
+        contextId: 'ctx-1',
+        contextHash: 'hash-1',
+        taskId: stageATaskId,
+        workspaceDir: '/tmp/ws',
+        sourceRefs: ['owner_message:2026-12-01T18:01:00.000+08:00', 'agent_turn:2026-12-01T18:00:10.000+08:00'],
+        diagnosisTarget: {
+          painId: 'pain-1',
+          decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00',
+          evidence: [],
+          correctionEvidence: {
+            text: '以后先问我',
+            occurredAt: '2026-12-01T18:01:00.000+08:00',
+            visibility: 'post_hoc_owner_clarification' as const,
+          },
+        },
+        conversationWindow: [
+          { ts: '2026-12-01T18:00:10.000+08:00', role: 'assistant' as const, text: 'Edited config.', visibility: 'visible_at_decision_time' as const },
+          { ts: '2026-12-01T18:01:00.000+08:00', role: 'user' as const, text: '以后先问我', visibility: 'post_hoc_owner_clarification' as const },
+        ],
+        fullTrace: null,
+      }),
+    };
+    const stageACaptured: StartRunInput[] = [];
+    const stageAAdapter = makeAdapterCapturing(stageACaptured, () => ({
+      valid: true,
+      diagnosisId: 'diag-e2e-1',
+      taskId: stageATaskId,
+      summary: 'Edited config without asking',
+      causalChain: [{ why: 1, statement: 'Did not confirm', evidenceRefs: ['owner_message:2026-12-01T18:01:00.000+08:00'] }],
+      rootCause: 'Assumption: assumed config edit allowed',
+      rootCauseCategory: 'Assumption',
+      // Adversarial LLM attempt to spoof capturedAt and top-level decisionBoundaryAt!
+      decisionBoundaryAt: '2099-01-01T00:00:00.000Z',
+      evidence: [
+        { sourceRef: 'agent_turn:2026-12-01T18:00:10.000+08:00', note: 'Edited config', capturedAt: '2026-12-01T18:05:00.000+08:00' },
+        { sourceRef: 'owner_message:2026-12-01T18:01:00.000+08:00', note: 'Owner clarified afterwards', capturedAt: '2026-12-01T17:00:00.000+08:00' },
+      ],
+      confidence: 0.85,
+    }));
+
+    const stageARes = await new DiagRootCauseRunner(
+      {
+        stateManager: stageAState,
+        runtimeAdapter: stageAAdapter,
+        eventEmitter: makeEventEmitter(),
+        validator: new DefaultDiagRootCauseValidator(),
+        artifactStore,
+        contextAssembler,
+        sourceMaterialAuthorization: makeAuthPort({ openclaw: true }),
+      },
+      { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 10, timeoutMs: 5_000 },
+    ).run(stageATaskId);
+    expect(stageARes.status, stageARes.failureReason).toBe('succeeded');
+    const [storedStageA] = await artifactStore.listBySourceTaskId(stageATaskId);
+    expect(storedStageA).toBeDefined();
+    const parsedStageA = JSON.parse(storedStageA?.contentJson ?? '{}') as Record<string, unknown>;
+    // Top-level LLM-forged decisionBoundaryAt stripped; evidence entries sanitized to { sourceRef, note }.
+    expect(Object.hasOwn(parsedStageA, 'decisionBoundaryAt')).toBe(false);
+    expect(parsedStageA.evidence).toEqual([
+      { sourceRef: 'agent_turn:2026-12-01T18:00:10.000+08:00', note: 'Edited config' },
+      { sourceRef: 'owner_message:2026-12-01T18:01:00.000+08:00', note: 'Owner clarified afterwards' },
+    ]);
+    // Server-computed evidenceVisibility indexed conversationWindow with +08:00 offset!
+    const timeline = partitionDiagnosisEvidenceByVisibility(parsedStageA);
+    expect(timeline?.decisionBoundaryAt).toBe('2026-12-01T18:00:10.000+08:00');
+    expect(timeline?.visibleAtDecisionTime.map((e) => e.sourceRef)).toEqual(['agent_turn:2026-12-01T18:00:10.000+08:00']);
+    expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual(['owner_message:2026-12-01T18:01:00.000+08:00']);
+
+    // Router envelope with `evidenceVisibility` still passes `readDiagnosticianOutputFromEnvelope`.
+    const routerEnvelope = {
+      schemaVersion: 'diagnostician-output-v2',
+      valid: true,
+      diagnosisId: 'diag-e2e-1',
+      summary: 'Edited config without asking',
+      rootCause: 'Assumption: assumed config edit allowed',
+      violatedPrinciples: [],
+      evidence: parsedStageA.evidence,
+      recommendations: [{ kind: 'principle', recommendationRef: 'principle-1', description: 'Ask first.' }],
+      confidence: 0.85,
+      evidenceVisibility: parsedStageA.evidenceVisibility,
+      trustedContextReceipt: { placeholder: true },
+    };
+    expect(readDiagnosticianOutputFromEnvelope(routerEnvelope)).toBeDefined();
+
+    // Combined Step 1 + Step 3 DreamerPromptBuilder rendering.
+    const combinedPrompt = new DreamerPromptBuilder().buildPrompt({
+      taskId: 'dreamer-combined',
+      contextHash: 'ctx-combined',
+      contextRefs: ['ref-1'],
+      predecessorOutput: parsedStageA,
+      focusedRecommendation: {
+        candidateId: 'cand-1',
+        recommendationRef: 'principle-1',
+        kind: 'principle',
+        description: 'Ask before modifying config.',
+      },
+      evidenceTimeline: timeline,
+    });
+    expect(combinedPrompt.systemPrompt).toContain('FOCUSED RECOMMENDATION SCOPE:');
+    expect(combinedPrompt.systemPrompt).toContain(TEMPORAL_EVIDENCE_VISIBILITY_BLOCK);
+    const combinedPayload = JSON.parse(combinedPrompt.message) as Record<string, unknown>;
+    expect(combinedPayload.focusedRecommendation).toMatchObject({ candidateId: 'cand-1' });
+    expect(combinedPayload.evidenceTimeline).toMatchObject({ decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00' });
   });
 });
