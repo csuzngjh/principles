@@ -11,7 +11,7 @@
 | 项 | 实测 |
 |---|---|
 | 机器 hostname | `SK-20230410INTQ` |
-| OS | Windows 10 Pro (`10.0.26100.1`) |
+| OS | `Win32_OperatingSystem.Caption/OsName`: Microsoft Windows 11 专业版 (`10.0.26200`, build `26200`)；`WindowsProductName` 仍报告 `Windows 10 Pro`（两者不一致，按原始字段同时记录） |
 | 执行 shell / runtime | Windows PowerShell 7.6.6 / Windows Node `v26.12.1` / Windows Git `2.40.0.windows.1` |
 | 代码 HEAD | `1830115b8cde1ab370ba6541e070b7be394eb253` (`origin/main`) |
 | 工作区 | `D:\Code\_worktrees\principles\PRI-1328-gate-4-6-real-data` |
@@ -65,25 +65,28 @@ Owner 授权评论：PRI-1328 comment `d09beef4-3535-43e3-9f54-a5f1e7be7147`（2
 
 ## 4. 硬性阻断 1：无法确认本地加密 NTFS 卷
 
-D: 卷事实：
+D: 卷事实（独立只读复核确认）：
 
 | 项 | 实测 |
 |---|---|
 | Drive | `D:` |
 | File system | NTFS |
-| Drive type | Fixed |
-| Health | Healthy |
-| 路径性质 | 非 OneDrive/云同步命名空间；候选受控目录可放在源 Workspace 与 Git 仓库之外 |
+| Drive type | Fixed / local disk（WMI `DriveType=3`，`ProviderName` 为空） |
+| Backing device | 本地 NVMe 磁盘（Fanxiang S690 2TB） |
+| Health | Healthy / Online |
+| 路径性质 | 非网络 Provider 映射盘；候选受控目录可放在源 Workspace 与 Git 仓库之外 |
 
-但加密状态不能被确认：
+但加密与云同步排除均不能被正向确认：
 
-- `Get-BitLockerVolume -MountPoint D:` 返回访问拒绝/无关联 BitLocker 卷；
+- `Get-BitLockerVolume -MountPoint D:` 返回访问拒绝/无关联 BitLocker 卷；访问拒绝意味着不能把它解释成“已证明未加密”或“已证明加密”；
 - `Get-BitLockerVolume -MountPoint C:` 同样无法确认；
+- BitLocker WMI namespace `root\CIMv2\Security\MicrosoftVolumeEncryption` 查询 `Win32_EncryptableVolume` 返回访问拒绝；
 - `manage-bde -status D:` / `manage-bde -status C:` 返回 “required resource was denied / Check that you have administrative rights”；
-- 当前进程为 Medium Integrity，`BUILTIN\Administrators` 对当前 token 是 deny-only；
-- `cipher /c D:\` 显示 `New files added to this directory will not be encrypted`。
+- 当前进程为 Medium Integrity，`BUILTIN\Administrators` 对当前 token 是 deny-only，且 `IsInRole(Administrator)=False`；
+- `cipher /c D:\` 显示 `New files added to this directory will not be encrypted`；这只是 EFS 属性事实，不能证明或否定 BitLocker/全盘/硬件加密；
+- 本地固定卷与空 `ProviderName` 只能证明不是网络映射盘，不能证明不存在 OneDrive、同步盘客户端或其他应用级云同步。
 
-因此不能满足“加密、本地、非云同步 NTFS 卷”的正向证明。Owner 授权明确要求无法确认时禁止采集。本任务没有创建受控原始快照目录，也没有采集任何数据库或 Blob 副本。
+因此不能满足“加密、本地、非云同步 NTFS 卷”的正向证明。Owner 授权明确要求无法确认本地磁盘加密或无法排除云同步时禁止采集。本任务没有创建受控原始快照目录，也没有采集任何数据库或 Blob 副本。
 
 ## 5. 硬性阻断 2：源 Workspace 数据库 baseline 不满足 PR #2854
 
