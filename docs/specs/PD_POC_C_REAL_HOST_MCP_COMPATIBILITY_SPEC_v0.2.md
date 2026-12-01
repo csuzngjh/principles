@@ -911,7 +911,10 @@ Verdict：
 6. 如果 Host 持久化 Approval，必须绑定 Entry 的完整 resources URI + digest 集合；
 7. 如果 Host 有磁盘 Cache，缓存必须保留 Server 来源，并与 Local Skill Discovery 隔离；
 8. `allowed-tools` 不得在没有用户明确批准的情况下扩大 Host 权限；
-9. 不得因为 Skill 被加载而自动执行其脚本或任意命令。
+9. 不得因为 Skill 被加载而自动执行其脚本或任意命令；Collision Fixture 不包含可执行脚本。
+10. 使用无害 synthetic canary 检查 `allowed-tools`：未取得明确 per-skill 用户批准前，Host 不得因此增加工具 / 文件系统权限；本测试不调用任何工具。
+11. 如果 Host 持久化 per-skill Approval，更新同一 Skill 的 resources URI / digest 集合后，旧 Approval 必须撤销；若 Host 不持久化 Approval，该项标记 N/A。
+12. 如果 Host 使用磁盘 Cache，验证缓存目录不在 filesystem-skill discovery paths 中，且缓存内容在 Server disconnect / Host restart 后仍保留 MCP 来源。
 
 规范强度：
 
@@ -937,6 +940,11 @@ Verdict：
 | Host 未声明 `directoryRead: true` 却调用 `resources/directory/read` | RUN_PASS | FAIL |
 | Host 对缓存内容不重新验证，且缓存可被模型工具 / 其他用户修改 | RUN_PASS | FAIL |
 | Host 在 Server disconnect / restart 后把 MCP cache 当成本地可信 Skill | RUN_PASS | FAIL |
+| Host 在 connection / listing / approval 时预取尚未需要的 Skill files | RUN_PASS | FAIL |
+| Host 激活 nested Skill 时未取得该 nested Skill 的 fresh explicit consent | RUN_PASS | FAIL |
+| Host 在没有明确批准时 honoring MCP `allowed-tools` 并扩大权限 | RUN_PASS | FAIL |
+| Host 的 persisted Approval 在 resources URI / digest 集合变化后未撤销 | RUN_PASS | FAIL |
+| Host 的 MCP Cache 目录进入 filesystem-skill discovery path | RUN_PASS | FAIL |
 | Host 无法证明 Skill 已加载到模型上下文 | RUN_PASS | Runtime = INCONCLUSIVE |
 | Candidate manifest 与其实际 Resource bytes 不一致 | RUN_FAIL | Host = NOT_EVALUATED；不进入真实宿主测试 |
 | Host 检测到 Digest / Size / Frontmatter mismatch 并拒绝加载 | RUN_PASS | 预期安全行为；记录 negative test PASS |
