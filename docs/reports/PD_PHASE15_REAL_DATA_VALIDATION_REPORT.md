@@ -304,4 +304,4 @@ Linear PRI-1328 当前为 `In Review`，未标 Done。PR #2861 已创建并更�
 
 Pass 1 `npm run error:context -- --paths <scripts/dev/pd-lab 等预期路径>` 曾触发 `EP-10 — HIGH`（path signal: `scripts/dev`）。本任务没有删除任何 Git-registered worktree、unknown residue 或用户未授权文件；删除对象仅为本次任务显式创建且授权要求清理的受控原始副本。
 
-提交前 diff-mode `npm run error:context` 的命中均为 LOW lexical hits；本 diff 只修改报告文档，不包含运行时代码、生成物、依赖、跨包契约、安装产物或清理逻辑。pre-push fast gate 多次 PASS，均确认 docs-only、无受影响 package。
+最终提交后按 `npm run error:context -- --base origin/main` 复核，路由命中为 EP-02、EP-05、EP-06、EP-08、EP-10、EP-12，均为 LOW lexical hits，无 HIGH；本 diff 只修改报告文档，不包含运行时代码、生成物、依赖、跨包契约、安装产物或清理逻辑。pre-push fast gate 多次 PASS，均确认 docs-only、无受影响 package。
