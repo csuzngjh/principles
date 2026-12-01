@@ -39,6 +39,7 @@ import {
 import { PiAiRuntimeAdapter } from '../adapter/pi-ai-runtime-adapter.js';
 import { PrincipleTreeLedgerAdapter } from '../adapter/principle-tree-ledger-adapter.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
+import { SqliteConnection } from '../store/sqlite-connection.js';
 import { PainSignalBridge } from '../pain-signal-bridge.js';
 import { CandidateIntakeService } from '../candidate-intake-service.js';
 import { computeEffectivePdConfig, getDefaultPdConfig } from '../config/index.js';
@@ -54,6 +55,9 @@ const managers: RuntimeStateManager[] = [];
 function makeWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri638-'));
   workspaces.push(dir);
+  const connection = new SqliteConnection({ workspaceDir: dir });
+  connection.getDb();
+  connection.close();
   return dir;
 }
 

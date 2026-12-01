@@ -24,6 +24,7 @@ import { createDiagnosticianTaskId, PainSignalBridge } from '../pain-signal-brid
 import { CandidateIntakeService } from '../candidate-intake-service.js';
 import { PrincipleTreeLedgerAdapter } from '../adapter/principle-tree-ledger-adapter.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { computeEffectivePdConfig, getDefaultPdConfig, type PdConfig } from '../config/index.js';
 
 let tmpDir: string;
@@ -111,10 +112,16 @@ function freshPainId(suffix = 'a1b2c3d4'): string {
   return `mcp_${Date.now()}_${suffix}`;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-submit-'));
   stateDir = path.join(tmpDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
+  const manager = new RuntimeStateManager({ workspaceDir: tmpDir });
+  await manager.initialize();
+  await manager.close();
+  const trajectory = new Database(path.join(stateDir, 'trajectory.db'));
+  applyTrajectorySchemaBase(trajectory);
+  trajectory.close();
 });
 
 afterEach(() => {
@@ -263,6 +270,7 @@ describe('MCP ingress report and admission (§6.6)', () => {
 describe('submitPainCapability (§5.5–§5.7)', () => {
   it('returns submitted with a safe warning when the trajectory projection fails', async () => {
     writeLedger([{ id: 'P-42' }]);
+    fs.rmSync(path.join(stateDir, 'trajectory.db'));
     fs.mkdirSync(path.join(stateDir, 'trajectory.db'));
     const receipt = await submitPainCapability({ ...deps(), painId: freshPainId() }, BASE_INPUT);
     expect(receipt).toMatchObject({

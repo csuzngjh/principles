@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { InternalizationIntegrityRemediation } from '../internalization-integrity-remediation.js';
+import { SqliteConnection } from '../store/sqlite-connection.js';
 import type { RemediationAction } from '../remediation-contract.js';
 
 describe('InternalizationIntegrityRemediation', () => {

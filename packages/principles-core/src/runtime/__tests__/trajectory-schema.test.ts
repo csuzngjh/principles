@@ -54,6 +54,33 @@ describe('PRI-774: canonical trajectory schema module', () => {
     ]);
   });
 
+  it('views: true completes missing analytics views on explicit initialization and validates them', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    expect((db.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'view'").get() as { c: number }).c).toBe(0);
+
+    applyTrajectorySchemaBase(db, { views: true });
+
+    const views = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name").all() as { name: string }[]
+    ).map((row) => row.name);
+    expect(views).toEqual(['v_error_clusters', 'v_principle_effectiveness', 'v_sample_queue']);
+    expect(() => db.prepare('SELECT * FROM v_error_clusters LIMIT 1').all()).not.toThrow();
+    db.close();
+  });
+
+  it('views: true rejects a mismatched analytics view instead of overwriting it', () => {
+    const db = new Database(':memory:');
+    applyTrajectorySchemaBase(db);
+    db.exec("CREATE VIEW v_error_clusters AS SELECT 'wrong' AS tool_name");
+
+    expect(() => applyTrajectorySchemaBase(db, { views: true })).toThrow(/schema_version_incompatible/);
+
+    const definition = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_error_clusters'").get() as { sql: string };
+    expect(definition.sql).toContain("'wrong'");
+    db.close();
+  });
+
   it('views: true also creates every index the base profile creates (no index drift)', () => {
     const noViews = new Database(':memory:');
     const withViews = new Database(':memory:');

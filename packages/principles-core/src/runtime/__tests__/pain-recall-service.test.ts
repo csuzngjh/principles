@@ -15,7 +15,7 @@
  * All fixtures are synthetic temp workspaces — no real user workspace, no
  * network, no model calls.
  */
-import { describe, it, expect, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -573,24 +573,30 @@ describe('recallPains: association graph', () => {
   });
 
   it('a failing state.db task lookup keeps the association unresolved, never "only in state.db" (assoc-18)', async () => {
-    // Half-migrated state.db: the probe (SELECT 1) passes and candidate reads
-    // work, but `tasks` is absent. The diagnosis probe must fail CLOSED — a
-    // broken lookup may not be reported as verified state-db-only evidence.
+    // Candidate lookup succeeds against the valid baseline, while the task
+    // lookup itself fails. The fallback task-id spelling may derive the pain
+    // id, but the diagnosis probe must fail CLOSED — a broken lookup may not
+    // be reported as verified state-db-only evidence.
     const spec: WorkspaceSpec = {
       principles: [{ id: P1, text: 'Verify evidence before acting', derivedFromPainIds: [CAND_A] }],
       pains: [],
       tasks: [],
       candidates: [{ candidateId: CAND_A, taskId: `diagnosis_${PAIN_LINEAGE}` }],
       diagnoses: [],
-      stateDbWithoutTasksTable: true,
     };
     const ws = await makeWorkspace(spec);
-    const result = await recallPains(ws, { requestedPrincipleId: P1, limit: 10 });
-    expect(result.status).toBe('partial');
-    expect(result.results).toEqual([]);
-    expect(result.unresolvedAssociations).toEqual([
-      expect.objectContaining({ candidateId: 'cand-aaaaaaaa-1111-4111-8111-111111111111', reason: 'state_db_unavailable' }),
-    ]);
+    const taskLookup = vi.spyOn(RuntimeStateManager.prototype, 'getTask').mockRejectedValueOnce(new Error('injected task lookup failure'));
+    try {
+      const result = await recallPains(ws, { requestedPrincipleId: P1, limit: 10 });
+      expect(taskLookup).toHaveBeenCalledWith(`diagnosis_${PAIN_LINEAGE}`);
+      expect(result.status).toBe('partial');
+      expect(result.results).toEqual([]);
+      expect(result.unresolvedAssociations).toEqual([
+        expect.objectContaining({ painId: PAIN_LINEAGE, reason: 'pain_event_not_found' }),
+      ]);
+    } finally {
+      taskLookup.mockRestore();
+    }
   });
 
   it('an empty input_ref falls back to the candidate task-id spelling (assoc-19)', async () => {

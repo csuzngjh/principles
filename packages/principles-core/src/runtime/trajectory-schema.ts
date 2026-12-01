@@ -110,12 +110,13 @@ function normalizeSchemaSql(sql: string): string {
 }
 
 let expectedTrajectoryBaselineSql: Map<string, string> | null = null;
+let expectedTrajectoryBaselineViewSql: Map<string, string> | null = null;
 
 function parseBaselineObjects(sqlText: string): Map<string, string> {
   const objects = new Map<string, string>();
   for (const chunk of sqlText.split(/(?=^CREATE )/m)) {
     const statement = chunk.trim().replace(/;\s*$/, '');
-    const match = /^CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER)\s+IF NOT EXISTS\s+([A-Za-z0-9_]+)/i.exec(statement);
+    const match = /^CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER|VIEW)\s+IF NOT EXISTS\s+([A-Za-z0-9_]+)/i.exec(statement);
     if (!match) continue;
     const [, objectTypeRaw, objectName] = match;
     const objectType = objectTypeRaw?.toLowerCase();
@@ -131,20 +132,43 @@ function getExpectedTrajectoryBaselineSql(): Map<string, string> {
   return expectedTrajectoryBaselineSql;
 }
 
-function validateTrajectoryBaselineObjects(db: Database): string | null {
+function getExpectedTrajectoryBaselineViewSql(): Map<string, string> {
+  if (expectedTrajectoryBaselineViewSql) return expectedTrajectoryBaselineViewSql;
+  expectedTrajectoryBaselineViewSql = parseBaselineObjects(TRAJECTORY_BASELINE_VIEWS_SQL);
+  return expectedTrajectoryBaselineViewSql;
+}
+
+function validateExpectedSchemaObjects(
+  db: Database,
+  expectedObjects: Map<string, string>,
+  opts: { missingAllowed?: boolean } = {},
+): string | null {
   const rows = db
     .prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
     .all() as { type: string; name: string; sql: string }[];
   const actual = new Map(rows.map((row) => [`${row.type}:${row.name}`, normalizeSchemaSql(row.sql)]));
-  for (const [key, expectedSql] of getExpectedTrajectoryBaselineSql()) {
-    if (actual.get(key) !== expectedSql) return `${key} drifted from baseline DDL`;
+  for (const [key, expectedSql] of expectedObjects) {
+    const actualSql = actual.get(key);
+    if (actualSql === undefined) {
+      if (opts.missingAllowed === true) continue;
+      return `${key} missing from baseline DDL`;
+    }
+    if (actualSql !== expectedSql) return `${key} drifted from baseline DDL`;
   }
   return null;
 }
 
+function validateTrajectoryBaselineObjects(db: Database): string | null {
+  return validateExpectedSchemaObjects(db, getExpectedTrajectoryBaselineSql());
+}
+
+function validateTrajectoryBaselineViews(db: Database, opts: { missingAllowed?: boolean } = {}): string | null {
+  return validateExpectedSchemaObjects(db, getExpectedTrajectoryBaselineViewSql(), opts);
+}
+
 function trajectorySchemaVersionError(version: unknown): Error {
   return new Error(
-    `trajectory schema baseline incompatible: reason=schema_version_incompatible found=${String(version ?? 'unversioned')} required=${TRAJECTORY_SCHEMA_VERSION}; nextAction=back up the workspace if needed, move the incompatible trajectory.db aside (or choose another workspace), then run pd runtime init --confirm --workspace <dir>; init refuses to overwrite or repair an incompatible existing database`,
+    `trajectory schema baseline incompatible: reason=schema_version_incompatible found=${String(version ?? 'unversioned')} required=${TRAJECTORY_SCHEMA_VERSION}; nextAction=prefer initializing another workspace. If in-place rebuild is unavoidable, stop every host and database writer, create and verify a consistent backup, archive trajectory.db together with trajectory.db-wal and trajectory.db-shm when present, then run pd runtime init --confirm --workspace <dir>; init refuses to overwrite or repair an incompatible existing database`,
   );
 }
 
@@ -189,6 +213,17 @@ export function applyTrajectorySchemaBase(
     // the complete baseline before any DDL can run; a same-version drifted DB
     // must remain byte-for-byte untouched when it is rejected.
     convergeTrajectorySchemaVersion(db);
+    if (opts.views === true) {
+      // Profile B is an explicit initialization profile. Missing additive
+      // analytics views may be installed only after the authoritative base
+      // schema has been proven intact; a mismatched existing view is drift and
+      // is never overwritten or silently left behind.
+      const existingViewDrift = validateTrajectoryBaselineViews(db, { missingAllowed: true });
+      if (existingViewDrift !== null) throw trajectorySchemaVersionError(`${TRAJECTORY_SCHEMA_VERSION} (drifted object: ${existingViewDrift})`);
+      db.exec(TRAJECTORY_BASELINE_VIEWS_SQL);
+      const viewError = validateTrajectoryBaselineViews(db);
+      if (viewError !== null) throw trajectorySchemaVersionError(`${TRAJECTORY_SCHEMA_VERSION} (drifted object: ${viewError})`);
+    }
     return { tables: [...TRAJECTORY_TABLES], warnings: [] };
   }
   // Only an otherwise empty database may be initialized through this explicit
@@ -198,6 +233,10 @@ export function applyTrajectorySchemaBase(
   if (opts.views === true) db.exec(TRAJECTORY_BASELINE_VIEWS_SQL);
   db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(TRAJECTORY_SCHEMA_VERSION);
   convergeTrajectorySchemaVersion(db);
+  if (opts.views === true) {
+    const viewError = validateTrajectoryBaselineViews(db);
+    if (viewError !== null) throw trajectorySchemaVersionError(`${TRAJECTORY_SCHEMA_VERSION} (drifted object: ${viewError})`);
+  }
   return { tables: [...TRAJECTORY_TABLES], warnings: [] };
 }
 
