@@ -1,7 +1,7 @@
 # PD POC B — Skills over MCP 实施与验收报告 v1.0
 
-> 执行依据：`docs/PD_POC_B_SKILLS_OVER_MCP_SPEC_v1.1.md` 与
-> `docs/PD_POC_B_SKILLS_OVER_MCP_TECHNICAL_DESIGN_v1.1.md`。
+> 执行依据：`docs/specs/PD_POC_B_SKILLS_OVER_MCP_SPEC_v1.1.md` 与
+> `docs/technical-design/PD_POC_B_SKILLS_OVER_MCP_TECHNICAL_DESIGN_v1.1.md`。
 > 本报告由 2026-11-30 r2 完成轮次重写；r1 的 `PASS_WITH_LIMITATIONS` 证据保留在
 > `artifacts/poc/modern-mcp/skills-over-mcp/20261130T124053-r1/`，不再作为最终结论。
 >
