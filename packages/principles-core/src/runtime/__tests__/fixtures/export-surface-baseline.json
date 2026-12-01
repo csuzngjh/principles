@@ -2735,13 +2735,14 @@
     {
       "entry": "./runtime/internalization/rule-host-input-builder",
       "source": "src/runtime/internalization/rule-host-input-builder.ts",
-      "count": 9,
+      "count": 10,
       "symbols": [
         "BuildRuleHostActionOptions",
         "ExtractFilePathOptions",
         "buildRuleHostAction",
         "buildRuleHostInput",
         "deriveToolHintsFromCanonicalKind",
+        "extractFileHeaderPatchTargets",
         "extractFilePathFromParams",
         "isRuleHostEvaluableKind",
         "isSensitiveSystemPath",

@@ -466,6 +466,18 @@
       "alternativeConsidered": "Re-exporting through the wide ./runtime barrel was rejected: it widens an already large public surface and hides which contract the host actually needs."
     },
     {
+      "entry": "./runtime/internalization/rule-host-input-builder",
+      "symbol": "extractFileHeaderPatchTargets",
+      "kind": "value",
+      "addedIn": "PRI-1326",
+      "expiresAt": "2027-12-01",
+      "consumers": [
+        "packages/host-runtime/src/codex-rule-context-provider.ts"
+      ],
+      "whyNotInternal": "The Codex design-gate provider lives in host-runtime and previously kept a private copy of the patch-header parser; the evaluator's replay template derivation needs the same lexical extraction, so the single production parser is exported through the existing narrow input-builder subpath rather than duplicated in two packages.",
+      "alternativeConsidered": "Keeping a private parser copy in host-runtime was rejected (two implementations of one lexical contract drift); re-exporting through the wide ./runtime barrel was rejected because the narrow subpath already carries the input-assembly contract."
+    },
+    {
       "entry": "./runtime/pain-recall",
       "symbol": "stageWalSnapshot",
       "kind": "value",
