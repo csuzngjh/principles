@@ -24,6 +24,7 @@ import Database from 'better-sqlite3';
 import { recallPains } from '../pain-recall-read-model.js';
 import * as readModelModule from '../pain-recall-read-model.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 
 // ── Fixture builders ─────────────────────────────────────────────────────────
 
@@ -156,12 +157,7 @@ function ensureTrajectoryTemplate(): string {
   templateDirs.push(dir);
   const dbPath = path.join(dir, 'trajectory.db');
   const db = new Database(dbPath);
-  db.prepare(`CREATE TABLE pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT,
-      severity TEXT, origin TEXT, confidence REAL, text TEXT,
-      canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL
-    )`).run();
+  applyTrajectorySchemaBase(db);
   db.close();
   trajectoryTemplatePath = dbPath;
   return dbPath;
@@ -593,7 +589,7 @@ describe('recallPains: association graph', () => {
     expect(result.status).toBe('partial');
     expect(result.results).toEqual([]);
     expect(result.unresolvedAssociations).toEqual([
-      expect.objectContaining({ painId: PAIN_LINEAGE, reason: 'pain_event_not_found' }),
+      expect.objectContaining({ candidateId: 'cand-aaaaaaaa-1111-4111-8111-111111111111', reason: 'state_db_unavailable' }),
     ]);
   });
 

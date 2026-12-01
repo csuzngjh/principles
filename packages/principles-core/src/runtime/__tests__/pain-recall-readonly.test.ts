@@ -25,6 +25,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 
 import { recallPains } from '../pain-recall-read-model.js';
 import { painRecallSnapshotTestHooks } from '../pain-recall-snapshot-hooks.js';
@@ -101,12 +102,7 @@ function makeFullWorkspace(): string {
 
   // trajectory.db
   const tdb = new Database(path.join(stateDir, 'trajectory.db'));
-  tdb.prepare(`CREATE TABLE pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT,
-      severity TEXT, origin TEXT, confidence REAL, text TEXT,
-      canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL
-    )`).run();
+  applyTrajectorySchemaBase(tdb);
   tdb.prepare(`INSERT INTO pain_events
       (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
     VALUES ('s1', 'manual', 80, 'ro fixture', 'moderate', 'user_manual', NULL, NULL, ?, NULL, NULL, '2026-10-01T10:00:00.000Z')`).run(PAIN_1);

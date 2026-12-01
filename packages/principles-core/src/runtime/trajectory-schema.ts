@@ -144,7 +144,7 @@ function validateTrajectoryBaselineObjects(db: Database): string | null {
 
 function trajectorySchemaVersionError(version: unknown): Error {
   return new Error(
-    `trajectory schema baseline incompatible: reason=schema_version_incompatible found=${String(version ?? 'unversioned')} required=${TRAJECTORY_SCHEMA_VERSION}; nextAction=back up the workspace if needed, then run pd runtime init --confirm --workspace <dir> to initialize a new baseline database`,
+    `trajectory schema baseline incompatible: reason=schema_version_incompatible found=${String(version ?? 'unversioned')} required=${TRAJECTORY_SCHEMA_VERSION}; nextAction=back up the workspace if needed, move the incompatible trajectory.db aside (or choose another workspace), then run pd runtime init --confirm --workspace <dir>; init refuses to overwrite or repair an incompatible existing database`,
   );
 }
 
@@ -161,8 +161,7 @@ export function convergeTrajectorySchemaVersion(db: Database): void {
   }
   const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version?: unknown } | undefined;
   if (row === undefined) {
-    db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(TRAJECTORY_SCHEMA_VERSION);
-    return;
+    throw trajectorySchemaVersionError('schema_version row missing');
   }
   if (row.version !== TRAJECTORY_SCHEMA_VERSION) {
     throw trajectorySchemaVersionError(row.version);
@@ -185,8 +184,19 @@ export function applyTrajectorySchemaBase(
     const userTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
     if (userTable !== undefined) throw trajectorySchemaVersionError(null);
   }
+  if (hasVersionTable) {
+    // Existing databases are never repaired or completed implicitly. Validate
+    // the complete baseline before any DDL can run; a same-version drifted DB
+    // must remain byte-for-byte untouched when it is rejected.
+    convergeTrajectorySchemaVersion(db);
+    return { tables: [...TRAJECTORY_TABLES], warnings: [] };
+  }
+  // Only an otherwise empty database may be initialized through this explicit
+  // schema-application path. Runtime readers/writers must not reach this branch
+  // for a pre-existing partial or drifted database.
   db.exec(TRAJECTORY_BASELINE_SCHEMA_SQL);
   if (opts.views === true) db.exec(TRAJECTORY_BASELINE_VIEWS_SQL);
+  db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(TRAJECTORY_SCHEMA_VERSION);
   convergeTrajectorySchemaVersion(db);
   return { tables: [...TRAJECTORY_TABLES], warnings: [] };
 }

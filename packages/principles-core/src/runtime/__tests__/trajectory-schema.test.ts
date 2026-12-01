@@ -127,17 +127,17 @@ describe('PRI-1135: single schema truth + single version-row writer', () => {
     }
   });
 
-  it('convergeTrajectorySchemaVersion inserts a missing row, rejects a stale row, and is idempotent', () => {
+  it('convergeTrajectorySchemaVersion rejects a missing row without repairing it, rejects a stale row, and is idempotent', () => {
     const readVersion = (handle: Database.Database): unknown =>
       (handle.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version?: unknown } | undefined)?.version;
 
     const db = new Database(':memory:');
     applyTrajectorySchemaBase(db);
     db.prepare('DELETE FROM schema_version').run();
-    convergeTrajectorySchemaVersion(db);
-    expect(readVersion(db)).toBe(TRAJECTORY_SCHEMA_VERSION);
+    expect(() => convergeTrajectorySchemaVersion(db)).toThrow(/schema_version_incompatible/);
+    expect(readVersion(db)).toBeUndefined();
 
-    db.prepare('UPDATE schema_version SET version = ?').run(1);
+    db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(1);
     expect(() => convergeTrajectorySchemaVersion(db)).toThrow(/schema_version_incompatible/);
     db.prepare('UPDATE schema_version SET version = ?').run(TRAJECTORY_SCHEMA_VERSION);
 

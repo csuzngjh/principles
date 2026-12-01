@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 
 vi.mock('../pain-recall-read-model.js', async (importOriginal) => {
   const actual = await importOriginal<typeof ReadModelModule>();
@@ -187,12 +188,7 @@ function writeTrajectory(dir: string, pains: PainRow[]): void {
   const stateDir = path.join(dir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
   const db = new Database(path.join(stateDir, 'trajectory.db'));
-  db.prepare(`CREATE TABLE pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT,
-      severity TEXT, origin TEXT, confidence REAL, text TEXT,
-      canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL
-    )`).run();
+  applyTrajectorySchemaBase(db);
   const insert = db.prepare(`INSERT INTO pain_events
       (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
     VALUES ('s1', ?, 80, ?, 'moderate', 'system_infer', NULL, ?, ?, ?, ?, ?)`);

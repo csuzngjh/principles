@@ -38,6 +38,46 @@ afterEach(() => {
 });
 
 describe('recordPainSignalObservability', () => {
+
+  it('rejects a same-version drifted trajectory database without completing or repairing it', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    const dbPath = join(stateDir, 'trajectory.db');
+    const drift = new Database(dbPath);
+    try {
+      drift.exec('ALTER TABLE pain_events ADD COLUMN drifted_extra TEXT; DROP TABLE environment_snapshots;');
+    } finally {
+      drift.close();
+    }
+    const beforeHash = hashFile(dbPath);
+
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'manual_drifted_trajectory',
+        taskId: 'diagnosis_manual_drifted_trajectory',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'drifted trajectory must fail closed',
+        score: 90,
+        sessionId: 'cli',
+        agentId: 'pd-cli',
+      },
+    });
+
+    expect(result.trajectoryPainEventId).toBeUndefined();
+    expect(result.warnings.join('\n')).toContain('schema_version_incompatible');
+    expect(hashFile(dbPath)).toBe(beforeHash);
+    const verify = new Database(dbPath, { readonly: true });
+    try {
+      expect(verify.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_snapshots'").get()).toBeUndefined();
+      expect((verify.prepare('PRAGMA table_info(pain_events)').all() as { name: string }[]).some((column) => column.name === 'drifted_extra')).toBe(true);
+      expect(verify.prepare('SELECT COUNT(*) AS n FROM pain_events').get() as { n: number }).toEqual({ n: 0 });
+    } finally {
+      verify.close();
+    }
+  });
+
   it('records manual Runtime v2 pain signals without writing legacy evolution_tasks', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
     const result = recordPainSignalObservability({

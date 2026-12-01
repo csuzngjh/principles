@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { mkdirSync, rmSync } from 'fs';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from './runtime/trajectory-schema.js';
 import {
   listCorrectionSamples,
   reviewCorrectionSample,
@@ -26,30 +27,7 @@ describe('trajectory-store', () => {
 
   function setupTestDb(dbPath: string) {
     const db = new Database(dbPath);
-    db.exec(`
-      CREATE TABLE correction_samples (
-        sample_id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        bad_assistant_turn_id INTEGER NOT NULL,
-        user_correction_turn_id INTEGER NOT NULL,
-        recovery_tool_span_json TEXT NOT NULL,
-        diff_excerpt TEXT NOT NULL,
-        principle_ids_json TEXT NOT NULL,
-        quality_score REAL NOT NULL,
-        review_status TEXT NOT NULL,
-        export_mode TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE sample_reviews (
-        review_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        sample_id TEXT NOT NULL,
-        review_status TEXT NOT NULL,
-        note TEXT,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (sample_id) REFERENCES correction_samples(sample_id)
-      );
-    `);
+    applyTrajectorySchemaBase(db);
 
     const now = '2026-06-01T00:00:00.000Z';
     db.prepare(`

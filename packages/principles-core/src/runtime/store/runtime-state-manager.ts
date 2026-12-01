@@ -145,6 +145,15 @@ export class RuntimeStateManager {
     this._piArtifactStore = new SqlitePIArtifactStore(this._connection);
     this._painDiagnosisStore = new SqlitePainDiagnosisStore(this._connection);
 
+    // Initialization is the explicit low-level store bootstrap boundary. A
+    // manager that permits bootstrap must materialize the baseline here rather
+    // than leaving creation to whichever unrelated operation happens first;
+    // audited ordinary runtime paths pass bootstrapIfMissing:false and keep
+    // their fail-closed behavior unchanged.
+    if (this.options.bootstrapIfMissing !== false) {
+      this._connection.getDb();
+    }
+
     if (!this.options.readonly) {
       this.retryPolicy = new DefaultRetryPolicy(this.options.retryPolicyConfig);
       this.fencedLifecycle = new SqliteFencedTaskLifecycle(this._connection);
