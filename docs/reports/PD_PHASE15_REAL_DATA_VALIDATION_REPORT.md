@@ -6,6 +6,29 @@
 **状态：** `PREFLIGHT_BLOCKED_WITH_EVIDENCE` — 未执行 T1 采集、未执行 Admission Probe、未生成真实 Probe 派生产物、未完成 Gate 4/5/6。
 **关键结论：** 这不是研究阴性结果，也不是数据不可分析结论；这是两个授权前安全/基线硬门在 Phase 0 触发的 fail-closed 停止。
 
+## 0. 2026-12-01 Owner override 后的真实执行更新
+
+Owner 在 Zcode 会话中明确指示：“明确授权，这些数据不是什么高价值数据，搞这么复杂干什么，继续后续的任务”。该指示是在 Owner 已被告知加密证明缺失和数据库 baseline 不匹配后作出的；因此本次继续执行为 **Owner-accepted risk / baseline deviation**，不是证明前置风险消失。未执行任何生产数据库迁移、bootstrap、schema repair 或回填。
+
+真实执行结果：
+
+| 项 | 结果 |
+|---|---|
+| 受控目录 | `D:\PD-Controlled\PRI-1328`（ACL 已限制为当前用户/SYSTEM/Administrators） |
+| T1 snapshot | `D:\PD-Controlled\PRI-1328\T1-20261201T094040Z` |
+| snapshot 状态 | `ok=true`, `published=true`, `CONSISTENT_WITHIN_WINDOW` |
+| state.db copy SHA-256 | `0f0e92bc55e1c643c1192a0362547a54510e0ac711e4f1ae4d3890c1b8f8caa1` |
+| trajectory.db copy SHA-256 | `35fd1c04c8c9ad0e9ccd2846854fa0cc46fdbe4239c06df427fa731dcc3a20f0` |
+| referenced blobs | 2 referenced / 2 copied / 0 missing；manifest SHA-256 `44f946e7334dc7a861f1288c1ab2fe5a32a745bc0764a817b0432d753ec4c72a` |
+| initial probe | `D:\PD-Controlled\PRI-1328\probe-initial` |
+| probe integrity/authorization/redaction | `PASS` / `GRANTED` / `CLEAN` |
+| PIPELINE_REPLAY | 12 READY / 4 BLOCKED / 0 NOT_EVALUATED |
+| EXPECTATION_LABELING | 0 READY / 16 BLOCKED（首次运行无 expectations，符合预期） |
+| BEHAVIOR_BRANCH | 0 READY / 16 BLOCKED（历史样本无环境快照，声明边界） |
+| Owner review cards | 8 张已生成在 `D:\PD-Controlled\PRI-1328\expectation-review-cards`；脱敏摘要在 `D:\PD-Controlled\PRI-1328\expectation-review-redacted-summary.md` |
+
+Gate 状态更新：Gate 4 为 `PASS_WITH_LIMITATIONS`（物理快照一致，但 baseline mismatch 由 Owner 明确接受）；Gate 5 initial probe 已执行，整体 admission 为 `BLOCKED`，这是真实结果而非失败伪装；Gate 6 仍 `OWNER_REVIEW_PENDING`，在 Owner 对八条样本给出语义裁决前不得 PASS。原始卡片包含正文，不得复制到 Git/Linear/外部模型。
+
 ## 1. 执行环境与代码事实
 
 | 项 | 实测 |
