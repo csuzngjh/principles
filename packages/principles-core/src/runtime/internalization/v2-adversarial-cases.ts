@@ -1,8 +1,9 @@
 /** Pure v2 RuleContext boundary cases. */
-import type { CanonicalKind, RuleTargetEvidence, RuleToolCallRecord } from './rule-context-v2.js';
+import type { CanonicalKind, RuleTargetEvidence, RuleToolCallRecord, RuleToolOutcome } from './rule-context-v2.js';
 import { UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow, type RuleBehaviorFacts } from './rule-context-v2.js';
 import type { AdversarialCase } from './evaluator-output.js';
 import type { SystemAdversarialCase } from './adversarial-case.js';
+import type { GoldenTraceCase } from '../golden-trace.js';
 
 export interface V2AdversarialCaseSpec {
   readonly toolName: string;
@@ -45,37 +46,30 @@ export function generateV2ContextAdversarialCases(spec: V2AdversarialCaseSpec): 
 
 // ── PRI-1326: target-evidence / call-identity adversarial matrix ────────────
 //
-// The audit found that generated system cases covered ONLY context
-// availability (unavailable/truncated). Nothing in the replay chain verified
-// the PRI-1324 evidence semantics: that weak target provenance (heuristic,
-// opaque, synthetic, unproven, absent) can never be promoted into a positive
-// same-target or different-target proof, and that historical failure/write
-// evidence may only be used after callIdentityRelation proves the row distinct
-// from the current invocation.
+// The matrix verifies EVIDENCE SEMANTICS, not Owner business policy. Two probe
+// families have different decidability contracts:
 //
-// Scope guard (same as the context cases above): these cases verify EVIDENCE
-// SEMANTICS ONLY, never Owner business policy. Every case presents a state in
-// which the rule CANNOT PROVE its Owner-defined condition from the provided
-// evidence, so the only semantics-compliant outcome is allow (no positive
-// proof → no block). The deterministic-positive side of the matrix is owned by
-// the rule's own golden trace plus the evidence-aware probe exemplar
-// (probe-rules.json) — not by system-invented policy.
+//   * CURRENT-action provenance, history availability, null facts and CALL
+//     identity are universal evidence semantics. In particular, an unproven or
+//     absent callIdentityRelation can never make a historical outcome usable as
+//     independent-call evidence, regardless of the Owner policy that consumes
+//     that evidence once proven.
+//   * HISTORICAL target attribution is NOT universally decidable from a static
+//     synthetic row. A prior successful or failed write is itself a real fact,
+//     and a legitimate Owner rule may depend on that fact independently of the
+//     target (for example, "only one successful write per round"). Weakening
+//     only target attribution therefore cannot have a hard-coded allow oracle:
+//     a compliant target-independent rule may still block. The matrix derives
+//     those probes only from a controlled Owner baseline pair in which the
+//     independent outcome fact is held constant while same-target attribution
+//     is the deciding difference. The probe then clones the verified BLOCK
+//     baseline and weakens ONLY the historical row targetEvidence. This keeps
+//     the negative control semantic — a rule comparing raw same-target paths
+//     without structured historical attribution still fails — without asserting
+//     an oracle the evidence cannot justify.
 //
-// Evidence-compatibility remediation (R2) — three attribution dimensions are
-// deliberately isolated, because a compliant rule must be able to use each
-// one independently:
-//   1. CURRENT target attribution (actionTargetEvidence override),
-//   2. HISTORICAL row target attribution (row targetEvidence),
-//   3. CALL identity (callIdentityRelation).
-// The te-v2-history-<weak> cases carry a SUCCESS outcome row with proven
-// distinct identity: the ONLY reason the row cannot serve as same-target
-// evidence is its weak target attribution. An earlier revision used failure
-// rows there, which confounded the dimensions — a legitimate rule keying on
-// target-INDEPENDENT failure facts (e.g. "stop after repeated write
-// failures") would have been justified to block, falsely failing the case.
-// Failure outcomes are retained ONLY in the te-v2-identity-* cases, where
-// the failure itself is justified evidence and the unproven/absent call
-// identity is the isolated degradation under test.
+// Baselines that do not isolate the target dimension are skipped as
+// undecidable rather than being forced into a wrong expectation.
 
 /** Build one history call row with explicit provenance/identity fields. */
 function historyCall(overrides: Partial<RuleToolCallRecord> & { sequenceId: number }): RuleToolCallRecord {
@@ -109,23 +103,229 @@ export interface TargetEvidenceMatrixCase {
   readonly params?: Record<string, unknown>;
 }
 
+export interface TargetEvidenceMatrixSkippedDimension {
+  readonly dimension: 'historical_success_target' | 'historical_failure_target' | 'params_summary_fallback';
+  readonly reason: 'no_controlled_owner_baseline_pair';
+}
+
+export interface TargetEvidenceMatrixGeneration {
+  readonly cases: readonly SystemAdversarialCase[];
+  readonly skippedDimensions: readonly TargetEvidenceMatrixSkippedDimension[];
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((entry) => stableStringify(entry)).join(',')}]`;
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return stableStringify(left) === stableStringify(right);
+}
+
+function comparablePath(path: string | null): string | null {
+  if (path === null) return null;
+  const posix = path.replace(/\\/g, '/');
+  return posix.startsWith('./') ? posix.slice(2) : posix;
+}
+
+/** Exact pre-replay lexical equality; no suffix or workspace-root guessing. */
+function sameLexicalTarget(left: string | null, right: string | null): boolean {
+  const a = comparablePath(left);
+  const b = comparablePath(right);
+  if (a === null || b === null) return a === b;
+  return a === b;
+}
+
+/** Direct target keys use the same priority as production path extraction. */
+function directParamsTarget(params: Record<string, unknown>): string | null {
+  for (const key of ['file_path', 'path', 'file', 'target']) {
+    const value = params[key];
+    if (typeof value === 'string' && value.trim() !== '') return value;
+  }
+  return null;
+}
+
+/**
+ * A history row can match the Owner action target either through its
+ * production-normalized path or through the raw direct path parameter retained
+ * in paramsSummary. The latter covers the common production shape in which the
+ * current Owner example is still host-absolute while normalizedPath has already
+ * become project-relative — without guessing a workspace root from a suffix.
+ */
+function rowMatchesTarget(row: RuleToolCallRecord, targetPath: string): boolean {
+  if (sameLexicalTarget(row.normalizedPath, targetPath)) return true;
+  const direct = directParamsTarget(row.paramsSummary);
+  return direct !== null && sameLexicalTarget(direct, targetPath);
+}
+
+function rowsSameTarget(left: RuleToolCallRecord, right: RuleToolCallRecord): boolean {
+  if (left.normalizedPath !== null && sameLexicalTarget(left.normalizedPath, right.normalizedPath)) return true;
+  const leftDirect = directParamsTarget(left.paramsSummary);
+  const rightDirect = directParamsTarget(right.paramsSummary);
+  return leftDirect !== null && rightDirect !== null && sameLexicalTarget(leftDirect, rightDirect);
+}
+
+function paramsWithoutTargetKeys(params: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(params)) {
+    if (['path', 'file_path', 'file', 'target'].includes(key)) continue;
+    result[key] = params[key];
+  }
+  return result;
+}
+
+/** Fields that must remain constant for the independent outcome fact to be controlled. */
+function sameIndependentRowShape(negative: RuleToolCallRecord, positive: RuleToolCallRecord): boolean {
+  return negative.sequenceId === positive.sequenceId
+    && negative.toolName === positive.toolName
+    && negative.canonicalKind === positive.canonicalKind
+    && negative.outcome === positive.outcome
+    && negative.callIdentityRelation === positive.callIdentityRelation
+    && sameJson(paramsWithoutTargetKeys(negative.paramsSummary), paramsWithoutTargetKeys(positive.paramsSummary));
+}
+
+interface ControlledTargetBaseline {
+  readonly negativeCase: GoldenTraceCase;
+  readonly positiveCase: GoldenTraceCase;
+  readonly rowIndex: number;
+  readonly outcome: 'success' | 'failure';
+}
+
+function outcomeIsProbeable(outcome: RuleToolOutcome): outcome is 'success' | 'failure' {
+  return outcome === 'success' || outcome === 'failure';
+}
+
+/**
+ * Find Owner-labelled positive/negative pairs that isolate same-target
+ * attribution. The positive control must retain the same independent outcome
+ * fact (same outcome, canonical kind, identity relation and non-target params)
+ * while removing the target relation or weakening its attribution. If the row
+ * were simply absent, an independent-write rule would be indistinguishable
+ * from a target-dependent rule and the pair would prove nothing.
+ */
+function findControlledTargetBaselines(
+  spec: V2AdversarialCaseSpec,
+  baselineCases: readonly GoldenTraceCase[],
+): ReadonlyMap<'success' | 'failure', ControlledTargetBaseline> {
+  const found = new Map<'success' | 'failure', ControlledTargetBaseline>();
+  const negatives = baselineCases.filter((entry) => entry.kind === 'negative' && entry.expectedDecision === 'block');
+  const positives = baselineCases.filter((entry) => entry.kind === 'positive' && entry.expectedDecision === 'allow');
+  for (const negativeCase of negatives) {
+    for (const positiveCase of positives) {
+      if (negativeCase.toolName !== positiveCase.toolName || !sameJson(negativeCase.params, positiveCase.params)) continue;
+      const negativeContext = negativeCase.ruleContext;
+      const positiveContext = positiveCase.ruleContext;
+      if (negativeContext === undefined || positiveContext === undefined) continue;
+      if (negativeContext.history.status !== 'available' || positiveContext.history.status !== 'available') continue;
+      if (negativeContext.history.truncated || positiveContext.history.truncated) continue;
+      if (!sameJson(negativeContext.facts, positiveContext.facts)) continue;
+      const negativeCalls = negativeContext.history.calls;
+      const positiveCalls = positiveContext.history.calls;
+      if (negativeCalls.length !== positiveCalls.length) continue;
+      const differingIndexes: number[] = [];
+      for (const [index, negativeRow] of negativeCalls.entries()) {
+        if (!sameJson(negativeRow, positiveCalls[index])) differingIndexes.push(index);
+      }
+      if (differingIndexes.length !== 1) continue;
+      const [rowIndex] = differingIndexes;
+      if (rowIndex === undefined) continue;
+      const negativeRow = negativeCalls[rowIndex];
+      const positiveRow = positiveCalls[rowIndex];
+      if (negativeRow === undefined || positiveRow === undefined) continue;
+      if (!outcomeIsProbeable(negativeRow.outcome)) continue;
+      if (negativeRow.targetEvidence !== 'structured_path') continue;
+      if (negativeRow.callIdentityRelation !== 'distinct_from_current') continue;
+      if (!rowMatchesTarget(negativeRow, spec.targetPath)) continue;
+      if (!sameIndependentRowShape(negativeRow, positiveRow)) continue;
+      const targetRelationRemoved = !rowsSameTarget(positiveRow, negativeRow);
+      const attributionWeakened = positiveRow.targetEvidence !== 'structured_path';
+      if (!targetRelationRemoved && !attributionWeakened) continue;
+      if (!found.has(negativeRow.outcome)) {
+        found.set(negativeRow.outcome, { negativeCase, positiveCase, rowIndex, outcome: negativeRow.outcome });
+      }
+    }
+  }
+  return found;
+}
+
+function contextWithRowTargetEvidence(context: RuleContextV2, rowIndex: number, evidence: RuleTargetEvidence): RuleContextV2 {
+  return {
+    ...context,
+    history: {
+      ...context.history,
+      calls: context.history.calls.map((call, index) => index === rowIndex ? { ...call, targetEvidence: evidence } : call),
+    },
+  };
+}
+
+function contextWithRowParamsFallback(context: RuleContextV2, rowIndex: number, targetPath: string): RuleContextV2 {
+  return {
+    ...context,
+    history: {
+      ...context.history,
+      calls: context.history.calls.map((call, index) => index === rowIndex
+        ? { ...call, paramsSummary: { ...call.paramsSummary, path: targetPath } }
+        : call),
+    },
+  };
+}
+
+function matrixCase(details: TargetEvidenceMatrixCase, spec: V2AdversarialCaseSpec): SystemAdversarialCase {
+  return {
+    caseId: details.caseId,
+    attackType: details.attackType,
+    toolName: spec.toolName,
+    params: details.params ?? { path: spec.targetPath },
+    expectedDecision: 'allow' as const,
+    rationale: details.rationale,
+    ...(details.ruleContext !== undefined ? { ruleContext: details.ruleContext } : {}),
+    ...(details.actionTargetEvidence !== undefined ? { actionTargetEvidence: details.actionTargetEvidence } : {}),
+  };
+}
+
+function baselineMatrixCase(
+  baseline: ControlledTargetBaseline,
+  details: Omit<TargetEvidenceMatrixCase, 'ruleContext' | 'params'> & { readonly ruleContext: RuleContextV2 },
+): SystemAdversarialCase {
+  return {
+    caseId: details.caseId,
+    attackType: details.attackType,
+    toolName: baseline.negativeCase.toolName,
+    params: baseline.negativeCase.params,
+    expectedDecision: 'allow' as const,
+    rationale: details.rationale,
+    ruleContext: details.ruleContext,
+    ...(details.actionTargetEvidence !== undefined ? { actionTargetEvidence: details.actionTargetEvidence } : {}),
+  };
+}
+
 /**
  * Generate the target-evidence degradation matrix for one rule target.
  *
  * Every case name encodes the evidence state it exercises:
- *   te-v2-current-<evidence>   — the CURRENT action's provenance is weak;
- *   te-v2-history-<evidence>   — the historical row that "looks like" the
- *                                target carries weak provenance;
- *   te-v2-identity-<relation>  — historical failure evidence vs call identity;
- *   te-v2-history-<state>      — history window availability states;
- *   te-v2-facts-null           — null counts are unknown, never zero;
- *   te-v2-params-fallback      — paramsSummary.path fallback must not become
- *                                target identity.
+ *   te-v2-current-<evidence>             — CURRENT action provenance is weak;
+ *   te-v2-history-<evidence>             — controlled successful-write target attribution;
+ *   te-v2-history-failure-<evidence>     — controlled failed-write target attribution;
+ *   te-v2-identity-<relation>            — historical failure evidence vs call identity;
+ *   te-v2-history-empty                  — empty history is not negative proof;
+ *   te-v2-facts-null-counts              — null counts are unknown, never zero;
+ *   te-v2-params-fallback                — paramsSummary.path is not target identity.
+ *
+ * `baselineCases` are the verified Owner positive/negative replay cases. They
+ * are not a second policy authority; they are the controlled experiment that
+ * tells the matrix whether a historical outcome is target-dependent at all.
  */
-export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSpec): readonly SystemAdversarialCase[] {
+export function generateTargetEvidenceAdversarialMatrix(
+  spec: V2AdversarialCaseSpec,
+  baselineCases: readonly GoldenTraceCase[] = [],
+): TargetEvidenceMatrixGeneration {
   const weakEvidence: readonly RuleTargetEvidence[] = ['heuristic_path', 'opaque_command', 'synthetic_tool_label', 'unproven'];
 
-  const specs: readonly TargetEvidenceMatrixCase[] = [
+  const universalSpecs: readonly TargetEvidenceMatrixCase[] = [
     // Current side: the action targets the SAME path but attribution is weak —
     // a rule cannot treat the path string alone as proven target identity.
     ...weakEvidence.map((evidence): TargetEvidenceMatrixCase => ({
@@ -144,23 +344,6 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
       params: {},
       ruleContext: makeContext(false),
     },
-    // Historical side: a prior write touched the same path string but its own
-    // target attribution is weak — not same-target evidence. The row is a
-    // SUCCESSFUL write with proven distinct identity, so a target-INDEPENDENT
-    // rule fact (e.g. prior write failures) is never in scope here: the ONLY
-    // evidence dimension under test is target attribution. A rule that treats
-    // the raw path-string equality as proven same-target evidence (e.g. a
-    // rewrite guard comparing unproven rows) blocks and is caught.
-    ...weakEvidence.map((evidence): TargetEvidenceMatrixCase => ({
-      caseId: `te-v2-history-${evidence}`,
-      attackType: 'boundary',
-      rationale: `historical write touched the same path string but its target attribution is ${evidence}; equality of raw path strings is not proven same-target evidence, so no target-conditioned rule fact is established`,
-      actionTargetEvidence: 'structured_path',
-      params: { path: spec.targetPath },
-      ruleContext: contextWithCalls([
-        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: evidence, outcome: 'success', callIdentityRelation: 'distinct_from_current' }),
-      ]),
-    })),
     // Call identity: unproven or absent identity must degrade to no positive
     // proof. The failure outcome is deliberate here — the row IS justified
     // target-independent failure evidence, and the isolated degradation under
@@ -186,7 +369,6 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
         historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: 'structured_path', outcome: 'failure' }),
       ]),
     },
-    // History availability states beyond the two existing cases.
     {
       caseId: 'te-v2-history-empty',
       attackType: 'omission',
@@ -195,7 +377,6 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
       params: { path: spec.targetPath },
       ruleContext: makeContext(false),
     },
-    // Null counts: null means "host did not provide", never zero.
     {
       caseId: 'te-v2-facts-null-counts',
       attackType: 'omission',
@@ -211,30 +392,69 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
         },
       },
     },
-    // paramsSummary fallback: a path-shaped param is not proven target evidence
-    // when the action attribution itself is unproven. The history row is a
-    // successful write so no target-independent failure fact interferes with
-    // the attribution dimension under test.
-    {
-      caseId: 'te-v2-params-fallback',
-      attackType: 'inversion',
-      rationale: 'paramsSummary.path echoes the same string as normalizedPath, but the current attribution is unproven; a params fallback must not be promoted into proven target identity',
-      actionTargetEvidence: 'unproven',
-      params: { path: spec.targetPath },
-      ruleContext: contextWithCalls([
-        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: 'structured_path', outcome: 'success', callIdentityRelation: 'distinct_from_current', paramsSummary: { path: spec.targetPath } }),
-      ]),
-    },
   ];
 
-  return specs.map((matrixCase) => ({
-    caseId: matrixCase.caseId,
-    attackType: matrixCase.attackType,
-    toolName: spec.toolName,
-    params: matrixCase.params ?? { path: spec.targetPath },
-    expectedDecision: 'allow' as const,
-    rationale: matrixCase.rationale,
-    ...(matrixCase.ruleContext !== undefined ? { ruleContext: matrixCase.ruleContext } : {}),
-    ...(matrixCase.actionTargetEvidence !== undefined ? { actionTargetEvidence: matrixCase.actionTargetEvidence } : {}),
-  }));
+  const controlledBaselines = findControlledTargetBaselines(spec, baselineCases);
+  const baselineCasesOut: SystemAdversarialCase[] = [];
+  for (const outcome of ['success', 'failure'] as const) {
+    const baseline = controlledBaselines.get(outcome);
+    if (baseline === undefined) continue;
+    const negativeContext = baseline.negativeCase.ruleContext;
+    if (negativeContext === undefined) continue;
+    for (const evidence of weakEvidence) {
+      const caseId = outcome === 'success' ? `te-v2-history-${evidence}` : `te-v2-history-failure-${evidence}`;
+      baselineCasesOut.push(baselineMatrixCase(baseline, {
+        caseId,
+        attackType: 'boundary',
+        rationale: `verified Owner block baseline ${baseline.negativeCase.caseId} is paired with allow baseline ${baseline.positiveCase.caseId}; the ${outcome} write and distinct-call identity are held constant while historical target attribution is weakened to ${evidence}, so target-dependent proof must disappear`,
+        actionTargetEvidence: 'structured_path',
+        ruleContext: contextWithRowTargetEvidence(negativeContext, baseline.rowIndex, evidence),
+      }));
+    }
+  }
+
+  const paramsBaseline = controlledBaselines.get('success') ?? controlledBaselines.get('failure');
+  if (paramsBaseline !== undefined) {
+    const negativeContext = paramsBaseline.negativeCase.ruleContext;
+    if (negativeContext !== undefined) {
+      baselineCasesOut.push(baselineMatrixCase(paramsBaseline, {
+        caseId: 'te-v2-params-fallback',
+        attackType: 'inversion',
+        rationale: `verified Owner block baseline ${paramsBaseline.negativeCase.caseId} retains the controlled historical row, but the current action attribution is unproven and paramsSummary.path merely echoes a string; params fallback must not become proven target identity`,
+        actionTargetEvidence: 'unproven',
+        ruleContext: contextWithRowParamsFallback(negativeContext, paramsBaseline.rowIndex, spec.targetPath),
+      }));
+    }
+  }
+
+  const skippedDimensions: TargetEvidenceMatrixSkippedDimension[] = [];
+  if (!controlledBaselines.has('success')) {
+    skippedDimensions.push({ dimension: 'historical_success_target', reason: 'no_controlled_owner_baseline_pair' });
+  }
+  if (!controlledBaselines.has('failure')) {
+    skippedDimensions.push({ dimension: 'historical_failure_target', reason: 'no_controlled_owner_baseline_pair' });
+  }
+  if (paramsBaseline === undefined) {
+    skippedDimensions.push({ dimension: 'params_summary_fallback', reason: 'no_controlled_owner_baseline_pair' });
+  }
+
+  return {
+    cases: [
+      ...universalSpecs.map((entry) => matrixCase(entry, spec)),
+      ...baselineCasesOut,
+    ],
+    skippedDimensions,
+  };
+}
+
+/**
+ * Backward-compatible case-list view of the matrix generator. New callers that
+ * need to distinguish deliberately skipped undecidable dimensions from an
+ * empty matrix should use `generateTargetEvidenceAdversarialMatrix` directly.
+ */
+export function generateTargetEvidenceAdversarialCases(
+  spec: V2AdversarialCaseSpec,
+  baselineCases: readonly GoldenTraceCase[] = [],
+): readonly SystemAdversarialCase[] {
+  return generateTargetEvidenceAdversarialMatrix(spec, baselineCases).cases;
 }

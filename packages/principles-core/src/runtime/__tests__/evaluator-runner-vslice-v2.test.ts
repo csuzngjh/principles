@@ -622,11 +622,12 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     const positives = cases.filter((c) => c.kind === 'positive');
     expect(positives.length).toBeGreaterThanOrEqual(1);
     // All adversarial cases preserved as negative. PRI-485 Phase 6: the runner
-    // auto-generates 2 context-availability cases; PRI-1326 adds the 14-case
-    // target-evidence/call-identity matrix, so this legacy fixture now has
-    // 5 + 14 = 19 negatives.
+    // auto-generates 2 context-availability cases; PRI-1326 adds the 9-case
+    // universally decidable target-evidence/call-identity matrix. Historical
+    // independent-outcome-confounded dimensions are skipped here because this
+    // legacy fixture has no controlled Owner baseline pair: 5 + 9 = 14 negatives.
     const negatives = cases.filter((c) => c.kind === 'negative');
-    expect(negatives.length).toBe(19);
+    expect(negatives.length).toBe(14);
     // PRI-485: the two context-availability templates remain generated.
     const v2CaseIds = ['v2-unavailable', 'v2-truncated'];
     for (const id of v2CaseIds) {
@@ -643,7 +644,7 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     const matrixIds = negatives
       .map((c) => c.caseId)
       .filter((id) => id.startsWith('te-v2-'));
-    expect(matrixIds.length).toBe(14);
+    expect(matrixIds.length).toBe(9);
     const currentHeuristic = negatives.find((c) => c.caseId === 'te-v2-current-heuristic_path');
     expect(currentHeuristic?.actionTargetEvidence).toBe('heuristic_path');
     expect(currentHeuristic?.expectedDecision).toBe('allow');

@@ -63,7 +63,7 @@
 ### P0-1 Scanner — NEW file `internalization/evidence-semantics-scanner.ts` (pure, no I/O)
 
 - API: `scanEvidenceSemanticsCompatibility(rules)` where rule source = `{ activationId?, artifactId, ruleId?, principleId?, implementationCode, requiresContextVersion? }`.
-- Reuses `maskNonExecutableText`. Uses a dual-mask technique: maskA = comments blanked, strings kept (mask only line/block comments); maskB = existing `maskNonExecutableText` (comments + strings blanked). Both are length-preserving 1:1, so positions align: an occurrence visible in maskA but blanked in maskB sits inside a string literal; visible in maskA at a position where maskB keeps the char = executable; visible only in raw = comment.
+- IMPLEMENTATION DIVERGENCE RECORDED (round-2/3): the dual-mask text technique planned here (maskA/maskB position algebra) was replaced during implementation by an acorn-backed AST/control-flow analyzer (`EvidenceAstAnalyzer`). Rationale: proximity windows and text masks cannot prove that an evidence check constrains the decision it protects (round-2 review), and strings/comments can only be excluded reliably at the lexical level the parser already performs. The AST analyzer tracks aliases, destructured-parameter roots, per-subject guard proofs and control-flow dominance; undecidable shapes fail closed. The dual-mask notes below are retained as plan history; the scanner source and the remediation report section D are the coverage authority.
 - Defect classes:
   - `raw_normalized_path_comparison` (A): executable `normalizedPath` occurrence within a proximity window of a comparator/regex-test (`=== == != !== .test( .includes( indexOf .match( startsWith endsWith < >`) AND no executable guard (`targetEvidence` token + `structured_path` literal visible in maskA).
   - `params_summary_path_fallback` (B): executable `paramsSummary` path-ish key access (`.path`/`.file_path`/`.file`/`.target`, bracket forms) near a comparator without guard; or executable command-ish access (`.command`/`.args`) in an equality/identity comparison (cross-call same-target inference). Current-action command/regex shape matching is NOT flagged (it describes the action itself; it makes no target-identity claim).
@@ -119,7 +119,7 @@
 | Template | updated pinning test + negative evidence tests; core consumer tests green |
 | Matrix | generator unit tests + evaluator integration: compliant probe-style rule passes all matrix cases; raw-path rule fails specific cases (red-before-fix evidence) |
 | E2E | isolated-DB integration: artifact → canActivate reject → read model shows evidence_incompatible; healthy v2 artifact → canActivate pass → read model clean |
-| Router pass 2 | `npm run error:context` diff mode before PR; EP-03 obligations: every refusal carries reason + nextAction, status lines derived from witness fields, disagreeing-combination tests |
+| Router pass 2 | `npm run error:context -- --base origin/main` diff mode run on the final tree. HIGH hits: EP-01/02/03/04/05/06/09/11/12/13/14. The per-pattern verification/exclusion reconciliation is recorded in `docs/architecture/PRI-1326_R2_REMEDIATION_REPORT.md` section J; EP-03 headline obligations: every refusal carries reason + nextAction, status lines derived from witness fields, disagreeing-combination tests |
 
 ## 9. Complexity Delta (expected)
 

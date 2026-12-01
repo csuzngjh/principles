@@ -68,6 +68,32 @@ export interface EvidenceSemanticsFinding {
   channel: 'code_tool_hook';
 }
 
+/**
+ * One rule whose non-empty implementationCode neither script- nor
+ * module-parses. The scanner claims NO evidence verdict for it — the rule is
+ * unverified, never clean (rc-9 degraded visibility). The activation path
+ * stays fail-closed independently: the same code cannot compile in the
+ * sandbox either.
+ */
+export interface EvidenceSemanticsParseFailure {
+  activationId?: string;
+  artifactId: string;
+  ruleId?: string;
+  principleId?: string;
+}
+
+/** Scan verdict: evidence-semantics findings plus the unverifiable population. */
+export interface EvidenceSemanticsScanResult {
+  findings: EvidenceSemanticsFinding[];
+  /**
+   * Rules acorn could not parse at all. Empty/absent implementationCode is
+   * NOT reported here (nothing executable exists to mistranslate — callers
+   * already classify that shape as missing code); only non-empty source that
+   * defeats both parse attempts lands in this list.
+   */
+  parseFailures: EvidenceSemanticsParseFailure[];
+}
+
 // ── symbolic expressions ────────────────────────────────────────────────────
 //
 // The analyzer does not evaluate JavaScript values. It carries a small
@@ -667,9 +693,14 @@ class EvidenceAstAnalyzer {
           'param',
         );
       } else {
+        // A destructured evaluate-input parameter must root at `input`, not at
+        // an anonymous `$param:N`: only then do destructured `action` accesses
+        // key as `input.action.*`, so the current-action exemption in
+        // createOutcomeEvents applies through the destructuring alias chain
+        // instead of demanding historical call identity for the current call.
         this.bindPattern({
           pattern: param,
-          value: makeObjectReference(`$param:${index}`, isEvaluateInput ? 'input' : 'parameter'),
+          value: makeObjectReference(isEvaluateInput ? 'input' : `$param:${index}`, isEvaluateInput ? 'input' : 'parameter'),
           state: { env, facts: new Set(), controlEvents: [] },
           kind: 'param',
           observe: false,
@@ -1408,6 +1439,24 @@ class EvidenceAstAnalyzer {
   }
 
   /**
+   * Outcome events whose history-row subject has NO distinct-call identity
+   * proof dominating this control-flow path. Guard ordering inside one
+   * dominated path is irrelevant: an early-exit identity guard analyzed AFTER
+   * the outcome comparison still dominates every subsequent use on the
+   * continuing path (rows failing the proof never reach the use), so an event
+   * recorded as unverified at comparison time is legal here when the SAME
+   * subject's `call-identity:` fact is present in the current path facts.
+   * Facts intersect at control-flow joins, so a proof that does not dominate
+   * the use (different row, one branch only) never appears here.
+   */
+  private unprovenOutcomeEventIds(ids: readonly number[], state: FlowState): number[] {
+    return uniqueNumbers(ids).filter((id) => {
+      const event = this.outcomeEvents.find((entry) => entry.id === id);
+      return event !== undefined && !state.facts.has(callIdentityFact(event.subjectKey));
+    });
+  }
+
+  /**
    * Mark outcome evidence as decision evidence only when it can reach an
    * enforcement-bearing result. Diagnostic allow/matched=false returns (for
    * example the canonical `sawUnprovenTarget` reason branch) do not prove a
@@ -1415,7 +1464,7 @@ class EvidenceAstAnalyzer {
    */
   private noteOutcomeUseInReturn(result: SymExpr, state: FlowState): void {
     if (result.kind !== 'object') {
-      this.markOutcomeEventsIllegal([...state.controlEvents, ...result.events]);
+      this.markOutcomeEventsIllegal(this.unprovenOutcomeEventIds([...state.controlEvents, ...result.events], state));
       return;
     }
     const decision = result.properties.find((property) => property.name === 'decision')?.value;
@@ -1430,7 +1479,7 @@ class EvidenceAstAnalyzer {
       ...(decision?.events ?? []),
       ...(matched?.events ?? []),
     ]);
-    this.markOutcomeEventsIllegal(decisionEvents);
+    this.markOutcomeEventsIllegal(this.unprovenOutcomeEventIds(decisionEvents, state));
   }
 
   private markOutcomeEventsIllegal(ids: readonly number[]): void {
@@ -1553,10 +1602,24 @@ function isFunctionNode(node: AnyNode): node is FunctionLikeNode {
 
 function collectFunctionNodes(program: Program): FunctionLikeNode[] {
   const functions: FunctionLikeNode[] = [];
+  // Acorn nodes are plain objects whose property values are unknown-shaped
+  // until validated. The typeof narrowing here is the real runtime guard —
+  // no type assertion — and every enumerated value is re-validated by
+  // isAstNode before the recursion trusts it as a node.
+  const ownValues = (value: unknown): unknown[] => {
+    if (typeof value !== 'object' || value === null) return [];
+    return Object.values(value);
+  };
+  const isAstNode = (value: unknown): value is AnyNode => (
+    typeof value === 'object'
+    && value !== null
+    && typeof (value as { type?: unknown }).type === 'string'
+    && typeof (value as { start?: unknown }).start === 'number'
+    && typeof (value as { end?: unknown }).end === 'number'
+  );
   const visit = (node: AnyNode): void => {
     if (isFunctionNode(node)) functions.push(node);
-    const record = node as unknown as Record<string, unknown>;
-    for (const value of Object.values(record)) {
+    for (const value of ownValues(node)) {
       if (Array.isArray(value)) {
         for (const child of value) {
           if (isAstNode(child)) visit(child);
@@ -1566,13 +1629,6 @@ function collectFunctionNodes(program: Program): FunctionLikeNode[] {
       }
     }
   };
-  const isAstNode = (value: unknown): value is AnyNode => (
-    typeof value === 'object'
-    && value !== null
-    && typeof (value as { type?: unknown }).type === 'string'
-    && typeof (value as { start?: unknown }).start === 'number'
-    && typeof (value as { end?: unknown }).end === 'number'
-  );
   visit(program);
   return functions;
 }
@@ -1607,14 +1663,26 @@ function parseImplementation(source: string): Program | null {
  */
 export function scanEvidenceSemanticsCompatibility(
   rules: readonly EvidenceSemanticsRuleSource[],
-): EvidenceSemanticsFinding[] {
+): EvidenceSemanticsScanResult {
   const findings: EvidenceSemanticsFinding[] = [];
+  const parseFailures: EvidenceSemanticsParseFailure[] = [];
   for (const rule of rules) {
     if (typeof rule.implementationCode !== 'string' || rule.implementationCode.length === 0) {
       continue;
     }
     const program = parseImplementation(rule.implementationCode);
-    if (!program) continue;
+    if (!program) {
+      // Unparseable source is UNVERIFIED, never clean: the scanner can
+      // substantiate no evidence verdict for it, and silent skipping made the
+      // read model report such rules as scanned-and-compatible (rc-9).
+      parseFailures.push({
+        ...(rule.activationId !== undefined ? { activationId: rule.activationId } : {}),
+        artifactId: rule.artifactId,
+        ...(rule.ruleId !== undefined ? { ruleId: rule.ruleId } : {}),
+        ...(rule.principleId !== undefined ? { principleId: rule.principleId } : {}),
+      });
+      continue;
+    }
     const analyzer = new EvidenceAstAnalyzer(rule.requiresContextVersion !== 2);
     const result = analyzer.analyze(program);
     const classes: EvidenceSemanticsDefectClass[] = [];
@@ -1633,7 +1701,7 @@ export function scanEvidenceSemanticsCompatibility(
       });
     }
   }
-  return findings;
+  return { findings, parseFailures };
 }
 
 const DEFECT_CLASS_NEXT_ACTION: Record<EvidenceSemanticsDefectClass, string> = {

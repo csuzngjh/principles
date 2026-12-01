@@ -148,4 +148,42 @@ describe('runtime-compatibility-scan display — PRI-1326 evidence section', () 
     expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
     expect(text).toContain('artifact_missing_implementation_code=1 (sample: art-gap)');
   });
+
+  // PRI-1326-R3: an artifact whose implementationCode defeats acorn parsing
+  // is unverified, never clean — the operator must see it even in a mixed
+  // scan where evidence findings ALSO exist.
+  it('renders unparseable-implementation skips alongside findings (parse failure is never invisible)', () => {
+    const text = formatTextOutput(makeResult({
+      evidenceCompatibility: makeEvidenceReport({
+        status: 'evidence_incompatible',
+        scannedArtifacts: 1,
+        findings: [{
+          artifactId: 'art-1',
+          ruleId: 'rule-1',
+          defectClass: 'call_identity_unverified',
+          channel: 'code_tool_hook',
+        }],
+        skipped: [{ reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-garbled'] }],
+      }),
+    }));
+    expect(text).toContain('rule-1: call_identity_unverified');
+    expect(text).toContain('could NOT be evidence-classified');
+    expect(text).toContain('artifact_implementation_unparseable=1 (sample: art-garbled)');
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+  });
+
+  it('renders the unparseable-implementation skip in the incomplete wording when no findings exist', () => {
+    const text = formatTextOutput(makeResult({
+      evidenceCompatibility: makeEvidenceReport({
+        status: 'incomplete',
+        scannedArtifacts: 2,
+        skipped: [{ reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-garbled'] }],
+        nextAction: 'Some validated rule artifacts could not be evidence-classified, so their compatibility is unverified.',
+      }),
+    }));
+    expect(text).toContain('evidence compatibility: incomplete');
+    expect(text).toContain('Evidence classification is INCOMPLETE');
+    expect(text).toContain('artifact_implementation_unparseable=1 (sample: art-garbled)');
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+  });
 });

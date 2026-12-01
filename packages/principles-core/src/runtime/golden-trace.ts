@@ -292,6 +292,7 @@ export function materializeGoldenTraceCase(input: unknown): GoldenTraceCase | nu
   let ruleContext: RuleContextV2 | undefined;
   if (input.ruleContext !== undefined) {
     if (!isRecord(input.ruleContext)) return null;
+    // runtime-contract-exempt: ERR-001 ruleContext is deliberately opaque at this boundary (schema Type.Unknown()); isRecord above establishes the structural minimum and semantic validation is the consuming boundary's explicit job — semantically-malformed facts must survive materialization for the pinned historical_fact_invalid diagnostic.
     ruleContext = input.ruleContext as unknown as RuleContextV2;
   }
 

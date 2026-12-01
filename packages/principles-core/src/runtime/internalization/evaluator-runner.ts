@@ -81,8 +81,9 @@ import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
 import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
 // PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
 // alias/path/combination) to defend against false-positive blocks.
-import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialCases } from './v2-adversarial-cases.js';
+import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialMatrix, type TargetEvidenceMatrixSkippedDimension } from './v2-adversarial-cases.js';
 import { deriveRuleCodeVerification } from './rulecode-verification-obligations.js';
+import { extractFileHeaderPatchTargets } from './rule-host-input-builder.js';
 import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
 import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
 
@@ -214,6 +215,21 @@ function resolveCasePathParam(params: unknown): string | null {
     if (typeof raw === 'string' && raw.trim() !== '') return raw;
   }
   return null;
+}
+
+/**
+ * Resolve the ONE target usable for system evidence-probe construction. Direct
+ * path params win because they are the action schema's structured target. A
+ * host-declared native file-header patch may supply its single lexical target
+ * through the same core projection the Codex production design-gate context
+ * uses; the format is never guessed from the tool name or payload text, and a
+ * multi-file or malformed patch has no single probe target and returns null.
+ */
+function resolveCaseTemplateTargetParam(params: unknown, fileHeaderPatchDeclared: boolean): string | null {
+  const direct = resolveCasePathParam(params);
+  if (direct !== null || !isRecordValue(params) || !fileHeaderPatchDeclared) return direct;
+  const patchTargets = extractFileHeaderPatchTargets(params);
+  return patchTargets?.length === 1 ? patchTargets[0] ?? null : null;
 }
 
 /**
@@ -3207,11 +3223,38 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // orthogonal evidence verification and integrates with whatever positive
     // baseline the verification derivation produced. The existing designGate
     // filtering below still governs which MODEL-authored cases may join.
-    const v2Cases = this.generateV2CasesFromArtificer(affectedTools, positiveCases, taskId, runId);
-    if (!Array.isArray(v2Cases)) {
-      this.emitEvent('v2_adversarial_cases_skipped', taskId, { runId, ...v2Cases });
-      this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Cases });
-      return { updatedOutput: null, skipReason: `template_derivation_failed:${v2Cases.reason}` };
+    let v2Cases: SystemAdversarialCase[] = [];
+    let v2CoverageUnavailable: readonly string[] = [];
+    const v2Derivation = this.generateV2CasesFromArtificer(affectedTools, positiveCases, verification.replayCases, taskId, runId);
+    if (!v2Derivation.ok) {
+      this.emitEvent('v2_adversarial_cases_skipped', taskId, {
+        runId,
+        reason: v2Derivation.reason,
+        nextAction: v2Derivation.nextAction,
+        replayContinuation: verification.counterfactuals.length > 0 ? 'declared_fact_counterfactuals_continue' : 'replay_aborted',
+      });
+      // Evidence-matrix construction and declared-fact replay eligibility are
+      // separate concerns. If no single Owner target can be constructed (for
+      // example a malformed or multi-file patch body), the executable approval
+      // counterfactuals and Owner baselines still run; the matrix itself is
+      // recorded unavailable and the final result remains fail-closed. Only
+      // when there is no independently executable declared-fact verification
+      // does template failure retain the legacy whole-replay abort.
+      if (verification.counterfactuals.length === 0) {
+        this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Derivation });
+        return { updatedOutput: null, skipReason: `template_derivation_failed:${v2Derivation.reason}` };
+      }
+      v2CoverageUnavailable = [`target_evidence_matrix_unverifiable:${v2Derivation.reason}`];
+    } else {
+      v2Cases = [...v2Derivation.cases];
+      if (v2Derivation.skippedDimensions.length > 0) {
+        this.emitEvent('v2_adversarial_cases_skipped', taskId, {
+          runId,
+          reason: 'target_evidence_probe_dimensions_undecidable',
+          dimensions: v2Derivation.skippedDimensions,
+          nextAction: 'owner_baseline_does_not_isolate_this_target_evidence_dimension; no static independent-write oracle was invented',
+        });
+      }
     }
     // PRI-741: host-name parity case — the rule must reach the same decision
     // under the REAL host tool name as under the author's vocabulary.
@@ -3425,7 +3468,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const contractExecuted = runtimeUnavailable ? 0 : verification.counterfactuals.length;
     const contractFailed = verification.counterfactuals.filter((entry) => failedIds.has(entry.caseId)).length;
     const adversarialResult: EvaluatorAdversarialResult = {
-      passed: accepted,
+      // A declared-fact replay may execute even when no single target can be
+      // constructed for the evidence matrix. Those probes must remain visible
+      // as unavailable coverage and cannot silently count as pass evidence.
+      passed: accepted && v2CoverageUnavailable.length === 0,
       failedCases,
       ...(gateResult.failure ? { failure: { layer: gateResult.failure.layer, reasonCode: gateResult.failure.reasonCode } } : {}),
       verificationCoverage: {
@@ -3433,7 +3479,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         executed: runtimeUnavailable ? 0 : mergedTrace.cases.length,
         passed: runtimeUnavailable ? 0 : mergedTrace.cases.length - gateResult.sandboxResult.failedCases.length,
         failed: runtimeUnavailable ? 0 : gateResult.sandboxResult.failedCases.length,
-        unavailable: runtimeUnavailable ? [...verification.unavailable, 'sandbox_execution_unavailable'] : verification.unavailable,
+        unavailable: runtimeUnavailable
+          ? [...verification.unavailable, ...v2CoverageUnavailable, 'sandbox_execution_unavailable']
+          : [...verification.unavailable, ...v2CoverageUnavailable],
         historicalCoverage: { executed: historyExecuted, passed: Math.max(0, historyExecuted - historyFailed), failed: historyFailed,
           unavailable: verification.historical.length - historyExecuted },
         contractCoverage: { required: verification.counterfactuals.length, executed: contractExecuted,
@@ -3638,9 +3686,15 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   private generateV2CasesFromArtificer(
     affectedTools: unknown,
     positiveCases: readonly GoldenTraceCase[],
+    baselineCases: readonly GoldenTraceCase[],
     taskId: string,
     runId: string,
-  ): SystemAdversarialCase[] | {
+  ): {
+    readonly ok: true;
+    readonly cases: readonly SystemAdversarialCase[];
+    readonly skippedDimensions: readonly TargetEvidenceMatrixSkippedDimension[];
+  } | {
+    readonly ok: false;
     readonly reason: 'no_write_kind_positive_case_for_v2_adversarial_cases' | 'paired_positive_case_has_no_path_param';
     readonly nextAction: string;
   } {
@@ -3665,7 +3719,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         reason: 'no_tool_name_for_v2_adversarial_cases',
         nextAction: 'verify_artificer_emitted_affectedTools_or_positive_case_toolName',
       });
-      return [];
+      return { ok: true, cases: [], skippedDimensions: [] };
     }
 
     const canonicalKind = canonicalizeToolKind(toolName);
@@ -3683,7 +3737,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         toolName,
         canonicalKind,
       });
-      return [];
+      return { ok: true, cases: [], skippedDimensions: [] };
     }
     // Pair the action and target path from the SAME complete positive case.
     // Preserve trace order, but keep scanning past write cases without a path.
@@ -3691,21 +3745,31 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     for (const positiveCase of positiveCases) {
       if (canonicalizeToolKind(positiveCase.toolName) !== canonicalKind) continue;
       hasWritePositive = true;
-      const targetPath = resolveCasePathParam(positiveCase.params);
+      const fileHeaderPatchDeclared = this.hostSemanticContext?.tools.some((mapping) => mapping.rawToolName === positiveCase.toolName
+        && mapping.canonicalKind === 'write'
+        && mapping.writePayloadFormat === 'file-header-patch') === true;
+      const targetPath = resolveCaseTemplateTargetParam(positiveCase.params, fileHeaderPatchDeclared);
       if (targetPath === null) continue;
       // PRI-1326: the two context-availability cases are joined by the
-      // target-evidence/call-identity degradation matrix — every case where
-      // the rule cannot PROVE its Owner condition from the provided evidence
-      // must allow (weak evidence is never positive proof). Semantics only;
-      // no Owner business policy is invented here.
-      return [
-        ...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
-        ...generateTargetEvidenceAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
-      ];
+      // target-evidence/call-identity degradation matrix. Universal evidence
+      // dimensions are generated directly; independent-outcome-confounded
+      // historical dimensions are generated only from Owner baseline pairs
+      // that isolate target attribution. Semantics only; no Owner business
+      // policy is invented here.
+      const matrix = generateTargetEvidenceAdversarialMatrix({ toolName: positiveCase.toolName, targetPath, canonicalKind }, baselineCases);
+      return {
+        ok: true,
+        cases: [
+          ...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
+          ...matrix.cases,
+        ],
+        skippedDimensions: matrix.skippedDimensions,
+      };
     }
     return {
+      ok: false,
       reason: hasWritePositive ? 'paired_positive_case_has_no_path_param' : 'no_write_kind_positive_case_for_v2_adversarial_cases',
-      nextAction: 'verify_artificer_emitted_complete_positive_write_kind_case_with_string_path_or_file_path',
+      nextAction: 'verify_artificer_emitted_complete_positive_write_case_with_path_file_path_or_single_file_header_patch_target',
     };
   }
 

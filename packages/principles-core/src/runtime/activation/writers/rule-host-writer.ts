@@ -302,6 +302,9 @@ export class RuleHostWriter implements ChannelWriter {
     // EP002-R4-style evidence refs are unaffected; the scan is static and
     // cheap. Rollback = revert this commit; no flag, matching the
     // retired-contract backstop precedent.
+    // Unparseable RuleCode needs no explicit parse-failure branch here: the
+    // sandbox compile below rejects it with a syntax_error failed case either
+    // way, so admission stays fail-closed through the gate it already had.
     const evidenceFindings: EvidenceSemanticsFinding[] = scanEvidenceSemanticsCompatibility([
       {
         artifactId: artifact.artifactId,
@@ -314,7 +317,7 @@ export class RuleHostWriter implements ChannelWriter {
         implementationCode,
         requiresContextVersion: parsed.requiresContextVersion,
       },
-    ]);
+    ]).findings;
     if (evidenceFindings.length > 0) {
       const defectClasses = [...new Set(evidenceFindings.map((finding) => finding.defectClass))];
       const nextActions = [...new Set(defectClasses.map((defectClass) => evidenceSemanticsNextAction(defectClass)))];

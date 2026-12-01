@@ -55,7 +55,7 @@ describe('scanEvidenceSemanticsCompatibility — raw_normalized_path_comparison 
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a1', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a1', implementationCode: code })]);
     expect(classes(findings)).toContain('raw_normalized_path_comparison');
   });
 
@@ -69,12 +69,12 @@ describe('scanEvidenceSemanticsCompatibility — raw_normalized_path_comparison 
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a2', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a2', implementationCode: code })]);
     expect(classes(findings)).toContain('raw_normalized_path_comparison');
   });
 
   it('does not flag the same comparison when a structured_path guard is present', () => {
-    const findings = scanEvidenceSemanticsCompatibility([
+    const { findings } = scanEvidenceSemanticsCompatibility([
       rule({ artifactId: 'a3', implementationCode: EVIDENCE_AWARE_CODE, requiresContextVersion: 2 }),
     ]);
     expect(classes(findings)).not.toContain('raw_normalized_path_comparison');
@@ -88,7 +88,7 @@ describe('scanEvidenceSemanticsCompatibility — raw_normalized_path_comparison 
   var note = 'the rule never reads input.action.normalizedPath for identity';
   return { decision: 'allow', matched: false, reason: note };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a4', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a4', implementationCode: code })]);
     expect(findings).toEqual([]);
   });
 
@@ -97,7 +97,7 @@ describe('scanEvidenceSemanticsCompatibility — raw_normalized_path_comparison 
   var hasPath = input.action.normalizedPath !== null && typeof input.action.normalizedPath === 'string';
   return { decision: 'allow', matched: false, reason: hasPath ? 'has path' : 'no path' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a5', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'a5', implementationCode: code })]);
     expect(findings).toEqual([]);
   });
 });
@@ -111,7 +111,7 @@ describe('scanEvidenceSemanticsCompatibility — params_summary_path_fallback (c
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b1', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b1', implementationCode: code })]);
     expect(classes(findings)).toContain('params_summary_path_fallback');
   });
 
@@ -125,7 +125,7 @@ describe('scanEvidenceSemanticsCompatibility — params_summary_path_fallback (c
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b2', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b2', implementationCode: code })]);
     expect(classes(findings)).toContain('params_summary_path_fallback');
   });
 
@@ -136,7 +136,7 @@ describe('scanEvidenceSemanticsCompatibility — params_summary_path_fallback (c
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b3', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b3', implementationCode: code })]);
     expect(findings).toEqual([]);
   });
 
@@ -145,7 +145,7 @@ describe('scanEvidenceSemanticsCompatibility — params_summary_path_fallback (c
   var currentContent = input.action.paramsSummary ? input.action.paramsSummary.content : null;
   return { decision: 'allow', matched: false, reason: typeof currentContent === 'string' ? 'has content' : 'no content' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b4', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b4', implementationCode: code })]);
     expect(findings).toEqual([]);
   });
 
@@ -154,7 +154,7 @@ describe('scanEvidenceSemanticsCompatibility — params_summary_path_fallback (c
   var target = input.action.paramsSummary["path"];
   return { decision: target !== undefined && target === '/root/.ssh' ? { decision: 'block', matched: true, reason: 'x' } : { decision: 'allow', matched: false, reason: 'y' }.decision, matched: true, reason: 'shape' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b5', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'b5', implementationCode: code })]);
     expect(classes(findings)).toContain('params_summary_path_fallback');
   });
 });
@@ -170,7 +170,7 @@ describe('scanEvidenceSemanticsCompatibility — call_identity_unverified (class
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c1', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c1', implementationCode: code })]);
     expect(classes(findings)).toContain('call_identity_unverified');
   });
 
@@ -187,7 +187,7 @@ describe('scanEvidenceSemanticsCompatibility — call_identity_unverified (class
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c2', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c2', implementationCode: code })]);
     expect(classes(findings)).toContain('call_identity_unverified');
   });
 
@@ -200,7 +200,7 @@ describe('scanEvidenceSemanticsCompatibility — call_identity_unverified (class
   }
   return { decision: 'allow', matched: false, reason: sawSearch ? 'searched before' : 'no searches' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([
+    const { findings } = scanEvidenceSemanticsCompatibility([
       rule({ artifactId: 'c3', implementationCode: code, requiresContextVersion: 2 }),
     ]);
     expect(findings).toEqual([]);
@@ -214,7 +214,7 @@ describe('scanEvidenceSemanticsCompatibility — call_identity_unverified (class
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c4', implementationCode: code, requiresContextVersion: 2 })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'c4', implementationCode: code, requiresContextVersion: 2 })]);
     expect(findings).toEqual([]);
   });
 });
@@ -227,7 +227,7 @@ describe('scanEvidenceSemanticsCompatibility — hidden_context_read (class D)',
   }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd1', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd1', implementationCode: code })]);
     expect(classes(findings)).toContain('hidden_context_read');
   });
 
@@ -235,7 +235,7 @@ describe('scanEvidenceSemanticsCompatibility — hidden_context_read (class D)',
     const code = `function evaluate(input) {
   return { decision: 'allow', matched: false, reason: String(input.context?.facts.readCount) };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd2', implementationCode: code, requiresContextVersion: 1 })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd2', implementationCode: code, requiresContextVersion: 1 })]);
     expect(classes(findings)).toContain('hidden_context_read');
   });
 
@@ -243,12 +243,12 @@ describe('scanEvidenceSemanticsCompatibility — hidden_context_read (class D)',
     const code = `function evaluate(input) {
   return { decision: 'allow', matched: false, reason: input.context ? 'ctx' : 'no ctx' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd3', implementationCode: code, requiresContextVersion: '2' })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd3', implementationCode: code, requiresContextVersion: '2' })]);
     expect(classes(findings)).toContain('hidden_context_read');
   });
 
   it('does not flag a declared v2 rule reading context', () => {
-    const findings = scanEvidenceSemanticsCompatibility([
+    const { findings } = scanEvidenceSemanticsCompatibility([
       rule({ artifactId: 'd4', implementationCode: EVIDENCE_AWARE_CODE, requiresContextVersion: 2 }),
     ]);
     expect(findings).toEqual([]);
@@ -260,7 +260,7 @@ describe('scanEvidenceSemanticsCompatibility — hidden_context_read (class D)',
   var hint = 'input["context"] access would be a violation';
   return { decision: 'allow', matched: false, reason: hint };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd5', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd5', implementationCode: code })]);
     expect(findings).toEqual([]);
   });
 
@@ -269,7 +269,7 @@ describe('scanEvidenceSemanticsCompatibility — hidden_context_read (class D)',
   var ctx = input["context"];
   return { decision: 'allow', matched: false, reason: ctx ? 'has ctx' : 'none' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd6', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'd6', implementationCode: code })]);
     expect(classes(findings)).toContain('hidden_context_read');
   });
 });
@@ -280,7 +280,7 @@ describe('scanEvidenceSemanticsCompatibility — lineage attribution and shapes'
   if (input.action.normalizedPath === '/x') return { decision: 'block', matched: true, reason: 'r' };
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([
+    const { findings } = scanEvidenceSemanticsCompatibility([
       rule({ artifactId: 'e1', activationId: 'act-1', ruleId: 'rule-1', principleId: '11111111-2222-4333-8444-555555555555', implementationCode: code }),
     ]);
     expect(findings).toHaveLength(1);
@@ -300,7 +300,7 @@ describe('scanEvidenceSemanticsCompatibility — lineage attribution and shapes'
   for (var i = 0; i < c.length; i++) { if (c[i].outcome === 'failure') return { decision: 'block', matched: true, reason: 'f' }; }
   return { decision: 'allow', matched: false, reason: 'ok' };
 }`;
-    const findings = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'e2', implementationCode: code })]);
+    const { findings } = scanEvidenceSemanticsCompatibility([rule({ artifactId: 'e2', implementationCode: code })]);
     const seen = classes(findings);
     expect(new Set(seen).size).toBe(seen.length);
     expect(seen).toContain('raw_normalized_path_comparison');
@@ -308,12 +308,13 @@ describe('scanEvidenceSemanticsCompatibility — lineage attribution and shapes'
     expect(seen).toContain('call_identity_unverified');
   });
 
-  it('skips empty or non-string implementation code', () => {
-    const findings = scanEvidenceSemanticsCompatibility([
+  it('skips empty or non-string implementation code without findings OR parse failures', () => {
+    const result = scanEvidenceSemanticsCompatibility([
       rule({ artifactId: 'e3', implementationCode: '' }),
       rule({ artifactId: 'e4' }),
     ]);
-    expect(findings).toEqual([]);
+    expect(result.findings).toEqual([]);
+    expect(result.parseFailures).toEqual([]);
   });
 
   it('keeps the evidence-aware probe exemplar clean (golden fixture, AC-14)', () => {
@@ -323,7 +324,48 @@ describe('scanEvidenceSemanticsCompatibility — lineage attribution and shapes'
     };
     const rules = Object.entries(fixture.rules).map(([ruleId, spec]) =>
       rule({ artifactId: `probe-${ruleId}`, ruleId, implementationCode: spec.implementationCode, requiresContextVersion: 2 }));
-    expect(scanEvidenceSemanticsCompatibility(rules)).toEqual([]);
+    expect(scanEvidenceSemanticsCompatibility(rules).findings).toEqual([]);
+  });
+});
+
+describe('scanEvidenceSemanticsCompatibility — parse failure visibility (PRI-1326-R3)', () => {
+  it('surfaces garbled implementationCode as a parse failure, never as a clean scan', () => {
+    const result = scanEvidenceSemanticsCompatibility([
+      rule({ artifactId: 'p1', ruleId: 'rule-truncated', implementationCode: 'function evaluate(input) { if (input.action.' }),
+    ]);
+    expect(result.findings).toEqual([]);
+    expect(result.parseFailures).toHaveLength(1);
+    expect(result.parseFailures[0]).toMatchObject({ artifactId: 'p1', ruleId: 'rule-truncated' });
+  });
+
+  it('keeps scanning the remaining rules when one fails to parse', () => {
+    const incompatible = `function evaluate(input) {
+  if (input.action.normalizedPath === '/x') return { decision: 'block', matched: true, reason: 'r' };
+  return { decision: 'allow', matched: false, reason: 'ok' };
+}`;
+    const result = scanEvidenceSemanticsCompatibility([
+      rule({ artifactId: 'p2', implementationCode: 'function evaluate(input) { return {' }),
+      rule({ artifactId: 'p3', implementationCode: incompatible }),
+    ]);
+    expect(result.parseFailures).toHaveLength(1);
+    expect(result.parseFailures[0]).toMatchObject({ artifactId: 'p2' });
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ artifactId: 'p3', defectClass: 'raw_normalized_path_comparison' });
+  });
+
+  it('reports no parse failure for a valid clean rule', () => {
+    const result = scanEvidenceSemanticsCompatibility([
+      rule({ artifactId: 'p4', implementationCode: 'function evaluate(input) { return { decision: "allow", matched: false, reason: "ok" }; }' }),
+    ]);
+    expect(result.findings).toEqual([]);
+    expect(result.parseFailures).toEqual([]);
+  });
+
+  it('carries activation attribution on parse failures when present', () => {
+    const result = scanEvidenceSemanticsCompatibility([
+      rule({ artifactId: 'p5', activationId: 'act-p5', implementationCode: 'function evaluate(input) {{{' }),
+    ]);
+    expect(result.parseFailures[0]).toMatchObject({ artifactId: 'p5', activationId: 'act-p5' });
   });
 });
 

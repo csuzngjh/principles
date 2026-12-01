@@ -314,8 +314,9 @@ describe('PRI-634 PR-A: FAIL → durable evidence → repair retrieval → PASS 
     expect(eval1Content.adversarialResult?.passed).toBe(false);
     const failedCases = eval1Content.adversarialResult?.failedCases ?? [];
     // PRI-1326: Owner positive + Owner negative + 2 context-availability cases
-    // + the 14-case target-evidence matrix — all crashed on this fixture rule.
-    expect(failedCases).toHaveLength(18);
+    // + the 9 universally decidable target-evidence matrix cases — all crashed
+    // on this fixture rule. Baseline-only historical dimensions are skipped.
+    expect(failedCases).toHaveLength(13);
     for (const failure of failedCases) {
       expect(typeof failure.errorType).toBe('string');           // SPEC §14: errorType is its own field
       expect(failure.errorType).toBe('runtime_error');

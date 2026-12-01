@@ -417,6 +417,103 @@ describe('ActivationCompatibilityReadModel — evidence compatibility (PRI-1326)
     }
   });
 
+  it('reports unparseable implementationCode as skipped (never as scanned-and-clean)', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedRawContentRule(ws, {
+        artifactId: 'art-ev-garbled',
+        activationId: 'act-ev-garbled',
+        contentJson: JSON.stringify({ ruleId: 'rule-ev-garbled', implementationCode: 'function evaluate(input) { if (input.action.' }),
+      });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.status).toBe('incomplete');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(0);
+      expect(result.evidenceCompatibility.findings).toEqual([]);
+      expect(result.evidenceCompatibility.skipped).toEqual([
+        { reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-ev-garbled'] },
+      ]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('excludes parse-failed artifacts from the scanned count while scanning the valid ones', () => {
+    const ws = createBareWorkspace();
+    try {
+      // Evidence-clean without any context read: structured_path-guarded
+      // current-action matching only (no hidden-context dimension noise).
+      const evidenceCleanCode = `function evaluate(input) {
+        if (input.action.targetEvidence !== 'structured_path') return { decision: 'allow', matched: false, reason: 'unproven' };
+        if (input.action.normalizedPath === '/etc/passwd') return { decision: 'block', matched: true, reason: 'sensitive' };
+        return { decision: 'allow', matched: false, reason: 'ok' };
+      }`;
+      seedRawContentRule(ws, {
+        artifactId: 'art-ev-validclean',
+        activationId: 'act-ev-validclean',
+        contentJson: JSON.stringify({ ruleId: 'rule-ev-validclean', implementationCode: evidenceCleanCode }),
+      });
+      seedRawContentRule(ws, {
+        artifactId: 'art-ev-truncated',
+        activationId: 'act-ev-truncated',
+        contentJson: JSON.stringify({ ruleId: 'rule-ev-truncated', implementationCode: 'function evaluate(input) { return {' }),
+      });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      // The garbled artifact forbids the comply claim even though the valid
+      // rule scanned clean: unverified is never clean.
+      expect(result.evidenceCompatibility.status).toBe('incomplete');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(1);
+      expect(result.evidenceCompatibility.findings).toEqual([]);
+      expect(result.evidenceCompatibility.skipped).toEqual([
+        { reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-ev-truncated'] },
+      ]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('keeps the unverified population visible when parse failures and findings coexist', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-mixbad', ruleId: 'rule-ev-mixbad', implementationCode: RAW_PATH_CODE, activationId: 'act-ev-mixbad' });
+      seedRawContentRule(ws, {
+        artifactId: 'art-ev-mixgarbled',
+        activationId: 'act-ev-mixgarbled',
+        contentJson: JSON.stringify({ ruleId: 'rule-ev-mixgarbled', implementationCode: 'function evaluate(input) {{{' }),
+      });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.status).toBe('evidence_incompatible');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(1);
+      expect(result.evidenceCompatibility.findings).toHaveLength(1);
+      expect(result.evidenceCompatibility.skipped).toEqual([
+        { reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-ev-mixgarbled'] },
+      ]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it('attributes the earliest activated_at when multiple active activations reference one artifact (hoisted join parity)', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedActiveCodeToolHookRule(ws, { artifactId: 'art-ev-multi', ruleId: 'rule-ev-multi', implementationCode: RAW_PATH_CODE, activationId: 'act-ev-multi-late' });
+      // A second ACTIVE activation for the same artifact with an EARLIER
+      // activated_at: the hoisted join must keep the original
+      // ORDER BY activated_at ASC LIMIT 1 semantics.
+      ws.connection.getDb().prepare(`
+        INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
+        VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)
+      `).run('act-ev-multi-early', 'idem-act-ev-multi-early', 'art-ev-multi', 'rule-ev-multi', '2020-01-01T00:00:00.000Z');
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.findings).toHaveLength(1);
+      expect(result.evidenceCompatibility.findings[0]).toMatchObject({
+        artifactId: 'art-ev-multi',
+        activationId: 'act-ev-multi-early',
+      });
+    } finally {
+      ws.cleanup();
+    }
+  });
+
   it('reports evidence clean with zero scanned artifacts on a fresh workspace (no_state_db)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-compat-ev-empty-'));
     try {

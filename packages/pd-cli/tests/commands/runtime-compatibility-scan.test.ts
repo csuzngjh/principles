@@ -208,6 +208,33 @@ describe('pd runtime compatibility-scan', () => {
     expect(text).not.toContain('No active rule references a retired RuleHost contract symbol.');
   });
 
+  it('SCAN-11: garbled implementationCode surfaces as an unverified evidence skip, never as clean (PRI-1326-R3)', async () => {
+    const garbled = JSON.stringify({ ruleId: 'rule-garbled', implementationCode: 'function evaluate(input) { if (input.action.' });
+    await seedActiveRuleWithRawContent('art-garbled', 'rule-garbled', garbled);
+    await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir });
+    // Unverified is observability, not an upgrade gate: exit stays 0, but the
+    // operator must SEE the unclassifiable artifact in text output.
+    expect(process.exitCode).toBeUndefined();
+    const text = capturedStdout();
+    expect(text).toContain('evidence compatibility: incomplete');
+    expect(text).toContain('artifact_implementation_unparseable=1 (sample: art-garbled)');
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+  });
+
+  it('SCAN-12: --json carries the unparseable-implementation skip for machine consumers', async () => {
+    const garbled = JSON.stringify({ ruleId: 'rule-garbled-json', implementationCode: 'function evaluate(input) { return {' });
+    await seedActiveRuleWithRawContent('art-garbled-json', 'rule-garbled-json', garbled);
+    await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
+    expect(process.exitCode).toBeUndefined();
+    const parsed = JSON.parse(capturedStdout()) as Record<string, unknown>;
+    const evidence = parsed['evidenceCompatibility'] as Record<string, unknown>;
+    expect(evidence['status']).toBe('incomplete');
+    expect(evidence['scannedArtifacts']).toBe(0);
+    expect(evidence['skipped']).toEqual([
+      { reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-garbled-json'] },
+    ]);
+  });
+
   it('SCAN-05: command is registered on a real Commander program (cli-7)', async () => {
     const { Command } = await import('commander');
     const { registerRuntimeCompatibilityScanCommand } = await import('../../src/commands/runtime-compatibility-scan.js');

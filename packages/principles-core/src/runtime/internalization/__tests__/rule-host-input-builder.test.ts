@@ -351,12 +351,12 @@ describe('PRI-439 Phase 3: buildRuleHostAction — unified action snapshot', () 
   });
 
   it.each([
-    ['structured direct path', 'write', { file_path: '/project/src/a.ts' }, { isWriteTool: true }, 'structured_path', 'src/a.ts'],
-    ['heuristic bash mutation candidate', 'bash', { command: 'touch src/b.ts' }, { isBashTool: true }, 'heuristic_path', 'src/b.ts'],
-    ['opaque bash command', 'bash', { command: 'npm run build' }, { isBashTool: true }, 'opaque_command', 'npm run build'],
-    ['synthetic pathless write label', 'apply_patch', {}, { isWriteTool: true }, 'synthetic_tool_label', '<tool:apply_patch>'],
-    ['no target', 'read', {}, {}, 'no_target', ''],
-  ] as const)('classifies %s without upgrading it to resource identity', async (_label, toolName, params, options, evidence, normalizedPath) => {
+    { label: 'structured direct path', toolName: 'write', params: { file_path: '/project/src/a.ts' }, options: { isWriteTool: true }, evidence: 'structured_path', normalizedPath: 'src/a.ts' },
+    { label: 'heuristic bash mutation candidate', toolName: 'bash', params: { command: 'touch src/b.ts' }, options: { isBashTool: true }, evidence: 'heuristic_path', normalizedPath: 'src/b.ts' },
+    { label: 'opaque bash command', toolName: 'bash', params: { command: 'npm run build' }, options: { isBashTool: true }, evidence: 'opaque_command', normalizedPath: 'npm run build' },
+    { label: 'synthetic pathless write label', toolName: 'apply_patch', params: {}, options: { isWriteTool: true }, evidence: 'synthetic_tool_label', normalizedPath: '<tool:apply_patch>' },
+    { label: 'no target', toolName: 'read', params: {}, options: {}, evidence: 'no_target', normalizedPath: '' },
+  ])('classifies $label without upgrading it to resource identity', async ({ toolName, params, options, evidence, normalizedPath }) => {
     const { buildRuleHostAction } = await getModule();
     const action = buildRuleHostAction(toolName, params, '/project', options);
     expect(action.targetEvidence).toBe(evidence);
@@ -422,6 +422,34 @@ describe("PRI-1184 F3': isRuleHostEvaluableKind — RuleHost entry contract", ()
       .filter(([kind]) => isRuleHostEvaluableKind(kind))
       .map(([kind]) => kind);
     expect(admitted).toEqual(['write', 'execute', 'agent']);
+  });
+});
+
+// ── Shared file-header patch projection ─────────────────────────────────────
+
+describe('extractFileHeaderPatchTargets — shared native patch projection', () => {
+  it('extracts lexical targets from patch/input/command with production carrier precedence', async () => {
+    const { extractFileHeaderPatchTargets } = await import('../rule-host-input-builder.js');
+    const patch = '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-a\n+b\n*** End Patch';
+    expect(extractFileHeaderPatchTargets({ patch })).toEqual(['src/app.ts']);
+    expect(extractFileHeaderPatchTargets({ input: patch })).toEqual(['src/app.ts']);
+    expect(extractFileHeaderPatchTargets({ command: patch })).toEqual(['src/app.ts']);
+    expect(extractFileHeaderPatchTargets({ patch, input: '*** Begin Patch\n*** Update File: wrong.ts\n*** End Patch' })).toEqual(['src/app.ts']);
+  });
+
+  it('preserves multi-file header order and never invents a single target', async () => {
+    const { extractFileHeaderPatchTargets } = await import('../rule-host-input-builder.js');
+    const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** Delete File: src/b.ts\n*** Move from: src/c.ts\n*** Move to: src/d.ts\n*** End Patch';
+    expect(extractFileHeaderPatchTargets({ input: patch })).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']);
+  });
+
+  it('returns undefined for absent, malformed, empty-target, NUL-containing, or oversized payloads', async () => {
+    const { extractFileHeaderPatchTargets } = await import('../rule-host-input-builder.js');
+    expect(extractFileHeaderPatchTargets({})).toBeUndefined();
+    expect(extractFileHeaderPatchTargets({ input: 'not a patch' })).toBeUndefined();
+    expect(extractFileHeaderPatchTargets({ input: '*** Begin Patch\n*** Update File:\n*** End Patch' })).toBeUndefined();
+    expect(extractFileHeaderPatchTargets({ input: '*** Begin Patch\n*** Update File: bad\0.ts\n*** End Patch' })).toBeUndefined();
+    expect(extractFileHeaderPatchTargets({ input: `*** Begin Patch\n*** Update File: src/app.ts\n${'x'.repeat(1024 * 1024)}\n*** End Patch` })).toBeUndefined();
   });
 });
 
@@ -672,7 +700,7 @@ describe('PRI-1309 characterization: six RuleHost target classes and the semanti
     // (or any) file header as the action's resource identity.
     expect(multi.normalizedPath).not.toContain('src/a.ts');
     expect(multi.normalizedPath).not.toContain('docs/readme.md');
-    expect(multi.paramsSummary['command']).toBe(MULTI_FILE_PATCH);
+    expect(multi.paramsSummary.command).toBe(MULTI_FILE_PATCH);
   });
 
   it('class 3 opaque-command: git status enters as the full command string, mechanically non-empty but not resource identity', async () => {
@@ -707,7 +735,7 @@ describe('PRI-1309 characterization: six RuleHost target classes and the semanti
       'characterization of current behavior only: first-token extraction is not proof that the named token is the sole or true resource',
     ).toBe(captured);
     expect(action.normalizedPath).not.toContain(invisible);
-    expect(action.paramsSummary['command']).toBe(command);
+    expect(action.paramsSummary.command).toBe(command);
   });
 
   it('class 6 multi-target collapse: shell keeps only the first token while patch stays synthetic; neither becomes trustworthy resource attribution', async () => {

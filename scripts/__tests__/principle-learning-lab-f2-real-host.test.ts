@@ -73,7 +73,10 @@ function writeProbeRecord(studyCopy: string, loc: { roundDir: string; stateDir: 
 function prepareStudyCopy(): string {
   const studyCopy = path.join(root, 'study');
   fs.cpSync(ceb001, studyCopy, { recursive: true });
-  const auth = { ...archivedF2Auth, validFrom: '2026-10-01T00:00:00Z', validUntil: '2026-12-01T00:00:00Z' };
+  // validUntil must track the run clock: a hard-coded horizon is a time bomb
+  // that expired 2026-12-01 and turned every unrelated assertion into an
+  // 'authorization expired' refusal. validFrom stays fixed in the past.
+  const auth = { ...archivedF2Auth, validFrom: '2026-10-01T00:00:00Z', validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() };
   fs.writeFileSync(path.join(studyCopy, 'run-authorization.json'), JSON.stringify(auth, null, 2));
   return studyCopy;
 }

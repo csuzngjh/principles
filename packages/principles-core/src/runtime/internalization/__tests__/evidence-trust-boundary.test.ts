@@ -520,4 +520,114 @@ describe('target-evidence matrix generation with declaration-required facts', ()
     expect(adversarialResult?.verificationCoverage?.required).toEqual(['design_approval']);
     expect(adversarialResult?.verificationCoverage?.failed).toBe(0);
   });
+
+  it('replays approval counterfactuals for an approved native apply_patch positive whose target is inside the patch body', async () => {
+    const ARTIFICER = 'patch-artificer';
+    const EVALUATOR = 'patch-evaluator';
+    const SCRIBE_TASK = 'patch-scribe';
+    const SCRIBE = 'patch-scribe-artifact';
+    const ARTIFACT = 'patch-artificer-artifact';
+    const patchInput = [
+      '*** Begin Patch',
+      '*** Update File: src/app.ts',
+      '@@',
+      '-before',
+      '+after',
+      '*** End Patch',
+    ].join('\n');
+    const patchHost: ArtificerHostSemanticContext = {
+      hostKinds: ['codex'],
+      tools: [
+        { rawToolName: 'apply_patch', canonicalKind: 'write', writePayloadFormat: 'file-header-patch' },
+        { rawToolName: 'Bash', canonicalKind: 'execute' },
+      ],
+    };
+    for (const [taskId, taskKind, dependencyTaskIds] of [
+      [SCRIBE_TASK, 'scribe', []], [ARTIFICER, 'artificer', []], [EVALUATOR, 'evaluator', [ARTIFICER]],
+    ] satisfies [string, string, string[]][]) {
+      await state.createTask({ taskId, taskKind, status: 'pending', attemptCount: 0, maxAttempts: 3,
+        diagnosticJson: createPITaskDiagnosticJson({ dependencyTaskIds, channel: 'prompt', timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [] }) });
+    }
+    const lease = await state.acquireLeaseDetailed({ taskId: ARTIFICER, owner: 'boundary', runtimeKind: 'test-double' });
+    await state.markTaskSucceeded(ARTIFICER, undefined, { taskId: ARTIFICER, owner: 'boundary', leaseGeneration: lease.leaseGeneration }, lease.runId);
+    const store = new SqlitePIArtifactStore(artifactConnection);
+    await store.upsertArtifact({ artifactId: SCRIBE, artifactKind: 'principle', sourceTaskId: SCRIBE_TASK,
+      lineageArtifactIds: [], validationStatus: 'validated', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      contentJson: JSON.stringify({
+        executionConditions: { version: 1, requiredFacts: [{ factKind: 'design_approval', required: true, textualBasis: 'Owner requires design approval' }] },
+      }),
+    });
+    const ownerContext = (resolution: 'approved' | 'not_approved') => ({
+      version: 2,
+      history: { status: 'available', truncated: false, calls: [] },
+      facts: {
+        priorReadOfTarget: 'unknown', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null,
+        designGate: designGateFact(resolution),
+      },
+    });
+    const goldenTraceCases = [
+      { caseId: 'owner-negative', kind: 'negative', toolName: 'apply_patch', params: { input: patchInput }, expectedDecision: 'block', ruleContext: ownerContext('not_approved') },
+      { caseId: 'owner-positive', kind: 'positive', toolName: 'apply_patch', params: { input: patchInput }, expectedDecision: 'allow', ruleContext: ownerContext('approved') },
+    ];
+    await store.upsertArtifact({ artifactId: ARTIFACT, artifactKind: 'principle', sourceTaskId: ARTIFICER,
+      lineageArtifactIds: [], validationStatus: 'validated', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      contentJson: JSON.stringify({
+        implementationCode: DESIGN_GATE_RULE, affectedTools: ['apply_patch', 'Bash'],
+        requiresContextVersion: 2, evidenceRefs: ['pain://boundary'],
+        sourceTrace: { scribeArtifactId: SCRIBE },
+        ownerGoldenTraceCases: goldenTraceCases,
+        goldenTraceCases,
+      }),
+    });
+    const payload = {
+      taskId: EVALUATOR, sourceArtificerArtifactId: ARTIFACT,
+      evaluation: { decision: 'approved', summary: 'ok', score: 0.9, strengths: [], concerns: [], requiredChanges: [] },
+      sourceTrace: { artificerArtifactId: ARTIFACT }, risks: [], generatedAt: new Date().toISOString(),
+      adversarialCases: [], adversarialResult: { passed: true, failedCases: [] },
+    };
+    const adapter: PDRuntimeAdapter = {
+      kind: () => 'test-double',
+      getCapabilities: async () => { throw new Error('not used by runner'); },
+      healthCheck: async () => { throw new Error('not used by runner'); },
+      startRun: async () => ({ runId: 'patch-run', runtimeKind: 'test-double', startedAt: new Date().toISOString() }),
+      pollRun: async () => ({ status: 'succeeded', runId: 'patch-run' }),
+      fetchOutput: async () => ({ runId: 'patch-run', payload }),
+      fetchArtifacts: async () => [], cancelRun: async () => undefined,
+    };
+    const registryBuild = buildToolSemanticRegistry(patchHost.tools);
+    if (!registryBuild.ok) throw new Error('patch registry must build');
+    const production = createProductionGateDeps({ projectDir: workspaceDir, toolSemantics: registryBuild.registry });
+    const traces: { caseId?: unknown; toolName?: unknown; params?: unknown }[][] = [];
+    const emitter = new StoreEventEmitter();
+    const runner = new EvaluatorRunner({ stateManager: state, runtimeAdapter: adapter, eventEmitter: emitter,
+      artifactStore: store, validator: new DefaultEvaluatorValidator(), isRepairLoopEnabled: () => false,
+    }, { owner: 'boundary', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 20_000,
+      hostSemanticContext: patchHost,
+      gateDeps: { evaluateInSandbox: (code, trace) => { traces.push([...trace.cases]); return production.evaluateInSandbox(code, trace); } },
+    });
+    const result = await runner.run(EVALUATOR);
+    expect(result.status).toBe('succeeded');
+    expect(traces.length).toBeGreaterThan(0);
+    const replayed = traces[0] ?? [];
+    const replayedIds = new Set(replayed.map((entry) => entry.caseId));
+    // Before the fix this positive could not yield a standalone path param,
+    // generateV2CasesFromArtificer returned paired_positive_case_has_no_path_param,
+    // and none of these already-executable approval probes reached the sandbox.
+    expect([...replayedIds].some((id) => typeof id === 'string' && id.startsWith('system-contract:design_approval'))).toBe(true);
+    expect(replayed.some((entry) => typeof entry.caseId === 'string'
+      && entry.caseId.startsWith('system-contract:design_approval')
+      && entry.toolName === 'apply_patch'
+      && typeof entry.params === 'object' && entry.params !== null
+      && Reflect.get(entry.params, 'input') === patchInput)).toBe(true);
+    // The single patch file header also supplies the matrix target through the
+    // host's native payload projection, so the evidence matrix itself is not skipped.
+    expect([...replayedIds].some((id) => typeof id === 'string' && id.startsWith('te-v2-'))).toBe(true);
+    const artifacts = await store.listBySourceTaskId(EVALUATOR);
+    const principle = artifacts.find((artifact) => artifact.artifactKind === 'principle');
+    const content: unknown = JSON.parse(principle?.contentJson ?? 'null');
+    if (typeof content !== 'object' || content === null) throw new Error('evaluator artifact missing');
+    const adversarialResult = Reflect.get(content, 'adversarialResult') as { passed?: unknown; verificationCoverage?: { failed?: unknown } } | undefined;
+    expect(adversarialResult?.passed).toBe(true);
+    expect(adversarialResult?.verificationCoverage?.failed).toBe(0);
+  });
 });

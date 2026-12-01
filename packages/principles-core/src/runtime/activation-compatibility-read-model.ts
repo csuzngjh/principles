@@ -54,7 +54,8 @@ type EvidenceCompatibilitySkipReason =
   | 'artifact_missing_content_json'
   | 'artifact_invalid_content_json'
   | 'artifact_content_not_object'
-  | 'artifact_missing_implementation_code';
+  | 'artifact_missing_implementation_code'
+  | 'artifact_implementation_unparseable';
 
 /** One aggregated artifact skip reason. `count` is always > 0. */
 interface EvidenceCompatibilitySkipped {
@@ -73,7 +74,12 @@ export interface EvidenceCompatibilityReport {
    *                           could not be read — NOT equivalent to clean.
    */
   status: 'clean' | 'evidence_incompatible' | 'incomplete';
-  /** Validated rule artifacts examined (currently active AND historical). */
+  /**
+   * Validated rule artifacts actually evidence-classified (currently active
+   * AND historical). Artifacts whose implementationCode defeated parsing are
+   * EXCLUDED — no verdict was substantiated for them; they appear in
+   * `skipped` instead.
+   */
   scannedArtifacts: number;
   findings: EvidenceSemanticsFinding[];
   /** Validated artifacts that could NOT be classified, aggregated by reason. */
@@ -143,6 +149,37 @@ function readStringField(row: Record<string, unknown>, key: string): string | un
  * Owner can distinguish "hazardous and reachable" from "hazardous but
  * deactivated".
  */
+/**
+ * Active (non-deactivated) code_tool_hook activation attribution for every
+ * artifact, resolved in ONE table scan. The pre-hoist shape re-queried the
+ * activations table through a correlated subquery once per artifact row —
+ * with no covering index on the join column the installer preflight paid a
+ * full activations scan for every validated artifact even though the joining
+ * data never changes during the read. Earliest activated_at wins, matching
+ * the previous ORDER BY ... LIMIT 1 semantics; rows are validated from
+ * unknown (rc-1/rc-2) and unreadable rows contribute no attribution.
+ */
+function queryActiveActivationIdsByArtifact(db: ReturnType<SqliteConnection['getDb']>): Map<string, string> {
+  const rows: unknown = db.prepare(`
+    SELECT a.artifact_id, a.activation_id
+    FROM activations a
+    WHERE a.channel = 'code_tool_hook' AND a.deactivated_at IS NULL
+    ORDER BY a.activated_at ASC
+  `).all();
+  const byArtifact = new Map<string, string>();
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (!isRecord(row)) continue;
+      const artifactId = readStringField(row, 'artifact_id');
+      const activationId = readStringField(row, 'activation_id');
+      if (artifactId !== undefined && activationId !== undefined && !byArtifact.has(artifactId)) {
+        byArtifact.set(artifactId, activationId);
+      }
+    }
+  }
+  return byArtifact;
+}
+
 function scanEvidenceCompatibility(db: ReturnType<SqliteConnection['getDb']>): EvidenceCompatibilityReport {
     const skipTotals = new Map<EvidenceCompatibilitySkipReason, { count: number; sampleArtifactIds: string[] }>();
     const recordSkip = (reason: EvidenceCompatibilitySkipReason, artifactId?: string): void => {
@@ -154,20 +191,12 @@ function scanEvidenceCompatibility(db: ReturnType<SqliteConnection['getDb']>): E
       skipTotals.set(reason, entry);
     };
 
+    const activeActivationByArtifact = queryActiveActivationIdsByArtifact(db);
     const rows: unknown = db.prepare(`
       SELECT p.artifact_id,
              p.content_json,
              p.source_rule_id,
-             p.source_principle_id,
-             (
-               SELECT a.activation_id
-               FROM activations a
-               WHERE a.artifact_id = p.artifact_id
-                 AND a.channel = 'code_tool_hook'
-                 AND a.deactivated_at IS NULL
-               ORDER BY a.activated_at ASC
-               LIMIT 1
-             ) AS active_activation_id
+             p.source_principle_id
       FROM pi_artifacts p
       WHERE p.artifact_kind = 'rule' AND p.validation_status = 'validated'
       ORDER BY p.created_at ASC
@@ -207,7 +236,7 @@ function scanEvidenceCompatibility(db: ReturnType<SqliteConnection['getDb']>): E
           continue;
         }
         sources.push({
-          activationId: readStringField(row, 'active_activation_id'),
+          activationId: activeActivationByArtifact.get(artifactId),
           artifactId,
           ruleId: readStringField(row, 'source_rule_id') ?? (typeof content.ruleId === 'string' ? content.ruleId : undefined),
           principleId: readStringField(row, 'source_principle_id'),
@@ -217,14 +246,22 @@ function scanEvidenceCompatibility(db: ReturnType<SqliteConnection['getDb']>): E
       }
     }
 
-    const findings = scanEvidenceSemanticsCompatibility(sources);
+    const scanResult = scanEvidenceSemanticsCompatibility(sources);
+    const { findings } = scanResult;
+    // Parse-failed artifacts are UNVERIFIED, never clean: they must not count
+    // as scanned (the scanner substantiated no verdict for them) and must
+    // surface in the skipped aggregation with their ids — silently dropping
+    // them made a garbled artifact indistinguishable from a compatible one.
+    for (const failure of scanResult.parseFailures) {
+      recordSkip('artifact_implementation_unparseable', failure.artifactId);
+    }
     const skippedEntries: EvidenceCompatibilitySkipped[] =
       [...skipTotals.entries()].map(([reason, entry]) => ({ reason, count: entry.count, sampleArtifactIds: entry.sampleArtifactIds }));
     const status: EvidenceCompatibilityReport['status'] =
       findings.length > 0 ? 'evidence_incompatible' : skippedEntries.length > 0 ? 'incomplete' : 'clean';
     return {
       status,
-      scannedArtifacts: sources.length,
+      scannedArtifacts: sources.length - scanResult.parseFailures.length,
       findings,
       skipped: skippedEntries,
       ...(findings.length > 0

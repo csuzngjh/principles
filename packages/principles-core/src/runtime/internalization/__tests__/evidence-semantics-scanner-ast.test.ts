@@ -9,7 +9,7 @@ import {
 
 function scan(code: string, requiresContextVersion: unknown = 2): EvidenceSemanticsFinding[] {
   const rule: EvidenceSemanticsRuleSource = { artifactId: 'ast-test', implementationCode: code, requiresContextVersion };
-  return scanEvidenceSemanticsCompatibility([rule]);
+  return scanEvidenceSemanticsCompatibility([rule]).findings;
 }
 
 function classes(findings: readonly EvidenceSemanticsFinding[]): string[] {
@@ -312,6 +312,144 @@ describe('evidence semantics AST scanner — call identity decision evidence', (
       for (var i = 0; i < calls.length; i++) {
         var call = calls[i];
         return { decision: 'allow', matched: false, reason: 'diagnostic outcome ' + call.outcome };
+      }
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+});
+
+describe('evidence semantics AST scanner — sequential guard ordering (PRI-1326-R3)', () => {
+  // An early-exit identity guard dominates every LATER use on the continuing
+  // path regardless of whether the outcome comparison was analyzed before it:
+  // rows that fail the identity proof never reach the enforcement return.
+  it('accepts outcome-first continue guard followed by identity continue guard before enforcement', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+
+  it('accepts the mirror ordering (identity continue guard first, outcome continue guard second)', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        if (call.outcome !== 'failure') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+
+  it('accepts a write-kind outcome-first ordering when identity dominates enforcement', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.canonicalKind !== 'write') continue;
+        if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+
+  it('still rejects when the identity proof covers a DIFFERENT row than the outcome subject', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        if ((calls[0].callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(classes(findings)).toContain('call_identity_unverified');
+  });
+
+  it('still rejects the outcome-first ordering when identity is never proven', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(classes(findings)).toContain('call_identity_unverified');
+  });
+
+  it('still rejects when the identity guard sits on a non-dominating branch only', () => {
+    const findings = scan(`function evaluate(input) {
+      var calls = input.context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        if (call.normalizedPath) {
+          if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        }
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(classes(findings)).toContain('call_identity_unverified');
+  });
+});
+
+describe('evidence semantics AST scanner — destructured evaluate input (PRI-1326-R3)', () => {
+  it('treats a destructured action parameter as the CURRENT action, not historical evidence', () => {
+    const findings = scan(`function evaluate({ action }) {
+      if (action.targetEvidence !== 'structured_path') return ${ALLOW};
+      if (action.canonicalKind === 'write' && action.normalizedPath === '/etc/passwd') return ${BLOCK};
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+
+  it('roots destructured target evidence at input.action through aliases', () => {
+    const findings = scan(`function evaluate({ action }) {
+      var path = action.normalizedPath;
+      if ((action.targetEvidence || 'unproven') !== 'structured_path') return ${ALLOW};
+      if (path === '/etc/passwd') return ${BLOCK};
+      return ${ALLOW};
+    }`);
+    expect(findings).toEqual([]);
+  });
+
+  it('still rejects destructured-input rules using history outcome evidence without identity proof', () => {
+    const findings = scan(`function evaluate({ action, context }) {
+      var calls = context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        return ${BLOCK};
+      }
+      return ${ALLOW};
+    }`);
+    expect(classes(findings)).toContain('call_identity_unverified');
+  });
+
+  it('accepts destructured-input rules using history outcome evidence with a dominating identity guard', () => {
+    const findings = scan(`function evaluate({ action, context }) {
+      var calls = context.history.calls;
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (call.outcome !== 'failure') continue;
+        if ((call.callIdentityRelation || 'unproven') !== 'distinct_from_current') continue;
+        return ${BLOCK};
       }
       return ${ALLOW};
     }`);
