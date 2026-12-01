@@ -1,147 +1,68 @@
-# TD-PD-PIPELINE-CONVERGENCE-3STAGE-001：前半段原则形成优化与三臂对照实验技术方案（v3 · 评审收敛版）
+# TD-PD-PIPELINE-CONVERGENCE-3STAGE-001：原则形成连接型优化技术方案（v4 · 评审止损修订版）
 
-| 字段 | 内容 | 
-| ----- | ----- | 
-| 文档编号 | TD-PD-PIPELINE-CONVERGENCE-3STAGE-001（v3） | 
-| 对应规范 | `SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v4） | 
-| 适用范围 | **仅限 Exp-1（Bridge 关联消费）与 Exp-2（合规一手证据直达）**；严禁删除旧 Runner、严禁改动 `Evaluator` / `RolloutReviewer` / `revision-reopen` / `principle-tree-ledger` | 
-| 编写原则 | 最小改动半径、零自由发挥、严格契约校验、面向本地 AI（Zcode）直接施工与提 PR | 
+| 字段 | 内容 |
+| --- | --- |
+| 文档编号 | TD-PD-PIPELINE-CONVERGENCE-3STAGE-001（v4 — 修订 PR #2862） |
+| 对应规范 | `SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v5） |
+| 状态 | **Draft / Needs Revision（已撤回旧 v3 §5 施工指令；禁止直接照旧 Exp-1 施工）** |
+| 适用原则 | **先连接后创建（P2.1）、严守 OD-01/02/03 与 `owner_rule_binding` 身份红线、最小改动半径** |
 
-## 1. Exp-1：Bridge 消费现有 `rule → principle` 关联（按机制共享原则形成）
+> **重要止损声明**：旧版 TD v3 中的 Exp-1（在 `intake-to-internalization-bridge.ts` 合并形成链、新增 `attachedRuleCandidateMeta`、让 Artificer 消费原则链 Scribe 工件）与 `PD-Console-SPEC v0.6 §6.2` 及 `owner_rule_binding` 身份校验冲突，**已在本版彻底废止**；旧版 `TD §5` 的施工指令已撤下，任何 Agent 不得按旧版执行。
 
-### 1.1 问题根因与精确改法
+## 1. Step 0：零代码基线测量（只读查询 `state.db`）
 
-* **现状**：`diag-router-runner.ts` 产出的 12/12 条 rule 推荐已携带关联声明（指向同机制的 principle 推荐），但 `packages/principles-core/src/runtime/internalization/intake-to-internalization-bridge.ts` 仍机械按“每候选开 1 条 Dreamer 链”，导致同一机制被独立探索、评议、定稿两次。
+在修改任何业务代码前，先对现有本地工作区 `.pd/state.db` 执行一次性只读统计，拿到真实基线数据后再评估各步骤投入产出比：
 
-* **目标行为**：
+| 测量指标 | 查询对象（只读） | 决策用途 |
+| --- | --- | --- |
+| 同诊断“原则 + 关联规则”对数 | 诊断产物中的 `principleAssociation` 与对应 `principle_candidates` | 量化规则-原则关联的实际发生频率 |
+| 规则链在 `awaiting_owner_binding` 停下前消耗的 LLM 调用 | `tasks` / `runs` 表中停留在 `awaiting_owner_binding` 的规则链前置 `dreamer` + `philosopher` 成功 run 数 | 量化规则链等待绑定前的真实算力浪费 |
+| 从规则链停下到 Owner 完成绑定的等待时长 | 规则链 Scribe 暂停时间戳与 `owner_rule_binding` 完成时间戳之差 | 量化人工绑定摩擦，评估 Step 2（Console 预填建议）的收益 |
 
-  1. **保留多机制独立性**：同一个 Pain 若产出 2 个无关联的独立 principle 候选（例如“配置修改授权”与“交付前核验”），必须分别开启各自独立的形成链，**严禁合并为单条**。
+## 2. Step 1：Dreamer 聚焦种子候选（连接型修复，零越权）
 
-  2. **合并同机制双载体**：当某条 `code_tool_hook` 候选声明关联到同一次诊断中的某条 `principle` 候选（`implements → <principleCandidateRef>`）时：
+### 2.1 问题定位与连接方案
+* **现状**：`dreamer-runner.ts:150-215` 传入整份 `predecessorOutput`，`dreamer-prompt-builder.ts:179` 指示模型面向整个诊断输出 1–5 个候选，种子里的 `candidateId` 与对应 `sourceRecommendation` 从未注入 Prompt。
+* **改动方案（不改拓扑、不改表结构、不改治理边界）**：
+  1. 在 `packages/principles-core/src/runtime/internalization/dreamer-runner.ts` 中，从已持久化的种子候选记录中读取其对应的 `sourceRecommendation`（若历史记录缺失则显式降级并记录观测事件，不凭空捏造）。
+  2. 在 `packages/principles-core/src/runtime/internalization/dreamer-prompt-builder.ts` 中新增 `focusedRecommendation` 区块：明确指令 Dreamer **围绕该聚焦推荐**展开构想，将 `predecessorOutput` 的其余诊断内容仅作为背景上下文参考，禁止抢答同一诊断中其他独立候选的机制。
+  3. **预期收益**：同时解决“单 Pain 包含多个独立机制时彼此串味”与“同诊断多候选各自重复产出近义方案”两个问题。
 
-     * 仅开启 **1 条** Dreamer → Philosopher → Scribe 原则形成链；
+### 2.2 Step 1 最小测试范围
+* 单元测试：验证 `dreamer-prompt-builder.ts` 正确渲染 `focusedRecommendation` 与背景隔离指令；验证无聚焦字段时的安全降级。
+* 集成测试：模拟单诊断包含 2 个独立推荐（如“配置修改授权”与“交付前核验”），验证两条 Dreamer 链拿到的聚焦目标彼此隔离且不丢背景证据。
 
-     * 在 Scribe 定稿并通过 `RolloutReviewer` 原则语义审查后，再基于该已定稿的唯一原则工件触发下游 Artificer → Evaluator → RolloutReviewer（RuleCode 路径）与独立 Owner 审批；
+## 3. Step 2：将 `diagnostician-association-shadow.ts` 接入 Console 绑定审查（PRI-1146 延续）
 
-     * 若 rule 候选指向的是**既有已激活原则 ID**（而非本次新原则），直接关联该既有原则，不再重跑 Dreamer 链。
+### 3.1 复用现有资产（严禁新建 `attachedRuleCandidateMeta`）
+* `packages/principles-core/src/runtime/internalization/diagnostician-association-shadow.ts` 已完整实现规则推荐到“同 artifact 原则候选 / canonical 原则”的只读解析，并已处理歧义、悬空、过期、账本不可用等边界条件，且硬编码 `authorizesGeneration: false`。
+* **改动方案**：
+  1. 在 Console 绑定审查读模型/路由层调用现有 `diagnostician-association-shadow.ts` 解析结果，将其作为“建议绑定目标（Suggested Target）”透传到前端绑定表单作为**预填选项**（显式标注来源为模型声明的只读建议，附带解析状态与歧义告警）。
+  2. **坚守 `PD-Console-SPEC v0.6 §6.2` 红线**：绝不自动写入 `ruleCandidateBindings`，绝不自动推进 Scribe，必须由 Owner 审阅后显式点击确认（或改选其他原则）才写入绑定。
 
-### 1.2 Exp-1 文件变更清单（极小半径）
+## 4. Step 3：最小化 Exp-2（复接授权重验 + 确定性时间可见性）
 
-| 动作 | 文件路径 | 精确改动 | 
-| ----- | ----- | ----- | 
-| **MOD** | `packages/principles-core/src/runtime/internalization/intake-to-internalization-bridge.ts` | 解析 Router 候选中的 `implements` / `linkedPrincipleRef` 关联：同机制 principle + rule 共享单条 Dreamer 种子任务，记录 `attachedRuleCandidateMeta` 供 Scribe 定稿后挂接；独立无关联候选保持各自开链 | 
-| **MOD** | `packages/principles-core/src/runtime/internalization/internalization-orchestrator.ts` | 当共享原则链的 Scribe（及原则终审）成功后，若元数据携带 `attachedRuleCandidateMeta`，按现有合法边推进 RuleCode 后续阶段（仍走现有 Artificer → Evaluator → RolloutReviewer，不跳过任何校验） | 
-| **NEW** | `packages/principles-core/src/runtime/internalization/__tests__/bridge-mechanism-sharing.test.ts` | 覆盖 4 类必测用例：1) 同机制 principle+rule 只开 1 条 Dreamer 链；2) 单 Pain 含 2 个独立机制仍开 2 条独立链；3) rule 指向既有原则不重跑 Dreamer；4) 关联字段缺失/非法时安全降级并记录诊断 | 
+### 4.1 复用 `assertArtifactEvidenceAuthorized`（补齐模型边界授权重验）
+* **现状**：`packages/principles-core/src/runtime/source-authorization-boundary.ts:74-90` 已实现 `assertArtifactEvidenceAuthorized`，目前只在诊断三段调用，Dreamer / Philosopher / Scribe 调用模型前未重验。
+* **改动方案**：在 `dreamer-runner.ts`、`philosopher-runner.ts`、`scribe-runner.ts` 组装 Prompt 并发起 LLM 调用前，统一调用现有 `assertArtifactEvidenceAuthorized` 重验最新授权；若 Owner 在阶段间撤销了授权，立即阻断模型调用并返回结构化拒绝原因。
 
-## 2. Exp-2：一手证据引用总线（消费时重验授权 + 决策时点分离）
+### 4.2 确定性计算时间可见性，扩展现有 `formation-context.ts`（不新建 `EvidenceReferenceBundleV1`）
+* **红线**：时间可见性标签（`visible_at_decision_time` / `post_hoc_owner_clarification`）**严禁由 LLM 事后推断赋值**。
+* **改动方案**：
+  1. **确定性来源**：在证据采集层明确定义并持久化 `decisionBoundaryAt`（对应被审查工具调用或宿主响应的真实时间戳）；所有证据条目在采集落盘时根据 `capturedAt <= decisionBoundaryAt` 及事件来源类型（原会话上下文 vs 事后 Owner 纠正消息）**确定性计算**可见性标签。
+  2. **扩展现有投影**：将该字段扩展进现有 `packages/principles-core/src/runtime/internalization/formation-context.ts`（以及必要时补充进 `router-context-evidence.ts` 的 `trustedContextReceipt`），不另建平行的 `EvidenceReferenceBundleV1`。
+  3. **Prompt 约束**：在 Dreamer / Philosopher / Scribe 提示词中明确分栏展示“决策当时可见材料”与“事后 Owner 澄清”，强制要求事后澄清仅用于定义未来行为期望，不得归因为宿主当时违反已知要求。
 
-### 2.1 修正后的核心数据契约（解决授权撤销与事后泄漏）
+## 5. Step 4（暂缓，待 Owner OD 决策与独立拓扑 ADR）
 
-新建 `packages/principles-core/src/runtime/internalization/evidence-reference-bundle.ts`（≤ 250 行）：
+在完成 Step 0–3 并由 Owner 正式批准 **OD-01/02/03 决策**与**独立拓扑 ADR**后，再单独设计实施：
+* 规则链在获得 `owner_rule_binding` 之前不启动 Dreamer / Philosopher；
+* Owner 完成绑定后，规则链 Scribe 直接锚定已绑定原则的规范文本，完整保留 `owner_rule_binding` 身份校验、Artificer、Evaluator 独立语义裁判与 RolloutReviewer 终审。
 
-```
-import { Type, type Static } from '@sinclair/typebox';
+## 6. 实验与流程合规要求（立项施工前必补）
 
-/**
- * 证据条目只存“不可变引用 + 摘要 + 决策时点可见性”，绝不持久化原始正文跨阶段透传！
- * 每次下游消费前必须实时调用 SourceMaterialAuthorizationPort 校验授权并按 ref 现场读取正文。
- */
-export const EvidenceTemporalVisibilitySchema = Type.Union([
-  Type.Literal('visible_at_decision_time'),    // 宿主在原决策时刻已可见的约束/上下文
-  Type.Literal('post_hoc_owner_clarification'),// 事后 Owner 补充的澄清/纠正（严禁反推为宿主当时明知故犯）
-  Type.Literal('model_inference'),             // 模型/诊断层推断（非一手事实）
-]);
-
-export const EvidenceRefItemSchema = Type.Object({
-  sourceRef: Type.String({ minLength: 1 }),
-  kind: Type.Union([
-    Type.Literal('pain_text'),
-    Type.Literal('trajectory_excerpt'),
-    Type.Literal('owner_correction'),
-    Type.Literal('tool_failure'),
-  ]),
-  visibility: EvidenceTemporalVisibilitySchema,
-  contentDigest: Type.String({ pattern: '^sha256:[0-9a-f]{64}$' }),
-  capturedAt: Type.String({ minLength: 1 }),
-}, { additionalProperties: false });
-
-export const EvidenceReferenceBundleV1Schema = Type.Object({
-  schemaVersion: Type.Literal('evidence-ref-bundle.v1'),
-  painId: Type.String({ minLength: 1 }),
-  decisionBoundaryAt: Type.String({ minLength: 1 }), // 原决策时间点边界
-  allowedSourceRefs: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
-  intentSnapshotDigest: Type.Optional(Type.String({ pattern: '^sha256:[0-9a-f]{64}$' })),
-  items: Type.Array(EvidenceRefItemSchema, { minItems: 1, maxItems: 32 }),
-  // 整体摘要覆盖 painId + decisionBoundaryAt + allowedSourceRefs + intentSnapshotDigest + items 全部字段
-  bundleDigest: Type.String({ pattern: '^sha256:[0-9a-f]{64}$' }),
-}, { additionalProperties: false });
-
-export type EvidenceReferenceBundleV1 = Static<typeof EvidenceReferenceBundleV1Schema>;
-
-```
-
-### 2.2 消费时强制重验授权协议（防撤权失效）
-
-每次 Dreamer、Philosopher 或 Scribe 读取一手证据前，必须调用统一解析器 `resolveAuthorizedEvidenceForConsumer(bundle, authPort, loader)`：
-
-1. **校验整包摘要**：重算 `bundle` 完整规范化 JSON 的 `sha256`，与 `bundle.bundleDigest` 不一致直接 fail-closed。
-
-2. **逐条实时重验授权**：对每个 `item.sourceRef` 调用当前 `SourceMaterialAuthorizationPort`；**若 Owner 在阶段间撤销了授权，该条内容立即被阻断（标注 `revoked_since_capture`，绝不回退读旧缓存正文）**。
-
-3. **分离双视图输出**：
-
-   * **决策回放视图（Decision-Time View）**：仅包含 `visible_at_decision_time` 条目，用于还原宿主当时的信息边界；
-
-   * **诊断与澄清视图（Post-Hoc View）**：显式分组展示 `post_hoc_owner_clarification`，并在系统提示词中硬约束“事后澄清只能定义未来期望，禁止归因为宿主当时明知故犯”。
-
-### 2.3 Reuse 契约保护与最终稿复核
-
-* 调用现有 `ReuseEvaluationRunner.recommend()` 时，**严格遵守既有契约**：候选 shortlist 由调用方保证 `≤ 3` 项，完整保留 `reuse / create / uncertain` 三态出口（`reuse` 允许仅追加证据而不强制改写原则正文）。
-
-* **保留 Scribe 定稿后的语义复核**：不绕过现有 `RolloutReviewerRunner` 对 Scribe 最终落库工件的校验，防止最终措辞悄悄扩大触发范围。
-
-## 3. 三臂对照实验设计（Arm A vs Arm A' vs Arm B）
-
-新建隔离对照脚本 `experiment/prompt-v2/scripts/ab/run-mechanism-sharing-eval.mjs`（不写入生产运行时）：
-
-1. **输入校验**：通过现有实验加载器加载**授权全保真数据集**并校验摘要；若仅存在仓库公开脱敏副本（16 条），脚本必须 fail-closed 报错并提示提供授权全保真路径，绝不静默跑脱敏集。
-
-2. **三臂同条件运行**（固定同一模型、原则库快照、预算与配置）：
-
-   * **Arm A**：当前 `origin/main` 基线；
-
-   * **Arm A'**：仅开启 Exp-1（Bridge 关联消费）；
-
-   * **Arm B**：开启 Exp-1 + Exp-2（Bridge 关联消费 + 合规一手证据直达）。
-
-3. **输出报告必填指标（全部保留失败/拒绝在分母中）**：
-
-   * 同 Pain 跨载体重复原则稿数、跨 Pain 重复数；
-
-   * 独立机制遗漏数、误合并数、应复用却新建数；
-
-   * Owner 匿名盲评表：**分别列出 Win / Tie / Loss 计数**；
-
-   * 另留未参与调优的留出事件（Holdout）复核，仅在留出集和 PD-Lab / 原生宿主决策机会中证实“降低宿主偏差且未增加合规动作误阻断”后，才允许立项删除旧代码或调整后半段管道。
-
-## 4. 严格防跑偏红线（致 Zcode）
-
-1. **禁止删除任何现有 Runner 或修改后半段治理**：本期绝对不碰 `evaluator-runner.ts`、`rollout-reviewer-runner.ts`、`revision-reopen.ts`、`principle-tree-ledger.ts`、`sqlite-connection.ts`。
-
-2. **先做 PR 1（仅 Exp-1 + SPEC/TD 文档入库）**：先在一个小而干净的 PR 中提交本 SPEC/TD 文档与 Exp-1（Bridge 关联消费 + 4 类单测），跑通 `npm run build`、`node scripts/check-core-export-surface.mjs --check`、`node scripts/check-pipeline-contract.mjs` 与 `npm run verify:merge`，确认绿灯后再另开 PR 2 做 Exp-2。
-
-3. **禁止擅自修改 `DEFAULT_FEATURE_FLAGS` 或 `--write` 覆写 export baseline**；遇未预期的跨包依赖或门禁报错立即停止汇报。
-
-## 5. 给 Zcode 的 PR 1 启动指令（复制即用）
-
-> 请按 `AGENTS.md §23A` 基于最新 `origin/main` 创建独立任务 worktree 与 `ai/<task>-<slug>` 分支，完成 **PR 1（文档入库 + Exp-1：Bridge 消费现有 `rule → principle` 关联）** 并创建 PR：
->
-> 1. 将新版 `SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v4）与 `TD-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v3）放入 `docs/specs/`；
->
-> 2. 严格按 `TD §1` 实施 Exp-1：修改 `intake-to-internalization-bridge.ts`（消费已有 `rule → principle` 关联，使同机制双载体共享 1 条原则形成链，但保留单 Pain 多独立机制各自开链）与 `internalization-orchestrator.ts`（Scribe 原则定稿后再挂接 RuleCode 后续阶段，保留完整 `Artificer → Evaluator → RolloutReviewer` 校验）；
->
-> 3. 新增 `bridge-mechanism-sharing.test.ts` 覆盖 `TD §1.2` 的全部 4 类用例；
->
-> 4. **严格遵守红线**：严禁删除任何旧 Runner，严禁修改 `evaluator-runner.ts`、`rollout-reviewer-runner.ts`、`revision-reopen.ts` 或 `principle-tree-ledger.ts`；
->
-> 5. 跑通 `npm run build`、`node scripts/check-core-export-surface.mjs --check`、`node scripts/check-pipeline-contract.mjs` 与 `npm run verify:merge`，确认通过后推送分支并创建 PR，向我汇报 PR 链接、改动文件清单与门禁真实退出码。
+任何进入实际代码实施的子步骤（Step 1 / Step 2 / Step 3）均须满足：
+1. 关联对应 Linear 工单，在 PR 描述中补齐 `mvp-q-1..4` 与 Error Experience / Task Risk Contract；
+2. 对照实验复用 `experiment/prompt-v2/scripts/ab/` 现有脚本（`ab-run`、`arm-runtime`、`ab-blindpack`、`ab-preflight`），不另建平行脚本；
+3. “机制遗漏 / 误合并”金标准须由 Owner 在运行前预先标注固定，并预先登记最小样本量与阈值；
+4. 全程保留 `Evaluator`、`RolloutReviewer`、`revision-reopen` 与 `principle-tree-ledger` 现行职责不变。

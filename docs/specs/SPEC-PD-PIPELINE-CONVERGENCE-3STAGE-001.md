@@ -1,53 +1,54 @@
-# SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001：原则形成前半段优化与对照实验规范（v4 · 评审收敛版）
+# SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001：原则形成连接型优化与合规演进规范（v5 · 评审止损修订版）
 
 | 字段 | 内容 |
 | --- | --- |
-| 文档编号 | SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001（v4 — 吸纳外部源码评审收敛版） |
-| 配套技术方案 | `TD-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v3） |
-| 状态 | Revised Experiment Spec — Ready for PR & Controlled Evaluation |
-| 适用基线 | 远端 `origin/main`（实施前固定最新 SHA；评审参考点 `1830115b8`） |
-| 核心战略调整 | **收敛为“前半段优化（原则形成）+ 三臂对照实验”，暂缓生产全链切流与删除旧 Runner**；保留现有 RuleCode 独立语义验证（`Evaluator`）、最终稿发布审查（`RolloutReviewer`）、审批与激活链路 |
+| 文档编号 | SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001（v5 — 修订 PR #2862） |
+| 配套技术方案 | `TD-PD-PIPELINE-CONVERGENCE-3STAGE-001.md`（v4） |
+| 状态 | **Draft / Needs Revision（未获生产切流批准；Step 4 依赖 Owner OD-01/02/03 决策与拓扑 ADR）** |
+| 适用基线 | 远端 `origin/main`（实施前固定最新 SHA） |
+| 修订背景 | 吸纳对 PR #2862（`9dc4df73c`）的源码级评审结论：撤回违反 `PD-Console-SPEC v0.6 §6.2` 与 `owner_rule_binding` 身份链的旧 Exp-1 方案，撤下旧 `TD §5` 施工指令，改为**零越权、复用现有能力的连接型修复路线** |
 
-## 1. 评审结论吸收与范围边界重定
+## 1. 现行治理边界与前置依赖声明（防止设计漂移）
 
-基于对 `v3.1 / TD v2` 的源码级评审，本版明确做出 **5 项核心收敛**：
+在阅读或实施本规范任何部分前，必须遵守以下三条现行架构与治理红线：
 
-1. **去重单位改为“独立决策机制”，废除“每 Pain 最多 1 份提案”**：同一个 Pain 可能同时暴露两个独立偏差（如“擅自改配置”与“未验证即宣称已修复”），强行合并会稀释成空泛口号。本版允许 1 个 Pain 产出多个独立机制，同时让**同一机制**的 Prompt 原则与 RuleCode 共享一次原则形成过程。
-2. **先验最小对照（Bridge 消费已有 `rule → principle` 关联）**：历史审计证实 12/12 条规则建议已声明实现哪条原则，重复来自 Bridge 机械开双链。先验证消费现有关联能收回多少收益，再决定是否需要合并上游阶段。
-3. **一手证据直达升级为“引用+摘要+决策时点分级+每次消费重验授权”**：禁止在 Stage 1 把原文持久化透传给后续阶段（防止 Owner 中途撤销授权失效）；明确区分“决策当时已可见的期望”与“事后澄清”，防止事后信息泄漏造成错误归因。
-4. **完整保留后半段现行治理职责**：暂缓替换 `Artificer / Evaluator / RolloutReviewer` 及 `revision-reopen`（仍被 Owner 裁决服务调用）；保留 Scribe 最终稿的语义复核，确保最终措辞不会绕过裁判扩大触发范围。
-5. **暂缓 M4（SQLite 收口）与 M5（失效判定）**：M4 独立排期，不与原则质量优化混做；M5 降级为只读“值得 Owner 抽查的 run 提示”，不声称能直接判定原则有效或失效。
+1. **OD-01/02/03 前置约束（`PD-Console-SPEC v0.6 §6.2`）**：在 OD-01/02/03 获 Owner 正式批准前，诊断产物中模型声明的规则→原则关联（`source_declared_relation`）**仅允许只读解析**——严禁自动写入 `ruleCandidateBindings`、严禁自动启动 Scribe、严禁绕过 Owner 绑定改变生产拓扑。
+2. **规则候选身份链红线**：规则候选的原则身份只能来自 Owner 绑定（`owner_rule_binding`，见 `principle-tree-ledger-adapter.ts:164-171`），Artificer 与 Evaluator 会从 Scribe 工件回溯并重验候选身份（`candidate-identity.ts:21-46`）。**禁止让 Artificer 直接消费原则链产出的 Scribe 工件**（否则身份会被错解为 `derived_candidate`，破坏绑定、审批与激活兼容性）。
+3. **先连接、后创建（P2.1）**：禁止为已存在的能力造第二套真相：
+   * 规则→原则只读关联解析已由 `diagnostician-association-shadow.ts`（显式 `authorizesGeneration: false`）完整实现；
+   * 模型边界授权重验已由 `assertArtifactEvidenceAuthorized`（`source-authorization-boundary.ts:74-90`）实现；
+   * 形成证据有界投影与摘要映射已由 `formation-context.ts` 与 `router-context-evidence.ts` 实现；
+   * 对照实验框架已由 `experiment/prompt-v2/scripts/ab/`（`ab-run`、`arm-runtime`、`ab-blindpack`、`ab-preflight`）实现。
 
-## 2. 本期目标与明确非目标
+## 2. 源码复核后的真实根因
 
-### 本期目标（仅做两项高杠杆前半段优化 + 严格对照实验）
-1. **优化 1（Exp-1，最小修复对照）**：在 `intake-to-internalization-bridge.ts` 消费 Router 已产出的 `rule → principle` 关联声明，使**同一独立机制**的 Prompt 原则与 RuleCode 共享一次 Dreamer → Philosopher → Scribe 原则形成过程；RuleCode 仍独立走完整的 Artificer → Evaluator → RolloutReviewer → Owner 审批。
-2. **优化 2（Exp-2，合规一手证据直达与前置复用）**：为 Dreamer 与 Philosopher 提供经**消费时实时重验 `SourceMaterialAuthorizationPort`** 的一手证据视图，显式标注决策时点可见性（`visible_at_decision_time` / `post_hoc_owner_clarification` / `model_inference`），保留 `ReuseEvaluationRunner.recommend()` 的 `uncertain` 出口与既有 `≤ 3` 候选列表契约，并在 Scribe 定稿后继续由现有 `RolloutReviewer` 做最终稿语义复核。
-3. **三臂对照与留出集验收**：在相同模型、授权全保真数据、原则库快照和预算下，对比 **Arm A（现行主干） vs Arm A'（仅 Exp-1 最小修复） vs Arm B（Exp-1 + Exp-2）**；仅当新方案在未参与调优的留出事件和宿主行为机会中证实收益，才立项生产切流与删旧 Runner。
+对照 `main` 最新源码，当前内化前半段的真实浪费与缺口如下：
 
-### 明确非目标（本期严禁触碰）
-* 不删除任何现有 Runner（`diag_*`、`dreamer`、`philosopher`、`scribe`、`artificer`、`evaluator`、`rollout_reviewer`）或 `revision-reopen.ts`。
-* 不修改 `Evaluator` 的“样本回放通过但语义仍需修订”独立裁判契约。
-* 不修改 `principle-tree-ledger.ts` 存储后端或 `.pd/state.db` 基线版本。
-* 不在 M5 中宣称“注入 5 次出现纠正即原则失效”或自动禁用任何原则。
+1. **Dreamer 缺少候选聚焦（主要浪费源）**：`dreamer-runner.ts:150-215` 将整份诊断工件传入 `dreamer-prompt-builder.ts`，未将种子候选自身的 `sourceRecommendation` 作为聚焦目标注入 Prompt；导致同一诊断的 N 个候选（无论是否关联）都在对着几乎相同的输入各自重复探索。
+2. **规则链在 Scribe 预检处停等 Owner 绑定**：规则链并非往账本里写出重复原则，而是在 `scribe-runner.ts:231-275` 以 `awaiting_owner_binding` 停下（0 次模型调用）；真实浪费是停等之前白跑的 Dreamer/Philosopher 调用，以及 Owner 手工绑定的摩擦。
+3. **模型边界授权重验缺口**：`assertArtifactEvidenceAuthorized` 目前只在诊断三段调用，Dreamer、Philosopher、Scribe 在调用模型前尚未重验授权。
+4. **决策时点可见性缺口**：形成阶段尚未按 `AGENTS.md §1` 要求确定性区分“原决策当时已可见的期望”与“事后 Owner 澄清”。
 
-## 3. 修订后的实验与验收门禁（消除口径错位与放水漏洞）
+## 3. 修订后的分步演进路线（按杠杆排序）
 
-1. **数据集与加载器合规**：
-   * 严禁把仓库里 16 条公开脱敏副本 `experiment/prompt-v2/dataset/pain-dataset.json` 喂给生产盲测加载器；必须使用既有实验加载器校验**授权全保真数据集**与文件摘要。
-   * 14 条历史样本仅作回归对照；**切流判定必须另留未参与调优的留出事件（Holdout Set）**。
-2. **分维度独立报告指标（严禁合并胜平、严禁剔除失败分母）**：
-   * **失败/拒绝/证据不足全部保留在分母中**。
-   * **重复与漏报双指标**：同时报告跨载体重复原则稿数量、跨 Pain 重复率、以及**独立机制遗漏率 / 误合并率**（防止靠少提机制换低重复）。
-   * **Owner 匿名盲评**：**分别报告 Win / Tie / Loss 数量**（禁止使用“更好或打平 ≥ 80%”这种全打平即可满分的门槛）。
-   * **RuleCode 独立留出验证**：若涉及 RuleCode 产出，必须用未交给生成器或自修循环的真实正反例测试漏拦率与合规动作误拦率。
-   * **宿主行为最终验收**：用 PD-Lab / 原生宿主在新的可比决策机会中对比偏差率与合规动作误阻断率，如实披露 `unknown` 与样本不足。
+| 步骤 | 名称 | 性质 | 核心动作与边界 | 前置条件 |
+| --- | --- | --- | --- | --- |
+| **Step 0** | 基线只读测量 | 零业务代码改动 | 只读查询现行 `state.db`，统计：每诊断“原则+关联规则”对数、规则链在 `awaiting_owner_binding` 停下前消耗的 Dreamer/Philosopher 调用数、以及从停下到 Owner 绑定的时长 | 无（可立即执行） |
+| **Step 1** | Dreamer 聚焦种子候选 | 连接型修复（不动拓扑、不碰治理） | 将已持久化的种子候选 `sourceRecommendation` 注入 Dreamer 作为聚焦目标，诊断其余部分作为背景；同时解决“单 Pain 多机制各自独立”与“跨候选重复探索” | Step 0 基线产出 |
+| **Step 2** | 影子解析接入 Console 绑定审查 | 连接型修复（符合 PRI-1146，零越权） | 将现有 `diagnostician-association-shadow.ts` 的只读解析结果接入 Console 绑定审查界面作为“预填建议目标”，仍必须由 Owner 显式确认绑定（保持 `authorizesGeneration: false`） | Step 0 基线产出 |
+| **Step 3** | 最小化 Exp-2（授权重验 + 确定性时间可见性） | 连接型修复（复用现有模块） | 在 Dreamer / Philosopher / Scribe 调用模型前接入现有 `assertArtifactEvidenceAuthorized`；在证据采集层按时间戳与 `decisionBoundaryAt` **确定性计算**时间可见性，并扩展进现有 `formation-context.ts`（不新建 `EvidenceReferenceBundleV1`） | 独立 PR，可与 Step 1/2 解耦 |
+| **Step 4** | 规则链绑前免跑 Dreamer/Philosopher（合规版共享形成） | 拓扑与治理变更（**当前暂缓**） | 规则链在获得 Owner 绑定前不跑 Dreamer/Philosopher；绑定后 Scribe 直接锚定已绑定原则的规范文本，保全 `owner_rule_binding` 身份链 | **必须先获 Owner 正式批准 OD-01/02/03 决策与独立拓扑 ADR** |
 
-## 4. 后续演进路径（先证再切）
+## 4. 实验评估与验收契约（复用现有 AB 基础设施）
 
-| 阶段 | 内容 | 进入下一阶段前提 |
-| --- | --- | --- |
-| **Phase E1（本期 PR 1）** | 落地 Exp-1（Bridge 消费 `rule → principle` 关联）+ 三臂对照实验脚本框架 | 隔离对照证实重复稿显著下降且独立机制零遗漏，`verify:merge` 全绿 |
-| **Phase E2（本期 PR 2）** | 落地 Exp-2（消费时重验授权 + 决策时点分级的一手证据视图 + 保留 Scribe 终审） | 留出集盲评 Win 显著高于 Loss，且未引入事后归因幻觉 |
-| **Phase E3（待定）** | 在 PD-Lab / 原生宿主验证新产物真实降低宿主偏差且不增误拦后，再评估后半段拓扑简化与删旧 Runner | 宿主行为实证通过 |
-| **独立专项（暂缓）** | SQLite 替代 JSON Ledger（需保全并发撤销与活跃 Owner 证据）；行为反馈只读抽查提示（M5） | 各自独立立项与设计 |
+1. **复用现有脚本**：直接复用 `experiment/prompt-v2/scripts/ab/` 下的 `ab-run`、`arm-runtime`、`ab-blindpack`、`ab-preflight` 与 `gate0-failclosed`，禁止新建平行实验脚本。
+2. **金标准与统计纪律**：
+   * “机制遗漏 / 误合并”的金标准必须在实验运行前由 **Owner 预先标注并冻结**，禁止由评估模型事后推断；
+   * 在小样本（14–16 条历史回归 + 留出集）上**预先登记最小样本量 `n` 与判定阈值**；未达统计效力前仅作方向性结论；
+   * 所有指标必须保留失败/拒绝/证据不足在分母中；Owner 匿名盲评必须**分开报告 Win / Tie / Loss**；
+   * 最终切流必须由 PD-Lab / 原生宿主在新的可比决策机会中的行为结果验证（降低宿主偏差且不增加合规动作误阻断）。
+
+## 5. 明确暂缓与非目标
+
+* 本期**不删除**任何现有 Runner（`diag_*`、`dreamer`、`philosopher`、`scribe`、`artificer`、`evaluator`、`rollout_reviewer`）或 `revision-reopen.ts`。
+* 本期**不修改** `Evaluator` 的独立语义裁判职责、`RolloutReviewer` 的最终稿审查职责、`principle-tree-ledger.ts` 存储后端、以及 M4（SQLite 收口）/ M5（行为失效判定）。
