@@ -55,7 +55,6 @@ export interface CodexGovernanceHealth {
   consent: { state: string; disclosureStale?: boolean; failureReason?: string; nextAction?: string };
   workspaceInit: { initialized: boolean; reason?: string };
   hooksTrust: { detectable: boolean; trusted?: boolean; reason?: string };
-  dualRegistration: { detected: boolean; legacyAsyncPostToolUse?: boolean; nextAction?: string };
   worker: { mode: string; registeredInInstallManifest: boolean; reason?: string; nextAction?: string };
   rollouts: { checkpoints?: { rolloutIdentity: string; lagBytes: number | null; incompleteTail: boolean; updatedAt: string }[]; reason?: string };
   observations: Record<string, unknown>;

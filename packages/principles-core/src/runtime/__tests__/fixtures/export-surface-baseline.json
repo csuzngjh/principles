@@ -229,9 +229,8 @@
     {
       "entry": "./host",
       "source": "src/host/index.ts",
-      "count": 30,
+      "count": 26,
       "symbols": [
-        "CODEX_HOOK_EVENT_NAMES",
         "HOST_EVENT_KINDS",
         "HostAdapter",
         "HostConfigAction",
@@ -250,8 +249,6 @@
         "HostRuntimeProfileInput",
         "HostUninstallContext",
         "HostUninstallResult",
-        "LegacyCodexRegistration",
-        "PD_HOOKS_MARKER",
         "isHostConfigAction",
         "isHostDecision",
         "isHostEvent",
@@ -259,8 +256,7 @@
         "isHostEventKind",
         "isHostEventResult",
         "isHostInstallResult",
-        "isHostUninstallResult",
-        "parseLegacyCodexHooksRegistration"
+        "isHostUninstallResult"
       ]
     },
     {

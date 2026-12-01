@@ -1026,6 +1026,30 @@
       "symbol": "./evolution-store",
       "removedIn": "PRI-1325",
       "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./host",
+      "symbol": "CODEX_HOOK_EVENT_NAMES",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-codex-registration-removals.md"
+    },
+    {
+      "entry": "./host",
+      "symbol": "LegacyCodexRegistration",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-codex-registration-removals.md"
+    },
+    {
+      "entry": "./host",
+      "symbol": "PD_HOOKS_MARKER",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-codex-registration-removals.md"
+    },
+    {
+      "entry": "./host",
+      "symbol": "parseLegacyCodexHooksRegistration",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-codex-registration-removals.md"
     }
   ]
 }
