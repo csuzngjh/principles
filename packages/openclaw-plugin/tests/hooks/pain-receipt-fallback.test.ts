@@ -51,6 +51,7 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
 
 import { captureOpenclawUserTurnForTargetEvidence } from '../../src/hooks/openclaw-target-turn-capture.js';
 import { clearOpenclawRunTurnCorrelationsForTest, rememberOpenclawRunTurnCorrelation, resolveOpenclawRunTurnCorrelation } from '../../src/hooks/openclaw-run-turn-correlation.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 import {
   OPENCLAW_PAIN_SUBMIT_SERVER_ID,
   attemptPainReceiptFallback,
@@ -73,6 +74,7 @@ const EVENT_IDENTITY = {
 const dirs: string[] = [];
 function workspace(config?: { minimalMetadata: boolean }): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-receipt-'));
+  primeOpenclawTestDatabases(root);
   if (config !== undefined) {
     const pdConfig = getDefaultPdConfig();
     pdConfig.features.host_identity_minimal_metadata.enabled = config.minimalMetadata;

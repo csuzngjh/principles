@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockGetTask = vi.hoisted(() => vi.fn());
 const mockGetRunsByTask = vi.hoisted(() => vi.fn());
+const mockListTasks = vi.hoisted(() => vi.fn());
 const mockInitialize = vi.hoisted(() => vi.fn());
 const mockClose = vi.hoisted(() => vi.fn());
 
@@ -18,13 +19,14 @@ vi.mock('@principles/core', async (importOriginal) => {
         initialize: mockInitialize,
         getTask: mockGetTask,
         getRunsByTask: mockGetRunsByTask,
+        listTasks: mockListTasks,
         close: mockClose,
       };
     }),
   };
 });
 
-import { handleTaskShow } from '../../src/commands/task.js';
+import { handleTaskList, handleTaskShow } from '../../src/commands/task.js';
 import { MalformedRunError } from '@principles/core';
 
 describe('pd task show command handler', () => {
@@ -83,6 +85,18 @@ describe('pd task show command handler', () => {
       reason: expect.stringContaining('Task not found'),
       nextAction: expect.any(String),
     });
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
+
+
+  it('missing state.db JSON failure points to pd runtime init, not integrity repair', async () => {
+    mockInitialize.mockRejectedValue(new Error('[storage_unavailable] state.db does not exist'));
+
+    await handleTaskList({ json: true });
+
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
+    expect(output.nextAction).toContain('pd runtime init --confirm --workspace');
+    expect(output.nextAction).not.toContain('integrity-repair');
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 

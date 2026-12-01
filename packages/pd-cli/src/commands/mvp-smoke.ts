@@ -46,7 +46,7 @@ function classifySmokeError(err: unknown): { reason: string; nextAction: string 
     ) {
       return {
         reason: `Workspace database is missing or unreadable: ${msg}`,
-        nextAction: 'Run "pd runtime internalization integrity-repair --confirm" or restore the workspace; this command requires a bootstrapped .pd/state.db.',
+        nextAction: 'Run "pd runtime init --confirm --workspace <dir>" or restore the workspace; this command requires an initialized .pd/state.db.',
       };
     }
     if (lower.includes('workspace') && lower.includes('not configured')) {

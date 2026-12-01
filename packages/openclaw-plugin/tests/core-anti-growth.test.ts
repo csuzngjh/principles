@@ -97,7 +97,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // trigger shell wiring the host-neutral telemetry service (logic lives in
     // @principles/host-runtime product-telemetry) into the plugin lifecycle.
     'product-telemetry-trigger.ts',
-    'migration.ts',
     'file-store.ts',
     'pd-task-store.ts',
     'empathy-keyword-matcher.ts',

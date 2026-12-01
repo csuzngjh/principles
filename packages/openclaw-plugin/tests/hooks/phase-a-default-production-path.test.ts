@@ -124,7 +124,7 @@ afterEach(() => {
 });
 
 describe('Phase A default production path (unified shared runtime)', () => {
-  it('bootstraps the canonical trajectory store before the first shared tool evidence on a fresh workspace', async () => {
+  it('does not implicitly bootstrap the canonical trajectory store on a fresh workspace', async () => {
     const workspaceDir = createWorkspace({ initializeTrajectory: false });
     const trajectoryPath = path.join(workspaceDir, '.state', 'trajectory.db');
     expect(fs.existsSync(trajectoryPath)).toBe(false);
@@ -145,18 +145,7 @@ describe('Phase A default production path (unified shared runtime)', () => {
         toolContext(workspaceDir, sessionId),
       );
 
-      expect(fs.existsSync(trajectoryPath)).toBe(true);
-      const db = openDb(workspaceDir);
-      try {
-        expect(tableExists(db, 'tool_calls')).toBe(true);
-        const rows = db.prepare('SELECT tool_name, outcome, exit_code, params_json FROM tool_calls').all() as
-          Array<{ tool_name: string; outcome: string; exit_code: number; params_json: string }>;
-        expect(rows).toHaveLength(1);
-        expect(rows[0]).toMatchObject({ tool_name: 'Bash', outcome: 'success', exit_code: 0 });
-        expect(JSON.parse(rows[0]!.params_json)).toMatchObject({ command: 'echo first' });
-      } finally {
-        db.close();
-      }
+      expect(fs.existsSync(trajectoryPath)).toBe(false);
     } finally {
       WorkspaceContext.dispose(workspaceDir);
     }

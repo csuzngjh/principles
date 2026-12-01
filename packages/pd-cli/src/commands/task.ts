@@ -93,7 +93,7 @@ export async function handleTaskList(opts: TaskListOptions): Promise<void> {
         count: 0,
         workspace: workspaceDir,
         reason,
-        nextAction: 'Check workspace path and database accessibility. The workspace may need bootstrap (run "pd runtime internalization integrity-repair --confirm") or the workspace dir may be wrong.',
+        nextAction: `Check workspace path and database accessibility. If this workspace has not been initialized, run "pd runtime init --confirm --workspace "${workspaceDir}""; otherwise the workspace dir may be wrong.`,
       }, null, 2));
     } else {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);

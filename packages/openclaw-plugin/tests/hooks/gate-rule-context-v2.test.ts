@@ -34,6 +34,7 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
 import { buildProductionRuleContext } from '../../src/core/rule-context-assembler.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Shared mock state ──────────────────────────────────────────────────────
 
@@ -248,6 +249,7 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
   beforeEach(async () => {
     vi.clearAllMocks();
     tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-ctx-v2-'));
+    primeOpenclawTestDatabases(tempWorkspaceDir);
     fs.mkdirSync(path.join(tempWorkspaceDir, '.pd'), { recursive: true });
     await seedLiveActivation();
     vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());

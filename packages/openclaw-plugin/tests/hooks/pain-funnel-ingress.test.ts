@@ -24,6 +24,7 @@ import Database from 'better-sqlite3';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
 import type { EvolutionLoopEvent } from '../../src/core/evolution-types.js';
 import type { PainToPrincipleInput, PainToPrincipleServiceOptions } from '@principles/core/runtime';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 let lastRecordPainInput: PainToPrincipleInput | null = null;
 const recordPainCalls: PainToPrincipleInput[] = [];
@@ -83,6 +84,7 @@ let workspaceDir: string;
 
 function createWorkspace(): void {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-funnel-'));
+  primeOpenclawTestDatabases(workspaceDir);
   // SPEC §9.6: the submit-half cases exercise the B-class automatic path —
   // the Workspace opts in via automatic_pain_submission (default off).
   const { getDefaultPdConfig } = require('@principles/core/runtime') as typeof import('@principles/core/runtime');
