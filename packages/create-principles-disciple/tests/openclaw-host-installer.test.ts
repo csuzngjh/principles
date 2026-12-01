@@ -100,6 +100,19 @@ afterEach(() => {
 });
 
 describe('OpenClawHostInstaller.install — host-owned install index boundary', () => {
+  it('creates a minimal openclaw.json on fresh install so the gateway can load PD on first start', async () => {
+    fs.rmSync(configPath(), { force: true });
+
+    const result = await new OpenClawHostInstaller().install(makeCtx());
+
+    expect(result.success).toBe(true);
+    expect(result.configAction).toBe('created');
+    const plugins = readConfig().plugins as Record<string, unknown>;
+    const entries = plugins.entries as Record<string, Record<string, unknown>>;
+    expect(entries['principles-disciple']!.enabled).toBe(true);
+    expect(fs.existsSync(installsJsonPath())).toBe(false);
+  });
+
   it('does not create ~/.openclaw/plugins/installs.json', async () => {
     writeConfig({ gateway: { port: 18789 }, plugins: { entries: {} } });
 
