@@ -60,7 +60,7 @@ Gate 6 结论是 **EVALUATED_WITH_LIMITATIONS / NOT_GREEN**：Owner 裁决、fin
 
 真实执行派生产物已生成在 `D:\PD-Controlled\PRI-1328\derived-probe-execution\`：`inventory.json`、`source-groups.json`、`remediation-queue.json`、`quality-summary.json`、`quality-summary.md`。这些文件均只从 final probe 报告派生，标记 `provenance=PROBE_EXECUTION`，绑定同一 dataset digest，不需要已删除的原始快照或原文卡片。
 
-最终一致性脚本复核通过：dataset digest 匹配、`realDataProbe=RAN_WITH_D6`、三条路径分布匹配、S07/S14 expectation-labeling READY、S15/S09 保留 `FUTURE_INFORMATION`、S16 保持 `EXPECTATION_UNRESOLVED`、派生产物 provenance/digest 绑定正确、五个派生文件均存在。PR #2861 标题已更新为真实证据链报告；Linear PRI-1328 为 `In Review`，未标 Done。CI 在最后一次推送后仍有 pending 项，不能声称 merge gate 已绿。
+最终一致性脚本复核通过：dataset digest 匹配、`realDataProbe=RAN_WITH_D6`、三条路径分布匹配、S07/S14 expectation-labeling READY、S15/S09 保留 `FUTURE_INFORMATION`、S16 保持 `EXPECTATION_UNRESOLVED`、派生产物 provenance/digest 绑定正确、五个派生文件均存在。独立只读复核代理随后再次确认 0 mismatches：其重新计算了 dataset digest 与 `probe-final/admission-report.json` digest（`8f17a9f010a4b21a1e5b87910d68a2a3eddf601894c322614bf70adf56069bab`），并从 16 条 perSample 记录独立重算了三条路径分布；该 PASS 仅指一致性/invariant 核验，不改变 overall `admissionStatus=BLOCKED`。PR #2861 标题已更新为真实证据链报告；Linear PRI-1328 为 `In Review`，未标 Done。CI 在最后一次推送后仍有 pending 项，不能声称 merge gate 已绿。
 
 ## 1. 执行环境与代码事实
 
