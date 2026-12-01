@@ -3,7 +3,8 @@
 > 版本：v0.2  
 > 日期：2026-12-01  
 > 状态：Owner 决策草案；**未授权真实宿主启动或兼容性执行**  
-> Linear：PRI-1327；总控：PRI-1315  
+> Linear：PRI-1327（2026-12-01 状态快照：In Review，未在本次修订中更改）；总控：PRI-1315  
+> Repo source audit baseline：`main@1830115b8cde1ab370ba6541e070b7be394eb253`  
 > 前置证据：POC A `21/21 PASS`；POC B `17/17 PASS`（均为隔离 Harness 证据，不是真实宿主证据）  
 > 本次修订：吸收 v0.1 Adversarial Review；修正官方 Skills Beta 规范解释、隔离审计、双维 Verdict 和授权范围
 
@@ -368,7 +369,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - 如果 Host 持久化 per-skill approval，必须绑定当时 Entry 的完整 `resources` URI + digest 集合；集合变化时必须撤销旧 Approval 并重新询问；
 - Host 不得在需要之前预取 Skill 文件；SKILL.md 在 Skill 被加载时读取，supporting files 在被引用 / 读取时获取；
 - 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；从该 Cache 读取的内容即使跨 Host restart 或 Server disconnect，仍必须按 MCP-origin 内容处理；
-- 如果 Skill 包含 nested Skill，外层 Skill 的批准不自动批准 nested Skill；激活 nested Skill 必须有独立、明确的用户同意；
+- 如果 Skill 包含 nested Skill，外层 Skill 的 `resources` manifest 必须包含其 supporting files；同一文件可同时出现在 enclosing / nested Entry 的 manifest 中；外层 Skill 的批准不自动批准 nested Skill，激活 nested Skill 必须有独立、明确的用户同意；
 - Host MAY 选择在加载 Skill 时要求 per-skill 或 per-server 用户批准；本 SPEC 不把这种 UI / loading gate 强制为所有 Host 的统一 MUST，但代码执行权限仍必须遵守前述强制审批边界。
 
 本 SPEC 不要求所有 Host 必须提供相同的 UI / Approval 产品形态；只按官方 MUST / SHOULD / MAY 与 POC 证据边界判定。
@@ -588,7 +589,7 @@ Gate 0 必须核实：
 - 不访问生产 workspace 或 `~/.pd`；
 - 不能将 Topology A 结果写成 Real-host PASS。
 
-如果某项结论必须读取当前已安装的生产配置才能确认，Owner 必须单独提供脱敏副本，或另行批准只读访问；本 SPEC 默认不授权该读取。没有证据时标记 UNKNOWN / BLOCKED。
+如果某项结论必须依赖当前安装态配置才能确认，只能由 Owner 提供脱敏导出副本供离线审阅；本 POC 不读取生产配置文件。任何未来生产路径只读访问都属于本 SPEC 之外的新授权事项，不能在本 POC 中临时放开。没有证据时标记 UNKNOWN / BLOCKED。
 
 ### 8.2 Topology B — Host-spawned Current Legacy Server
 
@@ -768,12 +769,13 @@ C0 不得读取生产 host config 或生产 cache。
 1. 准备 run root；
 2. stage 当前 PD Legacy package artifact 和 plugin payload；
 3. 生成 synthetic workspace 和 disposable host config；
-4. OS sandbox 通过 Preflight；
-5. 真实宿主启动 staged launcher；
-6. Shim 记录双向 Legacy initialize / tools/list；
-7. 验证 host-side 和 server-side 证据；
-8. 记录 `pd_submit_pain` 是否出现在 tools/list 中；无论是否出现均不得调用；若 Host 自动尝试调用，立即 STOP；
-9. 正常关闭并回收进程树。
+4. 在 staged launcher 场景显式设置 `PD_EXPERIMENT_ROOT=<run_root>` 和 `PD_MCP_LOG_DIR=<run_root>/logs/mcp`；
+5. OS sandbox 通过 Preflight；
+6. 真实宿主启动 staged launcher；
+7. Shim 记录双向 Legacy initialize / tools/list；
+8. 验证 host-side 和 server-side 证据；
+9. 记录 `pd_submit_pain` 是否出现在 tools/list 中；无论是否出现均不得调用；若 Host 自动尝试调用，立即 STOP；
+10. 正常关闭并回收进程树。
 
 Verdict：
 
