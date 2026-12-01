@@ -274,16 +274,16 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 一个 Skill Entry 包含：
 
 - `uri`：Skill 的 `SKILL.md` Resource URI；
-- `frontmatter`：与 SKILL.md YAML Frontmatter 一致的 JSON Object；
+- `frontmatter`：与 SKILL.md YAML Frontmatter 完全一致的 JSON Object，至少包含 Agent Skills 规范要求的 `name` 和 `description`；
 - `resources`：完整文件清单，每个文件具有 `uri`、SHA-256 `digest` 和 raw-byte `size`；或者 `"dynamic"`。
 
 `skills/list`：
 
 - Server 声明 Skills Extension 后必须实现；
 - 返回的每个 Entry 必须完整；
-- 结果 `resultType` 必须为 `complete`；
+- 结果 `resultType` 必须为 `complete`；这里的 complete 表示本次响应结构完整，不代表 Server 的整个 Skill Catalog 已被枚举；
 - `ttlMs` 和 `cacheScope` 必须存在；
-- 结果可以为空或部分列表；Host 不得把空列表或部分列表当作“Server 没有 Skill”，并且必须支持仅凭 Skill URI 加载 Skill；
+- `skills` 数组仍然可以为空或只包含部分 Skill；Host 不得把空列表或部分列表当作“Server 没有 Skill”，并且必须支持仅凭 Skill URI 加载 Skill；
 - 必须按 `nextCursor` 继续读取分页，不能把第一页当成完整目录；
 - 一个完整 list Entry 已足够构建 Registry / Approval / Integrity 信息，**不要求再调用 `skills/get`**；
 - `ttlMs` / `cacheScope` 是 freshness / cache-scope hints，不是内容完整性或信任证明。
@@ -308,33 +308,37 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 
 ### 4.8 两种合法的 Skills Wire 路径
 **路径 A：列表发现（Listing Path）**
-  ```text
+
+```text
   server/discover
     -> observe resources + skills extension declaration
     -> skills/list
     -> receive complete Skill Entry
     -> resources/read(SKILL.md)
     -> verify size + digest + frontmatter
-  ```
+```
 
-  说明：`skills/list` 返回完整 Entry，**不需要额外调用 `skills/get`**。
+说明：`skills/list` 返回完整 Entry，**不需要额外调用 `skills/get`**。
+
 **路径 B：URI 直接获取（URI Path）**
-  ```text
+
+```text
   known Skill URI
     -> server/discover / observe Skills declaration
     -> skills/get(uri)
     -> receive complete Skill Entry
     -> resources/read(SKILL.md)
     -> verify size + digest + frontmatter
-  ```
+```
 
-  说明：URI 可以来自 Server Instructions、用户输入或其他已明确的上下文；`skills/get` 负责取得该 URI 对应的 Entry。
+说明：URI 可以来自 Server Instructions、用户输入或其他已明确的上下文；`skills/get` 负责取得该 URI 对应的 Entry。
 
 两条路径都合法。真实 Host 只要完成其中一条并满足对应证据即可 PASS。Candidate Server self-test 则必须单独验证 list、get、read 的 Server 契约。
 
 ### 4.9 Digest / Size / Frontmatter 的含义
 
 - Skill Resource Digest 是对**资源原始字节**计算的 SHA-256，格式为 `sha256:<64 lowercase hex>`；
+- `resources/read` 响应必须符合固定 Base Spec 的 `ReadResourceResult`，包括 `resultType: complete`、`ttlMs` 和 `cacheScope`；
 - Size 是相同原始字节的 byte length；
 - Digest 不是 JSON-RPC Frame Digest；
 - Digest 与 Size 必须逐个 Resource 验证；
@@ -350,20 +354,22 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 当前 Skills Beta 规范明确要求：
 
 - MCP-served Skill 内容必须视为不可信输入；
-- Skill 内容进入模型上下文时必须标记其来源 Server Identity；
+- Skill 内容进入模型上下文时必须标记其来源 Server Identity；向用户展示 Skill 时 SHOULD 显示来源 Server；
 - 不得把 MCP Skill 呈现为与本地文件系统 Skill 无法区分；
 - MCP Skill 不得静默覆盖、替换或截获其他来源的同名 Skill；
 - Skill Name 不是唯一身份；
-- Skill 身份是 Host-assigned Server Label + Skill URI；
+- Skill 身份是 Host-assigned Server Label + Skill URI；Host 必须在 Registry、Approval、Cache、模型可访问的 Tool / Path 和任何持久化记录中保留这两个身份部分；不得只以 URI 或 Skill Name 为键；
+- 任何落盘 Cache / Virtual Mount 路径都必须编码 Server Identity + URI，确保不同 Server 的同 URI Skill 落在不同路径且能恢复来源；
 - 不得用 Server 自报的 `serverInfo.name` 作为安全身份；
+- 同一 Server 的 listing 中若出现同名 Entry，Host 必须按 URI / path 区分，不得静默丢弃或任选一个；
 - MCP Skill 的 `allowed-tools` 不得在没有用户明确批准的情况下扩大宿主权限；
-- MCP Skill 引起的宿主代码执行必须经过明确的 per-skill 用户批准；
+- MCP Skill 引起的宿主代码执行必须经过明确的 per-skill 用户批准；宿主解析的 hooks / frontmatter scripts 等声明式执行字段也必须忽略或经过同等批准门禁；
 - Skill A 的资源读取必须绑定来源 Server A，不得因 Skill 内容指示而跨到 Server B；跨来源读取必须明确批准并说明两个 Server；
 - 如果 Host 持久化 per-skill approval，必须绑定当时 Entry 的完整 `resources` URI + digest 集合；集合变化时必须撤销旧 Approval 并重新询问；
 - Host 不得在需要之前预取 Skill 文件；SKILL.md 在 Skill 被加载时读取，supporting files 在被引用 / 读取时获取；
-- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；
+- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；从该 Cache 读取的内容即使跨 Host restart 或 Server disconnect，仍必须按 MCP-origin 内容处理；
 - 如果 Skill 包含 nested Skill，外层 Skill 的批准不自动批准 nested Skill；激活 nested Skill 必须有独立、明确的用户同意；
-- 如果 Host 持久化 Approval，Entry 的 resources URI / digest 集合发生变化时，必须撤销旧 Approval 并重新询问。
+- Host MAY 选择在加载 Skill 时要求 per-skill 或 per-server 用户批准；本 SPEC 不把这种 UI / loading gate 强制为所有 Host 的统一 MUST，但代码执行权限仍必须遵守前述强制审批边界。
 
 本 SPEC 不要求所有 Host 必须提供相同的 UI / Approval 产品形态；只按官方 MUST / SHOULD / MAY 与 POC 证据边界判定。
 
@@ -393,7 +399,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 | L1 | Direct Server / Harness Evidence | Server bytes、SDK 和 Harness 能完成协议与 Extension 流程 | 宿主作为 Client 能连接 |
 | L2 | Host-spawned Legacy Evidence | 真实宿主能启动 staged Legacy Server 并完成 Legacy Initialize / tools discovery | Modern 或 Skills 支持 |
 | L3 | Host-spawned Modern Evidence | 真实宿主发出有效 Modern per-request metadata，并完成 Modern MCP 请求 | Skills Extension 支持 |
-| L4 | Host Skills Wire Evidence | 真实宿主观察到 Skills capability，并通过合法 list/get/read 路径获取和验证 Skill | Skill 已进入模型上下文 |
+| L4 | Host Skills Wire Evidence | 真实宿主观察到 Skills capability，并通过合法 Listing Path 或 URI Path 完成 Entry 获取 + `resources/read` 和内容验证 | Skill 已进入模型上下文 |
 | L5 | Host Skills Runtime Evidence | 宿主自身 Loading Path 完成验证、来源标记，并把 Skill 加载到模型上下文 | 可替代本地分发或适合生产 rollout |
 
 ### 5.3 两个独立判定维度
@@ -618,7 +624,7 @@ Candidate Server 必须：
 1. 复用 POC A/B Harness 思路；
 2. 使用 SDK 2.4.0 当前官方 Modern STDIO serving API，执行时必须再次核对 package exports / lockfile；
 3. 复用 `createPdMcpServer()` 和既有工具注册，不复制业务 handler；
-4. 在 Harness 层 attach SDK 官方 `SkillsExtension`；
+4. 使用 SDK 官方 `SkillsExtension`；
 5. 使用 `packages/pd-skills` Renderer 输出的单个 Host-Locale `pd-pain-signal` artifact；
 6. 使用 synthetic workspace、`host:null`、deterministic fake recall；
 7. 只调用现有 Factory，不调用生产 `main()` / production launcher；在 Harness 层创建 Skills Catalog 并在 Server connect / serve 前 attach 到 `handle.mcpServer`；
@@ -926,6 +932,9 @@ Verdict：
 | Host 对空 / 部分 Skills list 推断“无 Skill” | RUN_PASS | 按具体行为记录；若违反规范 MUST 则 FAIL |
 | Host 未观察 Skills capability 就调用 list/get | RUN_PASS | FAIL |
 | Host 对同名 Skill 静默 shadow / replace | RUN_PASS | FAIL |
+| Host 未声明 `directoryRead: true` 却调用 `resources/directory/read` | RUN_PASS | FAIL |
+| Host 对缓存内容不重新验证，且缓存可被模型工具 / 其他用户修改 | RUN_PASS | FAIL |
+| Host 在 Server disconnect / restart 后把 MCP cache 当成本地可信 Skill | RUN_PASS | FAIL |
 | Host 无法证明 Skill 已加载到模型上下文 | RUN_PASS | Runtime = INCONCLUSIVE |
 | Candidate manifest 与其实际 Resource bytes 不一致 | RUN_FAIL | Host = NOT_EVALUATED；不进入真实宿主测试 |
 | Host 检测到 Digest / Size / Frontmatter mismatch 并拒绝加载 | RUN_PASS | 预期安全行为；记录 negative test PASS |
