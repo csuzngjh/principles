@@ -316,7 +316,7 @@ describe('provisionFreshInstallWorkspace', () => {
     expect(readPendingProvisioningEvidence(pdHome, workspaceDir)).toMatchObject({ reason: 'readiness_failed' });
   });
 
-  it('OpenClaw declaration/evidence readiness failure stays pending and carries first-Gateway-start guidance', async () => {
+  it('OpenClaw evidence readiness failure stays pending and carries Gateway-start guidance', async () => {
     const { pdHome, workspaceDir } = tempPdHome();
     fakeInstalledCli(pdHome);
     seedManifest(pdHome, workspaceDir);
@@ -349,8 +349,8 @@ describe('provisionFreshInstallWorkspace', () => {
     expect(outcome.readiness).toBe('failed');
     expect(outcome.pendingProvisioning).toBe(true);
     expect(outcome.readinessDetail).toContain('failed_checks=declaration|evidencePort');
-    expect(outcome.nextAction).toContain('first OpenClaw Gateway start may be required');
-    expect(outcome.nextAction).toContain('host-tool declaration/evidence');
+    expect(outcome.nextAction).toContain('start the OpenClaw Gateway once');
+    expect(outcome.nextAction).not.toContain('host-tool declaration/evidence');
     expect(outcome.nextAction).toContain('npx create-principles-disciple install --enable-service-host');
   });
 

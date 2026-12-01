@@ -1,5 +1,13 @@
 # Changelog
 
+## 8.5.2
+
+### Patch Changes
+
+- 5f4952c: Update archived documentation references embedded in source comments, test fixtures, feature-flag descriptions, and operator-facing next-action text after legacy specs and fix reports moved under docs/archive.
+- 0906c31: Keep malformed direct-path fallbacks reachable and align recovery composition probes with conservative history-completeness facts.
+- 75f7541: Improve installation status clarity, Pain authorization visibility, and read-only service execution observability while preserving existing safety gates and runtime behavior.
+
 ## 8.5.1
 
 ### Patch Changes

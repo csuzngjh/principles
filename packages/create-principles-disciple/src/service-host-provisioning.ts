@@ -1201,8 +1201,8 @@ export async function provisionFreshInstallWorkspace(input: ProvisioningInput): 
   if (readiness.readiness === 'failed') {
     const failedChecks = readiness.detail?.split('failed_checks=')[1] ?? '';
     const openClawFirstStartHint = input.host === 'openclaw'
-      && (failedChecks.includes('declaration') || failedChecks.includes('evidencePort'))
-      ? ' The first OpenClaw Gateway start may be required to persist the host-tool declaration/evidence; start it once in this workspace before re-running provisioning.'
+      && failedChecks.includes('evidencePort')
+      ? ' The workspace has no readable trajectory evidence yet; start the OpenClaw Gateway once in this workspace before re-running provisioning.'
       : '';
     return recordPending('readiness_failed', {
       readiness: readiness.readiness,

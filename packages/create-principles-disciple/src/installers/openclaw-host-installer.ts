@@ -18,7 +18,7 @@
  * - rc-5-object-hasown-not-in: uses Object.hasOwn for untrusted keys.
  * - rc-9-no-silent-fallback: every result includes reason + nextAction.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import type {
   HostInstaller,
@@ -102,24 +102,28 @@ export class OpenClawHostInstaller implements HostInstaller {
     const configPath = path.join(configDir, 'openclaw.json');
 
     // CodeQL TOCTOU fix: use try/catch read instead of existsSync+readFileSync.
-    // The OpenClaw gateway creates openclaw.json on first run; if it doesn't
-    // exist, PD's config is inert until the gateway starts. Not an error.
+    // The OpenClaw gateway creates openclaw.json on first run when no config
+    // exists; a fresh PD install must still register its plugin before that
+    // first start or the gateway has no reason to load the extension.
     let rawConfig: string;
+    let createdConfig = false;
     try {
       rawConfig = readFileSync(configPath, 'utf-8');
     } catch (err) {
       const code = getErrorCode(err);
       if (code === 'ENOENT') {
-        return {
-          success: true,
-          hostId: this.hostId,
-          configPath,
-          configAction: 'skipped',
-          reason: 'openclaw.json does not exist yet — PD plugin entries will be registered when OpenClaw gateway first starts.',
-          nextAction: `Start OpenClaw gateway (openclaw gateway start), then verify: openclaw plugin list`,
-        };
+        // Fresh OpenClaw installs often have never started the gateway, so
+        // openclaw.json does not exist yet. The gateway does NOT call back
+        // into this installer; treating absence as success therefore leaves
+        // the PD extension unregistered forever. Create the minimal partial
+        // config the normal merge path already knows how to validate. This is
+        // still scoped to openclaw.json only — plugins/installs.json remains
+        // owned by OpenClaw and is never written here.
+        rawConfig = '{}';
+        createdConfig = true;
+      } else {
+        throw err;
       }
-      throw err;
     }
 
     try {
@@ -232,13 +236,14 @@ export class OpenClawHostInstaller implements HostInstaller {
 
       // PRI-343: deep-merge allowConversationAccess: true
       const mergedConfigObj = ensureConversationAccess(configObj);
+      mkdirSync(configDir, { recursive: true });
       writeFileSync(configPath, JSON.stringify(mergedConfigObj, null, 2));
 
       return {
         success: true,
         hostId: this.hostId,
         configPath,
-        configAction: 'updated',
+        configAction: createdConfig ? 'created' : 'updated',
         nextAction: allowWasAbsent
           ? 'Verify: openclaw plugin list. Note: plugins.allow was absent and was deliberately NOT created — a non-empty allow list silently disables every other discovered plugin not on it. To silence OpenClaw\u2019s allow-list notice, add ALL discovered plugin ids (see the gateway log) to plugins.allow yourself.'
           : 'Verify: openclaw plugin list (should show principles-disciple as enabled)',

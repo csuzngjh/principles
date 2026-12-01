@@ -279,6 +279,14 @@ export async function computeOpenClawWorkerReadiness(workspaceDir: string, optio
    * (default: a readonly open of the workspace runtime store).
    */
   pendingTaskKinds?: () => Promise<readonly string[]>;
+  /**
+   * Test seam for the declaration writer. Production uses the same host-fact
+   * writer the consuming cycle uses; writing it here is not consumption — it
+   * is idempotent initialization of a fact derived entirely from shipped
+   * constants, and it breaks the fresh-install cycle where provisioning must
+   * verify readiness before ownership can admit the first consuming worker.
+   */
+  persistDeclaration?: (workspaceDir: string) => { ok: boolean; reason?: string };
 }): Promise<OpenClawWorkerReadinessResult> {
   const workspaceDirResolved = path.resolve(workspaceDir);
   const checks = {
@@ -297,11 +305,23 @@ export async function computeOpenClawWorkerReadiness(workspaceDir: string, optio
   // READABLE — an undecidable marker must block provisioning.
   checks.ownership = ownership.status !== 'manifest_unreadable';
 
+  const persistDeclaration = options?.persistDeclaration ?? ((dir: string) => saveHostToolDeclaration(dir, {
+    version: HOST_TOOL_DECLARATION_VERSION,
+    hostKind: 'openclaw',
+    mappings: OPENCLAW_TOOL_SEMANTIC_MAPPINGS,
+    declaredAt: new Date().toISOString(),
+  }));
+  let persistedDeclaration = false;
+  try {
+    persistedDeclaration = persistDeclaration(workspaceDirResolved).ok === true;
+  } catch {
+    persistedDeclaration = false;
+  }
   const loaded = loadHostToolDeclarations(workspaceDirResolved);
   const openclawDeclaration = loaded.ok
     ? loaded.declarations.find((declaration) => declaration.hostKind === 'openclaw')
     : undefined;
-  checks.declaration = openclawDeclaration !== undefined;
+  checks.declaration = persistedDeclaration && openclawDeclaration !== undefined;
 
   try {
     const port = createWorkspaceBehaviorEvidencePort(workspaceDirResolved, OPENCLAW_TOOL_SEMANTICS);
@@ -402,7 +422,7 @@ export async function computeOpenClawWorkerReadiness(workspaceDir: string, optio
       checks,
       reason: `openclaw_worker_readiness_failed:${failed.join('|')}`,
       nextAction: failed.includes('declaration')
-        ? 'Run the OpenClaw gateway once in this workspace so it persists the host tool declaration, then retry the provisioning verification.'
+        ? 'The OpenClaw host tool declaration could not be persisted or validated; check write access to the workspace .pd tree, then retry the provisioning verification.'
         : failed.includes('evidencePort')
           ? 'The workspace has no readable trajectory database yet; let the OpenClaw gateway collect evidence, then retry.'
           : failed.includes('credentials')
