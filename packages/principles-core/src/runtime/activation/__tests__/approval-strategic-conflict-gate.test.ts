@@ -689,31 +689,15 @@ describe('SIA v1.2 — server-side strategic conflict approval gate', () => {
     expect(row).toEqual({ contract_digest: seed.artifactDigest });
   });
 
-  it('restores the contract_digest column on a database created before it existed', () => {
+  it('refuses to repair a database missing the contract_digest column', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sia-migrate-'));
     const first = new SqliteConnection(tmpDir);
-    // Simulate the pre-SIA schema: neither the column nor the digest-aware
-    // unique index existed (SQLite refuses to drop a column an index uses).
     first.getDb().exec('DROP INDEX IF EXISTS idx_intent_decisions_pain_hash_action');
     first.getDb().exec('ALTER TABLE intent_decisions DROP COLUMN contract_digest');
     first.close();
 
     const reopened = new SqliteConnection(tmpDir);
-    try {
-      const columns: unknown = reopened.getDb().prepare('PRAGMA table_info(intent_decisions)').all();
-      expect(Array.isArray(columns)).toBe(true);
-      const names = (columns as unknown[])
-        .map((column) => (column !== null && typeof column === 'object' ? Reflect.get(column, 'name') : undefined))
-        .filter((name): name is string => typeof name === 'string');
-      expect(names).toContain('contract_digest');
-      // The digest-aware identity index is recreated as well.
-      const indexSql: unknown = reopened.getDb().prepare(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_intent_decisions_pain_hash_action'",
-      ).get();
-      expect(JSON.stringify(indexSql)).toContain('contract_digest');
-    } finally {
-      reopened.close();
-    }
+    expect(() => reopened.getDb()).toThrow(/schema baseline is incompatible/);
   });
 
   it('is atomic under concurrent approvals: exactly one write wins', async () => {

@@ -10,58 +10,14 @@ import type { RemediationAction } from '../remediation-contract.js';
 describe('InternalizationIntegrityRemediation', () => {
   let tmpDir = '';
   let dbPath = '';
-  let db: Database.Database = null as unknown as Database.Database;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pri108-test-'));
     fs.mkdirSync(path.join(tmpDir, '.pd'), { recursive: true });
     dbPath = path.join(tmpDir, '.pd', 'state.db');
-    db = new Database(dbPath);
-
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS tasks (
-        task_id TEXT PRIMARY KEY,
-        task_kind TEXT NOT NULL,
-        status TEXT NOT NULL,
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 3,
-        input_ref TEXT,
-        result_ref TEXT,
-        last_error TEXT,
-        lease_owner TEXT,
-        lease_expires_at TEXT,
-        diagnostic_json TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS pi_artifacts (
-        artifact_id TEXT PRIMARY KEY,
-        source_task_id TEXT NOT NULL,
-        artifact_kind TEXT NOT NULL,
-        content_json TEXT NOT NULL,
-        validation_status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS runs (
-        run_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        runtime_kind TEXT NOT NULL DEFAULT 'openclaw',
-        execution_status TEXT NOT NULL DEFAULT 'queued',
-        started_at TEXT,
-        ended_at TEXT,
-        reason TEXT,
-        output_ref TEXT,
-        input_payload TEXT,
-        output_payload TEXT,
-        error_category TEXT,
-        attempt_number INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-    `);
-    db.close();
+    const connection = new SqliteConnection({ workspaceDir: tmpDir });
+    connection.getDb();
+    connection.close();
   });
 
   afterEach(() => {
@@ -81,9 +37,9 @@ describe('InternalizationIntegrityRemediation', () => {
   function insertTask(opts: TaskInsertOpts): void {
     const d = new Database(dbPath);
     d.prepare(
-      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, diagnostic_json)
-       VALUES (?, ?, ?, ?, 3, ?)`,
-    ).run(opts.taskId, opts.taskKind, opts.status, opts.attemptCount ?? 1, opts.diagnosticJson ?? null);
+      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
+       VALUES (?, ?, ?, ?, ?, ?, 3, ?)`,
+    ).run(opts.taskId, opts.taskKind, opts.status, new Date().toISOString(), new Date().toISOString(), opts.attemptCount ?? 1, opts.diagnosticJson ?? null);
     d.close();
   }
 
@@ -97,9 +53,9 @@ describe('InternalizationIntegrityRemediation', () => {
   function insertArtifact(opts: ArtifactInsertOpts): void {
     const d = new Database(dbPath);
     d.prepare(
-      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, source_task_id, artifact_kind, content_json)
-       VALUES (?, ?, ?, ?)`,
-    ).run(opts.artifactId, opts.sourceTaskId, opts.kind, opts.content);
+      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, source_task_id, artifact_kind, content_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(opts.artifactId, opts.sourceTaskId, opts.kind, opts.content, new Date().toISOString(), new Date().toISOString());
     d.close();
   }
 
@@ -323,7 +279,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-task', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-stuck', taskId: 'stuck-task', executionStatus: 'running' });
       d.close();
@@ -346,7 +302,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-task2', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-stuck2', taskId: 'stuck-task2', executionStatus: 'running' });
       d.close();
@@ -372,7 +328,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-idem', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-idem', taskId: 'stuck-idem', executionStatus: 'running' });
       d.close();
@@ -391,7 +347,7 @@ describe('InternalizationIntegrityRemediation', () => {
       // Task is succeeded but run is still running — orphaned run
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts) VALUES (?, ?, 'succeeded', 1, 3)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, created_at, updated_at) VALUES (?, ?, 'succeeded', 1, 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('orphan-task', 'dreamer');
       insertRun({ runId: 'run-orphan', taskId: 'orphan-task', executionStatus: 'running' });
       d.close();
@@ -412,7 +368,7 @@ describe('InternalizationIntegrityRemediation', () => {
     it('confirm marks orphaned running run as failed', () => {
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts) VALUES (?, ?, 'failed', 1, 3)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, created_at, updated_at) VALUES (?, ?, 'failed', 1, 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('orphan-task2', 'dreamer');
       insertRun({ runId: 'run-orphan2', taskId: 'orphan-task2', executionStatus: 'running' });
       d.close();
@@ -432,7 +388,7 @@ describe('InternalizationIntegrityRemediation', () => {
     it('skips running_run_stuck when run is already failed', () => {
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts) VALUES (?, ?, 'failed', 1, 3)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, created_at, updated_at) VALUES (?, ?, 'failed', 1, 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('orphan-task3', 'dreamer');
       insertRun({ runId: 'run-orphan3', taskId: 'orphan-task3', executionStatus: 'failed' });
       d.close();
@@ -449,7 +405,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-combo', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-combo', taskId: 'stuck-combo', executionStatus: 'running' });
       insertTask({ taskId: 'dreamer-combo', taskKind: 'dreamer', status: 'succeeded' });
@@ -475,11 +431,11 @@ describe('InternalizationIntegrityRemediation', () => {
       const d = new Database(dbPath);
       // null expires_at
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, NULL)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('unsafe-null-task', 'dreamer', 'auto-consumer');
       // unparseable expires_at
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('unsafe-bad-task', 'dreamer', 'auto-consumer', 'not-a-date');
       d.close();
 
@@ -763,26 +719,15 @@ describe('InternalizationIntegrityRemediation', () => {
       expect(action?.reason).toContain('schema validation');
     });
 
-    it('handles run row with null required fields', () => {
+    it('canonical schema rejects run rows with null required fields', () => {
       insertTask({ taskId: 'null-fields-task', taskKind: 'dreamer', status: 'succeeded' });
 
       const d = new Database(dbPath);
-      // Provide valid NOT NULL values (runtime_kind='invalid_null_kind', attempt_number=0)
-      // so the INSERT succeeds, but started_at=NULL triggers detection.
-      // runtime_kind is invalid (not in RuntimeKindSchema) → malformed.
-      d.prepare(
+      expect(() => d.prepare(
         `INSERT OR REPLACE INTO runs (run_id, task_id, runtime_kind, started_at, attempt_number, execution_status, created_at, updated_at)
          VALUES (?, ?, 'invalid_null_kind', NULL, 0, 'queued', ?, ?)`,
-      ).run('run-null-fields', 'null-fields-task', new Date().toISOString(), new Date().toISOString());
+      ).run('run-null-fields', 'null-fields-task', new Date().toISOString(), new Date().toISOString())).toThrow(/NOT NULL constraint failed: runs\.started_at/);
       d.close();
-
-      const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
-      const result = remediation.repair({ dryRun: true });
-
-      // 'invalid_null_kind' is not in RuntimeKindSchema → malformed
-      const action = findAction(result.actions, 'null-fields-task', 'malformed_run_row');
-      expect(action).toBeDefined();
-      expect(action?.reason).toContain('schema validation');
     });
 
     it('handles run row with wrong data types', () => {
@@ -929,7 +874,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('future-lease-task', 'dreamer', 'auto-consumer', futureDate);
       insertRun({ runId: 'run-future', taskId: 'future-lease-task', executionStatus: 'running' });
       d.close();
@@ -947,7 +892,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('boundary-lease-task', 'dreamer', 'auto-consumer', boundaryDate);
       insertRun({ runId: 'run-boundary', taskId: 'boundary-lease-task', executionStatus: 'running' });
       d.close();
@@ -965,7 +910,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-no-run-task', 'dreamer', 'auto-consumer', pastDate);
       // No run inserted
       d.close();
@@ -983,10 +928,10 @@ describe('InternalizationIntegrityRemediation', () => {
 
       const d = new Database(dbPath);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-multi-1', 'dreamer', 'auto-consumer', pastDate);
       d.prepare(
-        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at) VALUES (?, ?, 'leased', 1, 3, ?, ?)"
+        "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-multi-2', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-stuck-multi-1', taskId: 'stuck-multi-1', executionStatus: 'running' });
       insertRun({ runId: 'run-stuck-multi-2', taskId: 'stuck-multi-2', executionStatus: 'running' });

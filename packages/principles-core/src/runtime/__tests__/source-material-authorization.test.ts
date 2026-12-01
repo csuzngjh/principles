@@ -18,6 +18,7 @@ import {
 } from '../source-material-authorization.js';
 import { fingerprintStatement } from '../store/candidate/admission-document.js';
 import { readPromotedEvidenceWindow } from '../store/context/promoted-evidence-reader.js';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { assertPayloadSourceAuthorization, assertArtifactEvidenceAuthorized } from '../internalization/source-authorization-boundary.js';
 import type { SourceMaterialAuthorizationPort } from '../source-material-authorization.js';
 import type { DiagnosticianContextPayload } from '../context-payload.js';
@@ -123,6 +124,7 @@ describe('PRI-1283 core — promoted evidence window honors authorized hosts (re
     // writes: retention_class='promoted', promotion_ref = pain id.
     const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
     const sqlite = new Database(dbPath);
+    applyTrajectorySchemaBase(sqlite);
     sqlite.exec(`CREATE TABLE governance_observations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       host_kind TEXT NOT NULL,

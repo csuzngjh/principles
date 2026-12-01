@@ -154,7 +154,6 @@ describe('SqliteDesignGateStore', () => {
 
     connection = new SqliteConnection(workspaceDir);
     expect(() => connection.getDb()).toThrow(/schema baseline is incompatible/);
-    expect(connection.getDb).toThrow(/schema baseline is incompatible/);
   });
 
   it('rejects empty identity and reports malformed persisted scope instead of treating it as absent', () => {

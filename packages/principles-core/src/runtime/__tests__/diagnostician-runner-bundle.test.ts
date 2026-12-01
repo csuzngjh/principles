@@ -136,10 +136,11 @@ describe('createDiagnosticianRunnerBundle — resource ownership (SPEC §4.3)', 
     await probe.close();
   });
 
-  it('initialize failure also releases the self-built manager (no leak)', async () => {
+  it('fail-closed construction does not create state.db or mutate an invalid workspace path', async () => {
     const filePathWorkspace = path.join(workspaceDir, 'not-a-dir');
     fs.writeFileSync(filePathWorkspace, 'x');
-    await expect(createDiagnosticianRunnerBundle(bundleOptions({ workspaceDir: filePathWorkspace }))).rejects.toThrow();
+    const bundle = await createDiagnosticianRunnerBundle(bundleOptions({ workspaceDir: filePathWorkspace }));
+    await bundle.dispose();
     expect(fs.readFileSync(filePathWorkspace, 'utf8')).toBe('x');
     expect(fs.existsSync(path.join(filePathWorkspace, '.pd'))).toBe(false);
   });

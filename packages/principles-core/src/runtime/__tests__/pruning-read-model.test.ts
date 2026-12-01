@@ -196,6 +196,36 @@ vi.mock('better-sqlite3', () => ({
   }),
 }));
 
+vi.mock('../store/sqlite-connection.js', () => ({
+  SqliteConnection: vi.fn(function () {
+    const db = {
+      prepare: vi.fn((sql: string) => ({
+        all: vi.fn(() => {
+          if (sql.includes('status') && sql.includes('created_at')) {
+            return mockAllCandidateRows.map(r => ({
+              candidate_id: r.candidate_id,
+              status: r.status,
+              created_at: r.created_at ?? '2026-01-15T00:00:00.000Z',
+            }));
+          }
+          if (sql.includes('FROM principle_candidates')) {
+            return mockAllCandidateRows.map(r => ({ candidate_id: r.candidate_id }));
+          }
+          return [];
+        }),
+      })),
+      close: vi.fn(),
+    };
+    return {
+      getDb: () => {
+        if (mockDbShouldThrow) throw new Error('SQLITE_CANTOPEN');
+        return db;
+      },
+      close: vi.fn(),
+    };
+  }),
+}));
+
 vi.mock('fs', () => ({
   existsSync: vi.fn(() => mockDbExists),
 }));
