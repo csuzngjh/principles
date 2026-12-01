@@ -604,7 +604,7 @@ Gate 0 必须核实：
 2. artifact digest / registry integrity 必须可复算；
 3. plugin payload、launcher、binding、runtime 和 synthetic workspace 全部位于 run root；
 4. Host MCP config 只能位于 disposable host profile；
-5. Host 必须启动该 staged payload；测试脚本直接 spawn 不算 real-host evidence；
+5. disposable Host MCP config 的 command 指向 test-only Shim，由 Shim 启动 staged launcher / Server child；Host 必须发起 MCP 连接，测试脚本直接 spawn Server 或代发 MCP 请求不算 real-host evidence；
 6. synthetic workspace 不得包含真实 Pain / Principle 数据，也不得包含有效的生产 submit 配置；
 7. 不调用 `pd_submit_pain`；若工具出现在 tools/list 中，只记录、不调用，并停止任何可能触发 Tool Call 的后续操作；
 8. 若无法获得可验证的 staged artifact，C1 标记 BLOCKED，不得复制用户生产安装目录来替代。
