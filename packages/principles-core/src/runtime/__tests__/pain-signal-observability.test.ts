@@ -1,16 +1,34 @@
-import { mkdtempSync, readFileSync, rmSync, mkdirSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, existsSync } from 'fs';
+import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Database from 'better-sqlite3';
 import { describe, expect, it, afterEach } from 'vitest';
 import { recordPainSignalObservability } from '../pain-signal-observability.js';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 
 const tempDirs: string[] = [];
+
+function initializeTrajectoryBaseline(stateDir: string): void {
+  mkdirSync(stateDir, { recursive: true });
+  const db = new Database(join(stateDir, 'trajectory.db'));
+  try {
+    applyTrajectorySchemaBase(db);
+  } finally {
+    db.close();
+  }
+}
 
 function makeWorkspace(): { workspaceDir: string; stateDir: string } {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'pd-observability-'));
   tempDirs.push(workspaceDir);
-  return { workspaceDir, stateDir: join(workspaceDir, '.state') };
+  const stateDir = join(workspaceDir, '.state');
+  initializeTrajectoryBaseline(stateDir);
+  return { workspaceDir, stateDir };
+}
+
+function hashFile(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
 afterEach(() => {
@@ -162,40 +180,8 @@ describe('recordPainSignalObservability', () => {
     }
   });
 
-  it('records pain_events into an existing sessions table WITHOUT metadata_json column', () => {
-    // Simulate an old workspace with legacy sessions schema (no metadata_json)
+  it('records pain_events into the baseline sessions table WITHOUT metadata_json column', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
-    const dbPath = join(stateDir, 'trajectory.db');
-
-    // Ensure stateDir exists before opening database
-    mkdirSync(stateDir, { recursive: true });
-
-    // Create legacy schema directly (old workspace snapshot)
-    const db = new Database(dbPath);
-    db.exec(`
-      CREATE TABLE sessions (
-        session_id TEXT PRIMARY KEY,
-        started_at TEXT,
-        updated_at TEXT
-      );
-      CREATE TABLE pain_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        source TEXT NOT NULL,
-        score REAL NOT NULL,
-        reason TEXT,
-        severity TEXT,
-        origin TEXT,
-        confidence REAL,
-        text TEXT,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX idx_pain_events_session_id ON pain_events(session_id);
-      CREATE INDEX idx_pain_events_created_at ON pain_events(created_at);
-    `);
-    db.close();
-
-    // recordPainSignalObservability should work without ALTER/DROP
     const result = recordPainSignalObservability({
       workspaceDir,
       stateDir,
@@ -204,7 +190,7 @@ describe('recordPainSignalObservability', () => {
         taskId: 'diagnosis_legacy_schema_test_001',
         painType: 'user_frustration',
         source: 'manual',
-        reason: 'legacy schema pain diagnosis',
+        reason: 'baseline schema pain diagnosis',
         score: 85,
         sessionId: 'cli',
         agentId: 'pd-cli',
@@ -214,7 +200,6 @@ describe('recordPainSignalObservability', () => {
     expect(result.warnings).toEqual([]);
     expect(result.trajectoryPainEventId).toBeGreaterThan(0);
 
-    // Verify pain_events was written
     const dbRead = new Database(join(stateDir, 'trajectory.db'), { readonly: true });
     try {
       const painRow = dbRead.prepare('SELECT session_id, source, score, reason FROM pain_events').get() as {
@@ -227,16 +212,10 @@ describe('recordPainSignalObservability', () => {
         session_id: 'cli',
         source: 'manual',
         score: 85,
-        reason: 'legacy schema pain diagnosis',
+        reason: 'baseline schema pain diagnosis',
       });
-
-      // Verify sessions table was NOT modified (no metadata_json added)
       const sessionColumns = dbRead.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
-      const columnNames = sessionColumns.map((c) => c.name);
-      expect(columnNames).not.toContain('metadata_json');
-      expect(columnNames).toContain('session_id');
-      expect(columnNames).toContain('started_at');
-      expect(columnNames).toContain('updated_at');
+      expect(sessionColumns.map((c) => c.name)).not.toContain('metadata_json');
     } finally {
       dbRead.close();
     }
@@ -359,10 +338,28 @@ describe('recordPainSignalObservability', () => {
       },
     });
 
-    // Should still succeed but may have warnings about path resolution
-    expect(result.warnings.length).toBeGreaterThanOrEqual(0);
-    // trajectoryPainEventId should still be valid (default path used)
-    expect(result.trajectoryPainEventId).toBeGreaterThan(0);
+    expect(result.warnings.join('\n')).toContain('trajectory.db does not exist');
+    expect(result.trajectoryPainEventId).toBeUndefined();
+  });
+
+  it('does not implicitly create trajectory.db for a missing initialized stateDir', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    rmSync(join(stateDir, 'trajectory.db'), { force: true });
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'missing_state_test',
+        painType: 'tool_failure',
+        source: 'manual',
+        reason: 'missing state test',
+        score: 60,
+        sessionId: 'cli',
+      },
+    });
+    expect(result.warnings.join('\n')).toContain('trajectory.db does not exist');
+    expect(result.trajectoryPainEventId).toBeUndefined();
+    expect(existsSync(join(stateDir, 'trajectory.db'))).toBe(false);
   });
 
   it('handles empty canonicalPainId gracefully (stored as empty string)', () => {
@@ -518,10 +515,11 @@ describe('PRI-640 host attribution (host_kind on canonical pain_events)', () => 
     expect(readPainHostKind(stateDir, 'pain_640_unknown')).toBeNull();
   });
 
-  it('migrates an existing pre-PRI-640 database additively and keeps old rows readable (SPEC §28)', () => {
+  it('rejects an unversioned pre-baseline database without migration and leaves bytes unchanged', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
-    mkdirSync(stateDir, { recursive: true });
-    const legacy = new Database(join(stateDir, 'trajectory.db'));
+    const dbPath = join(stateDir, 'trajectory.db');
+    rmSync(dbPath, { force: true });
+    const legacy = new Database(dbPath);
     try {
       legacy.exec(`
         CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -531,31 +529,18 @@ describe('PRI-640 host attribution (host_kind on canonical pain_events)', () => 
           severity TEXT, origin TEXT, confidence REAL, text TEXT,
           canonical_pain_id TEXT, runtime_task_id TEXT, created_at TEXT NOT NULL
         );
-        CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
       `);
       legacy.prepare(`INSERT INTO pain_events (session_id, source, score, reason, origin, text, canonical_pain_id, created_at)
         VALUES ('legacy-session', 'manual', 90, 'legacy row', 'user_manual', 'legacy', 'pain_640_legacy', '2026-01-01T00:00:00.000Z')`).run();
     } finally {
       legacy.close();
     }
+    const before = hashFile(dbPath);
 
-    // Migration pass 1 (schema ensure inside the writer) + a new host-bound row
-    const first = recordPainSignalObservability({ workspaceDir, stateDir, data: painData({ hostKind: 'codex' }), canonicalPainId: 'pain_640_new' });
-    expect(first.warnings).toEqual([]);
-    // Migration pass 2 (repeated): idempotent, no error
-    const second = recordPainSignalObservability({ workspaceDir, stateDir, data: painData({ hostKind: 'codex' }), canonicalPainId: 'pain_640_new2' });
-    expect(second.warnings).toEqual([]);
-
-    expect(readPainHostKind(stateDir, 'pain_640_legacy')).toBeNull();
-    expect(readPainHostKind(stateDir, 'pain_640_new')).toBe('codex');
-    const db = new Database(join(stateDir, 'trajectory.db'), { readonly: true });
-    try {
-      // Canonical unique index still enforced: one row per canonical id
-      const count = db.prepare('SELECT COUNT(*) AS n FROM pain_events WHERE canonical_pain_id = ?').get('pain_640_new') as { n: number };
-      expect(count.n).toBe(1);
-    } finally {
-      db.close();
-    }
+    const result = recordPainSignalObservability({ workspaceDir, stateDir, data: painData({ hostKind: 'codex' }), canonicalPainId: 'pain_640_new' });
+    expect(result.trajectoryPainEventId).toBeUndefined();
+    expect(result.warnings.join('\n')).toContain('schema_version_incompatible');
+    expect(hashFile(dbPath)).toBe(before);
   });
 
   it('enriches unknown → known on re-delivery of the same canonical pain (SPEC §17)', () => {

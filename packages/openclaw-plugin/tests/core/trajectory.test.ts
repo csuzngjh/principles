@@ -32,6 +32,12 @@ describe('TrajectoryDatabase', () => {
     db.dispose();
   });
 
+  it('does not implicitly create trajectory.db when bootstrapIfMissing is false', () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
+    expect(() => new TrajectoryDatabase({ workspaceDir, bootstrapIfMissing: false })).toThrow(/will not create it implicitly/);
+    expect(fs.existsSync(path.join(workspaceDir, '.state', 'trajectory.db'))).toBe(false);
+  });
+
   it('stores oversized assistant raw text in blob storage and preserves sanitized text inline', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
     const db = new TrajectoryDatabase({ workspaceDir, blobInlineThresholdBytes: 128 });
@@ -978,6 +984,7 @@ describe('PRI-647 workspace reacquisition after trajectory dispose', () => {
 
   it('reacquires a live trajectory connection after registry dispose (getter self-heal)', () => {
     reopenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-reopen-'));
+    initTrajectorySchema(reopenDir);
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir: reopenDir });
 
     const first = wctx.trajectory;

@@ -259,6 +259,8 @@ export interface TrajectoryDatabaseOptions {
   blobInlineThresholdBytes?: number;
   busyTimeoutMs?: number;
   orphanBlobGraceDays?: number;
+  /** Allow this low-level store constructor to create a missing trajectory.db. Audited runtime entry points pass false. */
+  bootstrapIfMissing?: boolean;
 }
 
 /**

@@ -83,7 +83,7 @@ export interface RuntimeStateManagerOptions {
   /**
    * PRI-991 (P1-01): when false, a missing state.db is NEVER bootstrapped —
    * readonly callers fail loudly instead of silently creating databases.
-   * Default true (backward compatible). Forwarded to SqliteConnection.
+   * Default true for low-level fixture initialization; audited production entry points pass an explicit value. Forwarded to SqliteConnection.
    */
   bootstrapIfMissing?: boolean;
 }

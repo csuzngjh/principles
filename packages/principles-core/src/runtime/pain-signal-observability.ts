@@ -121,7 +121,9 @@ interface TrajectoryRecordOptions {
 function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number; warnings: string[] } {
   const { stateDir, data, timestamp, workspaceDir, canonicalPainId, runtimeTaskId } = opts;
   const dbPath = nodePath.join(stateDir, 'trajectory.db');
-  fs.mkdirSync(nodePath.dirname(dbPath), { recursive: true });
+  if (!fs.existsSync(dbPath)) {
+    throw new Error(`trajectory.db does not exist at ${dbPath}; nextAction=run pd runtime init --confirm --workspace <dir>`);
+  }
   const db = new Database(dbPath);
   try {
     ensureTrajectorySchema(db);

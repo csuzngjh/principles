@@ -23,7 +23,7 @@ export async function handleTaskList(opts: TaskListOptions): Promise<void> {
   // Pass through resolveWorkspaceDir to honor its consistency warning when
   // --workspace disagrees with workspace.default in .pd/config.yaml.
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -113,7 +113,7 @@ interface TaskShowOptions {
 
 export async function handleTaskShow(opts: TaskShowOptions): Promise<void> {
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   await stateManager.initialize();
 
   try {

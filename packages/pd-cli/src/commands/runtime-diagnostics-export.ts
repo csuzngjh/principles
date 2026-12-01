@@ -125,7 +125,7 @@ export async function exportDiagnosticsBundle(workspaceDir: string, outDir: stri
   } });
 
   await collectArtifact({ ...baseCtx, name: 'internalization-queue', fileName: 'internalization-queue.json', collector: async () => {
-    const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true });
+    const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
       return await readModel.getSnapshot();
     } finally {

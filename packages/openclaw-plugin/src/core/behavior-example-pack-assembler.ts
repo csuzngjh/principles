@@ -11,6 +11,6 @@ export interface BehaviorExamplePackAssemblerOptions {
 
 export class BehaviorExamplePackAssembler extends SharedAssembler {
   constructor(opts: BehaviorExamplePackAssemblerOptions) {
-    super({ source: TrajectoryRegistry.get(opts.workspaceDir), toolSemantics: OPENCLAW_TOOL_SEMANTICS });
+    super({ source: TrajectoryRegistry.get(opts.workspaceDir, { bootstrapIfMissing: false }), toolSemantics: OPENCLAW_TOOL_SEMANTICS });
   }
 }

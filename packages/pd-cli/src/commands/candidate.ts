@@ -296,7 +296,7 @@ function resolveCandidateRecommendation(
 
 export async function handleCandidateList(opts: CandidateListOptions): Promise<void> {
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -377,7 +377,7 @@ export async function handleCandidateInternalize(opts: CandidateInternalizeOptio
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
   // PRI-1283 R2: latest-consent gate for admission re-verification.
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   // PRI-720: resolve the full-chain override once per invocation (seed-time
   // application; affects only chains this command seeds).
   const seedPipelineMode = resolvePromptFullPipelineSeedMode(workspaceDir);
@@ -880,7 +880,7 @@ export async function handleCandidateInternalize(opts: CandidateInternalizeOptio
 
 export async function handleCandidateShow(opts: CandidateShowOptions): Promise<void> {
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -1634,7 +1634,7 @@ export async function handleCandidateIntake(opts: CandidateIntakeOptions): Promi
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
   // PRI-1283 R2: latest-consent gate for admission re-verification.
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -1855,7 +1855,7 @@ export async function handleCandidateReview(opts: CandidateReviewOptions): Promi
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
   // PRI-1283 R2: latest-consent gate for admission re-verification.
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -2185,7 +2185,7 @@ export async function handleCandidateRepair(opts: CandidateRepairOptions): Promi
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
   // PRI-1283 R2: latest-consent gate for admission re-verification.
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -2388,7 +2388,7 @@ export async function handleCandidatePostProcessingRecovery(opts: CandidatePostP
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
     const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir: path.join(workspaceDir, '.state') });
@@ -2536,7 +2536,7 @@ export async function handleCandidateInternalizationBackfill(opts: CandidateBack
   // PRI-1283 R2: latest-consent gate for admission re-verification.
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   const isConfirm = opts.confirm ?? false;
-  const stateManager = new RuntimeStateManager({ workspaceDir, readonly: !isConfirm });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir, readonly: !isConfirm });
   // PRI-720: resolve the full-chain override once per invocation.
   const seedPipelineMode = resolvePromptFullPipelineSeedMode(workspaceDir);
 
@@ -2908,7 +2908,7 @@ interface CandidateRouteOptions {
  */
 export async function handleCandidateRoute(opts: CandidateRouteOptions): Promise<void> {
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();

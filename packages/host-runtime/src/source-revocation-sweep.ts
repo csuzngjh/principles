@@ -442,6 +442,9 @@ function sweepTrajectoryDb(args: {
   const counts = emptyCounts();
   const failures: string[] = [];
   const notApplicable: string[] = [];
+  if (apply && !fs.existsSync(dbPath)) {
+    return { error: 'trajectory_db_not_found: apply sweep will not create the database implicitly' };
+  }
   let db: DatabaseHandle;
   try {
     // Directive E2: a dry run opens trajectory.db READ-ONLY (fileMustExist —
@@ -779,7 +782,7 @@ async function sweepStateDb(args: {
   // (schema init / migrations / WAL pragmas are writes). Open state.db with a
   // plain readonly connection instead — the dry run only SELECTs. Applying
   // keeps the manager so task rows go through its CAS authority.
-  const stateManager = apply ? new RuntimeStateManager({ workspaceDir }) : null;
+  const stateManager = apply ? new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir }) : null;
   let db: DatabaseHandle;
   if (stateManager !== null) {
     await stateManager.initialize();

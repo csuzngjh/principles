@@ -359,6 +359,9 @@ export class TrajectoryDatabase {
     fs.mkdirSync(this.blobDir, { recursive: true });
     fs.mkdirSync(this.exportDir, { recursive: true });
 
+    if (!fs.existsSync(this.dbPath) && opts.bootstrapIfMissing === false) {
+      throw new Error(`trajectory.db does not exist at ${this.dbPath}; this runtime entry point will not create it implicitly; nextAction=run pd runtime init --confirm --workspace <dir>`);
+    }
     assertExistingTrajectoryBaseline(this.dbPath);
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');

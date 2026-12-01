@@ -65,7 +65,7 @@ export async function handleRuntimeInternalizationRetry(opts: InternalizationRet
   }
 
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
     const task = await stateManager.getTask(opts.taskId);

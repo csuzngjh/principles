@@ -247,7 +247,7 @@ export async function handleRuntimeActivationDispatch(opts: ActivationDispatchOp
   const channel = (opts.channel ?? 'prompt') as 'prompt' | 'defer_archive' | 'skill' | 'code_tool_hook';
 
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   // PRI-634-F R2 (review P1): code_tool_hook activation resolves the host
   // tool registry from DURABLE workspace provenance (the declaration the
@@ -423,7 +423,7 @@ export async function handleRuntimeActivationDeactivate(opts: ActivationDeactiva
   // returns before the governance audit write and before any store mutation —
   // a reachability probe must leave zero governance traces.
   if (opts.dryRun === true) {
-    const stateManagerDryRun = new RuntimeStateManager({ workspaceDir, readonly: true });
+    const stateManagerDryRun = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir, readonly: true });
     let dryRunResult: DeactivateResult;
     try {
       await stateManagerDryRun.initialize();
@@ -463,7 +463,7 @@ export async function handleRuntimeActivationDeactivate(opts: ActivationDeactiva
     if (!dryRunResult.ok) process.exitCode = 1;
     return;
   }
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -659,7 +659,7 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
         };
     const getStateManager = async (): Promise<RuntimeStateManager> => {
       if (!stateManager) {
-        stateManager = new RuntimeStateManager({ workspaceDir, readonly: opts.dryRun === true });
+        stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir, readonly: opts.dryRun === true });
         await stateManager.initialize();
       }
       return stateManager;
@@ -881,7 +881,7 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
   }
 
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -1161,7 +1161,7 @@ export async function handleRuntimeActivationEdit(opts: ActivationEditOptions): 
   }
 
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -1424,7 +1424,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
 
   try {
     const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-    stateManager = new RuntimeStateManager({ workspaceDir });
+    stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
     await stateManager.initialize();
     const sqliteConn = stateManager.connection;
     const approvalQueueStore = new SqliteApprovalQueueStore(sqliteConn);

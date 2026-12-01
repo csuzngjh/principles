@@ -214,7 +214,7 @@ export class PainChainReadModel {
 
   private async getStateManager(): Promise<RuntimeStateManager> {
     if (!this.stateManager) {
-      this.stateManager = new RuntimeStateManager({ workspaceDir: this.workspaceDir });
+      this.stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: this.workspaceDir });
       this.ownsStateManager = true;
     }
     if (!this.initialized) {

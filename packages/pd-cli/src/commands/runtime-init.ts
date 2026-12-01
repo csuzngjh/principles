@@ -236,7 +236,7 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean): 
     });
   } else {
     try {
-      const conn = new SqliteConnection({ workspaceDir: resolvedWorkspace, readonly: false });
+      const conn = new SqliteConnection({ workspaceDir: resolvedWorkspace, readonly: false, bootstrapIfMissing: true });
       try {
         conn.getDb(); // triggers initSchema + migrateSchema
         const connWarnings = conn.getSchemaInitWarnings();

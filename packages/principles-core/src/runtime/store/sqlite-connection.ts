@@ -570,7 +570,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 interface SqliteConnectionOptions {
   workspaceDir: string;
   readonly?: boolean;
-  /** Retained for API compatibility; readonly connections never bootstrap in Clean-Slate. */
+  /** Allow a writable connection to create a missing state.db. Defaults to true for low-level store initialization; audited runtime entry points pass false. */
   bootstrapIfMissing?: boolean;
   /** Write-connection busy timeout in ms (default 5000). */
   busyTimeoutMs?: number;
@@ -589,6 +589,7 @@ export class SqliteConnection {
   private db: Database.Database | null = null;
   private readonly dbPath: string;
   private readonly readonlyMode: boolean;
+  private readonly bootstrapIfMissing: boolean;
   private readonly busyTimeoutMs: number;
   private readonly schemaInitWarnings: string[] = [];
 
@@ -599,6 +600,7 @@ export class SqliteConnection {
     const workspaceDir = guardWorkspaceLeak(opts.workspaceDir);
     const pdDir = resolveStateDbDir(workspaceDir);
     this.readonlyMode = opts.readonly ?? false;
+    this.bootstrapIfMissing = opts.bootstrapIfMissing ?? true;
     if (opts.busyTimeoutMs !== undefined) {
       if (!Number.isInteger(opts.busyTimeoutMs) || opts.busyTimeoutMs < 0) {
         throw new PDRuntimeError(
@@ -611,7 +613,7 @@ export class SqliteConnection {
     } else {
       this.busyTimeoutMs = 5000;
     }
-    if (!this.readonlyMode && !fs.existsSync(pdDir)) {
+    if (!this.readonlyMode && this.bootstrapIfMissing && !fs.existsSync(pdDir)) {
       fs.mkdirSync(pdDir, { recursive: true });
     }
     this.dbPath = resolveStateDbPath(workspaceDir);
@@ -638,18 +640,8 @@ export class SqliteConnection {
       .prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
       .all() as { type: string; name: string; sql: string }[];
     const actual = new Map(actualRows.map((row) => [`${row.type}:${row.name}`, normalizeSchemaSql(row.sql)]));
-    for (const key of getExpectedStateBaselineSql().keys()) {
-      if (!actual.has(key)) return key;
-    }
-    const requiredSqlFragments = [
-      ['table:tasks', 'lease_generation'],
-      ['table:pi_artifacts', 'revision_epoch'],
-      ['table:approvals', 'artifact_digest'],
-      ['table:intervention_evidence_records', 'content_redacted_at'],
-      ['table:intervention_capability_declarations', 'workbuddy'],
-    ] as const;
-    for (const [key, fragment] of requiredSqlFragments) {
-      if (!actual.get(key)?.includes(fragment)) return `${key} missing ${fragment}`;
+    for (const [key, expectedSql] of getExpectedStateBaselineSql()) {
+      if (actual.get(key) !== expectedSql) return `${key} drifted from baseline DDL`;
     }
     return null;
   }
@@ -671,6 +663,13 @@ export class SqliteConnection {
       throw new PDRuntimeError(
         'storage_unavailable',
         `state.db does not exist at ${this.dbPath}; readonly access will not create it.`,
+        { nextAction: 'Run "pd runtime init --confirm --workspace <dir>" to initialize databases, then retry.' },
+      );
+    }
+    if (!this.readonlyMode && !existedBeforeOpen && !this.bootstrapIfMissing) {
+      throw new PDRuntimeError(
+        'storage_unavailable',
+        `state.db does not exist at ${this.dbPath}; this runtime entry point will not create it implicitly.`,
         { nextAction: 'Run "pd runtime init --confirm --workspace <dir>" to initialize databases, then retry.' },
       );
     }

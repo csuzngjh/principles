@@ -2398,7 +2398,7 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
     if (!ownerManual && sourceAuthorization?.status === 'blocked'
       && (sourceAuthorization.reason !== 'consent_missing' || agentAssistedExplicit)) {
       const taskId = createDiagnosticianTaskId(input.canonicalPainId);
-      const stateManager = new RuntimeStateManager({ workspaceDir });
+      const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
       try {
         await stateManager.initialize();
         const existing = await stateManager.getTask(taskId);
@@ -2544,7 +2544,7 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
     // PRI-624: the state manager MUST be closed on every exit — the Slice C
     // worker calls this seam every cycle, and a leaked handle would pin the
     // workspace state.db for the life of the worker process.
-    const stateManager = new RuntimeStateManager({ workspaceDir });
+    const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
     try {
       await stateManager.initialize();
       let existing = await stateManager.getTask(taskId);

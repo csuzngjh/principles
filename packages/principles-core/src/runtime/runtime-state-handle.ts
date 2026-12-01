@@ -13,7 +13,7 @@ export async function createRuntimeStateHandle(opts: {
    * open fails loudly instead. Strictly-readonly inspection paths (dry-run)
    * combine `readonly: true` with `bootstrapIfMissing: false` so the handle
    * cannot create files, directories, WAL journals or schema as a side
-   * effect. Default true (backward compatible).
+   * effect. Default true for low-level fixture initialization; audited production entry points pass an explicit value.
    */
   bootstrapIfMissing?: boolean;
 }): Promise<RuntimeStateHandle> {

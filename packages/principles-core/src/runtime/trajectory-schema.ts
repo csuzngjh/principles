@@ -136,12 +136,8 @@ function validateTrajectoryBaselineObjects(db: Database): string | null {
     .prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
     .all() as { type: string; name: string; sql: string }[];
   const actual = new Map(rows.map((row) => [`${row.type}:${row.name}`, normalizeSchemaSql(row.sql)]));
-  for (const key of getExpectedTrajectoryBaselineSql().keys()) {
-    if (!actual.has(key)) return key;
-  }
-  const toolCallsSql = actual.get('table:tool_calls') ?? '';
-  for (const fragment of ['turn_id', 'host_kind', 'project_dir']) {
-    if (!toolCallsSql.includes(fragment)) return `table:tool_calls missing ${fragment}`;
+  for (const [key, expectedSql] of getExpectedTrajectoryBaselineSql()) {
+    if (actual.get(key) !== expectedSql) return `${key} drifted from baseline DDL`;
   }
   return null;
 }

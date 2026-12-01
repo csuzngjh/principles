@@ -551,7 +551,7 @@ async function findConsumedCandidatesMissingDreamer(
 export async function assembleMainlineSnapshot(
   options: AssembleMainlineSnapshotOptions,
 ): Promise<AssembleMainlineSnapshotResult> {
-  const stateManager = new RuntimeStateManager({ workspaceDir: options.workspaceDir, readonly: true });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: options.workspaceDir, readonly: true });
   const warnings: string[] = [];
 
   try {
