@@ -29,6 +29,7 @@ import {
 } from '../server.js';
 import { assembleSubmitResult } from '../envelope.js';
 import { assembleSubmitCapability } from '../submit-assembly.js';
+import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import { ingestGovernanceObservations } from '@principles/host-runtime';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 
@@ -241,6 +242,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
     if (flags.minimalMetadata) config.features.host_identity_minimal_metadata.enabled = true;
     await mkdir(join(workspaceDir, '.pd'), { recursive: true });
     await writeFile(join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    await bootstrapTestWorkspaceDatabases(workspaceDir);
     return workspaceDir;
   }
 
@@ -280,7 +282,6 @@ describe('input contract (§5.3) — rejected before any write', () => {
       await mkdir(join(workspaceDir, '.state'), { recursive: true });
       // PRI-1283 R2: target-turn evidence reads require granted consent.
       recordCodexConsent(workspaceDir);
-      await writeFile(join(workspaceDir, '.state', 'trajectory.db'), '');
       for (const { session, turn, text } of [
         { session: 'thread-a', turn: 'target', text: 'Exact preceding evidence' },
         { session: 'thread-a', turn: 'submit', text: 'Submitting the report' },
@@ -384,7 +385,6 @@ describe('input contract (§5.3) — rejected before any write', () => {
     await state.initialize();
     try {
       await mkdir(join(workspaceDir, '.state'), { recursive: true });
-      await writeFile(join(workspaceDir, '.state', 'trajectory.db'), '');
       const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
       if (!assembly.ok || assembly.call === undefined) throw new Error('submit capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
@@ -616,7 +616,6 @@ describe('input contract (§5.3) — rejected before any write', () => {
       await mkdir(join(workspaceDir, '.state'), { recursive: true });
       // PRI-1283 R2: target-turn evidence reads require granted consent.
       recordCodexConsent(workspaceDir);
-      await writeFile(join(workspaceDir, '.state', 'trajectory.db'), '');
       const ingested = ingestGovernanceObservations({
         workspaceDir,
         observations: Array.from({ length: 14 }, (_, i) => ({
@@ -990,13 +989,13 @@ describe('target-turn evidence read classification (K)', () => {
     await mkdir(join(workspaceDir, '.pd'), { recursive: true });
     await writeFile(join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     await mkdir(join(workspaceDir, '.state'), { recursive: true });
+    await bootstrapTestWorkspaceDatabases(workspaceDir);
     recordCodexConsent(workspaceDir);
     if (corruptDb) {
       // Not a database: the store open fails — the read_failed classification.
       await writeFile(join(workspaceDir, '.state', 'trajectory.db'), 'definitely not sqlite');
       return workspaceDir;
     }
-    await writeFile(join(workspaceDir, '.state', 'trajectory.db'), '');
     if (withObservation) {
       const ingested = ingestGovernanceObservations({
         workspaceDir,
