@@ -33,10 +33,8 @@
 
 import type { TaskRecord } from '../task-status.js';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
-import type { TaskStoreFilter } from '../store/task/task-store.js';
-import { artificerRepairTaskId, hydratePITaskRecord } from './pitask-metadata.js';
-import { getAllowedPredecessors } from './internalization-job-graph.js';
-import { isPeerRunnerKind, type PITaskRecord } from './peer-runner-contracts.js';
+import { hydratePITaskRecord } from './pitask-metadata.js';
+import type { PITaskRecord } from './peer-runner-contracts.js';
 
 import {
   candidateIdFromDreamerSeed,
@@ -45,15 +43,11 @@ import {
 
 /**
  * 血缘只读解析对任务存储的最窄需求 (PRI-1300):
- *   - getTask: 沿 parentTaskId 链上行取证;
- *   - listTasks: legacy adversarial round≥2 链的唯一前置 needs_revision
- *     Evaluator 推断 (inferLegacyParentTaskId) 必须按 taskKind 扫描 —
- *     非推测性暴露, 缺它历史链不可证明。
+ *   - getTask: 沿 parentTaskId 链上行取证。
  * RuntimeStateManager 结构满足本接口; 窄化是纯类型层收口, 运行时行为不变。
  */
 export interface CorrelationLineageTaskStore {
   getTask(taskId: string): Promise<TaskRecord | null>;
-  listTasks(filter?: TaskStoreFilter): Promise<TaskRecord[]>;
 }
 
 /** 父链回溯边数上限: 10 条边 (11 个节点) 通过，第 11 条边拒绝。 */
@@ -257,125 +251,6 @@ export async function resolveAuthoritativeCorrelationId(
  * 便捷构造: 以 RuntimeStateManager 为存储的 getTask 绑定。
  * (生产调用方也可直接传 `stateManager.getTask.bind(stateManager)`。)
  */
-export type LegacyParentInference = { ok: true; parentTaskId: string } | { ok: false; reason: string };
-
-function legacyCorrelationCompatible(child: PITaskRecord, parent: PITaskRecord): boolean {
-  const childId = child.correlationId?.trim();
-  const parentId = parent.correlationId?.trim();
-  return !childId || !parentId || childId === parentId;
-}
-
-export async function inferLegacyParentTaskId(
-  raw: TaskRecord,
-  pi: PITaskRecord,
-  stateManager: CorrelationLineageTaskStore,
-): Promise<LegacyParentInference> {
-  const deps = pi.dependencyTaskIds;
-  const loadTypedParent = async (parentTaskId: string, expectedKind: string): Promise<LegacyParentInference> => {
-    const parentRaw = await stateManager.getTask(parentTaskId);
-    if (!parentRaw) return { ok: false, reason: 'dependency_parent_missing:' + parentTaskId };
-    const parentPi = hydratePITaskRecord(parentRaw);
-    if (!parentPi) return { ok: false, reason: 'dependency_parent_metadata_invalid:' + parentTaskId };
-    if (parentPi.taskKind !== expectedKind) return { ok: false, reason: 'dependency_parent_kind_mismatch:' + parentTaskId };
-    if (parentPi.channel !== pi.channel || !legacyCorrelationCompatible(pi, parentPi)) {
-      return { ok: false, reason: 'dependency_parent_chain_mismatch:' + parentTaskId };
-    }
-    return { ok: true, parentTaskId };
-  };
-
-  // Old repair seeder persisted an explicit sourceEvaluatorTaskId in repairPayload.
-  if (pi.taskKind === 'artificer' && pi.repairPayload) {
-    const {sourceEvaluatorTaskId} = pi.repairPayload;
-    const expectedId = artificerRepairTaskId(sourceEvaluatorTaskId, pi.repairPayload.repairIteration);
-    if (raw.taskId !== expectedId) return { ok: false, reason: 'repair_task_id_does_not_match_repair_payload' };
-    return loadTypedParent(sourceEvaluatorTaskId, 'evaluator');
-  }
-
-  // Old AdversarialLoop Artificer: round 1 is caused by Scribe; later rounds
-  // are caused by the unique preceding Evaluator that durably said needs_revision.
-  const artificerRound = pi.taskKind === 'artificer'
-    ? /^(.+)-artificer-r([1-9]\d*)-([a-z0-9]+)$/.exec(raw.taskId)
-    : null;
-  if (artificerRound) {
-    const correlation = artificerRound[1] ?? '';
-    const round = Number(artificerRound[2] ?? '0');
-    if (!correlation || deps.length !== 1) return { ok: false, reason: 'legacy_adversarial_artificer_requires_one_scribe_dependency' };
-    const scribe = await stateManager.getTask(deps[0] ?? '');
-    const scribePi = scribe ? hydratePITaskRecord(scribe) : null;
-    if (!scribe || !scribePi || scribePi.taskKind !== 'scribe' || scribePi.channel !== pi.channel) {
-      return { ok: false, reason: 'legacy_adversarial_artificer_scribe_input_not_provable' };
-    }
-    if (round === 1) return loadTypedParent(scribe.taskId, 'scribe');
-
-    const prefix = correlation + '-evaluator-r' + String(round - 1) + '-';
-    const evaluatorRows = await stateManager.listTasks({ taskKind: 'evaluator' });
-    const candidates: TaskRecord[] = [];
-    for (const candidate of evaluatorRows) {
-      if (!candidate.taskId.startsWith(prefix) || candidate.status !== 'succeeded') continue;
-      const candidatePi = hydratePITaskRecord(candidate);
-      if (!candidatePi || candidatePi.runnerDecision !== 'needs_revision' || candidatePi.channel !== pi.channel
-        || !legacyCorrelationCompatible(pi, candidatePi) || candidatePi.dependencyTaskIds.length !== 1) continue;
-      const priorArtificer = await stateManager.getTask(candidatePi.dependencyTaskIds[0] ?? '');
-      const priorArtificerPi = priorArtificer ? hydratePITaskRecord(priorArtificer) : null;
-      if (!priorArtificer || !priorArtificerPi || priorArtificerPi.taskKind !== 'artificer'
-        || !priorArtificer.taskId.startsWith(correlation + '-artificer-r' + String(round - 1) + '-')
-        || priorArtificerPi.channel !== pi.channel || !legacyCorrelationCompatible(candidatePi, priorArtificerPi)) continue;
-      // PRI-1293 R8 (review #2): 同痛点多次运行共享 correlation 前缀 — 候选
-      // Evaluator 的同轮 Artificer 必须与当前 Artificer 依赖**同一 Scribe**
-      // 才属同一次运行; 否则异链 Evaluator 会被错写为父节点 (或虚假多候选
-      // 拒绝可恢复的链)。根侧 correlation 核对无法发现此错连 — 两次运行
-      // 都追溯到同一 Dreamer。
-      if (!priorArtificerPi.dependencyTaskIds.includes(deps[0] ?? '')) continue;
-      candidates.push(candidate);
-    }
-    const chosen = candidates.at(0);
-    if (candidates.length !== 1 || chosen === undefined) {
-      return { ok: false, reason: 'previous_round_evaluator_not_unique_or_not_needs_revision:round=' + String(round - 1) + ':matches=' + String(candidates.length) };
-    }
-    return { ok: true, parentTaskId: chosen.taskId };
-  }
-
-  // Old AdversarialLoop Evaluator IDs encode the exact Artificer round.
-  const evaluatorRound = pi.taskKind === 'evaluator'
-    ? /^(.+)-evaluator-r([1-9]\d*)-([a-z0-9]+)$/.exec(raw.taskId)
-    : null;
-  if (evaluatorRound) {
-    const correlation = evaluatorRound[1] ?? '';
-    const round = evaluatorRound[2] ?? '';
-    if (!correlation || deps.length !== 1) return { ok: false, reason: 'legacy_adversarial_evaluator_requires_one_artificer_dependency' };
-    const parent = await loadTypedParent(deps[0] ?? '', 'artificer');
-    if (!parent.ok) return parent;
-    const parentRaw = await stateManager.getTask(parent.parentTaskId);
-    if (!parentRaw?.taskId.startsWith(correlation + '-artificer-r' + round + '-')) {
-      return { ok: false, reason: 'legacy_adversarial_evaluator_round_parent_mismatch' };
-    }
-    return parent;
-  }
-
-  // Old RuleHost philosopher/scribe IDs are timestamp-suffixed; the producer
-  // passed exactly the causal predecessor as the sole dependency.
-  // 形状一旦匹配, 后续所有证明失败都必须返回具体拒绝原因 — 不得落回
-  // shape-not-recognized (否则已知生产者结构的多依赖任务会被错分为
-  // missing_correlation_id_lineage, 与错误分类契约相悖)。
-  const ruleHostStage = /^(.+)-(philosopher|scribe)-([a-z0-9]+)$/.exec(raw.taskId);
-  if (ruleHostStage && (pi.taskKind === 'philosopher' || pi.taskKind === 'scribe')
-    && ruleHostStage[2] === pi.taskKind) {
-    if (deps.length !== 1) return { ok: false, reason: 'legacy_rulehost_requires_exactly_one_dependency:deps=' + String(deps.length) };
-    const parentRaw = await stateManager.getTask(deps[0] ?? '');
-    const parentPi = parentRaw ? hydratePITaskRecord(parentRaw) : null;
-    if (!parentRaw || !parentPi) return { ok: false, reason: 'legacy_rulehost_parent_missing_or_invalid' };
-    if (!isPeerRunnerKind(parentPi.taskKind)) return { ok: false, reason: 'legacy_rulehost_parent_not_peer_runner' };
-    const allowed = getAllowedPredecessors(pi.taskKind, pi.channel, pi.pipelineMode);
-    if (!allowed.includes(parentPi.taskKind) || parentPi.channel !== pi.channel || !legacyCorrelationCompatible(pi, parentPi)) {
-      return { ok: false, reason: 'legacy_rulehost_parent_not_unique_typed_predecessor' };
-    }
-    return { ok: true, parentTaskId: parentRaw.taskId };
-  }
-
-  return { ok: false, reason: 'task_id_shape_not_from_a_supported_legacy_producer' };
-}
-
-
 export function correlationLineageGetTask(stateManager: RuntimeStateManager): CorrelationLineageGetTask {
   return (taskId: string) => stateManager.getTask(taskId);
 }

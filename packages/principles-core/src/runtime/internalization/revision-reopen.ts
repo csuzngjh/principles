@@ -385,13 +385,7 @@ type RolloutRevisionTaskSource =
 
 function normalizeRolloutRevisionTaskSource(source: RolloutRevisionTaskSource): CorrelationLineageTaskStore {
   if (typeof source !== 'function') return source;
-  return {
-    getTask: source,
-    // Callback-only legacy callers cannot provide whole-store predecessor scans.
-    // Strict identity verification then relies on explicit parent/correlation
-    // evidence; it must fail closed rather than reintroduce first-match selection.
-    listTasks: async () => [],
-  };
+  return { getTask: source };
 }
 
 export async function resolveRolloutRevisionTarget(
