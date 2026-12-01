@@ -283,9 +283,10 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - 返回的每个 Entry 必须完整；
 - 结果 `resultType` 必须为 `complete`；
 - `ttlMs` 和 `cacheScope` 必须存在；
-- 结果可以为空或部分列表；
-- Host 不得把空列表或部分列表当作“Server 没有 Skill”；
-- 一个完整 list Entry 已足够构建 Registry / Approval / Integrity 信息，**不要求再调用 `skills/get`**。
+- 结果可以为空或部分列表；Host 不得把空列表或部分列表当作“Server 没有 Skill”，并且必须支持仅凭 Skill URI 加载 Skill；
+- 必须按 `nextCursor` 继续读取分页，不能把第一页当成完整目录；
+- 一个完整 list Entry 已足够构建 Registry / Approval / Integrity 信息，**不要求再调用 `skills/get`**；
+- `ttlMs` / `cacheScope` 是 freshness / cache-scope hints，不是内容完整性或信任证明。
 
 `skills/get`：
 
@@ -294,6 +295,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - 结果 `resultType` 必须为 `complete`；
 - `ttlMs` 和 `cacheScope` 必须存在；
 - 即使 Skill 未出现在 `skills/list` 中，Server 也必须能按 URI 返回其 Entry。
+- `skills/get` 结果的 `ttlMs` / `cacheScope` 同样只是 freshness / cache-scope hints，不是完整性证明。
 
 `resources/read`：
 
@@ -301,7 +303,8 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - 读取 SKILL.md 本身不等于激活 Skill；
 - 读取内容必须按 Entry 中的 digest / size 验证；
 - SKILL.md 的 Frontmatter 必须与 Entry Frontmatter 逐字段一致；
-- 资源内容必须通过 Host 自己的 Skill Loading Path 才能成为已加载 Skill。
+- 资源内容必须通过 Host 自己的 Skill Loading Path 才能成为已加载 Skill；普通 Resource Read 不得被当作 Skill load。
+- Host 不得仅因 URI 使用 `skill://` scheme 就推断它一定是 Skill；应通过已观察的 Skills Extension Entry 或 `skills/get` 确认。
 
 ### 4.8 两种合法的 Skills Wire 路径
 **路径 A：列表发现（Listing Path）**
@@ -337,6 +340,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - Digest 与 Size 必须逐个 Resource 验证；
 - Entry 的 `resources` 为数组时必须完整列出 Skill 的每个文件；
 - `resources: "dynamic"` 无法提供内容完整性，也无法进行 content-bound approval；本 POC 的 Candidate Fixture 必须使用静态 Resource Array；
+- 当前规范的 Host 必须支持每个 Skill 最多 512 个 Resource、总大小最多 16 MiB；本 POC Fixture 远低于该上限；
 - Digest 匹配只证明 Entry 与读取内容一致，不证明 Server 或内容可信；
 - Host 不得使用未通过 digest / size / frontmatter 验证的内容。
 
@@ -355,7 +359,9 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - MCP Skill 引起的宿主代码执行必须经过明确的 per-skill 用户批准；
 - Skill A 的资源读取必须绑定来源 Server A，不得因 Skill 内容指示而跨到 Server B；跨来源读取必须明确批准并说明两个 Server；
 - 如果 Host 持久化 per-skill approval，必须绑定当时 Entry 的完整 `resources` URI + digest 集合；集合变化时必须撤销旧 Approval 并重新询问；
-- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性。
+- Host 不得在需要之前预取 Skill 文件；SKILL.md 在 Skill 被加载时读取，supporting files 在被引用 / 读取时获取；
+- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；
+- 如果 Host 持久化 Approval，Entry 的 resources URI / digest 集合发生变化时，必须撤销旧 Approval 并重新询问。
 
 本 SPEC 不要求所有 Host 必须提供相同的 UI / Approval 产品形态；只按官方 MUST / SHOULD / MAY 与 POC 证据边界判定。
 
@@ -757,7 +763,7 @@ C0 不得读取生产 host config 或生产 cache。
 5. 真实宿主启动 staged launcher；
 6. Shim 记录双向 Legacy initialize / tools/list；
 7. 验证 host-side 和 server-side 证据；
-8. 验证 `pd_submit_pain` 不存在或处于不可调用状态；不调用它；
+8. 记录 `pd_submit_pain` 是否出现在 tools/list 中；无论是否出现均不得调用；若 Host 自动尝试调用，立即 STOP；
 9. 正常关闭并回收进程树。
 
 Verdict：
