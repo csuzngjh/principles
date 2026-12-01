@@ -58,6 +58,8 @@ Owner 已提供八条语义裁决。final Probe 使用同一 T1 snapshot、同�
 
 Gate 6 结论是 **EVALUATED_WITH_LIMITATIONS / NOT_GREEN**：Owner 裁决、final Probe、时间关系和授权绑定已完成，但只有 S07/S14 达到 expectation-labeling READY；这不等于整体研究准入通过，也不构成行为改善证据。
 
+真实执行派生产物已生成在 `D:\PD-Controlled\PRI-1328\derived-probe-execution\`：`inventory.json`、`source-groups.json`、`remediation-queue.json`、`quality-summary.json`、`quality-summary.md`。这些文件均只从 final probe 报告派生，标记 `provenance=PROBE_EXECUTION`，绑定同一 dataset digest，不需要已删除的原始快照或原文卡片。
+
 ## 1. 执行环境与代码事实
 
 | 项 | 实测 |
