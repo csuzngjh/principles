@@ -9,7 +9,7 @@ import {
   planSuccessorIdAllocation,
 } from '@principles/core/runtime';
 import type { CommitNextTaskResult } from '@principles/core/runtime';
-import { planExistingSuccessorTransition, deriveSuccessorTaskId, planLegacyLineageResolution, type LegacyLineagePlan } from '@principles/core/runtime';
+import { planExistingSuccessorTransition, deriveSuccessorTaskId } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime/source-material-authorization';
 
@@ -469,7 +469,7 @@ export async function handleRuntimeInternalizationEnqueueSuccessors(opts: Enqueu
         }
         let peerLineageParentEdgeCount: number | null = null;
         if (isPeerRunnerKind(piTask.taskKind)) {
-          const lineage: LegacyLineagePlan = await planLegacyLineageResolution(task, stateManager);
+          const lineage = await InternalizationOrchestrator.resolveAuthoritativeCorrelationId(task, (taskId) => stateManager.getTask(taskId));
           if (!lineage.ok) {
             const lineageAction = mapCommitDecisionToAction({
               decision: 'lineage_refused',

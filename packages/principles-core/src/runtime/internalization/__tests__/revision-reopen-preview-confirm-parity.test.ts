@@ -93,7 +93,7 @@ async function mkTask(
         runnerDecision: meta.runnerDecision,
         ...(meta.parentTaskId !== undefined ? { parentTaskId: meta.parentTaskId } : {}),
         ...(meta.correlationId !== undefined ? { correlationId: meta.correlationId } : {}),
-        ...(meta.repairPayload !== undefined ? { repairPayload: meta.repairPayload } : {}),
+        ...(meta.repairPayload !== undefined ? { repairPayload: meta.repairPayload, repairTaskRole: 'repair_artificer' as const } : {}),
         ...(meta.revisionCount !== undefined ? { revisionCount: meta.revisionCount } : {}),
         ...(meta.revisionCauseId !== undefined ? { revisionCauseId: meta.revisionCauseId } : {}),
         ...(meta.consumedRevisionCauseIds !== undefined ? { consumedRevisionCauseIds: meta.consumedRevisionCauseIds } : {}),

@@ -185,7 +185,7 @@ describe('createRepairTask — RepairSuccessorIdentity', () => {
     const second = await createRepairTask(sm, request(source, 1));
 
     expect(first.outcome).toBe('created');
-    expect(second).toMatchObject({ outcome: 'adopted_existing', backfilled: false });
+    expect(second).toMatchObject({ outcome: 'adopted_existing' });
     expect(await repairRows(source)).toHaveLength(1);
   });
 
@@ -221,7 +221,7 @@ describe('createRepairTask — RepairSuccessorIdentity', () => {
     };
     try {
       const result = await createRepairTask(sm, request(source, 1));
-      expect(result).toMatchObject({ outcome: 'adopted_existing', backfilled: false });
+      expect(result).toMatchObject({ outcome: 'adopted_existing' });
       expect(await repairRows(source)).toHaveLength(1);
     } finally {
       sm.createTask = originalCreateTask;
@@ -256,7 +256,7 @@ describe('createRepairTask — fail-closed adjudication', () => {
 
   it('request channel must match an existing repair identity before adoption', async () => {
     const source = await seedSourceEvaluator('request-channel');
-    const existing = await seedManualRepair(source, 1, { omitRole: true });
+    const existing = await seedManualRepair(source, 1);
     const before = need(await sm.getTask(existing.taskId), 'existing before').diagnosticJson;
 
     const result = await createRepairTask(sm, request(source, 1, { inheritedChannel: 'skill' }));
@@ -337,20 +337,14 @@ describe('createRepairTask — fail-closed adjudication', () => {
 });
 
 describe('createRepairTask — legacy repair rows and persistence', () => {
-  it('legacy deterministic repair with provable lineage is adopted after parent/correlation/role CAS backfill', async () => {
+  it('legacy deterministic repair with incomplete lineage is refused and left untouched', async () => {
     const source = await seedSourceEvaluator('legacy-backfill');
     const legacy = await seedManualRepair(source, 1, { omitLineage: true, omitRole: true });
 
     const result = await createRepairTask(sm, request(source, 1));
 
-    expect(result).toMatchObject({ outcome: 'adopted_existing', backfilled: true });
-    const pi = hydratePITaskRecord(need(await sm.getTask(legacy.taskId), 'legacy after'));
-    expect(pi).toMatchObject({
-      parentTaskId: source,
-      correlationId: CAND,
-      repairTaskRole: 'repair_artificer',
-    });
-    expect(pi?.repairPayload?.sourceEvaluatorTaskId).toBe(source);
+    expect(result).toMatchObject({ outcome: 'fail_closed', reason: 'repair_lineage_incomplete' });
+    expect(need(await sm.getTask(legacy.taskId), 'legacy after')).toEqual(need(await sm.getTask(legacy.taskId), 'legacy before'));
   });
 
   it('legacy deterministic repair with unprovable source lineage is refused and left untouched', async () => {

@@ -69,7 +69,9 @@ afterEach(async () => {
 function meta(o: Record<string, unknown> = {}): string {
   return createPITaskDiagnosticJson({
     dependencyTaskIds: [], channel: 'prompt', timeoutMs: 300_000,
-    inputArtifactRefs: [], outputArtifactRefs: [], ...o,
+    inputArtifactRefs: [], outputArtifactRefs: [],
+    ...(o.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
+    ...o,
   });
 }
 

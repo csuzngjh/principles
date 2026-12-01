@@ -676,30 +676,6 @@
     },
     {
       "entry": "./runtime",
-      "symbol": "planLegacyLineageResolution",
-      "kind": "value",
-      "addedIn": "PRI-1293",
-      "expiresAt": "2027-11-26",
-      "consumers": [
-        "packages/pd-cli/src/commands/runtime-internalization-enqueue-successors.ts"
-      ],
-      "whyNotInternal": "SPEC-PD-PIPELINE-SPINE-001 R7 (P2-1): dry-run must judge legacy lineage with the exact rule confirm uses, but read-only; the planner is the single shared verdict so dry-run/confirm cannot diverge again.",
-      "alternativeConsidered": "Having dry-run call the writing backfill resolver (violates zero-write) or keep the divergent plain resolver (the round-7 defect)."
-    },
-    {
-      "entry": "./runtime",
-      "symbol": "LegacyLineagePlan",
-      "kind": "type",
-      "addedIn": "PRI-1293",
-      "expiresAt": "2027-11-26",
-      "consumers": [
-        "packages/pd-cli/src/commands/runtime-internalization-enqueue-successors.ts"
-      ],
-      "whyNotInternal": "The plan shape crosses the package boundary with planLegacyLineageResolution; consumers branch on backfillEdges/parentEdgeCount without re-declaring the union.",
-      "alternativeConsidered": "Structural copies in pd-cli would drift when the plan gains fields."
-    },
-    {
-      "entry": "./runtime",
       "symbol": "createLogicalSuccessorTask",
       "kind": "value",
       "addedIn": "PRI-1299",
@@ -1050,6 +1026,24 @@
       "symbol": "parseLegacyCodexHooksRegistration",
       "removedIn": "PRI-1325",
       "changeset": ".changeset/clean-slate-phase3a-codex-registration-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LegacyLineagePlan",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-lineage-backfill-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "planLegacyLineageResolution",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-lineage-backfill-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateAndBackfillRepairLineage",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-phase3a-lineage-backfill-removals.md"
     }
   ]
 }
