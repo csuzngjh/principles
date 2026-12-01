@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ingestGovernanceObservations } from '@principles/host-runtime';
 import { writeCodexConsent, writeGrantedCodexConsent } from './helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 import { readCodexTargetTurnEvidence } from '../src/ingestion/pain-receipt-fallback.js';
 
 const SESSION = 'rollout-1273-read';
@@ -31,9 +32,7 @@ function workspace(granted: boolean): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-target-read-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
-  // The trajectory store treats a 0-byte file as a fresh database and creates
-  // its schema on first ingest — the same bootstrap the catch-up suite uses.
-  fs.writeFileSync(path.join(root, '.state', 'trajectory.db'), '');
+  initializeCodexRuntimeBaseline(root);
   if (granted) writeGrantedCodexConsent(root);
   return root;
 }

@@ -37,6 +37,7 @@ import {
   type TargetEvidenceReconcileReport,
   PrincipleTreeLedgerAdapter,
   resolveDiagnosticianCapability,
+  PDRuntimeError,
 } from '@principles/core/runtime';
 import {
   createWorkspaceBehaviorEvidencePort,
@@ -276,6 +277,17 @@ function finalizeLiveness(
   });
 }
 
+function workerCycleNextAction(error: unknown, fallback: string): string {
+  if (
+    error instanceof PDRuntimeError
+    && error.category === 'storage_unavailable'
+    && typeof error.details?.nextAction === 'string'
+  ) {
+    return error.details.nextAction;
+  }
+  return fallback;
+}
+
 /**
  * SPEC §9.1 fair-share pick (review P1): pending and due-retry are both
  * continuously-eligible classes; neither may starve the other while new
@@ -415,7 +427,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     // consumer flag is on — an intentional capability pause never reaches
     // candidate picking or any provider call.)
     try {
-      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
       try {
         const sweep = await handle.stateManager.runRecoverySweep();
         if (sweep.recovered > 0 || sweep.errors.length > 0) {
@@ -528,7 +540,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
         ...base,
         mode: 'degraded',
         reason,
-        nextAction: 'Inspect the Workspace runtime profile and provider configuration; the task keeps its pending/retry state and no evidence was mutated.',
+        nextAction: workerCycleNextAction(error, 'Inspect the Workspace runtime profile and provider configuration; the task keeps its pending/retry state and no evidence was mutated.'),
         report: { catchUp, reconcile, postProcessing: null, diagnostician: null, downstream: null },
       };
     }
@@ -545,7 +557,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   writeLiveness(workspaceDir, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
   if (consumerFlag.enabled && !diagnosticianDisabled) {
     try {
-      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
       try {
         const { eligible: backlog, corrupt } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: DEFAULT_POST_PROCESSING_LIMIT });
         const { eligible: backlogAll, corrupt: corruptAll } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: 200 });
@@ -631,7 +643,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
         ...base,
         mode: 'degraded',
         reason,
-        nextAction: 'Inspect the workspace state.db principle_candidates/tasks; the worker retries automatically on the next cycle.',
+        nextAction: workerCycleNextAction(error, 'Inspect the workspace state.db principle_candidates/tasks; the worker retries automatically on the next cycle.'),
         report: { catchUp, reconcile, postProcessing: null, diagnostician, downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
       };
     }

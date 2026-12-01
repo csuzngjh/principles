@@ -342,6 +342,22 @@ describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
     expect(result.reason).toBe('workspace_missing');
   });
 
+  it('missing state.db → degraded without implicit bootstrap, with explicit init guidance', async () => {
+    const ws = makeWorkspace();
+    const stateDbPath = path.join(ws.root, '.pd', 'state.db');
+    for (const suffix of ['', '-wal', '-shm']) {
+      fs.rmSync(`${stateDbPath}${suffix}`, { force: true });
+    }
+    expect(fs.existsSync(stateDbPath)).toBe(false);
+
+    const result = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+
+    expect(result.mode).toBe('degraded');
+    expect(result.reason).toContain('diagnostician_execution_failed:[storage_unavailable] state.db does not exist');
+    expect(result.nextAction).toContain('pd runtime init --confirm --workspace <dir>');
+    expect(fs.existsSync(stateDbPath)).toBe(false);
+  });
+
   it('PRI-813 (CodeRabbit CR-2): declaration persist failure degrades and SKIPS the downstream cycle (no Codex activation can be created without codex.json)', async () => {
     // Pre-fix negative control: the old code warned and still ran the
     // downstream internalization cycle, which could create RuleCode
