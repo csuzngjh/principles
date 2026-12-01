@@ -431,8 +431,8 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 
 | Verdict | 含义 |
 |---|---|
-| `RUN_PASS` | Isolation Preflight、Candidate Server Readiness、Shim Self-test、进程生命周期和证据链均通过 |
-| `RUN_FAIL` | Shim 改写帧、Candidate Server 不符合固定规范、Sandbox 发生越界成功访问、证据归因错误或 Harness 自身违反 MUST |
+| `RUN_PASS` | Isolation Preflight、对应 Topology 的 Server Readiness（C1 staged Legacy artifact 或 C2–C5 Candidate Server）、Shim Self-test、进程生命周期和证据链均通过 |
+| `RUN_FAIL` | Shim 改写帧、staged / Candidate Server 不符合其适用规范、Sandbox 发生越界成功访问、证据归因错误或 Harness 自身违反 MUST |
 | `RUN_BLOCKED` | 授权、隔离、宿主 profile seam、artifact 或必要观测条件缺失，未进入有效测试 |
 | `RUN_INCONCLUSIVE` | 执行已发生，但关键 Harness / 进程 / 证据事实无法复核 |
 
@@ -928,7 +928,7 @@ Verdict：
 | 场景 | Run Integrity | Host Compatibility |
 |---|---|---|
 | Host executable 启动失败，原因不明 | PASS 或 BLOCKED 取决于 Harness | INCONCLUSIVE / BLOCKED，不自动 FAIL |
-| Candidate Server 启动失败 | RUN_FAIL 或 RUN_BLOCKED | NOT_EVALUATED |
+| staged Legacy Server / Candidate Server 启动失败 | RUN_FAIL 或 RUN_BLOCKED | NOT_EVALUATED |
 | Shim 修改 / 丢弃 / 注入协议帧 | RUN_FAIL | NOT_EVALUATED |
 | stdout 出现非协议输出 | RUN_FAIL | NOT_EVALUATED |
 | Host 没有发起 Modern request | RUN_PASS | Modern = INCONCLUSIVE |
