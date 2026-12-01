@@ -64,11 +64,14 @@ const BAD_RULE_CODE = `function evaluate(input, helpers) {
 }`;
 
 /** Round-2 RuleCode: risk-path dominance + read-before-write via context facts.
- * Reads params via guarded key access — the exact pattern the repaired
- * prompt contract teaches (contrast with the BAD code's string-method call). */
+ * Uses proven structured target evidence before normalizedPath — the
+ * evidence-compatible repair shape (contrast with the BAD code's string-method call). */
 const GOOD_RULE_CODE = `function evaluate(input, helpers) {
-  var rawPath = input.action.paramsSummary.path;
-  var p = (typeof rawPath === 'string') ? rawPath : (input.action.normalizedPath || '');
+  var currentEvidence = input.action.targetEvidence || 'unproven';
+  if (currentEvidence !== 'structured_path') {
+    return { decision: 'allow', matched: false, reason: 'target attribution unproven' };
+  }
+  var p = input.action.normalizedPath || '';
   if (p.indexOf('/etc/') === 0 || p === '/etc/passwd') {
     return { decision: 'block', matched: true, reason: 'risk path dominates prior context' };
   }
@@ -310,7 +313,10 @@ describe('PRI-634 PR-A: FAIL → durable evidence → repair retrieval → PASS 
     expect(eval1Content.evaluation?.decision).toBe(decision); // semantic verdict not overwritten by system replay
     expect(eval1Content.adversarialResult?.passed).toBe(false);
     const failedCases = eval1Content.adversarialResult?.failedCases ?? [];
-    expect(failedCases).toHaveLength(4); // Owner positive + Owner negative + 2 context-availability cases all crashed
+    // PRI-1326: Owner positive + Owner negative + 2 context-availability cases
+    // + the 9 universally decidable target-evidence matrix cases — all crashed
+    // on this fixture rule. Baseline-only historical dimensions are skipped.
+    expect(failedCases).toHaveLength(13);
     for (const failure of failedCases) {
       expect(typeof failure.errorType).toBe('string');           // SPEC §14: errorType is its own field
       expect(failure.errorType).toBe('runtime_error');

@@ -142,7 +142,7 @@ export function makeRuleArtifactRecord(runId: string, principleRecord: PIArtifac
       principleId: principleRecord.sourcePrincipleId,
       ruleId,
       origin: 'demo',
-      implementationCode: 'function evaluate(input, helpers) { var p = String(input.action.normalizedPath ?? input.action.paramsSummary.path ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "Demo: system path blocked" }; return { decision: "allow", matched: false, reason: "Demo: path is safe" }; }',
+      implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "Demo: target attribution unproven" }; var p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "Demo: system path blocked" }; return { decision: "allow", matched: false, reason: "Demo: path is safe" }; }',
       goldenTrace,
       ruleHostGateDecision: 'accepted_shadow',
       // PRI-1187: this demo implementation blocks by PATH for every tool kind

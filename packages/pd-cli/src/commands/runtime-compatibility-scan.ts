@@ -27,6 +27,7 @@ import {
   ActivationCompatibilityReadModel,
   formatLegacyRuleContractRemediation,
   type ActivationCompatibilityScanResult,
+  type EvidenceCompatibilityReport,
   type LegacyRuleContractFinding,
 } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
@@ -38,7 +39,51 @@ function formatFinding(f: LegacyRuleContractFinding): string {
   return `  ${rule}${activation}: ${f.symbol}`;
 }
 
-function formatTextOutput(output: ActivationCompatibilityScanResult): string {
+/**
+ * PRI-1326 — evidence-semantics classification section (read-only audit
+ * output over ALL validated rule artifacts, active and historical). The
+ * activation gate enforces; this section only makes the classification
+ * visible. `incomplete` is never worded as clean (AC-11).
+ */
+function appendEvidenceSection(lines: string[], evidence: EvidenceCompatibilityReport, parentStatus: ActivationCompatibilityScanResult['status']): void {
+  lines.push(`evidence compatibility: ${evidence.status} (scannedArtifacts: ${evidence.scannedArtifacts})`);
+  if (evidence.findings.length > 0) {
+    lines.push('Evidence-semantics findings (these rules cannot be (re)activated until regenerated or deactivated):');
+    for (const finding of evidence.findings) {
+      const rule = finding.ruleId ?? finding.artifactId;
+      const activation = finding.activationId ? ` (activation ${finding.activationId}, ACTIVE)` : '';
+      lines.push(`  ${rule}${activation}: ${finding.defectClass}`);
+    }
+    if (evidence.remediation) lines.push(evidence.remediation);
+  } else if (evidence.status === 'incomplete') {
+    lines.push('Evidence classification is INCOMPLETE: some validated artifacts could not be read, so their compatibility is unverified.');
+  } else if (evidence.scannedArtifacts === 0 && parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed') {
+    lines.push('No validated rule artifacts were found to classify.');
+  } else if (parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed' && evidence.skipped.length === 0) {
+    // The comply claim requires EVERY artifact classified: skipped entries
+    // (unverified artifacts) forbid it even when no finding exists.
+    lines.push('All validated rule artifacts comply with the PRI-1324 evidence semantics.');
+  }
+  // PRI-1326-R2: the unverified population renders INDEPENDENTLY of findings.
+  // Before this fix the if/else-if chain above only printed skipped entries
+  // when findings were empty, so a mixed scan (evidence_incompatible + skipped)
+  // hid whole artifacts the operator never saw classified — silently reading
+  // as if every artifact had been checked (ERR-182 disagreeing-combination).
+  if (evidence.skipped.length > 0) {
+    if (evidence.findings.length > 0) {
+      lines.push('Additionally, some validated artifacts could NOT be evidence-classified, so their compatibility is unverified:');
+    }
+    for (const entry of evidence.skipped) {
+      const sample = entry.sampleArtifactIds.length > 0 ? ` (sample: ${entry.sampleArtifactIds.join(', ')})` : '';
+      lines.push(`  ${entry.reason}=${entry.count}${sample}`);
+    }
+  }
+  if (evidence.nextAction) lines.push(`evidence nextAction: ${evidence.nextAction}`);
+  if (evidence.reason) lines.push(`evidence reason: ${evidence.reason}`);
+}
+
+/** Human-readable output contract; exported for parser-level display tests (cli-7). */
+export function formatTextOutput(output: ActivationCompatibilityScanResult): string {
   const lines: string[] = [];
   lines.push('PD Runtime Compatibility Scan');
   lines.push(`workspace: ${output.workspaceDir}`);
@@ -72,6 +117,8 @@ function formatTextOutput(output: ActivationCompatibilityScanResult): string {
   } else {
     lines.push('No active rule references a retired RuleHost contract symbol.');
   }
+  lines.push('');
+  appendEvidenceSection(lines, output.evidenceCompatibility, output.status);
   if (output.reason) lines.push(`reason: ${output.reason}`);
   if (output.nextAction) lines.push(`nextAction: ${output.nextAction}`);
   return lines.join('\n');

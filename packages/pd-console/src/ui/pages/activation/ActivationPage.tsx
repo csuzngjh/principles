@@ -1081,6 +1081,39 @@ export function ActivationPage() {
         <p className="mt-4 text-body text-amber">{t("pages.activation.compatibilityNeedsAttention")}</p>
       )}
 
+      {/* PRI-1326: evidence-semantics classification over validated rule
+          artifacts (active AND historical). Supplementary like the scan above:
+          the activation gate enforces; this line only makes the classification
+          visible. Incomplete is shown — never worded as clean.
+          PRI-1326-R2: each clause derives from its own witness field (ERR-182)
+          — the unverified count renders whenever it is positive, including the
+          mixed evidence_incompatible + unverified scan, so the unverified
+          population can never hide behind a findings headline. */}
+      {compatScan !== null && compatScan.evidence !== undefined && (compatScan.evidence.status !== "clean" || compatScan.evidence.unverifiedCount > 0) && (
+        <div className="mt-4 text-body text-amber" data-testid="evidence-compat-attention">
+          <p>
+            {compatScan.evidence.status === "evidence_incompatible"
+              ? t("pages.activation.evidenceCompatNeedsAttention")
+              : t("pages.activation.evidenceCompatIncomplete")}
+          </p>
+          {compatScan.evidence.status === "evidence_incompatible" && (
+            <p className="mt-1 font-mono text-[12px] text-ink-3">
+              {Object.keys(compatScan.evidence.byClass).length > 0
+                ? Object.keys(compatScan.evidence.byClass).sort().map((defectClass) => `${defectClass}=${compatScan.evidence?.byClass[defectClass] ?? 0}`).join(", ")
+                : null}
+            </p>
+          )}
+          {compatScan.evidence.unverifiedCount > 0 && (
+            <p className="mt-1" data-testid="evidence-compat-unverified">
+              {t("pages.activation.evidenceCompatUnverified", { count: compatScan.evidence.unverifiedCount })}
+            </p>
+          )}
+          {compatScan.evidence.nextAction && (
+            <p className="mt-1 font-mono text-[12px]">{compatScan.evidence.nextAction}</p>
+          )}
+        </div>
+      )}
+
       {/* PRI-590 page-level receipt evidence coverage disclosure (ok counts only —
           the degraded note above already covers the unavailable/disabled states).
           It stays at page level, outside any single section: the counts describe

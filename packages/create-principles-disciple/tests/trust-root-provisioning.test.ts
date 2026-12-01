@@ -33,7 +33,11 @@ import { ensurePdHomeLayout, resolvePdHomePaths, writeInstallConfig } from '../s
 import { writeActiveRecord } from '../src/update/transaction-journal.js';
 import { buildSignedRoot, FAR_EXPIRY, makeTrustMaterial, publicKeyPemOf, type TestTrustMaterial } from './helpers/trust-material.js';
 
-const PUBLICATION_EXPIRY = '2030-01-01T00:00:00Z';
+// Clock-relative positive expiry window: a hard-coded future date is a recurring
+// time bomb (the F2 authorization expired 2026-12-01 mid-CI). Policy/TUF validation
+// reads the wall clock, so positive fixtures need a live window; computed once at
+// module load so all fixtures in a run share one stable value.
+const PUBLICATION_EXPIRY = new Date(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000).toISOString();
 
 const tempDirs: string[] = [];
 const openServers: http.Server[] = [];

@@ -75,13 +75,15 @@ import { extractExecutionConditions, extractIntentContract, type IntentContractV
 // PRI-426: single-round adversarial sandbox replay in succeedTask.
 import { evaluateRefinerRuleHostGate, type RefinerRuleHostGateDeps } from './refiner-rulehost-gate.js';
 import { attributionFromLayer, partitionV2OutOfScopeFailures, resolveRequiresContextVersionFromArtifact } from './rule-reliability-validation.js';
-import { adversarialCasesToGoldenTrace } from './adversarial-case.js';
+import { adversarialCasesToGoldenTrace, systemAdversarialCasesToGoldenTrace } from './adversarial-case.js';
+import type { SystemAdversarialCase } from './adversarial-case.js';
 import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
 import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
 // PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
 // alias/path/combination) to defend against false-positive blocks.
-import { generateV2ContextAdversarialCases } from './v2-adversarial-cases.js';
+import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialMatrix, type TargetEvidenceMatrixSkippedDimension } from './v2-adversarial-cases.js';
 import { deriveRuleCodeVerification } from './rulecode-verification-obligations.js';
+import { extractFileHeaderPatchTargets } from './rule-host-input-builder.js';
 import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
 import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
 
@@ -213,6 +215,21 @@ function resolveCasePathParam(params: unknown): string | null {
     if (typeof raw === 'string' && raw.trim() !== '') return raw;
   }
   return null;
+}
+
+/**
+ * Resolve the ONE target usable for system evidence-probe construction. Direct
+ * path params win because they are the action schema's structured target. A
+ * host-declared native file-header patch may supply its single lexical target
+ * through the same core projection the Codex production design-gate context
+ * uses; the format is never guessed from the tool name or payload text, and a
+ * multi-file or malformed patch has no single probe target and returns null.
+ */
+function resolveCaseTemplateTargetParam(params: unknown, fileHeaderPatchDeclared: boolean): string | null {
+  const direct = resolveCasePathParam(params);
+  if (direct !== null || !isRecordValue(params) || !fileHeaderPatchDeclared) return direct;
+  const patchTargets = extractFileHeaderPatchTargets(params);
+  return patchTargets?.length === 1 ? patchTargets[0] ?? null : null;
 }
 
 /**
@@ -3199,11 +3216,45 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // PRI-634 R1: V1-shaped outputs carry no adversarialCases — the merged
     // set below then relies entirely on the auto-generated v2 cases.
     const llmCases = isEvaluatorOutputV2(output) ? (output.adversarialCases ?? []) : [];
-    const v2Cases = verification.required.length > 0 ? [] : this.generateV2CasesFromArtificer(affectedTools, positiveCases, taskId, runId);
-    if (!Array.isArray(v2Cases)) {
-      this.emitEvent('v2_adversarial_cases_skipped', taskId, { runId, ...v2Cases });
-      this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Cases });
-      return { updatedOutput: null, skipReason: `template_derivation_failed:${v2Cases.reason}` };
+    // PRI-1326 remediation: the target-evidence matrix must NOT be skipped
+    // wholesale when declaration-required facts exist. Required facts change
+    // which Owner/system cases establish replay eligibility (positiveCases
+    // above already reflects that), but the evidence-semantics matrix is
+    // orthogonal evidence verification and integrates with whatever positive
+    // baseline the verification derivation produced. The existing designGate
+    // filtering below still governs which MODEL-authored cases may join.
+    let v2Cases: SystemAdversarialCase[] = [];
+    let v2CoverageUnavailable: readonly string[] = [];
+    const v2Derivation = this.generateV2CasesFromArtificer(affectedTools, positiveCases, verification.replayCases, taskId, runId);
+    if (!v2Derivation.ok) {
+      this.emitEvent('v2_adversarial_cases_skipped', taskId, {
+        runId,
+        reason: v2Derivation.reason,
+        nextAction: v2Derivation.nextAction,
+        replayContinuation: verification.counterfactuals.length > 0 ? 'declared_fact_counterfactuals_continue' : 'replay_aborted',
+      });
+      // Evidence-matrix construction and declared-fact replay eligibility are
+      // separate concerns. If no single Owner target can be constructed (for
+      // example a malformed or multi-file patch body), the executable approval
+      // counterfactuals and Owner baselines still run; the matrix itself is
+      // recorded unavailable and the final result remains fail-closed. Only
+      // when there is no independently executable declared-fact verification
+      // does template failure retain the legacy whole-replay abort.
+      if (verification.counterfactuals.length === 0) {
+        this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Derivation });
+        return { updatedOutput: null, skipReason: `template_derivation_failed:${v2Derivation.reason}` };
+      }
+      v2CoverageUnavailable = [`target_evidence_matrix_unverifiable:${v2Derivation.reason}`];
+    } else {
+      v2Cases = [...v2Derivation.cases];
+      if (v2Derivation.skippedDimensions.length > 0) {
+        this.emitEvent('v2_adversarial_cases_skipped', taskId, {
+          runId,
+          reason: 'target_evidence_probe_dimensions_undecidable',
+          dimensions: v2Derivation.skippedDimensions,
+          nextAction: 'owner_baseline_does_not_isolate_this_target_evidence_dimension; no static independent-write oracle was invented',
+        });
+      }
     }
     // PRI-741: host-name parity case — the rule must reach the same decision
     // under the REAL host tool name as under the author's vocabulary.
@@ -3221,13 +3272,27 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       rationale: 'System-restored Owner-labelled negative behavior example; expected decision comes from the validated BehaviorExamplePack.',
       ...(ownerCase.ruleContext !== undefined ? { ruleContext: ownerCase.ruleContext } : {}),
     }));
-    const mergedAdversarialCases: AdversarialCase[] = [
+    // PRI-1326 trust boundary: the merge is split into a SYSTEM batch and a
+    // MODEL batch. The system batch carries cases generated inside this
+    // runner (Owner-restored negatives, design-gate counterfactuals, the
+    // target-evidence matrix, the host-alias parity case) and is converted
+    // through the TRUSTED channel that honors the reserved
+    // actionTargetEvidence override. The model batch (LLM-authored
+    // adversarialCases, already validated by DefaultEvaluatorValidator) is
+    // converted through the STRICT channel — defense in depth: even if a
+    // future caller bypassed output validation, a model-authored case can
+    // never reach the sandbox carrying a provenance override or undeclared
+    // keys. The batches are contiguous in the merged ordering, so strict
+    // concatenation after per-batch conversion preserves the exact legacy
+    // case order.
+    const systemCases: SystemAdversarialCase[] = [
       ...ownerNegativeAdversarial,
       ...verification.counterfactuals.filter((entry) => !positiveCases.some((positive) => positive.caseId === entry.caseId)),
       ...v2Cases,
       ...(hostAliasCase !== null ? [hostAliasCase] : []),
-      ...llmCases.filter((entry) => verification.required.length === 0 || entry.ruleContext?.facts.designGate !== undefined),
     ];
+    const modelCases: AdversarialCase[] = llmCases.filter((entry) => verification.required.length === 0 || entry.ruleContext?.facts.designGate !== undefined);
+    const mergedAdversarialCases: SystemAdversarialCase[] = [...systemCases, ...modelCases];
 
     // (4) No adversarial cases (neither v2-generated nor LLM-supplied) →
     // nothing to replay. codeReview may still be present (passive review only).
@@ -3268,17 +3333,40 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       if (current !== undefined) seenCaseIds.add(current.caseId);
     }
 
-    // (5) Convert the merged adversarial cases to an all-negative GoldenTrace.
-    const conversion = adversarialCasesToGoldenTrace(mergedAdversarialCases);
-    if (!conversion.ok) {
+    // (5) Convert the merged adversarial cases to an all-negative GoldenTrace,
+    // per trust channel (see the boundary note above). Empty batches skip
+    // conversion — both converters require at least one case.
+    const systemBatch = mergedAdversarialCases.slice(0, systemCases.length);
+    const modelBatch = mergedAdversarialCases.slice(systemCases.length);
+    const convertBatch = (
+      batch: readonly SystemAdversarialCase[],
+      converter: typeof adversarialCasesToGoldenTrace,
+    ): { readonly ok: true; readonly cases: GoldenTrace['cases'] } | { readonly ok: false; readonly reason: string } => {
+      if (batch.length === 0) return { ok: true, cases: [] };
+      const result = converter(batch);
+      return result.ok ? { ok: true, cases: result.trace.cases } : { ok: false, reason: result.reason };
+    };
+    const systemConversion = convertBatch(systemBatch, systemAdversarialCasesToGoldenTrace);
+    if (!systemConversion.ok) {
+      // System-generated cases failing conversion is an internal contract
+      // drift — degrade loud with the system channel named in the reason.
+      this.emitEvent('adversarial_replay_skipped', taskId, {
+        runId,
+        reason: `system_adversarial_conversion_failed: ${systemConversion.reason}`,
+        nextAction: 'verify_system_case_generator_contract_alignment',
+      });
+      return { updatedOutput: null, skipReason: `system_adversarial_conversion_failed: ${systemConversion.reason}` };
+    }
+    const modelConversion = convertBatch(modelBatch, adversarialCasesToGoldenTrace);
+    if (!modelConversion.ok) {
       // Validator already accepted adversarialCases, so a conversion failure
       // here is a contract drift between validator and converter. Degrade loud.
       this.emitEvent('adversarial_replay_skipped', taskId, {
         runId,
-        reason: `adversarial_conversion_failed: ${conversion.reason}`,
+        reason: `adversarial_conversion_failed: ${modelConversion.reason}`,
         nextAction: 'verify_adversarial_case_validator_alignment',
       });
-      return { updatedOutput: null, skipReason: `adversarial_conversion_failed: ${conversion.reason}` };
+      return { updatedOutput: null, skipReason: `adversarial_conversion_failed: ${modelConversion.reason}` };
     }
 
     const mergedTrace: GoldenTrace = {
@@ -3286,7 +3374,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       sourceArtifactId: context.sourceArtificerArtifactId ?? undefined,
       version: 1,
       createdAt: new Date().toISOString(),
-      cases: [...positiveCases, ...conversion.trace.cases],
+      cases: [...positiveCases, ...systemConversion.cases, ...modelConversion.cases],
     };
 
     // PRI-634 PR-A (SPEC §16/§17): merged REAL trace case IDs must be unique
@@ -3380,7 +3468,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const contractExecuted = runtimeUnavailable ? 0 : verification.counterfactuals.length;
     const contractFailed = verification.counterfactuals.filter((entry) => failedIds.has(entry.caseId)).length;
     const adversarialResult: EvaluatorAdversarialResult = {
-      passed: accepted,
+      // A declared-fact replay may execute even when no single target can be
+      // constructed for the evidence matrix. Those probes must remain visible
+      // as unavailable coverage and cannot silently count as pass evidence.
+      passed: accepted && v2CoverageUnavailable.length === 0,
       failedCases,
       ...(gateResult.failure ? { failure: { layer: gateResult.failure.layer, reasonCode: gateResult.failure.reasonCode } } : {}),
       verificationCoverage: {
@@ -3388,7 +3479,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         executed: runtimeUnavailable ? 0 : mergedTrace.cases.length,
         passed: runtimeUnavailable ? 0 : mergedTrace.cases.length - gateResult.sandboxResult.failedCases.length,
         failed: runtimeUnavailable ? 0 : gateResult.sandboxResult.failedCases.length,
-        unavailable: runtimeUnavailable ? [...verification.unavailable, 'sandbox_execution_unavailable'] : verification.unavailable,
+        unavailable: runtimeUnavailable
+          ? [...verification.unavailable, ...v2CoverageUnavailable, 'sandbox_execution_unavailable']
+          : [...verification.unavailable, ...v2CoverageUnavailable],
         historicalCoverage: { executed: historyExecuted, passed: Math.max(0, historyExecuted - historyFailed), failed: historyFailed,
           unavailable: verification.historical.length - historyExecuted },
         contractCoverage: { required: verification.counterfactuals.length, executed: contractExecuted,
@@ -3593,9 +3686,15 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   private generateV2CasesFromArtificer(
     affectedTools: unknown,
     positiveCases: readonly GoldenTraceCase[],
+    baselineCases: readonly GoldenTraceCase[],
     taskId: string,
     runId: string,
-  ): AdversarialCase[] | {
+  ): {
+    readonly ok: true;
+    readonly cases: readonly SystemAdversarialCase[];
+    readonly skippedDimensions: readonly TargetEvidenceMatrixSkippedDimension[];
+  } | {
+    readonly ok: false;
     readonly reason: 'no_write_kind_positive_case_for_v2_adversarial_cases' | 'paired_positive_case_has_no_path_param';
     readonly nextAction: string;
   } {
@@ -3620,7 +3719,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         reason: 'no_tool_name_for_v2_adversarial_cases',
         nextAction: 'verify_artificer_emitted_affectedTools_or_positive_case_toolName',
       });
-      return [];
+      return { ok: true, cases: [], skippedDimensions: [] };
     }
 
     const canonicalKind = canonicalizeToolKind(toolName);
@@ -3638,7 +3737,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         toolName,
         canonicalKind,
       });
-      return [];
+      return { ok: true, cases: [], skippedDimensions: [] };
     }
     // Pair the action and target path from the SAME complete positive case.
     // Preserve trace order, but keep scanning past write cases without a path.
@@ -3646,13 +3745,31 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     for (const positiveCase of positiveCases) {
       if (canonicalizeToolKind(positiveCase.toolName) !== canonicalKind) continue;
       hasWritePositive = true;
-      const targetPath = resolveCasePathParam(positiveCase.params);
+      const fileHeaderPatchDeclared = this.hostSemanticContext?.tools.some((mapping) => mapping.rawToolName === positiveCase.toolName
+        && mapping.canonicalKind === 'write'
+        && mapping.writePayloadFormat === 'file-header-patch') === true;
+      const targetPath = resolveCaseTemplateTargetParam(positiveCase.params, fileHeaderPatchDeclared);
       if (targetPath === null) continue;
-      return [...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind })];
+      // PRI-1326: the two context-availability cases are joined by the
+      // target-evidence/call-identity degradation matrix. Universal evidence
+      // dimensions are generated directly; independent-outcome-confounded
+      // historical dimensions are generated only from Owner baseline pairs
+      // that isolate target attribution. Semantics only; no Owner business
+      // policy is invented here.
+      const matrix = generateTargetEvidenceAdversarialMatrix({ toolName: positiveCase.toolName, targetPath, canonicalKind }, baselineCases);
+      return {
+        ok: true,
+        cases: [
+          ...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
+          ...matrix.cases,
+        ],
+        skippedDimensions: matrix.skippedDimensions,
+      };
     }
     return {
+      ok: false,
       reason: hasWritePositive ? 'paired_positive_case_has_no_path_param' : 'no_write_kind_positive_case_for_v2_adversarial_cases',
-      nextAction: 'verify_artificer_emitted_complete_positive_write_kind_case_with_string_path_or_file_path',
+      nextAction: 'verify_artificer_emitted_complete_positive_write_case_with_path_file_path_or_single_file_header_patch_target',
     };
   }
 
