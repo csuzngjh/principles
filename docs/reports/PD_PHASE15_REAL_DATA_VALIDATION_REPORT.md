@@ -291,11 +291,11 @@ final Probe 和派生产物完成后，已按保留规则删除本次受控原�
 | Gate 5 Real Probe | `EXECUTED_WITH_REAL_RESULTS` | initial/final probe 均已执行；overall admission `BLOCKED` 是真实结果 |
 | Gate 6 Expectation Review | `EVALUATED_WITH_LIMITATIONS / NOT_GREEN` | Owner 裁决与 final binding 完成；只有 S07/S14 READY |
 
-Linear PRI-1328 当前为 `In Review`，未标 Done。PR #2861 已创建并更新为真实证据链报告；最后一次推送后 CI 仍有 pending 项，不能声称 merge gate 已绿。
+Linear PRI-1328 当前为 `In Review`，未标 Done。PR #2861 已创建并更新为真实证据链报告；CI/merge-gate 是会随新提交变化的 PR 外部状态，必须以 PR 页面当前检查为准，本报告不把任何 pending/red 状态描述为 green。
 
 ## 14. 剩余风险与下一步
 
-1. PR CI 与 Owner review 尚未完成；只有 Owner 能决定是否合并/关闭工单。
+1. PR CI 结果与 Owner review 属于外部验收状态；只有 Owner 能决定是否合并/关闭工单。
 2. schema baseline mismatch 仍存在；如需处置，必须走单独、明确批准的 Workspace 初始化/恢复流程。
 3. tool output preview-only 是当前 expectation-labeling 的主要数据质量限制；如需提升可分析性，应研究合规的完整工具输出采集，而不是回填历史数据。
 4. 后续行为研究需要 prospective capture 或可重建环境快照；历史样本不能支撑 behavior-branch 因果判断。
