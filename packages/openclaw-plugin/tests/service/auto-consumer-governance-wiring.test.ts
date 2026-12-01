@@ -20,6 +20,7 @@ import {
 // PRI-624: the wiring moved to the shared host-runtime module (one
 // implementation for OpenClaw auto-consumer + Companion workspace worker);
 // these tests now exercise the shared seam directly.
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 import {
   createEvaluatorRepairDeps,
   createRolloutGovernanceDeps,
@@ -46,6 +47,7 @@ async function seedProvableSourceEvaluator(): Promise<void> {
 
 beforeEach(async () => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-wiring-'));
+  primeOpenclawTestDatabases(workspaceDir);
   stateManager = new RuntimeStateManager({ workspaceDir });
   await stateManager.initialize();
 });

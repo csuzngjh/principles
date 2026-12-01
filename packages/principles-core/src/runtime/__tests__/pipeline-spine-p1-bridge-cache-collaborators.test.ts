@@ -87,6 +87,7 @@ import {
   createPainSignalBridge,
   disposePainSignalBridgesForWorkspace,
 } from '../pain-signal-runtime-factory.js';
+import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { computeEffectivePdConfig } from '../config/pd-config-effective.js';
 import { getDefaultPdConfig } from '../config/pd-config-defaults.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
@@ -216,6 +217,9 @@ async function withWorkspace(run: (workspaceDir: string) => Promise<void>): Prom
   const root = mkdtempSync(join(tmpdir(), 'pri-1291-cache-identity-'));
   const workspaceDir = join(root, 'workspace');
   mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+  const stateManager = new RuntimeStateManager({ workspaceDir });
+  await stateManager.initialize();
+  await stateManager.close();
   try {
     await run(workspaceDir);
   } finally {

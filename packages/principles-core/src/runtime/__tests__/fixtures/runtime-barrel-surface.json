@@ -1,6 +1,6 @@
 {
   "barrel": "src/runtime/index.ts",
-  "count": 2082,
+  "count": 2081,
   "names": [
     "ADAPTIVE_DELIVERY_RECORD_ENUMS",
     "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1908,7 +1908,6 @@
     "measureSharedDirectiveBlockChars",
     "mergeDecisions",
     "mergePITaskMetadata",
-    "migrateLegacyGfiSchema",
     "mintObservationKey",
     "missingTrajectoryRetentionIndexes",
     "nextBackoffUntil",

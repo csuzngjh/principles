@@ -488,7 +488,7 @@ describe('pre-existing counterexamples', () => {
     db.close();
     const report = run(dir);
     expect(report.coverage.trajectory.status).toBe('unavailable');
-    expect(report.coverage.trajectory.reasons).toContain('trajectory_schema_incomplete');
+    expect(report.coverage.trajectory.reasons).toContain('trajectory_db_unavailable');
   });
 
   it('does not pretend a session-level principle set proves run-level agreement', () => {

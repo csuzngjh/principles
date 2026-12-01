@@ -158,20 +158,17 @@ describe('CR-03 admission document: append-only history', () => {
 });
 
 describe('CR-03 sqlite candidate store: admission_json round-trip + migration', () => {
-  function legacyDb(): { connection: SqliteConnection; dir: string } {
+  function currentDb(): { connection: SqliteConnection; dir: string } {
     const dir = tmpWorkspace();
-    fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
-    const db = new Database(path.join(dir, '.pd', 'state.db'));
-    // Pre-CR-03 principle_candidates WITHOUT admission_json (legacy shape).
-    db.exec('CREATE TABLE principle_candidates (candidate_id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, task_id TEXT NOT NULL, source_run_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, confidence REAL, source_recommendation_json TEXT, idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT \'pending\', created_at TEXT NOT NULL, consumed_at TEXT, recommendation_kind TEXT NOT NULL DEFAULT \'principle\', trigger_pattern TEXT, action TEXT, abstracted_principle TEXT)');
-    db.prepare("INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, confidence, source_recommendation_json, idempotency_key, status, created_at, recommendation_kind) VALUES ('c-1','a-1','t-1','r-1','T','D',0.9,'{}','k-1','pending','2026-10-14T00:00:00Z','principle')").run();
-    db.close();
     const connection = new SqliteConnection(dir);
+    const db = connection.getDb();
+    db.pragma('foreign_keys = OFF');
+    db.prepare("INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, confidence, source_recommendation_json, idempotency_key, status, created_at, recommendation_kind) VALUES ('c-1','a-1','t-1','r-1','T','D',0.9,'{}','k-1','pending','2026-10-14T00:00:00Z','principle')").run();
     return { connection, dir };
   }
 
   it('migrates a legacy database (admission_json column added) and round-trips a document', async () => {
-    const { connection, dir } = legacyDb();
+    const { connection, dir } = currentDb();
     try {
       const store = new SqliteCandidateStore(connection);
       const before = await store.getAdmissionDocument('c-1');
@@ -193,7 +190,7 @@ describe('CR-03 sqlite candidate store: admission_json round-trip + migration', 
   });
 
   it('updateAdmissionProcessing only touches the processing domain', async () => {
-    const { connection } = legacyDb();
+    const { connection } = currentDb();
     try {
       const store = new SqliteCandidateStore(connection);
       await store.appendAdmissionEvaluation('c-1', makeEvaluation());
@@ -208,7 +205,7 @@ describe('CR-03 sqlite candidate store: admission_json round-trip + migration', 
   });
 
   it('refuses unknown candidates loudly', async () => {
-    const { connection } = legacyDb();
+    const { connection } = currentDb();
     try {
       const store = new SqliteCandidateStore(connection);
       const result = await store.appendAdmissionEvaluation('missing', makeEvaluation());

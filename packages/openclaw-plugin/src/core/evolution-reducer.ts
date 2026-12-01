@@ -411,7 +411,7 @@ export class EvolutionReducerImpl implements EvolutionReducer {
         // Failures are not fatal — compilation is single-attempt here since the
         // legacy worker heartbeat backfill (the former retry owner) retired in PRI-737.
         if (evaluability !== 'manual_only' && this.stateDir) {
-          const trajectory = TrajectoryRegistry.get(this.workspaceDir);
+          const trajectory = TrajectoryRegistry.get(this.workspaceDir, { bootstrapIfMissing: false });
           const compiler = new PrincipleCompiler(this.stateDir, trajectory);
           try {
             const result = compiler.compileOne(principleId);

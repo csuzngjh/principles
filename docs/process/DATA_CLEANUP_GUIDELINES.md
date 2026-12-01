@@ -4,6 +4,8 @@
 > 动机: 2026-08-21/08-22 连续两次清理事故——一次误删唯一已 promote 的 live rulecode
 > 全套证据链（approvals 11→3、activations 32→7、activation_control_states 15→1），
 > 一次在停机窗口造成 40 个任务 failed。本守则是这两次教训的制度化。
+>
+> Clean-Slate 边界: `AGENTS.md` §2A 允许删除仓库中的旧兼容代码与旧 schema 路径，但不放宽本守则；活跃 Owner 治理证据仍不得物理删除。Owner 明确备份并手工重建工作区是环境重置，不是 AI 可代行的数据清理授权。
 
 ## 一、治理资产保护清单（永不物理删除）
 

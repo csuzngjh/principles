@@ -23,7 +23,7 @@ export async function handleTaskList(opts: TaskListOptions): Promise<void> {
   // Pass through resolveWorkspaceDir to honor its consistency warning when
   // --workspace disagrees with workspace.default in .pd/config.yaml.
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -93,7 +93,7 @@ export async function handleTaskList(opts: TaskListOptions): Promise<void> {
         count: 0,
         workspace: workspaceDir,
         reason,
-        nextAction: 'Check workspace path and database accessibility. The workspace may need bootstrap (run "pd runtime internalization integrity-repair --confirm") or the workspace dir may be wrong.',
+        nextAction: `Check workspace path and database accessibility. If this workspace has not been initialized, run "pd runtime init --confirm --workspace "${workspaceDir}""; otherwise the workspace dir may be wrong.`,
       }, null, 2));
     } else {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
@@ -113,7 +113,7 @@ interface TaskShowOptions {
 
 export async function handleTaskShow(opts: TaskShowOptions): Promise<void> {
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   await stateManager.initialize();
 
   try {

@@ -3,7 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runEntry } from './helpers/hook-runner.js';
-import { cleanupTempDirs, fixturePayload, makeGovernance, makeHome, makeProjectDir, makeTrajectory } from './helpers/workbench.js';
+import { cleanupTempDirs, fixturePayload, makeGovernance, makeHome, makeProjectDir, makeStateDb, makeTrajectory } from './helpers/workbench.js';
 
 afterAll(cleanupTempDirs);
 
@@ -17,6 +17,7 @@ function setup(auto = true, host = true) {
   config.features.workbuddy_live_keyword_pain = { enabled: auto, category: 'quiet' };
   fs.writeFileSync(configPath, JSON.stringify(config));
   makeTrajectory(workspace);
+  makeStateDb(workspace);
   const payload = fixturePayload('user-prompt-submit.json', {
     cwd: makeProjectDir(home, 'keyword'),
     prompt: '这是错的，应该先确认用户要求',

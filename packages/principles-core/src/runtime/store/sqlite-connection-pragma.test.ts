@@ -111,33 +111,15 @@ describe('PRI-140: readonly connection constraints', () => {
     }
   });
 
-  it('bootstraps .pd directory and state.db on a fresh path for readonly access', () => {
-    // Readonly fix: readonly connections on fresh paths now bootstrap the DB
-    // (create .pd dir + state.db via a temporary writable connection) instead of
-    // throwing. This prevents pd-console GET routes from failing on fresh workspaces.
+  it('refuses a missing state.db for readonly access without creating files', () => {
     const freshPath = freshDir('readonly-fresh');
     const pdDir = path.join(freshPath, '.pd');
 
     expect(fs.existsSync(pdDir)).toBe(false);
 
     const readonlyConn = new SqliteConnection({ workspaceDir: freshPath, readonly: true });
-    const db = readonlyConn.getDb(); // bootstraps then reopens readonly
-
-    // Bootstrap creates .pd dir and state.db
-    expect(fs.existsSync(pdDir)).toBe(true);
-
-    // Schema is initialized (tasks table exists)
-    const tables = db.prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'",
-    ).all();
-    expect(tables.length).toBe(1);
-
-    // Readonly: writes should throw
-    expect(() => {
-      db.exec("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('x','y','z','a','b')");
-    }).toThrow();
-
-    readonlyConn.close();
+    expect(() => readonlyConn.getDb()).toThrow(/state\.db does not exist/);
+    expect(fs.existsSync(pdDir)).toBe(false);
   });
 });
 
@@ -227,7 +209,10 @@ describe('PRI-140: getPragmaReport()', () => {
   });
 });
 
-function tryGetPragmaError(conn: SqliteConnection): PDRuntimeError | undefined {
+function tryGetPragmaError(conn: SqliteConnection, dir: string): PDRuntimeError | undefined {
+  for (const suffix of ['state.db', 'state.db-wal', 'state.db-shm']) {
+    fs.rmSync(path.join(dir, '.pd', suffix), { force: true });
+  }
   try {
     conn.getDb();
   } catch (err) {
@@ -256,7 +241,7 @@ describe('PRI-140: verification readback failure', () => {
     try {
       const conn = new SqliteConnection(dir);
       expect(() => conn.getDb()).toThrow(PDRuntimeError);
-      const err = tryGetPragmaError(conn);
+      const err = tryGetPragmaError(conn, dir);
       expect(err?.message).toContain('Failed to enable foreign keys');
     } finally {
       Database.prototype.pragma = origPragma;
@@ -278,7 +263,7 @@ describe('PRI-140: verification readback failure', () => {
     try {
       const conn = new SqliteConnection(dir);
       expect(() => conn.getDb()).toThrow(PDRuntimeError);
-      const err = tryGetPragmaError(conn);
+      const err = tryGetPragmaError(conn, dir);
       expect(err?.message).toContain('got: memory');
     } finally {
       Database.prototype.pragma = origPragma;

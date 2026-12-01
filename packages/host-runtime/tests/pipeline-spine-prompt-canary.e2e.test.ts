@@ -41,6 +41,7 @@ import {
 import {
   PiAiRuntimeAdapter,
   RuntimeStateManager,
+  applyTrajectorySchemaBase,
   SqliteConnection,
   SqliteContextAssembler,
   SqliteHistoryQuery,
@@ -383,7 +384,11 @@ beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-canary-prompt-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  applyTrajectorySchemaBase(trajectory);
   trajectory.close();
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   startRunInputs = [];
   writeConfig();
   grantCodexConsent();

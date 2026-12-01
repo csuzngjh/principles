@@ -21,6 +21,7 @@ import {
 import { setInjectedPrincipleIds, clearSession } from '../../src/core/session-tracker.js';
 import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 const registry = createStepRegistry();
 
@@ -212,6 +213,7 @@ registry.then(/principle_applications 没有新增任何 self_reported 行/, () 
 beforeEach(() => {
   clearPrincipleApplicationLedgerCache();
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-selfreport-bdd-'));
+  primeOpenclawTestDatabases(workspaceDir);
   readerConn = new SqliteConnection({ workspaceDir, readonly: true });
   rendered = '';
   captureWarnings = [];

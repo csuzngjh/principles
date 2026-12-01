@@ -405,10 +405,10 @@ describe('T12 — multi-channel / multi-revision subject folding', () => {
     await handleOwnerDecisionViewRoute({ req: request(), res, workspaceDir, featureFlags: enableFlag(true), now: () => AS_OF, subPath: '/prin-b/owner-decision-view' });
     expect(res.statusCode).toBe(200);
     const data = JSON.parse(res.body).data;
-    const appsRead = data.sourceReads.find((read: { source: string }) => read.source === 'principle_applications');
-    expect(appsRead?.status).toBe('unavailable');
-    // Counts are unknown, never a confident zero.
-    expect(data.evidenceSummary.value.observation.deterministicEffects.status).toBe('unknown');
+    const stateRead = data.sourceReads.find((read: { source: string }) => read.source === 'state.db');
+    expect(stateRead?.status).toBe('unavailable');
+    expect(stateRead?.reason).toContain('state.db schema baseline is incompatible');
+    // Counts are unknown because the whole incompatible state.db is unavailable.
     expect(data.sourceReadStatus).toBe('partial');
   });
 });

@@ -567,7 +567,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   // still reported as bounded worker evidence (rc-9). ──
   let targetEvidenceReconcile: TargetEvidenceReconcileReport | undefined;
   try {
-    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
     try {
       targetEvidenceReconcile = await reconcileWaitingTargetEvidenceTasks({
         stateManager: handle.stateManager,

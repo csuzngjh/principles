@@ -173,7 +173,7 @@ export async function runPainFloodSimulation(opts: PainFloodSimulationRunnerOpti
     await fs.promises.mkdir(pdDir, { recursive: true });
     await fs.promises.mkdir(stateDir, { recursive: true });
 
-    stateManager = new RuntimeStateManager({ workspaceDir });
+    stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir });
     await stateManager.initialize();
 
     // Create shared infrastructure

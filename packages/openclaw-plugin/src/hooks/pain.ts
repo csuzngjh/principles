@@ -233,7 +233,7 @@ export async function emitPainDetectedEvent(
       const errorMessage = err instanceof Error ? err.message : String(err);
       let deadLetterInserted = false;
       try {
-        const dlConnection = new SqliteConnection({ workspaceDir: wctx.workspaceDir });
+        const dlConnection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: wctx.workspaceDir });
         try {
           const dlStore = new SqliteDeadLetterStore(dlConnection);
           const insertResult = dlStore.insertDeadLetter({ painId: painData.painId, painData });

@@ -174,7 +174,7 @@ describe('ReceiptsConsoleModel.getEvidenceAudit (SPEC §13.8 four queries)', () 
     const model = new ReceiptsConsoleModel(workspaceDir);
     const result = await model.getEvidenceAudit({ type: 'principle', principleId: 'princ-A' });
     expect(result.status).toBe('degraded');
-    expect(result.reason).toContain('evidence_schema_not_initialized');
+    expect(result.reason).toContain('state.db schema baseline is incompatible');
     expect(result.nextAction).toBeTruthy();
   });
 
@@ -209,8 +209,17 @@ describe('ReceiptsConsoleModel.getEvidenceAudit (SPEC §13.8 four queries)', () 
   it('degrades the Console audit when persisted reference digests are malformed', async () => {
     seedChain();
     const db = conn.getDb();
-    db.prepare('DROP TRIGGER IF EXISTS intervention_evidence_records_no_update').run();
-    db.prepare(`UPDATE intervention_evidence_records SET content_ref_json = ? WHERE content_ref_json IS NOT NULL`)
+    db.prepare(`INSERT INTO intervention_evidence_records (
+      evidence_id, scope_id, source_kind, observation_key, source_locator, record_kind,
+      principle_id, activation_id, delivery_key, episode_key, effect_key, correction_of, correction_reason,
+      occurred_at, recorded_at, native_refs_json, content_ref_json, activation_ref_json, payload_json,
+      record_digest, content_redacted_at
+    )
+    SELECT evidence_id || '-malformed-ref', scope_id, source_kind, observation_key || '-malformed-ref', source_locator || '-malformed-ref', record_kind,
+      principle_id, activation_id, delivery_key, episode_key, effect_key, correction_of, correction_reason,
+      occurred_at, recorded_at, native_refs_json, ?, activation_ref_json, payload_json,
+      record_digest || '-malformed-ref', content_redacted_at
+    FROM intervention_evidence_records WHERE content_ref_json IS NOT NULL LIMIT 1`)
       .run(JSON.stringify({ principleId: 'princ-A', resolution: 'resolved', payloadDigest: 'sha256:fake' }));
     conn.close();
     conn = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });

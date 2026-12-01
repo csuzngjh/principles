@@ -243,13 +243,9 @@ describe("approve precheck vs durable write (P1 race window)", () => {
       conn.getDb().exec("DROP TABLE principle_candidates");
     };
 
-    const result = await decide(approvalId);
+    await expect(decide(approvalId)).rejects.toThrow("state.db schema baseline is incompatible");
 
     expect(precheckResults[0]?.ok).toBe(true);
-    expect(result).toMatchObject({ ok: false, error: "precheck_stale" });
-    if (result.ok === false && result.error === "precheck_stale") {
-      expect(result.reason).toContain("precheck_freshness_unreadable");
-    }
     expect(approvalStatus(approvalId)).toBe("pending");
   });
 });

@@ -254,7 +254,7 @@ export class PainToPrincipleService {
       // ── Async mode: create task as pending, return immediately ──
       if (this.opts.asyncMode) {
         const observabilityWarnings: string[] = [];
-        const stateManager = new RuntimeStateManager({ workspaceDir: this.opts.workspaceDir });
+        const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: this.opts.workspaceDir });
         try {
           await stateManager.initialize();
           await persistPendingPainSignal(stateManager, painData, this.opts.workspaceDir);

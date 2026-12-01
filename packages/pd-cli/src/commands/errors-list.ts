@@ -346,7 +346,7 @@ export async function handleErrorsList(opts: ErrorsListOptions): Promise<void> {
     sinceMs = Date.now() - opts.since * 3600 * 1000;
   }
 
-  const connection = new SqliteConnection({ workspaceDir, readonly: true });
+  const connection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir, readonly: true });
   try {
     const taskStore = new SqliteTaskStore(connection);
     const tasks = await taskStore.listFailedTasks({

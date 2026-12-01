@@ -395,7 +395,7 @@ describe('Examiner v0.10.1 — activation schema degradation (§6.4)', () => {
       const read = await model.getActivations();
       expect(read.status).toBe('degraded');
       expect(read.activations).toEqual([]);
-      expect(read.reason).toContain('activation table not found');
+      expect(read.reason).toContain('state.db schema baseline is incompatible');
       expect(typeof read.nextAction).toBe('string');
     } finally {
       model.dispose();

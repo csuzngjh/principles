@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from './runtime/trajectory-schema.js';
 import {
   nextSessionTurnOrdinal,
   resolveTrajectoryDbPath,
@@ -22,17 +23,7 @@ function seedTrajectoryDb(): string {
   fs.mkdirSync(stateDir, { recursive: true });
   const dbPath = path.join(stateDir, 'trajectory.db');
   const db = new Database(dbPath);
-  db.exec(`
-    CREATE TABLE user_turns (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL,
-      turn_index INTEGER NOT NULL,
-      raw_text TEXT,
-      correction_detected INTEGER DEFAULT 0,
-      created_at TEXT
-    );
-    CREATE INDEX idx_user_turns_session_id ON user_turns(session_id);
-  `);
+  applyTrajectorySchemaBase(db);
   db.close();
   return dbPath;
 }

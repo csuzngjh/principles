@@ -101,7 +101,7 @@ describe('prompt activation authority shared read', () => {
     expect(await revalidateAdaptivePrinciple(workspaceDir, expected, new AbortController().signal)).toBe(false);
   });
 
-  it('keeps missing approvals schema unknown and fails revalidation closed', async () => {
+  it('treats missing approvals schema as an incompatible baseline and fails revalidation closed', async () => {
     const workspaceDir = tempWorkspace();
     await seedOwnerApprovedPrompt(workspaceDir);
     const expected = (await readPromptActivationCandidates({ workspaceDir, includeAuthority: true })).principles[0]!;
@@ -110,8 +110,8 @@ describe('prompt activation authority shared read', () => {
     connection.close();
 
     const result = await readPromptActivationCandidates({ workspaceDir, includeAuthority: true });
-    expect(result.principles[0]?.authority).toBeUndefined();
-    expect(result.warnings.some((warning) => warning.includes('prompt_activation_authority_unavailable'))).toBe(true);
+    expect(result.principles).toEqual([]);
+    expect(result.warnings.some((warning) => warning.includes('activation_db_unreadable') && warning.includes('schema baseline is incompatible'))).toBe(true);
     expect(await revalidateAdaptivePrinciple(workspaceDir, expected, new AbortController().signal)).toBe(false);
   });
 });

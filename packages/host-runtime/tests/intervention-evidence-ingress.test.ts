@@ -61,6 +61,7 @@ function seedActivation(workspace: string, activationId: string): void {
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-iev-ingress-'));
   conn = new SqliteConnection(workspaceDir);
+  conn.getDb();
 });
 
 afterEach(() => {

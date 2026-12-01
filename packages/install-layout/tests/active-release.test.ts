@@ -77,7 +77,7 @@ describe('readActiveReleaseRecord — errno classification (P2-2)', () => {
     expect(verdict.reason).toBe('active_record_absent');
   });
 
-  it('classifies a dangling symlink as absent (ENOENT at read time)', () => {
+  it.skipIf(process.platform === 'win32')('classifies a dangling symlink as absent (ENOENT at read time)', () => {
     const dir = tmpDir();
     const link = path.join(dir, 'active.json');
     fs.symlinkSync(path.join(dir, 'gone.json'), link);

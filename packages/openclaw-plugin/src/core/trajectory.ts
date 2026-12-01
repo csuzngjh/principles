@@ -8,7 +8,7 @@ import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
-import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion, ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
+import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
   CorrectionSampleReviewStatus,
@@ -29,9 +29,6 @@ import type {
   TrajectorySessionInput,
   TaskKind,
   TaskPriority,
-  EvolutionTaskRecord,
-  EvolutionEventRecord,
-  EvolutionTaskFilters,
   AssistantTurnRecord,
   CorrectionSampleRecord,
   TrajectoryExportResult,
@@ -58,9 +55,6 @@ export type {
   TaskPriority,
   EvolutionTaskInput,
   EvolutionEventInput,
-  EvolutionTaskRecord,
-  EvolutionEventRecord,
-  EvolutionTaskFilters,
   AssistantTurnRecord,
   CorrectionSampleRecord,
   TrajectoryExportResult,
@@ -157,7 +151,7 @@ function isPainEventRow(value: unknown): value is PainEventRow {
  * (v_daily_metrics) are applied by migrateSchema() in
  * TrajectoryDatabase.initSchema. The schema_version row is NOT written here:
  * core `convergeTrajectorySchemaVersion` is its only writer (PRI-1135), reached
- * through migrateLegacyGfiSchema inside applyTrajectorySchemaBase.
+ * through convergeTrajectorySchemaVersion inside applyTrajectorySchemaBase.
  *
  * Idempotent: all CREATE statements use IF NOT EXISTS; column migrations
  * swallow duplicate-column errors.
@@ -193,6 +187,7 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
   fs.mkdirSync(blobDir, { recursive: true });
   fs.mkdirSync(exportDir, { recursive: true });
 
+  assertExistingTrajectoryBaseline(dbPath);
   const db = new Database(dbPath);
   try {
     db.pragma('journal_mode = WAL');
@@ -203,13 +198,23 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
     // PRI-1135: the version-row write has ONE owner. Both plugin entry points
     // delegate to the core convergence function instead of duplicating the
     // INSERT/UPDATE logic (the raw host-runtime open paths reach it through
-    // migrateLegacyGfiSchema, i.e. already inside applyTrajectorySchema above;
+    // convergeTrajectorySchemaVersion, i.e. already inside applyTrajectorySchema above;
     // this explicit call is idempotent and keeps the contract visible at the
     // entry point).
     convergeTrajectorySchemaVersion(db);
     return result;
   } finally {
     db.close();
+  }
+}
+
+function assertExistingTrajectoryBaseline(dbPath: string): void {
+  if (!fs.existsSync(dbPath)) return;
+  const probe = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    convergeTrajectorySchemaVersion(probe);
+  } finally {
+    try { probe.close(); } catch { /* best-effort */ }
   }
 }
 
@@ -354,6 +359,10 @@ export class TrajectoryDatabase {
     fs.mkdirSync(this.blobDir, { recursive: true });
     fs.mkdirSync(this.exportDir, { recursive: true });
 
+    if (!fs.existsSync(this.dbPath) && opts.bootstrapIfMissing === false) {
+      throw new Error(`trajectory.db does not exist at ${this.dbPath}; this runtime entry point will not create it implicitly; nextAction=run pd runtime init --confirm --workspace <dir>`);
+    }
+    assertExistingTrajectoryBaseline(this.dbPath);
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
@@ -523,7 +532,7 @@ export class TrajectoryDatabase {
     // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
     // (@principles/core/runtime/trajectory-schema) and covers the turn_id
     // column, its index, and the environment_snapshots table.
-    ensureForwardEvidenceSchema(this.db);
+    convergeTrajectorySchemaVersion(this.db);
   }
 
   recordPainEvent(input: TrajectoryPainEventInput): number {
@@ -661,195 +670,6 @@ export class TrajectoryDatabase {
   // (PRI-770): the evolution worker that called them was retired in PRI-737
   // and these writers had zero production callers. The evolution tables are no
   // longer created; readers below still serve historical workspaces.
-
-  /**
-   * PRI-770: fresh workspaces no longer create the evolution tables (the
-   * writer path was retired with the evolution worker in PRI-737), while
-   * historical workspaces keep theirs. Readers degrade to empty results on a
-   * missing table instead of throwing — the same contract as the SDK readers'
-   * "DB does not exist → empty array" behaviour. This is an expected,
-   * observable state for new workspaces, not a silent failure.
-   */
-  private evolutionTableMissing(table: 'evolution_tasks' | 'evolution_events'): boolean {
-    const row = this.db.prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`
-    ).get(table) as { name?: unknown } | undefined;
-    return !row || typeof row.name !== 'string';
-  }
-
-  /**
-   * List evolution tasks with optional filtering.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  listEvolutionTasks(filters: EvolutionTaskFilters = {}): EvolutionTaskRecord[] {
-    if (this.evolutionTableMissing('evolution_tasks')) return [];
-    const conditions: string[] = [];
-    const values: unknown[] = [];
-
-    if (filters.status) {
-      conditions.push('status = ?');
-      values.push(filters.status);
-    }
-    if (filters.dateFrom) {
-      conditions.push('created_at >= ?');
-      values.push(filters.dateFrom);
-    }
-    if (filters.dateTo) {
-      conditions.push('created_at <= ?');
-      values.push(filters.dateTo);
-    }
-
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limit = filters.limit ?? 50;
-    const offset = filters.offset ?? 0;
-
-    const rows = this.db.prepare(`
-      SELECT id, task_id, trace_id, source, reason, score, status,
-             enqueued_at, started_at, completed_at, resolution, created_at, updated_at,
-             task_kind, priority, retry_count, max_retries, last_error, result_ref
-      FROM evolution_tasks
-      ${whereClause}
-      ORDER BY created_at DESC
-      LIMIT ? OFFSET ?
-    `).all(...values, limit, offset) as Record<string, unknown>[];
-
-     
-    return rows.map((row) => ({
-      id: Number(row.id),
-      taskId: String(row.task_id),
-      traceId: String(row.trace_id),
-      source: String(row.source),
-      reason: row.reason ? String(row.reason) : null,
-      score: Number(row.score ?? 0),
-      status: String(row.status),
-      enqueuedAt: row.enqueued_at ? String(row.enqueued_at) : null,
-      startedAt: row.started_at ? String(row.started_at) : null,
-      completedAt: row.completed_at ? String(row.completed_at) : null,
-      resolution: row.resolution ? String(row.resolution) : null,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-      taskKind: row.task_kind ? (row.task_kind as TaskKind) : null,
-      priority: row.priority ? (row.priority as TaskPriority) : null,
-      retryCount: row.retry_count != null ? Number(row.retry_count) : null,
-      maxRetries: row.max_retries != null ? Number(row.max_retries) : null,
-      lastError: row.last_error ? String(row.last_error) : null,
-      resultRef: row.result_ref ? String(row.result_ref) : null,
-    }));
-  }
-
-  /**
-   * List evolution events for a trace or globally.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  listEvolutionEvents(traceId?: string, filters: { limit?: number; offset?: number } = {}): EvolutionEventRecord[] {
-    if (this.evolutionTableMissing('evolution_events')) return [];
-    const limit = filters.limit ?? 100;
-    const offset = filters.offset ?? 0;
-
-     
-     
-    let rows: Record<string, unknown>[];
-    if (traceId) {
-      rows = this.db.prepare(`
-        SELECT id, trace_id, task_id, stage, level, message, summary, metadata_json, created_at
-        FROM evolution_events
-        WHERE trace_id = ?
-        ORDER BY created_at ASC
-        LIMIT ? OFFSET ?
-      `).all(traceId, limit, offset) as Record<string, unknown>[];
-    } else {
-      rows = this.db.prepare(`
-        SELECT id, trace_id, task_id, stage, level, message, summary, metadata_json, created_at
-        FROM evolution_events
-        ORDER BY created_at DESC
-        LIMIT ? OFFSET ?
-      `).all(limit, offset) as Record<string, unknown>[];
-    }
-
-    return rows.map((row) => ({
-      id: Number(row.id),
-      traceId: String(row.trace_id),
-      taskId: row.task_id ? String(row.task_id) : null,
-      stage: String(row.stage),
-      level: String(row.level ?? 'info'),
-      message: String(row.message),
-      summary: row.summary ? String(row.summary) : null,
-      metadata: JSON.parse(String(row.metadata_json ?? '{}')),
-      createdAt: String(row.created_at),
-    }));
-  }
-
-  /**
-   * Get evolution task by trace ID.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-     
-  getEvolutionTaskByTraceId(traceId: string): EvolutionTaskRecord | null {
-    if (this.evolutionTableMissing('evolution_tasks')) return null;
-    const row = this.db.prepare(`
-      SELECT id, task_id, trace_id, source, reason, score, status,
-             enqueued_at, started_at, completed_at, resolution, created_at, updated_at,
-             task_kind, priority, retry_count, max_retries, last_error, result_ref
-      FROM evolution_tasks
-      WHERE trace_id = ?
-      LIMIT 1
-    `).get(traceId) as Record<string, unknown> | undefined;
-
-    if (!row) return null;
-
-    return {
-      id: Number(row.id),
-      taskId: String(row.task_id),
-      traceId: String(row.trace_id),
-      source: String(row.source),
-      reason: row.reason ? String(row.reason) : null,
-      score: Number(row.score ?? 0),
-      status: String(row.status),
-      enqueuedAt: row.enqueued_at ? String(row.enqueued_at) : null,
-      startedAt: row.started_at ? String(row.started_at) : null,
-      completedAt: row.completed_at ? String(row.completed_at) : null,
-      resolution: row.resolution ? String(row.resolution) : null,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-      taskKind: row.task_kind ? (row.task_kind as TaskKind) : null,
-      priority: row.priority ? (row.priority as TaskPriority) : null,
-      retryCount: row.retry_count != null ? Number(row.retry_count) : null,
-      maxRetries: row.max_retries != null ? Number(row.max_retries) : null,
-      lastError: row.last_error ? String(row.last_error) : null,
-      resultRef: row.result_ref ? String(row.result_ref) : null,
-    };
-  }
-
-  /**
-   * Get evolution task statistics.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  getEvolutionStats(): { total: number; pending: number; inProgress: number; completed: number; failed: number } {
-    if (this.evolutionTableMissing('evolution_tasks')) {
-      return { total: 0, pending: 0, inProgress: 0, completed: 0, failed: 0 };
-    }
-    const rows = this.db.prepare(`
-      SELECT status, COUNT(*) as count FROM evolution_tasks GROUP BY status
-    `).all() as { status: string; count: number }[];
-
-    const stats = { total: 0, pending: 0, inProgress: 0, completed: 0, failed: 0 };
-    for (const row of rows) {
-      stats.total += row.count;
-      if (row.status === 'pending') stats.pending = row.count;
-      else if (row.status === 'in_progress') stats.inProgress = row.count;
-      else if (row.status === 'completed') stats.completed = row.count;
-      else if (row.status === 'failed') stats.failed = row.count;
-    }
-    return stats;
-  }
 
   /**
    * List recent sessions from the trajectory database.

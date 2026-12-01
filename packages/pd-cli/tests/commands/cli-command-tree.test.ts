@@ -116,19 +116,6 @@ describe('CLI command tree structure', () => {
     expect(output).toContain('--json');
   });
 
-  it('legacy cleanup subcommand has --dry-run, --apply, --json (pd legacy cleanup --help)', () => {
-    const output = runPdHelp(['legacy', 'cleanup', '--help']);
-    expect(output).toContain('--dry-run');
-    expect(output).toContain('--apply');
-    expect(output).toContain('--json');
-    expect(output).toContain('--workspace');
-  });
-
-  it('legacy cleanup description mentions V1 Artificer artifacts', () => {
-    const output = runPdHelp(['legacy', 'cleanup', '--help']);
-    expect(output).toContain('V1 Artificer');
-  });
-
   // cli-7-test-wiring (PR #1358 known gap 补齐): retry 是 INV-03 的核心 Owner
   // 出边,command-tree 注册必须有 wiring 证明,不能只靠 handler 测试。
   it('internalization retry command exists under runtime internalization (pd runtime internalization retry --help)', () => {

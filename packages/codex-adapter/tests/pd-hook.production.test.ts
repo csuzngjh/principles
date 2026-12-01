@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 import { getDefaultPdConfig, SqliteActivationStateStore, SqliteApprovalQueueStore, SqliteConnection, summarizeRuleCodeShadowEvents } from '@principles/core/runtime';
 import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../principles-core/tests/bdd/support/repo-root.js';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
 const dirs: string[] = [];
 function workspace(enabled = true): string {
@@ -25,6 +26,7 @@ function invoke(payload: unknown) {
 }
 function base(root: string) { return { session_id: 'codex-session-523', turn_id: 'codex-turn-523', transcript_path: null, cwd: root, model: 'gpt-5.6', permission_mode: 'default' }; }
 async function artifact(root: string, input: { id: string; kind: 'principle' | 'rule'; principleId: string; ruleId?: string; content: object; channel: 'prompt' | 'code_tool_hook'; action: 'prompt_activate' | 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate'; target: string }) {
+  initializeCodexRuntimeBaseline(root);
   const connection = new SqliteConnection(root);
   try {
     const now = new Date().toISOString();
@@ -33,15 +35,7 @@ async function artifact(root: string, input: { id: string; kind: 'principle' | '
   } finally { connection.close(); }
 }
 function trajectory(root: string): void {
-  fs.mkdirSync(path.join(root, '.state'), { recursive: true });
-  const db = new Database(path.join(root, '.state', 'trajectory.db'));
-  db.exec(`
-    CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL);
-    CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
-    CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
-  `);
-  db.close();
+  initializeCodexRuntimeBaseline(root);
 }
 function readRuleHostEvaluated(root: string): { ts: string; type: string; category: string; sessionId: string | undefined; data: Record<string, unknown> }[] {
   const logsDir = path.join(root, '.state', 'logs');

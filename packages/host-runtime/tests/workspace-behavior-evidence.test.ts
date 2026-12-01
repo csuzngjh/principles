@@ -325,39 +325,6 @@ describe('PRI-1308 ordering and verified-backfill characterization', () => {
     expect(afterUpgradeHistory.calls[0]?.outcome).toBe('failure');
   });
 
-  it('freezes the legacy verified-writer project_dir migration gap that makes the scoped reader fail', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ordering-legacy-'));
-    dirs.push(root);
-    fs.mkdirSync(path.join(root, '.state'));
-    const db = new Database(path.join(root, '.state', 'trajectory.db'));
-    db.exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    db.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)');
-    db.close();
-
-    const results = recordVerifiedToolOutcomes({
-      workspaceDir: root,
-      sessionId: 's-order',
-      hostKind: 'codex',
-      outcomes: [{ toolUseId: 'call-legacy-verified', toolName: 'Bash', exitCode: 1 }],
-    });
-    expect(results).toEqual([{ status: 'inserted', id: expect.any(Number) }]);
-
-    const inspection = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
-    const columns = (inspection.prepare('PRAGMA table_info(tool_calls)').all() as Record<string, unknown>[]).map((column) => column.name);
-    inspection.close();
-    expect(columns).toContain('tool_use_id');
-    expect(columns).toContain('host_kind');
-    expect(columns).not.toContain('project_dir');
-
-    expect(() => readWorkspaceRuleContextRowsBefore(root, {
-      sessionId: 's-order',
-      projectDir: path.resolve(root),
-      beforeCreatedAt: '2026-03-05T10:05:00.000Z',
-      excludeToolUseId: 'current-call',
-      limit: 100,
-    })).toThrow(/project_dir/);
-  });
-
   it('does not manufacture causal-order or repeated-failure facts from row id and created_at', () => {
     const { root, projectDir } = setupOrderingWorkspace();
     const db = new Database(path.join(root, '.state', 'trajectory.db'));

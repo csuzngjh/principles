@@ -114,12 +114,12 @@ describe('PRI-102: Production canary fixture gate', () => {
   });
 
   describe('canary healthy/degraded判定', () => {
-    it('empty workspace with initialized DB has schema conformance issues (candidates table missing)', async () => {
+    it('empty workspace with initialized DB is schema conformant', async () => {
       await fixture.init();
 
       const model = new SchemaConformanceReadModel({ workspaceDir: fixture.workspaceDir });
       const result = model.check();
-      expect(result.overallStatus).not.toBe('ok');
+      expect(result.overallStatus).toBe('ok');
     });
 
     it('workspace with only runtime tasks (no candidates) is degraded due to missing candidate/ledger tables', async () => {

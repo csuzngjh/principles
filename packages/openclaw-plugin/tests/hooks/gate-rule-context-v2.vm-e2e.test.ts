@@ -34,6 +34,7 @@ import { buildRuleContextIfEnabled, handleSharedRuleHostResult } from '../../src
 import type { PluginHookBeforeToolCallEvent, PluginHookToolContext } from '../../src/openclaw-sdk.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Mocks (non-RuleHost only; the rule engine runs real VM) ────────────────
 
@@ -103,6 +104,7 @@ let sqliteConn: SqliteConnection;
 
 function setupTempWorkspace(enableV2Flag: boolean): void {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-ctx-v2-vm-'));
+  primeOpenclawTestDatabases(tempWorkspaceDir);
   const configDir = path.join(tempWorkspaceDir, '.pd');
   fs.mkdirSync(configDir, { recursive: true });
 

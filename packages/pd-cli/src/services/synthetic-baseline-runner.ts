@@ -58,7 +58,7 @@ export async function runSyntheticBaseline(opts: SyntheticBaselineRunnerOptions)
     await fs.promises.mkdir(pdDir, { recursive: true });
     await fs.promises.mkdir(stateDir, { recursive: true });
 
-    stateManager = new RuntimeStateManager({ workspaceDir });
+    stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir });
     await stateManager.initialize();
 
     if (failAfterStage === 'before_pain_intake') {
@@ -328,6 +328,7 @@ export async function runSyntheticBaseline(opts: SyntheticBaselineRunnerOptions)
     const { readModel: queueReadModel, close: queueClose } = await createInternalizationQueueReadModel({
       workspaceDir,
       readonly: true,
+      bootstrapIfMissing: false,
     });
     try {
       const queueSnapshot = await queueReadModel.getSnapshot();

@@ -18,6 +18,7 @@ import {
 import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../principles-core/tests/bdd/support/repo-root.js';
 import { runHookExecutable, type HookRunResult } from './helpers/pd-hook-runner.js';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
 /**
  * Codex Governance Closure Slice D (PRI-625): owner-loop BDD steps for SPEC
@@ -34,13 +35,6 @@ const FORK_ROLLOUT = '01a048af-336d-7211-b423-eafa97450ea3';
 const TURN_1 = '01a048ae-b344-7eb2-804b-a2fa34302fb3';
 const TOOL_USE_ID = 'exec-db1bff81-f42e-45f8-91ce-e87480fa15d9';
 const CORRECTION = '不要自作主张,这是错的,我说过修改前先调查已有实现';
-
-const BASELINE_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-];
 
 const dirs: string[] = [];
 
@@ -64,9 +58,7 @@ function makeWorkspace(): Workspace {
   process.env.PD_OWNER_LOOP_TEST_KEY = 'test-key';
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   writeGrantedCodexConsent(root);
-  const trajectory = new Database(path.join(root, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) trajectory.prepare(statement).run();
-  trajectory.close();
+  initializeCodexRuntimeBaseline(root);
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-owner-loop-home-'));
   dirs.push(codexHome);
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');
@@ -243,8 +235,11 @@ registry.then('no host-injected context, hidden reasoning marker, or transcript 
   // privacy scan covers it whenever it exists.
   if (fs.existsSync(path.join(ws.root, '.pd', 'state.db'))) {
     const state = stateDbOf(ws.root);
-    blobs.push(state.prepare('SELECT reason, text FROM pain_events').all() as unknown[]);
-    state.close();
+    try {
+      if (state.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pain_events'").get()) {
+        blobs.push(state.prepare('SELECT reason, text FROM pain_events').all() as unknown[]);
+      }
+    } finally { state.close(); }
   }
   db.close();
   const forbidden = ['<host-injected context removed>', 'base_instructions', 'environments.environment_context', ws.codexHome, ws.transcriptPath];

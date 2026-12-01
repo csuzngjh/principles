@@ -1,7 +1,23 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { WorkspaceContext } from '../src/core/workspace-context.js';
+
+/** Test-only initialized-workspace fixture: production plugin paths stay fail-closed. */
+export function primeOpenclawTestDatabases(workspaceDir: string): void {
+    const state = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+    state.getDb();
+    state.close();
+    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+    const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+        applyTrajectorySchemaBase(trajectory, { views: true });
+    } finally {
+        trajectory.close();
+    }
+}
 
 /**
  * Creates a WorkspaceContext for testing purposes.

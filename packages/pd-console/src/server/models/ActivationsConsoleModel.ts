@@ -688,6 +688,16 @@ export class ActivationsConsoleModel {
         promptInjectionRoute,
         enforcement,
       };
+    } catch (err) {
+      const message = errorMessage(err);
+      return {
+        activations: [],
+        status: 'degraded',
+        reason: `activation read failed: ${message}`,
+        nextAction: 'Run pd runtime diagnostics to check workspace .pd/state.db readability',
+        reasonCode: 'activation_read_failed',
+        enforcement,
+      };
     } finally {
       try { conn.close(); } catch { /* best-effort */ }
     }

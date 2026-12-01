@@ -8,6 +8,7 @@
  *  - rate limiting must not consume an attempt,
  *  - TTL / MAX_ATTEMPTS bound the candidate with no Pain and no task.
  */
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,7 +82,8 @@ beforeEach(() => {
   });
   if (!consent.ok) throw new Error(`Codex test consent setup failed: ${consent.reason}`);
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
+  for (const statement of BASELINE_DDL.filter((entry) => entry.includes('governance_observations'))) sqlite.prepare(statement).run();
   sqlite.close();
   const config = getDefaultPdConfig();
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {
@@ -92,6 +94,9 @@ beforeEach(() => {
   // B-class automatic submissions need the workspace flag (fail-closed default).
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   process.env.PENDING_REVIEW_KEY = 'test-key';
 });

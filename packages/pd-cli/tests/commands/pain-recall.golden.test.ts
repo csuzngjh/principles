@@ -30,6 +30,19 @@ const CHILD_DEADLINE_HINT = '45s replay deadline';
 
 const GOLDEN_ROOT = path.join(process.cwd(), 'tests', 'commands', '__golden__');
 
+/** Clean-Slate contract: fixture workspaces carrying pre-baseline SQLite bytes
+ * must now fail closed. They remain valuable as immutable negative fixtures —
+ * the replay proves refusal without mutation — but their pre-migration stdout
+ * can no longer be the success oracle. */
+const CLEAN_SLATE_FAIL_CLOSED_CASES = new Set([
+  'default-limit-truncation',
+  'no-matches',
+  'ok-full',
+  'pain-not-found',
+  'partial',
+]);
+
+
 interface GoldenCase {
   name: string;
   argvRecorded: string[];
@@ -103,9 +116,18 @@ describe('pd pain recall: golden equivalence (pre-migration outputs, migrated CL
     async (_name, golden) => {
       const entry = manifest.cases[golden.name];
       expect(entry, `manifest entry for ${golden.name}`).toBeDefined();
-      const { stdout, exitCode, timedOut, workspaceIntact } = await replayGoldenCase(golden.name);
+      const { stdout, stderr, exitCode, timedOut, workspaceIntact } = await replayGoldenCase(golden.name);
       expect(timedOut, `${golden.name}: CLI replay child killed at the ${CHILD_DEADLINE_HINT}`).toBe(false);
       expect(workspaceIntact, `${golden.name}: replay mutated the materialized workspace (files or directories)`).toBe(true);
+
+      if (CLEAN_SLATE_FAIL_CLOSED_CASES.has(golden.name)) {
+        expect(exitCode, `${golden.name}: pre-baseline workspace must be refused`).not.toBe(0);
+        const degraded = JSON.parse(stdout) as { status?: string; sources?: { stateDb?: string; trajectoryDb?: string } };
+        expect(degraded.status).toBe('source_unreadable');
+        expect(degraded.sources?.stateDb).toBe('unreadable');
+        expect(degraded.sources?.trajectoryDb).toBe('unreadable');
+        return;
+      }
 
       if (stdout !== golden.stdout) {
         let i = 0;

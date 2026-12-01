@@ -68,7 +68,7 @@ export class InternalizationIntegrityRemediation {
    * inverse of `resolveStateDbPath`, so the resolved file does not change.
    */
   private openWriteConnection(): SqliteConnection {
-    return new SqliteConnection({ workspaceDir: workspaceDirFromStateDbPath(this.dbPath) });
+    return new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: workspaceDirFromStateDbPath(this.dbPath) });
   }
 
   repair(params: { dryRun: boolean }): RemediationResult {

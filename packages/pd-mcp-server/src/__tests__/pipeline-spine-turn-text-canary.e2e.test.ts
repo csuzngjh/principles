@@ -36,6 +36,7 @@ import {
   type SubmitRecheckCall,
 } from '../server.js';
 import { assembleSubmitCapability } from '../submit-assembly.js';
+import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import {
   PiAiRuntimeAdapter,
   PrincipleTreeLedgerAdapter,
@@ -116,8 +117,7 @@ async function makeWorkspace(): Promise<string> {
   await mkdir(join(workspaceDir, '.pd'), { recursive: true });
   await mkdir(join(workspaceDir, '.state'), { recursive: true });
   await writeFile(join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
-  // the governance store requires the trajectory database to exist
-  await writeFile(join(workspaceDir, '.state', 'trajectory.db'), '');
+  await bootstrapTestWorkspaceDatabases(workspaceDir);
   process.env[ENV_KEY] = 'test-key';
   return workspaceDir;
 }

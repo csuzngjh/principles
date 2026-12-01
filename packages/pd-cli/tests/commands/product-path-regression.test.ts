@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { SqliteConnection } from '@principles/core/runtime';
 
 // Resolve __dirname in ESM
 const __filename = fileURLToPath(import.meta.url);
@@ -43,6 +44,9 @@ ui:
     mode: simple
 `;
     fs.writeFileSync(path.join(pdDir, 'config.yaml'), configContent.trim(), 'utf8');
+    const state = new SqliteConnection(tmpDir);
+    state.getDb();
+    state.close();
 
     // Resolve CLI binary path relative to this file to be workspace-independent
     const cliBin = path.resolve(__dirname, '../../dist/index.js');

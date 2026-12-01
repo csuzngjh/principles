@@ -1,8 +1,10 @@
 # 版本与兼容性架构（Versioning & Compatibility Architecture）
 
 > **状态**: Active
-> **最后更新**: 2026-05-15
+> **最后更新**: 2026-11-30
 > **关联**: `PD_ARCHITECTURE_OVERVIEW.md` §6.5, `DATA_ARCHITECTURE.md`, `GLOSSARY.md`
+>
+> **Clean-Slate 例外边界**: 在 `AGENTS.md` §2A 生效的无外部存量用户期，Owner 明确批准的 Clean-Slate 变更可以直接替换 schema、CLI、配置或安装布局并删除旧路径；仅对这些已批准变更，本文的长期兼容、deprecation 与迁移承诺暂停适用。该例外不削弱已发布 npm 产物仍要求的兼容门禁，也不授权删除活跃 Owner 治理证据。
 
 本文档定义 PD 系统的版本管理、Schema 演化、数据迁移、API/CLI 兼容性、Deprecation 流程。
 

@@ -26,6 +26,7 @@ vi.mock('../../src/resolve-workspace.js', () => ({
 import { handlePainRecall, parsePainRecallLimit } from '../../src/commands/pain-recall.js';
 import { resolveWorkspaceDir } from '../../src/resolve-workspace.js';
 import { recallPains, PAIN_RECALL_SCHEMA_VERSION } from '@principles/core/runtime/pain-recall';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 
 // ── Fixture builders ─────────────────────────────────────────────────────────
 
@@ -115,12 +116,7 @@ function writeTrajectory(dir: string, pains: PainRow[]): void {
   const stateDir = path.join(dir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
   const db = new Database(path.join(stateDir, 'trajectory.db'));
-  db.prepare(`CREATE TABLE pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT,
-      severity TEXT, origin TEXT, confidence REAL, text TEXT,
-      canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL
-    )`).run();
+  applyTrajectorySchemaBase(db);
   const insert = db.prepare(`INSERT INTO pain_events
       (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
     VALUES ('s1', ?, ?, ?, 'moderate', 'system_infer', NULL, ?, ?, ?, ?, ?)`);

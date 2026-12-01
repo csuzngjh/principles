@@ -162,7 +162,7 @@ export async function runCanaryChecks(workspaceDir: string): Promise<CanaryOutpu
     (async (): Promise<CanaryCheck> => {
       try {
         const enabledChannels = new Set(pdFlags.enabledChannels);
-        const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true, enabledChannels });
+        const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true, bootstrapIfMissing: false, enabledChannels });
         try {
           const snapshot: InternalizationQueueSnapshot = await readModel.getSnapshot();
           const hasBlocked = snapshot.blockedSummary.count > 0;

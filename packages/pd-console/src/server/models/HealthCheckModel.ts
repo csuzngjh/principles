@@ -322,7 +322,7 @@ export class HealthCheckModel {
 
   private async getRuntime(): Promise<RuntimeStateManager> {
     if (!this.runtime) {
-      this.runtime = new RuntimeStateManager({ workspaceDir: this.workspaceDir });
+      this.runtime = new RuntimeStateManager({ workspaceDir: this.workspaceDir, bootstrapIfMissing: false });
       await this.runtime.initialize();
     }
     return this.runtime;

@@ -1,4 +1,0 @@
-
-> create-principles-disciple@1.156.2 build
-> tsc
-

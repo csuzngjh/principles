@@ -24,7 +24,7 @@ import {
   readOpenClawWorkerLiveness,
   runOpenClawWorkspaceWorkerCycle,
 } from '../../src/openclaw-worker.js';
-import { createDiagnosticianTaskId, createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, createDiagnosticianTaskId, createRuntimeStateHandle, getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
 import { AGENT_TOOL_NAMES, HIGH_RISK_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, READ_ONLY_TOOL_NAMES } from '../../src/constants/tools.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 import { SystemLogger } from '../../src/core/system-logger.js';
@@ -87,6 +87,17 @@ function ownership(value: WorkspaceBackgroundOwnership): () => WorkspaceBackgrou
   return () => value;
 }
 
+/** Test-only initialized-workspace fixture: production worker paths stay fail-closed. */
+function primeWorkspaceDatabases(): void {
+  const state = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  state.getDb();
+  state.close();
+  fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+  const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  applyTrajectorySchemaBase(trajectory, { views: true });
+  trajectory.close();
+}
+
 describe('runOpenClawWorkspaceWorkerCycle — ownership gate', () => {
   it('refuses a legacy-owned workspace (manual invocation cannot create a double consumer)', async () => {
     const result = await runOpenClawWorkspaceWorkerCycle({ workspaceDir, logger, ownership: ownership(LEGACY) });
@@ -106,6 +117,10 @@ describe('runOpenClawWorkspaceWorkerCycle — ownership gate', () => {
 });
 
 describe('runOpenClawWorkspaceWorkerCycle — real bounded cycle', () => {
+  beforeEach(() => {
+    primeWorkspaceDatabases();
+  });
+
   it('completes an empty cycle truthfully: mode ready, ran=false, no fabricated progress', async () => {
     const result = await runOpenClawWorkspaceWorkerCycle({ workspaceDir, logger, ownership: ownership(SERVICE_HOST_OWNED) });
     expect(result.mode).toBe('ready');
@@ -331,6 +346,10 @@ describe('worker ports pin the OpenClaw host facts (PRI-1278 sole-driver guard)'
 });
 
 describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execution', () => {
+  beforeEach(() => {
+    primeWorkspaceDatabases();
+  });
+
   const countGovernanceObservations = (): number => {
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {

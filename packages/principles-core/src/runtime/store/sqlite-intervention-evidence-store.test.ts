@@ -85,9 +85,6 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 describe('SqliteInterventionEvidenceStore', () => {
   const tmpRoot = path.join(os.tmpdir(), `pd-iev-${process.pid}-${Date.now()}`);
@@ -731,7 +728,7 @@ describe('SqliteInterventionEvidenceStore', () => {
     }
   });
 
-  it('upgrades a legacy evidence table and restores both immutability triggers atomically', () => {
+  it('rejects a drifted legacy evidence table instead of upgrading it', () => {
     store.appendObservationBatch(normalized(deliveryBatch()));
     const db = conn.getDb();
     db.prepare('DROP TRIGGER intervention_evidence_records_no_update').run();
@@ -739,11 +736,7 @@ describe('SqliteInterventionEvidenceStore', () => {
     db.prepare('ALTER TABLE intervention_evidence_records DROP COLUMN content_redacted_at').run();
     conn.close();
     conn = new SqliteConnection(workspaceDir);
-    store = new SqliteInterventionEvidenceStore(conn);
-    const columns = conn.getDb().prepare('PRAGMA table_info(intervention_evidence_records)').all();
-    expect(columns.some((column) => isRecord(column) && Object.hasOwn(column, 'name') && column.name === 'content_redacted_at')).toBe(true);
-    expect(() => conn.getDb().prepare('DELETE FROM intervention_evidence_records').run()).toThrow(/immutable/);
-    expect(() => conn.getDb().prepare(`UPDATE intervention_evidence_records SET principle_id = 'X'`).run()).toThrow(/immutable/);
+    expect(() => conn.getDb()).toThrow(/baseline is incompatible/);
   });
 
   it('reports unavailable (never bootstraps) on a pre-evidence database read via readonly connection', () => {
@@ -761,13 +754,7 @@ describe('SqliteInterventionEvidenceStore', () => {
     writer.close();
 
     const readonlyConn = new SqliteConnection({ workspaceDir: oldWorkspace, readonly: true, bootstrapIfMissing: false });
-    const readonlyStore = new SqliteInterventionEvidenceStore(readonlyConn);
-    const read = readonlyStore.readAuditRelations({ type: 'principle', principleId: 'T-01' });
-    expect(read.available).toBe(false);
-    if (read.available) return;
-    expect(read.reason).toBe('evidence_schema_not_initialized');
-    expect(read.nextAction).toBeTruthy();
-    readonlyConn.close();
+    expect(() => readonlyConn.getDb()).toThrow(/baseline is incompatible/);
   });
 
   it('fails loud on a corrupted payload row instead of silently skipping it', () => {
@@ -838,7 +825,7 @@ describe('SqliteConnection busyTimeoutMs', () => {
     expect(() => new SqliteConnection({ workspaceDir, busyTimeoutMs: 1.5 })).toThrow(/non-negative integer/);
   });
 
-  it('migrates a pre-workbuddy capability-declarations CHECK on reopen, preserving rows and accepting workbuddy', () => {
+  it('rejects a pre-workbuddy capability-declarations CHECK on reopen', () => {
     // Simulate a workspace created before the third host: rebuild the table
     // with the old `host_kind IN ('openclaw','codex')` CHECK and one codex
     // declaration, then reopen — the guarded migration must widen the CHECK
@@ -865,24 +852,6 @@ describe('SqliteConnection busyTimeoutMs', () => {
     seed.close();
 
     const migrated = new SqliteConnection(oldWs);
-    const store2 = new SqliteInterventionEvidenceStore(migrated);
-    const workbuddy = normalized({
-      evidenceScopeId: 'scope-wb-mig',
-      sourceKind: 'workbuddy_pd_hook_event_log',
-      adapterVersion: 'workbuddy-adapter@test',
-      recordedAt: '2026-10-12T08:00:00Z',
-      capabilityDeclarations: [
-        { hostKind: 'workbuddy', capability: 'agent_context_delivery', status: 'supported', adapterVersion: 'workbuddy-adapter@test', channel: 'pd-hook', maxConfirmation: 'submitted', note: 'P04 probe verified' },
-      ],
-      observations: [],
-    });
-    const appended = store2.appendObservationBatch(workbuddy);
-    expect(appended.ok, appended.ok ? undefined : appended.reason).toBe(true);
-    const rows = migrated.getDb().prepare(
-      "SELECT host_kind, capability FROM intervention_capability_declarations ORDER BY host_kind",
-    ).all() as { host_kind: string; capability: string }[];
-    expect(rows).toContainEqual({ host_kind: 'codex', capability: 'agent_context_delivery' });
-    expect(rows).toContainEqual({ host_kind: 'workbuddy', capability: 'agent_context_delivery' });
-    migrated.close();
+    expect(() => migrated.getDb()).toThrow(/baseline is incompatible/);
   });
 });

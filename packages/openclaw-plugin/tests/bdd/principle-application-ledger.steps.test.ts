@@ -25,6 +25,7 @@ import {
 import { clearPrincipleReceiptMetadataCache } from '../../src/core/principle-receipt-metadata.js';
 import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 const registry = createStepRegistry();
 vi.mock('../../src/core/session-tracker.js', () => ({
@@ -226,6 +227,7 @@ registry.then(/principle_applications 表没有新增任何行/, () => {
 beforeEach(() => {
   clearPrincipleApplicationLedgerCache();
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-bdd-'));
+  primeOpenclawTestDatabases(workspaceDir);
   readerConn = new SqliteConnection({ workspaceDir, readonly: true });
 });
 

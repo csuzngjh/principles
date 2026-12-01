@@ -883,7 +883,7 @@ export async function createDiagnosticianRunnerBundle(
   options: CreateDiagnosticianRunnerBundleOptions,
 ): Promise<DiagnosticianRunnerBundle> {
   const ownsStateManager = options.stateManager === undefined;
-  const stateManager = options.stateManager ?? new RuntimeStateManager({ workspaceDir: options.workspaceDir });
+  const stateManager = options.stateManager ?? new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: options.workspaceDir });
   if (workspaceIdentityForComparison(stateManager.workspaceDir) !== workspaceIdentityForComparison(options.workspaceDir)) {
     throw new Error(
       `[PainSignalRuntimeFactory] workspace mismatch: bundle workspaceDir '${options.workspaceDir}' `
@@ -1049,7 +1049,7 @@ async function constructBridge(
     reuseRecommendation: CandidateIntakeServiceOptions['reuseRecommendation'];
   },
 ): Promise<PainSignalBridge> {
-  const stateManager = new RuntimeStateManager({ workspaceDir: opts.workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: opts.workspaceDir });
   await stateManager.initialize();
   // Ownership rule: constructBridge owns this manager until PainSignalBridge
   // construction succeeds. Any adapter/bundle/bridge constructor failure closes
@@ -1190,7 +1190,7 @@ async function createDisabledBridge(
     return borrowBridge(cached, registerBorrow);
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir: opts.workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: opts.workspaceDir });
   await stateManager.initialize();
 
   const intakeService = new CandidateIntakeService({

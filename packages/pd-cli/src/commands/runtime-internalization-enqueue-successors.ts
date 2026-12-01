@@ -377,7 +377,7 @@ export async function handleRuntimeInternalizationEnqueueSuccessors(opts: Enqueu
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir, readonly: isDryRun });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir, readonly: isDryRun });
 
   try {
     try {

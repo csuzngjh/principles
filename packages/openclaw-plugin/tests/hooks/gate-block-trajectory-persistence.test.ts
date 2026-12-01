@@ -36,6 +36,7 @@ import type { PluginLogger } from '../../src/openclaw-sdk.js';
 import { persistGateBlock, recordGateBlockAndReturn } from '../../src/hooks/gate-block-helper.js';
 import { accountSharedDeny, handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { trackBlock } from '../../src/core/session-tracker.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // Session tracker is partially mocked so the block_track_failed degradation
 // branch is reachable; everything else (session listing) stays real.
@@ -56,6 +57,7 @@ const tmpDirs: string[] = [];
 
 function makeWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pri569-'));
+  primeOpenclawTestDatabases(dir);
   tmpDirs.push(dir);
   return dir;
 }
@@ -294,6 +296,7 @@ describe('PRI-569 gate-block trajectory persistence', () => {
 
   it('T3: unmounted collector warns with reasonCode and still blocks + records event log', () => {
     const dir = makeWorkspace();
+    fs.rmSync(path.join(dir, '.state', 'trajectory.db'), { force: true });
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir: dir });
     vi.spyOn(wctx, 'trajectory', 'get').mockReturnValue(undefined as unknown as TrajectoryDatabase);
     const logger = makeLogger();

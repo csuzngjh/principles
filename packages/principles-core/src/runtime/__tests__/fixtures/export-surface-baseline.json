@@ -3,7 +3,6 @@
   "generatedBy": "node scripts/check-core-export-surface.mjs --write",
   "subpaths": [
     ".",
-    "./evolution-store",
     "./host",
     "./principle-tree-ledger",
     "./prompt-builder",
@@ -228,20 +227,6 @@
       ]
     },
     {
-      "entry": "./evolution-store",
-      "source": "src/evolution-store.ts",
-      "count": 7,
-      "symbols": [
-        "EvolutionTaskFilters",
-        "EvolutionTaskRecord",
-        "TaskKind",
-        "TaskPriority",
-        "TrajectoryDbUnavailableError",
-        "getEvolutionTask",
-        "listEvolutionTasks"
-      ]
-    },
-    {
       "entry": "./host",
       "source": "src/host/index.ts",
       "count": 30,
@@ -431,7 +416,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 2082,
+      "count": 2081,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2339,7 +2324,6 @@
         "measureSharedDirectiveBlockChars",
         "mergeDecisions",
         "mergePITaskMetadata",
-        "migrateLegacyGfiSchema",
         "mintObservationKey",
         "missingTrajectoryRetentionIndexes",
         "nextBackoffUntil",
@@ -2883,7 +2867,7 @@
     {
       "entry": "./runtime/trajectory-schema",
       "source": "src/runtime/trajectory-schema.ts",
-      "count": 10,
+      "count": 8,
       "symbols": [
         "TRAJECTORY_REQUIRED_COLUMNS",
         "TRAJECTORY_SCHEMA_VERSION",
@@ -2892,8 +2876,6 @@
         "TrajectorySchemaApplyResult",
         "applyTrajectorySchemaBase",
         "convergeTrajectorySchemaVersion",
-        "ensureForwardEvidenceSchema",
-        "migrateLegacyGfiSchema",
         "recordEnvironmentSnapshot"
       ]
     },

@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { InternalizationChainIntegrityReadModel, extractPIMetadata } from '../internalization-chain-integrity-read-model.js';
 import { InternalizationIntegrityRemediation } from '../internalization-integrity-remediation.js';
+import { SqliteConnection } from '../store/sqlite-connection.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS principle_candidates (
@@ -76,9 +77,11 @@ CREATE TABLE IF NOT EXISTS activations (
 `;
 
 function setupDb(dbPath: string): void {
-  const db = new Database(dbPath);
-  db.exec(SCHEMA);
-  db.close();
+  const workspaceDir = path.dirname(path.dirname(dbPath));
+  const connection = new SqliteConnection({ workspaceDir });
+  const baseline = connection.getDb();
+  baseline.exec(SCHEMA);
+  connection.close();
 }
 
 describe('Chain Integrity Attack Tests (PRI-209)', () => {
@@ -98,16 +101,17 @@ describe('Chain Integrity Attack Tests (PRI-209)', () => {
 
   function insertCandidate(opts: { candidateId: string; taskId: string; sourceRunId: string; status?: string; recommendationKind?: string }): void {
     const db = new Database(dbPath);
+    db.pragma('foreign_keys = OFF');
     db.prepare(
-      `INSERT OR REPLACE INTO principle_candidates (candidate_id, task_id, source_run_id, status, recommendation_kind) VALUES (?, ?, ?, ?, ?)`,
-    ).run(opts.candidateId, opts.taskId, opts.sourceRunId, opts.status ?? 'consumed', opts.recommendationKind ?? 'principle');
+      `INSERT OR REPLACE INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at, consumed_at, recommendation_kind) VALUES (?, ?, ?, ?, 't', 'd', ?, ?, ?, ?, ?)`,
+    ).run(opts.candidateId, `artifact-${opts.candidateId}`, opts.taskId, opts.sourceRunId, `idem-${opts.candidateId}`, opts.status ?? 'consumed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', opts.recommendationKind ?? 'principle');
     // F10-2: Insert a matching run so source_run_id → runs.run_id FK is valid.
     // Without this, the new F10-2 integrity check reports a false positive
     // dangling reference. These tests focus on dreamer/artifact lineage, not
     // source_run_id integrity.
     db.prepare(
-      `INSERT OR REPLACE INTO runs (run_id, task_id, execution_status) VALUES (?, ?, ?)`,
-    ).run(opts.sourceRunId, opts.taskId, 'succeeded');
+      `INSERT OR REPLACE INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES (?, ?, 'test', ?, ?, ?, ?)`,
+    ).run(opts.sourceRunId, opts.taskId, 'succeeded', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
     db.close();
   }
 
@@ -117,34 +121,38 @@ describe('Chain Integrity Attack Tests (PRI-209)', () => {
     attemptCount?: number; leaseOwner?: string; leaseExpiresAt?: string;
   }): void {
     const db = new Database(dbPath);
+    db.pragma('foreign_keys = OFF');
     db.prepare(
-      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, result_ref, diagnostic_json, lease_owner, lease_expires_at)
-       VALUES (?, ?, ?, ?, 3, ?, ?, ?, ?)`,
-    ).run(opts.taskId, opts.taskKind, opts.status, opts.attemptCount ?? 1, opts.resultRef ?? null, opts.diagnosticJson ?? null, opts.leaseOwner ?? null, opts.leaseExpiresAt ?? null);
+      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, result_ref, diagnostic_json, lease_owner, lease_expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 3, ?, ?, ?, ?)`,
+    ).run(opts.taskId, opts.taskKind, opts.status, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', opts.attemptCount ?? 1, opts.resultRef ?? null, opts.diagnosticJson ?? null, opts.leaseOwner ?? null, opts.leaseExpiresAt ?? null);
     db.close();
   }
 
   function insertRun(opts: { runId: string; taskId: string; executionStatus: string }): void {
     const db = new Database(dbPath);
+    db.pragma('foreign_keys = OFF');
     db.prepare(
-      `INSERT OR REPLACE INTO runs (run_id, task_id, execution_status) VALUES (?, ?, ?)`,
-    ).run(opts.runId, opts.taskId, opts.executionStatus);
+      `INSERT OR REPLACE INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES (?, ?, 'test', ?, ?, ?, ?)`,
+    ).run(opts.runId, opts.taskId, opts.executionStatus, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
     db.close();
   }
 
-  function insertPIArtifact(opts: { artifactId: string; sourceTaskId: string; artifactKind: string; contentJson?: string }): void {
+  function insertPIArtifact(opts: { artifactId: string; sourceTaskId: string; artifactKind: string; contentJson?: string; revisionEpoch?: number }): void {
     const db = new Database(dbPath);
+    db.pragma('foreign_keys = OFF');
     db.prepare(
-      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, source_task_id, artifact_kind, content_json) VALUES (?, ?, ?, ?)`,
-    ).run(opts.artifactId, opts.sourceTaskId, opts.artifactKind, opts.contentJson ?? '{}');
+      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, source_task_id, artifact_kind, content_json, created_at, updated_at, revision_epoch) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(opts.artifactId, opts.sourceTaskId, opts.artifactKind, opts.contentJson ?? '{}', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', opts.revisionEpoch ?? 0);
     db.close();
   }
 
   function _insertArtifact(opts: { artifactId: string; taskId: string; artifactKind: string; runId?: string; contentJson?: string }): void {
     const db = new Database(dbPath);
+    db.pragma('foreign_keys = OFF');
     db.prepare(
-      `INSERT OR REPLACE INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json) VALUES (?, ?, ?, ?, ?)`,
-    ).run(opts.artifactId, opts.runId ?? 'run-default', opts.taskId, opts.artifactKind, opts.contentJson ?? '{}');
+      `INSERT OR REPLACE INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(opts.artifactId, opts.runId ?? 'run-default', opts.taskId, opts.artifactKind, opts.contentJson ?? '{}', '2026-01-01T00:00:00.000Z');
     db.close();
   }
 
@@ -291,7 +299,7 @@ describe('Chain Integrity Attack Tests (PRI-209)', () => {
     insertTask({ taskId: 'dreamer-dup', taskKind: 'dreamer', status: 'succeeded' });
     insertRun({ runId: 'run-dup', taskId: 'dreamer-dup', executionStatus: 'succeeded' });
     insertPIArtifact({ artifactId: 'pi-dup-1', sourceTaskId: 'dreamer-dup', artifactKind: 'principle' });
-    insertPIArtifact({ artifactId: 'pi-dup-2', sourceTaskId: 'dreamer-dup', artifactKind: 'principle' });
+    insertPIArtifact({ artifactId: 'pi-dup-2', sourceTaskId: 'dreamer-dup', artifactKind: 'principle', revisionEpoch: 1 });
 
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir: tmpDir });
     const result = model.check();

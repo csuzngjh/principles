@@ -199,7 +199,7 @@ describe('CLI full flow', () => {
     expect(result.source).toBe('defaults');
   });
 
-  it('pd runtime activation list --json on fresh workspace returns empty list and bootstraps .pd/', async () => {
+  it('pd runtime activation list --json on fresh workspace refuses without bootstrapping .pd/state.db', async () => {
     const workspace = makeWorkspace();
     const { stdout, exitCode } = await runPd([
       'runtime',
@@ -209,17 +209,9 @@ describe('CLI full flow', () => {
       workspace,
       '--json',
     ]);
-    expect(exitCode).toBe(0);
-    // EP-04 Rule 1: --json stdout must be exactly one parseable JSON object
-    const parsed: unknown = JSON.parse(stdout);
-    const result = requireRecord(parsed, 'activation list output');
-    expect(result).toHaveProperty('activations');
-    const activations = result.activations;
-    expect(Array.isArray(activations)).toBe(true);
-    expect(activations).toEqual([]);
-    // SqliteConnection constructor creates .pd/ and state.db on first access
-    expect(fs.existsSync(path.join(workspace, '.pd'))).toBe(true);
-    expect(fs.existsSync(path.join(workspace, '.pd', 'state.db'))).toBe(true);
+    expect(exitCode).not.toBe(0);
+    expect(stdout).toContain('state.db does not exist');
+    expect(fs.existsSync(path.join(workspace, '.pd', 'state.db'))).toBe(false);
   });
 
   it('pd <invalid-command> exits non-zero with non-empty stderr', async () => {

@@ -18,6 +18,15 @@ vi.mock('fs', () => ({
   default: { existsSync: mockExistsSync },
 }));
 
+vi.mock('../store/sqlite-connection.js', () => ({
+  SqliteConnection: vi.fn(function () {
+    return {
+      getDb: () => mockDb,
+      close: () => mockDb.close(),
+    };
+  }),
+}));
+
 import { InternalizationChainIntegrityReadModel } from '../internalization-chain-integrity-read-model.js';
 
 const WS = '/fake/workspace';

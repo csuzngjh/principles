@@ -20,6 +20,7 @@ import { getDefaultPdConfig, RuntimeStateManager, applyTrajectorySchemaBase } fr
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { assembleSubmitCapability } from '../submit-assembly.js';
+import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import { deriveSubmitTaskId } from '@principles/core/runtime/pain-submit-capability';
 
 let workspaceDir: string;
@@ -37,6 +38,7 @@ async function makeWorkspace(): Promise<string> {
     'INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?,?,?,?)',
   ).run('oc-sess-plugin-only', 0, 'Owner: 请自主完成，不要停下来等确认。', new Date().toISOString());
   db.close();
+  await bootstrapTestWorkspaceDatabases(dir);
   const recorded = recordConversationIngestionConsent(dir, 'openclaw', {
     decision: 'granted',
     decidedVia: 'pd_codex_setup',

@@ -96,7 +96,7 @@ function getSessionsColumns(db: Database.Database): string[] {
  * Activity analytics views were retired (2026-08-19) along with their writer,
  * and no reader needs them on the pain record path.
  *
- * PRI-1135: applyTrajectorySchemaBase ends with migrateLegacyGfiSchema, which
+ * PRI-1135: applyTrajectorySchemaBase ends with convergeTrajectorySchemaVersion, which
  * converges the schema_version ROW through the SAME single writer
  * (convergeTrajectorySchemaVersion) the plugin lifecycle uses. The old
  * "core never touches the version row" P1-A note was stale after PR #2332;
@@ -121,7 +121,9 @@ interface TrajectoryRecordOptions {
 function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number; warnings: string[] } {
   const { stateDir, data, timestamp, workspaceDir, canonicalPainId, runtimeTaskId } = opts;
   const dbPath = nodePath.join(stateDir, 'trajectory.db');
-  fs.mkdirSync(nodePath.dirname(dbPath), { recursive: true });
+  if (!fs.existsSync(dbPath)) {
+    throw new Error(`trajectory.db does not exist at ${dbPath}; nextAction=run pd runtime init --confirm --workspace <dir>`);
+  }
   const db = new Database(dbPath);
   try {
     ensureTrajectorySchema(db);

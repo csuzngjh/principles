@@ -109,7 +109,7 @@ export async function handleRuntimeInternalizationEvidenceList(opts: EvidenceLis
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
     const tasks = await listEvidenceWaitingTasks(stateManager);
@@ -249,7 +249,7 @@ export async function handleRuntimeInternalizationEvidenceAttach(opts: EvidenceA
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
     const outcome = await withAssemblerPort(workspaceDir, (port) => attachOwnerEvidence(stateManager, {
@@ -361,7 +361,7 @@ export async function handleRuntimeInternalizationEvidenceResume(opts: EvidenceR
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
     const outcome = await withAssemblerPort(workspaceDir, (port) => resumeOwnerEvidenceTask(stateManager, {

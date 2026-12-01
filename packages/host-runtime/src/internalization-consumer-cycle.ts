@@ -304,7 +304,7 @@ async function runReconciliationBudget(
 ): Promise<void> {
   const { logger, emitEvent, logLabel } = ports;
   try {
-    const conn = new SqliteConnection(workspaceDir);
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
     try {
       const cursorStore = new SqliteReconciliationCursorStore(conn);
       const stored = cursorStore.get(SUCCEEDED_TRANSITIONS_SCOPE);
@@ -464,7 +464,7 @@ async function executeConsumerCycle(
 
   let handle: Awaited<ReturnType<typeof createRuntimeStateHandle>> | null = null;
   try {
-    handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
     const { stateManager } = handle;
 
     // A (最终复核): orchestrator 必须在所有队列状态相关的早退之前创建 —

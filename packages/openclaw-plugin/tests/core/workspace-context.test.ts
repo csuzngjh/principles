@@ -184,6 +184,7 @@ describe('WorkspaceContext', () => {
             blobInlineThresholdBytes: 2048,
             busyTimeoutMs: 1500,
             orphanBlobGraceDays: 2,
+            bootstrapIfMissing: false,
         });
     });
 

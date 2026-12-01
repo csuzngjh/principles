@@ -45,8 +45,8 @@ Feature: Principle Intervention Evidence — 证据链四问与 Owner 结果 (PD
     When 提交体携带 proofMethod=runtime_verified 字段时
     Then 返回 400 且错误说明 Owner 契约只接受三个字段
 
-  Scenario: 前证据数据库只降级不创建（真不可用）
-    Given 一个无证据表的旧 state.db 工作区，且启用了 principle_receipt_ledger
+  Scenario: 漂移数据库只降级不修复（fail-closed）
+    Given 一个证据表缺失的漂移 state.db 工作区，且启用了 principle_receipt_ledger
     When Owner 查询任意原则的证据链
-    Then 返回 status=degraded 且 reason 含 evidence_schema_not_initialized
-    And 该 GET 不创建任何证据表
+    Then 返回 status=degraded 且 reason 含 schema baseline incompatible
+    And 该 GET 不重建缺失的证据表

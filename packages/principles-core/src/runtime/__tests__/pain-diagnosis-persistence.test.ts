@@ -285,21 +285,18 @@ describe('pain diagnosis persistence (SPEC v1.1 §12 regression)', () => {
 
   // ── Schema migration ──────────────────────────────────────────────────────
 
-  it('existing state.db gains the pain_diagnoses table on next open', async () => {
+  it('refuses to repair an existing state.db missing the pain_diagnoses table', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-diag-mig-'));
     workspaces.push(dir);
 
     const first = new SqliteConnection(dir);
     const db = first.getDb();
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pain_diagnoses'").get()).toBeDefined();
-    // Simulate a pre-feature database by dropping the table, then reopen.
     db.prepare('DROP TABLE pain_diagnoses').run();
     first.close();
 
     const second = new SqliteConnection(dir);
-    const db2 = second.getDb();
-    expect(db2.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pain_diagnoses'").get()).toBeDefined();
-    second.close();
+    expect(() => second.getDb()).toThrow(/schema baseline is incompatible/);
   });
 });
 

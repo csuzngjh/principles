@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SqliteConnection } from '@principles/core/runtime';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 import {
   loadPrincipleReceiptMetadata,
   clearPrincipleReceiptMetadataCache,
@@ -65,6 +66,7 @@ function insertActivation(artifactId: string, activatedAt: string): void {
 beforeEach(() => {
   clearPrincipleReceiptMetadataCache();
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-receipt-meta-'));
+  primeOpenclawTestDatabases(workspaceDir);
   conn = new SqliteConnection(workspaceDir);
 });
 

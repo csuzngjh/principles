@@ -4,6 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenClawHostRuntime } from '../src/host-runtime/openclaw-host-runtime.js';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 
 const workspaces: string[] = [];
 
@@ -68,13 +69,7 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
     workspaces.push(workspaceDir);
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-    db.exec(`
-      CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-      CREATE TABLE assistant_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, sanitized_text TEXT NOT NULL, usage_json TEXT NOT NULL, empathy_signal_json TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL);
-      CREATE TABLE pain_events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
-      CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
-    `);
+    applyTrajectorySchemaBase(db);
     // The assistant turn for run-42 already exists (llm.ts writes it with
     // the host runId) — the tool call must join to it by turn_id = run_id.
     db.prepare("INSERT INTO assistant_turns (session_id, run_id, provider, model, sanitized_text, usage_json, empathy_signal_json, created_at) VALUES ('session-turn', 'run-42', 'p', 'm', 'b', '{}', '{}', '2026-11-30T00:00:00.000Z')").run();

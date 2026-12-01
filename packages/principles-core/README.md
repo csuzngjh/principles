@@ -27,7 +27,7 @@ Three automated layers prevent I/O from leaking into core:
 | Seam | Files | Why allowed |
 |------|-------|-------------|
 | `ledger-tree` | `principle-tree-ledger.ts` | File-based principle ledger SSOT; pd-cli reads/writes without importing openclaw-plugin |
-| `sdk-store` | `evolution-store.ts`, `trajectory-store.ts`, `workflow-funnel-loader.ts` | Standalone SDK store primitives exposed as package subpaths |
+| `sdk-store` | `trajectory-store.ts`, `workflow-funnel-loader.ts` | Standalone SDK store primitives exposed as package subpaths |
 | `sqlite-state-store` | `runtime/store/sqlite-connection.ts`, `runtime/store/runtime-state-manager.ts` | runtime state.db connection + manager |
 | `read-model` | 5 `*read-model*.ts` files | Read-only composite models querying state.db + ledger |
 | `audit-observability` | `candidate-audit.ts`, `pain-signal-observability.ts` | Audit + pain signal observability writers |

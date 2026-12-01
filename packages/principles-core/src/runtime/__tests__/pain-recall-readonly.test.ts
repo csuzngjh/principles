@@ -25,6 +25,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
+import { SqliteConnection } from '../store/sqlite-connection.js';
 
 import { recallPains } from '../pain-recall-read-model.js';
 import { painRecallSnapshotTestHooks } from '../pain-recall-snapshot-hooks.js';
@@ -51,21 +53,7 @@ function openReadonly(dbPath: string): Database.Database {
   return new Database(dbPath, { readonly: true });
 }
 
-/** Minimal state.db schema built statement-by-statement (fixture seeding only). */
-function seedStateDbSchema(db: Database.Database): void {
-  db.prepare(`CREATE TABLE tasks (task_id TEXT PRIMARY KEY, task_kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_owner TEXT, lease_expires_at TEXT,
-      attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
-      last_error TEXT, input_ref TEXT, result_ref TEXT, diagnostic_json TEXT)`).run();
-  db.prepare(`CREATE TABLE principle_candidates (candidate_id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, task_id TEXT NOT NULL,
-      source_run_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, confidence REAL,
-      source_recommendation_json TEXT, idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'pending',
-      created_at TEXT NOT NULL, consumed_at TEXT, recommendation_kind TEXT NOT NULL DEFAULT 'principle',
-      trigger_pattern TEXT, action TEXT, abstracted_principle TEXT, admission_json TEXT)`).run();
-  db.prepare(`CREATE TABLE pain_diagnoses (id TEXT PRIMARY KEY, pain_id TEXT NOT NULL, task_id TEXT NOT NULL,
-      diagnosis_id TEXT NOT NULL, category TEXT NOT NULL, root_cause TEXT NOT NULL,
-      evidence_json TEXT NOT NULL DEFAULT '[]', confidence REAL, artifact_id TEXT, created_at TEXT NOT NULL)`).run();
-}
+/** Canonical state.db fixtures are materialized through the production schema initializer. */
 
 function makeFullWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-recall-ro-'));
@@ -101,23 +89,19 @@ function makeFullWorkspace(): string {
 
   // trajectory.db
   const tdb = new Database(path.join(stateDir, 'trajectory.db'));
-  tdb.prepare(`CREATE TABLE pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT,
-      severity TEXT, origin TEXT, confidence REAL, text TEXT,
-      canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL
-    )`).run();
+  applyTrajectorySchemaBase(tdb);
   tdb.prepare(`INSERT INTO pain_events
       (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
     VALUES ('s1', 'manual', 80, 'ro fixture', 'moderate', 'user_manual', NULL, NULL, ?, NULL, NULL, '2026-10-01T10:00:00.000Z')`).run(PAIN_1);
   tdb.close();
 
-  // state.db — plain minimal schema so a readonly open succeeds.
-  const pdDir = path.join(dir, '.pd');
-  fs.mkdirSync(pdDir, { recursive: true });
-  const sdb = new Database(path.join(pdDir, 'state.db'));
-  seedStateDbSchema(sdb);
-  sdb.close();
+  // state.db — canonical production baseline; recall must be able to read it
+  // strictly without repairing or mutating it.
+  const connection = new SqliteConnection({ workspaceDir: dir });
+  const stateDb = connection.getDb();
+  stateDb.pragma('wal_checkpoint(TRUNCATE)');
+  stateDb.pragma('journal_mode = DELETE');
+  connection.close();
 
   return dir;
 }

@@ -18,6 +18,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import * as crypto from 'node:crypto';
 import * as yaml from 'js-yaml';
 import Database from 'better-sqlite3';
 import { validatePdConfig } from '@principles/core/runtime';
@@ -253,5 +254,62 @@ describe('pd runtime init — empty workspace integration', () => {
       const tablesAfter = getTableNames(trajDbPath);
       expect(tablesAfter).toEqual(tablesBefore);
     });
+  });
+});
+
+
+describe('pd runtime init — clean-slate baseline contract', () => {
+  let tmpDir: string;
+  beforeEach(() => { tmpDir = mkTmpDir(); });
+  afterEach(() => { rmTmpDir(tmpDir); });
+  function hashFile(filePath: string): string { return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'); }
+
+  it('initializes versioned empty baselines, passes SQLite checks, and is idempotent', () => {
+    expect(buildRuntimeInitOutput(tmpDir, true).ok).toBe(true);
+    const stateDb = new Database(path.join(tmpDir, '.pd', 'state.db'), { readonly: true });
+    const trajectoryDb = new Database(path.join(tmpDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect((stateDb.prepare('SELECT version FROM schema_version').get() as { version: string }).version).toBe('004');
+      expect((trajectoryDb.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(3);
+      expect(stateDb.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(trajectoryDb.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(stateDb.pragma('foreign_key_check')).toEqual([]);
+      expect(trajectoryDb.pragma('foreign_key_check')).toEqual([]);
+      for (const table of ['tasks', 'runs', 'artifacts', 'commits', 'principle_candidates', 'pi_artifacts']) expect((stateDb.prepare('SELECT COUNT(*) AS count FROM ' + table).get() as { count: number }).count).toBe(0);
+      for (const table of ['sessions', 'assistant_turns', 'user_turns', 'tool_calls', 'pain_events']) expect((trajectoryDb.prepare('SELECT COUNT(*) AS count FROM ' + table).get() as { count: number }).count).toBe(0);
+    } finally { stateDb.close(); trajectoryDb.close(); }
+    const second = buildRuntimeInitOutput(tmpDir, true);
+    expect(second.ok).toBe(true);
+    expect(second.databases.every((db) => db.status === 'initialized')).toBe(true);
+  });
+
+  it('rejects an old state.db before writes and leaves its bytes unchanged', () => {
+    fs.mkdirSync(path.join(tmpDir, '.pd'), { recursive: true });
+    const dbPath = path.join(tmpDir, '.pd', 'state.db');
+    const db = new Database(dbPath);
+    db.exec("CREATE TABLE schema_version(version TEXT NOT NULL); INSERT INTO schema_version VALUES ('003')");
+    db.close();
+    const before = hashFile(dbPath);
+    const output = buildRuntimeInitOutput(tmpDir, true);
+    expect(output.ok).toBe(false);
+    expect(output.reason).toContain('state.db initialization failed');
+    expect(output.reason).toContain('incompatible');
+    expect(output.nextAction).toBeTruthy();
+    expect(hashFile(dbPath)).toBe(before);
+  });
+
+  it('rejects an old trajectory.db before writes and leaves its bytes unchanged', () => {
+    fs.mkdirSync(path.join(tmpDir, '.state'), { recursive: true });
+    const dbPath = path.join(tmpDir, '.state', 'trajectory.db');
+    const db = new Database(dbPath);
+    db.exec('CREATE TABLE schema_version(version INTEGER NOT NULL); INSERT INTO schema_version VALUES (2)');
+    db.close();
+    const before = hashFile(dbPath);
+    const output = buildRuntimeInitOutput(tmpDir, true);
+    expect(output.ok).toBe(false);
+    expect(output.reason).toContain('trajectory.db initialization failed');
+    expect(output.reason).toContain('schema_version_incompatible');
+    expect(output.nextAction).toBeTruthy();
+    expect(hashFile(dbPath)).toBe(before);
   });
 });

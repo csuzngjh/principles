@@ -19,6 +19,7 @@
 import Database from 'better-sqlite3';
 import { existsSync } from 'fs';
 import { resolveTrajectoryDbPath } from './runtime/store/storage-paths.js';
+import { convergeTrajectorySchemaVersion } from './runtime/trajectory-schema.js';
 import type {
   CorrectionSampleReviewStatus,
   CorrectionExportMode,
@@ -73,7 +74,7 @@ export { resolveTrajectoryDbPath };
  * there is nothing" (`absent`) from "the source cannot be read" (`unknown`).
  * The message is for humans; this code is the fact the console/CLI branch on.
  */
-type TrajectoryDbUnavailableCode = 'file_missing' | 'schema_missing' | 'locked' | 'corrupt' | 'io_error';
+type TrajectoryDbUnavailableCode = 'file_missing' | 'schema_missing' | 'schema_incompatible' | 'locked' | 'corrupt' | 'io_error';
 
 /**
  * The trajectory database cannot be read at its canonical location.
@@ -134,9 +135,24 @@ export function openTrajectoryDbReadonly(workspaceDir: string): Database.Databas
     throw new TrajectoryDbUnavailableError(dbPath, { code: 'file_missing', detail: 'database file does not exist' });
   }
 
+  let db: Database.Database;
   try {
-    return new Database(dbPath, { readonly: true });
+    db = new Database(dbPath, { readonly: true });
   } catch (err: unknown) {
+    throw classifyTrajectoryDbFailure(dbPath, err, 'open');
+  }
+  try {
+    convergeTrajectorySchemaVersion(db);
+    return db;
+  } catch (err: unknown) {
+    try { db.close(); } catch { /* best-effort */ }
+    const detail = err instanceof Error ? err.message : String(err);
+    if (detail.includes('schema_version_incompatible')) {
+      throw new TrajectoryDbUnavailableError(dbPath, {
+        code: 'schema_incompatible',
+        detail: `${detail}; no automatic migration will be attempted`,
+      });
+    }
     throw classifyTrajectoryDbFailure(dbPath, err, 'open');
   }
 }

@@ -293,7 +293,7 @@ function readInstallManifestRegistration(workspace: string): { registered: boole
  */
 async function readDiagnosticianCounts(workspace: string): Promise<CodexHealthReport['diagnosticianTasks']> {
   try {
-    const connection = new SqliteConnection(workspace);
+    const connection = new SqliteConnection({ workspaceDir: workspace, readonly: true, bootstrapIfMissing: false });
     const taskStore = new SqliteTaskStore(connection);
     const count = async (status: 'pending' | 'leased' | 'retry_wait' | 'needs_human_review'): Promise<number> => {
       // Bounded reporting: 1000 far exceeds any realistic per-workspace

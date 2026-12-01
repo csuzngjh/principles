@@ -209,7 +209,7 @@ export class KeywordOptimizationService {
    */
   async buildTrajectoryHistory(sessionIds: string[]): Promise<TrajectoryHistoryEntry[]> {
     const history: TrajectoryHistoryEntry[] = [];
-    const db = TrajectoryRegistry.get(this.workspaceDir);
+    const db = TrajectoryRegistry.get(this.workspaceDir, { bootstrapIfMissing: false });
 
     for (const sessionId of sessionIds.slice(0, 10)) { // Last 10 sessions
       try {

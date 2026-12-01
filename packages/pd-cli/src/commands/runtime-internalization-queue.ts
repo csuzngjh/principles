@@ -108,7 +108,7 @@ export async function handleRuntimeInternalizationQueue(opts: QueueOptions): Pro
   const enabledChannels = new Set(pdFlags.enabledChannels);
   const autoConsumerEnabled = pdFlags.flags.internalization_auto_consumer?.enabled ?? false;
 
-  const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, enabledChannels });
+  const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true, bootstrapIfMissing: false, enabledChannels });
 
   try {
     const snapshot = await readModel.getSnapshot();

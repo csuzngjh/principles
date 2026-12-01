@@ -28,6 +28,8 @@ import {
   TestDoubleRuntimeAdapter,
   computeIntentContentHash,
   invalidatePainSignalBridge,
+  applyTrajectorySchemaBase,
+  SqliteConnection,
 } from '@principles/core/runtime';
 import { recordConversationIngestionConsent, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
 import {
@@ -115,17 +117,10 @@ function writeTrajectory(workspaceDir: string): void {
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
   try {
-    db.exec(`
-      CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-      CREATE TABLE user_turns (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        raw_excerpt TEXT,
-        correction_detected INTEGER,
-        correction_cue TEXT,
-        created_at TEXT
-      );
-    `);
+    applyTrajectorySchemaBase(db);
+    const state = new SqliteConnection(workspaceDir);
+    state.getDb();
+    state.close();
     // PRI-1319: openclaw conversation material is consent-governed end to end
     // (the model boundary refuses an openclaw window whose consent is
     // missing), and the CLI plugin-table read path serves the fixture's
@@ -134,7 +129,7 @@ function writeTrajectory(workspaceDir: string): void {
     // the READ+diagnose path rather than the (intentional) consent block.
     db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)')
       .run(SESSION_ID, CORRECTION_AT, CORRECTION_AT);
-    db.prepare('INSERT INTO user_turns (session_id, raw_excerpt, correction_detected, correction_cue, created_at) VALUES (?, ?, 1, ?, ?)')
+    db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_excerpt, correction_detected, correction_cue, created_at) VALUES (?, 0, ?, 1, ?, ?)')
       .run(SESSION_ID, '不要自作主张，先调查已有实现再修改。', 'imperative_negative', CORRECTION_AT);
   } finally {
     db.close();
