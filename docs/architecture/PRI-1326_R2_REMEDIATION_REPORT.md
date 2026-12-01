@@ -8,7 +8,7 @@ The production evidence boundary remains host-owned: live `input.action.targetEv
 
 The scanner is now an acorn-backed AST/control-flow analyzer. It no longer treats comments, strings, diagnostic field reads, or nearby unrelated comparisons as evidence guards. Evidence must constrain the actual target/history decision path.
 
-Final recommendation: **READY_FOR_REVIEW**, subject to the remaining verification limitations in section H.
+Final recommendation: **PASS_WITH_LIMITATIONS** because the P1 code fixes and focused regressions are closed, but the full browser/packaged/end-to-end gates are still pending on the final integrated tree.
 
 ## B. Findings Closure
 
@@ -95,4 +95,5 @@ Not yet rerun after the final integrated tree: full root build, full Console Pla
 
 ## I. Final Recommendation
 
-**READY_FOR_REVIEW** for code review of the remediation, with the explicit limitation that final merge readiness depends on the remaining full CI/end-to-end gates listed above. No unchecked item in this report is represented as PASS.
+**PASS_WITH_LIMITATIONS**. The P1 remediation is implemented and focused regression evidence is green, but final merge readiness depends on the remaining full CI/end-to-end gates listed above. No unchecked item in this report is represented as PASS.
+
