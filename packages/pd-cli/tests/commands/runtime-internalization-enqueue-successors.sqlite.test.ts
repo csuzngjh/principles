@@ -318,6 +318,9 @@ describe('enqueue-successors real sqlite successor integrity integration', () =>
         parentTaskId: evaluatorId,
         correlationId: CANDIDATE_ID,
         dependencyTaskIds: [chain.scribe],
+        // PRI-1299 clean-slate: production repair rows are born with the explicit
+        // durable role; verifyRepairTaskIdentity fail-closed rejects rows missing it.
+        repairTaskRole: 'repair_artificer',
         repairPayload: {
           requiredChanges: ['fix matcher'],
           concerns: ['adversarial case failed'],

@@ -42,16 +42,11 @@ import type {
   HostUninstallContext,
   HostUninstallResult,
   HostDetectResult,
-  LegacyCodexRegistration,
 } from '@principles/core/host';
 
-// NOTE (PRI-625 review round 3 / PRI-669 gate): this installer ships as the
-// self-contained npx package — @principles/core is NOT in its dependencies,
-// and type-only imports are erased at compile time, so the import above is
-// safe. The legacy-registration PARSER must therefore NOT be value-imported
-// here. Its single authority lives in @principles/core/host
-// (parseLegacyCodexHooksRegistration); the local classification below is the
-// npx-parity edge, and a CI parity test pins the two shapes together.
+// NOTE (PRI-669 gate): this installer ships as the self-contained npx
+// package — @principles/core is NOT in its dependencies, and type-only
+// imports are erased at compile time, so the import above is safe.
 
 const requireFromModule = createRequire(import.meta.url);
 
@@ -164,10 +159,8 @@ export function resolvePdHookPath(deps: PdHookPathDeps = {}): string | undefined
 }
 
 /**
- * Hook entry / matcher-group shapes (rc-2 typing for detectLegacyCodexHookRegistration).
- * The builder that CREATED these groups was retired with the legacy installer
- * (SPEC rev 2 §17); the shapes remain because uninstall and the legacy
- * detector must still recognize what old installers wrote.
+ * Hook entry / matcher-group shapes retained for precise uninstall of entries
+ * written by the retired global installer.
  */
 
 // ─── Wrapper script content ─────────────────────────────────────────────────
@@ -194,46 +187,6 @@ export function buildWrapperScriptContent(pdHookPath: string, workspaceDir: stri
     `import(${JSON.stringify(pathToFileURL(pdHookPath).href)});`,
     '',
   ].join('\n');
-}
-
-// ─── Legacy registration detection (Slice D, SPEC rev 2 §17) ────────────────
-// The single PARSING authority lives in @principles/core/host
-// (parseLegacyCodexHooksRegistration — pure, no I/O). This installer is the
-// npx-parity FS edge: same classification semantics, mirrored here because
-// @principles/core is not a runtime dependency of this self-contained
-// package. CI pins the two shapes together (codex-host-installer.test.ts →
-// parseLegacyCodexHooksRegistration parity).
-
-export function detectLegacyCodexHookRegistration(hooksJsonPathOverride?: string): LegacyCodexRegistration {
-  const hooksJsonPath = hooksJsonPathOverride ?? getCodexHooksJsonPath();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(hooksJsonPath, 'utf-8'));
-  } catch {
-    return { detected: false, legacyAsyncPostToolUse: false };
-  }
-  // npx-parity mirror of @principles/core/host parseLegacyCodexHooksRegistration
-  // (kept here because @principles/core is not a runtime dep of this package;
-  // parity with the core parser is enforced by codex-host-installer.test.ts).
-  if (!isRecord(parsed)) return { detected: false, legacyAsyncPostToolUse: false };
-  let detected = false;
-  let legacyAsyncPostToolUse = false;
-  for (const eventName of CODEX_EVENTS) {
-    const groups = parsed[eventName];
-    if (!isUnknownArray(groups)) continue;
-    for (const group of groups) {
-      if (!(isRecord(group) && Object.hasOwn(group, '__pd_marker') && group.__pd_marker === 'pd-owned')) continue;
-      detected = true;
-      const entries = group.hooks;
-      if (!isUnknownArray(entries)) continue;
-      for (const entry of entries) {
-        if (isRecord(entry) && eventName === 'PostToolUse' && Object.hasOwn(entry, 'async') && entry.async === true) {
-          legacyAsyncPostToolUse = true;
-        }
-      }
-    }
-  }
-  return { detected, legacyAsyncPostToolUse };
 }
 
 // ─── Codex Marketplace state (three-state detection, read-only) ─────────────
@@ -969,9 +922,7 @@ export class CodexHostInstaller implements HostInstaller {
    * this legacy global-hook installer is migration/uninstall-only).
    *
    * This method NEVER writes hook registrations anymore. It returns a
-   * structured refusal that points at the supported path, and when a legacy
-   * PD global registration is detected it offers the explicit migration
-   * route (precise uninstall → Marketplace plugin → $pd-control setup consent).
+   * structured refusal that points at the supported Marketplace plugin path.
    *
    * UPDATE CHAIN (2026-11-11): for an already-installed Marketplace plugin
    * this method now RECONCILES instead of reporting the old "already
@@ -980,18 +931,6 @@ export class CodexHostInstaller implements HostInstaller {
    */
   async install(ctx: HostInstallContext): Promise<HostInstallResult> {
     const hooksJsonPath = getCodexHooksJsonPath();
-    const legacy = detectLegacyCodexHookRegistration();
-    if (legacy.detected) {
-      return {
-        success: false,
-        hostId: this.hostId,
-        configPath: hooksJsonPath,
-        configAction: 'skipped',
-        manualActionRequired: true,
-        reason: 'A legacy PD global Codex hook registration was detected (async PostToolUse in ~/.codex/hooks.json). The legacy global installer is retired (SPEC rev 2 §17) and cannot update it.',
-        nextAction: 'Migrate to the Marketplace plugin: 1) npx create-principles-disciple uninstall --host codex  (removes ONLY PD-owned entries; evidence is preserved); 2) codex plugin add principles-disciple@principles; 3) run the plugin setup ($pd-control setup) — it presents the ingestion disclosure and records consent.',
-      };
-    }
     // Marketplace contract (2026-11-07): the retired global-hook installer
     // never writes anything; the Codex end state is reported honestly in
     // three states and never executes the retired registration logic.

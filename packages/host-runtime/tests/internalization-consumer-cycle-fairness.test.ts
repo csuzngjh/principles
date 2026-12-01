@@ -79,6 +79,12 @@ async function seedTask(workspaceDir: string, taskId: string, taskKind: string, 
       diagnosticJson: createPITaskDiagnosticJson({
         dependencyTaskIds: deps,
         channel: 'prompt',
+        // PRI-720/clean-slate Phase 3A: absent pipelineMode now routes
+        // channel-natively (prompt chains take scribe → rollout_reviewer and
+        // never spawn artificer/evaluator). This suite exercises multi-stage
+        // full-chain progression (scribe → artificer), so the fixtures pin the
+        // explicit Owner-override topology; successors inherit it unchanged.
+        pipelineMode: 'full_chain',
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],

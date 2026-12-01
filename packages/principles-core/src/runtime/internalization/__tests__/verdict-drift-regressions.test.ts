@@ -59,7 +59,9 @@ function meta(o: Record<string, unknown> = {}): string {
   return createPITaskDiagnosticJson({
     // PRI-720: full-chain topology — drift journeys run the evaluator chain.
     dependencyTaskIds: [], channel: 'prompt', pipelineMode: 'full_chain', timeoutMs: 300_000,
-    inputArtifactRefs: [], outputArtifactRefs: [], ...o,
+    inputArtifactRefs: [], outputArtifactRefs: [],
+    ...(o.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
+    ...o,
   });
 }
 
@@ -298,7 +300,7 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
     await stateManager.createTask({
       taskId: repairTaskId, taskKind: 'artificer', status: 'pending', attemptCount: 0, maxAttempts: 3,
       diagnosticJson: meta({
-        correlationId: 'd1', dependencyTaskIds: [SCRIBE_ID],
+        correlationId: 'd1', dependencyTaskIds: [SCRIBE_ID], parentTaskId: EVAL_ID,
         repairPayload: {
           requiredChanges: ['必须改 X'], concerns: [], previousScore: 0.9,
           repairIteration: 1, sourceArtificerArtifactId: ARTIFICER_ART, sourceEvaluatorTaskId: EVAL_ID,
@@ -320,7 +322,9 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
         if (existing) return repairTaskId;
         await stateManager.createTask({
           taskId: repairTaskId, taskKind: 'artificer', status: 'pending', attemptCount: 0, maxAttempts: 3,
-          diagnosticJson: meta({ correlationId: 'd1', dependencyTaskIds: [SCRIBE_ID], repairPayload: params.repairPayload }),
+          diagnosticJson: meta({
+            correlationId: 'd1', dependencyTaskIds: [SCRIBE_ID], parentTaskId: EVAL_ID, repairPayload: params.repairPayload,
+          }),
         });
         return repairTaskId;
       },

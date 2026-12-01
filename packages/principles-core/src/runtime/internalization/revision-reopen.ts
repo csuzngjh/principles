@@ -13,7 +13,7 @@ import type { PITaskRecord } from './peer-runner-contracts.js';
 import { isPeerRunnerKind } from './peer-runner-contracts.js';
 // PRI-1293 Phase 3: reopen 与 commit 共享同一唯一血缘权威 (§5.3 — 只包
 // orchestrator wrapper 不合格; 此处是四条生产 reopen 路径的共同核心)。
-import { resolveAuthoritativeCorrelationIdWithLegacyBackfill, type CorrelationLineageTaskStore } from './correlation-lineage.js';
+import { resolveAuthoritativeCorrelationId, type CorrelationLineageTaskStore } from './correlation-lineage.js';
 import { resolveEvaluatorArtificerDependencyIdentity } from './repair-task-identity.js';
 import {
   hydratePITaskRecord,
@@ -211,18 +211,15 @@ export async function reopenTaskForRevision(
   // (血缘门禁严格限于 PeerRunnerKind, §4.2 作用域隔离)。
   let resolvedLineageCorrelationId: string | undefined;
   if (isPeerRunnerKind(piTask.taskKind)) {
-    const lineage = await resolveAuthoritativeCorrelationIdWithLegacyBackfill(rawTaskSnapshot, stateManager);
+    const lineage = await resolveAuthoritativeCorrelationId(rawTaskSnapshot, (lineageTaskId) => stateManager.getTask(lineageTaskId));
     if (!lineage.ok) {
       return { ok: false, reason: `lineage_refused:${lineage.reason}`, detail: lineage.detail };
     }
     resolvedLineageCorrelationId = lineage.correlationId;
   }
 
-  // ── PRI-1293 R7 (P1-2): 快照生命周期修复 — 血缘解析可能刚对本任务执行了
-  // 历史回填 CAS (补齐 parentTaskId/correlationId), 第一次读取的 rawTask/
-  // piTask 已失效: 继续用旧快照既是 CAS 前提必然落败 (自身回填即并发),
-  // 又会让 merge 丢失刚回填的 parentTaskId (双重腐蚀)。因此血缘门禁后必须
-  // 重新读取, 一切以第二次快照为准。 ──
+  // Re-read after lineage validation: the first snapshot is only a pre-check
+  // snapshot; all mutation decisions below use this fresh row.
   const rawTask2 = await stateManager.getTask(taskId);
   if (!rawTask2) {
     return { ok: false, reason: 'task_not_found', detail: 'disappeared_after_lineage_validation' };

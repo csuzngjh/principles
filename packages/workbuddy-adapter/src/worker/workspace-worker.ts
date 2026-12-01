@@ -111,11 +111,7 @@ export interface WorkbuddyWorkerCycleOptions {
   readonly stage2AggregateBudgetMs?: number;
 }
 
-// PRI-1278 Phase 5 (Companion-runtime removal): the lease/consumer owner
-// label for NEW writes is the Service Host worker identity — the PD Service
-// Host is the only background runtime and spawns these bounded worker cycles.
-// Historical lease records keep the retired 'companion-worker' string; they
-// are durable facts and are deliberately NOT migrated.
+// Lease/consumer owner label written by the Service-Host-spawned worker.
 const WORKER_OWNER = 'service-host-worker';
 const DEFAULT_DIAG_CANDIDATE_LIMIT = 5;
 

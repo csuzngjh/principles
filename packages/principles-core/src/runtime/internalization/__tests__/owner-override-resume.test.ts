@@ -67,6 +67,7 @@ function meta(overrides: Partial<PITaskMetadata> = {}): PITaskMetadata {
     timeoutMs: 300_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    ...(overrides.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
     ...overrides,
   };
 }

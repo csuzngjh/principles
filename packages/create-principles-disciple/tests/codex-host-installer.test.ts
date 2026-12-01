@@ -1,18 +1,17 @@
 /**
  * Tests for CodexHostInstaller — Slice D retirement contract (PRI-625;
- * SPEC rev 2 §17) + legacy-registration detection + fail-loud legacy rules.
+ * SPEC rev 2 §17) + fail-loud legacy rules.
  *
  * Since Slice D the legacy global-hook installer is migration/uninstall-only:
  * install() NEVER writes hook registrations — it returns a structured refusal
- * pointing at the Marketplace plugin, with an explicit migration route when a
- * legacy PD registration is detected. uninstall() and detect() are unchanged.
+ * pointing at the Marketplace plugin. uninstall() and detect() are unchanged.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as childProcess from 'child_process';
-import { CodexHostInstaller, detectLegacyCodexHookRegistration } from '../src/installers/codex-host-installer.js';
-import { parseLegacyCodexHooksRegistration, type HostInstallContext } from '@principles/core/host';
+import { CodexHostInstaller } from '../src/installers/codex-host-installer.js';
+import type { HostInstallContext } from '@principles/core/host';
 
 // Mock fs (hoisted). vi.mock is hoisted by vitest before imports execute,
 // so the CodexHostInstaller module sees the mocked fs.
@@ -87,132 +86,6 @@ describe('CodexHostInstaller.install — retirement (Slice D, SPEC rev 2 §17)',
     // retired installer cannot flip any flag because it writes nothing at all.
   });
 
-  it('offers explicit migration when a legacy PD registration is detected', async () => {
-    // hooks.json contains a PD-owned marker group with the legacy async PostToolUse.
-    mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockImplementation((candidate: Parameters<typeof fs.readFileSync>[0], _options?: unknown) => {
-      if (String(candidate).endsWith('hooks.json')) {
-        return JSON.stringify({
-          PostToolUse: [{
-            matcher: '.*',
-            hooks: [{ type: 'command', command: 'node pd-hook.cjs', timeout: 5, async: true }],
-            __pd_marker: 'pd-owned',
-          }],
-        });
-      }
-      return '';
-    });
-
-    const installer = new CodexHostInstaller();
-    const result = await installer.install(codexContext);
-
-    expect(result.success).toBe(false);
-    expect(result.reason).toContain('legacy');
-    expect(result.nextAction).toContain('uninstall --host codex');
-    expect(result.nextAction).toContain('plugin add principles-disciple@principles');
-    expect(mockWriteFileSync).not.toHaveBeenCalled();
-  });
-});
-
-describe('detectLegacyCodexHookRegistration', () => {
-  const mockExistsSync = vi.spyOn(fs, 'existsSync');
-  const mockReadFileSync = vi.spyOn(fs, 'readFileSync');
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockExistsSync.mockReturnValue(true);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('detects PD-owned groups and the legacy async PostToolUse shape', () => {
-    mockReadFileSync.mockImplementation((candidate: Parameters<typeof fs.readFileSync>[0], _options?: unknown) => {
-      if (String(candidate).endsWith('hooks.json')) {
-        return JSON.stringify({
-          PreToolUse: [{ matcher: 'Bash|apply_patch', hooks: [{ type: 'command', command: 'node x' }], __pd_marker: 'pd-owned' }],
-          PostToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'node x', async: true }], __pd_marker: 'pd-owned' }],
-        });
-      }
-      throw new Error('unexpected read');
-    });
-    const result = detectLegacyCodexHookRegistration('/home/user/.codex/hooks.json');
-    expect(result.detected).toBe(true);
-    expect(result.legacyAsyncPostToolUse).toBe(true);
-  });
-
-  it('returns detected=false when there are no PD marker groups', () => {
-    mockReadFileSync.mockImplementation((candidate: Parameters<typeof fs.readFileSync>[0], _options?: unknown) => {
-      if (String(candidate).endsWith('hooks.json')) {
-        return JSON.stringify({ PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'other-tool' }] }] });
-      }
-      throw new Error('unexpected read');
-    });
-    const result = detectLegacyCodexHookRegistration('/home/user/.codex/hooks.json');
-    expect(result.detected).toBe(false);
-    expect(result.legacyAsyncPostToolUse).toBe(false);
-  });
-
-  it('degrades to detected=false on unreadable or malformed hooks.json', () => {
-    mockReadFileSync.mockImplementation(() => { throw Object.assign(new Error('boom'), { code: 'ENOENT' }); });
-    expect(detectLegacyCodexHookRegistration('/home/user/.codex/hooks.json').detected).toBe(false);
-
-    mockReadFileSync.mockReturnValue('{not json');
-    expect(detectLegacyCodexHookRegistration('/home/user/.codex/hooks.json').detected).toBe(false);
-  });
-
-  it('npx-parity: local classifier matches @principles/core parser on a fixture matrix (review round 3)', () => {
-    // The installer is the npx-parity FS edge for the legacy classification;
-    // @principles/core is its single parsing authority but is NOT a runtime
-    // dependency of this package. This matrix pins the two shapes together so
-    // a drift in either fails CI.
-    const fixtures: Array<{ name: string; json: string; expected: { detected: boolean; legacyAsyncPostToolUse: boolean } }> = [
-      {
-        name: 'legacy async PostToolUse',
-        json: JSON.stringify({
-          PreToolUse: [{ matcher: 'Bash|apply_patch', hooks: [{ type: 'command', command: 'node x' }], __pd_marker: 'pd-owned' }],
-          PostToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'node x', async: true }], __pd_marker: 'pd-owned' }],
-        }),
-        expected: { detected: true, legacyAsyncPostToolUse: true },
-      },
-      {
-        name: 'PD-owned groups without async PostToolUse',
-        json: JSON.stringify({
-          PreToolUse: [{ matcher: 'Bash|apply_patch', hooks: [{ type: 'command', command: 'node x' }], __pd_marker: 'pd-owned' }],
-        }),
-        expected: { detected: true, legacyAsyncPostToolUse: false },
-      },
-      {
-        name: 'non-PD hooks.json',
-        json: JSON.stringify({ PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'other' }] }] }),
-        expected: { detected: false, legacyAsyncPostToolUse: false },
-      },
-      {
-        name: 'malformed JSON',
-        json: '{not json',
-        expected: { detected: false, legacyAsyncPostToolUse: false },
-      },
-    ];
-    for (const fixture of fixtures) {
-      mockReadFileSync.mockImplementation((candidate: Parameters<typeof fs.readFileSync>[0], _options?: unknown) => {
-        if (String(candidate).endsWith('hooks.json')) return fixture.json;
-        throw new Error('unexpected read');
-      });
-      const local = detectLegacyCodexHookRegistration('/home/user/.codex/hooks.json');
-      expect(local.detected, `local detected: ${fixture.name}`).toBe(fixture.expected.detected);
-      expect(local.legacyAsyncPostToolUse, `local async: ${fixture.name}`).toBe(fixture.expected.legacyAsyncPostToolUse);
-      // Core parser parity (rc-1/rc-2): parse the same JSON (malformed →
-      // both must report not-detected).
-      let coreParsed: { detected: boolean; legacyAsyncPostToolUse: boolean };
-      try {
-        coreParsed = parseLegacyCodexHooksRegistration(JSON.parse(fixture.json));
-      } catch {
-        coreParsed = { detected: false, legacyAsyncPostToolUse: false };
-      }
-      expect(coreParsed, `core parity: ${fixture.name}`).toEqual(fixture.expected);
-    }
-  });
 });
 
 // ─── resolvePdHookPath: global npm root fallback (PRI-523 review P1) ─────────

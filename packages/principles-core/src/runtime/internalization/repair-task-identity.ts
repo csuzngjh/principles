@@ -14,23 +14,21 @@
  *   correlationId 与权威来源一致 + channel 一致。
  *
  * fail-closed 边界: 缺失 repairPayload、payload 来源/iteration 不一致、taskId
- * 互证失败, 一律拒绝 — 不得回填伪造修复身份。仅 parentTaskId/correlationId
- * 缺失且来源已证明时可安全补齐 (调用方经既有 CAS 执行, 本模块只读)。
+ * 互证失败, 一律拒绝 — 不得伪造修复身份。parentTaskId/correlationId/
+ * repairTaskRole 缺失同样拒绝: 血缘回填已退役, 不存在补齐路径 (本模块只读)。
  */
 
 import type { TaskRecord } from '../task-status.js';
 import { artificerRepairTaskId, hydratePITaskRecord } from './pitask-metadata.js';
 import type { RepairPayload } from './pitask-metadata.js';
 import type { PITaskRecord } from './peer-runner-contracts.js';
-import { planLegacyLineageResolution, type CorrelationLineageTaskStore } from './correlation-lineage.js';
+import { resolveAuthoritativeCorrelationId, type CorrelationLineageTaskStore } from './correlation-lineage.js';
 
 export type RepairIdentityVerification =
   | {
     readonly ok: true;
     /** 来源 Evaluator 的权威 correlationId (链经 canonical resolver 验证)。 */
     readonly authoritativeCorrelationId: string;
-    /** repair 的 parentTaskId/correlationId 缺失但来源已证明 — 调用方应 CAS 补齐。 */
-    readonly needsLineageBackfill: boolean;
     /** repair 任务 hydrate 后的 channel (供调用方一致性断言记录)。 */
     readonly channel: string;
   }
@@ -41,7 +39,7 @@ function fail(reason: string, detail: string): RepairIdentityVerification {
 }
 
 /**
- * 只读验证 repair 任务身份。不写任何状态 — 回填由调用方经全快照 CAS 执行。
+ * 只读验证 repair 任务身份。不写任何状态。
  *
  * @param existing 复用/完成路径读到的 repair 任务行
  * @param expectedSourceEvaluatorTaskId 请求侧来源 Evaluator (seeder 参数或
@@ -53,7 +51,7 @@ export async function verifyRepairTaskIdentity(
   existing: TaskRecord,
   expectedSourceEvaluatorTaskId: string,
   expectedRepairIteration: number,
-  stateManager: CorrelationLineageTaskStore,
+  stateManager: { getTask(taskId: string): Promise<TaskRecord | null> },
 ): Promise<RepairIdentityVerification> {
   // 1. 类型
   if (existing.taskKind !== 'artificer') {
@@ -69,8 +67,8 @@ export async function verifyRepairTaskIdentity(
   if (!payload) {
     return fail('repair_payload_missing', `task=${existing.taskId}`);
   }
-  // PRI-1299 OD-8: durable role is part of repair identity. Missing role on a
-  // payload-valid legacy row is backfillable; a wrong explicit role is conflict.
+  // PRI-1299 OD-8: durable role is part of repair identity. A wrong explicit
+  // role is conflict; a missing role fails closed as repair_lineage_incomplete.
   if (pi.repairTaskRole !== undefined && pi.repairTaskRole !== 'repair_artificer') {
     return fail('repair_role_mismatch', `task=${existing.taskId};role=${pi.repairTaskRole}`);
   }
@@ -115,7 +113,7 @@ export async function verifyRepairTaskIdentity(
   if (!srcPi) {
     return fail('repair_source_unreadable_metadata', `source=${payload.sourceEvaluatorTaskId}`);
   }
-  // 8. parentTaskId 一致性 (缺失 = 可回填, 冲突 = 拒绝)
+  // 8. parentTaskId 一致性 (缺失 = 下方 repair_lineage_incomplete 拒绝, 冲突 = 拒绝)
   const existingParent = typeof pi.parentTaskId === 'string' && pi.parentTaskId.trim() !== '' ? pi.parentTaskId.trim() : null;
   if (existingParent !== null && existingParent !== payload.sourceEvaluatorTaskId) {
     return fail(
@@ -123,14 +121,10 @@ export async function verifyRepairTaskIdentity(
       `task=${existing.taskId};parent=${existingParent};source=${payload.sourceEvaluatorTaskId}`,
     );
   }
-  // 9. correlationId 与来源权威 id 一致 (缺失 = 可回填, 冲突 = 拒绝)
-  // PRI-1293 R7 (P1-1+P2-1 统一): 与 reopen 路径同一判定语义 — 只读
-  // planner 走与回填版相同的推理路径 (已知生产者结构 + 唯一 typed
-  // predecessor + canonical overlay 终验), 不写库; 可证明的历史链在此
-  // 恢复, 不可证明的一致拒绝。调用方随后经全快照 CAS 执行实际回填。
-  let lineage: Awaited<ReturnType<typeof planLegacyLineageResolution>>;
+  // 9. correlationId 与来源权威 id 一致；缺失或冲突一律拒绝。
+  let lineage: Awaited<ReturnType<typeof resolveAuthoritativeCorrelationId>>;
   try {
-    lineage = await planLegacyLineageResolution(srcRaw, stateManager);
+    lineage = await resolveAuthoritativeCorrelationId(srcRaw, (taskId) => stateManager.getTask(taskId));
   } catch (error) {
     return fail(
       'repair_source_lineage_unprovable',
@@ -141,7 +135,13 @@ export async function verifyRepairTaskIdentity(
     return fail('repair_source_lineage_unprovable', `source=${payload.sourceEvaluatorTaskId};${lineage.reason}:${lineage.detail}`);
   }
   const existingCorrelation = typeof pi.correlationId === 'string' && pi.correlationId.trim() !== '' ? pi.correlationId.trim() : null;
-  if (existingCorrelation !== null && existingCorrelation !== lineage.correlationId) {
+  if (existingParent === null || existingCorrelation === null || pi.repairTaskRole === undefined) {
+    return fail(
+      'repair_lineage_incomplete',
+      `task=${existing.taskId};parent=${existingParent ?? 'missing'};correlationId=${existingCorrelation ?? 'missing'};role=${pi.repairTaskRole ?? 'missing'}`,
+    );
+  }
+  if (existingCorrelation !== lineage.correlationId) {
     return fail(
       'repair_correlation_conflicts_authoritative',
       `task=${existing.taskId};correlationId=${existingCorrelation};authoritative=${lineage.correlationId}`,
@@ -157,7 +157,6 @@ export async function verifyRepairTaskIdentity(
   return {
     ok: true,
     authoritativeCorrelationId: lineage.correlationId,
-    needsLineageBackfill: existingParent === null || existingCorrelation === null || pi.repairTaskRole === undefined,
     channel: pi.channel,
   };
 }
@@ -167,7 +166,7 @@ export type VerifiedRepairIdentity = Extract<RepairIdentityVerification, { reado
 export type EvaluatorArtificerDependencyCandidate =
   | { readonly class: 'ordinary'; readonly task: TaskRecord; readonly piTask: PITaskRecord }
   | {
-      readonly class: 'legal_repair' | 'legacy_repair';
+      readonly class: 'legal_repair';
       readonly task: TaskRecord;
       readonly piTask: PITaskRecord;
       readonly payload: RepairPayload;
@@ -329,7 +328,7 @@ export async function scanEvaluatorArtificerDependencyIdentity(input: {
       continue;
     }
     candidates.push({
-      class: identity.needsLineageBackfill ? 'legacy_repair' : 'legal_repair',
+      class: 'legal_repair',
       task: dep,
       piTask: depPi,
       payload: depPi.repairPayload,
@@ -349,8 +348,7 @@ export type EvaluatorArtificerDependencyResolution =
       readonly piTask: PITaskRecord;
       readonly payload: RepairPayload;
       readonly identity: VerifiedRepairIdentity;
-      /** payload-valid row whose durable role/parent/correlation is absent but backfillable. */
-      readonly legacyRepair: boolean;
+      /** payload-valid row whose repair identity passed full verification. */
     }
   | { readonly kind: 'invalid'; readonly reason: string; readonly detail: string };
 
@@ -390,14 +388,13 @@ export async function resolveEvaluatorArtificerDependencyIdentity(input: {
   if (candidate.class === 'ordinary') {
     return { kind: 'ordinary', task: candidate.task, piTask: candidate.piTask };
   }
-  if (candidate.class === 'legal_repair' || candidate.class === 'legacy_repair') {
+  if (candidate.class === 'legal_repair') {
     return {
       kind: 'repair',
       task: candidate.task,
       piTask: candidate.piTask,
       payload: candidate.payload,
       identity: candidate.identity,
-      legacyRepair: candidate.class === 'legacy_repair',
     };
   }
   return invalidDependency('evaluator_artificer_dependency_unresolved', `evaluator=${scan.evaluatorTaskId}`);
@@ -422,8 +419,8 @@ export function planStaleRepairTransitionFromDependencyScan(input: {
   if (invalid && (invalid.class === 'role_only' || invalid.class === 'malformed' || invalid.class === 'unprovable')) {
     return { kind: 'invalid', reason: invalid.reason, detail: invalid.detail };
   }
-  const provenRepairs = scan.candidates.filter((candidate): candidate is Extract<EvaluatorArtificerDependencyCandidate, { readonly class: 'legal_repair' | 'legacy_repair' }> =>
-    candidate.class === 'legal_repair' || candidate.class === 'legacy_repair');
+  const provenRepairs = scan.candidates.filter((candidate): candidate is Extract<EvaluatorArtificerDependencyCandidate, { readonly class: 'legal_repair' }> =>
+    candidate.class === 'legal_repair');
   if (provenRepairs.length > 1) {
     return {
       kind: 'invalid',

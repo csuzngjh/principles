@@ -200,9 +200,6 @@ export function createEvaluatorRepairDeps(
         return result.task.taskId;
       }
       if (result.outcome === 'adopted_existing') {
-        if (result.backfilled) {
-          logger?.info?.(`[PD:Consumer] repair task ${result.task.taskId} lineage backfilled before reuse`);
-        }
         logger?.info?.(`[PD:Consumer] repair task ${result.task.taskId} already exists (in-flight ${result.task.status}); reusing (idempotent seed)`);
         return result.task.taskId;
       }

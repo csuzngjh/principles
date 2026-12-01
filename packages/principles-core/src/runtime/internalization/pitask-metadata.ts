@@ -389,9 +389,9 @@ export interface PITaskMetadata {
   channel: InternalizationChannel;
   /**
    * PRI-720: explicit topology mode. New seeds always write it
-   * ('standard' or 'full_chain') at seed time; ABSENT = a pre-PRI-720 record,
-   * which keeps the legacy full-chain topology (AC12 — no reinterpretation).
-   * Inherited unchanged by successor proposals.
+   * ('standard' or 'full_chain') at seed time. ABSENT no longer implies
+   * legacy full-chain (clean-slate Phase 3A): routing uses the channel-aware
+   * default. Inherited unchanged by successor proposals.
    */
   pipelineMode?: PipelineTopologyMode;
   timeoutMs: number;
@@ -1193,7 +1193,7 @@ export function parsePITaskMetadata(diagnosticJson: string): PITaskMetadata | nu
   }
   if (typeof m.channel !== 'string') return null;
   if (!isInternalizationChannel(m.channel)) return null;
-  // pipelineMode (PRI-720): optional literal union; ABSENT = legacy full-chain record.
+  // pipelineMode (PRI-720): optional literal union in stored metadata.
   if (Object.hasOwn(m, 'pipelineMode') && m.pipelineMode !== undefined) {
     if (!isPipelineTopologyMode(m.pipelineMode)) return null;
   }

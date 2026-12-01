@@ -106,6 +106,7 @@ function makeMeta(overrides: Partial<PITaskMetadata> = {}): PITaskMetadata {
     timeoutMs: 60_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    ...(overrides.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
     ...overrides,
   };
 }
@@ -255,7 +256,9 @@ describe('InternalizationOrchestrator.commitNextTaskProposal — transition gate
     });
     const repairTask = makeTask({
       taskId: 'artificer-repair-evaluator-cand-4-prompt-r1', taskKind: 'artificer', status: 'succeeded',
-      meta: makeMeta({ repairPayload: makeRepairPayload(1, 'evaluator-cand-4-prompt') }),
+      meta: makeMeta({
+        parentTaskId: 'evaluator-cand-4-prompt', correlationId: 'cand-4', repairPayload: makeRepairPayload(1, 'evaluator-cand-4-prompt'),
+      }),
     });
     mockStateManager.getTask.mockImplementation(async (id: string) => {
       if (id === 'artificer-repair-evaluator-cand-4-prompt-r1') return repairTask;

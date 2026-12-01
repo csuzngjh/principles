@@ -75,20 +75,18 @@ export const CHANNEL_EDGES: Readonly<
  * Topology mode convention (P1 fix, Owner review 2026-09-15):
  *   - `pipelineMode: 'standard'` → channel-aware edges (prompt/defer take the
  *     principle-semantic short path).
- *   - `pipelineMode: 'full_chain'` or **absent** → the full legacy linear
- *     graph. Absence means a pre-PRI-720 record whose topology must NOT be
- *     reinterpreted mid-flight (AC12) — new seeds always write the field
- *     explicitly, so absence unambiguously identifies legacy chains.
- *   - No channel (legacy callers) → full graph.
+ *   - `pipelineMode: 'full_chain'` → the full linear graph.
+ *   - `pipelineMode: 'standard'` or absent → channel-native edges.
+ *   - No channel → the unscoped structural full graph.
  */
 export function resolveChannelEdges(
   channel?: InternalizationChannel,
   pipelineMode?: PipelineTopologyMode,
 ): readonly (readonly [PeerRunnerKind, PeerRunnerKind])[] {
-  if (pipelineMode !== 'standard') {
+  if (pipelineMode === 'full_chain' || channel === undefined) {
     return ALLOWED_EDGES;
   }
-  if (channel !== undefined && isInternalizationChannel(channel)) {
+  if (isInternalizationChannel(channel)) {
     return CHANNEL_EDGES[channel];
   }
   return ALLOWED_EDGES;
@@ -233,8 +231,8 @@ export function isAcyclic(
  * Returns all allowed successor runner kinds for a given runner.
  *
  * Channel-aware since PRI-720 (see resolveChannelEdges): prompt/defer_archive
- * chains route scribe → rollout_reviewer; full-chain mode and unchannelled
- * legacy reads keep the linear graph. rollout_reviewer is terminal.
+ * chains route scribe → rollout_reviewer; full-chain mode and unscoped
+ * structural reads keep the linear graph. rollout_reviewer is terminal.
  *
  * @param from - Source peer runner kind
  * @param channel - Internalization channel of the task chain

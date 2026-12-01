@@ -29,7 +29,6 @@ import type {
   PainIngressReport,
   PainCorrelation,
   IngressEvidenceEntry,
-  PainDeviationAnchor,
 } from './pain-ingress-payload.js';
 import type { PainProvenance } from './admission-gate.js';
 import { deviationAnchorToPainAnchor } from './context-payload.js';
@@ -73,8 +72,6 @@ export interface LegacyPainSubmission {
   evidence: IngressEvidenceEntry[];
   /** Versioned rev-2 facts persisted beside the legacy top-level fields. */
   painIngress: PainIngressV1Payload;
-  /** SPEC v0.8 §5.6: principle reference carried by principle_deviation only. */
-  deviationAnchor?: PainDeviationAnchor;
   /**
    * SPEC-PD-PIPELINE-SPINE-001 D2: the canonical structured anchor derived
    * from a valid `deviationAnchor`. Written beside the legacy pair so the
@@ -148,7 +145,6 @@ function buildLegacy(report: PainIngressReport, evidence: IngressEvidenceEntry[]
     painIngress: buildV1Payload(report),
   };
   if (report.deviationAnchor !== undefined) {
-    legacy.deviationAnchor = report.deviationAnchor;
     // D2 single-track: a verified deviation pair ALSO yields the canonical
     // structured anchor; an invalid pair simply yields none (never fabricated).
     const derivedAnchor = deviationAnchorToPainAnchor(report.deviationAnchor);

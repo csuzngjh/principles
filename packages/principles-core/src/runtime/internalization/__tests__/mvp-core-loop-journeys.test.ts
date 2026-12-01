@@ -67,6 +67,7 @@ function meta(overrides: Record<string, unknown> = {}): string {
     timeoutMs: 300_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    ...(overrides.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
     ...overrides,
   });
 }
