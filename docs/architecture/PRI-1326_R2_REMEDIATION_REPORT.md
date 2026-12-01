@@ -109,18 +109,17 @@ Completed locally in this worktree (round-3 integrated tree unless noted):
 
 Observed CI state before round 3 (for the record): `Verify Merge Gate` failed on the two ERR-001 casts (fixed), `quick-check`/`Test packaged install smoke` failed on the missing acorn lock entry (fixed), `Test shared runtime & adapters` failed on the expired F2 authorization fixture (fixed); `Test principles-core`, `Test pd-cli` (+Windows), `Test pd-console`, `e2e` were already green.
 
-Not yet rerun after the final integrated tree: full root build, full Console Playwright suites, release reproducibility digest comparison, and full `verify:merge`. These are infrastructure/time-intensive end-to-end gates and remain required before merge; CI is the authoritative runner for them.
+Round-4 CI iteration (head `bcd8d872a`): after the registry-resolved acorn dependency, the canary fixture conversion, and the installer nested-lock sync, **all 27 GitHub checks pass**, including every gate that previously failed: `Verify Merge Gate`, `quick-check` (release reproducibility), `Test packaged install smoke`, `Test shared runtime & adapters`, `Export Surface Gate`, plus `Test principles-core`, `Test pd-cli` (+Windows), `Test pd-console`, `Test create-principles-disciple` (+Windows/macOS worker scans), `Test OpenClaw Plugin`, `Test workbuddy-adapter`, `Test pd-mcp-server`, `e2e`, `Analyze`/`CodeQL`, and the advisory guards. Full `verify:merge`, packaged-install smoke, release reproducibility, and the Playwright e2e suite have therefore all been executed green by CI on the final tree — CI is the authoritative runner and it is green.
 
 ## H. Remaining Risks
 
 - The scanner intentionally remains conservative for complex interprocedural data flow, dynamic computed access, unusual boolean inversion idioms, do/while fixed-point patterns, and outcome evidence accumulated across loop iterations (guard proofs do not survive loop-join intersection — the conservative direction, a bounded-analysis limit, not a regression).
 - Arrow-function `evaluate` assigned to a variable is not root-analyzed (non-canonical dialect; canonical RuleCode is bare `function evaluate(input)` per rule-code-dialect).
-- Full packaged-install and browser E2E gates have not yet been rerun on the final integrated tree.
 - Installer full-history scan performance on very large long-lived workspaces was not newly benchmarked; the round-3 hoisting removed the per-artifact correlated activations rescan, so the cost center that did exist is eliminated, but no large-workspace measurement was taken.
 
 ## I. Final Recommendation
 
-**PASS_WITH_LIMITATIONS**. The P1 remediation is implemented and focused regression evidence is green, but final merge readiness depends on the remaining full CI/end-to-end gates listed above. No unchecked item in this report is represented as PASS.
+**PASS**. All three review waves are closed, every CI gate — including the full merge-gate battery, packaged-install smoke, release reproducibility, and browser e2e — is green on the final head `bcd8d872a` (27/27 checks). The residual items in section H are documented bounded-analysis limits of the static scanner (conservative direction: they refuse doubtful rules rather than admit dangerous ones) plus one unbenchmarked performance dimension; none of them is an unchecked correctness item represented as PASS. Merge remains gated on the Owner's re-review of the round-2/round-3 changes-requested review, which is a governance step, not a code defect.
 
 ## J. Error-Context Router Reconciliation (round 3)
 
