@@ -268,7 +268,6 @@ function canaryRecordPainInput(painId: string): Parameters<PainToPrincipleServic
     hostKind: decision.legacy.hostKind,
     evidence: decision.legacy.evidence,
     painIngress: decision.legacy.painIngress,
-    deviationAnchor: decision.legacy.deviationAnchor,
     anchor: decision.legacy.anchor,
     correctionEvidence: {
       text: CANARY_CORRECTION,

@@ -60,6 +60,8 @@ const SCRIBE_ID = 'scribe-001';
 const ORDINARY_ARTIFICER_ID = 'artificer-owner-ordinary';
 const RUN_ID = 'run-evaluator-001';
 const ARTIFACT_ID = `pi-art-${EVAL_ID}-${RUN_ID}`;
+const OWNER_DECISION_DREAMER_ROOT = 'dreamer-owner-decision-root';
+const OWNER_DECISION_CORRELATION_ID = '11111111-1111-4111-8111-111111111111';
 
 function baseMeta(overrides: Partial<PITaskMetadata> = {}): PITaskMetadata {
   return {
@@ -68,6 +70,8 @@ function baseMeta(overrides: Partial<PITaskMetadata> = {}): PITaskMetadata {
     timeoutMs: 300_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    correlationId: OWNER_DECISION_CORRELATION_ID,
+    ...(overrides.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' as const } : {}),
     ...overrides,
   };
 }
@@ -97,9 +101,6 @@ function nhrContext(reasonCode: string = HUMAN_REVIEW_REASON.evaluatorRepairBudg
 // PRI-1293 Phase 3: 血缘可证明的 dreamer 根 — revise_once 的 reopen 目标
 // (repair artificer) 必须可回溯根 dreamer, 否则新的 reopen 血缘门禁按设计
 // 拒绝。本文件夹具链此前无 dreamer 根, 这里补一个共享根并挂链 (断言不变)。
-const OWNER_DECISION_DREAMER_ROOT = 'dreamer-owner-decision-root';
-const OWNER_DECISION_CORRELATION_ID = '11111111-1111-4111-8111-111111111111';
-
 function dreamerRootTask(): TaskRecord {
   return {
     taskId: OWNER_DECISION_DREAMER_ROOT,
@@ -490,7 +491,7 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
     await expectInvalid({ ...artificerTaskWithPayload(2), diagnosticJson: '{bad-json' });
   });
 
-  it('payload-only valid repair is legacy-compatible and remains eligible without write-side backfill', async () => {
+  it('payload-only repair missing durable role is not lineage-resolvable under the clean-slate contract', async () => {
     const repair = (() => {
       const row = artificerTaskWithPayload(2);
       const parsed = JSON.parse(row.diagnosticJson!) as { pi_metadata: Record<string, unknown> };
@@ -499,9 +500,9 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
     })();
     const facts = await collectOwnerDecisionFacts(
       makeFactStore([evaluatorNhrTask(), repair], makeArtifactStoreWithDecisionArtifact()), EVAL_ID);
-    expect(facts?.lineageResolvable).toBe(true);
-    expect(facts?.dependencyRepairIteration).toBe(2);
-    expect(deriveOwnerDecisionCapability(facts!).eligible).toBe(true);
+    expect(facts?.lineageResolvable).toBe(false);
+    expect(deriveOwnerDecisionCapability(facts!).eligible).toBe(false);
+    expect(deriveOwnerDecisionCapability(facts!).blockers).toContain('lineage_unresolvable');
   });
 
   it('explicit budget-exhausted evidence with only an ordinary artificer is inconsistent and not eligible', async () => {

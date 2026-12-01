@@ -76,7 +76,7 @@ function makePdCliEntry(runtimeDir: string, mode: 'file' | 'absent' | 'directory
     "  codexIngestionMinVersion: '0', codexIngestionVerifiedVersion: '0',",
     "  ingestionFlag: { enabled: true, source: 'fixture' },",
     "  consent: { state: 'granted' }, workspaceInit: { initialized: true },",
-    '  hooksTrust: { detectable: false }, dualRegistration: { detected: false },',
+    '  hooksTrust: { detectable: false },',
     "  worker: { mode: 'fixture', registeredInInstallManifest: true },",
     '  rollouts: {}, observations: {}, admissions: {}, diagnosticianTasks: {},',
     '  ready: true, readyBlockers: [], warnings: argv,',

@@ -74,7 +74,9 @@ function meta(o = {}) {
   return createPITaskDiagnosticJson({
     // PRI-720: full-chain topology — Journey 11 restart-safety runs the evaluator chain.
     dependencyTaskIds: [], channel: 'prompt', pipelineMode: 'full_chain', timeoutMs: 300_000,
-    inputArtifactRefs: [], outputArtifactRefs: [], ...o,
+    inputArtifactRefs: [], outputArtifactRefs: [],
+    ...(o.repairPayload !== undefined ? { repairTaskRole: 'repair_artificer' } : {}),
+    ...o,
   });
 }
 

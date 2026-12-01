@@ -336,7 +336,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
   it('live lease on the scribe refuses with ZERO consumption', async () => {
     const scribe = await handle.stateManager.getTask(SCRIBE_TASK_ID);
     await handle.stateManager.updateTask(SCRIBE_TASK_ID, {
-      leaseOwner: 'companion-worker',
+      leaseOwner: 'service-host-worker',
       leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
     const result = await authorize();

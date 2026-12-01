@@ -69,8 +69,8 @@ export interface IntakeToInternalizationBridgeInput {
    * PRI-720: topology mode for the seeded chain. Hosts resolve this from the
    * `prompt_full_pipeline` feature flag (or explicit operator/lab options) at
    * seed time. The seed ALWAYS serializes the resolved mode explicitly
-   * ('standard' when absent here), so field absence on a record identifies a
-   * pre-PRI-720 legacy chain (full-chain topology, AC12).
+   * ('standard' when absent here), so seeded records never rely on implicit
+   * topology interpretation.
    */
   pipelineMode?: PipelineTopologyMode;
   /**
@@ -255,9 +255,8 @@ export function buildDreamerTaskSeed(
 
   // Build diagnosticJson as a single object — no parse round-trip
   // PRI-720 P1 fix (Owner review): new seeds ALWAYS write the topology mode
-  // explicitly ('standard' or 'full_chain'); field ABSENCE unambiguously
-  // identifies a pre-PRI-720 record, which keeps legacy full-chain topology
-  // (AC12 — no mid-flight reinterpretation).
+  // explicitly ('standard' or 'full_chain'), so routing never depends on
+  // absent-field interpretation.
   const seedPipelineMode: PipelineTopologyMode = input.pipelineMode === 'full_chain' ? 'full_chain' : 'standard';
   const finalDiagnosticJson = JSON.stringify({
     [PI_METADATA_KEY]: {

@@ -24,7 +24,7 @@
  *      candidateId，或根自身携带同一 id); 根三个身份来源全部缺失时仅后代
  *      声明不得采纳; 根不是 dreamer 时无佐证来源，一律拒绝;
  *   7. 历史无 id 在途链可从根 dreamer 双源恢复，但不回填任何持久化真值 —
- *      恢复结果只写入新后继 / reopen 目标的 metadata (调用方职责)。
+ *      缺失的链侧血缘不再修复；恢复结果只写入新后继 / reopen 目标的 metadata。
  *
  * 严格作用域: 仅 PeerRunnerKind 任务链。DiagnosticianStageKind 子任务
  * (diag_rootcause/distiller/router) 继续使用 parentTaskId + dependencyTaskIds
@@ -34,7 +34,7 @@
 import type { TaskRecord } from '../task-status.js';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import type { TaskStoreFilter } from '../store/task/task-store.js';
-import { artificerRepairTaskId, createPITaskDiagnosticJson, hydratePITaskRecord, mergePITaskMetadata } from './pitask-metadata.js';
+import { artificerRepairTaskId, hydratePITaskRecord } from './pitask-metadata.js';
 import { getAllowedPredecessors } from './internalization-job-graph.js';
 import { isPeerRunnerKind, type PITaskRecord } from './peer-runner-contracts.js';
 
@@ -65,8 +65,7 @@ export type CorrelationLineageFailureReason =
   | 'conflicting_root_identity_sources'
   | 'dangling_parent_reference'
   | 'parent_chain_cycle_or_depth_exceeded'
-  | 'legacy_parent_inference_refused'
-  | 'legacy_parent_backfill_conflict';
+;
 
 /**
  * TECH §3.6.2 判别联合。失败一律结构化携带 reason + detail，
@@ -376,157 +375,6 @@ export async function inferLegacyParentTaskId(
   return { ok: false, reason: 'task_id_shape_not_from_a_supported_legacy_producer' };
 }
 
-
-/**
- * PRI-1293 R7 (P2-1): 只读历史血缘规划 — dry-run / confirm / seeder 的统一
- * 判定入口。与回填版走完全相同的推理路径 (同一 inferLegacyParentTaskId,
- * 同一深度/环/孤儿分类规则), 但**不写任何状态**: 推断出的边收集为
- * backfillEdges, 然后用 overlay getTask (把计划边虚拟补入 parentTaskId)
- * 跑 canonical resolver 终验 — 保证规划判定与"回填后 canonical 判定"
- * 严格一致, 消除 dry-run 拒绝而 confirm 成功的分叉。
- */
-export type LegacyLineagePlan =
-  | {
-    readonly ok: true;
-    readonly correlationId: string;
-    readonly recoveredFromLegacyRoot: boolean;
-    readonly parentEdgeCount: number;
-    /** 需要 CAS 补齐的父子边 (缺失但已证明); 空数组 = 无需回填。 */
-    readonly backfillEdges: readonly { readonly taskId: string; readonly parentTaskId: string }[];
-  }
-  | { readonly ok: false; readonly reason: CorrelationLineageFailureReason; readonly detail: string };
-
-export async function planLegacyLineageResolution(
-  leafTaskRecord: TaskRecord,
-  stateManager: CorrelationLineageTaskStore,
-): Promise<LegacyLineagePlan> {
-  const edges: { taskId: string; parentTaskId: string }[] = [];
-  let current = leafTaskRecord;
-  const visited = new Set<string>();
-  for (let depth = 0; depth <= CORRELATION_LINEAGE_MAX_PARENT_EDGES; depth += 1) {
-    if (visited.has(current.taskId)) {
-      return { ok: false, reason: 'parent_chain_cycle_or_depth_exceeded', detail: 'legacy_backfill_cycle_at:' + current.taskId };
-    }
-    visited.add(current.taskId);
-    const pi = hydratePITaskRecord(current);
-    if (!pi) return { ok: false, reason: 'missing_correlation_id_lineage', detail: 'invalid_legacy_backfill_metadata:' + current.taskId };
-    if (pi.taskKind === 'dreamer') break;
-
-    const existingParentId = pi.parentTaskId?.trim();
-    if (existingParentId) {
-      const parent = await stateManager.getTask(existingParentId);
-      if (!parent) break; // canonical overlay 同样报 dangling_parent_reference
-      current = parent;
-      continue;
-    }
-    if (depth === CORRELATION_LINEAGE_MAX_PARENT_EDGES) {
-      return { ok: false, reason: 'parent_chain_cycle_or_depth_exceeded', detail: 'legacy_backfill_depth_exceeded:' + current.taskId };
-    }
-
-    const inferred = await inferLegacyParentTaskId(current, pi, stateManager);
-    if (!inferred.ok) {
-      if (inferred.reason === 'task_id_shape_not_from_a_supported_legacy_producer') {
-        break; // 非生产者节点: 链止于此, 分类权交 canonical overlay
-      }
-      return { ok: false, reason: 'legacy_parent_inference_refused', detail: 'task=' + current.taskId + ';taskKind=' + pi.taskKind + ';' + inferred.reason };
-    }
-    if (visited.has(inferred.parentTaskId)) {
-      return { ok: false, reason: 'parent_chain_cycle_or_depth_exceeded', detail: 'legacy_inferred_cycle_at:' + inferred.parentTaskId };
-    }
-    const parent = await stateManager.getTask(inferred.parentTaskId);
-    if (!parent) return { ok: false, reason: 'dangling_parent_reference', detail: 'legacy_inferred_parent_not_found:' + inferred.parentTaskId };
-    edges.push({ taskId: current.taskId, parentTaskId: inferred.parentTaskId });
-    current = parent;
-  }
-
-  // overlay: 把计划边虚拟补入, canonical resolver 终验 — 不写库。
-  const edgeMap = new Map(edges.map((e) => [e.taskId, e.parentTaskId]));
-  const overlayGetTask = async (taskId: string): Promise<TaskRecord | null> => {
-    const row = await stateManager.getTask(taskId);
-    const planned = edgeMap.get(taskId);
-    if (!row || planned === undefined) return row;
-    const pi = hydratePITaskRecord(row);
-    if (!pi) return row;
-    const merged = mergePITaskMetadata(pi, { parentTaskId: planned });
-    return { ...row, diagnosticJson: createPITaskDiagnosticJson(merged) };
-  };
-  const overlayLeaf = await overlayGetTask(leafTaskRecord.taskId) ?? leafTaskRecord;
-  const canonical = await resolveAuthoritativeCorrelationId(overlayLeaf, overlayGetTask);
-  if (!canonical.ok) return canonical;
-  return {
-    ok: true,
-    correlationId: canonical.correlationId,
-    recoveredFromLegacyRoot: canonical.recoveredFromLegacyRoot,
-    parentEdgeCount: canonical.parentEdgeCount,
-    backfillEdges: edges,
-  };
-}
-
-/**
- * Upgrade only known historical producer shapes. This helper is intentionally
- * separate from the read-only resolver: each inferred edge is proven from a
- * producer-specific task-id shape plus a unique typed predecessor, then
- * persisted with the existing task-row CAS. There is no generic dependency
- * fallback. Old AdversarialLoop Artificer rounds >1 depend on Scribe for input,
- * but are causally parented by the immediately preceding needs_revision Evaluator.
- */
-export async function resolveAuthoritativeCorrelationIdWithLegacyBackfill(
-  leafTaskRecord: TaskRecord,
-  stateManager: RuntimeStateManager,
-  precomputedPlan?: LegacyLineagePlan,
-): Promise<CorrelationLineageResolution> {
-  // PRI-1293 R8 (review #5/#8): plan-then-write — 完整链先经只读 planner
-  // 验证 (含 canonical overlay 终验), 验证失败 = 零写入; 验证通过后才逐边
-  // 持久化。消除旧实现"逐边上溯即写、上层失败留下部分结果"的
-  // cli-5-failure-no-mutation 违反, 同时消除 planner/writer 双遍历漂移。
-  const plan = precomputedPlan ?? await planLegacyLineageResolution(leafTaskRecord, stateManager);
-  if (!plan.ok) return plan;
-
-  for (const edge of plan.backfillEdges) {
-    const row = await stateManager.getTask(edge.taskId);
-    if (!row) {
-      return { ok: false, reason: 'dangling_parent_reference', detail: 'legacy_backfill_target_vanished:' + edge.taskId };
-    }
-    const pi = hydratePITaskRecord(row);
-    if (!pi) {
-      return { ok: false, reason: 'missing_correlation_id_lineage', detail: 'invalid_legacy_backfill_metadata:' + edge.taskId };
-    }
-    const existingParent = pi.parentTaskId?.trim();
-    if (existingParent) {
-      // 已持久化 (幂等重放或并发写入): 同值跳过, 异值 = 冲突拒绝, 不得覆盖。
-      if (existingParent !== edge.parentTaskId) {
-        return { ok: false, reason: 'legacy_parent_backfill_conflict', detail: 'task=' + edge.taskId + ';persistedParent=' + existingParent + ';plannedParent=' + edge.parentTaskId };
-      }
-      continue;
-    }
-    const merged = mergePITaskMetadata(pi, { parentTaskId: edge.parentTaskId });
-    const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
-      edge.taskId,
-      row.diagnosticJson ?? null,
-      { diagnosticJson: createPITaskDiagnosticJson(merged) },
-      {
-        expectedStatus: row.status,
-        expectedAttemptCount: row.attemptCount,
-        expectedMaxAttempts: row.maxAttempts,
-        expectedLeaseOwner: row.leaseOwner ?? null,
-        expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
-        expectedLeaseGeneration: row.leaseGeneration ?? 0,
-      },
-    );
-    if (!updated) {
-      const reread = await stateManager.getTask(edge.taskId);
-      const rereadPi = reread ? hydratePITaskRecord(reread) : null;
-      if (!reread || rereadPi?.parentTaskId !== edge.parentTaskId) {
-        return { ok: false, reason: 'legacy_parent_backfill_conflict', detail: 'CAS lost for task=' + edge.taskId + ';expectedParent=' + edge.parentTaskId };
-      }
-    }
-  }
-
-  // 终验: 真实链 canonical 解析 (与 planner overlay 判定一致, 此处为持久化
-  // 后的权威复核 — 双保险, 不一致说明中间被并发改写)。
-  const refreshedLeaf = await stateManager.getTask(leafTaskRecord.taskId);
-  return resolveAuthoritativeCorrelationId(refreshedLeaf ?? leafTaskRecord, (id: string) => stateManager.getTask(id));
-}
 
 export function correlationLineageGetTask(stateManager: RuntimeStateManager): CorrelationLineageGetTask {
   return (taskId: string) => stateManager.getTask(taskId);

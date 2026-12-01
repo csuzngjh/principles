@@ -9,7 +9,7 @@
  *
  * Ownership:
  * - owns: CREATE TABLE/INDEX/VIEW statements, column-migration blocks, the
- *   evolution_tasks column backfill, TRAJECTORY_SCHEMA_VERSION and
+ *   TRAJECTORY_SCHEMA_VERSION and
  *   TRAJECTORY_TABLES declarations.
  * - owns (PRI-1135): the single version-row writer
  *   `convergeTrajectorySchemaVersion`, called by convergeTrajectorySchemaVersion and

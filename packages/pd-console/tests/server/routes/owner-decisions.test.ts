@@ -76,6 +76,9 @@ function setupDb(): SqliteConnection {
     timeoutMs: 300_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    // PRI-1299 clean-slate: production repair rows are born with the explicit
+    // durable role; verifyRepairTaskIdentity fail-closed rejects rows missing it.
+    repairTaskRole: 'repair_artificer',
     repairPayload: {
       requiredChanges: ['fix'], concerns: [], previousScore: 0.7, repairIteration: 2,
       sourceArtificerArtifactId: 'pi-art-old', sourceEvaluatorTaskId: EVAL_ID, sourceEvaluatorRunId: RUN_ID,

@@ -231,7 +231,10 @@ function makeEvaluator(options: {
             timeoutMs: params.inheritedTimeoutMs,
             inputArtifactRefs: [...params.inheritedInputArtifactRefs],
             outputArtifactRefs: [],
+            parentTaskId: params.repairPayload.sourceEvaluatorTaskId,
+            correlationId: 'p758',
             repairPayload: params.repairPayload,
+            repairTaskRole: 'repair_artificer',
             ...(params.ownerEvidenceSelection ? { ownerEvidenceSelection: params.ownerEvidenceSelection } : {}),
           }),
         });

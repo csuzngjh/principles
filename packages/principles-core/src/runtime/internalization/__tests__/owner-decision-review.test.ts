@@ -26,6 +26,7 @@ function metadata(taskKind: 'evaluator' | 'artificer' | 'scribe'): PITaskMetadat
     timeoutMs: 300_000,
     inputArtifactRefs: [],
     outputArtifactRefs: [],
+    correlationId: OWNER_REVIEW_CORRELATION_ID,
     ...(taskKind === 'evaluator'
       ? {
           parentTaskId: DREAMER_ROOT_ID,

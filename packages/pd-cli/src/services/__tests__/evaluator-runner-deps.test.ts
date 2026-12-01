@@ -401,7 +401,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
     }
   });
 
-  it('PRI-1293 review: 旧版无亲缘 repair task 复用前 CAS 补齐 parentTaskId + correlationId; 来源不可证明则拒绝', async () => {
+  it('PRI-1299 clean-slate: 无亲缘 repair row 复用一律 fail-closed 拒绝且零写入 (回填已退役); 来源不可证明同样拒绝', async () => {
     const workspaceDir = createTempWorkspace(true);
     tmpWorkspaces.push(workspaceDir);
     const { stateManager, createdTasks } = createMockStateManager();
@@ -428,7 +428,11 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
     });
 
     // 升级前创建的旧 repair task: 确定性 id 相同, 但无 parentTaskId /
-    // correlationId。复用不得绕过血缘门禁 — 按权威来源 CAS 补齐, 不重建。
+    // correlationId / repairTaskRole。clean-slate 后血缘回填已退役 — 缺血缘
+    // 的行永远无法通过 verifyRepairTaskIdentity, 复用必须 fail-closed 拒绝
+    // (repair_lineage_incomplete), 行保持逐字节不变、不新建任何任务。
+    // 生产侧不存在产生此种行的路径: createRepairTask 插入即写全血缘,
+    // 来源不可证明时创建本身就 fail-closed。
     const repairTaskId = `artificer-repair-${params.repairPayload.sourceEvaluatorTaskId}-r${params.repairPayload.repairIteration}`;
     const legacyJson = JSON.stringify({ pi_metadata: { dependencyTaskIds: ['scribe-task-001'], channel: 'prompt', timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [], repairPayload: params.repairPayload } });
     await stateManager.createTask({
@@ -436,16 +440,10 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
       diagnosticJson: legacyJson,
     });
     const countBefore = createdTasks.length;
-    const reused = await deps.seedArtificerRepairTask(params);
-    expect(reused).toBe(repairTaskId);
-    expect(createdTasks.length).toBe(countBefore); // 复用不新建
-    const after = createdTasks.find((t) => t.taskId === repairTaskId);
-    const afterMeta = JSON.parse(after?.diagnosticJson ?? '{}') as { pi_metadata?: Record<string, unknown> };
-    expect(afterMeta.pi_metadata?.parentTaskId).toBe('evaluator-r0');
-    expect(afterMeta.pi_metadata?.correlationId).toBe('cand-r0');
-    expect(afterMeta.pi_metadata?.repairTaskRole).toBe('repair_artificer');
-    // 既有字段保持 (merge 而非重建)。
-    expect(afterMeta.pi_metadata?.repairPayload).toEqual(params.repairPayload);
+    await expect(deps.seedArtificerRepairTask(params)).rejects.toThrow(/evaluator_repair_seed_lineage_refused:repair_lineage_incomplete/);
+    expect(createdTasks.length).toBe(countBefore); // 拒绝不新建
+    // 零写入: 行保持逐字节不变 (无回填、无重建)。
+    expect(createdTasks.find((t) => t.taskId === repairTaskId)?.diagnosticJson).toBe(legacyJson);
 
     // 反向: 来源链不可证明时, 旧 repair task 的复用同样被拒绝且零写入。
     createdTasks.length = 0;
