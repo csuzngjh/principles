@@ -598,8 +598,8 @@ Gate 0 必须核实：
 3. plugin payload、launcher、binding、runtime 和 synthetic workspace 全部位于 run root；
 4. Host MCP config 只能位于 disposable host profile；
 5. Host 必须启动该 staged payload；测试脚本直接 spawn 不算 real-host evidence；
-6. synthetic workspace 不得包含真实 Pain / Principle 数据；
-7. 不调用 `pd_submit_pain`；若工具出现在 tools/list 中，只记录，不调用；
+6. synthetic workspace 不得包含真实 Pain / Principle 数据，也不得包含有效的生产 submit 配置；
+7. 不调用 `pd_submit_pain`；若工具出现在 tools/list 中，只记录、不调用，并停止任何可能触发 Tool Call 的后续操作；
 8. 若无法获得可验证的 staged artifact，C1 标记 BLOCKED，不得复制用户生产安装目录来替代。
 
 C1 的 PASS 只代表真实宿主完成 Legacy STDIO 启动、Initialize 和 tools discovery。它不代表真实 recall 业务调用成功。
@@ -623,10 +623,10 @@ Candidate Server 必须：
 6. 使用 synthetic workspace、`host:null`、deterministic fake recall；
 7. 只调用现有 Factory，不调用生产 `main()` / production launcher；在 Harness 层创建 Skills Catalog 并在 Server connect / serve 前 attach 到 `handle.mcpServer`；
 8. 显式保持 `enableSubmitTool: false`，不注入 `callSubmitCapability`；
-8. 不注册 `pd_submit_pain`；self-test 必须断言它不在 tools/list；
-9. 使用静态 `resources` array，不使用 `"dynamic"`；
-10. 默认不声明 `directoryRead: true`；只有实现和测试该可选方法时才允许声明；
-11. 不访问真实 workspace、数据库、生产缓存或生产 PD Home。
+9. 不注册 `pd_submit_pain`；self-test 必须断言它不在 tools/list；
+10. 使用静态 `resources` array，不使用 `"dynamic"`；
+11. 默认不声明 `directoryRead: true`；只有实现和测试该可选方法时才允许声明；
+12. 不访问真实 workspace、数据库、生产缓存或生产 PD Home。
 
 Candidate Server 是 run root 内的测试产物，不是第二个生产 MCP Server。
 
