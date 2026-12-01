@@ -338,7 +338,8 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - Size 是相同原始字节的 byte length；
 - Digest 不是 JSON-RPC Frame Digest；
 - Digest 与 Size 必须逐个 Resource 验证；
-- Entry 的 `resources` 为数组时必须完整列出 Skill 的每个文件；
+- Entry 的 `resources` 为数组时必须完整列出 Skill 的每个文件，且必须包含与 Skill 顶层 URI 相同的 SKILL.md Resource；每个文件只列一次；
+- Skill URI 的最后一个 path segment 必须等于 Entry Frontmatter 的 `name`；Host 不得假设 Skill Name 在不同 URI 或不同 Server 间唯一；
 - `resources: "dynamic"` 无法提供内容完整性，也无法进行 content-bound approval；本 POC 的 Candidate Fixture 必须使用静态 Resource Array；
 - 当前规范的 Host 必须支持每个 Skill 最多 512 个 Resource、总大小最多 16 MiB；本 POC Fixture 远低于该上限；
 - Digest 匹配只证明 Entry 与读取内容一致，不证明 Server 或内容可信；
@@ -360,7 +361,8 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - Skill A 的资源读取必须绑定来源 Server A，不得因 Skill 内容指示而跨到 Server B；跨来源读取必须明确批准并说明两个 Server；
 - 如果 Host 持久化 per-skill approval，必须绑定当时 Entry 的完整 `resources` URI + digest 集合；集合变化时必须撤销旧 Approval 并重新询问；
 - Host 不得在需要之前预取 Skill 文件；SKILL.md 在 Skill 被加载时读取，supporting files 在被引用 / 读取时获取；
-- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；
+- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；
+- 如果 Skill 包含 nested Skill，外层 Skill 的批准不自动批准 nested Skill；激活 nested Skill 必须有独立、明确的用户同意；
 - 如果 Host 持久化 Approval，Entry 的 resources URI / digest 集合发生变化时，必须撤销旧 Approval 并重新询问。
 
 本 SPEC 不要求所有 Host 必须提供相同的 UI / Approval 产品形态；只按官方 MUST / SHOULD / MAY 与 POC 证据边界判定。
@@ -619,7 +621,8 @@ Candidate Server 必须：
 4. 在 Harness 层 attach SDK 官方 `SkillsExtension`；
 5. 使用 `packages/pd-skills` Renderer 输出的单个 Host-Locale `pd-pain-signal` artifact；
 6. 使用 synthetic workspace、`host:null`、deterministic fake recall；
-7. 显式保持 `enableSubmitTool: false`，不注入 `callSubmitCapability`；
+7. 只调用现有 Factory，不调用生产 `main()` / production launcher；在 Harness 层创建 Skills Catalog 并在 Server connect / serve 前 attach 到 `handle.mcpServer`；
+8. 显式保持 `enableSubmitTool: false`，不注入 `callSubmitCapability`；
 8. 不注册 `pd_submit_pain`；self-test 必须断言它不在 tools/list；
 9. 使用静态 `resources` array，不使用 `"dynamic"`；
 10. 默认不声明 `directoryRead: true`；只有实现和测试该可选方法时才允许声明；
@@ -924,7 +927,9 @@ Verdict：
 | Host 未观察 Skills capability 就调用 list/get | RUN_PASS | FAIL |
 | Host 对同名 Skill 静默 shadow / replace | RUN_PASS | FAIL |
 | Host 无法证明 Skill 已加载到模型上下文 | RUN_PASS | Runtime = INCONCLUSIVE |
-| Skill Digest / Size / Frontmatter mismatch | Candidate / Run readiness 失败或 Host verification failure | 不得使用未验证内容；按责任方归因 |
+| Candidate manifest 与其实际 Resource bytes 不一致 | RUN_FAIL | Host = NOT_EVALUATED；不进入真实宿主测试 |
+| Host 检测到 Digest / Size / Frontmatter mismatch 并拒绝加载 | RUN_PASS | 预期安全行为；记录 negative test PASS |
+| Host 未检测 mismatch，仍加载或使用未验证内容 | RUN_PASS | Host = FAIL |
 | 生产路径访问被 OS sandbox 拦截 | RUN_FAIL，立即 STOP | NOT_EVALUATED |
 | 任意进程成功写入 run root 之外 | RUN_FAIL，立即 STOP | NOT_EVALUATED |
 | 超时 / 宿主崩溃 | 有界终止并回收进程树 | 按可归因证据给 INCONCLUSIVE / BLOCKED |
