@@ -453,8 +453,8 @@ describe('PRI-457 C2-P0: Live MVP runner chain pinning test', () => {
   it('validateEdge resolves the edge set from channel + pipelineMode (PRI-720)', async () => {
     // Channel-aware since PRI-720: topology mode is EXPLICIT on new seeds —
     // 'standard' takes the principle semantic path on prompt/defer_archive
-    // (scribe→rollout_reviewer), 'full_chain' and ABSENT (pre-PRI-720 legacy
-    // records, AC12) keep the full linear graph on every channel.
+    // (scribe→rollout_reviewer); 'full_chain' keeps the full linear graph.
+    // Absent mode is not legacy recovery — it uses channel-native routing.
     const { validateEdge, resolveChannelEdges } = await import('../internalization-job-graph.js');
 
     // Shared upstream edges exist on every standard channel.
@@ -485,16 +485,17 @@ describe('PRI-457 C2-P0: Live MVP runner chain pinning test', () => {
       expect(validateEdge('artificer', 'evaluator', { channel, pipelineMode: 'full_chain' })).toBe(true);
     }
 
-    // P1 fix (Owner review): ABSENT pipelineMode = legacy (pre-PRI-720) record
-    // → the FULL graph on every channel, never the new short path (AC12: no
-    // mid-flight reinterpretation of in-flight legacy chains).
-    for (const channel of ['prompt', 'defer_archive', 'code_tool_hook'] as const) {
-      expect(validateEdge('scribe', 'artificer', { channel })).toBe(true);
-      expect(validateEdge('artificer', 'evaluator', { channel })).toBe(true);
-      expect(validateEdge('scribe', 'rollout_reviewer', { channel })).toBe(false);
+    // Absent pipelineMode uses channel-native routing (no legacy full-chain recovery).
+    for (const channel of ['prompt', 'defer_archive'] as const) {
+      expect(validateEdge('scribe', 'artificer', { channel })).toBe(false);
+      expect(validateEdge('artificer', 'evaluator', { channel })).toBe(false);
+      expect(validateEdge('scribe', 'rollout_reviewer', { channel })).toBe(true);
     }
+    expect(validateEdge('scribe', 'artificer', { channel: 'code_tool_hook' })).toBe(true);
+    expect(validateEdge('artificer', 'evaluator', { channel: 'code_tool_hook' })).toBe(true);
+    expect(validateEdge('scribe', 'rollout_reviewer', { channel: 'code_tool_hook' })).toBe(false);
 
-    // Backward compatibility: no channel/scope at all → full graph (legacy callers).
+    // No channel/scope at all reads the unscoped structural full graph.
     expect(validateEdge('scribe', 'artificer')).toBe(true);
     expect(validateEdge('artificer', 'evaluator')).toBe(true);
 
@@ -504,7 +505,7 @@ describe('PRI-457 C2-P0: Live MVP runner chain pinning test', () => {
       ['philosopher', 'scribe'],
       ['scribe', 'rollout_reviewer'],
     ]);
-    expect(resolveChannelEdges('prompt')).toHaveLength(5); // absent mode = legacy
+    expect(resolveChannelEdges('prompt')).toHaveLength(3); // absent mode = channel-native
     expect(resolveChannelEdges('code_tool_hook', 'standard')).toEqual([
       ['dreamer', 'philosopher'],
       ['philosopher', 'scribe'],

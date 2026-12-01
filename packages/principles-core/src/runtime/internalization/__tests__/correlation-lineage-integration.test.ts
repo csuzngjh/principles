@@ -67,6 +67,7 @@ async function mkTask(
       [PI_METADATA_KEY]: {
         dependencyTaskIds: meta.dependencyTaskIds ?? [],
         channel: 'prompt',
+        pipelineMode: 'full_chain',
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],

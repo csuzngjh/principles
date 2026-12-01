@@ -53,11 +53,8 @@ describe('D2 write side — evaluatePainIngress produces the canonical anchor', 
       type: 'established_principle',
       ref: 'P_CANARY_ANCHOR_4d1e@1',
     });
-    // the legacy pair itself stays for existing consumers (compat)
-    expect(decision.legacy.deviationAnchor).toEqual({
-      principleId: 'P_CANARY_ANCHOR_4d1e',
-      principleVersion: '1',
-    });
+    // input-only legacy pair is not dual-written
+    expect((decision.legacy as { deviationAnchor?: unknown }).deviationAnchor).toBeUndefined();
   });
 
   it('a malformed deviationAnchor does NOT fabricate an anchor (write side stays fail-safe)', () => {

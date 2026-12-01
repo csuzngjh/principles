@@ -163,7 +163,7 @@ export interface PITaskRecord extends TaskRecord {
   parentTaskId?: string;
   dependencyTaskIds: string[];
   channel: InternalizationChannel;
-  /** PRI-720: explicit topology mode; ABSENT = legacy (pre-PRI-720) full-chain record. */
+  /** PRI-720: explicit topology mode; new-baseline tasks write it at seed time. */
   pipelineMode?: PipelineTopologyMode;
   correlationId?: string;
   timeoutMs: number;

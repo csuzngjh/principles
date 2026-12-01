@@ -1193,7 +1193,7 @@ export function parsePITaskMetadata(diagnosticJson: string): PITaskMetadata | nu
   }
   if (typeof m.channel !== 'string') return null;
   if (!isInternalizationChannel(m.channel)) return null;
-  // pipelineMode (PRI-720): optional literal union; ABSENT = legacy full-chain record.
+  // pipelineMode (PRI-720): optional literal union in stored metadata.
   if (Object.hasOwn(m, 'pipelineMode') && m.pipelineMode !== undefined) {
     if (!isPipelineTopologyMode(m.pipelineMode)) return null;
   }
