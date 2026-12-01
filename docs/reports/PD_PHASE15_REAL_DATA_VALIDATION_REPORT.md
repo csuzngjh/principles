@@ -1,9 +1,9 @@
 # PD Phase 1.5 — Real Data Validation Report（PREFLIGHT_BLOCKED_WITH_EVIDENCE）
 
-**日期：** 2026-12-01  
-**工单：** PRI-1328  
-**执行者：** Zcode on `SK-20230410INTQ`  
-**状态：** `PREFLIGHT_BLOCKED_WITH_EVIDENCE` — 未执行 T1 采集、未执行 Admission Probe、未生成真实 Probe 派生产物、未完成 Gate 4/5/6。  
+**日期：** 2026-12-01
+**工单：** PRI-1328
+**执行者：** Zcode on `SK-20230410INTQ`
+**状态：** `PREFLIGHT_BLOCKED_WITH_EVIDENCE` — 未执行 T1 采集、未执行 Admission Probe、未生成真实 Probe 派生产物、未完成 Gate 4/5/6。
 **关键结论：** 这不是研究阴性结果，也不是数据不可分析结论；这是两个授权前安全/基线硬门在 Phase 0 触发的 fail-closed 停止。
 
 ## 1. 执行环境与代码事实
@@ -156,4 +156,6 @@ D: 卷事实：
 
 ## 10. Error Experience / Task Risk Contract
 
-Pass 1 `npm run error:context` 触发：`EP-10 — HIGH`（path signal: `scripts/dev`）。EP-10 的主要证据要求是 worktree 删除/清理安全。本任务没有删除任何 Git-registered worktree、unknown residue 或用户文件；数据采集在清理前即 fail-closed。因此 EP-10 的删除安全要求没有可适用动作。相关工作区 lease 与输出均保留，未做任何未知状态清理。
+Pass 1 `npm run error:context -- --paths <scripts/dev/pd-lab 等预期路径>` 触发：`EP-10 — HIGH`（path signal: `scripts/dev`）。EP-10 的主要证据要求是 worktree 删除/清理安全。本任务没有删除任何 Git-registered worktree、unknown residue 或用户文件；数据采集在清理前即 fail-closed。因此 EP-10 的删除安全要求没有可适用动作。相关工作区 lease 与输出均保留，未做任何未知状态清理。
+
+提交前 diff-mode `npm run error:context` 仅触发 `EP-05/EP-06/EP-10/EP-14 — LOW`（由报告文字中的 `repair`/`port`/`worktree`/`files` 等词命中）。本次 diff 只新增本报告，不包含运行时代码、生成物、依赖、跨包契约、worktree 删除或清理逻辑，因此这些 LOW 命中无可适用的额外验证动作。
