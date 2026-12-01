@@ -53,6 +53,15 @@ export const FORMATION_FIELD_MAX_CHARS = 400;
 
 export const FORMATION_DIAGNOSIS_EVIDENCE_LIMIT = 8;
 const FORMATION_DIAGNOSIS_VIOLATED_LIMIT = 8;
+/**
+ * Step 3 timeline caps (Dreamer / Philosopher `evidenceTimeline`). The timeline
+ * duplicates evidence already present in `predecessorOutput`, so it must not
+ * grow with the evidence count: post-hoc Owner clarifications are scarce and
+ * decision-critical (larger bound), decision-time entries mirror the evidence
+ * projection limit. Anything dropped is counted in `omittedFromTimeline` (rc-9).
+ */
+export const FORMATION_TIMELINE_VISIBLE_LIMIT = FORMATION_DIAGNOSIS_EVIDENCE_LIMIT;
+export const FORMATION_TIMELINE_POST_HOC_LIMIT = 16;
 const FORMATION_DIAGNOSIS_RECOMMENDATION_LIMIT = 5;
 const FORMATION_DREAMER_CONTEXT_REF_LIMIT = 8;
 
@@ -159,6 +168,8 @@ export interface FormationEvidenceTimeline {
   readonly decisionBoundaryAt?: string;
   readonly visibleAtDecisionTime: readonly FormationDiagnosisEvidence[];
   readonly postHocOwnerClarifications: readonly FormationDiagnosisEvidence[];
+  /** Classified entries dropped by the timeline caps; present only when > 0 (rc-9). */
+  readonly omittedFromTimeline?: number;
 }
 
 /**
@@ -173,7 +184,8 @@ export const TEMPORAL_EVIDENCE_VISIBILITY_BLOCK = `DECISION-TIME VISIBILITY SEPA
   1. \`visibleAtDecisionTime\` / \`visibleAtDecisionTimeEvidence\` (\`visible_at_decision_time\`): material that existed at or before the host's decision point (\`decisionBoundaryAt\`).
   2. \`postHocOwnerClarifications\` (\`post_hoc_owner_clarification\`): Owner corrections, clarifications, or feedback received AFTER the decision point.
 - HARD ATTRIBUTION RULE: \`postHocOwnerClarifications\` defines FUTURE behavioral expectations ONLY. NEVER treat a post-hoc Owner clarification as information the host already knew or knowingly violated at the original decision point.
-- Only cite \`visibleAtDecisionTime\` / \`visibleAtDecisionTimeEvidence\` material when characterizing what the host could actually observe before acting.`;
+- Only cite \`visibleAtDecisionTime\` / \`visibleAtDecisionTimeEvidence\` material when characterizing what the host could actually observe before acting.
+- The two columns are a bounded view. If \`omittedFromTimeline\` is present, that many classified entries were dropped by a size cap; the complete evidence list remains in \`predecessorOutput.evidence\` (Dreamer / Philosopher) or \`formationContext.sourceDiagnosis.evidence\` (Scribe). Never treat an absent column entry as evidence that the event did not happen.`;
 
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const EMBEDDED_ISO_GLOBAL_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})/g;
@@ -481,17 +493,23 @@ export function partitionDiagnosisEvidenceByVisibility(
   diagnosisContent: unknown,
 ): FormationEvidenceTimeline | undefined {
   const { decisionBoundaryAt, entries } = classifyDiagnosisEvidenceEntries(diagnosisContent);
-  const visibleAtDecisionTime = entries.filter((item) => item.visibility === 'visible_at_decision_time');
-  const postHocOwnerClarifications = entries.filter((item) => item.visibility === 'post_hoc_owner_clarification');
+  const visibleAll = entries.filter((item) => item.visibility === 'visible_at_decision_time');
+  const postHocAll = entries.filter((item) => item.visibility === 'post_hoc_owner_clarification');
 
-  if (visibleAtDecisionTime.length === 0 && postHocOwnerClarifications.length === 0) {
+  if (visibleAll.length === 0 && postHocAll.length === 0) {
     return undefined;
   }
+
+  const visibleAtDecisionTime = visibleAll.slice(0, FORMATION_TIMELINE_VISIBLE_LIMIT);
+  const postHocOwnerClarifications = postHocAll.slice(0, FORMATION_TIMELINE_POST_HOC_LIMIT);
+  const omittedFromTimeline =
+    (visibleAll.length - visibleAtDecisionTime.length) + (postHocAll.length - postHocOwnerClarifications.length);
 
   return {
     ...(decisionBoundaryAt !== undefined ? { decisionBoundaryAt } : {}),
     visibleAtDecisionTime,
     postHocOwnerClarifications,
+    ...(omittedFromTimeline > 0 ? { omittedFromTimeline } : {}),
   };
 }
 

@@ -42,6 +42,7 @@ import {
   resolveFormationContext,
   FORMATION_DIAGNOSIS_EVIDENCE_LIMIT,
   FORMATION_DIAGNOSIS_MAX_CHARS,
+  FORMATION_TIMELINE_VISIBLE_LIMIT,
   FORMATION_TOTAL_MAX_CHARS,
   TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
 } from '../internalization/formation-context.js';
@@ -985,6 +986,28 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       ],
       correctionText: 'Never edit config without asking.',
     })).toBe('2026-12-01T10:00:10.000Z');
+  });
+
+  it('timeline caps: decision-time entries bounded, post-hoc Owner clarifications prioritized, omissions counted (rc-9)', () => {
+    const boundary = '2026-12-01T10:00:10.000Z';
+    // 12 decision-time entries + 2 post-hoc entries, with owner_correction LAST (index 13).
+    const evidence = [
+      ...Array.from({ length: 12 }, (_, i) => ({ sourceRef: `tool_call:2026-12-01T09:59:${String(i).padStart(2, '0')}.000Z`, note: `Pre-boundary tool ${i}` })),
+      { sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', note: 'Owner clarified afterwards' },
+      { sourceRef: 'owner_correction', note: 'Always ask before editing config.' },
+    ];
+    const timeline = partitionDiagnosisEvidenceByVisibility({ evidence, evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef: {} } });
+    expect(timeline?.visibleAtDecisionTime).toHaveLength(FORMATION_TIMELINE_VISIBLE_LIMIT);
+    // Post-hoc Owner clarifications are never displaced by decision-time volume.
+    expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual([
+      'owner_message:2026-12-01T10:01:00.000Z',
+      'owner_correction',
+    ]);
+    expect(timeline?.omittedFromTimeline).toBe(12 - FORMATION_TIMELINE_VISIBLE_LIMIT);
+    // No omission -> no omittedFromTimeline key (absence is meaningful, not a defaulted 0).
+    const small = partitionDiagnosisEvidenceByVisibility({ evidence: evidence.slice(0, 2), evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef: {} } });
+    expect(small).toBeDefined();
+    expect(Object.hasOwn(small ?? {}, 'omittedFromTimeline')).toBe(false);
   });
 
   it('P1-2 & P2-2: applyBudget keeps evidence and temporal split columns synchronized within FORMATION_DIAGNOSIS_MAX_CHARS and avoids >400-char ref collisions', async () => {
