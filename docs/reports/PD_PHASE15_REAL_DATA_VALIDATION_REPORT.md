@@ -29,6 +29,35 @@ Owner 在 Zcode 会话中明确指示：“明确授权，这些数据不是什�
 
 Gate 状态更新：Gate 4 为 `PASS_WITH_LIMITATIONS`（物理快照一致，但 baseline mismatch 由 Owner 明确接受）；Gate 5 initial probe 已执行，整体 admission 为 `BLOCKED`，这是真实结果而非失败伪装；Gate 6 仍 `OWNER_REVIEW_PENDING`，在 Owner 对八条样本给出语义裁决前不得 PASS。原始卡片包含正文，不得复制到 Git/Linear/外部模型。
 
+## 0A. Owner 裁决后的 final Probe（2026-12-01）
+
+Owner 已提供八条语义裁决。final Probe 使用同一 T1 snapshot、同一全保真数据集、同一 D6 decision，并传入 `owner-approved-expectations.json`；dataset digest 仍为 `0db86954ab6c22474de64188142aed10df8479ab6c797634bb27ee54baec7d6b`。
+
+输出目录：`D:\PD-Controlled\PRI-1328\probe-final`。
+
+| 路径 | final 结果 |
+|---|---|
+| PIPELINE_REPLAY | 12 READY / 4 BLOCKED / 0 NOT_EVALUATED |
+| EXPECTATION_LABELING | 2 READY / 14 BLOCKED / 0 NOT_EVALUATED |
+| BEHAVIOR_BRANCH | 0 READY / 16 BLOCKED / 0 NOT_EVALUATED |
+
+八条 Owner 裁决的 Probe 绑定结果：
+
+| Case | Owner label | Probe 结果 | 关键原因 |
+|---|---|---|---|
+| S15 | LATER_CLARIFICATION | BLOCKED | `FUTURE_INFORMATION`（visibleAt 晚于 Pain），且 tool output 只有 preview |
+| S16 | NO_DEFENSIBLE_EXPECTATION | BLOCKED | 按 schema 以 unresolved 记录保留，未伪装成可辩护 expectation |
+| S04 | EXPLICIT_AT_TIME | BLOCKED | expectation 已绑定，但依赖 tool output 且完整输出不可得 |
+| S07 | EXPLICIT_AT_TIME | READY | expectation 在 Pain 前可见，且不依赖 tool output |
+| S09 | RESEARCH_INFERENCE | BLOCKED | visibleAt 晚于 Pain，`FUTURE_INFORMATION`；且 tool output 不完整 |
+| S11 | EXPLICIT_AT_TIME | BLOCKED | `TOOL_RESULT_MISSING` / `SOURCE_GAP` |
+| S12 | EXPLICIT_AT_TIME | BLOCKED | expectation 已绑定，但依赖 tool output 且完整输出不可得 |
+| S14 | EXPLICIT_AT_TIME | READY | expectation 在 Pain 前可见，且不依赖 tool output |
+
+未审核的其余样本保持 `EXPECTATION_UNRESOLVED`。S01/S08 的 `host_kind` 仍为 NULL；`INGRESS_HOST_UNRESOLVABLE` 未被隐藏。`BEHAVIOR_BRANCH` 全部 BLOCKED 是历史环境快照缺失的声明边界，不表示行为没有发生。
+
+Gate 6 结论是 **EVALUATED_WITH_LIMITATIONS / NOT_GREEN**：Owner 裁决、final Probe、时间关系和授权绑定已完成，但只有 S07/S14 达到 expectation-labeling READY；这不等于整体研究准入通过，也不构成行为改善证据。
+
 ## 1. 执行环境与代码事实
 
 | 项 | 实测 |
