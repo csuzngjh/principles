@@ -24,9 +24,14 @@ import { hydratePITaskRecord, parseSeedSourcePainId } from './pitask-metadata.js
 import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { stripStrategicDiagnosisKeys } from './formation-context.js';
-import { DreamerPromptBuilder } from './dreamer-prompt-builder.js';
+import { DreamerPromptBuilder, type DreamerFocusedRecommendation } from './dreamer-prompt-builder.js';
 import { reconcileLineageEcho } from './peer-runner-contracts.js';
 import { stripFabricatedCorePrincipleIds } from '../core-principles/index.js';
+import {
+  candidateIdFromDreamerSeed,
+  candidateIdFromDreamerTaskId,
+} from '../activation/ledger-identity.js';
+import type { CandidateRecord } from '../store/candidate/candidate-store.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
   PeerRunnerOptions,
@@ -49,6 +54,87 @@ interface DreamerContext {
    * no provenance is available, and an LLM-supplied value must be dropped.
    */
   readonly seedSourcePainId: string | null;
+  /**
+   * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 1: persisted sourceRecommendation
+   * of the seeded candidate. Undefined when unavailable or malformed (observable
+   * degradation via `dreamer_focused_recommendation_unavailable`; never fabricated).
+   */
+  readonly focusedRecommendation?: DreamerFocusedRecommendation;
+}
+
+function readOwnTrimmedString(source: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(source, key)) return undefined;
+  const value: unknown = Reflect.get(source, key);
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/**
+ * Resolve the seeded candidateId from the dreamer task's durable seed identity:
+ * top-level `diagnosticJson.candidateId` → canonical `dreamer-<uuid>-<channel>`
+ * taskId → `candidate://` inputArtifactRef. Pure, fail-closed (null = absent).
+ */
+function resolveSeedCandidateId(
+  task: TaskRecord,
+  piTask: ReturnType<typeof hydratePITaskRecord>,
+): string | null {
+  const fromSeed = candidateIdFromDreamerSeed(task.diagnosticJson);
+  if (fromSeed !== null) return fromSeed;
+  const fromTaskId = candidateIdFromDreamerTaskId(task.taskId);
+  if (fromTaskId !== null) return fromTaskId;
+  const candidateRef = piTask?.inputArtifactRefs.find(
+    (entry) => entry.artifactType === 'candidate' && entry.ref.startsWith('candidate://'),
+  );
+  if (candidateRef) {
+    const extracted = candidateRef.ref.slice('candidate://'.length).trim();
+    if (extracted !== '') return extracted;
+  }
+  return null;
+}
+
+/**
+ * Trust-boundary parser (rc-1/rc-2/rc-5): extracts the persisted
+ * `sourceRecommendationJson` of a seeded candidate without fabricating missing
+ * required content (`description`). Returns null when blank or malformed.
+ */
+function parseFocusedRecommendationFromCandidate(
+  candidate: CandidateRecord,
+): DreamerFocusedRecommendation | null {
+  const rawJson = candidate.sourceRecommendationJson;
+  if (typeof rawJson !== 'string' || rawJson.trim() === '') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj: Record<string, unknown> = Object.fromEntries(Object.entries(parsed));
+  const description = readOwnTrimmedString(obj, 'description');
+  if (description === undefined) return null;
+
+  const recommendationRef = readOwnTrimmedString(obj, 'recommendationRef');
+  const kind = readOwnTrimmedString(obj, 'kind');
+  const title = typeof candidate.title === 'string' && candidate.title.trim() !== ''
+    ? candidate.title.trim()
+    : undefined;
+  const triggerPattern = readOwnTrimmedString(obj, 'triggerPattern');
+  const action = readOwnTrimmedString(obj, 'action');
+  const abstractedPrinciple = readOwnTrimmedString(obj, 'abstractedPrinciple');
+
+  return {
+    candidateId: candidate.candidateId,
+    ...(recommendationRef !== undefined ? { recommendationRef } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(title !== undefined ? { title } : {}),
+    description,
+    ...(triggerPattern !== undefined ? { triggerPattern } : {}),
+    ...(action !== undefined ? { action } : {}),
+    ...(abstractedPrinciple !== undefined ? { abstractedPrinciple } : {}),
+  };
 }
 
 // ── Result Types (backward-compatible exports) ───────────────────────────────
@@ -207,13 +293,74 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       });
     }
 
+    const focusedRecommendation = await this.resolveFocusedRecommendation(taskId, task, piTask);
+
     const contextHash = BasePeerRunner.hashContextRefs(contextRefs);
     return {
       contextHash,
       contextRefs,
       predecessorOutput,
       seedSourcePainId: parseSeedSourcePainId(task.diagnosticJson),
+      ...(focusedRecommendation !== undefined ? { focusedRecommendation } : {}),
     };
+  }
+
+  /**
+   * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 1: resolve the seeded
+   * candidate's persisted `sourceRecommendation`. Every missing/invalid branch
+   * degrades observably via `dreamer_focused_recommendation_unavailable` (rc-9)
+   * and never fabricates recommendation text.
+   */
+  private async resolveFocusedRecommendation(
+    taskId: string,
+    task: TaskRecord,
+    piTask: ReturnType<typeof hydratePITaskRecord>,
+  ): Promise<DreamerFocusedRecommendation | undefined> {
+    const seedCandidateId = resolveSeedCandidateId(task, piTask);
+    if (seedCandidateId === null) {
+      this.emitEvent('focused_recommendation_unavailable', taskId, {
+        reason: 'seed_candidate_id_missing',
+        nextAction: 'Proceed with whole predecessorOutput; check dreamer seed metadata if per-candidate focus is expected.',
+      });
+      return undefined;
+    }
+    if (typeof this.stateManager.getCandidate !== 'function') {
+      this.emitEvent('focused_recommendation_unavailable', taskId, {
+        candidateId: seedCandidateId,
+        reason: 'candidate_store_unavailable',
+        nextAction: 'Proceed with whole predecessorOutput; provide RuntimeStateManager.getCandidate to enable candidate focus.',
+      });
+      return undefined;
+    }
+    let candidate: CandidateRecord | null;
+    try {
+      candidate = await this.stateManager.getCandidate(seedCandidateId);
+    } catch {
+      this.emitEvent('focused_recommendation_unavailable', taskId, {
+        candidateId: seedCandidateId,
+        reason: 'candidate_lookup_failed',
+        nextAction: 'Inspect candidate store health; Dreamer degraded to unfocused predecessorOutput.',
+      });
+      return undefined;
+    }
+    if (!candidate) {
+      this.emitEvent('focused_recommendation_unavailable', taskId, {
+        candidateId: seedCandidateId,
+        reason: 'seed_candidate_not_found',
+        nextAction: 'Verify the principle_candidates row exists for this seed; Dreamer degraded to unfocused predecessorOutput.',
+      });
+      return undefined;
+    }
+    const parsed = parseFocusedRecommendationFromCandidate(candidate);
+    if (parsed === null) {
+      this.emitEvent('focused_recommendation_unavailable', taskId, {
+        candidateId: seedCandidateId,
+        reason: 'source_recommendation_invalid',
+        nextAction: 'Inspect principle_candidates.source_recommendation_json; Dreamer degraded to unfocused predecessorOutput without fabricating a recommendation.',
+      });
+      return undefined;
+    }
+    return parsed;
   }
 
   async invokeRuntime(taskId: string, context: DreamerContext): Promise<RunHandle> {
@@ -224,6 +371,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       contextHash: context.contextHash,
       contextRefs: context.contextRefs,
       predecessorOutput: context.predecessorOutput,
+      focusedRecommendation: context.focusedRecommendation,
       coreGrounding,
       outputLanguage,
     });

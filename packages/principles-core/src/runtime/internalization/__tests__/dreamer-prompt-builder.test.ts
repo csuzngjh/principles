@@ -319,4 +319,40 @@ describe('DreamerPromptBuilder', () => {
       expect(instruction).toContain('candidateIndex":1');
     });
   });
+
+  describe('Step 1 focusedRecommendation scope (SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001)', () => {
+    it('renders focusedRecommendation in payload and injects FOCUSED RECOMMENDATION SCOPE guidance in systemPrompt', () => {
+      const focusedRecommendation = {
+        candidateId: 'cand-config-auth-001',
+        recommendationRef: 'principle-1',
+        kind: 'principle',
+        title: 'Require explicit Owner approval before modifying config files',
+        description: 'Always obtain explicit Owner approval before modifying workspace config files.',
+        abstractedPrinciple: 'Never modify configuration without explicit Owner approval.',
+      };
+      const result = new DreamerPromptBuilder().buildPrompt({
+        ...MINIMAL_INPUT,
+        focusedRecommendation,
+      });
+
+      expect(result.promptInput.focusedRecommendation).toEqual(focusedRecommendation);
+      const parsedMessage = JSON.parse(result.message) as Record<string, unknown>;
+      expect(parsedMessage.focusedRecommendation).toEqual(focusedRecommendation);
+      expect(parsedMessage.predecessorOutput).toEqual(MINIMAL_INPUT.predecessorOutput);
+
+      expect(result.systemPrompt).toContain('FOCUSED RECOMMENDATION SCOPE:');
+      expect(result.systemPrompt).toContain('focusedRecommendation');
+      expect(result.systemPrompt).toContain('supporting background context');
+      expect(result.systemPrompt).toMatch(/Do NOT answer, duplicate, or hijack OTHER independent recommendations/i);
+    });
+
+    it('omits focusedRecommendation and scope section safely when absent', () => {
+      const result = new DreamerPromptBuilder().buildPrompt(MINIMAL_INPUT);
+
+      expect(result.promptInput.focusedRecommendation).toBeUndefined();
+      const parsedMessage = JSON.parse(result.message) as Record<string, unknown>;
+      expect(Object.hasOwn(parsedMessage, 'focusedRecommendation')).toBe(false);
+      expect(result.systemPrompt).not.toContain('FOCUSED RECOMMENDATION SCOPE:');
+    });
+  });
 });
