@@ -1158,11 +1158,13 @@ Gate 1 不启动真实宿主。
 
 | 状态 | 含义 |
 |---|---|
-| `EVIDENCE_COMPLETE_FOR_APPROVED_SCOPE` | 所有已授权 cell 均有终态 Verdict；所有未授权 cell 显式标记 NOT_AUTHORIZED；不代表全矩阵已测试 |
-| `EVIDENCE_COMPLETE_FULL_MATRIX` | 三宿主全部适用 cell 均有有效执行证据；Skills Legacy cell 标记 N/A_PROTOCOL_SCOPE |
+| `EVIDENCE_COMPLETE_FOR_APPROVED_SCOPE` | 至少有一个真实 Host × Capability cell 获得授权；所有已授权 cell 均有终态 Run + Host Verdict（Run 非 PASS 时 Host = NOT_EVALUATED）；所有未授权 cell 显式标记 NOT_AUTHORIZED；不代表全矩阵已测试 |
+| `EVIDENCE_COMPLETE_FULL_MATRIX` | 三宿主全部适用 cell 均有终态证据；不存在因授权 / 隔离缺失而 BLOCKED 的适用 cell；Skills Legacy cell 标记 N/A_PROTOCOL_SCOPE |
 | `BLOCKED` | 授权 / 隔离 / artifact / 观测前置条件缺失，无法开始或继续 |
 | `INCONCLUSIVE` | 执行已发生但关键能力无法判定，且无法补证 |
 | `FAIL` | Run / Harness 或 Host 违反本 SPEC / 官方 MUST，按双维 Verdict 明确责任方 |
+
+如果没有任何真实 Host × Capability cell 获得授权，只能标记 `BLOCKED: NO_AUTHORIZED_SCOPE`，不得因为矩阵已填入 NOT_AUTHORIZED 就声称 EVIDENCE_COMPLETE。
 
 完成状态与支持结论分开：
 
