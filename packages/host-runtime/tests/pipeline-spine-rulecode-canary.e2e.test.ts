@@ -63,8 +63,11 @@ const workspaces: string[] = [];
 const RULE_CONTENT = {
   implementationCode: `
 function evaluate(input, helpers) {
-  var p = input.action.paramsSummary;
-  if (helpers.getToolName() === 'edit' && p && p.filePath === '/etc/passwd') {
+  if (input.action.targetEvidence !== 'structured_path') {
+    return { decision: 'allow', matched: false, reason: 'CANARY_RULE_ALLOW_5e2a: target attribution unproven' };
+  }
+  var p = String(input.action.normalizedPath || '');
+  if (helpers.getToolName() === 'edit' && p === '/etc/passwd') {
     return { decision: 'block', matched: true, reason: 'CANARY_RULE_BLOCK_5e2a: system path blocked' };
   }
   return { decision: 'allow', matched: false, reason: 'CANARY_RULE_ALLOW_5e2a: safe path' };
@@ -75,8 +78,8 @@ function evaluate(input, helpers) {
     version: 1,
     createdAt: T0,
     cases: [
-      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { filePath: '/etc/passwd' }, expectedDecision: 'block' },
-      { caseId: 'positive-1', kind: 'positive', toolName: 'edit', params: { filePath: '/src/index.ts' }, expectedDecision: 'allow' },
+      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { file_path: '/etc/passwd' }, expectedDecision: 'block' },
+      { caseId: 'positive-1', kind: 'positive', toolName: 'edit', params: { file_path: '/src/index.ts' }, expectedDecision: 'allow' },
     ],
   },
   ruleHostGateDecision: 'accepted_shadow',

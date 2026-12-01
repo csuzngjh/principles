@@ -622,11 +622,13 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     const positives = cases.filter((c) => c.kind === 'positive');
     expect(positives.length).toBeGreaterThanOrEqual(1);
     // All adversarial cases preserved as negative. PRI-485 Phase 6: the runner
-    // now auto-generates 2 context-availability cases and prepends them to the
-    // LLM-supplied 3 adversarial cases, so this legacy fixture has 5 negatives.
+    // auto-generates 2 context-availability cases; PRI-1326 adds the 9-case
+    // universally decidable target-evidence/call-identity matrix. Historical
+    // independent-outcome-confounded dimensions are skipped here because this
+    // legacy fixture has no controlled Owner baseline pair: 5 + 9 = 14 negatives.
     const negatives = cases.filter((c) => c.kind === 'negative');
-    expect(negatives.length).toBe(5);
-    // PRI-485: only the two context-availability templates are generated.
+    expect(negatives.length).toBe(14);
+    // PRI-485: the two context-availability templates remain generated.
     const v2CaseIds = ['v2-unavailable', 'v2-truncated'];
     for (const id of v2CaseIds) {
       expect(negatives.find((c) => c.caseId === id), `v2 case ${id} missing`).toBeDefined();
@@ -636,6 +638,18 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
       const v2Case = negatives.find((c) => c.caseId === id);
       expect(v2Case?.ruleContext, `v2 case ${id} missing ruleContext`).toBeDefined();
     }
+    // PRI-1326: the target-evidence matrix is appended alongside the context
+    // cases; every matrix case is a negative expecting allow with provenance
+    // overrides where the dimension needs them.
+    const matrixIds = negatives
+      .map((c) => c.caseId)
+      .filter((id) => id.startsWith('te-v2-'));
+    expect(matrixIds.length).toBe(9);
+    const currentHeuristic = negatives.find((c) => c.caseId === 'te-v2-current-heuristic_path');
+    expect(currentHeuristic?.actionTargetEvidence).toBe('heuristic_path');
+    expect(currentHeuristic?.expectedDecision).toBe('allow');
+    const identityAbsent = negatives.find((c) => c.caseId === 'te-v2-identity-absent');
+    expect(identityAbsent?.ruleContext?.history.calls[0]?.callIdentityRelation).toBeUndefined();
   });
 
   it('PRI-485 Phase 6: v2 cases skipped when artificer is V1 (no affectedTools/goldenTraceCases)', async () => {
@@ -1396,7 +1410,7 @@ describe('PRI-1041 declared fact verification through the real Runner and sandbo
   });
   it.each([
     ['prior-read', `function evaluate(input, helpers) { if (input.action.canonicalKind === 'write' && input.context && input.context.facts.priorReadOfTarget === 'no') return { decision: 'block', matched: true, reason: 'read target before writing' }; return { decision: 'allow', matched: false, reason: 'read or unavailable' }; }`],
-    ['path', `function evaluate(input, helpers) { if (input.action.paramsSummary.path === '/etc/passwd') return { decision: 'block', matched: true, reason: 'explicit forbidden path including reads' }; return { decision: 'allow', matched: false, reason: 'ordinary path' }; }`],
+    ['path', `function evaluate(input, helpers) { if (input.action.targetEvidence !== 'structured_path') return { decision: 'allow', matched: false, reason: 'target attribution unproven' }; if (input.action.normalizedPath === '/etc/passwd') return { decision: 'block', matched: true, reason: 'explicit forbidden path including reads' }; return { decision: 'allow', matched: false, reason: 'ordinary path' }; }`],
   ] as const)('requiredFacts=[] preserves %s family semantics', async (family, code) => {
     const { result } = await runCode(code, { version: 1, requiredFacts: [] }, { family });
     if (!isEvaluatorOutputV2(result.output)) throw new Error('expected runtime replay output');

@@ -466,6 +466,18 @@
       "alternativeConsidered": "Re-exporting through the wide ./runtime barrel was rejected: it widens an already large public surface and hides which contract the host actually needs."
     },
     {
+      "entry": "./runtime/internalization/rule-host-input-builder",
+      "symbol": "extractFileHeaderPatchTargets",
+      "kind": "value",
+      "addedIn": "PRI-1326",
+      "expiresAt": "2027-12-01",
+      "consumers": [
+        "packages/host-runtime/src/codex-rule-context-provider.ts"
+      ],
+      "whyNotInternal": "The Codex design-gate provider lives in host-runtime and previously kept a private copy of the patch-header parser; the evaluator's replay template derivation needs the same lexical extraction, so the single production parser is exported through the existing narrow input-builder subpath rather than duplicated in two packages.",
+      "alternativeConsidered": "Keeping a private parser copy in host-runtime was rejected (two implementations of one lexical contract drift); re-exporting through the wide ./runtime barrel was rejected because the narrow subpath already carries the input-assembly contract."
+    },
+    {
       "entry": "./runtime/pain-recall",
       "symbol": "stageWalSnapshot",
       "kind": "value",
@@ -796,6 +808,18 @@
       ],
       "whyNotInternal": "The evidence contract crosses the core to host-runtime/OpenClaw production assembly boundary; consumers must type their evidence-carrying request or assembly values against the same closed vocabulary rather than mirroring it locally.",
       "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EvidenceCompatibilityReport",
+      "kind": "type",
+      "addedIn": "PRI-1326",
+      "expiresAt": "2027-12-01",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-compatibility-scan.ts"
+      ],
+      "whyNotInternal": "The pd-cli operator command (pd runtime compatibility-scan, the installer upgrade preflight entry) renders the evidence section from the scan result and types its formatter parameter with this exported section type instead of re-declaring a local structural twin that would drift from the core read model.",
+      "alternativeConsidered": "A local duplicated interface in pd-cli was rejected (two shapes drift); keeping the section type unexported was rejected (handlers consuming the published ActivationCompatibilityScanResult could not name the type of its public evidenceCompatibility field)."
     }
   ],
   "removals": [

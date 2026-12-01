@@ -200,6 +200,64 @@ export function isSensitiveSystemPath(normalizedPath: string | null | undefined)
 
 // ── File path extraction from tool params ────────────────────────────────────
 
+const MAX_FILE_HEADER_PATCH_BYTES = 1024 * 1024;
+const PATCH_FILE_TARGET_LINE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move (?:from|to): (.+)$/;
+
+/** UTF-8 size predicate with an early exit; avoids copying attacker-controlled payload text merely to bound it. */
+function exceedsUtf8ByteLimit(value: string, limit: number): boolean {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else bytes += 3;
+    } else bytes += 3;
+    if (bytes > limit) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the lexical file targets declared by a `*** Begin Patch` payload.
+ *
+ * This is the shared host parameter projection for the ADR-0030
+ * `file-header-patch` write encoding. Native Codex sends the body under
+ * `command`; older/embedded callers use `input` or `patch`. The helper returns
+ * the header paths in payload order without resolving or normalizing them:
+ * production callers own workspace resolution, while replay/template callers
+ * may need the lexical Owner-example target. `undefined` means the payload is
+ * absent, oversized, malformed, or declares no usable target — never a guess
+ * and never a silent first-target fallback for an unreadable body.
+ *
+ * This projection is deliberately separate from `buildRuleHostAction`'s
+ * current-action `normalizedPath` semantics: a multi-file patch has no single
+ * trustworthy resource identity and remains `<tool:...>` there. Consumers may
+ * use a single extracted header only when their own contract requires one
+ * target and can prove that exactly one header exists.
+ */
+export function extractFileHeaderPatchTargets(params: Record<string, unknown>): readonly string[] | undefined {
+  const patch = typeof params.patch === 'string'
+    ? params.patch
+    : typeof params.input === 'string'
+      ? params.input
+      : typeof params.command === 'string' ? params.command : null;
+  if (patch === null || exceedsUtf8ByteLimit(patch, MAX_FILE_HEADER_PATCH_BYTES)) return undefined;
+  const targets: string[] = [];
+  for (const line of patch.split(/\r?\n/)) {
+    const match = PATCH_FILE_TARGET_LINE.exec(line);
+    if (!match) continue;
+    const value = (match[1] ?? match[2] ?? '').trim();
+    if (value.length === 0 || value.includes('\0')) return undefined;
+    targets.push(value);
+  }
+  return targets.length > 0 ? targets : undefined;
+}
+
 export interface ExtractFilePathOptions {
   /** Whether the tool is a write/edit tool (triggers synthetic <tool:...> path). */
   isWriteTool?: boolean;

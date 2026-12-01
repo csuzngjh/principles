@@ -6,13 +6,13 @@ import {
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
 import type { ProductionRuleContextRequest, RuleContextProvider } from './production-rulehost-gate.js';
+import { extractFileHeaderPatchTargets } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from './behavior-history.js';
 import { readWorkspaceRuleContextRowsBefore } from './workspace-behavior-evidence.js';
 import { readLatestCodexDesignGateDeclaration, resolveCodexDesignGateFact } from './design-gate-facts.js';
 
 const HISTORY_LIMIT = 100;
 const MAX_REASON_LENGTH = 240;
-const MAX_PATCH_BYTES = 1024 * 1024;
 const APPROVED_READONLY_COMMANDS = new Set([
   'git status',
   'git status --short',
@@ -26,24 +26,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function patchTargets(params: Record<string, unknown> | null, projectDir: string): string[] | undefined {
   if (params === null) return undefined;
-  // Native Codex sends the patch body under `tool_input.command`
-  // (`{"command":"*** Begin Patch..."}`); older/embedded callers use
-  // `patch` or `input`. All three carry the same `*** <op> File:` headers.
-  const patch = typeof params.patch === 'string'
-    ? params.patch
-    : typeof params.input === 'string'
-      ? params.input
-      : typeof params.command === 'string' ? params.command : null;
-  if (patch === null || Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES) return undefined;
-  const targets: string[] = [];
-  for (const line of patch.split(/\r?\n/)) {
-    const match = /^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move (?:from|to): (.+)$/.exec(line);
-    if (!match) continue;
-    const value = (match[1] ?? match[2] ?? '').trim();
-    if (value.length === 0 || value.includes('\0')) return undefined;
-    targets.push(path.resolve(projectDir, value));
-  }
-  return targets.length > 0 ? targets : undefined;
+  // The core input builder owns the payload parser/carrier precedence so the
+  // design-gate projection and evaluator replay cannot drift into two parsers.
+  // This host-layer caller retains only workspace resolution (an I/O-boundary
+  // concern) of the lexical header paths.
+  return extractFileHeaderPatchTargets(params)?.map((target) => path.resolve(projectDir, target));
 }
 
 function safeReadonlyCommand(params: Record<string, unknown> | null): boolean {

@@ -38,10 +38,22 @@ function buildBranch(principleId: string, pattern: PainPattern): string {
   conditions.push(`input.action.toolName === ${JSON.stringify(pattern.toolName)}`);
 
   if (pattern.pathRegex) {
-    conditions.push(`new RegExp(${JSON.stringify(pattern.pathRegex)}).test(input.action.normalizedPath || '')`);
+    // PRI-1326 (audit F-3): a raw normalizedPath regex alone would treat the
+    // path string as proven target identity. Per the PRI-1324 evidence
+    // contract, path matching is only a same-target claim when the CURRENT
+    // action carries structured_path targetEvidence, so the generated
+    // condition is gated on it. A heuristic/opaque/synthetic/unproven action
+    // can never match this rule — it degrades to the default allow branch.
+    conditions.push(
+      `input.action.targetEvidence === 'structured_path' && new RegExp(${JSON.stringify(pattern.pathRegex)}).test(input.action.normalizedPath || '')`,
+    );
   }
 
   if (pattern.commandRegex) {
+    // Current-action shape matching: the command text IS the action being
+    // judged (no cross-call target-identity claim), so no targetEvidence
+    // gate is required here. See evidence-semantics-scanner.ts for the
+    // distinction.
     conditions.push(`new RegExp(${JSON.stringify(pattern.commandRegex)}).test(input.action.paramsSummary.command || '')`);
   }
 

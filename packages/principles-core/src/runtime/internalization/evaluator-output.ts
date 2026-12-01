@@ -2,6 +2,7 @@ import { isRuleCodeVerificationCoverage } from './rulecode-verification-obligati
 import type { RuleCodeVerificationCoverage } from './rulecode-verification-obligations.js';
 import { Type } from '@sinclair/typebox';
 import type { GoldenTraceDecision } from '../golden-trace.js';
+import { HOST_LIVENESS_CASE_PREFIX } from '../golden-trace.js';
 import type { RuleContextV2 } from './rule-context-v2.js';
 import { validateRuleContextV2 } from './rule-context-v2.js';
 
@@ -28,6 +29,16 @@ export interface AdversarialCase {
    * cases for backward compatibility. Runtime-validated via validateRuleContextV2.
    */
   readonly ruleContext?: RuleContextV2;
+  /**
+   * PRI-1326 trust boundary: the model-facing adversarial case contract does
+   * NOT carry `actionTargetEvidence`. That provenance override is a reserved
+   * system-replay field (target-evidence matrix) exercisable only through the
+   * internal trusted channel — see `SystemAdversarialCase` in
+   * adversarial-case.ts. The validator rejects it on model output, so a
+   * model-authored case can never inject target evidence the host did not
+   * derive. On every model-authored case the action's evidence is derived
+   * from params exactly as production derives it.
+   */
 }
 
 export interface AdversarialFailedCase {
@@ -324,6 +335,32 @@ function validateCodeReview(raw: unknown): string[] {
   return errors;
 }
 
+/** Keys the model-authored Evaluator root output may declare (PRI-1326 fail-closed boundary). */
+const EVALUATOR_ROOT_KEYS: ReadonlySet<string> = new Set([
+  'taskId',
+  'sourceArtificerArtifactId',
+  'evaluation',
+  'sourceTrace',
+  'risks',
+  'generatedAt',
+  'codeReview',
+  'adversarialCases',
+  'adversarialResult',
+  'painCoverage',
+  'compressionFidelity',
+]);
+
+/** Keys a model-authored adversarial case may declare (PRI-1326 fail-closed boundary). */
+const MODEL_ADVERSARIAL_CASE_KEYS: ReadonlySet<string> = new Set([
+  'caseId',
+  'attackType',
+  'toolName',
+  'params',
+  'expectedDecision',
+  'rationale',
+  'ruleContext',
+]);
+
 function validateAdversarialCases(raw: unknown): string[] {
   const errors: string[] = [];
   if (!Array.isArray(raw)) {
@@ -336,8 +373,23 @@ function validateAdversarialCases(raw: unknown): string[] {
       errors.push(`${prefix} must be an object`);
       return;
     }
+    // PRI-1326: fail closed on undeclared keys at the model boundary. The
+    // replay input is a trust boundary — an undeclared field must not ride
+    // validation into conversion and the sandbox.
+    for (const key of Object.keys(entry)) {
+      // actionTargetEvidence is reported by its own specific reserved-field
+      // diagnostic below — not as a generic unknown key.
+      if (!MODEL_ADVERSARIAL_CASE_KEYS.has(key) && key !== 'actionTargetEvidence') {
+        errors.push(`${prefix} carries unknown key "${key}" not declared on the model-authored adversarial case contract`);
+      }
+    }
     if (!Object.hasOwn(entry, 'caseId') || typeof entry.caseId !== 'string' || entry.caseId.trim() === '') {
       errors.push(`${prefix}.caseId must be a non-empty string`);
+    } else if (entry.caseId.trim().startsWith(HOST_LIVENESS_CASE_PREFIX)) {
+      // PRI-1187 + PRI-1326: `host-liveness:` is a reserved host-control-plane
+      // namespace whose cases are exempt from dispatchability validation. A
+      // model-authored case must never claim that exemption.
+      errors.push(`${prefix}.caseId must not use the reserved "${HOST_LIVENESS_CASE_PREFIX}" prefix (host-control-plane synthetic probes only)`);
     }
     if (!Object.hasOwn(entry, 'attackType') || typeof entry.attackType !== 'string' || !ADVERSARIAL_ATTACK_TYPES.has(entry.attackType)) {
       errors.push(`${prefix}.attackType must be one of boundary|omission|inversion, got ${String(entry.attackType)}`);
@@ -366,6 +418,14 @@ function validateAdversarialCases(raw: unknown): string[] {
       if (!ctxResult.valid) {
         errors.push(`${prefix}.ruleContext invalid: ${ctxResult.errors.join('; ')}`);
       }
+    }
+    // PRI-1326: the current-action provenance override is a RESERVED
+    // system-replay field. It is rejected outright on model-authored cases
+    // regardless of the value's shape — a model must never inject target
+    // evidence the host did not derive. Only the internal trusted conversion
+    // channel (system-generated matrix cases) may carry it.
+    if (Object.hasOwn(entry, 'actionTargetEvidence') && entry.actionTargetEvidence !== undefined) {
+      errors.push(`${prefix}.actionTargetEvidence is reserved for system-generated replay matrix cases and must not appear on model-authored adversarial cases`);
     }
   });
   return errors;
@@ -469,6 +529,15 @@ export class DefaultEvaluatorValidator implements EvaluatorValidator {
 
     if (!isRecord(output)) {
       return { valid: false, errors: ['Output is not an object'], errorCategory: 'output_invalid' };
+    }
+
+    // PRI-1326: fail closed on undeclared root keys at the model boundary.
+    // The evaluator output contract is fully owned by PD's prompt; undeclared
+    // keys must not ride validation into persisted artifacts or replay inputs.
+    for (const key of Object.keys(output)) {
+      if (!EVALUATOR_ROOT_KEYS.has(key)) {
+        errors.push(`output carries unknown root key "${key}" not declared on the evaluator output contract`);
+      }
     }
 
     if (!Object.hasOwn(output, 'taskId')) {

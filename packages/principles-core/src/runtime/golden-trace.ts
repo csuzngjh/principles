@@ -1,9 +1,9 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { RuleHostInput } from './internalization/rule-host-contracts.js';
-import type { RuleContextV2 } from './internalization/rule-context-v2.js';
+import type { RuleContextV2, RuleTargetEvidence } from './internalization/rule-context-v2.js';
 import type { GoldenTraceCaseInput } from './internalization/artificer-output.js';
-import { buildRuleHostAction, buildRuleHostInput } from './internalization/rule-host-input-builder.js';
+import { buildRuleHostAction, buildRuleHostInput, normalizePathPure } from './internalization/rule-host-input-builder.js';
 import { classifyBashRisk } from './internalization/bash-risk.js';
 import { estimateLineChanges } from './risk/risk-calculator-policy.js';
 import type { ToolSemanticRegistry } from './internalization/tool-semantic-registry.js';
@@ -54,6 +54,11 @@ export const GoldenTraceCaseSchema = Type.Object({
     auditEventId: Type.Optional(Type.String({ minLength: 1 })),
   })),
   ruleContext: Type.Optional(Type.Unknown()),
+  // PRI-1326 trust boundary: `actionTargetEvidence` is deliberately ABSENT
+  // from this schema. It is a reserved system-replay field (see the type
+  // below) that must never validate on model-authored or artifact-persisted
+  // cases — validateGoldenTraceCase rejects it explicitly. Do not rely on
+  // TypeBox stripping: the explicit validator check is the enforcement.
 });
 
 export const GoldenTraceSchema = Type.Object({
@@ -71,6 +76,19 @@ export type GoldenTraceDecision = Static<typeof GoldenTraceDecisionSchema>;
 export type GoldenTraceCaseKind = Static<typeof GoldenTraceCaseKindSchema>;
 export type GoldenTraceCase = Omit<Static<typeof GoldenTraceCaseSchema>, 'ruleContext'> & {
   readonly ruleContext?: RuleContextV2;
+  /**
+   * PRI-1326: provenance override for the case's current action — a RESERVED
+   * SYSTEM-REPLAY extension. It exists on this type only so the internal
+   * trusted channel (target-evidence matrix cases generated inside the
+   * evaluator runner, converted via systemAdversarialCasesToGoldenTrace and
+   * replayed in-memory) can carry it to createSyntheticRuleHostInput. It is
+   * never valid on model-authored input and never valid in validated or
+   * artifact-persisted traces: validateGoldenTraceCase rejects it, the
+   * artificer/evaluator model boundaries reject it, and the strict
+   * adversarial conversion channel rejects it. System matrix cases are never
+   * persisted into artifacts, so the field cannot re-enter through storage.
+   */
+  readonly actionTargetEvidence?: RuleTargetEvidence;
 };
 export type GoldenTrace = Omit<Static<typeof GoldenTraceSchema>, 'cases'> & {
   cases: GoldenTraceCase[];
@@ -92,6 +110,8 @@ export interface SyntheticRuleHostInputOverrides {
   evolution?: Partial<RuleHostInput['evolution']>;
   derived?: Partial<RuleHostInput['derived']>;
   normalizedPath?: string | null;
+  /** PRI-1326: provenance override for the current action's target evidence. */
+  actionTargetEvidence?: RuleTargetEvidence;
   context?: RuleContextV2;
 }
 
@@ -160,6 +180,15 @@ export function validateGoldenTraceCase(input: unknown): GoldenTraceValidationRe
     if (input.kind === 'positive' && input.expectedDecision !== 'allow') {
       errors.push('positive cases must expect allow');
     }
+    // PRI-1326 trust boundary: the provenance override is a RESERVED
+    // system-replay field. It is never valid on model-authored or
+    // artifact-persisted cases — regardless of whether the value itself is a
+    // well-formed RuleTargetEvidence — because admission/validation must not
+    // let target evidence enter through any channel other than host
+    // derivation or the trusted in-memory system matrix path.
+    if (Object.hasOwn(input, 'actionTargetEvidence') && input.actionTargetEvidence !== undefined) {
+      errors.push('actionTargetEvidence is reserved for system-generated replay matrix cases and must not appear on validated or persisted golden trace cases');
+    }
   }
   return { valid: errors.length === 0, errors };
 }
@@ -192,6 +221,171 @@ export function validateGoldenTrace(input: unknown): GoldenTraceValidationResult
   return { valid: errors.length === 0, errors };
 }
 
+const GOLDEN_TRACE_DECISION_VALUES: ReadonlySet<string> = new Set(['allow', 'block', 'propose_correction']);
+
+function isGoldenTraceDecisionValue(value: unknown): value is GoldenTraceDecision {
+  return typeof value === 'string' && GOLDEN_TRACE_DECISION_VALUES.has(value);
+}
+
+function isCorrectionApplicationModeValue(value: unknown): value is CorrectionApplicationMode {
+  return value === 'shadow' || value === 'live';
+}
+
+function materializeSourceRefs(value: unknown): GoldenTraceCase['sourceRefs'] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const refs: NonNullable<GoldenTraceCase['sourceRefs']> = {};
+  for (const key of ['painId', 'candidateId', 'artifactId', 'auditEventId'] as const) {
+    const field = value[key];
+    if (field === undefined) continue;
+    if (typeof field !== 'string' || field.length === 0) return null;
+    refs[key] = field;
+  }
+  return refs;
+}
+
+/**
+ * PRI-1326 (evidence trust boundary): construct a FRESH GoldenTraceCase from
+ * a validated input, copying only the declared keys. The previous builders
+ * pushed the caller's own object (`entry as GoldenTraceCase`), so undeclared
+ * extra keys on model output or artifact contentJson rode object identity
+ * into the replay/persistence/activation paths. Construction never carries
+ * `actionTargetEvidence` — the reserved system-replay override is not a
+ * persisted/validated field; a validated input cannot hold it (validation
+ * rejects it) and this function refuses any input that still does.
+ *
+ * Returns null when the input cannot be materialized into the declared
+ * contract. Callers are expected to run validateGoldenTraceCase first for
+ * diagnostics; the null branch is the type-level enforcement, not a second
+ * validation verdict.
+ */
+export function materializeGoldenTraceCase(input: unknown): GoldenTraceCase | null {
+  if (!isRecord(input)) return null;
+  if (Object.hasOwn(input, 'actionTargetEvidence') && input.actionTargetEvidence !== undefined) return null;
+  if (typeof input.caseId !== 'string' || input.caseId.length === 0) return null;
+  if (input.kind !== 'positive' && input.kind !== 'negative') return null;
+  if (typeof input.toolName !== 'string' || input.toolName.length === 0) return null;
+  if (!isRecord(input.params)) return null;
+  if (!isGoldenTraceDecisionValue(input.expectedDecision)) return null;
+
+  let expectedProposedParams: Record<string, unknown> | undefined;
+  if (input.expectedProposedParams !== undefined) {
+    if (!isRecord(input.expectedProposedParams)) return null;
+    expectedProposedParams = { ...input.expectedProposedParams };
+  }
+  let expectedApplicationMode: CorrectionApplicationMode | undefined;
+  const { expectedApplicationMode: inputApplicationMode } = input;
+  if (inputApplicationMode !== undefined) {
+    if (!isCorrectionApplicationModeValue(inputApplicationMode)) return null;
+    expectedApplicationMode = inputApplicationMode;
+  }
+  const sourceRefs = materializeSourceRefs(input.sourceRefs);
+  if (sourceRefs === null) return null;
+  // ruleContext is deliberately OPAQUE at this boundary: the schema declares
+  // it Type.Unknown() and semantic validation (validateRuleContextV2) is the
+  // consuming boundary's explicit job — e.g. the evaluator runner derives the
+  // pinned `historical_fact_invalid` diagnostic from it, which requires
+  // semantically-malformed facts to survive materialization. This layer only
+  // enforces key closure/freshness, never semantics. A non-object value is
+  // still rejected: it cannot even structurally be a RuleContextV2 and no
+  // consumer diagnostic depends on admitting one.
+  let ruleContext: RuleContextV2 | undefined;
+  if (input.ruleContext !== undefined) {
+    if (!isRecord(input.ruleContext)) return null;
+    // runtime-contract-exempt: ERR-001 ruleContext is deliberately opaque at this boundary (schema Type.Unknown()); isRecord above establishes the structural minimum and semantic validation is the consuming boundary's explicit job — semantically-malformed facts must survive materialization for the pinned historical_fact_invalid diagnostic.
+    ruleContext = input.ruleContext as unknown as RuleContextV2;
+  }
+
+  return {
+    caseId: input.caseId,
+    kind: input.kind,
+    toolName: input.toolName,
+    params: { ...input.params },
+    expectedDecision: input.expectedDecision,
+    ...(expectedProposedParams !== undefined ? { expectedProposedParams } : {}),
+    ...(expectedApplicationMode !== undefined ? { expectedApplicationMode } : {}),
+    ...(sourceRefs !== undefined ? { sourceRefs } : {}),
+    ...(ruleContext !== undefined ? { ruleContext } : {}),
+  };
+}
+
+/**
+ * PRI-1326: construct a FRESH GoldenTrace (trace-level metadata + freshly
+ * materialized cases) from a validated input — the persistence/activation
+ * admission counterpart of materializeGoldenTraceCase. Undeclared extra keys
+ * at the trace level or on any case do NOT cross this boundary. Returns null
+ * when any part cannot be materialized; callers run validateGoldenTrace first
+ * for operator-facing diagnostics.
+ */
+export function materializeGoldenTrace(input: unknown): GoldenTrace | null {
+  if (!isRecord(input)) return null;
+  if (typeof input.traceId !== 'string' || input.traceId.length === 0) return null;
+  if (!Array.isArray(input.cases)) return null;
+  if (typeof input.createdAt !== 'string' || !isParseableTimestamp(input.createdAt)) return null;
+  if (input.version !== 1) return null;
+  const cases: GoldenTraceCase[] = [];
+  for (const entry of input.cases) {
+    const materialized = materializeGoldenTraceCase(entry);
+    if (materialized === null) return null;
+    cases.push(materialized);
+  }
+  const optionalStringField = (value: unknown): string | null | undefined => {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || value.length === 0) return null;
+    return value;
+  };
+  const sourcePainId = optionalStringField(input.sourcePainId);
+  const sourceCandidateId = optionalStringField(input.sourceCandidateId);
+  const sourceArtifactId = optionalStringField(input.sourceArtifactId);
+  if (sourcePainId === null || sourceCandidateId === null || sourceArtifactId === null) return null;
+  return {
+    traceId: input.traceId,
+    ...(sourcePainId !== undefined ? { sourcePainId } : {}),
+    ...(sourceCandidateId !== undefined ? { sourceCandidateId } : {}),
+    ...(sourceArtifactId !== undefined ? { sourceArtifactId } : {}),
+    cases,
+    createdAt: input.createdAt,
+    version: 1,
+  };
+}
+
+/**
+ * PRI-1326 (evidence-compat remediation): normalize history-row
+ * `normalizedPath` fields with the SAME production normalizer
+ * (normalizePathPure, the one inside buildRuleHostAction) so replay fixtures
+ * observe production-identical path parity. Production behavior-history rows
+ * are normalized at ingestion; system matrix fixtures author raw paths
+ * (e.g. `./src/a.ts` or workspace-absolute `/project/src/a.ts`) and would
+ * otherwise mismatch the current action's normalized path (`src/a.ts`) —
+ * a replay-only divergence no production rule ever sees.
+ *
+ * Rules:
+ *   - Only the `normalizedPath` field is rewritten; paramsSummary and every
+ *     other row field are preserved verbatim, and the current action's params
+ *     are untouched (the action itself is built by buildRuleHostAction).
+ *   - Rows whose targetEvidence is 'opaque_command' are skipped: production
+ *     never normalizes whole-command text (it is not path evidence), so
+ *     replay must not either.
+ *   - Null/empty normalizedPath rows pass through unchanged.
+ *   - When no row changes, the original context object is returned by
+ *     identity (no needless copies in the hot path).
+ */
+function normalizeReplayHistoryRows(context: RuleContextV2, projectDir: string): RuleContextV2 {
+  const { calls } = context.history;
+  if (!Array.isArray(calls) || calls.length === 0) return context;
+  let changed = false;
+  const normalizedCalls = calls.map((call) => {
+    if (call.targetEvidence === 'opaque_command') return call;
+    if (typeof call.normalizedPath !== 'string' || call.normalizedPath.length === 0) return call;
+    const normalized = normalizePathPure(call.normalizedPath, projectDir);
+    if (normalized === '' || normalized === call.normalizedPath) return call;
+    changed = true;
+    return { ...call, normalizedPath: normalized };
+  });
+  if (!changed) return context;
+  return { ...context, history: { ...context.history, calls: normalizedCalls } };
+}
+
 export function createSyntheticRuleHostInput(
   snapshot: ToolCallSnapshot,
   overrides: SyntheticRuleHostInputOverrides = {},
@@ -207,7 +401,7 @@ export function createSyntheticRuleHostInput(
   // same builder call production makes, so hint derivation + canonicalKind
   // echo are identical on both paths.
   const canonicalKind = options.toolSemantics?.resolve(snapshot.toolName);
-  const action =
+  const builtAction =
     options.projectDir && overrides.normalizedPath === undefined
       ? buildRuleHostAction(snapshot.toolName, snapshot.params, options.projectDir,
         canonicalKind !== undefined ? { canonicalKind } : {})
@@ -217,6 +411,12 @@ export function createSyntheticRuleHostInput(
           paramsSummary: { ...snapshot.params },
           ...(canonicalKind !== undefined ? { canonicalKind } : {}),
         };
+  // PRI-1326: an explicit provenance override (adversarial evidence matrix)
+  // wins over the params-derived classification, mirroring how production
+  // treats its own extraction as the only other source of this field.
+  const action = overrides.actionTargetEvidence !== undefined
+    ? { ...builtAction, targetEvidence: overrides.actionTargetEvidence }
+    : builtAction;
 
   // PRI-1208 Stage 2: replay and the production gate share ONE non-action
   // assembly. `isRiskPath` is derived from the same normalized action path in
@@ -227,6 +427,13 @@ export function createSyntheticRuleHostInput(
     ?? (canonicalKind !== undefined && options.toolSemantics !== undefined
       ? estimateLineChanges({ toolName: snapshot.toolName, params: snapshot.params }, options.toolSemantics)
       : 0);
+  // PRI-1326: history rows in fabricated contexts are normalized with the
+  // production normalizer before the rule ever sees them (parity with
+  // behavior-history ingestion). Without a projectDir there is no reference
+  // frame, so the context passes through untouched (legacy behavior).
+  const effectiveContext = overrides.context !== undefined && options.projectDir !== undefined
+    ? normalizeReplayHistoryRows(overrides.context, options.projectDir)
+    : overrides.context;
   const base = buildRuleHostInput({
     action,
     sessionId: overrides.session?.sessionId,
@@ -239,7 +446,7 @@ export function createSyntheticRuleHostInput(
     bashRisk: overrides.derived?.bashRisk
       ?? (canonicalKind === 'execute' ? classifyBashRisk(true, snapshot.params) : 'unknown'),
     estimatedLineChanges,
-    ...(overrides.context !== undefined ? { context: overrides.context } : {}),
+    ...(effectiveContext !== undefined ? { context: effectiveContext } : {}),
   });
   return {
     ...base,
@@ -247,7 +454,7 @@ export function createSyntheticRuleHostInput(
     workspace: { ...base.workspace, ...overrides.workspace },
     evolution: { epTier: overrides.evolution?.epTier ?? 0 },
     derived: { ...base.derived, ...overrides.derived },
-    ...(overrides.context !== undefined ? { context: overrides.context } : {}),
+    ...(effectiveContext !== undefined ? { context: effectiveContext } : {}),
   };
 }
 
@@ -334,9 +541,18 @@ export function buildGoldenTraceFromArtificer(input: BuildGoldenTraceFromArtific
     if (!caseResult.valid) {
       return { ok: false, reason: `invalid golden trace case: ${caseResult.errors.join('; ')}` };
     }
-    if (entry.kind === 'positive') hasPositive = true;
+    // PRI-1326: construct a FRESH case object copying only declared keys.
+    // The previous implementation pushed the caller's own object (`entry as
+    // GoldenTraceCase`), so undeclared extra keys rode object identity into
+    // persisted artifacts and replay inputs. materializeGoldenTraceCase also
+    // re-checks the ruleContext shape the schema leaves opaque.
+    const materialized = materializeGoldenTraceCase(entry);
+    if (materialized === null) {
+      return { ok: false, reason: 'invalid golden trace case: failed to materialize declared case contract (ruleContext invalid or reserved field present)' };
+    }
+    if (materialized.kind === 'positive') hasPositive = true;
     else hasNegative = true;
-    mappedCases.push(entry as GoldenTraceCase);
+    mappedCases.push(materialized);
   }
 
   if (!hasPositive || !hasNegative) {
