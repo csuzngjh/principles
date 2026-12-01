@@ -304,10 +304,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - 资源内容必须通过 Host 自己的 Skill Loading Path 才能成为已加载 Skill。
 
 ### 4.8 两种合法的 Skills Wire 路径
-
-<box>
-  **路径 A：列表发现（Listing Path）**
-
+**路径 A：列表发现（Listing Path）**
   ```text
   server/discover
     -> observe resources + skills extension declaration
@@ -318,9 +315,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
   ```
 
   说明：`skills/list` 返回完整 Entry，**不需要额外调用 `skills/get`**。
-
-  **路径 B：URI 直接获取（URI Path）**
-
+**路径 B：URI 直接获取（URI Path）**
   ```text
   known Skill URI
     -> server/discover / observe Skills declaration
@@ -331,7 +326,6 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
   ```
 
   说明：URI 可以来自 Server Instructions、用户输入或其他已明确的上下文；`skills/get` 负责取得该 URI 对应的 Entry。
-</box>
 
 两条路径都合法。真实 Host 只要完成其中一条并满足对应证据即可 PASS。Candidate Server self-test 则必须单独验证 list、get、read 的 Server 契约。
 
