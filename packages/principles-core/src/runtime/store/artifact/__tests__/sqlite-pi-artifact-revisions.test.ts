@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { createRuntimeStateHandle, type RuntimeStateHandle } from '../../../runtime-state-handle.js';
 import { createPITaskDiagnosticJson } from '../../../internalization/pitask-metadata.js';
 
-describe('PI artifact revision migration preserves governance references', () => {
+describe('PI artifact revisions preserve governance references', () => {
   let dir: string;
   let handle: RuntimeStateHandle | undefined;
   afterEach(async () => { await handle?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
-  it('upgrades the old two-column index, preserves the old artifact and approval, and survives reopening', async () => {
+  it('preserves the prior artifact and approval across revisions and reopening', async () => {
     dir = mkdtempSync(join(tmpdir(), 'pd-artifact-revisions-'));
     handle = await createRuntimeStateHandle({ workspaceDir: dir });
     const metadata = (revisionCount: number) => createPITaskDiagnosticJson({ dependencyTaskIds: [], channel: 'code_tool_hook', timeoutMs: 1000, inputArtifactRefs: [], outputArtifactRefs: [], revisionCount });
@@ -18,12 +18,12 @@ describe('PI artifact revision migration preserves governance references', () =>
     await handle.stateManager.piArtifactStore.upsertArtifact(original);
     const db = handle.stateManager.connection.getDb();
     db.prepare("INSERT INTO approvals (approval_id,artifact_id,channel,risk_level,status,requested_at) VALUES ('prior-approval',?,'prompt','low','pending',?)").run(original.artifactId, original.createdAt);
-    // A real legacy on-disk index, not a mock of the migration implementation.
-    db.exec('DROP INDEX idx_pi_artifacts_idempotency; ALTER TABLE pi_artifacts DROP COLUMN revision_epoch; CREATE UNIQUE INDEX idx_pi_artifacts_idempotency ON pi_artifacts(source_task_id,artifact_kind)');
+    // The canonical baseline already carries revision_epoch; no legacy repair
+    // is required or permitted.
     await handle.close();
     handle = await createRuntimeStateHandle({ workspaceDir: dir, readonly: true, bootstrapIfMissing: false });
     expect(await handle.stateManager.piArtifactStore.listBySourceTaskId('scribe')).toEqual([original]);
-    expect(handle.stateManager.connection.getDb().prepare('PRAGMA table_info(pi_artifacts)').all()).not.toContainEqual(expect.objectContaining({ name: 'revision_epoch' }));
+    expect(handle.stateManager.connection.getDb().prepare('PRAGMA table_info(pi_artifacts)').all()).toContainEqual(expect.objectContaining({ name: 'revision_epoch' }));
     await handle.close();
     handle = await createRuntimeStateHandle({ workspaceDir: dir });
     await handle.stateManager.updateTask('scribe', { diagnosticJson: metadata(1) });

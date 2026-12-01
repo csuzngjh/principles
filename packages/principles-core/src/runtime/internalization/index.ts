@@ -25,6 +25,11 @@ export { createRuleHostHelpers } from './rule-host-helpers.js';
 export type { LegacyRuleContractSymbol, LegacyRuleContractRuleSource, LegacyRuleContractFinding } from './legacy-rule-contract-scanner.js';
 export { scanLegacyRuleContractDependencies, formatLegacyRuleContractRemediation } from './legacy-rule-contract-scanner.js';
 
+// PRI-1326 evidence-semantics scanner: intentionally NOT barrel-exported.
+// Its only consumers (RuleHostWriter gate + ActivationCompatibilityReadModel)
+// import it core-internally; operator surfaces consume the scan RESULT object.
+// Exporting it would widen the frozen public surface without a real consumer.
+
 // RuleHost input builder (PRI-439 Phase 3 — pure action snapshot)
 export type { ExtractFilePathOptions, BuildRuleHostActionOptions } from './rule-host-input-builder.js';
 export { normalizePathPure, extractFilePathFromParams, buildRuleHostAction, deriveToolHintsFromCanonicalKind } from './rule-host-input-builder.js';

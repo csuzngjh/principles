@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { EvidenceChainConsoleModel } from '../../src/server/models/EvidenceChainConsoleModel.js';
 
 let tempDir: string;
@@ -22,24 +23,7 @@ function openTrajectoryDb(): Database.Database {
   const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS assistant_turns (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL,
-      run_id TEXT NOT NULL,
-      provider TEXT NOT NULL,
-      model TEXT NOT NULL,
-      raw_text TEXT,
-      sanitized_text TEXT NOT NULL,
-      usage_json TEXT NOT NULL,
-      empathy_signal_json TEXT NOT NULL,
-      blob_ref TEXT,
-      raw_excerpt TEXT,
-      stop_reason TEXT,
-      thinking_blocks_count INTEGER,
-      created_at TEXT NOT NULL
-    )
-  `);
+  applyTrajectorySchemaBase(db);
   return db;
 }
 

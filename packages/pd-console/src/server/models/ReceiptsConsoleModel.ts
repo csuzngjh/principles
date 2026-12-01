@@ -374,7 +374,14 @@ export class ReceiptsConsoleModel {
           coverage: unreadCoverage('unavailable', 'ledger_table_missing', 'update_plugin'),
         };
       }
-      throw err;
+      const message = errorMessage(err);
+      return {
+        status: 'degraded',
+        reason: `receipt ledger read failed: ${message}`,
+        nextAction: 'Run pd runtime diagnostics to check workspace .pd/state.db readability',
+        counts: [],
+        coverage: unreadCoverage('unavailable', 'receipt_read_failed', 'run_runtime_diagnostics'),
+      };
     } finally {
       conn.close();
     }

@@ -53,7 +53,7 @@ function getConnection(workspaceDir: string): SqliteConnection {
   let conn = connections.get(workspaceDir);
   if (!conn) {
     // Write mode: initSchema self-installs the table on first open.
-    conn = new SqliteConnection(workspaceDir);
+    conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
     connections.set(workspaceDir, conn);
   }
   return conn;

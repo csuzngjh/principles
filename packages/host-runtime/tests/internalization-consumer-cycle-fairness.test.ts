@@ -27,6 +27,7 @@ import {
   ScribeRunner,
   getDefaultPdConfig,
   hydratePITaskRecord,
+  SqliteConnection,
   type RuntimeStateManager,
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle, orderKindsByOldestReadyStage } from '../src/internalization-consumer-cycle.js';
@@ -40,6 +41,9 @@ function makeWorkspace(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-cycle-fairness-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
+  const state = new SqliteConnection(root);
+  state.getDb();
+  state.close();
   const config = getDefaultPdConfig();
   config.features.internalization_auto_consumer.enabled = true;
   config.features.internalization_full_chain.enabled = true;

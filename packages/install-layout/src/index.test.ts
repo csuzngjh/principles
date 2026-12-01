@@ -42,7 +42,7 @@ describe('resolveOpenClawConfigPath', () => {
     });
     expect(resolveOpenClawConfigPath({ OPENCLAW_STATE_DIR: '/state' }, home)).toEqual({
       ok: true,
-      path: path.join('/state', 'openclaw.json'),
+      path: path.join(path.resolve('/state'), 'openclaw.json'),
       source: 'state_dir',
     });
     expect(resolveOpenClawConfigPath({ OPENCLAW_STATE_DIR: '/state', OPENCLAW_CONFIG_PATH: '/explicit/openclaw.json' }, home)).toEqual({
@@ -92,12 +92,12 @@ describe('resolveOpenClawConfigPath', () => {
       OPENCLAW_STATE_DIR: '/state',
       OPENCLAW_HOME: ocHome,
       OPENCLAW_PROFILE: 'client-a',
-    }, home, cwd))).toBe(path.resolve('/explicit/openclaw.json'));
+    }, home, cwd))).toBe(path.resolve(cwd, '/explicit/openclaw.json'));
     expect(resolvedPath(resolveOpenClawConfigPath({
       OPENCLAW_STATE_DIR: '/state',
       OPENCLAW_HOME: ocHome,
       OPENCLAW_PROFILE: 'client-a',
-    }, home, cwd))).toBe(path.join('/state', 'openclaw.json'));
+    }, home, cwd))).toBe(path.join(path.resolve(cwd, '/state'), 'openclaw.json'));
   });
 
   it('falls back to cwd when no home is available, matching OpenClaw resolveRequiredHomeDir', () => {
@@ -458,8 +458,8 @@ describe('install layout', () => {
 });
 
 describe('per-Workspace backgroundExecutions ownership records (SPEC-PD-SERVICE-HOST-001 §8.4)', () => {
-  const wsA = path.posix.resolve('/ws/a');
-  const wsB = path.posix.resolve('/ws/b');
+  const wsA = path.resolve(os.tmpdir(), 'pd-install-layout-test', 'ws-a');
+  const wsB = path.resolve(os.tmpdir(), 'pd-install-layout-test', 'ws-b');
   const base = {
     layoutVersion: 1 as const, mode: 'canonical' as const, hosts: ['codex' as const],
     workspaces: [wsA, wsB],

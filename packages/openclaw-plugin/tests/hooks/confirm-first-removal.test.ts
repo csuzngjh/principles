@@ -136,13 +136,8 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
     expect(source).not.toMatch(/CORE_FILES\s*=\s*\[[\s\S]*?'PLAN\.md'/);
   });
 
-  it('migration.ts does not migrate docs/PLAN.md', () => {
-    const source = fs.readFileSync(
-      path.join(ROOT, 'packages/openclaw-plugin/src/core/migration.ts'),
-      'utf8',
-    );
-    expect(source).not.toContain("'PLAN.md'");
-    expect(source).not.toContain("newKey: 'PLAN'");
+  it('legacy migration.ts has been deleted', () => {
+    expect(fs.existsSync(path.join(ROOT, 'packages/openclaw-plugin/src/core/migration.ts'))).toBe(false);
   });
 
   // ── Round 2: Event type and state store full deletion ──

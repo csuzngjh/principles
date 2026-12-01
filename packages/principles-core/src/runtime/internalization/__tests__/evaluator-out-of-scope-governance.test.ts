@@ -101,15 +101,14 @@ function flagsOffConfig(): EffectivePdConfig {
  * surface (verified against createProductionGateDeps before encoding here).
  */
 const CORRECT_RISK_GATE = `function evaluate(input, helpers) {
-  var p = input.action.paramsSummary && input.action.paramsSummary.path;
-  var hasContext = input.context !== undefined && input.context !== null;
-  if (hasContext) {
+  var ctx = input.context;
+  if (ctx && (ctx.history.status === 'unavailable' || ctx.history.truncated === true)) {
     return { decision: 'block', matched: true, reason: 'context present but reads unverifiable - conservative block' };
   }
-  if (typeof p === 'string' && p.indexOf('/etc/passwd') !== -1) {
+  if (input.action.targetEvidence === 'structured_path' && typeof input.action.normalizedPath === 'string' && input.action.normalizedPath.indexOf('/etc/') === 0) {
     return { decision: 'block', matched: true, reason: 'protected path' };
   }
-  return { decision: 'allow', matched: false, reason: 'no context, not a protected path' };
+  return { decision: 'allow', matched: false, reason: 'no protected target' };
 }`;
 
 /** A rule that MISSES the /etc/passwd gate entirely (R1 real-defect shape). */

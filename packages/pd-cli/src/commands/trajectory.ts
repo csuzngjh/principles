@@ -20,7 +20,7 @@ interface TrajectoryLocateOptions {
 
 export async function handleTrajectoryLocate(opts: TrajectoryLocateOptions): Promise<void> {
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const connection = new SqliteConnection(workspaceDir);
+  const connection = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
 
   try {
     const locator = new SqliteTrajectoryLocator(connection);

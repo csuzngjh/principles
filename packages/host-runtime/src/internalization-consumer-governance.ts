@@ -78,7 +78,7 @@ export async function dispatchRolloutActivation(
   input: RolloutAutoDispatchInput,
   options: { logger?: ConsumerGovernanceLogger; toolSemantics?: ToolSemanticRegistry } = {},
 ): Promise<RolloutAutoDispatchOutcome> {
-  const connection = new SqliteConnection(workspaceDir);
+  const connection = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
   try {
     const piArtifactStore = new SqlitePIArtifactStore(connection);
     const artifactReadModel = {

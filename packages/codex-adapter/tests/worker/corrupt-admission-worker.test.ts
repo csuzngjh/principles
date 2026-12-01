@@ -52,6 +52,7 @@ vi.mock('@principles/host-runtime', async (importOriginal) => ({
 }));
 
 import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.js';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 const dirs: string[] = [];
 const PARENT = 'diagnosis_r5_worker_mix';
@@ -78,12 +79,7 @@ function routerOutput(): object {
 
 /** Minimal trajectory schema the worker's catch-up step expects. */
 function seedTrajectory(root: string): void {
-  const trajectory = new Database(path.join(root, '.state', 'trajectory.db'));
-  trajectory.exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-  trajectory.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)');
-  trajectory.exec('CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)');
-  trajectory.exec('CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL');
-  trajectory.close();
+  initializeCodexRuntimeBaseline(root);
 }
 
 function writeConfig(root: string): void {

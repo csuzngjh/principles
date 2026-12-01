@@ -32,7 +32,7 @@ export class PromptActivationReader {
 
     let sqliteConn: SqliteConnection | null = null;
     try {
-      sqliteConn = new SqliteConnection(this.workspaceDir);
+      sqliteConn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
       const store = new SqliteActivationStateStore(sqliteConn);
 
       const allActivations = await store.listPromptActivations();

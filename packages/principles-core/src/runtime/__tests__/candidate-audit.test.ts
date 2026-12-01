@@ -30,6 +30,15 @@ vi.mock('fs', () => ({
   default: { existsSync: vi.fn(() => true) },
 }));
 
+vi.mock('../store/sqlite-connection.js', () => ({
+  SqliteConnection: vi.fn(function () {
+    return {
+      getDb: () => mockDb,
+      close: () => mockDb.close(),
+    };
+  }),
+}));
+
 import { auditCandidateLedgerConsistency } from '../candidate-audit.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -229,11 +238,8 @@ describe('auditCandidateLedgerConsistency', () => {
     expect(result.status).toBe('error');
   });
 
-  it('returns error when DB throws, propagating the failure reason', async () => {
-    const Database = (await import('better-sqlite3')).default;
-    // Must be a regular function: an arrow implementation cannot be
-    // constructed with `new` (vitest then throws the arrow itself).
-    vi.mocked(Database).mockImplementation(function () {
+  it('returns error when DB access throws, propagating the failure reason', async () => {
+    mockDb.prepare.mockImplementation(() => {
       throw new Error('Cannot open database');
     });
 

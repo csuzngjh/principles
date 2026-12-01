@@ -8,7 +8,11 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { Key, Metadata, Root, Signature } from '@tufjs/models';
 
-export const FAR_EXPIRY = '2036-01-01T00:00:00Z';
+// Clock-relative positive expiry window: a hard-coded future date is a recurring
+// time bomb (the F2 authorization expired 2026-12-01 mid-CI). Policy/TUF validation
+// reads the wall clock, so positive fixtures need a live window; computed once at
+// module load so all fixtures in a run share one stable value.
+export const FAR_EXPIRY = new Date(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000).toISOString();
 
 export interface TestTrustMaterial {
   readonly keyId: string;

@@ -28,7 +28,12 @@ describe('generateFromTemplate', () => {
     expect(result).toContain('sourcePrincipleId: "P_066"');
     expect(result).toContain('coversCondition: "Writing to secrets directory"');
     expect(result).toContain('input.action.toolName === "write"');
+    // PRI-1326 (audit F-3): path matching must be gated on structured_path
+    // targetEvidence — pin the exact guarded conjunction.
     expect(result).toContain('input.action.normalizedPath');
+    expect(result).toContain(
+      "input.action.targetEvidence === 'structured_path' && new RegExp(\"secrets/.*\\\\.env\").test(input.action.normalizedPath || '')",
+    );
     expect(result).toContain("decision: 'block'");
   });
 

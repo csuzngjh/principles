@@ -21,7 +21,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { RuntimeStateManager } from '@principles/core/runtime';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase, RuntimeStateManager, SqliteConnection } from '@principles/core/runtime';
 import { deriveSubmitTaskId, submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
 
 const { recoverSpy } = vi.hoisted(() => ({
@@ -83,7 +84,21 @@ function enableMinimalMetadataFlag(governance: string): void {
   fs.writeFileSync(configPath, JSON.stringify(config));
 }
 
+function primeInitializedWorkspace(workspaceDir: string): void {
+  const state = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  state.getDb();
+  state.close();
+  fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+  const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    applyTrajectorySchemaBase(trajectory);
+  } finally {
+    trajectory.close();
+  }
+}
+
 async function persistUnboundPain(workspaceDir: string, painId: string): Promise<string> {
+  primeInitializedWorkspace(workspaceDir);
   const taskId = deriveSubmitTaskId(painId);
   const receipt = await submitPainCapability(
     {

@@ -97,10 +97,18 @@ export function createRuleArtifact(overrides: Partial<PIArtifactSnapshot> = {}):
     lineageArtifactIds: ['art-principle-001'],
     validationStatus: 'validated',
     contentJson: JSON.stringify({
+      // PRI-1326: the canonical fixture must model the evidence-compatible
+      // shape — matching gated on structured_path targetEvidence and the
+      // normalized action path. The previous body matched the raw
+      // paramsSummary.filePath string (the exact audit F-1 class-B pattern),
+      // so every dispatcher/baseline case built on this helper silently
+      // taught the unsafe generation pattern.
       implementationCode: `
 function evaluate(input, helpers) {
-  var p = input.action.paramsSummary;
-  if (helpers.getToolName() === 'edit' && p && p.filePath === '/etc/passwd') {
+  if (input.action.targetEvidence !== 'structured_path') {
+    return { decision: 'allow', matched: false, reason: 'target attribution unproven' };
+  }
+  if (helpers.getToolName() === 'edit' && input.action.normalizedPath === '/etc/passwd') {
     return { decision: 'block', matched: true, reason: 'system path blocked' };
   }
   return { decision: 'allow', matched: false, reason: 'safe path' };
@@ -115,14 +123,18 @@ function evaluate(input, helpers) {
             caseId: 'negative-1',
             kind: 'negative',
             toolName: 'edit',
-            params: { filePath: '/etc/passwd' },
+            // PRI-1326: `path` (not `filePath`) — the shared action builder's
+            // extractor recognizes file_path/path/file/target, so only these
+            // keys produce structured_path evidence in replay. The old
+            // `filePath` key silently relied on the raw-params fallback.
+            params: { path: '/etc/passwd' },
             expectedDecision: 'block',
           },
           {
             caseId: 'positive-1',
             kind: 'positive',
             toolName: 'edit',
-            params: { filePath: '/src/index.ts' },
+            params: { path: '/src/index.ts' },
             expectedDecision: 'allow',
           },
         ],

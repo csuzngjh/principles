@@ -282,7 +282,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
     : 'code_rule_capability not provided — default OFF (set codeRuleCapability.enabled=true when both artificer + evaluator agents are enabled)';
 
   const stages: RuleHostPipelineStage[] = [];
-  const stateManager = new RuntimeStateManager({ workspaceDir: opts.workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir: opts.workspaceDir });
   await stateManager.initialize();
 
   try {

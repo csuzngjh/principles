@@ -4,14 +4,13 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import {
   applyTrajectorySchemaBase,
-  migrateLegacyGfiSchema,
   sanitizeToolParams,
   sanitizeValue,
 } from '@principles/core/runtime';
 // PRI-1135: the canonical column declaration lives with the DDL owner. Import
 // the subpath directly so the public runtime barrel surface stays unchanged.
-import { TRAJECTORY_REQUIRED_COLUMNS } from '@principles/core/runtime/trajectory-schema';
-import { ensureForwardEvidenceSchema, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
+import { TRAJECTORY_REQUIRED_COLUMNS, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { HostEvent, HostEventEmitter, HostEventResult } from '@principles/core/host';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -265,7 +264,7 @@ function hasCanonicalSchema(db: Database.Database): boolean {
   // snapshot analysis, golden fixtures) legitimately read pre-Phase-1.5
   // databases whose rows carry NULL turn_id, and demanding the new columns
   // there would degrade every honest read-only analysis path. Writable opens
-  // converge the schema first (ensureForwardEvidenceSchema), so a failure
+  // converge the schema first (convergeTrajectorySchemaVersion), so a failure
   // here still means the column is truly absent.
   if (!db.readonly) {
     db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND turn_id = ?');
@@ -274,59 +273,6 @@ function hasCanonicalSchema(db: Database.Database): boolean {
   }
   return true;
 }
-
-/**
- * SPEC-CODEX-PAIN-CLOSURE-001 CR-01: additive migration for the host
- * tool-call id join column. The schema-owning modules (trajectory-schema.ts
- * applyTrajectorySchemaBase) add it for every fresh/managed open; this local
- * ensure covers the raw production-handler open, which historically opens
- * trajectory.db without running the schema apply.
- */
-function ensureToolCallsToolUseIdColumn(db: Database.Database): void {  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
-  if (columns.some((row) => pragmaField(row, 'name') === 'tool_use_id')) return;
-  try {
-    db.exec('ALTER TABLE tool_calls ADD COLUMN tool_use_id TEXT');
-    db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_tool_use_id ON tool_calls(session_id, tool_use_id)');
-  } catch {
-    // A concurrent writer may have added it between the check and the ALTER;
-    // the prepared-statement readiness check below fails loud if it is truly absent.
-  }
-}
-
-/** Additive migration for verified host cwd binding; legacy rows stay NULL. */
-function ensureToolCallsProjectDirColumn(db: Database.Database): void {
-  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
-  if (columns.some((row) => pragmaField(row, 'name') === 'project_dir')) return;
-  try {
-    db.exec('ALTER TABLE tool_calls ADD COLUMN project_dir TEXT');
-  } catch {
-    // A concurrent writer may have added it between the check and the ALTER;
-    // the prepared-statement readiness check below fails loud if absent.
-  }
-}
-
-/**
- * SPEC-RULECODE-HOST-PROMOTION-001 R2: additive migration for producer host
- * attribution. Legacy rows stay NULL — the WorkBuddy rule-context reader
- * treats a NULL stamp as unprovable (never guessed), so no backfill exists.
- */
-function ensureToolCallsHostKindColumn(db: Database.Database): void {
-  const columns: unknown[] = db.prepare('PRAGMA table_info(tool_calls)').all();
-  if (columns.some((row) => pragmaField(row, 'name') === 'host_kind')) return;
-  try {
-    db.exec('ALTER TABLE tool_calls ADD COLUMN host_kind TEXT');
-  } catch {
-    // Same concurrent-writer contract as the sibling migrations above.
-  }
-}
-
-/**
- * PD Phase 1.5 (review round 2 — single migration authority): the local
- * turn_id / environment_snapshots ensures were REMOVED — the migration lives
- * only in @principles/core/runtime/trajectory-schema. Re-exported here so
- * the governance admission store's existing import keeps working.
- */
-export { ensureForwardEvidenceSchema } from '@principles/core/runtime/trajectory-schema';
 
 /** One host-verified tool outcome (SPEC-CODEX-PAIN-CLOSURE-001 CR-01). */
 export interface VerifiedToolOutcomeInput {
@@ -382,14 +328,12 @@ export function recordVerifiedToolOutcomes(args: {
     // returning statuses that look successful while the legacy GFI columns
     // survive would hide the bug (rc-9).
     try {
-      migrateLegacyGfiSchema(db);
+      convergeTrajectorySchemaVersion(db);
     } catch (error) {
       const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
       const reason: `trajectory_migration_failed:${string}` = `trajectory_migration_failed:${detail}`;
       return args.outcomes.map(() => ({ status: 'unavailable', reason }));
     }
-    ensureToolCallsToolUseIdColumn(db);
-    ensureToolCallsHostKindColumn(db);
     // Review R3/P2: a KNOWN host's call identity includes its attribution.
     // The lookup matches ONLY rows of the same host — a colliding row from
     // another host (or an unattributed legacy row) is a DIFFERENT record: the
@@ -491,23 +435,19 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     try {
       db = options.painDatabaseFactory ? options.painDatabaseFactory(dbPath) : new Database(dbPath);
       db.pragma('busy_timeout = 5000');
-      ensureToolCallsToolUseIdColumn(db);
-      ensureToolCallsProjectDirColumn(db);
-      ensureToolCallsHostKindColumn(db);
-      // PD Phase 1.5 (review round 2 — single migration authority): the
-      // turn_id column + environment_snapshots table come from the ONE core
-      // ensure (re-exported below).
-      ensureForwardEvidenceSchema(db);
-      // GFI-COMPLETE-REMOVAL-001: v1 databases are migrated before the canonical
-      // verdict; a failed migration is reported by name and never downgraded
-      // into "canonical" (rc-9 — no silent fallback).
+      // Clean-Slate: pre-baseline databases fail closed before any write.
+      // Corruption remains a database-availability failure rather than a
+      // schema-version refusal.
       try {
-        migrateLegacyGfiSchema(db);
+        convergeTrajectorySchemaVersion(db);
       } catch (error) {
         const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
         db.close();
         db = undefined;
-        return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), `trajectory_migration_failed:${detail}`], metadata: { outcome: 'unavailable', duplicate: false, nextAction: 'repair the selected PD trajectory database (legacy GFI columns could not be dropped), then retry' } };
+        if (!detail.includes('schema_version_incompatible')) {
+          return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), `trajectory_database_unavailable:${detail}`], metadata: { outcome: 'unavailable', duplicate: false, nextAction: 'inspect or repair the selected PD trajectory database' } };
+        }
+        return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), `trajectory_schema_incompatible:${detail}`], metadata: { outcome: 'unavailable', duplicate: false, nextAction: 'back up the workspace if needed, then run pd runtime init --confirm to initialize a new baseline database' } };
       }
       if (!hasCanonicalSchema(db)) {
         db.close();

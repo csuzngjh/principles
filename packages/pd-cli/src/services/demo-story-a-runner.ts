@@ -339,7 +339,7 @@ export async function runStoryADemo(opts: DemoStoryARunnerOptions): Promise<Stor
     };
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir: opts.workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir: opts.workspaceDir });
   await stateManager.initialize();
 
   try {

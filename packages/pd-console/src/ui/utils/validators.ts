@@ -10,6 +10,7 @@
  */
 import type { GovernanceExperienceSnapshot, OwnerGovernanceView, OwnerDecisionViewCore } from '@principles/core/runtime';
 import type {
+  CompatibilityScanEvidenceView,
   CompatibilityScanUnscannableView,
   CompatibilityScanViewData,
 } from '../../shared/compatibility-scan-contract.js';
@@ -5095,6 +5096,42 @@ export function validateCompatibilityScanView(v: unknown): CompatibilityScanView
   };
   if (Object.hasOwn(v, 'reason') && isString(v.reason)) view.reason = v.reason;
   if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) view.nextAction = v.nextAction;
+  // PRI-1326 evidence block: optional for pre-upgrade servers; when present it
+  // must be well-formed or the whole view is rejected (fail closed, rc-1/rc-3).
+  if (Object.hasOwn(v, 'evidence')) {
+    const rawEvidence = v.evidence;
+    if (!isObject(rawEvidence)) return null;
+    const { status: evidenceStatus } = rawEvidence;
+    if (!isString(evidenceStatus)
+      || !(evidenceStatus === 'clean' || evidenceStatus === 'evidence_incompatible' || evidenceStatus === 'incomplete')) return null;
+    const { scannedArtifacts: evidenceScannedArtifacts } = rawEvidence;
+    const { findingsTotal: evidenceFindingsTotal } = rawEvidence;
+    const { unverifiedCount } = rawEvidence;
+    if (!isNumber(evidenceScannedArtifacts) || !Number.isInteger(evidenceScannedArtifacts) || evidenceScannedArtifacts < 0) return null;
+    if (!isNumber(evidenceFindingsTotal) || !Number.isInteger(evidenceFindingsTotal) || evidenceFindingsTotal < 0) return null;
+    if (!isNumber(unverifiedCount) || !Number.isInteger(unverifiedCount) || unverifiedCount < 0) return null;
+    const { byClass } = rawEvidence;
+    if (!isObject(byClass)) return null;
+    const classCounts: Record<string, number> = {};
+    for (const key of Object.keys(byClass)) {
+      const count = byClass[key];
+      if (!isNumber(count) || !Number.isInteger(count) || count <= 0) return null;
+      classCounts[key] = count;
+    }
+    const { activeArtifactIds } = rawEvidence;
+    if (!Object.hasOwn(rawEvidence, 'activeArtifactIds') || !Array.isArray(activeArtifactIds)) return null;
+    if (!activeArtifactIds.every((id: unknown) => isString(id))) return null;
+    const evidence: CompatibilityScanEvidenceView = {
+      status: evidenceStatus,
+      scannedArtifacts: evidenceScannedArtifacts,
+      findingsTotal: evidenceFindingsTotal,
+      byClass: classCounts,
+      activeArtifactIds: [...activeArtifactIds] as string[],
+      unverifiedCount,
+    };
+    if (Object.hasOwn(rawEvidence, 'nextAction') && isString(rawEvidence.nextAction)) evidence.nextAction = rawEvidence.nextAction;
+    view.evidence = evidence;
+  }
   return view;
 }
 

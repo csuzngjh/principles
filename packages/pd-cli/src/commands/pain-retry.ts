@@ -274,7 +274,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
   }
 
   // Step 2: Look up task and validate
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();

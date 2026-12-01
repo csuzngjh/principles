@@ -39,7 +39,7 @@ const connections = new Map<string, SqliteConnection>();
 function getConnection(workspaceDir: string): SqliteConnection {
   let conn = connections.get(workspaceDir);
   if (!conn) {
-    conn = new SqliteConnection({ workspaceDir, readonly: true });
+    conn = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir, readonly: true });
     connections.set(workspaceDir, conn);
   }
   return conn;

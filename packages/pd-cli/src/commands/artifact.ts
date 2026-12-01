@@ -24,7 +24,7 @@ interface ArtifactShowOptions {
  */
 export async function handleArtifactShow(opts: ArtifactShowOptions): Promise<void> {
   const workspaceDir: string = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();

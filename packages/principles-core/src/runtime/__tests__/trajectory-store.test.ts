@@ -24,6 +24,10 @@ vi.mock('better-sqlite3', () => {
   };
 });
 
+vi.mock('../trajectory-schema.js', () => ({
+  convergeTrajectorySchemaVersion: vi.fn(),
+}));
+
 describe('listCorrectionSamples', () => {
   beforeEach(() => {
     shouldThrowOnOpen = false;

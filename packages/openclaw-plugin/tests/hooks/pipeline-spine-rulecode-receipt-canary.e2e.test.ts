@@ -43,6 +43,7 @@ import type { HostEvent } from '@principles/core/host';
 import { handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import type { PluginHookBeforeToolCallEvent, PluginHookToolContext } from '../../src/openclaw-sdk.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Production-shaped identities ───────────────────────────────────────────
 // A principle UUID, and the rule id the Evaluator mints (`rule-<evaluatorTaskId>`).
@@ -73,6 +74,7 @@ let sqliteConn: SqliteConnection;
 
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-rulecode-canary-'));
+  primeOpenclawTestDatabases(workspaceDir);
   WorkspaceContext.clearCache();
   sqliteConn = new SqliteConnection(workspaceDir);
   sqliteConn.getDb();

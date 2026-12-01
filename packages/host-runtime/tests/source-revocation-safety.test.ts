@@ -1,3 +1,4 @@
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -63,7 +64,7 @@ beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri1283-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
   sqlite.close();
 });
 
@@ -611,6 +612,28 @@ describe('PRI-1283 T6 — sweep edge behaviors', () => {
     const report = await runSourceRevocationSweep({ workspaceDir, apply: true });
     expect(report.outcome).toBe('failed');
     const obs = withTrajectory((db) => db.prepare("SELECT visible_text FROM governance_observations WHERE host_kind = 'codex'").get() as { visible_text: string });
+    expect(obs.visible_text).toBeTruthy();
+  });
+
+  it('apply preflights an incompatible state.db before touching trajectory evidence', async () => {
+    writeConsent('codex', 'revoked');
+    seedCodexObservation();
+    const pdDir = path.join(workspaceDir, '.pd');
+    fs.mkdirSync(pdDir, { recursive: true });
+    const legacy = new Database(path.join(pdDir, 'state.db'));
+    legacy.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)');
+    legacy.close();
+    const trajectoryPath = path.join(workspaceDir, '.state', 'trajectory.db');
+    const beforeTrajectory = sha256File(trajectoryPath);
+
+    const report = await runSourceRevocationSweep({ workspaceDir, apply: true });
+
+    expect(report.outcome).toBe('failed');
+    expect(report.reason).toContain('state_db_baseline_incompatible');
+    expect(report.nextAction).toContain('archive state.db together with state.db-wal and state.db-shm');
+    expect(sha256File(trajectoryPath)).toBe(beforeTrajectory);
+    expect(fs.existsSync(path.join(workspaceDir, '.state', SOURCE_REVOCATION_SWEEP_AUDIT_FILENAME))).toBe(false);
+    const obs = withTrajectory((db) => db.prepare("SELECT visible_text FROM governance_observations WHERE host_kind = 'codex'").get() as { visible_text: string | null });
     expect(obs.visible_text).toBeTruthy();
   });
 
@@ -1510,6 +1533,12 @@ describe('PRI-1283 r3 — Owner Statement 来源语义 (owner_manual ruling)', (
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     process.env.REV_TEST_KEY = 'test-key';
+    const initManager = new RuntimeStateManager({ workspaceDir });
+    try {
+      await initManager.initialize();
+    } finally {
+      await initManager.close().catch(() => undefined);
+    }
 
     // Crash-after-create: an agent-derived marker whose task was persisted
     // while authorized, but whose link write was lost.

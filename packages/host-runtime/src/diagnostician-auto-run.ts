@@ -120,7 +120,7 @@ export async function runPendingDiagnosticianOnce(
     };
   }
 
-  const handle = await createRuntimeStateHandle({ workspaceDir: options.workspaceDir, readonly: false });
+  const handle = await createRuntimeStateHandle({ workspaceDir: options.workspaceDir, readonly: false, bootstrapIfMissing: false });
   try {
     const now = options.now ?? new Date().toISOString();
     const candidate = await pickDiagnosticianCandidate(

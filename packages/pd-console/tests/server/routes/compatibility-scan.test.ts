@@ -48,6 +48,13 @@ const result = (overrides: Record<string, unknown>) => ({
   findings: [],
   scannedActivations: 3,
   skipped: [{ reason: 'invalid_content_json', count: 2, sampleActivationIds: ['act-a', 'act-b'] }],
+  // PRI-1326 evidence section (required field on the core scan result).
+  evidenceCompatibility: {
+    status: 'clean',
+    scannedArtifacts: 0,
+    findings: [],
+    skipped: [],
+  },
   reason: 'unscannable_active_rows',
   nextAction: 'run pd runtime compatibility-scan',
   ...overrides,
@@ -72,6 +79,14 @@ describe('toCompatibilityScanView (5B-F)', () => {
       scannedActivations: 3,
       unscannable: [{ reason: 'invalid_content_json', count: 2, sampleActivationIds: ['act-a', 'act-b'] }],
       findingsTotal: 1,
+      evidence: {
+        status: 'clean',
+        scannedArtifacts: 0,
+        findingsTotal: 0,
+        byClass: {},
+        activeArtifactIds: [],
+        unverifiedCount: 0,
+      },
       reason: 'unscannable_active_rows',
       nextAction: 'run pd runtime compatibility-scan',
     });
@@ -84,6 +99,33 @@ describe('toCompatibilityScanView (5B-F)', () => {
     expect(Object.hasOwn(view, 'reason')).toBe(false);
     expect(Object.hasOwn(view, 'nextAction')).toBe(false);
     expect(view.unscannable).toEqual([]);
+  });
+
+  it('projects the PRI-1326 evidence classification with per-class counts and ACTIVE attribution', () => {
+    const view = toCompatibilityScanView(
+      result({
+        evidenceCompatibility: {
+          status: 'evidence_incompatible',
+          scannedArtifacts: 5,
+          findings: [
+            { artifactId: 'art-live', activationId: 'act-live', ruleId: 'rule-live', defectClass: 'raw_normalized_path_comparison', channel: 'code_tool_hook' },
+            { artifactId: 'art-live', activationId: 'act-live', ruleId: 'rule-live', defectClass: 'call_identity_unverified', channel: 'code_tool_hook' },
+            { artifactId: 'art-hist', defectClass: 'raw_normalized_path_comparison', channel: 'code_tool_hook' },
+          ],
+          skipped: [{ reason: 'artifact_invalid_content_json', count: 1, sampleArtifactIds: ['art-bad'] }],
+          nextAction: 'Regenerate or migrate the listed rules, or deactivate them.',
+        },
+      }) as never,
+    );
+    expect(view.evidence).toEqual({
+      status: 'evidence_incompatible',
+      scannedArtifacts: 5,
+      findingsTotal: 3,
+      byClass: { raw_normalized_path_comparison: 2, call_identity_unverified: 1 },
+      activeArtifactIds: ['art-live'],
+      unverifiedCount: 1,
+      nextAction: 'Regenerate or migrate the listed rules, or deactivate them.',
+    });
   });
 });
 

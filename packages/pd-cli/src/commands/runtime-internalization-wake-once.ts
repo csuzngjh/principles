@@ -54,7 +54,7 @@ export async function handleRuntimeInternalizationWakeOnce(opts: WakeOnceOptions
 
   const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   await stateManager.initialize();
 
   try {

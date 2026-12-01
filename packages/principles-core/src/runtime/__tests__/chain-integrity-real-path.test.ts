@@ -6,6 +6,7 @@ import * as os from 'os';
 import { InternalizationChainIntegrityReadModel, extractPIMetadata } from '../internalization-chain-integrity-read-model.js';
 import type { PIMetadataParseResult } from '../internalization-chain-integrity-read-model.js';
 import { InternalizationIntegrityRemediation } from '../internalization-integrity-remediation.js';
+import { SqliteConnection } from '../store/sqlite-connection.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -83,9 +84,10 @@ CREATE TABLE IF NOT EXISTS activations (
 function createTempWorkspace(): { workspaceDir: string; db: Database.Database } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pri209-test-'));
   fs.mkdirSync(path.join(tmpDir, '.pd'), { recursive: true });
-  const dbPath = path.join(tmpDir, '.pd', 'state.db');
-  const db = new Database(dbPath);
+  const connection = new SqliteConnection({ workspaceDir: tmpDir });
+  const db = connection.getDb();
   db.exec(SCHEMA);
+  db.pragma('foreign_keys = OFF');
   return { workspaceDir: tmpDir, db };
 }
 
@@ -114,12 +116,14 @@ describe('Chain Integrity — Real Production Path', () => {
     leaseExpiresAt?: string | null;
   }) {
     db.prepare(
-      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, result_ref, lease_owner, lease_expires_at, attempt_count, max_attempts, diagnostic_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO tasks (task_id, task_kind, status, created_at, updated_at, result_ref, lease_owner, lease_expires_at, attempt_count, max_attempts, diagnostic_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       opts.taskId,
       opts.taskKind,
       opts.status,
+      new Date().toISOString(),
+      new Date().toISOString(),
       opts.resultRef ?? null,
       opts.leaseOwner ?? null,
       opts.leaseExpiresAt ?? null,
@@ -141,22 +145,23 @@ describe('Chain Integrity — Real Production Path', () => {
     ).run(opts.runId, opts.taskId, opts.runtimeKind ?? 'openclaw', opts.executionStatus, now, opts.attemptNumber ?? 1, now, now);
   }
 
-  function insertPIArtifact(opts: { artifactId: string; artifactKind: string; sourceTaskId: string }) {
+  function insertPIArtifact(opts: { artifactId: string; artifactKind: string; sourceTaskId: string; revisionEpoch?: number }) {
+    const now = new Date().toISOString();
     db.prepare(
-      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, artifact_kind, source_task_id) VALUES (?, ?, ?)`,
-    ).run(opts.artifactId, opts.artifactKind, opts.sourceTaskId);
+      `INSERT OR REPLACE INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, content_json, created_at, updated_at, revision_epoch) VALUES (?, ?, ?, '{}', ?, ?, ?)`,
+    ).run(opts.artifactId, opts.artifactKind, opts.sourceTaskId, now, now, opts.revisionEpoch ?? 0);
   }
 
   function _insertArtifact(opts: { artifactId: string; artifactKind: string; taskId: string; runId?: string; contentJson?: string }) {
     db.prepare(
-      `INSERT OR REPLACE INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json) VALUES (?, ?, ?, ?, ?)`,
-    ).run(opts.artifactId, opts.runId ?? 'run-default', opts.taskId, opts.artifactKind, opts.contentJson ?? '{}');
+      `INSERT OR REPLACE INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(opts.artifactId, opts.runId ?? 'run-default', opts.taskId, opts.artifactKind, opts.contentJson ?? '{}', new Date().toISOString());
   }
 
   function insertCandidate(opts: { candidateId: string; taskId: string; status: string; sourceRunId?: string; recommendationKind?: string }) {
     db.prepare(
-      `INSERT OR REPLACE INTO principle_candidates (candidate_id, task_id, status, source_run_id, recommendation_kind) VALUES (?, ?, ?, ?, ?)`,
-    ).run(opts.candidateId, opts.taskId, opts.status, opts.sourceRunId ?? null, opts.recommendationKind ?? 'principle');
+      `INSERT OR REPLACE INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at, consumed_at, recommendation_kind) VALUES (?, ?, ?, ?, 't', 'd', ?, ?, ?, ?, ?)`,
+    ).run(opts.candidateId, `artifact-${opts.candidateId}`, opts.taskId, opts.sourceRunId ?? `run-${opts.candidateId}`, `idem-${opts.candidateId}`, opts.status, new Date().toISOString(), opts.status === 'consumed' ? new Date().toISOString() : null, opts.recommendationKind ?? 'principle');
   }
 
   it('dependency artifact exists and lineage correct → healthy/passed', () => {
@@ -306,7 +311,7 @@ describe('Chain Integrity — Real Production Path', () => {
     });
     insertRun({ runId: 'run-4', taskId: 'dreamer-4', executionStatus: 'succeeded' });
     insertPIArtifact({ artifactId: 'pi-4a', artifactKind: 'principle', sourceTaskId: 'dreamer-4' });
-    insertPIArtifact({ artifactId: 'pi-4b', artifactKind: 'principle', sourceTaskId: 'dreamer-4' });
+    insertPIArtifact({ artifactId: 'pi-4b', artifactKind: 'principle', sourceTaskId: 'dreamer-4', revisionEpoch: 1 });
 
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir });
     const result = model.check();
@@ -364,31 +369,13 @@ describe('Chain Integrity — Real Production Path', () => {
     expect(columnNames).not.toContain('source_task_id');
   });
 
-  it('task with malformed diagnosticJson → metadata_malformed broken link (PRI-225)', () => {
-    insertCandidate({ candidateId: 'c-mf', taskId: 'dreamer-mf', status: 'consumed', sourceRunId: 'run-mf' });
-    insertTask({
-      taskId: 'dreamer-mf',
-      taskKind: 'dreamer',
-      status: 'succeeded',
-      diagnosticJson: JSON.stringify({ candidateId: 'c-mf' }),
-    });
-    insertRun({ runId: 'run-mf', taskId: 'dreamer-mf', executionStatus: 'succeeded' });
-    insertPIArtifact({ artifactId: 'pi-mf', artifactKind: 'principle', sourceTaskId: 'dreamer-mf' });
-    insertTask({
+  it('canonical schema rejects malformed diagnosticJson before the read model runs (PRI-225)', () => {
+    expect(() => insertTask({
       taskId: 'phil-mf',
       taskKind: 'philosopher',
       status: 'pending',
       diagnosticJson: 'not-json{{{',
-    });
-
-    const model = new InternalizationChainIntegrityReadModel({ workspaceDir });
-    const result = model.check();
-
-    const malformed = result.brokenLinks.find(l => l.type === 'metadata_malformed' && l.taskId === 'phil-mf');
-    expect(malformed).toBeDefined();
-    expect(malformed?.severity).toBe('warning');
-    expect(malformed?.reason.length).toBeGreaterThan(0);
-    expect(malformed?.recommendedAction.length).toBeGreaterThan(0);
+    })).toThrow(/malformed JSON/);
   });
 
   it('task with dependencyTaskIds containing non-strings → metadata_malformed (PRI-225)', () => {

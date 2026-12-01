@@ -120,18 +120,16 @@ describe('ReceiptsConsoleModel — degraded paths (rc-9)', () => {
     expect(result.nextAction).toContain('principle_receipt_ledger');
   });
 
-  it('degrades when the table is missing on an older workspace (flag on)', async () => {
+  it('degrades fail-closed when a drifted workspace drops the ledger table (flag on)', async () => {
     enableLedgerFlag();
-    // state.db exists via flag write, but drop the table to simulate pre-PRI-531
     const conn = new SqliteConnection(workspaceDir);
     conn.getDb().prepare('DROP TABLE principle_applications').run();
     conn.close();
     const result = await model.getPrincipleReceipts('princ-1');
     expect(result.status).toBe('degraded');
-    expect(result.reason).toContain('principle_applications');
-    // Owner-pitched prose (UI/UX plan §4.2): guidance names the action, not
-    // the internal ticket.
-    expect(result.nextAction).toContain('Update PD to the latest version');
+    expect(result.reason).toContain('state.db schema baseline is incompatible');
+    expect(result.coverage.reasonCode).toBe('receipt_read_failed');
+    expect(result.nextAction).toContain('pd runtime diagnostics');
   });
 });
 
@@ -272,7 +270,7 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
     expect(counts.coverage.reasonCode).toBe('ledger_flag_disabled');
   });
 
-  it('case 4 — unavailable: state.db missing and table missing are both named, not shown as zero', async () => {
+  it('case 4 — unavailable: state.db missing and schema drift are both named, not shown as zero', async () => {
     const noDb = await model.getPrincipleReceipts('princ-A');
     expect(noDb.coverage.sourceStatus).toBe('unavailable');
     expect(noDb.coverage.reasonCode).toBe('state_db_missing');
@@ -284,12 +282,12 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
     conn.close();
     const detail = await model.getPrincipleReceipts('princ-A');
     expect(detail.coverage.sourceStatus).toBe('unavailable');
-    expect(detail.coverage.reasonCode).toBe('ledger_table_missing');
-    expect(detail.coverage.nextActionCode).toBe('update_plugin');
+    expect(detail.coverage.reasonCode).toBe('receipt_read_failed');
+    expect(detail.coverage.nextActionCode).toBe('run_runtime_diagnostics');
 
     const counts = await model.getReceiptCounts();
     expect(counts.coverage.sourceStatus).toBe('unavailable');
-    expect(counts.coverage.reasonCode).toBe('ledger_table_missing');
+    expect(counts.coverage.reasonCode).toBe('receipt_read_failed');
   });
 
   it('case 5 — partial: invalid kind row is dropped from the timeline but still counted; counts stay accurate', async () => {
@@ -401,12 +399,8 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
     }
   });
 
-  it('case 8 — schema drift: NULL-principle rows are disclosed as partial on counts, valid rows still counted', async () => {
+  it('case 8 — schema drift is fail-closed and disclosed as unavailable rather than silently repaired', async () => {
     enableLedgerFlag();
-    // Rebuild the table WITHOUT the writer's NOT NULL/CHECK constraints — the
-    // drifted schema can hold orphan rows that the production writer could
-    // never produce (codecov gap from review round 1: this partial branch had
-    // no test coverage). Seed AFTER the rebuild: DROP clears prior rows.
     const conn = new SqliteConnection(workspaceDir);
     const db = conn.getDb();
     db.exec('DROP TABLE principle_applications');
@@ -424,23 +418,13 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
       digest TEXT,
       created_at TEXT
     )`);
-    db.prepare(
-      `INSERT INTO principle_applications (principle_id, channel, level, kind, created_at)
-       VALUES (NULL, 'prompt', 'effect', 'rule_blocked', '2026-08-10T00:00:00.000Z')`,
-    ).run();
     conn.close();
-    seedLedger([
-      { principleId: 'princ-A', kind: 'rule_blocked', level: 'effect', createdAt: '2026-08-14T10:00:00.000Z' },
-    ]);
 
     const counts = await model.getReceiptCounts();
-    expect(counts.status).toBe('ok');
-    // The skipped-orphan path is disclosed as partial, never silently dropped.
-    expect(counts.coverage.validationStatus).toBe('partial');
-    expect(counts.coverage.reasonCode).toBe('receipt_rows_dropped');
-    // The valid row survives in the entries; the orphan is not listed.
-    expect(counts.counts).toHaveLength(1);
-    expect(counts.counts[0]?.principleId).toBe('princ-A');
-    expect(counts.counts[0]?.effectCount).toBe(1);
+    expect(counts.status).toBe('degraded');
+    expect(counts.reason).toContain('state.db schema baseline is incompatible');
+    expect(counts.coverage.sourceStatus).toBe('unavailable');
+    expect(counts.coverage.reasonCode).toBe('receipt_read_failed');
+    expect(counts.counts).toEqual([]);
   });
 });

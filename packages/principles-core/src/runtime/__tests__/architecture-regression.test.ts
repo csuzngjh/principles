@@ -4482,7 +4482,7 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2A: pipeline-spine assembly wiring', 
   it('constructBridge has an explicit ownership transfer and failure cleanup boundary', () => {
     const src = readProductionSource('principles-core/src/runtime/pain-signal-runtime-factory.ts');
     const start = src.indexOf('async function constructBridge');
-    const end = src.indexOf('/**\n * PRI-624: dispose + drop every cached bridge', start);
+    const end = src.indexOf('export async function disposePainSignalBridgesForWorkspace', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = src.slice(start, end);

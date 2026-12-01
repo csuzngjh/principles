@@ -119,7 +119,14 @@ function makeRuleArtifact(): PIArtifactSnapshot {
     contentJson: JSON.stringify({
       principleId: SYNTH_PRINCIPLE_ID,
       ruleId: SYNTH_RULE_ID,
-      implementationCode: 'function evaluate(input, helpers) { var p = String(input.action.normalizedPath ?? input.action.paramsSummary.path ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "Synthetic: system path blocked" }; return { decision: "allow", matched: false, reason: "Synthetic: path is safe" }; }',
+      // PRI-1326: the synthetic channel-baseline rule must model the
+      // evidence-compatible shape — matching gated on structured_path
+      // targetEvidence and the normalized action path. The previous body used
+      // raw `normalizedPath.startsWith` plus a `paramsSummary.path` fallback
+      // (the exact audit F-1 class-A/B pattern), so the MVP-continuity
+      // baseline itself taught the unsafe generation pattern and its
+      // re-activation is now refused by the evidence gate.
+      implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "Synthetic: target attribution unproven" }; } var p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "Synthetic: system path blocked" }; return { decision: "allow", matched: false, reason: "Synthetic: path is safe" }; }',
       goldenTrace,
       ruleHostGateDecision: 'accepted_shadow',
       affectedTools: ['write_file'],

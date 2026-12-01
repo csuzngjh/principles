@@ -159,7 +159,7 @@ export function createInterventionEvidenceIngress(): InterventionEvidenceIngress
     }
     let connection: SqliteConnection | null = null;
     try {
-      connection = new SqliteConnection({ workspaceDir: input.workspaceDir, busyTimeoutMs: 0 });
+      connection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: input.workspaceDir, busyTimeoutMs: 0 });
       const store = new SqliteInterventionEvidenceStore(connection);
       const expectedScope = store.getEvidenceScope()?.scopeId ?? scopeIdCandidateFor(input.workspaceDir);
       if (input.batch.evidenceScopeId !== expectedScope) {

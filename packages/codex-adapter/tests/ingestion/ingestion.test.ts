@@ -11,6 +11,7 @@ import {
   recordConversationIngestionConsent,
 } from '@principles/host-runtime';
 import { writeGrantedCodexConsent, writeCodexConsent } from '../helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 /**
  * Orchestrator-level Slice A tests: the real Stop ingestion path against a
@@ -33,7 +34,7 @@ const ROLLOUT_UUID = '01a048ae-b2a5-71a1-9faf-0226980f98ff';
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-ingest-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
+  initializeCodexRuntimeBaseline(workspaceDir);
   codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-home-'));
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');
   fs.mkdirSync(sessions, { recursive: true });
@@ -480,7 +481,7 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
       fs.mkdirSync(path.join(flagOffWorkspace, '.pd'), { recursive: true });
       // A real store target exists, so "no writes" is provable, not vacuous.
       fs.mkdirSync(path.join(flagOffWorkspace, '.state'), { recursive: true });
-      fs.writeFileSync(path.join(flagOffWorkspace, '.state', 'trajectory.db'), '');
+      initializeCodexRuntimeBaseline(flagOffWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
       fs.writeFileSync(path.join(flagOffWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
@@ -515,7 +516,7 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
     try {
       fs.mkdirSync(path.join(flagOnWorkspace, '.pd'), { recursive: true });
       fs.mkdirSync(path.join(flagOnWorkspace, '.state'), { recursive: true });
-      fs.writeFileSync(path.join(flagOnWorkspace, '.state', 'trajectory.db'), '');
+      initializeCodexRuntimeBaseline(flagOnWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
       config.features['codex_conversation_ingestion'] = { category: 'quiet', enabled: true };
@@ -565,7 +566,7 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
     try {
       fs.mkdirSync(path.join(swappedWorkspace, '.pd'), { recursive: true });
       fs.mkdirSync(path.join(swappedWorkspace, '.state'), { recursive: true });
-      fs.writeFileSync(path.join(swappedWorkspace, '.state', 'trajectory.db'), '');
+      initializeCodexRuntimeBaseline(swappedWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
       config.features['codex_conversation_ingestion'] = { category: 'quiet', enabled: true };

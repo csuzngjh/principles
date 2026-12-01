@@ -110,7 +110,7 @@ describe('shouldBlockOpenClawConversationReads', () => {
   const defaultPath = join(defaultDir, 'openclaw.json');
   const customPath = join(customDir, 'openclaw.json');
   const customFilePath = join(testRoot, 'explicit-config.json');
-  const envKeys = ['OPENCLAW_CONFIG_PATH', 'OPENCLAW_STATE_DIR', 'HOME', 'USERPROFILE'] as const;
+  const envKeys = ['OPENCLAW_CONFIG_PATH', 'OPENCLAW_STATE_DIR', 'OPENCLAW_HOME', 'HOME', 'USERPROFILE'] as const;
   let savedEnv: Record<string, string | undefined> = {};
 
   function writeConfig(filePath: string, allow: boolean): void {
@@ -120,7 +120,7 @@ describe('shouldBlockOpenClawConversationReads', () => {
   beforeEach(() => {
     savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
     for (const key of envKeys) delete process.env[key];
-    process.env.HOME = join(testRoot, 'default-home');
+    process.env.OPENCLAW_HOME = join(testRoot, 'default-home');
     mkdirSync(defaultDir, { recursive: true });
     mkdirSync(customDir, { recursive: true });
   });

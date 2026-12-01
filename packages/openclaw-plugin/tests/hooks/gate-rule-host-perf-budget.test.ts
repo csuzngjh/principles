@@ -41,6 +41,7 @@ import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/r
 import { buildRuleContextIfEnabled, handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Mocks (non-DB services only, matching rule-context-v2.perf.test.ts) ────
 
@@ -86,6 +87,7 @@ let tempWorkspaceDir: string;
 
 function setupTempWorkspace(): void {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-perf-budget-'));
+  primeOpenclawTestDatabases(tempWorkspaceDir);
   const configDir = path.join(tempWorkspaceDir, '.pd');
   fs.mkdirSync(configDir, { recursive: true });
 

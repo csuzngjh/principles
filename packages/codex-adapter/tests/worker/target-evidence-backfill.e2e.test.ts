@@ -51,6 +51,7 @@ import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.
 import { readGovernanceCheckpoint } from '@principles/host-runtime';
 import { runHookExecutable } from '../helpers/pd-hook-runner.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 const MCP_DIST_ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'pd-mcp-server', 'dist', 'index.js');
 
@@ -138,7 +139,7 @@ function makeWorkspace(): E2eWorkspace {
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.state', 'trajectory.db'), '');
+  initializeCodexRuntimeBaseline(root);
   writeGrantedCodexConsent(root);
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;

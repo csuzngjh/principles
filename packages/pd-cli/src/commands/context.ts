@@ -23,7 +23,7 @@ interface ContextBuildOptions {
 
 export async function handleContextBuild(taskId: string, opts: ContextBuildOptions): Promise<void> {
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const connection = new SqliteConnection(workspaceDir);
+  const connection = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
 
   try {
     const taskStore = new SqliteTaskStore(connection);

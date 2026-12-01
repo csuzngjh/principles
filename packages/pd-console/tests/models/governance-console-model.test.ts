@@ -20,7 +20,7 @@ import * as path from 'path';
 import * as os from 'os';
 import Database from 'better-sqlite3';
 import { GovernanceConsoleModel } from '../../src/server/models/GovernanceConsoleModel.js';
-import { SqliteConnection } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 
 // ── Test Setup ───────────────────────────────────────────────────────────────
 
@@ -189,12 +189,9 @@ describe('GovernanceConsoleModel — state: none', () => {
     const trajPath = path.join(workspaceDir, '.state', 'trajectory.db');
     fs.mkdirSync(path.dirname(trajPath), { recursive: true });
     const traj = new Database(trajPath);
-    traj.exec(`
-      CREATE TABLE pain_events (canonical_pain_id TEXT);
-      CREATE TABLE gate_blocks (created_at TEXT);
-    `);
-    traj.prepare('INSERT INTO pain_events (canonical_pain_id) VALUES (?)').run('pain_1');
-    traj.prepare('INSERT INTO gate_blocks (created_at) VALUES (?)').run(new Date().toISOString());
+    applyTrajectorySchemaBase(traj);
+    traj.prepare("INSERT INTO pain_events (session_id, source, score, canonical_pain_id, created_at) VALUES ('s1', 'manual', 70, ?, ?)").run('pain_1', new Date().toISOString());
+    traj.prepare("INSERT INTO gate_blocks (session_id, tool_name, reason, created_at) VALUES ('s1', 'write', 'test gate', ?)").run(new Date().toISOString());
     traj.close();
 
     const result = await model.getGovernanceQueue();

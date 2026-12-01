@@ -76,6 +76,7 @@ const GOLDEN_COMMANDS: Readonly<Record<string, GoldenCommand>> = {
 
 export interface GoldenReplayResult {
   stdout: string;
+  stderr: string;
   exitCode: number;
   /** True when the child had to be killed at CHILD_DEADLINE_MS. */
   timedOut: boolean;
@@ -176,11 +177,12 @@ export async function replayGoldenCase(caseName: string): Promise<GoldenReplayRe
   childArgv.push('--workspace');
   childArgv.push(workspaceDir);
 
-  const result = await new Promise<{ stdout: string; exitCode: number; timedOut: boolean }>((resolve) => {
+  const result = await new Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }>((resolve) => {
     const child = fork(path.join(cliRoot, 'dist', 'index.js'), childArgv, {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     let stdout = '';
+    let stderr = '';
     let timedOut = false;
     // P2-4: the vitest test timeout does NOT kill forked children — enforce
     // an independent deadline here and terminate the child (default SIGTERM;
@@ -191,9 +193,10 @@ export async function replayGoldenCase(caseName: string): Promise<GoldenReplayRe
       child.kill();
     }, CHILD_DEADLINE_MS);
     child.stdout?.on('data', (chunk) => { stdout += String(chunk); });
+    child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
     const settle = (exitCode: number): void => {
       clearTimeout(deadline);
-      resolve({ stdout: stdout.replace(/\r\n/g, '\n'), exitCode, timedOut });
+      resolve({ stdout: stdout.replace(/\r\n/g, '\n'), stderr: stderr.replace(/\r\n/g, '\n'), exitCode, timedOut });
     };
     child.on('error', () => settle(1));
     child.on('exit', (code) => settle(code ?? 1));

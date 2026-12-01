@@ -27,7 +27,6 @@ import {
   reviewCorrectionSample,
   TrajectoryDbUnavailableError,
 } from '@principles/core/trajectory-store';
-import { listEvolutionTasks, getEvolutionTask } from '@principles/core/evolution-store';
 
 const tempDirs: string[] = [];
 
@@ -88,47 +87,6 @@ describe('trajectory writer→reader path alignment (PRI-753)', () => {
     expect(listCorrectionSamples(workspaceDir, 'approved')).toHaveLength(1);
     expect(listCorrectionSamples(workspaceDir, 'pending')).toHaveLength(0);
 
-    // PRI-770: fresh workspaces no longer create the evolution tables — the
-    // core readers degrade to empty results instead of throwing.
-    expect(listEvolutionTasks(workspaceDir)).toEqual([]);
-    expect(getEvolutionTask(workspaceDir, 'task-roundtrip-001')).toBeNull();
-
-    // Historical workspaces keep their tables and rows. Simulate one by
-    // creating the legacy table directly (single-line DDL mirrors
-    // trajectory.test.ts fixtures), then verify the core readers still serve
-    // it — the write path itself was retired with the evolution worker.
-    const raw = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-    try {
-      raw.exec(`CREATE TABLE evolution_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT UNIQUE NOT NULL, trace_id TEXT NOT NULL, source TEXT NOT NULL, reason TEXT, score INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', enqueued_at TEXT, started_at TEXT, completed_at TEXT, resolution TEXT, task_kind TEXT, priority TEXT, retry_count INTEGER, max_retries INTEGER, last_error TEXT, result_ref TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-      raw.prepare(`INSERT INTO evolution_tasks (task_id, trace_id, source, reason, score, status, created_at, updated_at, task_kind, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        'task-roundtrip-001',
-        'trace-roundtrip-001',
-        'pain_signal',
-        'High pain detected',
-        90,
-        'pending',
-        '2026-09-12T00:00:00.000Z',
-        '2026-09-12T00:00:00.000Z',
-        'pain_diagnosis',
-        'medium',
-      );
-    } finally {
-      raw.close();
-    }
-
-    const tasks = listEvolutionTasks(workspaceDir);
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0]?.taskId).toBe('task-roundtrip-001');
-    expect(tasks[0]?.traceId).toBe('trace-roundtrip-001');
-    expect(tasks[0]?.score).toBe(90);
-    expect(tasks[0]?.taskKind).toBe('pain_diagnosis');
-    expect(tasks[0]?.priority).toBe('medium');
-
-    const task = getEvolutionTask(workspaceDir, 'task-roundtrip-001');
-    expect(task).not.toBeNull();
-    expect(task?.source).toBe('pain_signal');
-    expect(task?.taskKind).toBe('pain_diagnosis');
-    expect(task?.priority).toBe('medium');
   });
 
   it('rejecting a sample through the core store creates NO pain event (Pain Phase 0)', () => {
@@ -193,8 +151,6 @@ describe('trajectory writer→reader path alignment (PRI-753)', () => {
     // No TrajectoryDatabase was ever constructed: .state/trajectory.db absent.
 
     expect(() => listCorrectionSamples(workspaceDir)).toThrow(TrajectoryDbUnavailableError);
-    expect(() => listEvolutionTasks(workspaceDir)).toThrow(TrajectoryDbUnavailableError);
-    expect(() => getEvolutionTask(workspaceDir, 'task-roundtrip-001')).toThrow(TrajectoryDbUnavailableError);
     expect(() => reviewCorrectionSample('sample-x', 'approved', undefined, workspaceDir)).toThrow(
       TrajectoryDbUnavailableError
     );
@@ -256,7 +212,5 @@ describe('trajectory writer→reader path alignment (PRI-753)', () => {
     });
 
     expect(listCorrectionSamples(workspaceDir)).toEqual([]);
-    expect(listEvolutionTasks(workspaceDir)).toEqual([]);
-    expect(getEvolutionTask(workspaceDir, 'task-roundtrip-001')).toBeNull();
   });
 });

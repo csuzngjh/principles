@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
-import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
 import Database from 'better-sqlite3';
 import { runServiceManagedOnce } from '../../../src/services/service-host/managed-run.js';
 import { createCodexWorkerAdapter } from '../../../src/services/service-host/worker-adapter-codex.js';
@@ -59,14 +59,6 @@ function sandboxInstall(home: string, workspaces: string[]): void {
   mkdirSync(codexHome, { recursive: true });
 }
 
-/** The governance trajectory tables the real reconciliation pass reads (same DDL the WB worker fixtures apply). */
-const TRAJECTORY_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-] as const;
-
 /**
  * Credential-shaped env NAME (F4 review fix): deliberately NOT matching the
  * generic credential pattern (`*_API_KEY|*_KEY|*_TOKEN|...`) — the child can
@@ -108,7 +100,7 @@ async function workspaceWithConfig(home: string, workspaceName: string, hostFlag
   const stateDir = path.join(ws, '.state');
   mkdirSync(stateDir, { recursive: true });
   const trajectory = new Database(path.join(stateDir, 'trajectory.db'));
-  for (const statement of TRAJECTORY_DDL) trajectory.prepare(statement).run();
+  applyTrajectorySchemaBase(trajectory);
   trajectory.close();
   const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false, bootstrapIfMissing: true });
   await handle.close().catch(() => undefined);

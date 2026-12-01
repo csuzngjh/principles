@@ -820,26 +820,22 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       try { fs.rmSync(preTmp, { recursive: true, force: true }); } catch { /* ignore */ }
     });
 
-    it('GET list returns 200 with empty items when approvals table missing', async () => {
+    it('GET list fails closed when schema drift removes the approvals table', async () => {
       const res = await fetch(`http://127.0.0.1:${prePort}/api/approvals`);
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(500);
       const body = await res.json();
-      const data = getDataObject(body);
-      expect(data).toBeDefined();
-      expect(data?.total).toBe(0);
-      const items = getItemsArray(body);
-      expect(items).toEqual([]);
+      expect(JSON.stringify(body)).toContain('state.db schema baseline is incompatible');
     });
 
-    it('GET detail returns 404 when approvals table missing', async () => {
+    it('GET detail fails closed when schema drift removes the approvals table', async () => {
       const res = await fetch(`http://127.0.0.1:${prePort}/api/approvals/any-id`);
-      expect(res.status).toBe(404);
+      expect(res.status).toBe(500);
     });
 
     it('GET does not recreate the approvals table', async () => {
       // Hit the list endpoint first
       const res = await fetch(`http://127.0.0.1:${prePort}/api/approvals`);
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(500);
 
       // Use a raw readonly connection to check — writable SqliteConnection
       // would run initSchema() and recreate the table.

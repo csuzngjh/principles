@@ -35,6 +35,7 @@ import type { RuleHostInput } from '@principles/core/runtime';
 import { buildRuleContextIfEnabled } from '../../src/hooks/gate.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Mocks (only non-DB services) ───────────────────────────────────────────
 
@@ -69,6 +70,7 @@ const sessionId = 'e2e-ctx-v2-session';
 
 function setupTempWorkspace(): void {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-ctx-v2-'));
+  primeOpenclawTestDatabases(tempWorkspaceDir);
   const configDir = path.join(tempWorkspaceDir, '.pd');
   fs.mkdirSync(configDir, { recursive: true });
 

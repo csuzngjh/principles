@@ -56,12 +56,12 @@ afterEach(() => {
   try { fs.rmSync(tempWorkspaceDir, { recursive: true, force: true }); } catch { /* Windows */ }
 });
 
-async function seedActiveRule(artifactId: string, ruleId: string, implementationCode: string): Promise<void> {
+async function seedActiveRule(artifactId: string, ruleId: string, implementationCode: string, contentExtras: Record<string, unknown> = {}): Promise<void> {
   const now = new Date().toISOString();
   conn.getDb().prepare(`
     INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
     VALUES (?, 'rule', ?, ?, ?, '[]', 'validated', ?, ?, ?)
-  `).run(artifactId, `task-${artifactId}`, `principle-${ruleId}`, ruleId, JSON.stringify({ ruleId, implementationCode }), now, now);
+  `).run(artifactId, `task-${artifactId}`, `principle-${ruleId}`, ruleId, JSON.stringify({ ruleId, implementationCode, ...contentExtras }), now, now);
   await new SqliteActivationStateStore(conn).recordActivation({
     activationId: `act-${artifactId}`,
     idempotencyKey: `${artifactId}::code_tool_hook`,
@@ -99,7 +99,7 @@ function capturedStdout(): string {
 
 describe('pd runtime compatibility-scan', () => {
   it('SCAN-01: clean current-contract rule exits 0 with status clean', async () => {
-    await seedActiveRule('art-clean', 'rule-clean', CLEAN_CODE);
+    await seedActiveRule('art-clean', 'rule-clean', CLEAN_CODE, { requiresContextVersion: 2 });
     await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
     expect(process.exitCode).toBeUndefined();
     const parsed = JSON.parse(capturedStdout()) as Record<string, unknown>;
@@ -140,7 +140,7 @@ describe('pd runtime compatibility-scan', () => {
   });
 
   it('SCAN-04: --json stdout is exactly one parseable JSON object (cli-1)', async () => {
-    await seedActiveRule('art-clean2', 'rule-clean2', CLEAN_CODE);
+    await seedActiveRule('art-clean2', 'rule-clean2', CLEAN_CODE, { requiresContextVersion: 2 });
     await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
     const out = capturedStdout().trim();
     expect(out.startsWith('{')).toBe(true);
@@ -206,6 +206,33 @@ describe('pd runtime compatibility-scan', () => {
     expect(text).toContain('status: scan_failed');
     expect(text).toContain('compatibility scan FAILED');
     expect(text).not.toContain('No active rule references a retired RuleHost contract symbol.');
+  });
+
+  it('SCAN-11: garbled implementationCode surfaces as an unverified evidence skip, never as clean (PRI-1326-R3)', async () => {
+    const garbled = JSON.stringify({ ruleId: 'rule-garbled', implementationCode: 'function evaluate(input) { if (input.action.' });
+    await seedActiveRuleWithRawContent('art-garbled', 'rule-garbled', garbled);
+    await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir });
+    // Unverified is observability, not an upgrade gate: exit stays 0, but the
+    // operator must SEE the unclassifiable artifact in text output.
+    expect(process.exitCode).toBeUndefined();
+    const text = capturedStdout();
+    expect(text).toContain('evidence compatibility: incomplete');
+    expect(text).toContain('artifact_implementation_unparseable=1 (sample: art-garbled)');
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+  });
+
+  it('SCAN-12: --json carries the unparseable-implementation skip for machine consumers', async () => {
+    const garbled = JSON.stringify({ ruleId: 'rule-garbled-json', implementationCode: 'function evaluate(input) { return {' });
+    await seedActiveRuleWithRawContent('art-garbled-json', 'rule-garbled-json', garbled);
+    await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
+    expect(process.exitCode).toBeUndefined();
+    const parsed = JSON.parse(capturedStdout()) as Record<string, unknown>;
+    const evidence = parsed['evidenceCompatibility'] as Record<string, unknown>;
+    expect(evidence['status']).toBe('incomplete');
+    expect(evidence['scannedArtifacts']).toBe(0);
+    expect(evidence['skipped']).toEqual([
+      { reason: 'artifact_implementation_unparseable', count: 1, sampleArtifactIds: ['art-garbled-json'] },
+    ]);
   });
 
   it('SCAN-05: command is registered on a real Commander program (cli-7)', async () => {

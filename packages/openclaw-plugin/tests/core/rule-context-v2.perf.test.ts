@@ -23,6 +23,7 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { buildRuleContextIfEnabled, handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
 import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // ── Mocks (non-DB services only) ───────────────────────────────────────────
 
@@ -56,6 +57,7 @@ let tempWorkspaceDir: string;
 
 function setupTempWorkspace(): void {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-ctx-v2-perf-'));
+  primeOpenclawTestDatabases(tempWorkspaceDir);
   const configDir = path.join(tempWorkspaceDir, '.pd');
   fs.mkdirSync(configDir, { recursive: true });
 

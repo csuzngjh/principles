@@ -79,7 +79,6 @@ export const WORKBUDDY_PLUGIN_KEY = `${WORKBUDDY_PLUGIN_NAME}@${WORKBUDDY_MARKET
 const WORKBUDDY_REQUIRED_SKILLS = ['pd-cli-operator', 'pd-pain-signal', 'pd-review', 'pd-control'];
 import { atomicReplaceTextFile, AtomicReplaceCleanupError, AtomicReplaceConflictError, errnoCode } from '../utils/config-file-io.js';
 import { checkMcpRegistrationConflict, classifyWorkbuddyMcpJsonObject, PD_MCP_SERVER_NAME } from './mcp-registration-conflict.js';
-import { deprecateAllLegacyWorkbuddySkills } from './legacy-workbuddy-skill.js';
 import { resolveMcpServerDir, resolveMcpServerEntry } from '../mcp-server-layout-compat.js';
 import { getHomeDir, generateConfigYamlContent, getConfigYamlPath, resolveDefaultModelForProvider, isValidHttpBaseUrl } from '../mvp-config.js';
 import type { HostPluginStateSummary, HostStateSummaryResult } from '../install-summary.js';
@@ -2986,14 +2985,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
         legacyUserMcpCleanup = substituteBlocker;
       }
     }
-    // SPEC-PD-AGENT-PAIN-INGRESS-001 §5.5 / TD §7.4: retire every old
-    // user-level PD skill once per install/upgrade (`pd-record-pain` plus the
-    // Codex-era pd-status/pd-setup/pd-disable and the pre-unification
-    // pd-review). Idempotent and preservation-first: a copy that is not
-    // provably a published payload is reported, never overwritten or deleted.
-    const legacySkill = deprecateAllLegacyWorkbuddySkills({ configDir: p.configDir });
     const installWarnings = [
-      ...legacySkill.warnings,
       ...(mcpRegistrationWarning === undefined ? [] : [mcpRegistrationWarning]),
       ...(legacyUserMcpCleanup === undefined ? [] : [legacyUserMcpCleanup]),
     ];

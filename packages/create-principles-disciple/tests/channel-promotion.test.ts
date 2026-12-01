@@ -3,7 +3,11 @@ import { planChannelPromotion } from '../src/update/channel-promotion.js';
 import { buildReleaseMetadata, type ReleaseMetadata } from '../src/update/release-metadata.js';
 import { parseChannelMetadata, type ChannelMetadata } from '../src/update/channel-metadata.js';
 
-const expiresFar = '2030-01-01T00:00:00Z';
+// Clock-relative positive expiry window: a hard-coded future date is a recurring
+// time bomb (the F2 authorization expired 2026-12-01 mid-CI). Policy/TUF validation
+// reads the wall clock, so positive fixtures need a live window; computed once at
+// module load so all fixtures in a run share one stable value.
+const expiresFar = new Date(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000).toISOString();
 
 function release(productVersion: string, publicationSequence: number): ReleaseMetadata {
   return buildReleaseMetadata({

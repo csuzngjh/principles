@@ -3,6 +3,7 @@
  * aggregate budget, serial CAS claims, and the "no classifier ⇒ still pending"
  * contract. Runs against a real trajectory.db.
  */
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,7 +69,8 @@ beforeEach(() => {
   });
   if (!consent.ok) throw new Error(`Codex test consent setup failed: ${consent.reason}`);
   const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) sqlite.prepare(statement).run();
+  applyTrajectorySchemaBase(sqlite);
+  for (const statement of BASELINE_DDL.filter((entry) => entry.includes('governance_observations'))) sqlite.prepare(statement).run();
   sqlite.close();
   const config = getDefaultPdConfig();
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {
@@ -78,6 +80,9 @@ beforeEach(() => {
   config.internalAgents.defaultRuntime = 'pd.default';
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   process.env.STAGE2_KEY = 'test-key';
 });

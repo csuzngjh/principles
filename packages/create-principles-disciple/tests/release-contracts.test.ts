@@ -31,6 +31,12 @@ const sha256A = 'a'.repeat(64);
 const sha256B = 'b'.repeat(64);
 const sourceCommit = '1234567890abcdef1234567890abcdef12345678';
 
+// Clock-relative positive expiry window: a hard-coded future date is a recurring
+// time bomb (the F2 authorization expired 2026-12-01 mid-CI). Policy/TUF validation
+// reads the wall clock, so positive fixtures need a live window; computed once at
+// module load so all fixtures in a run share one stable value.
+const expiresFar = new Date(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000).toISOString();
+
 function validAsset(overrides: Record<string, unknown> = {}) {
   return {
     platform: 'win32',
@@ -48,7 +54,7 @@ function validMetadataInput(overrides: Record<string, unknown> = {}) {
     sourceCommit,
     minBootstrapVersion: '1.0.0',
     publicationSequence: 7,
-    expiresAt: '2030-01-01T00:00:00Z',
+    expiresAt: expiresFar,
     assets: [validAsset()],
     dataSchemaForwardReadableFrom: '1.220.0',
     ...overrides,
@@ -205,7 +211,7 @@ function validChannelInput(overrides: Record<string, unknown> = {}) {
       schemaVersion: 1,
       channel: 'stable',
       version: 3,
-      expiresAt: '2030-01-01T00:00:00Z',
+      expiresAt: expiresFar,
       releaseMetadataDigest: metadata.metadataDigest,
       releaseId: metadata.releaseId,
       productVersion: metadata.productVersion,

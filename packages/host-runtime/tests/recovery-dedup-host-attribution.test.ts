@@ -4,6 +4,7 @@
  * regressions against the production writers (recordVerifiedToolOutcomes +
  * the live PostToolUse handler), never hand-SQL-only assertions.
  */
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,6 @@ afterEach(() => {
   rmSync(ws, { recursive: true, force: true });
 });
 
-const CREATE = `CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL, tool_use_id TEXT, project_dir TEXT, host_kind TEXT)`;
 
 interface Row { id: number; session_id: string; tool_name: string; outcome: string; exit_code: number | null; tool_use_id: string | null; host_kind: string | null }
 
@@ -44,7 +44,7 @@ function seedUnknownRow(sessionId: string, toolUseId: string, hostKind: string |
 describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', () => {
   it('R3-red→green: a Codex final result must NOT upgrade or claim a WorkBuddy unknown row with the same session/call', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     seedUnknownRow('sess-collide', 'call-1', 'workbuddy');
     const results = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-collide', hostKind: 'codex', outcomes: [{ toolUseId: 'call-1', toolName: 'Read', exitCode: 0, outputPreview: 'codex output' }] });
@@ -61,7 +61,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('R3: a legacy host_kind=NULL row with the same identity is never claimed — the attributed fact inserts separately', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     seedUnknownRow('sess-legacy', 'call-1', null);
     const results = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-legacy', hostKind: 'codex', outcomes: [{ toolUseId: 'call-1', toolName: 'Read', exitCode: 1 }] });
@@ -74,7 +74,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('same-host same-call upgrade still works and the final result is not overwritten by a later conflicting delivery', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     seedUnknownRow('sess-wb', 'call-1', 'workbuddy');
     const first = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-wb', hostKind: 'workbuddy', outcomes: [{ toolUseId: 'call-1', toolName: 'Read', exitCode: 0 }] });
@@ -88,7 +88,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('same-host same-call re-delivery of the SAME final outcome stays idempotent (no duplicate rows)', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     seedUnknownRow('sess-idem', 'call-1', 'codex');
     recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-idem', hostKind: 'codex', outcomes: [{ toolUseId: 'call-1', toolName: 'Read', exitCode: 0 }] });
@@ -99,7 +99,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('two hosts each delivering the same session/call once keep independent records (no swallowing)', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     const a = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-two', hostKind: 'workbuddy', outcomes: [{ toolUseId: 'call-9', toolName: 'Read', exitCode: 0 }] });
     const b = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-two', hostKind: 'codex', outcomes: [{ toolUseId: 'call-9', toolName: 'Read', exitCode: 2 }] });
@@ -113,7 +113,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('interleaved dual connections: alternating host writers do not lose each other\'s rows', () => {
     const dbA = new Database(path.join(ws, '.state', 'trajectory.db'));
-    dbA.exec(CREATE);
+    applyTrajectorySchemaBase(dbA);
     dbA.close();
     const connA = new Database(path.join(ws, '.state', 'trajectory.db'));
     const connB = new Database(path.join(ws, '.state', 'trajectory.db'));
@@ -139,7 +139,7 @@ describe('recordVerifiedToolOutcomes — host-scoped identity (review R3/P2)', (
 
   it('no-hostKind callers keep the historical match-any semantics (compat contract, explicit)', () => {
     const db = new Database(path.join(ws, '.state', 'trajectory.db'));
-    db.exec(CREATE);
+    applyTrajectorySchemaBase(db);
     db.close();
     seedUnknownRow('sess-compat', 'call-1', 'codex');
     const results = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: 'sess-compat', outcomes: [{ toolUseId: 'call-1', toolName: 'Read', exitCode: 0 }] });

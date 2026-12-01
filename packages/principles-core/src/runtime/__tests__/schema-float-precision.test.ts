@@ -18,12 +18,13 @@
  * (pain-signal-observability.ts), so float-precision testing is not applicable.
  * pi_artifacts has no REAL columns carrying semantic meaning, so it is excluded.
  */
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Database from 'better-sqlite3';
 import { describe, expect, it, afterEach } from 'vitest';
 import { recordPainSignalObservability } from '../pain-signal-observability.js';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { SqliteConnection } from '../store/sqlite-connection.js';
 import { SqlitePIArtifactStore } from '../store/artifact/sqlite-pi-artifact-store.js';
 import { SqliteApprovalQueueStore } from '../activation/sqlite-approval-store.js';
@@ -34,7 +35,12 @@ const tempDirs: string[] = [];
 function makeWorkspace(): { workspaceDir: string; stateDir: string } {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'pd-float-precision-'));
   tempDirs.push(workspaceDir);
-  return { workspaceDir, stateDir: join(workspaceDir, '.state') };
+  const stateDir = join(workspaceDir, '.state');
+  mkdirSync(stateDir, { recursive: true });
+  const trajectory = new Database(join(stateDir, 'trajectory.db'));
+  applyTrajectorySchemaBase(trajectory);
+  trajectory.close();
+  return { workspaceDir, stateDir };
 }
 
 afterEach(() => {

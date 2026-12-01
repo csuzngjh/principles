@@ -466,6 +466,18 @@
       "alternativeConsidered": "Re-exporting through the wide ./runtime barrel was rejected: it widens an already large public surface and hides which contract the host actually needs."
     },
     {
+      "entry": "./runtime/internalization/rule-host-input-builder",
+      "symbol": "extractFileHeaderPatchTargets",
+      "kind": "value",
+      "addedIn": "PRI-1326",
+      "expiresAt": "2027-12-01",
+      "consumers": [
+        "packages/host-runtime/src/codex-rule-context-provider.ts"
+      ],
+      "whyNotInternal": "The Codex design-gate provider lives in host-runtime and previously kept a private copy of the patch-header parser; the evaluator's replay template derivation needs the same lexical extraction, so the single production parser is exported through the existing narrow input-builder subpath rather than duplicated in two packages.",
+      "alternativeConsidered": "Keeping a private parser copy in host-runtime was rejected (two implementations of one lexical contract drift); re-exporting through the wide ./runtime barrel was rejected because the narrow subpath already carries the input-assembly contract."
+    },
+    {
       "entry": "./runtime/pain-recall",
       "symbol": "stageWalSnapshot",
       "kind": "value",
@@ -749,19 +761,6 @@
       "alternativeConsidered": "Exporting from the runtime barrel was rejected (the export-surface gate preference for narrow subpaths; the barrel has no consumer for this symbol). A host-local reimplementation was rejected because the payload allow-list is the secret-exclusion contract itself and must live with the DDL owner."
     },
     {
-      "entry": "./runtime/trajectory-schema",
-      "symbol": "ensureForwardEvidenceSchema",
-      "kind": "value",
-      "addedIn": "PRI-1323",
-      "expiresAt": "2027-11-29",
-      "consumers": [
-        "packages/host-runtime/src/production-pain-evidence.ts",
-        "packages/openclaw-plugin/src/core/trajectory.ts"
-      ],
-      "whyNotInternal": "PD Phase 1.5 review round 2 converged the forward-evidence migration (turn_id column + environment_snapshots table) into this single core authority; the host-runtime raw open paths and the OpenClaw plugin writer both call it, and duplicating the ALTER/CREATE sequence per open path was the three-copy drift the review flagged. Keeping it core-internal would force each consumer to re-declare the exact DDL, recreating the divergence.",
-      "alternativeConsidered": "Keeping the per-consumer local ensures was rejected (the review finding itself); exporting through the runtime barrel was rejected by the surface gate preference for narrow subpaths."
-    },
-    {
       "entry": "./runtime/internalization/rule-context-v2",
       "symbol": "RuleBehaviorFactsTarget",
       "kind": "type",
@@ -809,6 +808,18 @@
       ],
       "whyNotInternal": "The evidence contract crosses the core to host-runtime/OpenClaw production assembly boundary; consumers must type their evidence-carrying request or assembly values against the same closed vocabulary rather than mirroring it locally.",
       "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EvidenceCompatibilityReport",
+      "kind": "type",
+      "addedIn": "PRI-1326",
+      "expiresAt": "2027-12-01",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-compatibility-scan.ts"
+      ],
+      "whyNotInternal": "The pd-cli operator command (pd runtime compatibility-scan, the installer upgrade preflight entry) renders the evidence section from the scan result and types its formatter parameter with this exported section type instead of re-declaring a local structural twin that would drift from the core read model.",
+      "alternativeConsidered": "A local duplicated interface in pd-cli was rejected (two shapes drift); keeping the section type unexported was rejected (handlers consuming the published ActivationCompatibilityScanResult could not name the type of its public evidenceCompatibility field)."
     }
   ],
   "removals": [
@@ -985,6 +996,36 @@
       "symbol": "workingMemoryToInjection",
       "removedIn": "PRI-1269",
       "changeset": ".changeset/pri-1270-merge-window-removals.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "ensureForwardEvidenceSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "migrateLegacyGfiSchema",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
+    },
+    {
+      "entry": "./evolution-store",
+      "symbol": "./evolution-store",
+      "removedIn": "PRI-1325",
+      "changeset": ".changeset/clean-slate-schema-baseline-removals.md"
     }
   ]
 }

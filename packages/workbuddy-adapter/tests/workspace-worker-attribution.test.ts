@@ -19,7 +19,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+
 
 const { runDownstream } = vi.hoisted(() => ({
   runDownstream: vi.fn(async () => ({ ran: false as const, skipReason: 'no_ready_tasks' as const })),
@@ -30,14 +30,8 @@ vi.mock('@principles/host-runtime', async (importOriginal) => ({
 }));
 
 import { runWorkbuddyWorkspaceWorkerCycle } from '../src/worker/workspace-worker.js';
-import { makeHome, makeGovernance, cleanupTempDirs } from './helpers/workbench.js';
+import { makeHome, makeGovernance, makeStateDb, makeTrajectory, cleanupTempDirs } from './helpers/workbench.js';
 
-const TRAJECTORY_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-];
 
 function makeWorkerWorkspace(): string {
   const home = makeHome();
@@ -46,10 +40,8 @@ function makeWorkerWorkspace(): string {
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { features: Record<string, { enabled: boolean } | undefined> };
   if (config.features['internalization_auto_consumer']) config.features['internalization_auto_consumer'].enabled = true;
   fs.writeFileSync(configPath, JSON.stringify(config));
-  fs.mkdirSync(path.join(governance, '.state'), { recursive: true });
-  const trajectory = new Database(path.join(governance, '.state', 'trajectory.db'));
-  for (const statement of TRAJECTORY_DDL) trajectory.prepare(statement).run();
-  trajectory.close();
+  makeTrajectory(governance);
+  makeStateDb(governance);
   return governance;
 }
 

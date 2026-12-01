@@ -144,7 +144,7 @@ describe('SqliteDesignGateStore', () => {
     }).revision).toBe(2);
   });
 
-  it('adds the declaration table when opening an existing database without the PRI-1019 table', () => {
+  it('refuses to repair an existing database missing the PRI-1019 declaration table', () => {
     connection.getDb().exec(`
       DROP TRIGGER design_gate_declarations_no_update;
       DROP TRIGGER design_gate_declarations_no_delete;
@@ -153,12 +153,7 @@ describe('SqliteDesignGateStore', () => {
     connection.close();
 
     connection = new SqliteConnection(workspaceDir);
-    connection.getDb();
-    store = new SqliteDesignGateStore(connection);
-    expect(store.getLatestDeclaration('C:/project', 'codex-session-1')).toBeNull();
-    expect(connection.getDb().prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'design_gate_declarations'",
-    ).get()).toEqual({ name: 'design_gate_declarations' });
+    expect(() => connection.getDb()).toThrow(/schema baseline is incompatible/);
   });
 
   it('rejects empty identity and reports malformed persisted scope instead of treating it as absent', () => {

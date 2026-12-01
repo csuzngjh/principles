@@ -22,6 +22,7 @@ import { SqliteHistoryQuery } from '../history/sqlite-history-query.js';
 import { SqliteTrajectoryLocator } from '../trajectory/sqlite-trajectory-locator.js';
 import { SqliteSourceTraceLocator } from '../trajectory/sqlite-source-trace-locator.js';
 import { SqliteContextAssembler } from './sqlite-context-assembler.js';
+import { applyTrajectorySchemaBase } from '../../trajectory-schema.js';
 import { DiagnosticianContextPayloadSchema } from '../../context-payload.js';
 import type { DiagnosticianTaskRecord } from '../../task-status.js';
 import type { TaskRecord } from '../../task-status.js';
@@ -1778,6 +1779,7 @@ function seedGovernanceObservations(workspaceDir: string, rows: SeededObservatio
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
   try {
+    applyTrajectorySchemaBase(db);
     db.exec(`CREATE TABLE governance_observations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       host_kind TEXT NOT NULL DEFAULT 'codex',

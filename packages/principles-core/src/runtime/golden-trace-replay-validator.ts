@@ -217,7 +217,11 @@ function validateCase(
   const { projectDir, toolSemantics } = options;
   const input = createSyntheticRuleHostInput(
     { toolName: traceCase.toolName, params: traceCase.params },
-    traceCase.ruleContext !== undefined ? { context: traceCase.ruleContext } : {},
+    {
+      ...(traceCase.ruleContext !== undefined ? { context: traceCase.ruleContext } : {}),
+      // PRI-1326: provenance override from the target-evidence matrix.
+      ...(traceCase.actionTargetEvidence !== undefined ? { actionTargetEvidence: traceCase.actionTargetEvidence } : {}),
+    },
     projectDir || toolSemantics
       ? { ...(projectDir ? { projectDir } : {}), ...(toolSemantics ? { toolSemantics } : {}) }
       : {},

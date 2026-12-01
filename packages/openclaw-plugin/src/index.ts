@@ -59,7 +59,6 @@ import { persistOpenClawToolDeclaration } from './core/openclaw-tool-declaration
 import { TrajectoryService } from './service/trajectory-service.js';
 import { PDTaskService } from './core/pd-task-service.js';
 import { ensureWorkspaceTemplates } from './core/init.js';
-import { migrateDirectoryStructure } from './core/migration.js';
 import { SystemLogger } from './core/system-logger.js';
 import { PathResolver } from './core/path-resolver.js';
 import { resolveCommandWorkspaceDir, resolveExplicitPdWorkspaceDir, resolveHookWorkspaceDir } from './utils/workspace-resolver.js';
@@ -549,7 +548,6 @@ const plugin = {
         try {
           if (!startedWorkspaces.has(workspaceDir)) {
             startedWorkspaces.add(workspaceDir);
-            migrateDirectoryStructure(api, workspaceDir);
             // migrateStaleWorkspaceGuidance removed in PRI-776: the PLAN.md-era
             // guidance migration ran at every startup for months (all existing
             // workspaces already migrated) and current templates cannot produce

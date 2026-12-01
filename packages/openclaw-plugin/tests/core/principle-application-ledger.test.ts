@@ -22,6 +22,7 @@ import {
 } from '../../src/core/principle-application-ledger.js';
 import { setInjectedPrincipleIds, clearSession } from '../../src/core/session-tracker.js';
 import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 describe('alignActivationIds (review fix: injected-subset pairing)', () => {
   const principles = [
@@ -100,6 +101,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
   beforeEach(() => {
     clearPrincipleApplicationLedgerCache();
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-validate-'));
+    primeOpenclawTestDatabases(workspaceDir);
     readerConn = new SqliteConnection({ workspaceDir, readonly: true });
     warnings.length = 0;
     enableFlag();

@@ -15,14 +15,8 @@ import Database from 'better-sqlite3';
 import { runWorkbuddyWorkspaceWorkerCycle, readWorkbuddyWorkerLiveness } from '../src/worker/workspace-worker.js';
 import { HOST_TOOL_DECLARATION_VERSION, ensureGovernanceSchema, recordConversationIngestionConsent } from '@principles/host-runtime';
 import { createDiagnosticianTaskId, createRuntimeStateHandle, disposePainSignalBridgesForWorkspace } from '@principles/core/runtime';
-import { makeHome, makeGovernance, cleanupTempDirs } from './helpers/workbench.js';
+import { makeHome, makeGovernance, makeStateDb, makeTrajectory, cleanupTempDirs } from './helpers/workbench.js';
 
-const TRAJECTORY_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-];
 
 interface WorkerOverrides {
   workbuddy?: boolean;
@@ -41,10 +35,8 @@ function makeWorkerWorkspace(overrides: WorkerOverrides = {}): string {
     if (config.features['host.codex']) config.features['host.codex'].enabled = overrides.codex ?? false;
     fs.writeFileSync(configPath, JSON.stringify(config));
   }
-  fs.mkdirSync(path.join(governance, '.state'), { recursive: true });
-  const trajectory = new Database(path.join(governance, '.state', 'trajectory.db'));
-  for (const statement of TRAJECTORY_DDL) trajectory.prepare(statement).run();
-  trajectory.close();
+  makeTrajectory(governance);
+  makeStateDb(governance);
   return governance;
 }
 

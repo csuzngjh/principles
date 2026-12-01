@@ -83,7 +83,7 @@ export interface RuntimeStateManagerOptions {
   /**
    * PRI-991 (P1-01): when false, a missing state.db is NEVER bootstrapped —
    * readonly callers fail loudly instead of silently creating databases.
-   * Default true (backward compatible). Forwarded to SqliteConnection.
+   * Default true for low-level fixture initialization; audited production entry points pass an explicit value. Forwarded to SqliteConnection.
    */
   bootstrapIfMissing?: boolean;
 }
@@ -144,6 +144,15 @@ export class RuntimeStateManager {
     this._artifactStore = new SqliteArtifactStore(this._connection);
     this._piArtifactStore = new SqlitePIArtifactStore(this._connection);
     this._painDiagnosisStore = new SqlitePainDiagnosisStore(this._connection);
+
+    // Initialization is the explicit low-level store bootstrap boundary. A
+    // manager that permits bootstrap must materialize the baseline here rather
+    // than leaving creation to whichever unrelated operation happens first;
+    // audited ordinary runtime paths pass bootstrapIfMissing:false and keep
+    // their fail-closed behavior unchanged.
+    if (this.options.bootstrapIfMissing !== false) {
+      this._connection.getDb();
+    }
 
     if (!this.options.readonly) {
       this.retryPolicy = new DefaultRetryPolicy(this.options.retryPolicyConfig);

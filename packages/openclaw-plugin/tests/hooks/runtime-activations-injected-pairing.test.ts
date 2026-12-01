@@ -30,6 +30,7 @@ import { SqliteConnection, SqliteActivationStateStore, RUNTIME_PRINCIPLE_BUDGET 
 import { buildActivePrinciplePromptContext, packSharedDirectives } from '@principles/host-runtime';
 import { handleBeforePromptBuild } from '../../src/hooks/prompt.js';
 import { EventLogService } from '../../src/core/event-log.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 const SESSION_ID = 'sess-pair-pri537';
 const SEED_COUNT = 5;
@@ -45,6 +46,7 @@ const seededArtifactById = new Map(seededIds.map((id) => [id, `art_${id}`]));
 
 beforeEach(() => {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pri537-pairing-'));
+  primeOpenclawTestDatabases(tempWorkspaceDir);
   sqliteConn = new SqliteConnection(tempWorkspaceDir);
   sqliteConn.getDb();
 });

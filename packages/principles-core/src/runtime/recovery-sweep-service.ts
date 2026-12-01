@@ -520,7 +520,7 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
 export async function createRecoverySweepService(
   opts: { workspaceDir: string },
 ): Promise<RecoverySweepServiceHandle> {
-  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir });
+  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, bootstrapIfMissing: false });
   const service = new RecoverySweepServiceImpl(handle.stateManager);
   return {
     service,

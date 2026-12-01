@@ -283,7 +283,7 @@ export async function runCorrectionObserverCycle(
 
         logger?.info?.('[PD:CorrectionObserver] Observer resolved. Initiating periodic optimization...');
 
-        const db = TrajectoryRegistry.get(wctx.workspaceDir);
+        const db = TrajectoryRegistry.get(wctx.workspaceDir, { bootstrapIfMissing: false });
         const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
         const recentSessionIds = recentSessions.map(s => s.sessionId);
 

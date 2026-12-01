@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -10,7 +11,6 @@ import { SqliteTaskStore } from './task/sqlite-task-store.js';
 import { SqliteRunStore } from './run/sqlite-run-store.js';
 import { TaskRecordSchema, type PDTaskStatus } from '../task-status.js';
 import { RunRecordSchema, type RunExecutionStatus } from '../runtime-protocol.js';
-import { SqliteCandidateStore } from './candidate/sqlite-candidate-store.js';
 
 describe('SchemaConformance', () => {
    
@@ -665,11 +665,8 @@ describe('ArtifactRegistrySchema', () => {
   });
 });
 
-describe('SchemaMigration', () => {
-   
+describe('SchemaMigration clean-slate refusal', () => {
   let tmpdir: string;
-   
-  let connection: SqliteConnection;
 
   beforeEach(() => {
     tmpdir = path.join(os.tmpdir(), `pd-migration-test-${process.pid}-${Date.now()}`);
@@ -677,11 +674,14 @@ describe('SchemaMigration', () => {
   });
 
   afterEach(() => {
-    try { connection.close(); } catch { /* best-effort */ }
     fs.rmSync(tmpdir, { force: true, recursive: true });
   });
 
-  function createOldSchemaDb(): void {
+  function hashFile(filePath: string): string {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  }
+
+  function createUnversionedLegacyDb(): string {
     const dbPath = path.join(tmpdir, '.pd', 'state.db');
     fs.mkdirSync(path.join(tmpdir, '.pd'), { recursive: true });
     const rawDb = new BetterSqlite3(dbPath);
@@ -691,220 +691,43 @@ describe('SchemaMigration', () => {
         task_kind TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        lease_owner TEXT,
-        lease_expires_at TEXT,
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 3,
-        last_error TEXT,
-        input_ref TEXT,
-        result_ref TEXT
-      );
-      CREATE TABLE runs (
-        run_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        runtime_kind TEXT NOT NULL,
-        execution_status TEXT NOT NULL DEFAULT 'queued',
-        started_at TEXT NOT NULL,
-        ended_at TEXT,
-        reason TEXT,
-        output_ref TEXT,
-        input_payload TEXT,
-        output_payload TEXT,
-        error_category TEXT,
-        attempt_number INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
-      );
-      CREATE TABLE artifacts (
-        artifact_id TEXT PRIMARY KEY,
-        run_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        artifact_kind TEXT NOT NULL,
-        content_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
-      );
-      CREATE TABLE commits (
-        commit_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        run_id TEXT NOT NULL UNIQUE,
-        artifact_id TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL DEFAULT 'committed',
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE,
-        FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE,
-        FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE
+        updated_at TEXT NOT NULL
       );
       CREATE TABLE principle_candidates (
         candidate_id TEXT PRIMARY KEY,
-        artifact_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        source_run_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL,
-        confidence REAL,
-        source_recommendation_json TEXT,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL,
-        consumed_at TEXT,
-        FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE,
-        FOREIGN KEY (source_run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+        title TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_candidates_status ON principle_candidates(status);
-      CREATE INDEX IF NOT EXISTS idx_candidates_source_run_id ON principle_candidates(source_run_id);
-      CREATE INDEX IF NOT EXISTS idx_candidates_task_id ON principle_candidates(task_id);
     `);
     rawDb.close();
+    return dbPath;
   }
 
-  it('old schema principle_candidates gets 5 new columns after migration', () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection(tmpdir);
+  it('rejects an unversioned legacy database instead of migrating it', () => {
+    const dbPath = createUnversionedLegacyDb();
+    const before = hashFile(dbPath);
+    expect(() => new SqliteConnection(tmpdir).getDb()).toThrow(/schema baseline is incompatible/);
+    expect(hashFile(dbPath)).toBe(before);
+  });
+
+  it('readonly access also rejects an unversioned legacy database without modifying it', () => {
+    const dbPath = createUnversionedLegacyDb();
+    const before = hashFile(dbPath);
+    expect(() => new SqliteConnection({ workspaceDir: tmpdir, readonly: true }).getDb()).toThrow(/schema baseline is incompatible/);
+    expect(hashFile(dbPath)).toBe(before);
+  });
+
+  it('fresh baseline initialization includes candidate columns and indexes without migration', () => {
+    const connection = new SqliteConnection(tmpdir);
     const db = connection.getDb();
     const columns = db.prepare('PRAGMA table_info(principle_candidates)').all() as { name: string }[];
     const names = columns.map((c) => c.name);
-    expect(names).toContain('recommendation_kind');
-    expect(names).toContain('trigger_pattern');
-    expect(names).toContain('action');
-    expect(names).toContain('abstracted_principle');
-    expect(names).toContain('admission_json');
-    expect(columns).toHaveLength(17);
-  });
-
-  it('old table with existing candidate row preserves data after migration', () => {
-    createOldSchemaDb();
-    const dbPath = path.join(tmpdir, '.pd', 'state.db');
-    const rawDb = new BetterSqlite3(dbPath);
-    rawDb.exec(`
-      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at)
-        VALUES ('t-mig', 'test', 'pending', '${new Date().toISOString()}', '${new Date().toISOString()}');
-      INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, attempt_number, created_at, updated_at)
-        VALUES ('r-mig', 't-mig', 'test', 'succeeded', '${new Date().toISOString()}', 1, '${new Date().toISOString()}', '${new Date().toISOString()}');
-      INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at)
-        VALUES ('a-mig', 'r-mig', 't-mig', 'test', '{}', '${new Date().toISOString()}');
-      INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at)
-        VALUES ('pc-mig', 'a-mig', 't-mig', 'r-mig', 'Test Title', 'Test Description', 'ik-mig-1', 'pending', '${new Date().toISOString()}');
-    `);
-    rawDb.close();
-
-    connection = new SqliteConnection(tmpdir);
-    const db = connection.getDb();
-    const row = db.prepare('SELECT title, description, status FROM principle_candidates WHERE candidate_id = ?').get('pc-mig') as { title: string; description: string; status: string };
-    expect(row.title).toBe('Test Title');
-    expect(row.description).toBe('Test Description');
-    expect(row.status).toBe('pending');
-
-    const kindRow = db.prepare('SELECT recommendation_kind FROM principle_candidates WHERE candidate_id = ?').get('pc-mig') as { recommendation_kind: string };
-    expect(kindRow.recommendation_kind).toBe('principle');
-  });
-
-  it('consecutive initialization does not error', () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection(tmpdir);
-    connection.getDb();
-    connection.close();
-
-    const conn2 = new SqliteConnection(tmpdir);
-    expect(() => conn2.getDb()).not.toThrow();
-    const columns = conn2.getDb().prepare('PRAGMA table_info(principle_candidates)').all() as { name: string }[];
-    const names = columns.map((c) => c.name);
-    expect(names).toContain('recommendation_kind');
-    expect(names).toContain('trigger_pattern');
-    expect(names).toContain('action');
-    expect(names).toContain('abstracted_principle');
-    expect(names).toContain('admission_json');
-    conn2.close();
-  });
-
-  it('new DB initialization still has all columns', () => {
-    connection = new SqliteConnection(tmpdir);
-    const db = connection.getDb();
-    const columns = db.prepare('PRAGMA table_info(principle_candidates)').all() as { name: string }[];
-    const names = columns.map((c) => c.name);
-    expect(names).toContain('candidate_id');
-    expect(names).toContain('recommendation_kind');
-    expect(names).toContain('trigger_pattern');
-    expect(names).toContain('action');
-    expect(names).toContain('abstracted_principle');
-    expect(names).toContain('admission_json');
-    expect(columns).toHaveLength(17);
-  });
-
-  it('readonly connection does not run migration', () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection({ workspaceDir: tmpdir, readonly: true });
-    const db = connection.getDb();
-    const columns = db.prepare('PRAGMA table_info(principle_candidates)').all() as { name: string }[];
-    const names = columns.map((c) => c.name);
-    expect(names).not.toContain('recommendation_kind');
-    expect(names).not.toContain('trigger_pattern');
-    expect(names).not.toContain('action');
-    expect(names).not.toContain('abstracted_principle');
-  });
-
-  it('recommendation_kind index is created for old schema DB after migration', () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection(tmpdir);
-    const db = connection.getDb();
+    for (const column of ['candidate_id', 'recommendation_kind', 'trigger_pattern', 'action', 'abstracted_principle', 'admission_json']) {
+      expect(names).toContain(column);
+    }
     const indexes = db.prepare(
       "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_candidates_recommendation_kind'"
     ).all() as { name: string }[];
     expect(indexes).toHaveLength(1);
-    expect(indexes[0]?.name).toBe('idx_candidates_recommendation_kind');
-  });
-
-  it('F13 store fallback: updateCandidateStatus sets consumed_at on old-schema db (no CHECK)', async () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection(tmpdir); // triggers migrateSchema: adds 4 cols, no CHECK
-    const db = connection.getDb();
-    const now = new Date().toISOString();
-    db.prepare('INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES (?,?,?,?,?)').run('t-f13a', 'diagnostician', 'pending', now, now);
-    db.prepare('INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, attempt_number, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)').run('r-f13a', 't-f13a', 'test', 'queued', now, 1, now, now);
-    db.prepare('INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?,?,?,?,?,?)').run('a-f13a', 'r-f13a', 't-f13a', 'principle', '{}', now);
-    db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at, recommendation_kind) VALUES (?,?,?,?,?,?,?, 'pending', ?, 'principle')`).run('c-f13a', 'a-f13a', 't-f13a', 'r-f13a', 't', 'd', 'idem-f13a', now);
-
-    const store = new SqliteCandidateStore(connection);
-    const ok = await store.updateCandidateStatus('c-f13a', { status: 'consumed' });
-    expect(ok).toBe(true);
-
-    // store path wrote consumed_at via COALESCE fallback
-    const row = db.prepare('SELECT status, consumed_at FROM principle_candidates WHERE candidate_id = ?').get('c-f13a') as { status: string; consumed_at: string | null };
-    expect(row.status).toBe('consumed');
-    expect(row.consumed_at).not.toBeNull();
-
-    // control: old-schema db has no CHECK, so direct UPDATE with NULL consumed_at does NOT throw
-    expect(() => db.prepare("UPDATE principle_candidates SET status = 'consumed', consumed_at = NULL WHERE candidate_id = 'c-f13a'").run()).not.toThrow();
-  });
-
-  it('F13 store fallback: transitionCandidateStatus sets consumed_at on old-schema db', async () => {
-    createOldSchemaDb();
-    connection = new SqliteConnection(tmpdir);
-    const db = connection.getDb();
-    const now = new Date().toISOString();
-    db.prepare('INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES (?,?,?,?,?)').run('t-f13b', 'diagnostician', 'pending', now, now);
-    db.prepare('INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, attempt_number, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)').run('r-f13b', 't-f13b', 'test', 'queued', now, 1, now, now);
-    db.prepare('INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?,?,?,?,?,?)').run('a-f13b', 'r-f13b', 't-f13b', 'principle', '{}', now);
-    db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at, recommendation_kind) VALUES (?,?,?,?,?,?,?, 'pending', ?, 'principle')`).run('c-f13b', 'a-f13b', 't-f13b', 'r-f13b', 't', 'd', 'idem-f13b', now);
-
-    const store = new SqliteCandidateStore(connection);
-
-    // wrong expected status → returns false (guard生效), row unchanged
-    const okWrong = await store.transitionCandidateStatus('c-f13b', 'expired', 'consumed');
-    expect(okWrong).toBe(false);
-    const rowBefore = db.prepare('SELECT status, consumed_at FROM principle_candidates WHERE candidate_id = ?').get('c-f13b') as { status: string; consumed_at: string | null };
-    expect(rowBefore.status).toBe('pending');
-    expect(rowBefore.consumed_at).toBeNull();
-
-    // correct expected status → success, consumed_at set via COALESCE fallback
-    const ok = await store.transitionCandidateStatus('c-f13b', 'pending', 'consumed');
-    expect(ok).toBe(true);
-    const rowAfter = db.prepare('SELECT status, consumed_at FROM principle_candidates WHERE candidate_id = ?').get('c-f13b') as { status: string; consumed_at: string | null };
-    expect(rowAfter.status).toBe('consumed');
-    expect(rowAfter.consumed_at).not.toBeNull();
+    connection.close();
   });
 });

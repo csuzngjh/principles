@@ -188,7 +188,7 @@ export async function handleDiagnoseStatus(opts: DiagnoseStatusOptions): Promise
   }
 
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   try {
     await stateManager.initialize();
@@ -363,7 +363,7 @@ export async function handleDiagnoseRun(opts: DiagnoseRunOptions): Promise<void>
     return;
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
 
   // PRI-1222 (CodeRabbit review): the diagnosis-chain outcome, observed OUTSIDE
   // the try block so the execution-exception catch below can still read it. A

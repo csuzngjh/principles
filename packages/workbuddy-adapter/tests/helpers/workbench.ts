@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { getDefaultPdConfig, SqliteActivationStateStore, SqliteConnection, guardWorkspaceLeak } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, getDefaultPdConfig, SqliteActivationStateStore, SqliteConnection, guardWorkspaceLeak } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { canonicalizeDeepestExisting, getWorkbuddyWorkspaceDir, isPathWithinRoot } from '@principles/install-layout';
 
@@ -251,6 +251,19 @@ export function makeGovernance(home: string, options: GovernanceOptions = {}): s
   return governance;
 }
 
+/** Materialize the canonical state baseline for fixtures whose production
+ * path is an initialized runtime workspace. Negative fixtures can omit this
+ * helper when absence of state.db is itself the behavior under test. */
+export function makeStateDb(governance: string): void {
+  assertInsideSandbox(governance, '(makeStateDb)');
+  const connection = new SqliteConnection({ workspaceDir: governance, bootstrapIfMissing: true });
+  try {
+    connection.getDb();
+  } finally {
+    connection.close();
+  }
+}
+
 /** Load a REAL frozen fixture payload with the cwd (and transcript) pointed at temp reality. */
 export function fixturePayload(name: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const fixture = JSON.parse(fs.readFileSync(path.join(EVENTS_DIR, name), 'utf8')) as { payload?: unknown };
@@ -324,11 +337,9 @@ export function makeTrajectory(governance: string): void {
   const dbPath = resolveTrajectoryDbPath(governance);
   assertInsideSandbox(dbPath, '(makeTrajectory trajectory.db)');
   const db = new Database(dbPath);
-  db.exec(`
-    CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL);
-    CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
-    CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
-  `);
-  db.close();
+  try {
+    applyTrajectorySchemaBase(db);
+  } finally {
+    db.close();
+  }
 }

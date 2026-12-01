@@ -19,6 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDefaultPdConfig, RuntimeStateManager } from '@principles/core/runtime';
+import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import { deriveSubmitTaskId } from '@principles/core/runtime/pain-submit-capability';
 import { SUBMIT_TOOL_NAME } from '../server.js';
 
@@ -53,6 +54,7 @@ describe('B1/T1 process acceptance — prebind through the real dist server', ()
     config.features.host_identity_minimal_metadata.enabled = true;
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    await bootstrapTestWorkspaceDatabases(workspaceDir);
 
     transport = new StdioClientTransport({
       command: process.execPath,

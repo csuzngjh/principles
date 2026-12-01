@@ -466,10 +466,18 @@ runtimeProfiles:
     return ws;
   }
 
+  function initRuntimeWorkspace(ws) {
+    const res = runRealPd(['runtime', 'init', '--confirm', '--workspace', ws, '--json']);
+    if (res.status !== 0) {
+      throw new Error(`runtime init failed: ${res.stderr || res.stdout}`);
+    }
+  }
+
   it('openclaw + session → the harness argv records host_kind=openclaw with the session (REAL CLI, REAL DB)', async () => {
     const ws = makeWs('oc');
     try {
       await bootstrapTrajectoryWorkspaceAsync(ws, 'oc-sess-1');
+      initRuntimeWorkspace(ws);
       const { argv } = buildIngressArgs({ source: 'manual', score: 70, reason: 'oc probe', session_id: 'oc-sess-1', host_kind: 'openclaw' });
       expect(argv).toContain('--host');
       expect(argv[argv.indexOf('--host') + 1]).toBe('openclaw');
@@ -489,6 +497,7 @@ runtimeProfiles:
     const ws = makeWs('danger');
     try {
       await bootstrapTrajectoryWorkspaceAsync(ws, 'danger-sess');
+      initRuntimeWorkspace(ws);
       const res = runRealPd(['pain', 'record', '--reason', 'danger probe', '--source', 'manual', '--session', 'danger-sess', '--workspace', ws, '--json']);
       expect(res.status).toBe(0);
       const rows = queryPainEvents(ws);
@@ -519,6 +528,7 @@ runtimeProfiles:
     const ws = makeWs('unbound');
     try {
       await bootstrapTrajectoryWorkspaceAsync(ws, 'unused-sess');
+      initRuntimeWorkspace(ws);
       const { argv, evidence } = buildIngressArgs({ source: 'manual', reason: 'unbound probe', host_kind: '' });
       expect(evidence.hostDecision.failClosed).toBe(false);
       expect(argv).not.toContain('--host');
@@ -536,6 +546,7 @@ runtimeProfiles:
     const ws = makeWs('ghost');
     try {
       await bootstrapTrajectoryWorkspaceAsync(ws, 'other-sess');
+      initRuntimeWorkspace(ws);
       const res = runRealPd(['pain', 'record', '--reason', 'ghost probe', '--source', 'manual', '--session', 'ghost-sess', '--workspace', ws, '--json']);
       expect(res.status).toBe(1);
       expect(res.stdout).toMatch(/session_not_found/);

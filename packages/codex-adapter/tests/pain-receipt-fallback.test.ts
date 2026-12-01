@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RuntimeStateManager } from '@principles/core/runtime';
 import { deriveSubmitTaskId, submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 import {
   attemptPainReceiptFallback,
   codexTargetTurnTextAvailable,
@@ -39,6 +40,7 @@ const dirs: string[] = [];
 function workspace(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-receipt-'));
   dirs.push(root);
+  initializeCodexRuntimeBaseline(root);
   return root;
 }
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });

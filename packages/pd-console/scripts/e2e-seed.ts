@@ -9,7 +9,7 @@
  * - principle-detail-flow: principles ledger JSON + approvals + pi_artifacts
  * - pain-intent-flow: trajectory.db pain_events + state.db tasks + candidates
  */
-import { SqliteConnection, createPITaskDiagnosticJson, computeArtifactDigest, SqliteDiagnosticianCommitter, type DiagnosticianOutputV2 } from '@principles/core/runtime';
+import { SqliteConnection, applyTrajectorySchemaBase, createPITaskDiagnosticJson, computeArtifactDigest, SqliteDiagnosticianCommitter, type DiagnosticianOutputV2 } from '@principles/core/runtime';
 import { saveHostToolDeclaration, HOST_TOOL_DECLARATION_VERSION } from '@principles/host-runtime';
 import Database from 'better-sqlite3';
 import * as fs from 'node:fs';
@@ -308,7 +308,7 @@ insertPiArtifact.run(
   now, now,
 );
 
-const safeRuleCode = 'function evaluate(input) { const risky = input.action.toolName === "edit_file" && input.action.paramsSummary.path === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }';
+const safeRuleCode = 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }';
 function ownerReviewRuleContent(ruleId: string, principleId: string = PRINCIPLE_IDS.rulecodeOwner) {
   return JSON.stringify({
     principleId,
@@ -947,37 +947,7 @@ fs.mkdirSync(trajectoryDir, { recursive: true });
 const trajectoryDbPath = path.join(trajectoryDir, 'trajectory.db');
 
 const trajDb = new Database(trajectoryDbPath);
-trajDb.exec(`
-  CREATE TABLE IF NOT EXISTS tool_calls (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    project_dir TEXT,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS pain_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    source TEXT NOT NULL,
-    score REAL NOT NULL DEFAULT 0,
-    reason TEXT,
-    severity TEXT,
-    origin TEXT,
-    confidence REAL,
-    text TEXT,
-    created_at TEXT NOT NULL,
-    canonical_pain_id TEXT,
-    runtime_task_id TEXT
-  );
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_pain_events_canonical_pain_id
-    ON pain_events(canonical_pain_id)
-    WHERE canonical_pain_id IS NOT NULL;
-  CREATE TABLE IF NOT EXISTS gate_blocks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL,
-    session_id TEXT,
-    reason TEXT
-  );
-`);
+applyTrajectorySchemaBase(trajDb);
 
 trajDb.prepare(`
   INSERT INTO pain_events (

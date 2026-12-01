@@ -9,6 +9,7 @@
  * that resolution must now FAIL instead of warning.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -356,6 +357,7 @@ describe('host-registered services under PD_EXPERIMENT_ROOT', () => {
     process.env.PD_EXPERIMENT_ROOT = experimentRoot;
     process.env.PD_WORKSPACE_DIR = workspace;
 
+    primeOpenclawTestDatabases(workspace);
     TrajectoryService.start({ workspaceDir: workspace, logger: logger as any } as any);
 
     expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('Experiment isolation refused'));
@@ -363,6 +365,7 @@ describe('host-registered services under PD_EXPERIMENT_ROOT', () => {
   });
 
   it('stays unchanged in production mode (no PD_EXPERIMENT_ROOT)', () => {
+    primeOpenclawTestDatabases(productionWorkspace);
     TrajectoryService.start({ workspaceDir: productionWorkspace, logger: logger as any } as any);
 
     expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('Experiment isolation refused'));

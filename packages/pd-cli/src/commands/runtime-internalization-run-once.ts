@@ -602,7 +602,7 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
     evaluatorHostSemanticContext = buildArtificerHostSemanticContext(evaluatorContext.registry, evaluatorContext.hostKinds ?? []);
   }
 
-  const stateManager = new RuntimeStateManager({ workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   await stateManager.initialize();
 
   // Issue 2: resolve effective config for feature-flag-aware runners

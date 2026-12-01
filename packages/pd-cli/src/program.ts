@@ -14,8 +14,6 @@ import { handlePainEvidence } from './commands/pain-evidence.js';
 import { handlePainList } from './commands/pain-list.js';
 import { handleSamplesList } from './commands/samples-list.js';
 import { handleSamplesReview } from './commands/samples-review.js';
-import { handleEvolutionTasksList } from './commands/evolution-tasks-list.js';
-import { handleEvolutionTasksShow } from './commands/evolution-tasks-show.js';
 import { registerHealthCommand } from './commands/health.js';
 import { registerVersionCommand } from './commands/version.js';
 import { buildVersionReport, formatShortVersion, VersionReportError } from './services/version-report.js';
@@ -29,8 +27,6 @@ import {
 } from './commands/trajectory-retention.js';
 import { handleHistoryQuery } from './commands/history.js';
 import { handleContextBuild } from './commands/context.js';
-import { handleLegacyImportOpenClaw } from './commands/legacy-import.js';
-import { handleLegacyCleanup } from './commands/legacy-cleanup.js';
 import { handleDiagnoseStatus, handleDiagnoseRun } from './commands/diagnose.js';
 import { registerRuntimeProbeCommand } from './commands/runtime.js';
 import { handleFlowShow } from './commands/flow.js';
@@ -226,39 +222,6 @@ samplesCmd
     await handleSamplesReview({ sampleId, decision: decision === 'approve' ? 'approved' : 'rejected', note });
   });
 
-// ── Evolution task reader (hidden) ────────────────────────────────────────────
-// PRI-752 review: the worker is gone (flag retired to `gone`), but this
-// read-only surface stays for historical `evolution_tasks` rows in already-
-// provisioned workspaces — data-retention disposition is a separate Owner
-// decision (PRI-737 reality audit §7.3). Table schema + quality-scorecard
-// reader are retained accordingly.
-const evolutionCmd = program
-  .command('evolution', { hidden: true })
-  .description('Evolution task management (historical data reader)');
-
-const tasksCmd = evolutionCmd
-  .command('tasks')
-  .description('List and show evolution tasks');
-
-tasksCmd
-  .command('list')
-  .description('List evolution tasks')
-  .option('-s, --status <status>', 'Filter by status (pending|in_progress|completed|all)', 'all')
-  .option('-l, --limit <number>', 'Maximum tasks to return', parseInt, 50)
-  .option('-f, --date-from <date>', 'Filter tasks created on or after this date')
-  .option('-t, --date-to <date>', 'Filter tasks created on or before this date')
-  .action(async (opts) => {
-    await handleEvolutionTasksList(opts);
-  });
-
-tasksCmd
-  .command('show')
-  .description('Show full details for an evolution task')
-  .argument('<id>', 'Task ID (numeric or string taskId)')
-  .action(async (id, _opts) => {
-    await handleEvolutionTasksShow({ id });
-  });
-
 registerHealthCommand(program);
 
 // ── Anonymous Product Telemetry v1 control plane (PRI-595~603) ────────────────
@@ -382,25 +345,6 @@ contextCmd
   .option('--json', 'Output raw JSON')
   .action(async (taskId, opts) => {
     await handleContextBuild(taskId, opts);
-  });
-
-// ── Legacy import command ──────────────────────────────────────────────────────鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-const legacyCmd = program
-  .command('legacy', { hidden: true })
-  .description('Legacy data management (import and cleanup)');
-
-const importCmd = legacyCmd.command('import');
-importCmd
-  .command('openclaw')
-  .description(
-    'Import OpenClaw legacy data into PD Runtime v2 SQLite. ' +
-      'Run this once per workspace before using trajectory/history/context commands.',
-  )
-  .option('-w, --workspace <path>', 'Workspace directory (required)')
-  .option('--json', 'Output raw JSON')
-  .action(async (opts) => {
-    await handleLegacyImportOpenClaw(opts);
   });
 
 // ── Diagnostician run/status commands ─────────────────────────────────────────鈹€鈹€鈹€鈹€
@@ -1414,37 +1358,6 @@ artifactCmd
   .option('--json', 'Output raw JSON')
   .action(async (artifactId, opts) => {
     await handleArtifactShow({ artifactId, ...opts });
-  });
-
-const _legacyCleanupCmd = legacyCmd
-  .command('cleanup')
-  .description('Clean legacy empathy/diagnostician artifacts and V1 Artificer artifacts from workspace')
-  .requiredOption('-w, --workspace <path>', 'Workspace directory')
-  .option('--dry-run', 'Show what would be cleaned without applying (default)')
-  .option('--apply', 'Actually apply the cleanup')
-  .option('--json', 'Output raw JSON')
-  .action(async (opts) => {
-    // CLI gate rule 4: --dry-run and --apply are mutually exclusive
-    if (opts.dryRun && opts.apply) {
-      const msg = 'Error: --dry-run and --apply are mutually exclusive';
-      if (opts.json) {
-        console.log(JSON.stringify({ status: 'failed', reason: msg, nextAction: 'Specify either --dry-run or --apply, not both' }, null, 2));
-      } else {
-        console.error(msg);
-      }
-      process.exitCode = 1;
-      return;
-    }
-    // Default to dry-run if neither flag is set (CLI gate rule 4).
-    // Pass undefined through — the handler's logic
-    // (opts.apply === true ? false : opts.dryRun !== false) correctly
-    // defaults to dry-run when both are undefined.
-    await handleLegacyCleanup({
-      workspacePath: opts.workspace,
-      dryRun: opts.dryRun,
-      apply: opts.apply,
-      json: opts.json ?? false,
-    });
   });
 
 // ─── MVP Smoke (PRI-397) ────────────────────────────────────────────────────

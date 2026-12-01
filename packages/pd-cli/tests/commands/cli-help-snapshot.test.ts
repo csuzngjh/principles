@@ -53,12 +53,10 @@ describe('PRI-455: pd --help shows only MVP owner commands', () => {
   // ── Operator commands that MUST be hidden from --help ───────────────────
   const HIDDEN_COMMANDS = [
     'samples',
-    'evolution',
     'central',    // MVP-Gone, deleted
     'trajectory',
     'history',
     'context',
-    'legacy',
     'artifact',
     'demo',
     'mvp',
@@ -132,11 +130,6 @@ describe('PRI-455: hidden commands still function (de-surface, not delete)', () 
     expect(output).toContain('--json');
   });
 
-  it('pd legacy cleanup --help still works (hidden but callable)', () => {
-    const output = runPdHelp(['legacy', 'cleanup', '--help']);
-    expect(output).toContain('--dry-run');
-    expect(output).toContain('--apply');
-  });
 });
 
 describe('pd demo first-principle alias (Fix-24)', () => {

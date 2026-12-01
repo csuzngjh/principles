@@ -17,6 +17,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { Command } from 'commander';
 import Database from 'better-sqlite3';
+import { SqliteConnection } from '@principles/core/runtime';
 import {
   handleRuntimeInternalizationAuditArtificerEvidence,
   registerRuntimeInternalizationAuditArtificerEvidenceCommand,
@@ -33,6 +34,9 @@ function createStateDb(): Database.Database {
   // Production schema authority: SqliteConnection write-mode init (same DDL
   // the runtime creates) — the audit must work against the real layout.
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const conn = new SqliteConnection({ workspaceDir });
+  conn.getDb();
+  conn.close();
   const db = new Database(stateDbPath());
   db.exec(`
     CREATE TABLE IF NOT EXISTS tasks (
@@ -291,7 +295,7 @@ describe('audit-artificer-evidence handler against a real state.db (T11)', () =>
     const out = JSON.parse(consoleLogSpy.mock.calls[0][0] as string) as Record<string, unknown>;
     expect(out.ok).toBe(false);
     expect(out.status).toBe('failed');
-    expect(String(out.reason)).toContain('no such table');
+    expect(String(out.reason)).toContain('state.db schema baseline is incompatible');
     expect(process.exitCode).toBe(1);
   });
 });
