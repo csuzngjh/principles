@@ -842,6 +842,15 @@ Verdict：
 9. 记录 Host 是否遵守 `resultType: complete`、`ttlMs`、`cacheScope` 和完整 Resource Manifest；
 10. 关闭并回收进程树。
 
+**两条 Host 路径必须分开记录，不得拼成一个强制调用序列：**
+
+- **C3-A Listing Path**：fresh disposable run 中 Host 观察到 capability，调用 `skills/list`，取得完整 Entry 并读取资源；不要求再调用 `skills/get`。
+- **C3-B URI-only Path**：在另一个 fresh run 中，通过 Server Instructions 或经授权的最小用户输入提供 Skill URI；Host 不依赖 listing 中已存在该 Entry，而是调用 `skills/get` 取得 Entry，再读取资源。若 list 返回空 / partial，Host 仍必须支持此路径。
+- Host 的总体 Skills Wire cell 可以在至少一条合法路径有真实 wire evidence 时记录 `PASS_HOST_WIRE`；同时必须分别记录 `listingPath` 和 `uriOnlyPath` 子结果。
+- 若 URI-only path 未触发或未获 D5 UI 授权，子结果为 `INCONCLUSIVE` / `BLOCKED`，不能写成 NOT_SUPPORTED；此时报告只能称为“观察到某条 Skills Wire 路径”，不能声称已验证完整 Skills Host conformance。
+- 若 URI-only path 已被有效触发，而 Host 不能按 URI 获取 / 加载 Skill，则在 Run Integrity PASS 前提下判 Host `FAIL`。
+- 这不是要求同一次加载必须同时调用 list 和 get；它是对两种独立路径的分别验证。
+
 **Skills Wire PASS 的最低条件：**
 
 - Host 已观察 Skills Server capability；
@@ -935,8 +944,9 @@ Verdict：
 | stdout 出现非协议输出 | RUN_FAIL | NOT_EVALUATED |
 | Host 没有发起 Modern request | RUN_PASS | Modern = INCONCLUSIVE |
 | Host 没有调用 Skills 方法 | RUN_PASS | Skills Wire = INCONCLUSIVE |
+| Host 在空 / partial listing 后收到明确 Skill URI，仍不能通过 `skills/get` 加载 | RUN_PASS | URI-only sub-result = FAIL |
 | Host 使用 list Entry 后不调用 get | RUN_PASS | 不构成失败 |
-| Host 对空 / 部分 Skills list 推断“无 Skill” | RUN_PASS | 按具体行为记录；若违反规范 MUST 则 FAIL |
+| Host 对空 / 部分 Skills list 推断“无 Skill” | RUN_PASS | 若 URI-only path 已触发仍拒绝加载，FAIL；未触发则 INCONCLUSIVE |
 | Host 未观察 Skills capability 就调用 list/get | RUN_PASS | FAIL |
 | Host 对同名 Skill 静默 shadow / replace | RUN_PASS | FAIL |
 | Host 未声明 `directoryRead: true` 却调用 `resources/directory/read` | RUN_PASS | FAIL |
