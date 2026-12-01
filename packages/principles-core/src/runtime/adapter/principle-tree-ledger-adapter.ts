@@ -7,6 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
+import { Value } from '@sinclair/typebox/value';
 import {
   addPrincipleToLedger,
   createRuleCandidateBindingReview,
@@ -29,6 +30,8 @@ import { isRecord } from '../principle-tree/ledger-codec.js';
 import type { LedgerAdapter, LedgerPrincipleEntry } from '../candidate-intake.js';
 import type { ReuseEvidenceEntry } from '../types/principle-schema.js';
 import { computeTrustedPrincipleDigest, type RouterTrustedPrinciple, type RouterTrustedPrincipleSource } from '../internalization/router-context-evidence.js';
+import { DiagnosticianRecommendationV2Schema } from '../diagnostician-output.js';
+import { resolveSourceDeclaredRelations, type SourceRelationCandidateRow } from '../diagnostician-association-shadow.js';
 
 const VALID_EVALUABILITIES = ['deterministic', 'weak_heuristic', 'manual_only'] as const;
 
@@ -192,6 +195,152 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   async createRuleCandidateBindingReview(candidateId: string, options: { search?: string; limit?: number } = {}): Promise<RuleCandidateBindingReview> {
     if (!this.#reviewSources) return { ok: false, reason: 'review_source_unavailable', nextAction: 'Connect the persisted candidate review sources.' };
     return createRuleCandidateBindingReview(this.#stateDir, candidateId, { ...options, sources: this.#reviewSources });
+  }
+
+  /**
+   * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 2 (PRI-1146 continuation):
+   * Read-only shadow resolution of one rule candidate's model-declared
+   * `principleAssociation` via `resolveSourceDeclaredRelations`.
+   *
+   * Hard governance invariant (PD-Console-SPEC v0.6 §6.2):
+   *   - ALWAYS returns `mode: 'shadow'` and `authorizesGeneration: false`;
+   *   - strictly read-only — never writes `ruleCandidateBindings`, never starts
+   *     Scribe, and never treats a `proposed` hit as an Owner Identity Receipt.
+   */
+  resolveRuleCandidateShadowAssociation(input: {
+    readonly candidateId: string;
+    readonly artifactId: string;
+    readonly taskId: string;
+    readonly runId: string;
+    readonly envelope: unknown;
+    readonly runOutput: unknown;
+    readonly candidates: readonly {
+      readonly candidateId: string;
+      readonly artifactId: string;
+      readonly recommendationKind: string;
+      readonly sourceRecommendationJson: string;
+    }[];
+  }):
+    | {
+      readonly mode: 'shadow';
+      readonly source: 'source_declared_relation';
+      readonly status: 'proposed';
+      readonly reason: 'canonical_identity_proposed';
+      readonly principleId: string;
+      readonly recommendationRef: string;
+      readonly targetCandidateId?: string;
+      readonly semanticCorrectness: 'not_evaluated';
+      readonly authorizesGeneration: false;
+    }
+    | {
+      readonly mode: 'shadow';
+      readonly source: 'source_declared_relation';
+      readonly status: 'unresolved';
+      readonly reason: string;
+      readonly nextAction: string;
+      readonly recommendationRef?: string;
+      readonly authorizesGeneration: false;
+    } {
+    const unresolved = (reason: string, nextAction: string, recommendationRef?: string) => ({
+      mode: 'shadow' as const,
+      source: 'source_declared_relation' as const,
+      status: 'unresolved' as const,
+      reason,
+      nextAction,
+      ...(recommendationRef !== undefined ? { recommendationRef } : {}),
+      authorizesGeneration: false as const,
+    });
+
+    const parsedRows: SourceRelationCandidateRow[] = [];
+    let targetRowPresent = false;
+    for (const row of input.candidates) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.sourceRecommendationJson);
+      } catch {
+        if (row.candidateId === input.candidateId) {
+          return unresolved(
+            'candidate_material_invalid',
+            'Inspect persisted candidate sourceRecommendationJson; shadow suggestion remains unresolved.',
+          );
+        }
+        continue;
+      }
+      if (!Value.Check(DiagnosticianRecommendationV2Schema, parsed)) {
+        if (row.candidateId === input.candidateId) {
+          return unresolved(
+            'candidate_material_invalid',
+            'The rule candidate sourceRecommendation is not a valid V2 recommendation; choose the target principle manually.',
+          );
+        }
+        continue;
+      }
+      if (row.candidateId === input.candidateId) targetRowPresent = true;
+      parsedRows.push({
+        candidateId: row.candidateId,
+        artifactId: row.artifactId,
+        recommendationKind: row.recommendationKind,
+        sourceRecommendation: parsed,
+      });
+    }
+    if (!targetRowPresent) {
+      return unresolved(
+        'candidate_material_invalid',
+        'Persisted candidate material for this rule candidate could not be reconstructed; choose the target principle manually.',
+      );
+    }
+
+    const ledgerState = readLedgerFileState(this.#stateDir);
+    const resolveCanonicalEligibility = (
+      principleId: string,
+    ): { eligible: true } | { eligible: false; reason: 'missing' | 'ineligible' | 'ledger_unavailable' | 'ledger_corrupt' } => {
+      if (ledgerState.availability.status === 'unreadable') {
+        return { eligible: false, reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
+      }
+      const entry = Object.hasOwn(ledgerState.ledger.tree.principles, principleId)
+        ? ledgerState.ledger.tree.principles[principleId]
+        : undefined;
+      if (!entry) return { eligible: false, reason: 'missing' };
+      if (!['candidate', 'probation', 'active'].includes(entry.status)) return { eligible: false, reason: 'ineligible' };
+      return { eligible: true };
+    };
+
+    const resolved = resolveSourceDeclaredRelations({
+      envelope: input.envelope,
+      runOutput: input.runOutput,
+      runLineage: { taskId: input.taskId, runId: input.runId },
+      candidates: parsedRows,
+      taskId: input.taskId,
+      runId: input.runId,
+      artifactId: input.artifactId,
+      resolvePrincipleCandidate: (targetCandidateId) =>
+        this.resolveCandidatePrincipleIdentity(targetCandidateId, 'principle'),
+      resolveCanonicalEligibility,
+    });
+    if (!resolved.ok) {
+      return unresolved(resolved.reason, resolved.nextAction);
+    }
+    const match = resolved.resolutions.find((entry) => entry.candidateId === input.candidateId);
+    if (!match) {
+      return unresolved(
+        'candidate_mapping_invalid',
+        'No shadow association resolution matched this rule candidate; choose the target principle manually.',
+      );
+    }
+    if (match.status === 'proposed') {
+      return {
+        mode: 'shadow',
+        source: 'source_declared_relation',
+        status: 'proposed',
+        reason: 'canonical_identity_proposed',
+        principleId: match.principleId,
+        recommendationRef: match.recommendationRef,
+        ...(match.targetCandidateId !== undefined ? { targetCandidateId: match.targetCandidateId } : {}),
+        semanticCorrectness: 'not_evaluated',
+        authorizesGeneration: false,
+      };
+    }
+    return unresolved(match.reason, match.nextAction, match.recommendationRef);
   }
 
   async mutateRuleCandidateBinding(input: RuleCandidateBindingMutation): Promise<RuleCandidateBindingMutationResult> {

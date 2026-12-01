@@ -100,6 +100,32 @@ export interface RuleBindingTargetView {
   version: number;
   digest: string;
 }
+
+/**
+ * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 2 (PRI-1146 continuation):
+ * Read-only shadow association suggestion from `diagnostician-association-shadow.ts`.
+ *
+ * Hard governance invariant (PD-Console-SPEC v0.6 §6.2):
+ *   - `authorizesGeneration` is ALWAYS `false`;
+ *   - never writes `ruleCandidateBindings` or starts Scribe;
+ *   - `principleId` is non-null ONLY on a unique, eligible `proposed` hit;
+ *   - ambiguous / dangling / unresolved results carry `status: 'unresolved'`,
+ *     `principleId: null`, and an explicit warning for the Owner.
+ */
+export interface RuleBindingSuggestedTargetView {
+  mode: 'shadow';
+  source: 'source_declared_relation';
+  authorizesGeneration: false;
+  status: 'proposed' | 'unresolved';
+  reason: string;
+  nextAction: string | null;
+  principleId: string | null;
+  principleText: string | null;
+  recommendationRef: string | null;
+  targetCandidateId: string | null;
+  ambiguityWarning: boolean;
+}
+
 export interface RuleBindingReviewView {
   candidateId: string;
   candidateText: string;
@@ -110,6 +136,7 @@ export interface RuleBindingReviewView {
   currentBinding: { action: 'bind' | 'revoke'; principleId: string; reason: string; revision: number } | null;
   boundPrinciple: RuleBindingBoundPrincipleView | null;
   eligibleTargets: RuleBindingTargetView[];
+  suggestedTarget: RuleBindingSuggestedTargetView | null;
   generation: RuleBindingGenerationView | null;
   resume: RuleBindingResumeView | null;
   sourceCorrection: RuleBindingSourceCorrectionView | null;

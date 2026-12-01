@@ -230,4 +230,224 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(await handle.stateManager.getTask('scribe')).toMatchObject({ status: 'needs_human_review', attemptCount: 0 });
     expect(await store.listBySourceTaskId('scribe')).toEqual([]);
   });
+
+  it('Step 2 shadow suggestedTarget: unique hit prefills read-only suggestion without writing bindings; ambiguous/dangling warns without pre-fill', async () => {
+    const { createHash } = await import('node:crypto');
+    const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+    const OTHER_PID = '22222222-3333-4333-8333-333333333333';
+    const MISSING_PID = '99999999-8888-4888-8888-888888888888';
+
+    // Helper: seed one real diag_router run + envelope with trustedContextReceipt + committed candidates.
+    const seedShadowScenario = async (args: {
+      taskId: string;
+      runId: string;
+      output: DiagnosticianOutputV2;
+      exposedPrinciples: { principleId: string; status: string; version: number; text: string }[];
+      evidenceRefs: string[];
+    }) => {
+      const envelope = {
+        ...args.output,
+        trustedContextReceipt: {
+          schemaVersion: 'router-context-v2',
+          taskId: args.taskId,
+          runId: args.runId,
+          outputSchemaRef: 'diagnostician-output',
+          contextHash: 'ctx-shadow',
+          messageDigest: sha256('msg'),
+          systemPromptDigest: sha256('sys'),
+          predecessorDigests: [
+            { artifactId: 'stage-a', contentDigest: sha256('a') },
+            { artifactId: 'stage-b', contentDigest: sha256('b') },
+          ],
+          evidenceRefs: args.evidenceRefs,
+          canonicalPrinciples: {
+            status: 'available',
+            principles: args.exposedPrinciples.map(p => ({
+              ...p,
+              contentDigest: sha256(JSON.stringify({ id: p.principleId, version: p.version, status: p.status, text: p.text })),
+            })),
+          },
+        },
+      };
+      const parentTaskId = `${args.taskId}-parent`;
+      await handle.stateManager.createTask({
+        taskId: parentTaskId, taskKind: 'diagnostician', status: 'succeeded',
+        inputRef: 'pain-shadow', attemptCount: 1, maxAttempts: 3,
+      });
+      await handle.stateManager.createTask({
+        taskId: args.taskId, taskKind: 'diag_router', status: 'succeeded',
+        inputRef: parentTaskId, attemptCount: 1, maxAttempts: 3,
+      });
+      await handle.stateManager.runStore.createRun({
+        runId: args.runId, taskId: args.taskId, runtimeKind: 'test-double',
+        startedAt: NOW, attemptNumber: 1, executionStatus: 'succeeded',
+        outputPayload: JSON.stringify(args.output),
+      });
+      await new SqliteDiagnosticianCommitter(handle.stateManager.connection).commit({
+        taskId: args.taskId, runId: args.runId, output: args.output,
+        idempotencyKey: `${args.taskId}:${args.runId}`,
+        contentJson: JSON.stringify(envelope),
+      });
+      return handle.stateManager.getCandidatesByTaskId(args.taskId);
+    };
+
+    const collectionBase = base.replace(/\/[^/]*$/, '');
+    const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
+
+    // Scenario A: unique canonical_principle hit -> proposed, authorizesGeneration: false, ZERO ledger writes.
+    const uniqueOut: DiagnosticianOutputV2 = {
+      schemaVersion: 'diagnostician-output-v2',
+      valid: true, diagnosisId: 'diag-shadow-unique', summary: 'Scope check missing', rootCause: 'Design: missing gate',
+      violatedPrinciples: [{ principleId: PID, rationale: 'Bypassed approved scope' }],
+      evidence: [{ sourceRef: 'trace:1', note: 'Wrote outside approved scope' }],
+      confidence: 0.9,
+      recommendations: [
+        {
+          kind: 'rule', recommendationRef: 'rule-1', description: 'Enforce scope check before write.',
+          triggerPattern: 'write_file', action: 'block_outside_scope',
+          principleAssociation: {
+            status: 'linked', relation: 'implements',
+            target: { type: 'canonical_principle', principleId: PID },
+            rationale: 'Operationalizes the canonical scope principle.',
+            evidenceRefs: ['trace:1'],
+          },
+        },
+      ],
+    };
+    const uniqueCandidates = await seedShadowScenario({
+      taskId: 'diag-router-shadow-unique', runId: 'run-shadow-unique', output: uniqueOut,
+      exposedPrinciples: [{ principleId: PID, status: 'candidate', version: 1, text: 'Protect the approved scope.' }],
+      evidenceRefs: ['trace:1'],
+    });
+    const uniqueRule = uniqueCandidates.find(c => c.rawRecommendationKind === 'rule')!;
+    const ledgerBeforeUnique = readFileSync(ledgerPath, 'utf8');
+    const uniqueReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
+    expect(uniqueReview.suggestedTarget).toEqual({
+      mode: 'shadow',
+      source: 'source_declared_relation',
+      authorizesGeneration: false,
+      status: 'proposed',
+      reason: 'canonical_identity_proposed',
+      nextAction: null,
+      principleId: PID,
+      principleText: 'Protect the approved scope.',
+      recommendationRef: 'rule-1',
+      targetCandidateId: null,
+      ambiguityWarning: false,
+    });
+    // Strict PD-Console-SPEC v0.6 §6.2: GET /review NEVER writes ruleCandidateBindings or touches ledger.
+    expect(readFileSync(ledgerPath, 'utf8')).toBe(ledgerBeforeUnique);
+    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]).toBeUndefined();
+
+    // Scenario B: dangling canonical_principle target (removed/missing in current ledger) -> unresolved + ambiguityWarning, no prefill.
+    const danglingOut: DiagnosticianOutputV2 = {
+      schemaVersion: 'diagnostician-output-v2',
+      valid: true, diagnosisId: 'diag-shadow-dangling', summary: 'Dangling target', rootCause: 'Design: missing gate',
+      violatedPrinciples: [{ principleId: MISSING_PID, rationale: 'Referenced removed principle' }],
+      evidence: [{ sourceRef: 'trace:2', note: 'Observed write' }],
+      confidence: 0.85,
+      recommendations: [
+        {
+          kind: 'rule', recommendationRef: 'rule-1', description: 'Check dangling target.',
+          triggerPattern: 'write_file', action: 'block',
+          principleAssociation: {
+            status: 'linked', relation: 'implements',
+            target: { type: 'canonical_principle', principleId: MISSING_PID },
+            rationale: 'Points to a principle not in ledger.',
+            evidenceRefs: ['trace:2'],
+          },
+        },
+      ],
+    };
+    const danglingCandidates = await seedShadowScenario({
+      taskId: 'diag-router-shadow-dangling', runId: 'run-shadow-dangling', output: danglingOut,
+      exposedPrinciples: [{ principleId: MISSING_PID, status: 'active', version: 1, text: 'Removed principle.' }],
+      evidenceRefs: ['trace:2'],
+    });
+    const danglingRule = danglingCandidates.find(c => c.rawRecommendationKind === 'rule')!;
+    const danglingReview = data(await (await fetch(`${collectionBase}/${danglingRule.candidateId}/review`)).json());
+    expect(danglingReview.suggestedTarget).toMatchObject({
+      mode: 'shadow',
+      source: 'source_declared_relation',
+      authorizesGeneration: false,
+      status: 'unresolved',
+      reason: 'target_missing',
+      principleId: null,
+      principleText: null,
+      ambiguityWarning: true,
+    });
+    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[danglingRule.candidateId]).toBeUndefined();
+
+    // Scenario C: ambiguous recommendation_ref (2 ledger principles derived from the same principle candidate) -> unresolved + ambiguityWarning, no prefill.
+    const ambigOut: DiagnosticianOutputV2 = {
+      schemaVersion: 'diagnostician-output-v2',
+      valid: true, diagnosisId: 'diag-shadow-ambig', summary: 'Ambiguous candidate lineage', rootCause: 'Design: duplicate lineage',
+      violatedPrinciples: [],
+      evidence: [{ sourceRef: 'trace:3', note: 'Observed violation' }],
+      confidence: 0.88,
+      recommendations: [
+        {
+          kind: 'principle', recommendationRef: 'principle-1',
+          description: 'Shared principle text.', abstractedPrinciple: 'Shared principle text.',
+        },
+        {
+          kind: 'rule', recommendationRef: 'rule-1', description: 'Enforce shared principle.',
+          triggerPattern: 'exec', action: 'block',
+          principleAssociation: {
+            status: 'linked', relation: 'implements',
+            target: { type: 'recommendation_ref', recommendationRef: 'principle-1' },
+            rationale: 'Implements same-artifact principle-1.',
+            evidenceRefs: ['trace:3'],
+          },
+        },
+      ],
+    };
+    const ambigCandidates = await seedShadowScenario({
+      taskId: 'diag-router-shadow-ambig', runId: 'run-shadow-ambig', output: ambigOut,
+      exposedPrinciples: [],
+      evidenceRefs: ['trace:3'],
+    });
+    const ambigPrinciple = ambigCandidates.find(c => c.rawRecommendationKind === 'principle')!;
+    const ambigRule = ambigCandidates.find(c => c.rawRecommendationKind === 'rule')!;
+    const DUP_PID_1 = '44444444-5555-4555-8555-555555555555';
+    const DUP_PID_2 = '66666666-7777-4777-8777-777777777777';
+    addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_1, version: 1, text: 'Ambiguous principle A.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
+    addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_2, version: 1, text: 'Ambiguous principle B.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
+    const ambigLedgerBefore = readFileSync(ledgerPath, 'utf8');
+    const ambigReview = data(await (await fetch(`${collectionBase}/${ambigRule.candidateId}/review`)).json());
+    expect(ambigReview.suggestedTarget).toMatchObject({
+      mode: 'shadow',
+      source: 'source_declared_relation',
+      authorizesGeneration: false,
+      status: 'unresolved',
+      reason: 'ambiguous',
+      principleId: null,
+      principleText: null,
+      ambiguityWarning: true,
+    });
+    expect(readFileSync(ledgerPath, 'utf8')).toBe(ambigLedgerBefore);
+    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[ambigRule.candidateId]).toBeUndefined();
+
+    // Scenario D: Owner may explicitly override the suggested target with another eligible principle.
+    const basePrincipleCandidate = (await handle.stateManager.getCandidatesByTaskId('diagnosis')).find(c => c.rawRecommendationKind === 'principle')!;
+    addPrincipleToLedger(join(workspaceDir, '.state'), { id: OTHER_PID, version: 1, text: 'Owner preferred alternative principle.', triggerPattern: 'write', action: 'confirm', status: 'active', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [basePrincipleCandidate.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
+    const refreshedReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
+    const otherTarget = (refreshedReview.eligibleTargets as { principleId: string; digest: string }[]).find(t => t.principleId === OTHER_PID)!;
+    const overrideRes = await fetch(`${collectionBase}/${uniqueRule.candidateId}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'bind',
+        principleId: OTHER_PID,
+        expectedRevision: refreshedReview.currentRevision,
+        expectedCandidateDigest: refreshedReview.candidateDigest,
+        expectedPrincipleDigest: otherTarget.digest,
+        reason: 'Owner overrides shadow suggestion with preferred principle.',
+        requestId: 'owner-override-req-1',
+        resumeOnce: true,
+      }),
+    });
+    expect(overrideRes.status).toBe(200);
+    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]?.revisions[0]?.principleId).toBe(OTHER_PID);
+  });
 });

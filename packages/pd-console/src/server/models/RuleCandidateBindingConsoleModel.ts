@@ -12,9 +12,36 @@ import type { RuntimeStateManager, RuleCandidateBindingRequest, RuleCandidateBin
 import type {
   RuleBindingReviewView, RuleBindingQueueView, RuleBindingQueueItem, RuleBindingPainSourceView,
   RuleBindingGenerationView, RuleBindingResumeView, RuleBindingQueueBindingView, RuleBindingBoundPrincipleView,
-  RuleBindingSourceCorrectionView,
+  RuleBindingSourceCorrectionView, RuleBindingSuggestedTargetView,
 } from '../../shared/rule-candidate-binding-contract.js';
 import { ActivationsConsoleModel } from './ActivationsConsoleModel.js';
+
+/** Shadow resolution failure reasons that indicate an ambiguous, conflicting, stale, or dangling target reference. */
+const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set([
+  'ambiguous',
+  'ambiguous_target',
+  'conflicting_authorities',
+  'target_missing',
+  'target_ineligible',
+  'candidate_mapping_invalid',
+  'recommendation_target_invalid',
+  'source_relation_stale',
+  'related_candidate_unresolved',
+  'principle_not_in_context',
+  'evidence_not_in_context',
+  'duplicate_recommendation_ref',
+  'run_output_content_mismatch',
+  'run_output_recommendation_ref_mismatch',
+]);
+
+function parseJsonSafe(raw: string): unknown {
+  if (raw.trim() === '') return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -318,7 +345,8 @@ export class RuleCandidateBindingConsoleModel {
     const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
       const {stateManager} = handle;
-      const result = await this.ledger(stateManager).createRuleCandidateBindingReview(candidateId, { search, limit: 20 });
+      const ledger = this.ledger(stateManager);
+      const result = await ledger.createRuleCandidateBindingReview(candidateId, { search, limit: 20 });
       if (!result.ok) return result;
       const { candidateMaterial: material } = result;
       const parentTaskInputRef = stringField(Reflect.get(material, 'parentTask'), 'inputRef');
@@ -329,11 +357,61 @@ export class RuleCandidateBindingConsoleModel {
         source: painLookup.degraded === 'trajectory_unreadable' && painId !== '' ? 'unreadable' : 'unknown',
         createdAt: null,
       };
+      const ledgerState = readLedgerFileState(path.join(this.workspaceDir, '.state'));
       const {currentBinding} = result;
       const isBound = currentBinding?.action === 'bind';
       const boundPrinciple = isBound && currentBinding
-        ? boundPrincipleView(readLedgerFileState(path.join(this.workspaceDir, '.state')), { candidateId, principleId: currentBinding.principleId, revision: currentBinding.revision })
+        ? boundPrincipleView(ledgerState, { candidateId, principleId: currentBinding.principleId, revision: currentBinding.revision })
         : null;
+      const candidateTaskId = stringField(material.candidate, 'taskId');
+      const candidateArtifactId = stringField(material.candidate, 'artifactId');
+      const candidateRunId = stringField(material.candidate, 'sourceRunId');
+      const siblingCandidates = candidateTaskId
+        ? (await stateManager.getCandidatesByTaskId(candidateTaskId)).filter(c => c.artifactId === candidateArtifactId)
+        : [];
+      const shadow = ledger.resolveRuleCandidateShadowAssociation({
+        candidateId,
+        artifactId: candidateArtifactId,
+        taskId: candidateTaskId,
+        runId: candidateRunId,
+        envelope: parseJsonSafe(stringField(material.artifact, 'contentJson')),
+        runOutput: parseJsonSafe(stringField(material.run, 'outputPayload')),
+        candidates: siblingCandidates.map(c => ({
+          candidateId: c.candidateId,
+          artifactId: c.artifactId,
+          recommendationKind: c.rawRecommendationKind,
+          sourceRecommendationJson: c.sourceRecommendationJson,
+        })),
+      });
+      const suggestedTarget: RuleBindingSuggestedTargetView = shadow.status === 'proposed'
+        ? {
+          mode: 'shadow',
+          source: 'source_declared_relation',
+          authorizesGeneration: false,
+          status: 'proposed',
+          reason: shadow.reason,
+          nextAction: null,
+          principleId: shadow.principleId,
+          principleText: ledgerState.availability.status !== 'unreadable' && Object.hasOwn(ledgerState.ledger.tree.principles, shadow.principleId)
+            ? (ledgerState.ledger.tree.principles[shadow.principleId]?.text ?? null)
+            : null,
+          recommendationRef: shadow.recommendationRef,
+          targetCandidateId: shadow.targetCandidateId ?? null,
+          ambiguityWarning: false,
+        }
+        : {
+          mode: 'shadow',
+          source: 'source_declared_relation',
+          authorizesGeneration: false,
+          status: 'unresolved',
+          reason: shadow.reason,
+          nextAction: shadow.nextAction,
+          principleId: null,
+          principleText: null,
+          recommendationRef: shadow.recommendationRef ?? null,
+          targetCandidateId: null,
+          ambiguityWarning: SHADOW_AMBIGUITY_OR_DANGLING_REASONS.has(shadow.reason),
+        };
       const chainContext = buildChainContext(await stateManager.listTasks());
       const generation = isBound ? deriveGeneration(candidateId, chainContext) : null;
       const resume = isBound ? await deriveResume(stateManager, candidateId) : null;
@@ -351,6 +429,7 @@ export class RuleCandidateBindingConsoleModel {
         eligibleTargets: result.eligibleTargets.map(({ principle, reviewedPrincipleDigest }) => ({
           principleId: principle.id, text: principle.text, status: principle.status, version: principle.version, digest: reviewedPrincipleDigest,
         })),
+        suggestedTarget,
         generation,
         resume,
         sourceCorrection,

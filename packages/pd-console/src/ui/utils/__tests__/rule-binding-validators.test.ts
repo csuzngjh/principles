@@ -35,6 +35,19 @@ const validReview = {
   eligibleTargets: [
     { principleId: '11111111-2222-4222-8222-222222222222', text: 'Keep writes scoped.', status: 'active', version: 3, digest },
   ],
+  suggestedTarget: {
+    mode: 'shadow' as const,
+    source: 'source_declared_relation' as const,
+    authorizesGeneration: false as const,
+    status: 'proposed' as const,
+    reason: 'canonical_identity_proposed',
+    nextAction: null,
+    principleId: '11111111-2222-4222-8222-222222222222',
+    principleText: 'Keep writes scoped.',
+    recommendationRef: 'rule-1',
+    targetCandidateId: 'cand-principle-1',
+    ambiguityWarning: false,
+  },
   resumeNotice: 'Binding starts one bounded revision.',
 };
 const bindingRequest: RuleCandidateBindingRequest = {
@@ -157,6 +170,34 @@ describe('RuleCode binding UI decoders', () => {
     }
     expect(validateBindingReview({ ...validReview, currentRevision: Number.MAX_SAFE_INTEGER + 1 })).toBeNull();
     expect(validateBindingReview({ ...validReview, eligibleTargets: new Array(21).fill(validReview.eligibleTargets[0]) })).toBeNull();
+  });
+
+  it('validates read-only shadow suggestedTarget strictly and refuses authorizesGeneration:true or unresolved pre-fill (Step 2)', () => {
+    expect(validateBindingReview(validReview)?.suggestedTarget).toEqual(validReview.suggestedTarget);
+    const unresolvedWarning = {
+      mode: 'shadow' as const,
+      source: 'source_declared_relation' as const,
+      authorizesGeneration: false as const,
+      status: 'unresolved' as const,
+      reason: 'ambiguous',
+      nextAction: 'Choose manually in Console.',
+      principleId: null,
+      principleText: null,
+      recommendationRef: 'rule-1',
+      targetCandidateId: null,
+      ambiguityWarning: true,
+    };
+    expect(validateBindingReview({ ...validReview, suggestedTarget: unresolvedWarning })?.suggestedTarget).toEqual(unresolvedWarning);
+    // Hard governance invariant: authorizesGeneration MUST be false.
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...validReview.suggestedTarget, authorizesGeneration: true } })).toBeNull();
+    // Unresolved/ambiguous MUST NEVER carry a principleId.
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...unresolvedWarning, principleId: '11111111-2222-4222-8222-222222222222' } })).toBeNull();
+    // Proposed MUST carry a non-empty principleId and ambiguityWarning: false.
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...validReview.suggestedTarget, principleId: null } })).toBeNull();
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...validReview.suggestedTarget, ambiguityWarning: true } })).toBeNull();
+    // Wrong mode or source is refused.
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...validReview.suggestedTarget, mode: 'active' } })).toBeNull();
+    expect(validateBindingReview({ ...validReview, suggestedTarget: { ...validReview.suggestedTarget, source: 'owner_rule_binding' } })).toBeNull();
   });
 
   it('keeps a valid no-target revoked review readable and preserves refused-revision mutation state', () => {
