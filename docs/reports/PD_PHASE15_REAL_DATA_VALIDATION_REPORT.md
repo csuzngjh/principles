@@ -205,9 +205,11 @@ D: 卷事实（独立只读复核确认）：
 
 ## 8. 原始数据删除/保留记录
 
-- 本次未创建原始快照或派生 raw-text 材料，因此没有需要删除的受控原始副本；
+- final Probe 完成后，已按保留规则删除本次受控原始副本：`T1-20261201T094040Z/`、`expectation-review-cards/`、`owner-review-simple.md` 及临时卡片生成脚本；
+- 删除证据文件：`D:\PD-Controlled\PRI-1328\deletion-evidence.json`；其中记录了删除时间、目标、文件计数和部分 SHA-256；
+- 保留对象仅限决策文件、授权文件、Owner-approved expectations、probe 报告/队列/source groups、脱敏摘要和 snapshot manifest/report；
 - 原冻结归档 `D:\Code\principles\artifacts\pri-1245-prompt-v2-fidelity-backup\` 未修改、未删除；
-- 源 Workspace `D:\.openclaw\workspace` 未修改；
+- 源 Workspace `D:\.openclaw\workspace` 未迁移、未修复、未回填；
 - 没有网络上传、外部模型/API 调用、MCP 传输、云同步写入或 Git 明文正文写入。
 
 ## 9. 解除阻塞所需的下一步（不是本任务擅自执行的范围）
