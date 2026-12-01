@@ -28,7 +28,7 @@ import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
 import { handleDiagnoseRun } from '../../src/commands/diagnose.js';
 import { handlePainRecord } from '../../src/commands/pain-record.js';
 import { handlePainRetry } from '../../src/commands/pain-retry.js';
-import { RuntimeStateManager, storeEmitter, createDiagnosticianTaskId } from '@principles/core/runtime';
+import { RuntimeStateManager, SqliteConnection, storeEmitter, createDiagnosticianTaskId } from '@principles/core/runtime';
 import type { DiagRootCauseOutputV1, DiagDistillerOutputV1, DiagnosticianOutputV2 } from '@principles/core/runtime';
 
 // Real LM Studio outputs (see principles-core split-pipeline-fixtures.ts). Inlined
@@ -351,6 +351,9 @@ const exitCodes: number[] = [];
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-p101-telemetry-'));
   writeConfig(tmpDir);
+  const state = new SqliteConnection(tmpDir);
+  state.getDb();
+  state.close();
   corruptLedger(tmpDir);
   process.env[API_KEY_ENV] = 'test-key-123';
   mockGetModel.mockReturnValue({ id: 'anthropic/claude-sonnet-4' });

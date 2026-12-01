@@ -251,6 +251,19 @@ export function makeGovernance(home: string, options: GovernanceOptions = {}): s
   return governance;
 }
 
+/** Materialize the canonical state baseline for fixtures whose production
+ * path is an initialized runtime workspace. Negative fixtures can omit this
+ * helper when absence of state.db is itself the behavior under test. */
+export function makeStateDb(governance: string): void {
+  assertInsideSandbox(governance, '(makeStateDb)');
+  const connection = new SqliteConnection({ workspaceDir: governance, bootstrapIfMissing: true });
+  try {
+    connection.getDb();
+  } finally {
+    connection.close();
+  }
+}
+
 /** Load a REAL frozen fixture payload with the cwd (and transcript) pointed at temp reality. */
 export function fixturePayload(name: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const fixture = JSON.parse(fs.readFileSync(path.join(EVENTS_DIR, name), 'utf8')) as { payload?: unknown };

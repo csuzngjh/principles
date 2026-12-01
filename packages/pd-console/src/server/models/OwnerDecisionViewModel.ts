@@ -706,6 +706,15 @@ export class OwnerDecisionViewModel {
         applicationsAvailable,
         dbAvailable: true,
       };
+    } catch (err) {
+      return {
+        artifactRows: [], taskRows: [], approvalRows: [], activationRows: [],
+        piArtifactContentRows: [],
+        candidates, genericArtifacts, piArtifactTaskKinds, applicationsByPrinciple,
+        applicationsAvailable: false,
+        dbAvailable: false,
+        ledgerUnavailableReason: err instanceof Error ? err.message : String(err),
+      };
     } finally {
       conn.close();
     }

@@ -3,10 +3,11 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runEntry } from './helpers/hook-runner.js';
-import { cleanupTempDirs, fixturePayload, makeGovernance, makeHome, makeProjectDir, makeTrajectory } from './helpers/workbench.js';
+import { cleanupTempDirs, fixturePayload, makeGovernance, makeHome, makeProjectDir, makeStateDb, makeTrajectory } from './helpers/workbench.js';
 afterAll(cleanupTempDirs);
-function setup(enabled = true) {
+function setup(enabled = true, initializeState = false) {
   const home = makeHome(); const workspace = makeGovernance(home, { workbuddyFlag: enabled, readyRuntime: true }); makeTrajectory(workspace);
+  if (initializeState) makeStateDb(workspace);
   return { home, workspace, payload: fixturePayload('user-prompt-submit.json', { cwd: makeProjectDir(home, 'owner'), prompt: 'PD记录痛苦：未核对调用方就修改了公共接口' }) };
 }
 function rows(workspace: string, sql: string) {
@@ -18,7 +19,7 @@ function invoke(ws: ReturnType<typeof setup>, overrides: Record<string, unknown>
 }
 describe('current Owner WorkBuddy statement through real production hook', () => {
   it('persists WorkBuddy pain + queued task with unverified Owner words and reports real IDs without reading a transcript', () => {
-    const ws = setup(); const text = '反馈'.repeat(250);
+    const ws = setup(true, true); const text = '反馈'.repeat(250);
     const result = invoke(ws, { prompt: `PD记录痛苦：${text}`, transcript_path: path.join(ws.home, 'must-not-read.jsonl') });
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('host=workbuddy status=received');
@@ -38,7 +39,7 @@ describe('current Owner WorkBuddy statement through real production hook', () =>
     } finally { db.close(); }
   });
   it('deduplicates exact resends while independent native turns remain distinct', () => {
-    const ws = setup(); expect(invoke(ws).stdout).toContain('status=received');
+    const ws = setup(true, true); expect(invoke(ws).stdout).toContain('status=received');
     expect(invoke(ws).stdout).toContain('disposition=already_admitted');
     expect(rows(ws.workspace, 'SELECT canonical_pain_id FROM pain_events')).toHaveLength(1);
     expect(invoke(ws, { generation_id: 'other-native-turn' }).stdout).toContain('status=received');
@@ -72,7 +73,7 @@ describe('current Owner WorkBuddy statement through real production hook', () =>
     expect(fs.existsSync(path.join(ws.workspace, '.pd', 'state.db'))).toBe(false);
   });
   it('retains the existing session quota rather than granting explicit intake unlimited admission', () => {
-    const ws = setup();
+    const ws = setup(true, true);
     for (let turn = 0; turn < 5; turn++) expect(invoke(ws, { generation_id: `quota-${turn}` }).stdout).toContain('status=received');
     expect(invoke(ws, { generation_id: 'quota-overflow' }).stdout).toContain('owner_statement_rate_limited');
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(5);
@@ -93,6 +94,7 @@ describe('current Owner WorkBuddy statement through real production hook', () =>
     expect(failed.stdout).not.toContain('status=received');
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(1);
     fs.rmdirSync(statePath);
+    makeStateDb(ws.workspace);
     const repaired = invoke(ws);
     expect(repaired.stdout).toContain('status=received');
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(1);

@@ -22,6 +22,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
+import { SqliteConnection } from '@principles/core/runtime';
 import { handleRuntimeArtifactRepair } from '../../src/commands/runtime-artifact-repair.js';
 
 const UUID = '9e9081a2-3b4c-4d5e-8f90-aabbccddeeff';
@@ -89,33 +90,12 @@ function insertSucceededRun(db: Database.Database, taskId: string, runId: string
   `).run(runId, taskId, 'pi-ai', now, payload, now, now);
 }
 
-const DDL_STATEMENTS = [
-  `CREATE TABLE tasks (
-    task_id TEXT PRIMARY KEY, task_kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_owner TEXT, lease_expires_at TEXT,
-    attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
-    last_error TEXT, input_ref TEXT, result_ref TEXT, diagnostic_json TEXT
-  )`,
-  `CREATE TABLE runs (
-    run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_kind TEXT NOT NULL,
-    execution_status TEXT NOT NULL DEFAULT 'queued', started_at TEXT NOT NULL, ended_at TEXT,
-    reason TEXT, output_ref TEXT, input_payload TEXT, output_payload TEXT, error_category TEXT,
-    attempt_number INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  )`,
-  `CREATE TABLE pi_artifacts (
-    artifact_id TEXT PRIMARY KEY, artifact_kind TEXT NOT NULL, source_task_id TEXT NOT NULL,
-    source_principle_id TEXT, source_rule_id TEXT, lineage_artifact_ids TEXT NOT NULL DEFAULT '[]',
-    validation_status TEXT NOT NULL DEFAULT 'pending', content_json TEXT NOT NULL,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  )`,
-];
-
 function createWorkspaceDb(withSchema: (db: Database.Database) => void): void {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const conn = new SqliteConnection({ workspaceDir });
+  conn.getDb();
+  conn.close();
   const db = new Database(dbPath);
-  for (const ddl of DDL_STATEMENTS) {
-    db.prepare(ddl).run();
-  }
   withSchema(db);
   db.close();
 }
@@ -310,19 +290,12 @@ describe('artifact-repair dry-run — repair rules', () => {
     expect(plan.entries[0].reason).toContain('retry_wait');
   });
 
-  it('malformed diagnostic_json → needs_human_review with explicit reason (rc-3)', async () => {
-    createWorkspaceDb((db) => {
+  it('malformed diagnostic_json is rejected at write time by the baseline schema', async () => {
+    expect(() => createWorkspaceDb((db) => {
       insertTasks(db, [
         { taskId: 'artificer-broken-diag', status: 'failed', lastError: 'input_invalid', diagnosticJson: '{not json' },
       ]);
-    });
-
-    mockConsole();
-    await handleRuntimeArtifactRepair({ workspace: workspaceDir, dryRun: true, out: planPath, json: true });
-    const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
-
-    expect(plan.entries[0].repair_action).toBe('needs_human_review');
-    expect(plan.entries[0].reason).toContain('not valid JSON');
+    })).toThrow('malformed JSON');
   });
 
   it('dependency resolves directly → needs_human_review (input_invalid cause is elsewhere)', async () => {

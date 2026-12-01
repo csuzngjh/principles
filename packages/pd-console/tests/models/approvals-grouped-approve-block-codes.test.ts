@@ -211,10 +211,7 @@ describe("approveBlock — deliverability verdict to owner-facing code", () => {
     }
     try {
       const model = new ApprovalsGroupedConsoleModel(dir);
-      const result = await model.getApprovalsGrouped("openclaw");
-      const group = result.groups.find((g) => g.records.some((r) => r.artifactId === "art-nodb"));
-      expect(blockFor(group, "art-nodb")?.code).toBe("artifact_unavailable");
-      expect(blockFor(group, "art-nodb")?.reason).toBe("approval_artifact_store_unreadable");
+      await expect(model.getApprovalsGrouped("openclaw")).rejects.toThrow("state.db schema baseline is incompatible");
     } finally {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
     }

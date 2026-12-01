@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { SqliteConnection } from '@principles/core/runtime';
 import { handleExaminerRoute } from '../../../src/server/routes/examiner.js';
 import {
   readConsoleRuns, recoverUnfinishedConsoleRuns, appendConsoleRunEvent, mintRunId,
@@ -144,6 +145,9 @@ beforeEach(() => {
       },
     }),
   );
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
 });
 
 afterEach(() => {
@@ -261,6 +265,9 @@ describe('P1-2 — degraded activation read is frozen as UNKNOWN (not zero activ
     // degrades, so the frozen snapshot must carry status/reason/nextAction
     // and the ACTIVATION_DATA_DEGRADED marker — and the created study must
     // still verify (the ledger remains readable evidence).
+    for (const suffix of ['state.db', 'state.db-wal', 'state.db-shm']) {
+      fs.rmSync(path.join(workspaceDir, '.pd', suffix), { force: true });
+    }
     const studyId = await createStudy();
     const snapshot = JSON.parse(fs.readFileSync(path.join(studyDirOf(studyId), 'production-snapshot.json'), 'utf8'));
     expect(snapshot.runtimeActivation.status).toBe('degraded');

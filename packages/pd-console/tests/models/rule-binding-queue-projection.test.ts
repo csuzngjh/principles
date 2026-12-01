@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   createRuntimeStateHandle, PrincipleTreeLedgerAdapter, SqliteDiagnosticianCommitter, reviseRuleBindingOnce,
-  createPITaskDiagnosticJson, type RuntimeStateHandle, type DiagnosticianOutputV2,
+  createPITaskDiagnosticJson, applyTrajectorySchemaBase, type RuntimeStateHandle, type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { RuleCandidateBindingConsoleModel } from '../../src/server/models/RuleCandidateBindingConsoleModel.js';
@@ -98,14 +98,11 @@ async function createFixture(): Promise<Fixture> {
   // Pain events behind both signals (trajectory store, same DDL as the e2e seed).
   const stateDir = join(workspaceDir, '.state');
   const traj = new Database(join(stateDir, 'trajectory.db'));
-  traj.exec(`CREATE TABLE IF NOT EXISTS pain_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL,
-    score REAL NOT NULL DEFAULT 0, reason TEXT, severity TEXT, origin TEXT, confidence REAL,
-    text TEXT, created_at TEXT NOT NULL, canonical_pain_id TEXT, runtime_task_id TEXT);`);
-  traj.prepare(`INSERT INTO pain_events (session_id, source, text, created_at, canonical_pain_id)
-    VALUES (?, ?, ?, ?, ?)`).run('s1', 'manual', 'Owner指出：新增LLM意图提示词层时未先提交SPEC就完成了实现。', NOW, 'pain-design-gate');
-  traj.prepare(`INSERT INTO pain_events (session_id, source, text, created_at, canonical_pain_id)
-    VALUES (?, ?, ?, ?, ?)`).run('s2', 'manual', '你发过来的分析我看不懂，结论不在最前面。', NOW, 'pain-unlinked');
+  applyTrajectorySchemaBase(traj);
+  traj.prepare(`INSERT INTO pain_events (session_id, source, score, text, created_at, canonical_pain_id)
+    VALUES (?, ?, ?, ?, ?, ?)`).run('s1', 'manual', 70, 'Owner指出：新增LLM意图提示词层时未先提交SPEC就完成了实现。', NOW, 'pain-design-gate');
+  traj.prepare(`INSERT INTO pain_events (session_id, source, score, text, created_at, canonical_pain_id)
+    VALUES (?, ?, ?, ?, ?, ?)`).run('s2', 'manual', 70, '你发过来的分析我看不懂，结论不在最前面。', NOW, 'pain-unlinked');
   traj.close();
 
   return { workspaceDir, handle, ruleCandidateId: ruleCandidate.candidateId, twinCandidateId: twinCandidate.candidateId };

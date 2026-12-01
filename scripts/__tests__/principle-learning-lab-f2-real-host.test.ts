@@ -73,7 +73,11 @@ function writeProbeRecord(studyCopy: string, loc: { roundDir: string; stateDir: 
 function prepareStudyCopy(): string {
   const studyCopy = path.join(root, 'study');
   fs.cpSync(ceb001, studyCopy, { recursive: true });
-  const auth = { ...archivedF2Auth, validFrom: '2026-10-01T00:00:00Z', validUntil: '2026-12-01T00:00:00Z' };
+  const auth = {
+    ...archivedF2Auth,
+    validFrom: '2026-10-01T00:00:00Z',
+    validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+  };
   fs.writeFileSync(path.join(studyCopy, 'run-authorization.json'), JSON.stringify(auth, null, 2));
   return studyCopy;
 }

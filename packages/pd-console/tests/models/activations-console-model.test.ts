@@ -71,20 +71,18 @@ describe('ActivationsConsoleModel — missing database handling', () => {
     expect(result.reason).toContain('state.db not found');
   });
 
-  it('returns degraded response with note when activation table missing', async () => {
-    // Create .pd/state.db but without activation table
+  it('returns degraded fail-closed response when schema drift removes the activation table', async () => {
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     const db = conn.getDb();
-    
-    // Drop the activations table to simulate missing table scenario
     db.exec('DROP TABLE IF EXISTS activations');
     conn.close();
 
     const result = await model.getActivations();
 
     expect(result.activations).toEqual([]);
-    expect(result.reason).toBeDefined();
-    expect(result.reason).toContain('activation table not found');
+    expect(result.status).toBe('degraded');
+    expect(result.reason).toContain('state.db schema baseline is incompatible');
+    expect(result.reasonCode).toBe('activation_read_failed');
   });
 });
 

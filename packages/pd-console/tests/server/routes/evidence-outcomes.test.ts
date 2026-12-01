@@ -103,6 +103,7 @@ function seedEpisode(): void {
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-route-'));
   conn = new SqliteConnection(workspaceDir);
+  conn.getDb();
 });
 
 afterEach(() => {

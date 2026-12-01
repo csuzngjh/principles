@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import Database from 'better-sqlite3';
 import {
   SqliteConnection,
   normalizeInterventionEvidenceBatch,
@@ -178,6 +179,9 @@ registry.given(/一个已安装 PD 的工作区，且启用了 principle_receipt
     '  diagnostics:',
     '    mode: simple',
   ].join('\n') + '\n', 'utf8');
+  const conn = new SqliteConnection(workspaceDir);
+  conn.getDb();
+  conn.close();
 });
 
 registry.given(/有一条已批准激活 act-1 的证据链：投递 submitted、自述 agent_claimed、Episode ep-1、Effect linked、Outcome owner_feedback/, () => {
@@ -248,8 +252,8 @@ registry.when(/提交体携带 proofMethod=runtime_verified 字段时/, async ()
   }, owner);
 });
 
-registry.given(/一个无证据表的旧 state\.db 工作区，且启用了 principle_receipt_ledger/, () => {
-  // Config exists (ledger on) but state.db predates the evidence tables.
+registry.given(/一个证据表缺失的漂移 state\.db 工作区，且启用了 principle_receipt_ledger/, () => {
+  // Config exists (ledger on) but the evidence tables were removed after baseline initialization.
   const conn = new SqliteConnection(workspaceDir);
   const db = conn.getDb();
   for (const name of ['intervention_evidence_records_no_update', 'intervention_evidence_records_no_delete']) {
@@ -353,20 +357,20 @@ registry.then(/返回 400 且错误说明 Owner 契约只接受三个字段/, ()
   expect(outcomeRes?._body).toContain('Unknown field');
 });
 
-registry.then(/返回 status=degraded 且 reason 含 evidence_schema_not_initialized/, () => {
+registry.then(/返回 status=degraded 且 reason 含 schema baseline incompatible/, () => {
   expect(audit?.status).toBe('degraded');
-  expect(audit?.reason).toContain('evidence_schema_not_initialized');
+  expect(audit?.reason).toContain('state.db schema baseline is incompatible');
 });
 
-registry.then(/该 GET 不创建任何证据表/, () => {
-  const conn = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+registry.then(/该 GET 不重建缺失的证据表/, () => {
+  const db = new Database(path.join(workspaceDir, '.pd', 'state.db'), { readonly: true, fileMustExist: true });
   try {
-    const tables = conn.getDb()
-      .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name LIKE 'intervention_%'")
+    const tables = db
+      .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('intervention_evidence_records', 'intervention_evidence_scope', 'intervention_capability_declarations')")
       .get() as { n: number };
     expect(tables.n).toBe(0);
   } finally {
-    conn.close();
+    db.close();
   }
 });
 

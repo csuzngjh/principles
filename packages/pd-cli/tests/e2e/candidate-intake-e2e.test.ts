@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
+import { SqliteConnection } from '@principles/core/runtime';
 import { getBuiltPdCliPath } from '../helpers/pd-cli-path.js';
 
 describe('E2E: pd candidate intake flow', () => {
@@ -17,84 +18,10 @@ describe('E2E: pd candidate intake flow', () => {
     mkdirSync(pdDir, { recursive: true });
 
     const dbPath = join(pdDir, 'state.db');
+    const conn = new SqliteConnection({ workspaceDir: tempWorkspace });
+    conn.getDb();
+    conn.close();
     db = new Database(dbPath);
-
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS tasks (
-        task_id TEXT PRIMARY KEY,
-        task_kind TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        lease_owner TEXT,
-        lease_expires_at TEXT,
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 3,
-        last_error TEXT,
-        input_ref TEXT,
-        result_ref TEXT,
-        diagnostic_json TEXT
-      );
-
-      CREATE TABLE IF NOT EXISTS runs (
-        run_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        runtime_kind TEXT NOT NULL,
-        execution_status TEXT NOT NULL DEFAULT 'queued',
-        started_at TEXT NOT NULL,
-        ended_at TEXT,
-        reason TEXT,
-        output_ref TEXT,
-        input_payload TEXT,
-        output_payload TEXT,
-        error_category TEXT,
-        attempt_number INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
-      );
-
-      CREATE TABLE IF NOT EXISTS artifacts (
-        artifact_id TEXT PRIMARY KEY,
-        run_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        artifact_kind TEXT NOT NULL,
-        content_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
-      );
-
-      CREATE TABLE IF NOT EXISTS commits (
-        commit_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        run_id TEXT NOT NULL UNIQUE,
-        artifact_id TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL DEFAULT 'committed',
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE,
-        FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE,
-        FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE
-      );
-
-      CREATE TABLE IF NOT EXISTS principle_candidates (
-        candidate_id TEXT PRIMARY KEY,
-        artifact_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        source_run_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL,
-        confidence REAL,
-        source_recommendation_json TEXT,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL,
-        consumed_at TEXT,
-        FOREIGN KEY (artifact_id) REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
-        FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE,
-        FOREIGN KEY (source_run_id) REFERENCES runs(run_id) ON DELETE CASCADE
-      );
-    `);
   });
 
   afterEach(() => {
