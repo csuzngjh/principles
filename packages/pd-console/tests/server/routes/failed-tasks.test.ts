@@ -1156,7 +1156,9 @@ describe('handleFailedTasksRoute', () => {
 
     it('PRI-629: decision-capable NHR recover → 409 owner_decision_required, task untouched (SPEC §17)', async () => {
       // decision-capable: evaluator + dep artificer repairPayload.repairIteration=2
-      // + needs_revision + intent + 决策 artifact (legacy 推断路径)
+      // + needs_revision + intent + 决策 artifact. The dep row carries the
+      // explicit birth-time repair role required by the modern fail-closed
+      // identity contract (seedTask supplies the shared correlationId).
       await seedTask({
         taskId: 'dreamer-recover-route',
         taskKind: 'dreamer',
@@ -1174,6 +1176,7 @@ describe('handleFailedTasksRoute', () => {
         meta: {
           dependencyTaskIds: [],
           parentTaskId: 'decision-task-1',
+          repairTaskRole: 'repair_artificer',
           repairPayload: {
             requiredChanges: ['fix'], concerns: [], previousScore: 0.7, repairIteration: 2,
             sourceArtificerArtifactId: 'pi-art-old', sourceEvaluatorTaskId: 'decision-task-1', sourceEvaluatorRunId: 'run-d1',

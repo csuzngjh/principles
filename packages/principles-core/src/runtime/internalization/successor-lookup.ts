@@ -5,17 +5,15 @@
  * id shape, insertion order, and lexical ordering are never identity evidence.
  * TaskStore narrows exact candidates in its WHERE/filter layer; this module
  * still reads identity itself because identity is a domain judgment, not a
- * storage-row coincidence. Historical rows whose optional parent edge is
- * absent remain eligible for the existing producer-specific lineage proof
- * (inferLegacyParentTaskId). A row whose identity is provably relevant but
- * whose PI metadata cannot be fully hydrated is fail-closed malformed input,
+ * storage-row coincidence. Rows whose optional parent edge is absent do not
+ * claim this logical successor. A row whose persisted parent edge is relevant
+ * but whose PI metadata cannot be fully hydrated is fail-closed malformed input,
  * never an invisible "none".
  */
 
 import { PD_TASK_STATUSES, type TaskRecord } from '../task-status.js';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { hydratePITaskRecord } from './pitask-metadata.js';
-import { inferLegacyParentTaskId } from './correlation-lineage.js';
 import { isInternalizationChannel, type InternalizationChannel, type RunnerKind } from './peer-runner-contracts.js';
 
 export interface SuccessorLookupQuery {
@@ -122,11 +120,10 @@ function exactClassification(task: TaskRecord, query: SuccessorLookupQuery): 'va
 }
 
 /**
- * A malformed row is relevant when the identity evidence it still exposes can
- * plausibly claim this logical successor: either the same persisted parent, or
- * the same channel with no parent edge (the shape legacy rows use before
- * producer-specific inference). Completely unattributable rows cannot prove a
- * relation to this parent and are not allowed to block unrelated chains.
+ * A malformed row is relevant only when its persisted parent edge explicitly
+ * claims this logical successor. The channel may be missing or corrupt — that
+ * is precisely the fail-closed case — but a row with no persisted parent edge
+ * is not a successor candidate and must not block unrelated chains.
  */
 function malformedCandidateIsRelevant(task: TaskRecord, query: SuccessorLookupQuery): boolean {
   if (task.taskKind !== query.successorKind) return false;
@@ -135,8 +132,7 @@ function malformedCandidateIsRelevant(task: TaskRecord, query: SuccessorLookupQu
   if (identity.channel !== null && isInternalizationChannel(identity.channel) && identity.channel !== query.channel) {
     return false;
   }
-  if (identity.parentTaskId === query.parentTaskId) return true;
-  return identity.channel === query.channel && identity.parentTaskId === null;
+  return identity.parentTaskId === query.parentTaskId;
 }
 
 function malformedResult(
@@ -181,24 +177,26 @@ export async function lookupSuccessorByParent(
     if (classification === 'malformed') malformedCandidates.push(task);
   }
 
-  // The broad second read intentionally does not push down piChannel: rows
-  // whose channel key is missing/corrupt would otherwise be invisible before
-  // the malformed-metadata fail-closed judgment can run. It must run even
-  // when the exact read already found a valid successor: a same-parent row
-  // with a missing channel (or same-channel row with a missing parent edge)
-  // is still evidence of a potentially duplicated logical successor and must
-  // not be hidden merely because one well-formed row exists.
-  const legacyCandidates = await stateManager.listTasks({
+  // The second read pushes down the explicit parent edge but intentionally
+  // does not push down piChannel: rows whose channel key is missing/corrupt
+  // would otherwise be invisible before the malformed-metadata fail-closed
+  // judgment can run. It must run even when the exact read already found a
+  // valid successor: another row that explicitly persists the same parent edge
+  // but has corrupt identity metadata is still evidence of a potentially
+  // duplicated logical successor and must not be hidden merely because one
+  // well-formed row exists.
+  const parentCandidates = await stateManager.listTasks({
     statuses: [...PD_TASK_STATUSES],
     taskKind: query.successorKind,
+    piParentTaskId: query.parentTaskId,
   });
 
-  // A reconciliation/backfill writer can persist a missing parent edge
-  // between the exact first read and this broader second read. Re-judge
-  // exact identity on this second snapshot first; otherwise that row would
-  // be skipped as "already parented" and neither exact nor inferred.
+  // A concurrent writer can create an explicitly parented successor between
+  // the exact first read and this broader second read. Re-judge exact identity
+  // on this second snapshot first; otherwise that row would not be surfaced by
+  // either scan path.
   const seenExact = new Set(matches.concat(malformedCandidates).map((task) => task.taskId));
-  for (const task of legacyCandidates) {
+  for (const task of parentCandidates) {
     if (seenExact.has(task.taskId)) continue;
     const classification = exactClassification(task, query);
     if (classification === 'valid') matches.push(task);
@@ -206,37 +204,11 @@ export async function lookupSuccessorByParent(
   }
 
   const dedupMalformed = new Set(malformedCandidates.map((task) => task.taskId));
-  for (const task of legacyCandidates) {
+  for (const task of parentCandidates) {
     if (task.taskKind !== query.successorKind) continue;
     if (malformedCandidateIsRelevant(task, query) && !dedupMalformed.has(task.taskId)) {
       malformedCandidates.push(task);
       dedupMalformed.add(task.taskId);
-    }
-  }
-
-  // Legacy inference is unconditional: an exact valid successor must never
-  // hide a second legacy successor whose parent edge was never persisted but
-  // whose producer-specific lineage proof resolves to the same parent — that
-  // pair is one logical successor duplicated, i.e. an integrity conflict, not
-  // a clean chain. The proof standard is unchanged: only
-  // inferLegacyParentTaskId evidence counts (dependencyTaskIds alone are
-  // never generic parentage proof), a persisted parent edge is never
-  // second-guessed, and malformed rows cannot fully hydrate so they never
-  // reach inference. Rows already exact-matched — by the first read or by the
-  // second-read race reclassification — are skipped, and the taskId set keeps
-  // one entry per row no matter how many scan paths can reach it, so the
-  // final uniqueness/conflict adjudication below sees the complete,
-  // duplicate-free match set.
-  const matchedTaskIds = new Set(matches.map((task) => task.taskId));
-  for (const task of legacyCandidates) {
-    if (task.taskKind !== query.successorKind) continue;
-    if (matchedTaskIds.has(task.taskId)) continue;
-    const piTask = hydratePITaskRecord(task);
-    if (!piTask || piTask.parentTaskId || piTask.channel !== query.channel) continue;
-    const inferred = await inferLegacyParentTaskId(task, piTask, stateManager);
-    if (inferred.ok && inferred.parentTaskId === query.parentTaskId) {
-      matches.push(task);
-      matchedTaskIds.add(task.taskId);
     }
   }
 

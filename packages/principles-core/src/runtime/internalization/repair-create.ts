@@ -16,8 +16,6 @@ import { canonicalStringify } from './artifact-content-hash.js';
 import type { OwnerEvidenceSelection } from './evidence-readiness.js';
 import type { InternalizationChannel, PipelineTopologyMode, ArtifactRef } from './peer-runner-contracts.js';
 import { resolveAuthoritativeCorrelationId } from './correlation-lineage.js';
-import type { RepairLineageBackfillStore } from './repair-lineage-backfill.js';
-import { validateAndBackfillRepairLineage } from './repair-lineage-backfill.js';
 import { verifyRepairTaskIdentity } from './repair-task-identity.js';
 import {
   artificerRepairTaskId,
@@ -28,7 +26,8 @@ import {
 } from './pitask-metadata.js';
 
 /** RepairCreationAuthority 对任务存储的最窄写侧需求。 */
-export interface RepairCreationAuthorityStore extends RepairLineageBackfillStore {
+export interface RepairCreationAuthorityStore {
+  getTask(taskId: string): Promise<TaskRecord | null>;
   createTask(record: Omit<TaskRecord, 'createdAt' | 'updatedAt'>): Promise<TaskRecord>;
   withWriteTransaction<T>(fn: () => Promise<T>): Promise<T>;
 }
@@ -49,7 +48,6 @@ export type RepairCreationResult =
   | {
       readonly outcome: 'adopted_existing';
       readonly task: TaskRecord;
-      readonly backfilled: boolean;
     }
   | { readonly outcome: 'conflict'; readonly reason: string; readonly detail: string; readonly task?: TaskRecord; readonly failureStage?: 'creation' | 'adoption' }
   | { readonly outcome: 'fail_closed'; readonly reason: string; readonly detail: string; readonly task?: TaskRecord; readonly failureStage?: 'creation' | 'adoption' };
@@ -67,7 +65,7 @@ export type RepairCreationFailureResult = Exclude<
  */
 export function repairSeedErrorMessage(result: RepairCreationFailureResult): string {
   if (result.reason === 'concurrent_modification') {
-    return `evaluator_repair_seed_concurrent_modification: repair task ${result.task?.taskId ?? 'unknown'} changed during lineage backfill — seed NOT applied, safe to retry`;
+    return `evaluator_repair_seed_concurrent_modification: repair task ${result.task?.taskId ?? 'unknown'} changed during repair creation — seed NOT applied, safe to retry`;
   }
   if (result.reason === 'terminal_repair_task') return result.detail;
   if (result.failureStage !== 'adoption' && result.reason === 'repair_source_evaluator_missing') {
@@ -160,34 +158,7 @@ async function adoptExistingRepairTask(input: {
     return conflict('repair_payload_mismatch', `task=${repairTaskId};persisted repair payload differs from requested payload`, existing, 'adoption');
   }
 
-  if (!identity.needsLineageBackfill) {
-    return { outcome: 'adopted_existing', task: existing, backfilled: false };
-  }
-  const lineage = await validateAndBackfillRepairLineage(
-    {
-      repairTaskId,
-      existing,
-      sourceEvaluatorTaskId: params.repairPayload.sourceEvaluatorTaskId,
-      repairIteration: params.repairPayload.repairIteration,
-    },
-    store,
-  );
-  if (!lineage.ok) {
-    if (lineage.reason === 'concurrent_modification') {
-      return conflict('concurrent_modification', lineage.detail, existing, 'adoption');
-    }
-    return fail(lineage.reason, lineage.detail, existing, 'adoption');
-  }
-
-  const adopted = lineage.backfilled ? await store.getTask(repairTaskId) : existing;
-  if (adopted === null) {
-    return fail('repair_task_disappeared_after_backfill', `task=${repairTaskId}`, undefined, 'adoption');
-  }
-  return {
-    outcome: 'adopted_existing',
-    task: adopted,
-    backfilled: lineage.backfilled,
-  };
+  return { outcome: 'adopted_existing', task: existing };
 }
 
 async function proveRepairLineage(

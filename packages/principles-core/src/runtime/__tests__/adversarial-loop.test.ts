@@ -27,7 +27,7 @@ import type { BehaviorExamplePack } from '../internalization/behavior-example-pa
 import type { EvaluatorOutputV1, EvaluatorOutputV2 } from '../internalization/evaluator-output.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { StoreEventEmitter } from '../store/event-emitter.js';
-import { createPITaskDiagnosticJson, artificerRepairTaskId, hydratePITaskRecord } from '../internalization/pitask-metadata.js';
+import { createPITaskDiagnosticJson, hydratePITaskRecord } from '../internalization/pitask-metadata.js';
 import { InternalizationOrchestrator } from '../internalization/internalization-orchestrator.js';
 import type { PIArtifactRecord, PIArtifactStore } from '../internalization/pi-artifact.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
@@ -42,6 +42,12 @@ import type { RetryPolicyConfig } from '../store/lifecycle/retry-policy.js';
 import { parsePITaskMetadata } from '../internalization/pitask-metadata.js';
 
 const SCRIBE_TASK_ID = 'scribe-loop-001';
+const PHILOSOPHER_TASK_ID = 'philosopher-loop-001';
+// RuleCode generation is a code_tool_hook chain in production. Prompt chains
+// intentionally use the principle-semantic topology (scribe → rollout), so
+// these fixtures must name the code channel explicitly now that absent
+// pipelineMode no longer falls back to the retired full-chain topology.
+const LOOP_CHANNEL = 'code_tool_hook' as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -132,6 +138,14 @@ function makeScribeArtifact(): PIArtifactRecord {
       },
       sourceTrace: { philosopherArtifactId: 'pi-art-phil-loop' },
       risks: [],
+      intentContract: {
+        ownerIntent: 'writes to system paths must be blocked while ordinary project writes remain allowed',
+        targetBehavior: 'block writes beneath /etc and allow ordinary project writes',
+        forbiddenBehavior: 'allowing writes to system paths such as /etc/passwd',
+        evidenceSource: 'loop test owner evidence',
+        validationExpectation: 'positive and negative golden traces execute their labelled decisions',
+      },
+      executionConditions: { version: 1, requiredFacts: [] },
       generatedAt: new Date().toISOString(),
     }),
     createdAt: new Date().toISOString(),
@@ -168,7 +182,10 @@ function makeArtificerOutput(taskId: string, scribeArtifactId = 'pi-art-scribe-l
     sourceScribeArtifactId: scribeArtifactId,
     requiresContextVersion: 2,
     evidenceRefs: ['pain://loop-1'],
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "block", matched: true, reason: "system path" }; }',
+    // Positive and negative golden traces are real controls on the
+    // code_tool_hook path: ordinary project writes must remain allowed while
+    // system-path writes are blocked.
+    implementationCode: 'function evaluate(input, helpers) { var targetPath = input.action && input.action.paramsSummary && input.action.paramsSummary.path; if (typeof targetPath === "string" && targetPath.indexOf("/etc/") === 0) return { decision: "block", matched: true, reason: "system path" }; return { decision: "allow", matched: false, reason: "ordinary path" }; }',
     goldenTraceCases: [
       { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: LOOP_RULE_CONTEXT },
       { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: LOOP_RULE_CONTEXT },
@@ -286,12 +303,48 @@ async function makeHarness(opts: { gateDeps?: RefinerRuleHostGateDeps; retryPoli
     resultRef: 'dreamer://x',
     diagnosticJson: createPITaskDiagnosticJson({
       dependencyTaskIds: [],
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       correlationId: 'candidate-loop-001',
       timeoutMs: 1000,
       inputArtifactRefs: [],
       outputArtifactRefs: [],
     }),
+  });
+  // The code_tool_hook topology is dreamer → philosopher → scribe. The
+  // artificer intent preflight binds its verdict to non-empty philosopher
+  // material, so the harness must persist that real upstream stage rather
+  // than pointing scribe directly at dreamer.
+  await stateManager.createTask({
+    taskId: PHILOSOPHER_TASK_ID,
+    taskKind: 'philosopher',
+    status: 'succeeded',
+    attemptCount: 1,
+    maxAttempts: 3,
+    resultRef: 'philosopher://x',
+    diagnosticJson: createPITaskDiagnosticJson({
+      dependencyTaskIds: ['dreamer-loop-root'],
+      channel: LOOP_CHANNEL,
+      correlationId: 'candidate-loop-001',
+      timeoutMs: 1000,
+      inputArtifactRefs: [],
+      outputArtifactRefs: [{ artifactType: 'principle', ref: 'pi-art-phil-loop' }],
+      parentTaskId: 'dreamer-loop-root',
+    }),
+  });
+  await artifactStore.upsertArtifact({
+    artifactId: 'pi-art-phil-loop',
+    artifactKind: 'principle',
+    sourceTaskId: PHILOSOPHER_TASK_ID,
+    lineageArtifactIds: [],
+    validationStatus: 'validated',
+    contentJson: JSON.stringify({
+      taskId: PHILOSOPHER_TASK_ID,
+      analysis: 'Owner evidence shows that writes to system paths must be blocked while ordinary project writes remain allowed.',
+      principleCandidate: 'Block system-path writes without over-blocking ordinary project writes.',
+      risks: [],
+    }),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
   });
   await stateManager.createTask({
     taskId: SCRIBE_TASK_ID,
@@ -301,13 +354,13 @@ async function makeHarness(opts: { gateDeps?: RefinerRuleHostGateDeps; retryPoli
     maxAttempts: 3,
     resultRef: 'scribe://x',
     diagnosticJson: createPITaskDiagnosticJson({
-      dependencyTaskIds: ['dreamer-loop-root'],
-      channel: 'prompt',
+      dependencyTaskIds: [PHILOSOPHER_TASK_ID],
+      channel: LOOP_CHANNEL,
       correlationId: 'candidate-loop-001',
       timeoutMs: 1000,
-      inputArtifactRefs: [],
+      inputArtifactRefs: [{ artifactType: 'principle', ref: 'pi-art-phil-loop' }],
       outputArtifactRefs: [{ artifactType: 'principle', ref: 'pi-art-scribe-loop-001' }],
-      parentTaskId: 'dreamer-loop-root',
+      parentTaskId: PHILOSOPHER_TASK_ID,
     }),
   });
   await artifactStore.upsertArtifact(makeScribeArtifact());
@@ -328,11 +381,11 @@ async function createChainSuccessor(
     stateManager: h.stateManager,
     parentTaskId: input.parentTaskId,
     successorKind: input.successorKind,
-    channel: 'prompt',
+    channel: LOOP_CHANNEL,
     preferredTaskId: input.preferredTaskId,
     metadata: {
       dependencyTaskIds: [...input.dependencyTaskIds],
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       timeoutMs: 300_000,
       inputArtifactRefs: [],
       outputArtifactRefs: [],
@@ -394,6 +447,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('approved');
@@ -434,6 +488,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -453,6 +508,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       maxRounds: 3,
     });
 
@@ -472,6 +528,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('approved');
@@ -491,6 +548,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -521,6 +579,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     // startRunCalls: [artificer-r1, evaluator-r1, artificer-r2, evaluator-r2]
@@ -586,6 +645,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     // Final Round-2 payload (the LLM boundary spy sees exactly what the model
@@ -633,6 +693,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     // The Round-2 artificer task is the 2nd artificer task created. Find it
@@ -663,6 +724,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -679,6 +741,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     };
 
     const first = await runAdversarialLoop(input);
@@ -718,11 +781,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-intent-artificer-r1',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -737,11 +800,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: artificerCreation.task.taskId,
       successorKind: 'evaluator',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-intent-evaluator-r1',
       metadata: {
         dependencyTaskIds: [artificerCreation.task.taskId],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -809,6 +872,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
     expect(loop, JSON.stringify(loop)).toMatchObject({
       decision: 'approved',
@@ -830,11 +894,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-stale-intent-artificer',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -849,11 +913,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: artificerCreation.task.taskId,
       successorKind: 'evaluator',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-stale-intent-evaluator',
       metadata: {
         dependencyTaskIds: [artificerCreation.task.taskId],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -926,6 +990,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     };
 
     const first = await runAdversarialLoop(input);
@@ -949,11 +1014,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-partial-artificer',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -973,6 +1038,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result, JSON.stringify(result)).toMatchObject({ decision: 'approved', rounds: 1 });
@@ -991,6 +1057,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     };
     const first = await runAdversarialLoop(input);
     expect(first.decision).toBe('approved');
@@ -1018,6 +1085,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       commitTaskTransition: (taskId: string) => orchestrator.commitNextTaskProposal(taskId),
     };
     h.adapter.queueArtificer(makeArtificerOutput);
@@ -1079,6 +1147,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       commitTaskTransition: async (taskId: string) => {
         commitCalls.push(taskId);
         return orchestrator.commitNextTaskProposal(taskId);
@@ -1200,6 +1269,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       commitTaskTransition: async (taskId: string) => {
         commitCalls.push(taskId);
         return orchestrator.commitNextTaskProposal(taskId);
@@ -1228,7 +1298,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       maxAttempts: 3,
       diagnosticJson: createPITaskDiagnosticJson({
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1242,6 +1312,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -1260,7 +1331,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       maxAttempts: 3,
       diagnosticJson: createPITaskDiagnosticJson({
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1276,6 +1347,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result, JSON.stringify(result)).toMatchObject({ decision: 'approved', rounds: 1 });
@@ -1293,7 +1365,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       maxAttempts: 3,
       diagnosticJson: createPITaskDiagnosticJson({
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1309,6 +1381,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -1321,11 +1394,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-ambiguous-ordinary-artificer',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1337,11 +1410,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: artificerCreation.task.taskId,
       successorKind: 'evaluator',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-ambiguous-repair-evaluator',
       metadata: {
         dependencyTaskIds: [artificerCreation.task.taskId],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1360,7 +1433,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
         sourceEvaluatorTaskId: evaluatorCreation.task.taskId,
       },
       inheritedDependencyTaskIds: [SCRIBE_TASK_ID],
-      inheritedChannel: 'prompt',
+      inheritedChannel: LOOP_CHANNEL,
       inheritedTimeoutMs: 300_000,
       inheritedInputArtifactRefs: [],
     });
@@ -1384,6 +1457,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     });
 
     expect(result.decision).toBe('rejected');
@@ -1399,11 +1473,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-crash-artificer-r1',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1421,11 +1495,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: artificerCreation.task.taskId,
       successorKind: 'evaluator',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-crash-evaluator-r1',
       metadata: {
         dependencyTaskIds: [artificerCreation.task.taskId],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1446,21 +1520,15 @@ describe('runAdversarialLoop (PRI-428)', () => {
       sourceEvaluatorTaskId: evaluatorCreation.task.taskId,
       sourceEvaluatorRunId: sourceEvaluatorResult.runId,
     };
-    const repairCreation = await createLogicalSuccessorTask({
-      stateManager: h.stateManager,
-      parentTaskId: evaluatorCreation.task.taskId,
-      successorKind: 'artificer',
-      channel: 'prompt',
-      preferredTaskId: artificerRepairTaskId(evaluatorCreation.task.taskId, 1),
-      metadata: {
-        dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
-        timeoutMs: 300_000,
-        inputArtifactRefs: [],
-        outputArtifactRefs: [],
-        parentTaskId: evaluatorCreation.task.taskId,
-        repairPayload,
-      },
+    // Repair rows must be born through the production authority: complete
+    // parent/correlation/role lineage is inserted atomically and cannot be
+    // backfilled later.
+    const repairCreation = await createRepairTask(h.stateManager, {
+      repairPayload,
+      inheritedDependencyTaskIds: [SCRIBE_TASK_ID],
+      inheritedChannel: LOOP_CHANNEL,
+      inheritedTimeoutMs: 300_000,
+      inheritedInputArtifactRefs: [],
     });
     if (repairCreation.outcome !== 'created') throw new Error(`expected repair creation, got ${repairCreation.outcome}`);
     h.adapter.queueArtificer(makeArtificerOutput);
@@ -1476,6 +1544,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
     };
 
     // First entry commits the formal reopen, then crashes before the reopened
@@ -1563,11 +1632,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-owner-stamp-artificer-r1',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1583,11 +1652,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: artificerCreation.task.taskId,
       successorKind: 'evaluator',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-owner-stamp-evaluator-r1',
       metadata: {
         dependencyTaskIds: [artificerCreation.task.taskId],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1596,7 +1665,8 @@ describe('runAdversarialLoop (PRI-428)', () => {
     });
     if (evaluatorCreation.outcome !== 'created') throw new Error(`expected evaluator creation, got ${evaluatorCreation.outcome}`);
     h.adapter.queueEvaluator(makeEvaluatorApproved);
-    expect((await h.evaluatorRunner.run(evaluatorCreation.task.taskId)).status).toBe('succeeded');
+    const sourceEvaluatorResult = await h.evaluatorRunner.run(evaluatorCreation.task.taskId);
+    expect(sourceEvaluatorResult.status).toBe('succeeded');
 
     // The owner-provenance recovery trigger itself is covered by the dedicated
     // evaluator test. Here we place the same durable transition marker on the
@@ -1620,22 +1690,16 @@ describe('runAdversarialLoop (PRI-428)', () => {
       repairIteration: 1,
       sourceArtificerArtifactId: artificerResult.artifactId!,
       sourceEvaluatorTaskId: evaluatorCreation.task.taskId,
+      sourceEvaluatorRunId: sourceEvaluatorResult.runId,
     };
-    const repairCreation = await createLogicalSuccessorTask({
-      stateManager: h.stateManager,
-      parentTaskId: evaluatorCreation.task.taskId,
-      successorKind: 'artificer',
-      channel: 'prompt',
-      preferredTaskId: artificerRepairTaskId(evaluatorCreation.task.taskId, 1),
-      metadata: {
-        dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
-        timeoutMs: 300_000,
-        inputArtifactRefs: [],
-        outputArtifactRefs: [],
-        parentTaskId: evaluatorCreation.task.taskId,
-        repairPayload,
-      },
+    // Same production birth contract as the crash-recovery fixture above:
+    // the authority writes parent/correlation/role atomically at insert time.
+    const repairCreation = await createRepairTask(h.stateManager, {
+      repairPayload,
+      inheritedDependencyTaskIds: [SCRIBE_TASK_ID],
+      inheritedChannel: LOOP_CHANNEL,
+      inheritedTimeoutMs: 300_000,
+      inheritedInputArtifactRefs: [],
     });
     if (repairCreation.outcome !== 'created') throw new Error(`expected repair creation, got ${repairCreation.outcome}`);
 
@@ -1658,6 +1722,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       commitTaskTransition: (repairTaskId) => orchestrator.commitNextTaskProposal(repairTaskId),
     });
 
@@ -1682,11 +1747,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-postrevision-artificer',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1717,6 +1782,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluatorRunner: h.evaluatorRunner,
       stateManager: h.stateManager,
       scribeTaskId: SCRIBE_TASK_ID,
+      channel: LOOP_CHANNEL,
       commitTaskTransition: (taskId: string) => orchestrator.commitNextTaskProposal(taskId),
     };
     h.adapter.queueArtificer(makeArtificerOutput);
@@ -1750,11 +1816,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
       stateManager: h.stateManager,
       parentTaskId: SCRIBE_TASK_ID,
       successorKind: 'artificer',
-      channel: 'prompt',
+      channel: LOOP_CHANNEL,
       preferredTaskId: 'loop-leased-artificer',
       metadata: {
         dependencyTaskIds: [SCRIBE_TASK_ID],
-        channel: 'prompt',
+        channel: LOOP_CHANNEL,
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
@@ -1782,6 +1848,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
         evaluatorRunner: h.evaluatorRunner,
         stateManager: h.stateManager,
         scribeTaskId: SCRIBE_TASK_ID,
+        channel: LOOP_CHANNEL,
       });
 
       expect(result.decision).toBe('rejected');

@@ -43,6 +43,8 @@ const SCRIBE_TASK_ID = 'scribe-001';
 const EVALUATOR_TASK_ID = 'evaluator-001';
 const ARTIFICER_ARTIFACT_ID = 'pi-art-artificer-001-run-001';
 const SCRIBE_ARTIFACT_ID = 'pi-art-scribe-001';
+/** Root dreamer candidate id — the authoritative correlationId every chain row carries. */
+const LINEAGE_CORRELATION_ID = '11111111-1111-4111-8111-111111111111';
 
 // ── Test fixtures ─────────────────────────────────────────────────────────────
 
@@ -106,6 +108,11 @@ function makeArtificerTaskWithRepairPayload(repairIteration: number): TaskRecord
       inputArtifactRefs: [{ artifactType: 'principle', ref: SCRIBE_ARTIFACT_ID }],
       outputArtifactRefs: [{ artifactType: 'principle', ref: ARTIFICER_ARTIFACT_ID }],
       parentTaskId: EVALUATOR_TASK_ID,
+      // PRI-1299 clean-slate: repair rows are born with complete lineage —
+      // parentTaskId + authoritative correlationId (root dreamer candidate
+      // 11111111-…) + repairTaskRole. verifyRepairTaskIdentity fail-closed
+      // rejects any row missing them; there is no backfill path.
+      correlationId: LINEAGE_CORRELATION_ID,
       repairTaskRole: 'repair_artificer',
       repairPayload,
     }),
@@ -117,8 +124,8 @@ function makeLineageDreamerTask(): TaskRecord {
     taskId: 'dreamer-evaluator-repair-loop-root', taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     diagnosticJson: JSON.stringify({
-      pi_metadata: { dependencyTaskIds: [], channel: 'prompt', timeoutMs: 300000, inputArtifactRefs: [], outputArtifactRefs: [], correlationId: '11111111-1111-4111-8111-111111111111' },
-      candidateId: '11111111-1111-4111-8111-111111111111',
+      pi_metadata: { dependencyTaskIds: [], channel: 'prompt', timeoutMs: 300000, inputArtifactRefs: [], outputArtifactRefs: [], correlationId: LINEAGE_CORRELATION_ID },
+      candidateId: LINEAGE_CORRELATION_ID,
     }),
   };
 }
@@ -750,6 +757,9 @@ describe('PRI-509: Evaluator→Artificer Repair Loop (Slice 4 + 5)', () => {
           timeoutMs: 300_000,
           inputArtifactRefs: [],
           outputArtifactRefs: [],
+          parentTaskId: EVALUATOR_TASK_ID,
+          correlationId: LINEAGE_CORRELATION_ID,
+          repairTaskRole: 'repair_artificer',
           repairPayload: existingPayload,
         }),
       });
@@ -803,6 +813,9 @@ describe('PRI-509: Evaluator→Artificer Repair Loop (Slice 4 + 5)', () => {
           timeoutMs: 300_000,
           inputArtifactRefs: [],
           outputArtifactRefs: [],
+          parentTaskId: EVALUATOR_TASK_ID,
+          correlationId: LINEAGE_CORRELATION_ID,
+          repairTaskRole: 'repair_artificer',
           repairPayload: existingPayload,
         }),
       });
@@ -1004,6 +1017,9 @@ describe('PRI-718: durable repair-iteration budget (revise ne resume)', () => {
         timeoutMs: 300_000,
         inputArtifactRefs: [],
         outputArtifactRefs: [],
+        parentTaskId: EVALUATOR_TASK_ID,
+        correlationId: LINEAGE_CORRELATION_ID,
+        repairTaskRole: 'repair_artificer',
         repairPayload: {
           requiredChanges: ['r2 change'],
           concerns: ['r2 concern'],

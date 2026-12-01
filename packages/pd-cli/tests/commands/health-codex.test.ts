@@ -12,7 +12,6 @@
  * - consent: flag_on_without_consent blocker; stale disclosure; decline.
  * - admissions without task ⇒ blocker with `pd codex reconcile` nextAction.
  * - hooks trust untrusted ⇒ blocker + exit 1.
- * - legacy dual registration ⇒ migration nextAction (§17 retirement).
  * - worker mode manual_action_required/degraded ⇒ not ready.
  * - per-rollout lag detection from checkpoint + transcript stat.
  */
@@ -72,34 +71,6 @@ vi.mock('@principles/host-runtime', () => ({
   listGovernanceCheckpoints: mockListGovernanceCheckpoints,
   readGovernanceObservationStats: mockReadObservationStats,
   readGovernanceAdmissionCounts: mockReadAdmissionCounts,
-  detectLegacyCodexHookRegistration: (hooksJsonPath?: string) => {
-    // Mirrors the host-runtime FS edge: read via the mocked fs, delegate the
-    // parse semantics (marker + legacy async PostToolUse) exactly as
-    // codex-legacy-registration.ts does over @principles/core/host.
-    try {
-      const parsed = JSON.parse(mockReadFileSync(hooksJsonPath ?? '/fake/home/.codex/hooks.json', 'utf8')) as Record<string, unknown>;
-      const result = { detected: false, legacyAsyncPostToolUse: false };
-      for (const eventName of ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart']) {
-        const groups = parsed[eventName];
-        if (!Array.isArray(groups)) continue;
-        for (const group of groups) {
-          if (typeof group !== 'object' || group === null || !Object.hasOwn(group, '__pd_marker') || (group as Record<string, unknown>).__pd_marker !== 'pd-owned') continue;
-          result.detected = true;
-          const entries = (group as Record<string, unknown>).hooks;
-          if (Array.isArray(entries)) {
-            for (const entry of entries) {
-              if (typeof entry === 'object' && entry !== null && eventName === 'PostToolUse' && Object.hasOwn(entry, 'async') && (entry as Record<string, unknown>).async === true) {
-                result.legacyAsyncPostToolUse = true;
-              }
-            }
-          }
-        }
-      }
-      return result;
-    } catch {
-      return { detected: false, legacyAsyncPostToolUse: false };
-    }
-  },
   CODEX_INGESTION_DISCLOSURE_VERSION: 'g2a-2026-08-28',
   readDegradedEnforcement: mockReadDegradedEnforcement,
 }));
@@ -378,31 +349,6 @@ describe('pd health --host codex — consent surface (no captured text)', () => 
     mockReadCodexIngestionConsent.mockReturnValue({ ok: true, existed: true, record: { ...grantedConsentRecord(), disclosureVersion: 'g2a-2020-01-01' } });
     const report = await runJson();
     expect((report.consent as { disclosureStale: boolean }).disclosureStale).toBe(true);
-  });
-});
-
-describe('pd health --host codex — legacy registration (§17 retirement)', () => {
-  it('legacy async PostToolUse registration ⇒ migration nextAction', async () => {
-    mockHomedir.mockReturnValue('/fake/home');
-    mockExistsSync.mockImplementation((candidate: string | Buffer) => {
-      const value = String(candidate);
-      return value.endsWith('.codex') || value.endsWith('hooks.json') || value.endsWith('config.toml');
-    });
-    mockReadFileSync.mockImplementation((candidate: string | Buffer) => {
-      const value = String(candidate);
-      if (value.endsWith('hooks.json')) {
-        return JSON.stringify({
-          PreToolUse: [{ matcher: 'Bash|apply_patch', hooks: [{ type: 'command', command: 'node pd-hook.cjs' }], __pd_marker: 'pd-owned' }],
-          PostToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: 'node pd-hook.cjs', timeout: 5, async: true }], __pd_marker: 'pd-owned' }],
-        });
-      }
-      if (value.endsWith('config.toml')) return '[features]\nhooks = true\n';
-      if (value.includes('package.json')) return JSON.stringify({ version: '0.1.0' });
-      return '';
-    });
-    const report = await runJson();
-    expect((report.dualRegistration as { detected: boolean; legacyAsyncPostToolUse: boolean }).legacyAsyncPostToolUse, JSON.stringify(report.dualRegistration)).toBe(true);
-    expect((report.dualRegistration as { nextAction?: string }).nextAction).toContain('Marketplace');
   });
 });
 

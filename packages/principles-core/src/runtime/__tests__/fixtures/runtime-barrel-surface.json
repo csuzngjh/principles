@@ -1,6 +1,6 @@
 {
   "barrel": "src/runtime/index.ts",
-  "count": 2081,
+  "count": 2078,
   "names": [
     "ADAPTIVE_DELIVERY_RECORD_ENUMS",
     "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -719,7 +719,6 @@
     "LedgerTreeStore",
     "LegacyImportData",
     "LegacyImportDataSchema",
-    "LegacyLineagePlan",
     "LegacyPainSubmission",
     "LegacyRuleContractFinding",
     "LegacyRuleContractRuleSource",
@@ -1938,7 +1937,6 @@
     "piTaskBelongsToCandidates",
     "pickDiagnosticianCandidate",
     "planExistingSuccessorTransition",
-    "planLegacyLineageResolution",
     "planOwnerVerdictOverrideResume",
     "planSuccessorIdAllocation",
     "preflightArtificerIntentBasis",
@@ -2041,7 +2039,6 @@
     "trimToBudget",
     "truncateReason",
     "validateAdaptiveDeliveryRecord",
-    "validateAndBackfillRepairLineage",
     "validateBehaviorExamplePack",
     "validateControlledAdmissionBinding",
     "validateCorrectionProposal",

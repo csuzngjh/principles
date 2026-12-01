@@ -133,7 +133,7 @@ export interface NextTaskProposal {
   dependencyTaskIds: string[];
   inputArtifactRefs: ArtifactRef[];
   channel: InternalizationChannel;
-  /** PRI-720: inherited topology mode; ABSENT = legacy (pre-PRI-720) full-chain record. */
+  /** PRI-720: inherited topology mode; ABSENT = channel-aware default routing (no legacy full-chain reinterpretation). */
   pipelineMode?: PipelineTopologyMode;
   correlationId?: string;
 }
@@ -384,8 +384,8 @@ export function createNextTaskProposal(
   const effectiveChannel = channel ?? currentTask.channel;
   // PRI-720: topology mode is a property of the seeded chain — inherited from
   // the task record, never decided per-hop, so a chain cannot switch topology
-  // mid-flight when the workspace flag flips. ABSENT (legacy record) resolves
-  // to the full legacy graph — no reinterpretation (AC12).
+  // mid-flight when the workspace flag flips. New-baseline rows write the mode
+  // explicitly; absent mode uses channel-native routing rather than legacy recovery.
   const effectivePipelineMode = currentTask.pipelineMode;
   const validSuccessors = getAllowedSuccessors(taskKind, effectiveChannel, effectivePipelineMode);
 

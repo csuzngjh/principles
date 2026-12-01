@@ -57,12 +57,12 @@ describe('PRI-1299 repair dependency identity shared resolver', () => {
   it.each([1, 2] as const)('accepts a valid R%i repair dependency', async (iteration) => {
     const row = repair(iteration, { role: 'repair_artificer' });
     const result = await resolve([row]);
-    expect(result).toMatchObject({ kind: 'repair', payload: { repairIteration: iteration }, legacyRepair: false });
+    expect(result).toMatchObject({ kind: 'repair', payload: { repairIteration: iteration } });
   });
 
-  it('accepts payload-valid legacy repair without durable role as backfillable legacy', async () => {
+  it('rejects payload-valid legacy repair without durable role', async () => {
     const result = await resolve([repair(1)]);
-    expect(result).toMatchObject({ kind: 'repair', legacyRepair: true });
+    expect(result).toMatchObject({ kind: 'invalid' });
   });
 
   it('rejects a foreign-source repair even when attached as a dependency', async () => {
@@ -165,15 +165,15 @@ describe('PRI-1299 repair dependency complete scan and stale-round adjudication'
     })).toEqual({ kind: 'superseded' });
   });
 
-  it('a proven legacy newer repair also supersedes without any write-side backfill', async () => {
+  it('an incomplete legacy repair is unprovable and blocks stale-round adjudication', async () => {
     const newer = repair(2);
     const scan = await scanFor([newer], [newer.taskId]);
-    expect(scan.candidates[0]?.class).toBe('legacy_repair');
+    expect(scan.candidates[0]?.class).toBe('unprovable');
     expect(planStaleRepairTransitionFromDependencyScan({
       scan,
       completingRepairTaskId: artificerRepairTaskId(EVALUATOR, 1),
       completingRepairIteration: 1,
-    })).toEqual({ kind: 'superseded' });
+    })).toMatchObject({ kind: 'invalid', reason: 'repair_lineage_incomplete' });
   });
 
   it('ordinary rows alone do not supersede a completing repair', async () => {

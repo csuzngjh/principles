@@ -135,36 +135,36 @@ describe('createEvaluatorRepairDeps.seedArtificerRepairTask — PRI-1293 Phase 3
     expect(second).toBe(first);
   });
 
-  it('PRI-1293 review: 旧版无亲缘 repair task 复用前安全补齐 parentTaskId + correlationId', async () => {
+  it('PRI-1299 clean-slate: 无亲缘 repair row 复用一律 fail-closed 拒绝且零写入 (回填已退役)', async () => {
     // 升级前创建的旧 repair task: 确定性 id 相同, 但 diagnosticJson 里没有
-    // parentTaskId/correlationId。复用不得绕过门禁 — 来源链可证明时按权威
-    // 来源补齐, 任务不被重建 (状态/其余 metadata 保持)。
+    // parentTaskId / correlationId / repairTaskRole。clean-slate 后血缘回填
+    // 已退役 — 缺血缘的行永远无法通过 verifyRepairTaskIdentity, 复用必须
+    // fail-closed 拒绝 (repair_lineage_incomplete), 行保持逐字节不变、不新建
+    // 任何任务。生产侧不存在产生此种行的路径: createRepairTask 插入即写全
+    // 血缘, 来源不可证明时创建本身就 fail-closed。
     const sourceEvaluator = await seedProvableChain();
     const repairTaskId = artificerRepairTaskId(sourceEvaluator, 1);
+    const legacyJson = JSON.stringify({
+      pi_metadata: {
+        dependencyTaskIds: ['scribe-x'],
+        channel: 'prompt',
+        timeoutMs: 300_000,
+        inputArtifactRefs: [],
+        outputArtifactRefs: [],
+        repairPayload: repairParams(sourceEvaluator).repairPayload,
+      },
+    });
     await stateManager.createTask({
       taskId: repairTaskId, taskKind: 'artificer', status: 'pending', attemptCount: 0, maxAttempts: 3,
-      diagnosticJson: JSON.stringify({
-        pi_metadata: {
-          dependencyTaskIds: ['scribe-x'],
-          channel: 'prompt',
-          timeoutMs: 300_000,
-          inputArtifactRefs: [],
-          outputArtifactRefs: [],
-          repairPayload: repairParams(sourceEvaluator).repairPayload,
-        },
-      }),
+      diagnosticJson: legacyJson,
     });
     const seeder = createEvaluatorRepairDeps(workspaceDir, stateManager, logger);
-    const reused = await seeder.seedArtificerRepairTask(repairParams(sourceEvaluator));
-    expect(reused).toBe(repairTaskId);
-    const after = hydratePITaskRecord((await stateManager.getTask(repairTaskId))!);
-    expect(after?.parentTaskId).toBe(sourceEvaluator);
-    expect(after?.correlationId).toBe(CAND_A);
-    expect(after?.repairTaskRole).toBe('repair_artificer');
-    // 既有字段保持 — 补齐是 merge 不是重建。
-    expect(after?.repairPayload?.sourceEvaluatorTaskId).toBe(sourceEvaluator);
-    expect(after?.dependencyTaskIds).toContain('scribe-x');
-    expect((await stateManager.getTask(repairTaskId))?.status).toBe('pending');
+    const countBefore = (await stateManager.listTasks()).length;
+    await expect(seeder.seedArtificerRepairTask(repairParams(sourceEvaluator)))
+      .rejects.toThrow(/evaluator_repair_seed_lineage_refused:repair_lineage_incomplete/);
+    expect((await stateManager.listTasks()).length).toBe(countBefore); // 拒绝不新建
+    // 零写入 — 旧 task metadata 逐字节不变 (无回填、无重建)。
+    expect((await stateManager.getTask(repairTaskId))?.diagnosticJson).toBe(legacyJson);
   });
 
   it('PRI-1293 review: 来源链不可证明的旧 repair task — 复用同样被拒绝', async () => {
@@ -205,8 +205,10 @@ describe('createEvaluatorRepairDeps.seedArtificerRepairTask — PRI-1293 Phase 3
           outputArtifactRefs: [],
           parentTaskId: sourceEvaluator,
           correlationId: 'cand-attacker-or-drift',
-          // PRI-1293 R7: 完整身份契约下缺 payload 会先行 fail-closed — 夹具
-          // 必须携带合法 payload 才能真正走到 correlation 冲突分类。
+          // PRI-1299: parentTaskId/correlationId/repairTaskRole 任一缺失都会
+          // 先命中 repair_lineage_incomplete (先于 correlation 冲突分类) — 夹具
+          // 必须携带完整血缘 + 合法 payload 才能真正走到 correlation 冲突分类。
+          repairTaskRole: 'repair_artificer',
           repairPayload: {
             requiredChanges: ['x'], concerns: [], previousScore: 0.4,
             repairIteration: 1, sourceArtificerArtifactId: 'art-1',

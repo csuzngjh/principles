@@ -24,17 +24,13 @@ import { reopenTaskForRevision, buildRepairRevisionCauseId, planExistingSuccesso
 import { planStaleRepairTransitionFromDependencyScan, scanEvaluatorArtificerDependencyIdentity, verifyRepairTaskIdentity } from './repair-task-identity.js';
 import { lookupSuccessorByParent, type SuccessorLookupResult } from './successor-lookup.js';
 import { createLogicalSuccessorTask } from './successor-create.js';
-import { validateAndBackfillRepairLineage } from './repair-lineage-backfill.js';
 // PRI-1293 Phase 3: 唯一 PeerRunnerKind 血缘权威解析器 (core 内部模块,
 // 不入 barrel — 跨包消费方经 InternalizationOrchestrator 静态只读包装访问)。
 import {
   resolveAuthoritativeCorrelationId,
-  resolveAuthoritativeCorrelationIdWithLegacyBackfill,
-  planLegacyLineageResolution,
   CORRELATION_LINEAGE_MAX_PARENT_EDGES,
   type CorrelationLineageGetTask,
   type CorrelationLineageResolution,
-  type LegacyLineagePlan,
 } from './correlation-lineage.js';
 import type { PITaskMetadata, SourceCorrectionReceiptV1 } from './pitask-metadata.js';
 import type { PITaskRecord } from './peer-runner-contracts.js';
@@ -821,7 +817,7 @@ export class InternalizationOrchestrator {
     // proceed 蕴含行存在且 metadata 可解析 — 经规划器携带的窄化快照继续。
     const proceedRaw = initialPlan.rawTask;
     if (isPeerRunnerKind(proceedRaw.taskKind)) {
-      const lineage = await planLegacyLineageResolution(proceedRaw, this.stateManager);
+      const lineage = await resolveAuthoritativeCorrelationId(proceedRaw, (id) => this.stateManager.getTask(id));
       if (!lineage.ok) {
         return {
           decision: 'lineage_refused',
@@ -881,7 +877,7 @@ export class InternalizationOrchestrator {
         reason: `stop_reason_drifted:${stopReasonCode || 'none'}!=${receipt.expectedStopReasonCode}`,
       };
     }
-    const lineage = await planLegacyLineageResolution(artificerTask, this.stateManager);
+    const lineage = await resolveAuthoritativeCorrelationId(artificerTask, (id) => this.stateManager.getTask(id));
     if (!lineage.ok) {
       return {
         decision: 'source_correction_reopen_conflict',
@@ -1065,24 +1061,13 @@ export class InternalizationOrchestrator {
         case 'proceed':
           break;
       }
-      const repairLineage = await validateAndBackfillRepairLineage(
-        {
-          repairTaskId: taskId,
-          existing: rawTask,
-          sourceEvaluatorTaskId: piTask.repairPayload.sourceEvaluatorTaskId,
-          repairIteration: piTask.repairPayload.repairIteration,
-        },
+      const repairLineage = await verifyRepairTaskIdentity(
+        rawTask,
+        piTask.repairPayload.sourceEvaluatorTaskId,
+        piTask.repairPayload.repairIteration,
         this.stateManager,
       );
       if (!repairLineage.ok) {
-        if (repairLineage.reason === 'concurrent_modification') {
-          return {
-            decision: 'concurrent_modification',
-            sourceTaskId: taskId,
-            reopenedTaskId: piTask.repairPayload.sourceEvaluatorTaskId,
-            detail: `repair_identity_backfill_cas_conflict:${taskId} — evaluator NOT reopened, safe to retry`,
-          };
-        }
         return {
           decision: 'lineage_refused',
           sourceTaskId: taskId,
@@ -1204,14 +1189,13 @@ export class InternalizationOrchestrator {
     // 校验同时负责历史无 id 链的根侧恢复 — 成功结果 (含 recoveredFromLegacyRoot)
     // 写入新后继 metadata.correlationId; 后继 taskId 派生保持原样 (proposal.
     // correlationId ?? stripTrailingChannel), 不漂移在途历史链的确定性去重。
-    // PRI-1299 review: first prove the lineage with the read-only planner.
-    // The writing backfill must not run before the successor integrity gate:
-    // otherwise a confirm that ends in successor_integrity_conflict would still
-    // have mutated historical parent edges. If the planner refuses, preserve the
-    // existing lineage_refused precedence with zero writes.
-    let authoritativeLineagePlan: Extract<LegacyLineagePlan, { ok: true }> | null = null;
+    // PRI-1299 review: first prove the lineage with the read-only resolver.
+    // No write-side backfill exists anymore — unprovable lineage fails closed.
+    // If the resolver refuses, preserve the existing lineage_refused
+    // precedence with zero writes.
+    let authoritativeLineagePlan: Extract<CorrelationLineageResolution, { ok: true }> | null = null;
     if (isPeerRunnerKind(piTask.taskKind)) {
-      const lineagePlan = await planLegacyLineageResolution(rawTask, this.stateManager);
+      const lineagePlan = await resolveAuthoritativeCorrelationId(rawTask, (id) => this.stateManager.getTask(id));
       if (!lineagePlan.ok) {
         return {
           decision: 'lineage_refused',
@@ -1289,11 +1273,11 @@ export class InternalizationOrchestrator {
       };
     }
     // The conflict gate above is now the first write-sensitive decision. Only
-    // after it passes may the legacy lineage resolver persist proven parent edges.
-    // This keeps successor_integrity_conflict truly zero-write while preserving
-    // the pre-existing backfill behavior for paths that can proceed.
+    // after it passes may the read-only lineage resolution run for paths that
+    // can proceed. This keeps successor_integrity_conflict truly zero-write;
+    // no parent-edge backfill exists — unprovable lineage fails closed.
     if (isPeerRunnerKind(piTask.taskKind) && successorLookup.outcome === 'unique') {
-      const lineage = await resolveAuthoritativeCorrelationIdWithLegacyBackfill(rawTask, this.stateManager);
+      const lineage = await resolveAuthoritativeCorrelationId(rawTask, (id) => this.stateManager.getTask(id));
       if (!lineage.ok) {
         return {
           decision: 'lineage_refused',
@@ -1434,15 +1418,14 @@ export class InternalizationOrchestrator {
     // successor_exists 与级联 reopen 不受影响 (reopen 有自身的血缘校验)。
     //
     // PRI-1299 round 8: successor lookup 的非事务预检不能保护后续写入。
-    // 创建路径把 transaction-time lineage plan、最终 successor 仲裁、successor
-    // insert 和 legacy parent-edge backfill 放进同一个写事务。conflict/malformed/
-    // id_conflict 在任何 backfill 前返回;backfill 失败则抛出私有 sentinel,
-    // 让 SQLite rollback 已创建 successor 和部分回填,再在事务外翻译回结构化结果。
+    // 创建路径把 transaction-time lineage resolution、最终 successor 仲裁与
+    // successor insert 放进同一个写事务。conflict/malformed/id_conflict 在
+    // 任何写入前返回;血缘不可证明则 fail-closed,事务不产生部分写入。
     try {
       return await this.stateManager.withWriteTransaction(async () => {
         let creationLineagePlan = authoritativeLineagePlan;
         if (isPeerRunnerKind(piTask.taskKind)) {
-          const transactionPlan = await planLegacyLineageResolution(rawTask, this.stateManager);
+          const transactionPlan = await resolveAuthoritativeCorrelationId(rawTask, (id) => this.stateManager.getTask(id));
           if (!transactionPlan.ok) {
             throw new CommitDecisionRollback({
               decision: 'lineage_refused',
@@ -1523,22 +1506,6 @@ export class InternalizationOrchestrator {
             reason: creation.allocation.reason,
             detail: creation.allocation.detail,
           } satisfies CommitNextTaskResult;
-        }
-
-        if (isPeerRunnerKind(piTask.taskKind)) {
-          const lineage = await resolveAuthoritativeCorrelationIdWithLegacyBackfill(
-            rawTask,
-            this.stateManager,
-            creationLineagePlan ?? undefined,
-          );
-          if (!lineage.ok) {
-            throw new CommitDecisionRollback({
-              decision: 'lineage_refused',
-              sourceTaskId: taskId,
-              reason: lineage.reason,
-              detail: lineage.detail,
-            });
-          }
         }
 
         if (creation.outcome === 'existing') {
@@ -1859,10 +1826,7 @@ export class InternalizationOrchestrator {
       // PRI-1293 Phase 3: 定点续接是生产 reopen 路径 — 与 commit/reopen 核心
       // 共享同一血缘权威。守卫通过后、CAS 写之前校验; 拒绝 = conflict 终态
       // 可观测 (receipt outcome 落库), 零写入。
-      const artificerLineage = await resolveAuthoritativeCorrelationIdWithLegacyBackfill(
-        artificerTask,
-        this.stateManager,
-      );
+      const artificerLineage = await resolveAuthoritativeCorrelationId(artificerTask, (id) => this.stateManager.getTask(id));
       if (!artificerLineage.ok) {
         await this.recordSourceCorrectionOutcome(scribeTaskId, {
           kind: 'conflict',
@@ -1979,8 +1943,8 @@ export class InternalizationOrchestrator {
     channel: InternalizationChannel,
   ): Promise<SuccessorLookupResult> {
     // PRI-1299: thin delegate only. Candidate narrowing is pushed into
-    // TaskStore; zero/unique/conflict adjudication and legacy-parent inference
-    // live in the single core successor-lookup seam shared with pd-cli.
+    // TaskStore; zero/unique/conflict adjudication lives in the single core
+    // successor-lookup seam shared with pd-cli.
     return lookupSuccessorByParent(this.stateManager, {
       parentTaskId,
       successorKind,

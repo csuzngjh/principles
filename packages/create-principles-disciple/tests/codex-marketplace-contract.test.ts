@@ -197,28 +197,9 @@ describe('CodexHostInstaller.install — Marketplace contract (real temp home)',
     assertNoWritesOutsideFixtures();
   });
 
-  it('legacy hook registration routes to the explicit migration (manual action)', async () => {
-    const hooksDir = underHome('.codex');
-    fs.mkdirSync(hooksDir, { recursive: true });
-    const legacyGroup = {
-      matcher: '.*',
-      hooks: [{ type: 'command', command: 'node pd-hook.cjs', timeout: 5, async: true }],
-      __pd_marker: 'pd-owned',
-    };
-    fs.writeFileSync(path.join(hooksDir, 'hooks.json'), JSON.stringify({ PostToolUse: [legacyGroup] }));
-    const result = await new CodexHostInstaller().install(codexCtx());
-    expect(result.success).toBe(false);
-    expect(result.manualActionRequired).toBe(true);
-    expect(result.nextAction).toContain('uninstall --host codex');
-    expect(result.nextAction).toContain('codex plugin add principles-disciple@principles');
-  });
-
   it('unverifiable marketplace state stays a manual action, never guessed success', async () => {
     // A FILE at the cache-root path (ENOTDIR on read) → the detector reports
-    // unknown; install() must keep the honest manual-action verdict. The
-    // legacy hooks.json from the previous test is removed first — the legacy
-    // detection would otherwise win before the marketplace check runs.
-    fs.rmSync(underHome('.codex', 'hooks.json'), { force: true });
+    // unknown; install() must keep the honest manual-action verdict.
     const fileRoot = underHome('.codexu', 'plugins', 'cache', 'principles', 'principles-disciple');
     fs.mkdirSync(path.dirname(fileRoot), { recursive: true });
     fs.writeFileSync(fileRoot, 'not a directory');

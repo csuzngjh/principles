@@ -91,11 +91,8 @@ export interface ConsumerHostToolCatalog {
 
 export interface InternalizationConsumerCyclePorts {
   /**
-   * Runner-owner label recorded on leases ('auto-consumer' |
-   * 'service-host-worker' | …). PRI-1278 Phase 5: 'service-host-worker' is
-   * the current workspace-worker identity; leases persisted before the
-   * Companion-runtime removal may still carry the retired 'companion-worker'
-   * label — historical records are never migrated.
+   * Runner-owner label recorded on leases. The current workspace-worker
+   * identity is 'service-host-worker'.
    */
   readonly owner: string;
   readonly logger: ConsumerCycleLogger;
