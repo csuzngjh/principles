@@ -94,12 +94,19 @@ D: 卷事实：
 | `D:\.openclaw\workspace\.pd\state.db` | `003` | `004` | `ok` | **FAIL-CLOSED** |
 | `D:\.openclaw\workspace\.state\trajectory.db` | `2` | `3` | `ok` | **FAIL-CLOSED** |
 
+独立只读复核进一步确认：
+
+- `state.db` 的迁移版本表包含 `['000','001','002','003']`，最大值为 `003`；SQLite 内部 `PRAGMA schema_version` cookie 为 `109`，这不是 PD baseline。
+- `trajectory.db` 的主迁移版本表为 `[2]`；`governance_observation_schema_version=4` 是独立元数据，不满足主 baseline `3`。
+- `trajectory.db-wal` / `trajectory.db-shm` 在复核前后均不存在；`state.db-wal` / `state.db-shm` 为复核前已存在的 sidecar。
+- 复核未创建数据库副本、未写 sidecar、未提取正文行。
+
 只读结构计数（仅用于基线核验，不是 Probe 结果）：
 
 | 数据库 | 结构事实 |
 |---|---|
-| state.db | 24 tables / 80 schema objects；`tasks=1535`, `runs=2342`, `artifacts=83`, `approvals=63` |
-| trajectory.db | 24 tables / 50 schema objects；`sessions=882`, `pain_events=107`, `user_turns=1268`, `assistant_turns=4591`, `tool_calls=22798`；无 `environment_snapshots` 表 |
+| state.db | `tasks=1535`, `runs=2342`, `artifacts=83`, `approvals=63`, `pain_diagnoses=83`；独立复核计数：25 tables（含 `sqlite_sequence`）/ 75 indexes / 10 triggers |
+| trajectory.db | `sessions=882`, `pain_events=107`, `user_turns=1268`, `assistant_turns=4591`, `tool_calls=22798`；无 `environment_snapshots` 表；独立复核计数：25 tables（含 `sqlite_sequence`）/ 34 indexes / 4 views |
 
 补充观察：预检期间 `state.db` 文件时间戳继续变化，提示源 Workspace 可能有活动写入者；即使没有前两个阻断，也必须依赖 producer 的一致性窗口验证，不能把文件存在当作一致性证明。
 
