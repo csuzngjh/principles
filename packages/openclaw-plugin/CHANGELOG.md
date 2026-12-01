@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 4.6.3
+
+### Patch Changes
+
+- 4204758: Fix OpenClaw fresh-install Service Host provisioning so missing plugin config is initialized, host-tool declarations are written before readiness validation, and DeepSeek defaults resolve to a catalog-supported model.
+
 ## 4.6.2
 
 ### Patch Changes
