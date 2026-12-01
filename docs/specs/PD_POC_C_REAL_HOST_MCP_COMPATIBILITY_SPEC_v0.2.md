@@ -182,12 +182,14 @@ POC C 要回答的问题不是“SDK 能不能做”——POC A/B 已经证明�
 | STDIO Transport | 同上，`docs/specification/2026-07-28/basic/transports/stdio.mdx` | newline-delimited JSON-RPC、stdout discipline、Backward Compatibility |
 | Server Discovery | 同上，`docs/specification/2026-07-28/server/discover.mdx` | `server/discover` 请求 / 响应和 Client 调用语义 |
 | Request Metadata | 同上，`docs/specification/2026-07-28/basic/index.mdx` | Modern 每请求 metadata 必填字段 |
+| Resources | 同上，`docs/specification/2026-07-28/server/resources.mdx` | `resources/read` 响应和 CacheableResult contract |
 
 固定链接：
 
 - [MCP Versioning](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/specification/2026-07-28/basic/versioning.mdx)
 - [MCP STDIO](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/specification/2026-07-28/basic/transports/stdio.mdx)
 - [MCP Server Discovery](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/specification/2026-07-28/server/discover.mdx)
+- [MCP Resources](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/specification/2026-07-28/server/resources.mdx)
 - [MCP Request Metadata](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/fc5ae9668276a3acec47edcc16ef80f2e522c0f9/docs/specification/2026-07-28/basic/index.mdx)
 
 ### 4.2 MCP 协议时代
@@ -344,7 +346,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - Digest 不是 JSON-RPC Frame Digest；
 - Digest 与 Size 必须逐个 Resource 验证；
 - Entry 的 `resources` 为数组时必须完整列出 Skill 的每个文件，且必须包含与 Skill 顶层 URI 相同的 SKILL.md Resource；每个文件只列一次；
-- Skill URI 的最后一个 path segment 必须等于 Entry Frontmatter 的 `name`；Host 不得假设 Skill Name 在不同 URI 或不同 Server 间唯一；
+- Skill URI 的最后一个 path segment 必须等于 Entry Frontmatter 的 `name`；Host 不得假设 Skill Name 在不同 URI 或不同 Server 间唯一；URI authority 是 Server 内部 namespace，不得对其进行 DNS / 网络解析；
 - `resources: "dynamic"` 无法提供内容完整性，也无法进行 content-bound approval；本 POC 的 Candidate Fixture 必须使用静态 Resource Array；
 - 当前规范的 Host 必须支持每个 Skill 最多 512 个 Resource、总大小最多 16 MiB；本 POC Fixture 远低于该上限；
 - Digest 匹配只证明 Entry 与读取内容一致，不证明 Server 或内容可信；
@@ -1390,6 +1392,7 @@ Gate 1 不启动真实宿主。
 - MCP `2026-07-28` Versioning and Compatibility — commit `fc5ae9668276a3acec47edcc16ef80f2e522c0f9`
 - MCP `2026-07-28` STDIO Transport — same commit
 - MCP `2026-07-28` Server Discovery — same commit
+- MCP `2026-07-28` Resources — same commit
 - MCP `2026-07-28` Request Metadata — same commit
 - Skills Extension Beta source of truth — commit `c040fe23ec084fbb540390f994a50c8c75e72f7b`
 - SEP-2640 Skills Extension — status Final; not equivalent to Extension lifecycle leaving Beta
