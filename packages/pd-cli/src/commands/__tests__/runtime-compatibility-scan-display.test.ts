@@ -111,4 +111,41 @@ describe('runtime-compatibility-scan display — PRI-1326 evidence section', () 
     expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
     expect(text).toContain('evidence classification not performed');
   });
+
+  // PRI-1326-R2 / ERR-182 disagreeing combination: findings present AND
+  // artifacts skipped. Before the fix the if/else-if chain rendered skipped
+  // entries only when findings were empty, so the unverified population
+  // silently vanished exactly in the worst (mixed) scan.
+  it('renders skipped artifacts independently when findings ALSO exist (mixed scan never hides the unverified)', () => {
+    const text = formatTextOutput(makeResult({
+      evidenceCompatibility: makeEvidenceReport({
+        status: 'evidence_incompatible',
+        scannedArtifacts: 2,
+        findings: [{
+          artifactId: 'art-1',
+          ruleId: 'rule-1',
+          activationId: 'act-1',
+          defectClass: 'raw_normalized_path_comparison',
+          channel: 'code_tool_hook',
+        }],
+        skipped: [{ reason: 'artifact_invalid_content_json', count: 2, sampleArtifactIds: ['art-x', 'art-y'] }],
+      }),
+    }));
+    expect(text).toContain('rule-1 (activation act-1, ACTIVE): raw_normalized_path_comparison');
+    expect(text).toContain('could NOT be evidence-classified');
+    expect(text).toContain('artifact_invalid_content_json=2 (sample: art-x, art-y)');
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+  });
+
+  it('never prints the comply claim when artifacts were skipped, even without findings', () => {
+    const text = formatTextOutput(makeResult({
+      evidenceCompatibility: makeEvidenceReport({
+        status: 'incomplete',
+        scannedArtifacts: 3,
+        skipped: [{ reason: 'artifact_missing_implementation_code', count: 1, sampleArtifactIds: ['art-gap'] }],
+      }),
+    }));
+    expect(text).not.toContain('comply with the PRI-1324 evidence semantics');
+    expect(text).toContain('artifact_missing_implementation_code=1 (sample: art-gap)');
+  });
 });

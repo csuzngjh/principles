@@ -56,12 +56,12 @@ afterEach(() => {
   try { fs.rmSync(tempWorkspaceDir, { recursive: true, force: true }); } catch { /* Windows */ }
 });
 
-async function seedActiveRule(artifactId: string, ruleId: string, implementationCode: string): Promise<void> {
+async function seedActiveRule(artifactId: string, ruleId: string, implementationCode: string, contentExtras: Record<string, unknown> = {}): Promise<void> {
   const now = new Date().toISOString();
   conn.getDb().prepare(`
     INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
     VALUES (?, 'rule', ?, ?, ?, '[]', 'validated', ?, ?, ?)
-  `).run(artifactId, `task-${artifactId}`, `principle-${ruleId}`, ruleId, JSON.stringify({ ruleId, implementationCode }), now, now);
+  `).run(artifactId, `task-${artifactId}`, `principle-${ruleId}`, ruleId, JSON.stringify({ ruleId, implementationCode, ...contentExtras }), now, now);
   await new SqliteActivationStateStore(conn).recordActivation({
     activationId: `act-${artifactId}`,
     idempotencyKey: `${artifactId}::code_tool_hook`,
@@ -99,7 +99,7 @@ function capturedStdout(): string {
 
 describe('pd runtime compatibility-scan', () => {
   it('SCAN-01: clean current-contract rule exits 0 with status clean', async () => {
-    await seedActiveRule('art-clean', 'rule-clean', CLEAN_CODE);
+    await seedActiveRule('art-clean', 'rule-clean', CLEAN_CODE, { requiresContextVersion: 2 });
     await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
     expect(process.exitCode).toBeUndefined();
     const parsed = JSON.parse(capturedStdout()) as Record<string, unknown>;
@@ -140,7 +140,7 @@ describe('pd runtime compatibility-scan', () => {
   });
 
   it('SCAN-04: --json stdout is exactly one parseable JSON object (cli-1)', async () => {
-    await seedActiveRule('art-clean2', 'rule-clean2', CLEAN_CODE);
+    await seedActiveRule('art-clean2', 'rule-clean2', CLEAN_CODE, { requiresContextVersion: 2 });
     await handleRuntimeCompatibilityScan({ workspace: tempWorkspaceDir, json: true });
     const out = capturedStdout().trim();
     expect(out.startsWith('{')).toBe(true);

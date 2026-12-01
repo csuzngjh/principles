@@ -75,7 +75,8 @@ import { extractExecutionConditions, extractIntentContract, type IntentContractV
 // PRI-426: single-round adversarial sandbox replay in succeedTask.
 import { evaluateRefinerRuleHostGate, type RefinerRuleHostGateDeps } from './refiner-rulehost-gate.js';
 import { attributionFromLayer, partitionV2OutOfScopeFailures, resolveRequiresContextVersionFromArtifact } from './rule-reliability-validation.js';
-import { adversarialCasesToGoldenTrace } from './adversarial-case.js';
+import { adversarialCasesToGoldenTrace, systemAdversarialCasesToGoldenTrace } from './adversarial-case.js';
+import type { SystemAdversarialCase } from './adversarial-case.js';
 import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
 import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
 // PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
@@ -3199,7 +3200,14 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // PRI-634 R1: V1-shaped outputs carry no adversarialCases — the merged
     // set below then relies entirely on the auto-generated v2 cases.
     const llmCases = isEvaluatorOutputV2(output) ? (output.adversarialCases ?? []) : [];
-    const v2Cases = verification.required.length > 0 ? [] : this.generateV2CasesFromArtificer(affectedTools, positiveCases, taskId, runId);
+    // PRI-1326 remediation: the target-evidence matrix must NOT be skipped
+    // wholesale when declaration-required facts exist. Required facts change
+    // which Owner/system cases establish replay eligibility (positiveCases
+    // above already reflects that), but the evidence-semantics matrix is
+    // orthogonal evidence verification and integrates with whatever positive
+    // baseline the verification derivation produced. The existing designGate
+    // filtering below still governs which MODEL-authored cases may join.
+    const v2Cases = this.generateV2CasesFromArtificer(affectedTools, positiveCases, taskId, runId);
     if (!Array.isArray(v2Cases)) {
       this.emitEvent('v2_adversarial_cases_skipped', taskId, { runId, ...v2Cases });
       this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Cases });
@@ -3221,13 +3229,27 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       rationale: 'System-restored Owner-labelled negative behavior example; expected decision comes from the validated BehaviorExamplePack.',
       ...(ownerCase.ruleContext !== undefined ? { ruleContext: ownerCase.ruleContext } : {}),
     }));
-    const mergedAdversarialCases: AdversarialCase[] = [
+    // PRI-1326 trust boundary: the merge is split into a SYSTEM batch and a
+    // MODEL batch. The system batch carries cases generated inside this
+    // runner (Owner-restored negatives, design-gate counterfactuals, the
+    // target-evidence matrix, the host-alias parity case) and is converted
+    // through the TRUSTED channel that honors the reserved
+    // actionTargetEvidence override. The model batch (LLM-authored
+    // adversarialCases, already validated by DefaultEvaluatorValidator) is
+    // converted through the STRICT channel — defense in depth: even if a
+    // future caller bypassed output validation, a model-authored case can
+    // never reach the sandbox carrying a provenance override or undeclared
+    // keys. The batches are contiguous in the merged ordering, so strict
+    // concatenation after per-batch conversion preserves the exact legacy
+    // case order.
+    const systemCases: SystemAdversarialCase[] = [
       ...ownerNegativeAdversarial,
       ...verification.counterfactuals.filter((entry) => !positiveCases.some((positive) => positive.caseId === entry.caseId)),
       ...v2Cases,
       ...(hostAliasCase !== null ? [hostAliasCase] : []),
-      ...llmCases.filter((entry) => verification.required.length === 0 || entry.ruleContext?.facts.designGate !== undefined),
     ];
+    const modelCases: AdversarialCase[] = llmCases.filter((entry) => verification.required.length === 0 || entry.ruleContext?.facts.designGate !== undefined);
+    const mergedAdversarialCases: SystemAdversarialCase[] = [...systemCases, ...modelCases];
 
     // (4) No adversarial cases (neither v2-generated nor LLM-supplied) →
     // nothing to replay. codeReview may still be present (passive review only).
@@ -3268,17 +3290,40 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       if (current !== undefined) seenCaseIds.add(current.caseId);
     }
 
-    // (5) Convert the merged adversarial cases to an all-negative GoldenTrace.
-    const conversion = adversarialCasesToGoldenTrace(mergedAdversarialCases);
-    if (!conversion.ok) {
+    // (5) Convert the merged adversarial cases to an all-negative GoldenTrace,
+    // per trust channel (see the boundary note above). Empty batches skip
+    // conversion — both converters require at least one case.
+    const systemBatch = mergedAdversarialCases.slice(0, systemCases.length);
+    const modelBatch = mergedAdversarialCases.slice(systemCases.length);
+    const convertBatch = (
+      batch: readonly SystemAdversarialCase[],
+      converter: typeof adversarialCasesToGoldenTrace,
+    ): { readonly ok: true; readonly cases: GoldenTrace['cases'] } | { readonly ok: false; readonly reason: string } => {
+      if (batch.length === 0) return { ok: true, cases: [] };
+      const result = converter(batch);
+      return result.ok ? { ok: true, cases: result.trace.cases } : { ok: false, reason: result.reason };
+    };
+    const systemConversion = convertBatch(systemBatch, systemAdversarialCasesToGoldenTrace);
+    if (!systemConversion.ok) {
+      // System-generated cases failing conversion is an internal contract
+      // drift — degrade loud with the system channel named in the reason.
+      this.emitEvent('adversarial_replay_skipped', taskId, {
+        runId,
+        reason: `system_adversarial_conversion_failed: ${systemConversion.reason}`,
+        nextAction: 'verify_system_case_generator_contract_alignment',
+      });
+      return { updatedOutput: null, skipReason: `system_adversarial_conversion_failed: ${systemConversion.reason}` };
+    }
+    const modelConversion = convertBatch(modelBatch, adversarialCasesToGoldenTrace);
+    if (!modelConversion.ok) {
       // Validator already accepted adversarialCases, so a conversion failure
       // here is a contract drift between validator and converter. Degrade loud.
       this.emitEvent('adversarial_replay_skipped', taskId, {
         runId,
-        reason: `adversarial_conversion_failed: ${conversion.reason}`,
+        reason: `adversarial_conversion_failed: ${modelConversion.reason}`,
         nextAction: 'verify_adversarial_case_validator_alignment',
       });
-      return { updatedOutput: null, skipReason: `adversarial_conversion_failed: ${conversion.reason}` };
+      return { updatedOutput: null, skipReason: `adversarial_conversion_failed: ${modelConversion.reason}` };
     }
 
     const mergedTrace: GoldenTrace = {
@@ -3286,7 +3331,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       sourceArtifactId: context.sourceArtificerArtifactId ?? undefined,
       version: 1,
       createdAt: new Date().toISOString(),
-      cases: [...positiveCases, ...conversion.trace.cases],
+      cases: [...positiveCases, ...systemConversion.cases, ...modelConversion.cases],
     };
 
     // PRI-634 PR-A (SPEC §16/§17): merged REAL trace case IDs must be unique
@@ -3595,7 +3640,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     positiveCases: readonly GoldenTraceCase[],
     taskId: string,
     runId: string,
-  ): AdversarialCase[] | {
+  ): SystemAdversarialCase[] | {
     readonly reason: 'no_write_kind_positive_case_for_v2_adversarial_cases' | 'paired_positive_case_has_no_path_param';
     readonly nextAction: string;
   } {

@@ -57,14 +57,26 @@ function appendEvidenceSection(lines: string[], evidence: EvidenceCompatibilityR
     if (evidence.remediation) lines.push(evidence.remediation);
   } else if (evidence.status === 'incomplete') {
     lines.push('Evidence classification is INCOMPLETE: some validated artifacts could not be read, so their compatibility is unverified.');
+  } else if (evidence.scannedArtifacts === 0 && parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed') {
+    lines.push('No validated rule artifacts were found to classify.');
+  } else if (parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed' && evidence.skipped.length === 0) {
+    // The comply claim requires EVERY artifact classified: skipped entries
+    // (unverified artifacts) forbid it even when no finding exists.
+    lines.push('All validated rule artifacts comply with the PRI-1324 evidence semantics.');
+  }
+  // PRI-1326-R2: the unverified population renders INDEPENDENTLY of findings.
+  // Before this fix the if/else-if chain above only printed skipped entries
+  // when findings were empty, so a mixed scan (evidence_incompatible + skipped)
+  // hid whole artifacts the operator never saw classified — silently reading
+  // as if every artifact had been checked (ERR-182 disagreeing-combination).
+  if (evidence.skipped.length > 0) {
+    if (evidence.findings.length > 0) {
+      lines.push('Additionally, some validated artifacts could NOT be evidence-classified, so their compatibility is unverified:');
+    }
     for (const entry of evidence.skipped) {
       const sample = entry.sampleArtifactIds.length > 0 ? ` (sample: ${entry.sampleArtifactIds.join(', ')})` : '';
       lines.push(`  ${entry.reason}=${entry.count}${sample}`);
     }
-  } else if (evidence.scannedArtifacts === 0 && parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed') {
-    lines.push('No validated rule artifacts were found to classify.');
-  } else if (parentStatus !== 'no_state_db' && parentStatus !== 'scan_failed') {
-    lines.push('All validated rule artifacts comply with the PRI-1324 evidence semantics.');
   }
   if (evidence.nextAction) lines.push(`evidence nextAction: ${evidence.nextAction}`);
   if (evidence.reason) lines.push(`evidence reason: ${evidence.reason}`);

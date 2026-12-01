@@ -99,7 +99,7 @@
 
 ### P0-6 Read model + operator output — MODIFY read model + `runtime-compatibility-scan.ts`
 
-- CLI text output gains an Evidence compatibility section (findings + incomplete accounting); `--json` payload carries the new block unchanged (cli-1). Exit code: `evidence_incompatible` (active dimension) behaves like `legacy_dependency` (exit 1) — a compatibility scanner that finds incompatibility must not exit 0. `incomplete` stays exit 0 + loud warning (unchanged contract).
+- CLI text output gains an Evidence compatibility section (findings + incomplete accounting); `--json` payload carries the new block unchanged (cli-1). Exit code — CORRECTED during implementation (R2 documentation sync; the original plan text claimed `evidence_incompatible` would exit 1 like `legacy_dependency`): the exit contract is UNCHANGED. Exit 1 stays scoped to `legacy_dependency` + `scan_failed` because this command is the installer's upgrade preflight — its exit code answers "would replacing the runtime break the rules that execute today?". Retired-symbol rules break on upgrade; evidence-incompatible artifacts do not (currently-active ones keep executing exactly as before — enforcement is the activation gate's fail-closed refusal at (re)activation/promotion time, and the runtime execution backstop is follow-up scope). The installer preflight taxonomy (`create-principles-disciple/src/installer.ts`) mirrors this: refusal only for legacy_dependency/scan_failed/scan_unavailable. So `evidence_incompatible` is loud audit visibility in text + JSON output, never an exit-code gate; `incomplete` stays exit 0 + loud warning (unchanged contract).
 
 ### P0-7 Fixture separation — docs/labels only
 

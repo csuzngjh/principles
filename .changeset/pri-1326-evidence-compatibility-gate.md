@@ -1,7 +1,6 @@
 ---
 "@principles/core": patch
 "@principles/pd-cli": patch
-"@principles/pd-console": patch
 "principles-disciple": patch
 "create-principles-disciple": patch
 ---

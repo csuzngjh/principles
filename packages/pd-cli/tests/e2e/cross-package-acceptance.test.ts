@@ -202,8 +202,9 @@ function artificerV2(taskId: string, priorId?: string): unknown {
     taskId, sourceScribeArtifactId: requireLineage(priorId, 'sourceScribeArtifactId'),
     requiresContextVersion: 2,
     evidenceRefs: ['pain://xpkg-1'],
-    implementationPlan: { summary: 'Block /etc writes', targetSurface: 'rule-host', changes: ['matcher'], tests: ['unit'], rolloutNotes: ['shadow'], confidence: 0.85 },
-    implementationCode: 'function evaluate(input, helpers) { const p = String(input?.action?.paramsSummary?.path ?? input?.action?.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "system path" }; const ctx = input?.context; if (ctx && ctx.facts && ctx.facts.priorReadOfTarget === "no") { return { decision: "block", matched: true, reason: "no prior read" }; } return { decision: "allow", matched: false, reason: "ok" }; }',
+    // PRI-439/PRI-1326: implementationPlan is a removed v1 field; strict
+    // model-output closure must not see it on the v2 artificer contract.
+    implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; const p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "system path" }; const ctx = input?.context; if (ctx && ctx.facts && ctx.facts.priorReadOfTarget === "no") { return { decision: "block", matched: true, reason: "no prior read" }; } return { decision: "allow", matched: false, reason: "ok" }; }',
     implementationSummary: 'Block system path writes',
     goldenTraceCases: [
       { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/f.txt' }, expectedDecision: 'allow', ruleContext: XPKG_RULE_CONTEXT },
@@ -345,7 +346,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     // Store the revised artifact
     const revisedContentJson = JSON.stringify({
       ...JSON.parse(originalArtifact!.contentJson),
-      implementationCode: 'function evaluate(input, helpers) { const p = String(input?.action?.paramsSummary?.path ?? input?.action?.normalizedPath ?? ""); return (p.startsWith("/etc") || p.startsWith("/boot")) ? { decision: "block", matched: true, reason: "system path blocked (revised)" } : { decision: "allow", matched: false, reason: "ok" }; }',
+      implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; const p = String(input.action.normalizedPath ?? ""); return (p.startsWith("/etc") || p.startsWith("/boot")) ? { decision: "block", matched: true, reason: "system path blocked (revised)" } : { decision: "allow", matched: false, reason: "ok" }; }',
       revisionNote: 'Owner expanded coverage to include /boot path',
     });
     await artifactStore.upsertArtifact({
@@ -475,7 +476,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     // PRI-780: production RuleHostInput always carries context (flag on) —
     // the v2 activation only loads when context.version === 2.
     const makeRuleHostInput = (targetPath: string): RuleHostInput => ({
-      action: { toolName: 'write_file', normalizedPath: targetPath, paramsSummary: { path: targetPath } },
+      action: { toolName: 'write_file', normalizedPath: targetPath, targetEvidence: 'structured_path', paramsSummary: { path: targetPath } },
       workspace: { isRiskPath: targetPath.startsWith('/etc') },
       session: { currentGfi: 0 },
       evolution: { epTier: 0 },

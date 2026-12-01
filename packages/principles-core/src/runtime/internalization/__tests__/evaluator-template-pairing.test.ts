@@ -24,7 +24,7 @@ const HOST: ArtificerHostSemanticContext = {
 const registryBuild = buildToolSemanticRegistry(HOST.tools);
 if (!registryBuild.ok) throw new Error('pairing registry must build');
 const {registry} = registryBuild;
-const RULE = 'function evaluate(input) { if (input.action.normalizedPath === "/etc/passwd") return { decision: "block", matched: true, reason: "risk" }; if (input.action.canonicalKind === "write" && input.context && input.context.history.status === "available" && !input.context.history.truncated && input.context.facts.priorReadOfTarget === "no") return { decision: "block", matched: true, reason: "read first" }; return { decision: "allow", matched: false, reason: "safe" }; }';
+const RULE = 'function evaluate(input) { if (input.action.targetEvidence === "structured_path" && input.action.normalizedPath === "/etc/passwd") return { decision: "block", matched: true, reason: "risk" }; if (input.action.canonicalKind === "write" && input.context && input.context.history.status === "available" && !input.context.history.truncated && input.context.facts.priorReadOfTarget === "no") return { decision: "block", matched: true, reason: "read first" }; return { decision: "allow", matched: false, reason: "safe" }; }';
 let workspaceDir: string;
 let state: RuntimeStateManager;
 let artifactConnection: SqliteConnection;
@@ -67,11 +67,12 @@ async function run(options: {
   const __lease1 = await state.acquireLeaseDetailed({ taskId: ARTIFICER, owner: 'pairing', runtimeKind: 'test-double' });
   await state.markTaskSucceeded(ARTIFICER, undefined, { taskId: ARTIFICER, owner: 'pairing', leaseGeneration: __lease1.leaseGeneration }, __lease1.runId);
   const store = new SqlitePIArtifactStore(artifactConnection);
+  const goldenTraceCases = options.ownerCases ?? [{ caseId: 'negative-risk', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' }, ...options.positives];
   await store.upsertArtifact({ artifactId: ARTIFACT, artifactKind: 'principle', sourceTaskId: ARTIFICER,
     lineageArtifactIds: [], validationStatus: 'validated', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     contentJson: JSON.stringify({ implementationCode: options.implementationCode ?? RULE, affectedTools: [options.affectedTool ?? 'edit_file'],
-      ...(options.ownerCases ? { requiresContextVersion: 2, ownerGoldenTraceCases: options.ownerCases } : {}),
-      goldenTraceCases: options.ownerCases ?? [{ caseId: 'negative-risk', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' }, ...options.positives] }),
+      requiresContextVersion: 2, evidenceRefs: ['pain://pairing'], ownerGoldenTraceCases: goldenTraceCases,
+      goldenTraceCases }),
   });
   const decision = options.decision ?? 'approved';
   const payload = {

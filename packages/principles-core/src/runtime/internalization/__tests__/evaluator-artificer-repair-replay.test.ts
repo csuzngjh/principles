@@ -64,11 +64,14 @@ const BAD_RULE_CODE = `function evaluate(input, helpers) {
 }`;
 
 /** Round-2 RuleCode: risk-path dominance + read-before-write via context facts.
- * Reads params via guarded key access — the exact pattern the repaired
- * prompt contract teaches (contrast with the BAD code's string-method call). */
+ * Uses proven structured target evidence before normalizedPath — the
+ * evidence-compatible repair shape (contrast with the BAD code's string-method call). */
 const GOOD_RULE_CODE = `function evaluate(input, helpers) {
-  var rawPath = input.action.paramsSummary.path;
-  var p = (typeof rawPath === 'string') ? rawPath : (input.action.normalizedPath || '');
+  var currentEvidence = input.action.targetEvidence || 'unproven';
+  if (currentEvidence !== 'structured_path') {
+    return { decision: 'allow', matched: false, reason: 'target attribution unproven' };
+  }
+  var p = input.action.normalizedPath || '';
   if (p.indexOf('/etc/') === 0 || p === '/etc/passwd') {
     return { decision: 'block', matched: true, reason: 'risk path dominates prior context' };
   }

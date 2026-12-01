@@ -1623,6 +1623,7 @@
       "compatibilityNeedsAttention": "规则兼容性需要核对，可查看页面底部的运行检查。",
       "evidenceCompatNeedsAttention": "存在证据语义不兼容项：部分已验证规则在重新生成或停用前无法（重新）激活。",
       "evidenceCompatIncomplete": "证据分类不完整：部分已验证工件无法读取，其兼容性未经验证。",
+      "evidenceCompatUnverified": "未能分类的工件：{{count}} 个（兼容性未经验证）。",
       "sectionActive": "已激活原则",
       "sectionInactive": "未激活原则",
       "sectionNeverActivated": "已批准但从未激活",

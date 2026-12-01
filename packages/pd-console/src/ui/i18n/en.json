@@ -1623,6 +1623,7 @@
       "compatibilityNeedsAttention": "Rule compatibility needs attention. See Runtime checks below.",
       "evidenceCompatNeedsAttention": "Evidence-semantics findings exist: some validated rules cannot be (re)activated until regenerated or deactivated.",
       "evidenceCompatIncomplete": "Evidence classification is incomplete: some validated artifacts could not be read, so their compatibility is unverified.",
+      "evidenceCompatUnverified": "Artifacts not classified: {{count}} (compatibility unverified).",
       "sectionActive": "Active Principles",
       "sectionInactive": "Inactive Principles",
       "sectionNeverActivated": "Approved but Never Activated",

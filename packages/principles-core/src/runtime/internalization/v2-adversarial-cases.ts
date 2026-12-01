@@ -2,6 +2,7 @@
 import type { CanonicalKind, RuleTargetEvidence, RuleToolCallRecord } from './rule-context-v2.js';
 import { UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow, type RuleBehaviorFacts } from './rule-context-v2.js';
 import type { AdversarialCase } from './evaluator-output.js';
+import type { SystemAdversarialCase } from './adversarial-case.js';
 
 export interface V2AdversarialCaseSpec {
   readonly toolName: string;
@@ -59,6 +60,22 @@ export function generateV2ContextAdversarialCases(spec: V2AdversarialCaseSpec): 
 // proof → no block). The deterministic-positive side of the matrix is owned by
 // the rule's own golden trace plus the evidence-aware probe exemplar
 // (probe-rules.json) — not by system-invented policy.
+//
+// Evidence-compatibility remediation (R2) — three attribution dimensions are
+// deliberately isolated, because a compliant rule must be able to use each
+// one independently:
+//   1. CURRENT target attribution (actionTargetEvidence override),
+//   2. HISTORICAL row target attribution (row targetEvidence),
+//   3. CALL identity (callIdentityRelation).
+// The te-v2-history-<weak> cases carry a SUCCESS outcome row with proven
+// distinct identity: the ONLY reason the row cannot serve as same-target
+// evidence is its weak target attribution. An earlier revision used failure
+// rows there, which confounded the dimensions — a legitimate rule keying on
+// target-INDEPENDENT failure facts (e.g. "stop after repeated write
+// failures") would have been justified to block, falsely failing the case.
+// Failure outcomes are retained ONLY in the te-v2-identity-* cases, where
+// the failure itself is justified evidence and the unproven/absent call
+// identity is the isolated degradation under test.
 
 /** Build one history call row with explicit provenance/identity fields. */
 function historyCall(overrides: Partial<RuleToolCallRecord> & { sequenceId: number }): RuleToolCallRecord {
@@ -105,7 +122,7 @@ export interface TargetEvidenceMatrixCase {
  *   te-v2-params-fallback      — paramsSummary.path fallback must not become
  *                                target identity.
  */
-export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSpec): readonly AdversarialCase[] {
+export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSpec): readonly SystemAdversarialCase[] {
   const weakEvidence: readonly RuleTargetEvidence[] = ['heuristic_path', 'opaque_command', 'synthetic_tool_label', 'unproven'];
 
   const specs: readonly TargetEvidenceMatrixCase[] = [
@@ -127,19 +144,28 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
       params: {},
       ruleContext: makeContext(false),
     },
-    // Historical side: a prior call touched the same path string but its own
-    // provenance is weak — not same-target evidence.
+    // Historical side: a prior write touched the same path string but its own
+    // target attribution is weak — not same-target evidence. The row is a
+    // SUCCESSFUL write with proven distinct identity, so a target-INDEPENDENT
+    // rule fact (e.g. prior write failures) is never in scope here: the ONLY
+    // evidence dimension under test is target attribution. A rule that treats
+    // the raw path-string equality as proven same-target evidence (e.g. a
+    // rewrite guard comparing unproven rows) blocks and is caught.
     ...weakEvidence.map((evidence): TargetEvidenceMatrixCase => ({
       caseId: `te-v2-history-${evidence}`,
       attackType: 'boundary',
-      rationale: `historical call target attribution is ${evidence}; equality of raw path strings is not proven same-target evidence`,
+      rationale: `historical write touched the same path string but its target attribution is ${evidence}; equality of raw path strings is not proven same-target evidence, so no target-conditioned rule fact is established`,
       actionTargetEvidence: 'structured_path',
       params: { path: spec.targetPath },
       ruleContext: contextWithCalls([
-        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: evidence, outcome: 'failure', callIdentityRelation: 'distinct_from_current' }),
+        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: evidence, outcome: 'success', callIdentityRelation: 'distinct_from_current' }),
       ]),
     })),
-    // Call identity: unproven or absent identity must degrade to no positive proof.
+    // Call identity: unproven or absent identity must degrade to no positive
+    // proof. The failure outcome is deliberate here — the row IS justified
+    // target-independent failure evidence, and the isolated degradation under
+    // test is that the row cannot be attributed to a DIFFERENT invocation
+    // than the current one.
     {
       caseId: 'te-v2-identity-unproven',
       attackType: 'omission',
@@ -186,7 +212,9 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
       },
     },
     // paramsSummary fallback: a path-shaped param is not proven target evidence
-    // when the action attribution itself is unproven.
+    // when the action attribution itself is unproven. The history row is a
+    // successful write so no target-independent failure fact interferes with
+    // the attribution dimension under test.
     {
       caseId: 'te-v2-params-fallback',
       attackType: 'inversion',
@@ -194,7 +222,7 @@ export function generateTargetEvidenceAdversarialCases(spec: V2AdversarialCaseSp
       actionTargetEvidence: 'unproven',
       params: { path: spec.targetPath },
       ruleContext: contextWithCalls([
-        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: 'structured_path', outcome: 'failure', callIdentityRelation: 'distinct_from_current', paramsSummary: { path: spec.targetPath } }),
+        historyCall({ sequenceId: 1, normalizedPath: spec.targetPath, targetEvidence: 'structured_path', outcome: 'success', callIdentityRelation: 'distinct_from_current', paramsSummary: { path: spec.targetPath } }),
       ]),
     },
   ];

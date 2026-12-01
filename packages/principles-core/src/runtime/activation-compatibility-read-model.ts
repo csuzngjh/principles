@@ -202,7 +202,7 @@ function scanEvidenceCompatibility(db: ReturnType<SqliteConnection['getDb']>): E
           continue;
         }
         const {implementationCode} = content;
-        if (typeof implementationCode !== 'string' || implementationCode.length === 0) {
+        if (typeof implementationCode !== 'string' || implementationCode.trim().length === 0) {
           recordSkip('artifact_missing_implementation_code', artifactId);
           continue;
         }
@@ -335,7 +335,7 @@ export class ActivationCompatibilityReadModel {
             continue;
           }
           const {implementationCode} = content;
-          if (typeof implementationCode !== 'string' || implementationCode.length === 0) {
+          if (typeof implementationCode !== 'string' || implementationCode.trim().length === 0) {
             recordSkip('missing_implementation_code', row);
             continue;
           }

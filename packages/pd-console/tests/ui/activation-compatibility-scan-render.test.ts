@@ -21,6 +21,9 @@ const { mockFetchCompatibilityScan, tStub, i18nStub } = vi.hoisted(() => {
     'pages.activation.compatibilityScanUnscannableTitle': 'Unscannable active rules (compatibility unverified):',
     'pages.activation.compatibilityScanEmpty': 'No unscannable rows were found.',
     'pages.activation.compatibilityScanUnavailable': 'Rule compatibility scan unavailable: {{reason}}',
+    'pages.activation.evidenceCompatNeedsAttention': 'Evidence-semantics findings exist: some validated rules cannot be (re)activated until regenerated or deactivated.',
+    'pages.activation.evidenceCompatIncomplete': 'Evidence classification is incomplete: some validated artifacts could not be read, so their compatibility is unverified.',
+    'pages.activation.evidenceCompatUnverified': 'Artifacts not classified: {{count}} (compatibility unverified).',
   };
   const t = (key: string, options?: Record<string, unknown>) => {
     const template = translations[key] ?? (options?.['defaultValue'] as string | undefined) ?? key;
@@ -115,5 +118,115 @@ describe('ActivationPage — rule compatibility scan block (5B-F)', () => {
     renderPage();
     const degraded = await screen.findByTestId('compatibility-scan-degraded');
     expect(degraded.textContent).toContain('compatibility_scan_failed');
+  });
+});
+
+// PRI-1326-R2 / ERR-182 disagreeing combination: the unverified population
+// must reach the screen whenever unverifiedCount > 0 — including the mixed
+// evidence_incompatible scan, where the findings headline previously
+// swallowed it. A mixed scan must never read as fully classified.
+describe('ActivationPage — evidence compatibility attention block (PRI-1326-R2)', () => {
+  it('shows defect-class counts AND the unverified count for a mixed evidence_incompatible + unverified scan', async () => {
+    mockFetchCompatibilityScan.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'clean',
+        scannedActivations: 2,
+        unscannable: [],
+        findingsTotal: 0,
+        evidence: {
+          status: 'evidence_incompatible',
+          scannedArtifacts: 4,
+          findingsTotal: 2,
+          byClass: { raw_normalized_path_comparison: 1, call_identity_unverified: 1 },
+          activeArtifactIds: ['art-live'],
+          unverifiedCount: 3,
+          nextAction: 'Regenerate or migrate the listed rules, or deactivate them.',
+        },
+      },
+    });
+    renderPage();
+    const block = await screen.findByTestId('evidence-compat-attention');
+    expect(block.textContent).toContain('Evidence-semantics findings exist');
+    expect(block.textContent).toContain('raw_normalized_path_comparison=1');
+    expect(block.textContent).toContain('call_identity_unverified=1');
+    const unverified = screen.getByTestId('evidence-compat-unverified');
+    expect(unverified.textContent).toContain('Artifacts not classified: 3');
+    expect(block.textContent).toContain('Regenerate or migrate the listed rules');
+  });
+
+  it('shows the unverified count for an incomplete evidence scan (no findings)', async () => {
+    mockFetchCompatibilityScan.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'clean',
+        scannedActivations: 2,
+        unscannable: [],
+        findingsTotal: 0,
+        evidence: {
+          status: 'incomplete',
+          scannedArtifacts: 1,
+          findingsTotal: 0,
+          byClass: {},
+          activeArtifactIds: [],
+          unverifiedCount: 2,
+          nextAction: 'Repair the unreadable rows or re-validate the artifacts, then rescan.',
+        },
+      },
+    });
+    renderPage();
+    const block = await screen.findByTestId('evidence-compat-attention');
+    expect(block.textContent).toContain('Evidence classification is incomplete');
+    expect(screen.getByTestId('evidence-compat-unverified').textContent).toContain('Artifacts not classified: 2');
+    // No defect-class line without findings — nothing fabricated.
+    expect(block.textContent).not.toContain('raw_normalized_path_comparison');
+  });
+
+  it('renders no attention block for a genuinely clean evidence scan (unverifiedCount 0)', async () => {
+    mockFetchCompatibilityScan.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'clean',
+        scannedActivations: 2,
+        unscannable: [],
+        findingsTotal: 0,
+        evidence: {
+          status: 'clean',
+          scannedArtifacts: 5,
+          findingsTotal: 0,
+          byClass: {},
+          activeArtifactIds: [],
+          unverifiedCount: 0,
+        },
+      },
+    });
+    renderPage();
+    await screen.findByTestId('compatibility-scan');
+    expect(screen.queryByTestId('evidence-compat-attention')).toBeNull();
+    expect(screen.queryByTestId('evidence-compat-unverified')).toBeNull();
+  });
+
+  it('an evidence_incompatible scan without unverified artifacts shows no fabricated unverified line', async () => {
+    mockFetchCompatibilityScan.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'clean',
+        scannedActivations: 2,
+        unscannable: [],
+        findingsTotal: 0,
+        evidence: {
+          status: 'evidence_incompatible',
+          scannedArtifacts: 3,
+          findingsTotal: 1,
+          byClass: { hidden_context_read: 1 },
+          activeArtifactIds: [],
+          unverifiedCount: 0,
+        },
+      },
+    });
+    renderPage();
+    const block = await screen.findByTestId('evidence-compat-attention');
+    expect(block.textContent).toContain('hidden_context_read=1');
+    expect(screen.queryByTestId('evidence-compat-unverified')).toBeNull();
   });
 });

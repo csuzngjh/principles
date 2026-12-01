@@ -249,12 +249,12 @@ describe('Story A\' pure helpers', () => {
   });
 
   describe('createDemoSandboxEvaluate', () => {
-    const code = 'function evaluate(input, helpers) { var p = String(input.action.normalizedPath ?? input.action.paramsSummary.path ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "blocked" }; return { decision: "allow", matched: false, reason: "ok" }; }';
+    const code = 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; var p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "blocked" }; return { decision: "allow", matched: false, reason: "ok" }; }';
 
-    it('maps block path to block decision', () => {
+    it('maps a proven block path to block decision', () => {
       const fn = createDemoSandboxEvaluate(code);
       const input = {
-        action: { toolName: 'write_file', normalizedPath: null, paramsSummary: { path: '/etc/passwd', content: 'bad' } },
+        action: { toolName: 'write_file', normalizedPath: '/etc/passwd', targetEvidence: 'structured_path', paramsSummary: { path: '/etc/passwd', content: 'bad' } },
         workspace: { isRiskPath: false },
         session: { sessionId: 'demo' },
         evolution: { epTier: 0 },
@@ -265,10 +265,10 @@ describe('Story A\' pure helpers', () => {
       expect(result.matched).toBe(true);
     });
 
-    it('maps safe path to allow decision', () => {
+    it('maps a proven safe path to allow decision', () => {
       const fn = createDemoSandboxEvaluate(code);
       const input = {
-        action: { toolName: 'write_file', normalizedPath: null, paramsSummary: { path: '/project/src/config.json', content: '{}' } },
+        action: { toolName: 'write_file', normalizedPath: '/project/src/config.json', targetEvidence: 'structured_path', paramsSummary: { path: '/project/src/config.json', content: '{}' } },
         workspace: { isRiskPath: false },
         session: { sessionId: 'demo' },
         evolution: { epTier: 0 },
@@ -279,10 +279,10 @@ describe('Story A\' pure helpers', () => {
       expect(result.matched).toBe(false);
     });
 
-    it('blocks via normalizedPath even when paramsSummary.path is a traversal', () => {
+    it('blocks via proven normalizedPath even when paramsSummary.path is a traversal', () => {
       const fn = createDemoSandboxEvaluate(code);
       const input = {
-        action: { toolName: 'write_file', normalizedPath: '/etc/passwd', paramsSummary: { path: '/project/../../etc/passwd', content: 'bad' } },
+        action: { toolName: 'write_file', normalizedPath: '/etc/passwd', targetEvidence: 'structured_path', paramsSummary: { path: '/project/../../etc/passwd', content: 'bad' } },
         workspace: { isRiskPath: false },
         session: { sessionId: 'demo' },
         evolution: { epTier: 0 },
@@ -291,6 +291,21 @@ describe('Story A\' pure helpers', () => {
       const result = fn(input, {} as RuleHostHelpers);
       expect(result.decision).toBe('block');
       expect(result.matched).toBe(true);
+    });
+
+    it('does not treat paramsSummary.path as target proof when attribution is unproven', () => {
+      const fn = createDemoSandboxEvaluate(code);
+      const input = {
+        action: { toolName: 'write_file', normalizedPath: '/etc/passwd', targetEvidence: 'unproven', paramsSummary: { path: '/etc/passwd', content: 'bad' } },
+        workspace: { isRiskPath: false },
+        session: { sessionId: 'demo' },
+        evolution: { epTier: 0 },
+        derived: { estimatedLineChanges: 0, bashRisk: 'unknown' },
+      } as RuleHostInput;
+      const result = fn(input, {} as RuleHostHelpers);
+      expect(result.decision).toBe('allow');
+      expect(result.matched).toBe(false);
+      expect(result.reason).toBe('target attribution unproven');
     });
 
     it('rejects non-object results via canonical validation (PRI-809: no fabricated demo allow)', () => {

@@ -398,6 +398,25 @@ describe('ActivationCompatibilityReadModel — evidence compatibility (PRI-1326)
     }
   });
 
+  it('treats whitespace-only implementationCode as unclassifiable rather than clean', () => {
+    const ws = createBareWorkspace();
+    try {
+      seedRawContentRule(ws, {
+        artifactId: 'art-ev-blank',
+        activationId: 'act-ev-blank',
+        contentJson: JSON.stringify({ ruleId: 'rule-ev-blank', implementationCode: '  \n\t  ' }),
+      });
+      const result = new ActivationCompatibilityReadModel({ workspaceDir: ws.workspaceDir }).scan();
+      expect(result.evidenceCompatibility.status).toBe('incomplete');
+      expect(result.evidenceCompatibility.scannedArtifacts).toBe(0);
+      expect(result.evidenceCompatibility.skipped).toEqual([
+        { reason: 'artifact_missing_implementation_code', count: 1, sampleArtifactIds: ['art-ev-blank'] },
+      ]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
   it('reports evidence clean with zero scanned artifacts on a fresh workspace (no_state_db)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-compat-ev-empty-'));
     try {

@@ -135,6 +135,43 @@ const MIN_GOLDEN_TRACE_CASES = 2;
  * - positive case must expect 'allow' (golden-trace.ts:116).
  * - expectedDecision ∈ {allow, block, propose_correction}.
  */
+/** Keys a model-authored golden trace case may declare (PRI-1326 fail-closed boundary). */
+const MODEL_GOLDEN_CASE_KEYS: ReadonlySet<string> = new Set([
+  'caseId',
+  'kind',
+  'toolName',
+  'params',
+  'expectedDecision',
+  'expectedProposedParams',
+  'expectedApplicationMode',
+  'ruleContext',
+]);
+
+/**
+ * Keys the model-authored Artificer root output may declare (PRI-1326
+ * fail-closed boundary). Undeclared root keys are rejected so forward-invented
+ * model fields can never ride validation into persisted artifacts.
+ */
+const ARTIFICER_ROOT_KEYS: ReadonlySet<string> = new Set([
+  'taskId',
+  'sourceScribeArtifactId',
+  'implementationCode',
+  'goldenTraceCases',
+  'affectedTools',
+  'implementationSummary',
+  'risks',
+  'sourceTrace',
+  'generatedAt',
+  'requiresContextVersion',
+  'evidenceRefs',
+  // `ownerGoldenTraceCases` is NOT model-authored: ArtificerRunner.fetchAndParseOutput
+  // overwrites it unconditionally with the system-owned pack projection AFTER
+  // fetching the model output and BEFORE validation, so any model-echoed value
+  // never survives to validation. Allowing the key here is therefore safe — it
+  // exists on the validated object only because the system injected it.
+  'ownerGoldenTraceCases',
+]);
+
 function validateGoldenTraceCasesInput(raw: unknown): string[] {
   const errors: string[] = [];
   if (!Array.isArray(raw)) {
@@ -155,6 +192,23 @@ function validateGoldenTraceCasesInput(raw: unknown): string[] {
     if (!isRecord(entry)) {
       errors.push(`${prefix} must be an object`);
       return;
+    }
+    // PRI-1326: fail closed on undeclared keys at the model boundary —
+    // anything not on the declared contract must not ride validation into
+    // the persisted artifact and the replay input.
+    for (const key of Object.keys(entry)) {
+      // actionTargetEvidence is reported by its own specific reserved-field
+      // diagnostic below — not as a generic unknown key.
+      if (!MODEL_GOLDEN_CASE_KEYS.has(key) && key !== 'actionTargetEvidence') {
+        errors.push(`${prefix} carries unknown key "${key}" not declared on the model-authored golden trace case contract`);
+      }
+    }
+    // PRI-1326: the current-action provenance override is a RESERVED
+    // system-replay field. It is rejected outright on model-authored cases
+    // regardless of the value — a model must never inject target evidence
+    // the host did not derive (replaying it would mis-prove the rule).
+    if (Object.hasOwn(entry, 'actionTargetEvidence') && entry.actionTargetEvidence !== undefined) {
+      errors.push(`${prefix}.actionTargetEvidence is reserved for system-generated replay matrix cases and must not appear on model-authored golden trace cases`);
     }
     if (!Object.hasOwn(entry, 'caseId') || typeof entry.caseId !== 'string' || entry.caseId.trim() === '') {
       errors.push(`${prefix}.caseId must be a non-empty string`);
@@ -245,6 +299,16 @@ export class DefaultArtificerValidator implements ArtificerValidator {
     }
 
     const rec = output;
+
+    // ── unknown root keys (PRI-1326 fail-closed boundary) ──
+    // The root output contract is fully owned by PD's prompt; undeclared keys
+    // are rejected so forward-invented model fields cannot ride validation
+    // into persisted artifacts.
+    for (const key of Object.keys(rec)) {
+      if (!ARTIFICER_ROOT_KEYS.has(key)) {
+        errors.push(`output carries unknown root key "${key}" not declared on the artificer output contract`);
+      }
+    }
 
     // ── taskId ──
     if (!Object.hasOwn(rec, 'taskId') || rec.taskId !== taskId) {

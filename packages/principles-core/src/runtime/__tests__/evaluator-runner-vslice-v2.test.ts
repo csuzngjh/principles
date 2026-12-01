@@ -1409,7 +1409,7 @@ describe('PRI-1041 declared fact verification through the real Runner and sandbo
   });
   it.each([
     ['prior-read', `function evaluate(input, helpers) { if (input.action.canonicalKind === 'write' && input.context && input.context.facts.priorReadOfTarget === 'no') return { decision: 'block', matched: true, reason: 'read target before writing' }; return { decision: 'allow', matched: false, reason: 'read or unavailable' }; }`],
-    ['path', `function evaluate(input, helpers) { if (input.action.paramsSummary.path === '/etc/passwd') return { decision: 'block', matched: true, reason: 'explicit forbidden path including reads' }; return { decision: 'allow', matched: false, reason: 'ordinary path' }; }`],
+    ['path', `function evaluate(input, helpers) { if (input.action.targetEvidence !== 'structured_path') return { decision: 'allow', matched: false, reason: 'target attribution unproven' }; if (input.action.normalizedPath === '/etc/passwd') return { decision: 'block', matched: true, reason: 'explicit forbidden path including reads' }; return { decision: 'allow', matched: false, reason: 'ordinary path' }; }`],
   ] as const)('requiredFacts=[] preserves %s family semantics', async (family, code) => {
     const { result } = await runCode(code, { version: 1, requiredFacts: [] }, { family });
     if (!isEvaluatorOutputV2(result.output)) throw new Error('expected runtime replay output');

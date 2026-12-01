@@ -308,7 +308,7 @@ insertPiArtifact.run(
   now, now,
 );
 
-const safeRuleCode = 'function evaluate(input) { const risky = input.action.toolName === "edit_file" && input.action.paramsSummary.path === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }';
+const safeRuleCode = 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }';
 function ownerReviewRuleContent(ruleId: string, principleId: string = PRINCIPLE_IDS.rulecodeOwner) {
   return JSON.stringify({
     principleId,
