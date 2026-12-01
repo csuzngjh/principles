@@ -55,6 +55,14 @@ import type {
 } from '../runner/peer-runner-types.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { validateCandidateIdentityReceipt } from '../principle-tree/rule-candidate-binding.js';
+import {
+  denyAllSourceMaterialAuthorization,
+  type SourceMaterialAuthorizationPort,
+} from '../source-material-authorization.js';
+import {
+  assertArtifactEvidenceAuthorized,
+  collectArtifactEvidenceSourceRefs,
+} from './source-authorization-boundary.js';
 
 // ── Scribe-specific context ──────────────────────────────────────────────────
 
@@ -96,6 +104,11 @@ interface ScribeContext {
    * IntentContract V2 (the server owns the strategic fields).
    */
   readonly strategicAnchoring: boolean;
+  /**
+   * Step 3 (Exp-2): full unbounded set of upstream evidence sourceRefs for
+   * model-boundary authorization re-verification before calling the LLM.
+   */
+  readonly evidenceSourceRefs: readonly string[];
 }
 
 /**
@@ -205,6 +218,12 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
     readonly isAvailable: () => boolean;
     readonly listForCandidate: (candidateId: string) => readonly { readonly id: string }[];
   };
+  /**
+   * Step 3 (Exp-2): model-boundary authorization re-verification port
+   * (PRI-1283 R2). Absent defaults to fail-closed `denyAllSourceMaterialAuthorization`
+   * for consent-governed sourceRefs.
+   */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 // ── ScribeRunner ─────────────────────────────────────────────────────────────
@@ -212,6 +231,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
 export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> {
   private readonly validator: ScribeValidator;
   private readonly ledgerIdentity?: ScribeRunnerDeps['ledgerIdentity'];
+  private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: ScribeRunnerDeps, options: ScribeRunnerOptions) {
     super(deps, options, {
@@ -225,6 +245,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     });
     this.validator = deps.validator;
     this.ledgerIdentity = deps.ledgerIdentity;
+    this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   }
 
   /** Identity absence awaits Owner action and consumes no model attempt. */
@@ -369,6 +390,29 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
             : []),
         ];
 
+        // Step 3 (Exp-2): collect full unbounded diagnosis + dreamer evidence
+        // sourceRefs before any budget cap drops entries, so invokeRuntime can
+        // re-verify consent against every sourceRef that contributed.
+        const rawDiagArtifactId = resolvedFormationContext?.provenance.sourceDiagnosisArtifactId ?? null;
+        let parsedRawDiagnosis: unknown;
+        if (rawDiagArtifactId !== null) {
+          try {
+            const rawDiag = await this.artifactStore.getArtifactById(rawDiagArtifactId);
+            if (rawDiag) {
+              parsedRawDiagnosis = JSON.parse(rawDiag.contentJson);
+            }
+          } catch {
+            parsedRawDiagnosis = undefined;
+          }
+        }
+        const evidenceSourceRefs = collectArtifactEvidenceSourceRefs({
+          diagnosisContent: parsedRawDiagnosis,
+          extraRefs: [
+            ...(resolvedFormationContext?.sourceDiagnosis?.evidence.map((entry) => entry.sourceRef) ?? []),
+            ...(resolvedFormationContext?.dreamerContextRefs ?? []),
+          ],
+        });
+
         // PRI-1047 修复 A: 携带新鲜的上一轮 validator 拒绝（镜像
         // ArtificerRunner 的 priorValidatorErrors 消费模式）。
         const priorValidatorErrors = this.readFreshPriorValidatorErrors(taskId, task);
@@ -381,6 +425,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
           philosopherTaskId: depId,
           channel: piTask?.channel ?? null,
           strategicAnchoring: this.isIntentAnchoringEnabled(),
+          evidenceSourceRefs,
           ...(priorValidatorErrors !== undefined ? { priorValidatorErrors } : {}),
         };
         return this.ledgerIdentity?.resolveForCandidate
@@ -494,6 +539,14 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
   }
 
   async invokeRuntime(taskId: string, context: ScribeContext): Promise<RunHandle> {
+    // Step 3 (Exp-2): model-boundary authorization re-verification before LLM invocation.
+    assertArtifactEvidenceAuthorized({
+      stage: 'scribe',
+      taskId,
+      evidenceSourceRefs: context.evidenceSourceRefs,
+      port: this.sourceMaterialAuthorization,
+    });
+
     const {coreGrounding} = this.resolvedOptions;
 
     let parsedPhilosopherArtifact: unknown;

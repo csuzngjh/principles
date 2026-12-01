@@ -43,6 +43,12 @@ import {
   type SourceMaterialAuthorizationPort,
   type SourceMaterialHostKind,
 } from '../../source-material-authorization.js';
+import {
+  classifyEvidenceVisibility,
+  parseIsoTimestampMs,
+  resolveDecisionBoundaryAt,
+  type EvidenceSourceKind,
+} from '../../internalization/formation-context.js';
 
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
 
@@ -360,6 +366,55 @@ export class SqliteContextAssembler implements ContextAssembler {
       }
     }
 
+    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2):
+    // Deterministically establish `decisionBoundaryAt` (reviewed tool call or
+    // host assistant response timestamp) and tag evidence / conversation entries
+    // by `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
+    const decisionBoundaryAt = resolveDecisionBoundaryAt({
+      persistedDecisionBoundaryAt: dt.decisionBoundaryAt,
+      conversationWindow: conversationEntries,
+      fullTraceTimeline: fullTrace?.timeline
+        .filter((entry): entry is typeof entry & { at: string } => typeof entry.at === 'string' && entry.at.length > 0)
+        .map((entry) => ({ ts: entry.at, kind: entry.kind })),
+      correctionOccurredAt: diagnosisTarget.correctionEvidence?.occurredAt,
+    });
+    if (decisionBoundaryAt !== undefined) {
+      diagnosisTarget.decisionBoundaryAt = decisionBoundaryAt;
+    }
+    if (diagnosisTarget.correctionEvidence !== undefined) {
+      diagnosisTarget.correctionEvidence = {
+        ...diagnosisTarget.correctionEvidence,
+        visibility: 'post_hoc_owner_clarification',
+      };
+    }
+    if (Array.isArray(diagnosisTarget.evidence)) {
+      diagnosisTarget.evidence = diagnosisTarget.evidence.map((entry) => {
+        const visibility = classifyEvidenceVisibility({
+          sourceRef: entry.sourceRef,
+          sourceKind: 'evidence',
+          capturedAt: entry.capturedAt,
+          decisionBoundaryAt,
+        });
+        return visibility !== undefined ? { ...entry, visibility } : entry;
+      });
+    }
+    if (decisionBoundaryAt !== undefined && conversationEntries.length > 0) {
+      conversationEntries = conversationEntries.map((entry) => {
+        const sourceKind: EvidenceSourceKind =
+          entry.role === 'user' ? 'user_turn'
+            : entry.role === 'assistant' ? 'assistant_turn'
+              : entry.role === 'tool' ? 'tool_call'
+                : 'system';
+        const visibility = classifyEvidenceVisibility({
+          sourceRef: `${sourceKind}:${entry.ts}`,
+          sourceKind,
+          capturedAt: entry.ts,
+          decisionBoundaryAt,
+        });
+        return visibility !== undefined ? { ...entry, visibility } : entry;
+      });
+    }
+
     // PRI-1283 R2: sourceRefs mirror the (already filtered) diagnosisTarget
     // evidence — a revoked source's ref must not survive as a payload ref.
     const evidenceSourceRefs = (diagnosisTarget.evidence ?? []).map(e => e.sourceRef);
@@ -597,10 +652,15 @@ export class SqliteContextAssembler implements ContextAssembler {
         typeof (e as Record<string, unknown>).sourceRef === 'string' &&
         typeof (e as Record<string, unknown>).note === 'string'
       )
-      .map((e) => ({
-        sourceRef: e.sourceRef,
-        note: e.note.slice(0, MAX_EVIDENCE_NOTE_CHARS),
-      }))
+      .map((e) => {
+        const rawCapturedAt: unknown = Object.hasOwn(e, 'capturedAt') ? Reflect.get(e, 'capturedAt') : undefined;
+        const capturedAt = parseIsoTimestampMs(rawCapturedAt) !== null ? String(rawCapturedAt).trim() : undefined;
+        return {
+          sourceRef: e.sourceRef,
+          note: e.note.slice(0, MAX_EVIDENCE_NOTE_CHARS),
+          ...(capturedAt !== undefined ? { capturedAt } : {}),
+        };
+      })
       .slice(0, MAX_EVIDENCE_ENTRIES);
   }
 
@@ -707,6 +767,10 @@ export class SqliteContextAssembler implements ContextAssembler {
             hostKind: resolveDiagnosticianHostKind(SqliteContextAssembler.extractStringField(parsed, 'hostKind')),
             provenanceReason: SqliteContextAssembler.extractStringField(parsed, 'provenanceReason'),
             evidence: SqliteContextAssembler.extractEvidence(parsed),
+            decisionBoundaryAt: (() => {
+              const raw = SqliteContextAssembler.extractStringField(parsed, 'decisionBoundaryAt');
+              return parseIsoTimestampMs(raw) !== null ? raw?.trim() : undefined;
+            })(),
             correctionEvidence: SqliteContextAssembler.extractCorrectionEvidence(parsed),
           };
         } else {
@@ -736,6 +800,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       hostKind: extra.hostKind,
       provenanceReason: extra.provenanceReason,
       evidence: extra.evidence,
+      decisionBoundaryAt: extra.decisionBoundaryAt,
       correctionEvidence: extra.correctionEvidence,
       submissionTurnId: extra.submissionTurnId,
       targetTurnId: extra.targetTurnId,

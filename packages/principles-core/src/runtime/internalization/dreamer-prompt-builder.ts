@@ -26,6 +26,10 @@ import { buildCoreAxiomBlock } from '../core-principles/core-axiom-block.js';
 import type { CoreAxiomBlockOptions } from '../core-principles/core-axiom-block.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
+import {
+  TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
+  type FormationEvidenceTimeline,
+} from './formation-context.js';
 
 /**
  * SIA v1.2 prompt layer. Kept separate from the Prompt V2 exploration body so
@@ -73,6 +77,13 @@ export interface DreamerProtocolInstructionOptions extends CoreAxiomBlockOptions
    * unfocused calls stay byte-identical to the frozen V2.1 template.
    */
   readonly hasFocusedRecommendation?: boolean;
+  /**
+   * Step 3 (Exp-2): when true, injects the deterministic temporal-visibility
+   * separation directive distinguishing `visibleAtDecisionTime` from
+   * `postHocOwnerClarifications`. Defaults to false so legacy calls stay
+   * byte-identical to the frozen V2.1 template.
+   */
+  readonly hasTemporalVisibility?: boolean;
 }
 
 interface DreamerPromptBuilderInput {
@@ -82,6 +93,8 @@ interface DreamerPromptBuilderInput {
   predecessorOutput: unknown;
   /** Seeded candidate recommendation assigned to this Dreamer chain (Step 1). */
   focusedRecommendation?: DreamerFocusedRecommendation;
+  /** Step 3 (Exp-2): deterministically separated decision-time vs post-hoc evidence. */
+  evidenceTimeline?: FormationEvidenceTimeline;
   /** Inject core axiom grounding section (default: false). */
   coreGrounding?: boolean;
   /** Output language for bilingual principle statements. */
@@ -94,6 +107,7 @@ export interface DreamerPromptInput {
   contextRefs: readonly string[];
   predecessorOutput: unknown;
   focusedRecommendation?: DreamerFocusedRecommendation;
+  evidenceTimeline?: FormationEvidenceTimeline;
 }
 
 interface DreamerPromptBuildResult {
@@ -130,6 +144,9 @@ export function buildDreamerProtocolInstruction(
   const focusedRecommendationSection = opts.hasFocusedRecommendation === true
     ? `\n\n${DREAMER_FOCUSED_RECOMMENDATION_BLOCK}`
     : '';
+  const temporalVisibilitySection = opts.hasTemporalVisibility === true
+    ? `\n\n${TEMPORAL_EVIDENCE_VISIBILITY_BLOCK}`
+    : '';
 
   return `You are a Dreamer agent in a principle internalization pipeline.
 
@@ -155,7 +172,7 @@ INPUT AND EVIDENCE DISCIPLINE:
 6. Do not assume tools, permissions, external services, approval mechanisms, or runtime capabilities that the input does not establish.
 7. When evidence is incomplete, narrow the candidate's scope and calibrate confidence downward rather than inventing missing facts.
 
-${DREAMER_SIA_V12_DUAL_ANCHOR_BLOCK}${focusedRecommendationSection}
+${DREAMER_SIA_V12_DUAL_ANCHOR_BLOCK}${focusedRecommendationSection}${temporalVisibilitySection}
 
 EXPLORATION BEFORE SELECTION:
 
@@ -319,6 +336,7 @@ export class DreamerPromptBuilder {
       coreGrounding,
       outputLanguage,
       hasFocusedRecommendation: input.focusedRecommendation !== undefined,
+      hasTemporalVisibility: input.evidenceTimeline !== undefined,
     });
 
     const promptInput: DreamerPromptInput = {
@@ -328,6 +346,9 @@ export class DreamerPromptBuilder {
       predecessorOutput: input.predecessorOutput,
       ...(input.focusedRecommendation !== undefined
         ? { focusedRecommendation: input.focusedRecommendation }
+        : {}),
+      ...(input.evidenceTimeline !== undefined
+        ? { evidenceTimeline: input.evidenceTimeline }
         : {}),
     };
 

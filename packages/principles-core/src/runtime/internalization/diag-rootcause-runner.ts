@@ -29,6 +29,12 @@ import {
   type SourceMaterialAuthorizationPort,
 } from '../source-material-authorization.js';
 import { assertPayloadSourceAuthorization } from './source-authorization-boundary.js';
+import {
+  classifyEvidenceVisibility,
+  parseIsoTimestampMs,
+  type DeterministicEvidenceVisibilityEntry,
+  type DeterministicEvidenceVisibilityRecord,
+} from './formation-context.js';
 import type { ContextAssembler } from '../store/context/context-assembler.js';
 import type { TaskRecord } from '../task-status.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
@@ -605,7 +611,12 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         // SPEC v1.2 §6.3: `intentSnapshot` is a SERVER-authored sibling key of
         // the model output — the model schema has no such field, so it can
         // neither produce nor overwrite it.
-        contentJson: JSON.stringify(this.composeArtifactContent(taskId, output, context.intentSnapshot)),
+        contentJson: JSON.stringify(this.composeArtifactContent({
+          taskId,
+          output,
+          snapshot: context.intentSnapshot,
+          painPayload: context.painPayload,
+        })),
         createdAt: now,
         updatedAt: now,
       });
@@ -672,11 +683,77 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
    * (flag off, template-only, or no snapshot). A model cannot anchor itself.
    */
    
-  private composeArtifactContent(
-    taskId: string,
+  /**
+   * Step 3 (Exp-2): server-computed deterministic evidence visibility map.
+   * Built strictly from the assembled context payload (`decisionBoundaryAt`,
+   * `capturedAt`, event source kind) — NEVER from LLM output claims.
+   */
+  private static buildServerEvidenceVisibility(
     output: DiagRootCauseOutputV1,
-    snapshot: IntentSnapshot | undefined,
-  ): Record<string, unknown> {
+    painPayload: DiagnosticianContextPayload,
+  ): DeterministicEvidenceVisibilityRecord | undefined {
+    const target = painPayload?.diagnosisTarget;
+    const decisionBoundaryAt = parseIsoTimestampMs(target?.decisionBoundaryAt) !== null
+      ? target?.decisionBoundaryAt?.trim()
+      : undefined;
+    const bySourceRef: Record<string, DeterministicEvidenceVisibilityEntry> = {};
+
+    if (target?.correctionEvidence !== undefined) {
+      const occurredAt = parseIsoTimestampMs(target.correctionEvidence.occurredAt) !== null
+        ? target.correctionEvidence.occurredAt?.trim()
+        : undefined;
+      bySourceRef.owner_correction = {
+        visibility: 'post_hoc_owner_clarification',
+        ...(occurredAt !== undefined ? { capturedAt: occurredAt } : {}),
+        sourceKind: 'owner_correction',
+      };
+    }
+
+    for (const entry of target?.evidence ?? []) {
+      const capturedAt = parseIsoTimestampMs(entry.capturedAt) !== null ? entry.capturedAt?.trim() : undefined;
+      const visibility = classifyEvidenceVisibility({
+        sourceRef: entry.sourceRef,
+        sourceKind: 'evidence',
+        capturedAt,
+        decisionBoundaryAt,
+      });
+      if (visibility !== undefined) {
+        bySourceRef[entry.sourceRef] = {
+          visibility,
+          ...(capturedAt !== undefined ? { capturedAt } : {}),
+          sourceKind: 'evidence',
+        };
+      }
+    }
+
+    for (const entry of Array.isArray(output.evidence) ? output.evidence : []) {
+      if (Object.hasOwn(bySourceRef, entry.sourceRef)) continue;
+      const visibility = classifyEvidenceVisibility({
+        sourceRef: entry.sourceRef,
+        decisionBoundaryAt,
+      });
+      if (visibility !== undefined) {
+        bySourceRef[entry.sourceRef] = { visibility };
+      }
+    }
+
+    if (decisionBoundaryAt === undefined && Object.keys(bySourceRef).length === 0) {
+      return undefined;
+    }
+    return {
+      ...(decisionBoundaryAt !== undefined ? { decisionBoundaryAt } : {}),
+      bySourceRef,
+    };
+  }
+
+  private composeArtifactContent(params: {
+    readonly taskId: string;
+    readonly output: DiagRootCauseOutputV1;
+    readonly snapshot: IntentSnapshot | undefined;
+    readonly painPayload: DiagnosticianContextPayload;
+  }): Record<string, unknown> {
+    const { taskId, output, snapshot, painPayload } = params;
+    const serverEvidenceVisibility = DiagRootCauseRunner.buildServerEvidenceVisibility(output, painPayload);
     if (!snapshot) {
       // REVIEW FIX (PR #2652 P0-5) + P0-2: `intentSnapshot` AND `intentTension`
       // are server-authored. The output schema is permissive about extra keys,
@@ -687,6 +764,10 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       const content: Record<string, unknown> = { ...output };
       delete content.intentSnapshot;
       delete content.intentTension;
+      delete content.evidenceVisibility;
+      if (serverEvidenceVisibility !== undefined) {
+        content.evidenceVisibility = serverEvidenceVisibility;
+      }
       return content;
     }
 
@@ -744,7 +825,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         ? { ...output.intentTension, relatedIntentFields: accepted, intentDocHash: snapshot.contentHash }
         : undefined;
 
-    return {
+    const result: Record<string, unknown> = {
       ...output,
       ...(intentTension !== undefined ? { intentTension } : { intentTension: undefined }),
       // A declaration whose references were ALL rejected must stay explicitly
@@ -754,6 +835,11 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         ? emptyIntentSnapshotSections(snapshot)
         : filterIntentSnapshotSections(snapshot, accepted),
     };
+    delete result.evidenceVisibility;
+    if (serverEvidenceVisibility !== undefined) {
+      result.evidenceVisibility = serverEvidenceVisibility;
+    }
+    return result;
   }
 
   /**

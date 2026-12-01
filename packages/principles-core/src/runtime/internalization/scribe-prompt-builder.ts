@@ -2,7 +2,10 @@ import { buildCoreAxiomBlock } from '../core-principles/core-axiom-block.js';
 import type { CoreAxiomBlockOptions } from '../core-principles/core-axiom-block.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
-import type { FormationContext } from './formation-context.js';
+import {
+  TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
+  type FormationContext,
+} from './formation-context.js';
 
 interface ScribePromptBuilderInput {
   taskId: string;
@@ -127,13 +130,14 @@ In addition to the five required V1 fields, intentContract MUST carry:
  * the validated PRI-815 Phase A Arm B used.
  */
 export function buildScribeProtocolInstruction(
-  opts: CoreAxiomBlockOptions & { outputLanguage?: OutputLanguage; formationEvidence?: boolean; strategicAnchoring?: boolean } = {},
+  opts: CoreAxiomBlockOptions & { outputLanguage?: OutputLanguage; formationEvidence?: boolean; strategicAnchoring?: boolean; temporalVisibility?: boolean } = {},
 ): string {
-  const { outputLanguage, formationEvidence = false, strategicAnchoring = false, ...axiomOpts } = opts;
+  const { outputLanguage, formationEvidence = false, strategicAnchoring = false, temporalVisibility = false, ...axiomOpts } = opts;
   const coreAxiomsBlock = buildCoreAxiomBlock({ ...axiomOpts, outputLanguage });
   const languageDirective = buildLanguageDirective(outputLanguage);
   const formationEvidenceBlock = formationEvidence ? FORMATION_EVIDENCE_ADDENDUM : '';
   const strategicBlock = strategicAnchoring ? STRATEGIC_CONTRACT_BLOCK : '';
+  const temporalVisibilityBlock = temporalVisibility ? `\n\n${TEMPORAL_EVIDENCE_VISIBILITY_BLOCK}` : '';
 
   return `You are a Scribe agent in a principle internalization pipeline. Your role is to distill the Philosopher's analysis into a formal, implementable principle draft.
 
@@ -220,7 +224,7 @@ CONSTRAINTS:
 - generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
 - executionConditions is REQUIRED: a nested JSON object { "version": 1, "requiredFacts": [...] }; use "requiredFacts": [] when the principle needs no trusted external fact. Every entry needs non-empty factKind, boolean required, non-empty textualBasis (see EXECUTION CONDITIONS above)
 - If the CORE AXIOMS section is provided, ensure the principle draft does not duplicate or contradict any existing core axiom. If overlap exists, note it in risks
-${formationEvidenceBlock}${strategicBlock}${languageDirective}`;
+${formationEvidenceBlock}${temporalVisibilityBlock}${strategicBlock}${languageDirective}`;
 }
 
 /**
@@ -363,11 +367,18 @@ export class ScribePromptBuilder {
     const coreGrounding = input.coreGrounding ?? this.coreGrounding;
     const outputLanguage = input.outputLanguage ?? this.outputLanguage;
 
+    const diag = input.formationContext?.sourceDiagnosis;
+    const hasTemporalVisibility = diag !== undefined && (
+      diag.decisionBoundaryAt !== undefined
+      || (diag.visibleAtDecisionTimeEvidence !== undefined && diag.visibleAtDecisionTimeEvidence.length > 0)
+      || (diag.postHocOwnerClarifications !== undefined && diag.postHocOwnerClarifications.length > 0)
+    );
     const scribeInstruction = buildScribeProtocolInstruction({
       coreGrounding,
       outputLanguage,
       formationEvidence: input.formationContext !== undefined,
       strategicAnchoring: input.strategicAnchoring === true,
+      temporalVisibility: hasTemporalVisibility,
     });
 
     const promptInput: ScribePromptInput = {

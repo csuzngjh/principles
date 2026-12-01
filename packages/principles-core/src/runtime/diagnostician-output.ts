@@ -231,6 +231,7 @@ export function readDiagnosticianOutputFromEnvelope(value: unknown): Diagnostici
     trustedContextReceipt: _receipt,
     associationValidation: _association,
     intentSnapshot: _intentSnapshot,
+    evidenceVisibility: _evidenceVisibility,
     ...core
   } = value as Record<string, unknown>;
   return Value.Check(DiagnosticianOutputV2Schema, core) ? core : undefined;

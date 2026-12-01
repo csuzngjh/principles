@@ -23,10 +23,21 @@ import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord, parseSeedSourcePainId } from './pitask-metadata.js';
 import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
-import { stripStrategicDiagnosisKeys } from './formation-context.js';
+import {
+  partitionDiagnosisEvidenceByVisibility,
+  stripStrategicDiagnosisKeys,
+} from './formation-context.js';
 import { DreamerPromptBuilder, type DreamerFocusedRecommendation } from './dreamer-prompt-builder.js';
 import { reconcileLineageEcho } from './peer-runner-contracts.js';
 import { stripFabricatedCorePrincipleIds } from '../core-principles/index.js';
+import {
+  denyAllSourceMaterialAuthorization,
+  type SourceMaterialAuthorizationPort,
+} from '../source-material-authorization.js';
+import {
+  assertArtifactEvidenceAuthorized,
+  collectArtifactEvidenceSourceRefs,
+} from './source-authorization-boundary.js';
 import {
   candidateIdFromDreamerSeed,
   candidateIdFromDreamerTaskId,
@@ -206,12 +217,19 @@ export function resolveDreamerRunnerOptions(options: DreamerRunnerOptions): Reso
 
 export interface DreamerRunnerDeps extends PeerRunnerDeps {
   readonly validator: DreamerValidator;
+  /**
+   * Step 3 (Exp-2): model-boundary authorization re-verification port
+   * (PRI-1283 R2). Absent defaults to fail-closed `denyAllSourceMaterialAuthorization`
+   * for consent-governed sourceRefs, matching Stage B/C runners.
+   */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 // ── DreamerRunner ────────────────────────────────────────────────────────────
 
 export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput> {
   private readonly validator: DreamerValidator;
+  private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: DreamerRunnerDeps, options: DreamerRunnerOptions) {
     super(deps, options, {
@@ -224,6 +242,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
+    this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   }
 
   // ── Abstract implementations ───────────────────────────────────────────────
@@ -364,7 +383,19 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
   }
 
   async invokeRuntime(taskId: string, context: DreamerContext): Promise<RunHandle> {
+    // Step 3 (Exp-2): model-boundary authorization re-verification before LLM invocation.
+    assertArtifactEvidenceAuthorized({
+      stage: 'dreamer',
+      taskId,
+      evidenceSourceRefs: collectArtifactEvidenceSourceRefs({
+        diagnosisContent: context.predecessorOutput,
+        extraRefs: context.contextRefs,
+      }),
+      port: this.sourceMaterialAuthorization,
+    });
+
     const {coreGrounding, outputLanguage} = this.resolvedOptions;
+    const evidenceTimeline = partitionDiagnosisEvidenceByVisibility(context.predecessorOutput);
     const builder = new DreamerPromptBuilder({ coreGrounding, outputLanguage });
     const { message, systemPrompt } = builder.buildPrompt({
       taskId,
@@ -372,6 +403,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       contextRefs: context.contextRefs,
       predecessorOutput: context.predecessorOutput,
       focusedRecommendation: context.focusedRecommendation,
+      ...(evidenceTimeline !== undefined ? { evidenceTimeline } : {}),
       coreGrounding,
       outputLanguage,
     });

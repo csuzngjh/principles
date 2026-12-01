@@ -33,8 +33,20 @@ import type { OutputLanguage } from '../language-directive.js';
 import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord } from './pitask-metadata.js';
 import { PhilosopherPromptBuilder } from './philosopher-prompt-builder.js';
-import { resolveDiagnosisDependency, stripStrategicDiagnosisKeys } from './formation-context.js';
+import {
+  partitionDiagnosisEvidenceByVisibility,
+  resolveDiagnosisDependency,
+  stripStrategicDiagnosisKeys,
+} from './formation-context.js';
 import type { FormationTaskView } from './formation-context.js';
+import {
+  denyAllSourceMaterialAuthorization,
+  type SourceMaterialAuthorizationPort,
+} from '../source-material-authorization.js';
+import {
+  assertArtifactEvidenceAuthorized,
+  collectArtifactEvidenceSourceRefs,
+} from './source-authorization-boundary.js';
 import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { reconcileLineageEcho } from './peer-runner-contracts.js';
@@ -131,12 +143,19 @@ export function resolvePhilosopherRunnerOptions(options: PhilosopherRunnerOption
 
 export interface PhilosopherRunnerDeps extends PeerRunnerDeps {
   readonly validator: PhilosopherValidator;
+  /**
+   * Step 3 (Exp-2): model-boundary authorization re-verification port
+   * (PRI-1283 R2). Absent defaults to fail-closed `denyAllSourceMaterialAuthorization`
+   * for consent-governed sourceRefs.
+   */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 // ── PhilosopherRunner ────────────────────────────────────────────────────────
 
 export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, PhilosopherOutputV1> {
   private readonly validator: PhilosopherValidator;
+  private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: PhilosopherRunnerDeps, options: PhilosopherRunnerOptions) {
     super(deps, options, {
@@ -149,6 +168,7 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
+    this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   }
 
   // ── Abstract implementations ───────────────────────────────────────────────
@@ -289,6 +309,18 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       }
     }
 
+    // Step 3 (Exp-2): model-boundary authorization re-verification before LLM invocation.
+    assertArtifactEvidenceAuthorized({
+      stage: 'philosopher',
+      taskId,
+      evidenceSourceRefs: collectArtifactEvidenceSourceRefs({
+        diagnosisContent: parsedDiagnosisArtifact,
+        dreamerContent: parsedDreamerArtifact,
+      }),
+      port: this.sourceMaterialAuthorization,
+    });
+
+    const evidenceTimeline = partitionDiagnosisEvidenceByVisibility(parsedDiagnosisArtifact);
     const builder = new PhilosopherPromptBuilder({ coreGrounding, outputLanguage });
     const { message, systemPrompt } = builder.buildPrompt({
       taskId,
@@ -296,6 +328,7 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       dreamerArtifact: parsedDreamerArtifact,
       sourceDreamerArtifactId: context.sourceDreamerArtifactId,
       ...(context.diagnosisArtifact !== undefined ? { diagnosisArtifact: parsedDiagnosisArtifact } : {}),
+      ...(evidenceTimeline !== undefined ? { evidenceTimeline } : {}),
       coreGrounding,
       outputLanguage,
     });

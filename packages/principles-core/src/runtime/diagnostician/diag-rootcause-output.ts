@@ -14,6 +14,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { IntentSnapshot } from '../intent/intent-snapshot.js';
+import type { DeterministicEvidenceVisibilityRecord } from '../internalization/formation-context.js';
 
 // ── Sub-schemas ──────────────────────────────────────────────────────────────
 
@@ -241,6 +242,12 @@ export const DiagRootCauseOutputV1Schema = Type.Object({
  */
 export type DiagRootCauseOutputV1 = Static<typeof DiagRootCauseOutputV1Schema> & {
   readonly intentSnapshot?: IntentSnapshot;
+  /**
+   * Step 3 (Exp-2): SERVER-authored deterministic temporal visibility map.
+   * Deliberately excluded from `DiagRootCauseOutputV1Schema` so the LLM can
+   * never supply or overwrite visibility classifications.
+   */
+  readonly evidenceVisibility?: DeterministicEvidenceVisibilityRecord;
 };
 
 // ── Validator ────────────────────────────────────────────────────────────────
