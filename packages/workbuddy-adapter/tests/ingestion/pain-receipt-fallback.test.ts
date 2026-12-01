@@ -19,7 +19,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RuntimeStateManager } from '@principles/core/runtime';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase, RuntimeStateManager, SqliteConnection } from '@principles/core/runtime';
 import { deriveSubmitTaskId, submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
 
 const { recoverSpy, validateSpy } = vi.hoisted(() => ({
@@ -78,7 +79,21 @@ afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: 
  * no trusted `_meta` (`host_session_claim_empty`, the PRI-1275 designated
  * fallback territory). `agent_instruction` anchor: no independently admissible
  * Owner statement, so the recovered task WAITs for its target turn's text. */
+function primeInitializedWorkspace(workspaceDir: string): void {
+  const state = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  state.getDb();
+  state.close();
+  fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+  const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    applyTrajectorySchemaBase(trajectory);
+  } finally {
+    trajectory.close();
+  }
+}
+
 async function persistUnboundPain(workspaceDir: string, painId: string): Promise<string> {
+  primeInitializedWorkspace(workspaceDir);
   const taskId = deriveSubmitTaskId(painId);
   const receipt = await submitPainCapability(
     {

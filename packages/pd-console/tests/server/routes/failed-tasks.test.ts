@@ -10,6 +10,7 @@ import {
 } from '../../../src/server/routes/failed-tasks.js';
 import {
   RuntimeStateManager,
+  SqliteConnection,
   createPITaskDiagnosticJson,
   hydratePITaskRecord,
   listRecoveryActions,
@@ -113,8 +114,11 @@ beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-failed-tasks-test-'));
   workspaceDir = path.join(tmpDir, 'workspace');
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-  // Create an empty state.db file so the route's stateDbExists() check passes
-  fs.writeFileSync(path.join(workspaceDir, '.pd', 'state.db'), '');
+  // Initialize the canonical baseline so the route's stateDbExists() check
+  // passes without relying on an invalid placeholder database.
+  const connection = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  connection.getDb();
+  connection.close();
 });
 
 afterEach(() => {

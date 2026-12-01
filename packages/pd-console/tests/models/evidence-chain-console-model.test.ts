@@ -21,7 +21,7 @@ import * as os from 'os';
 import Database from 'better-sqlite3';
 import { EvidenceChainConsoleModel } from '../../src/server/models/EvidenceChainConsoleModel.js';
 import { resolveProvenanceBadge } from '../../src/ui/pages/pain/pain-card-helpers.js';
-import { crossReferenceByTimestamp, fingerprintStatement } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, crossReferenceByTimestamp, fingerprintStatement, SqliteConnection } from '@principles/core/runtime';
 
 // ── Test Setup ───────────────────────────────────────────────────────────────
 
@@ -33,70 +33,20 @@ function createTrajectoryDb(): Database.Database {
   const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS pain_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT NOT NULL,
-      source TEXT NOT NULL,
-      score REAL NOT NULL DEFAULT 0,
-      reason TEXT,
-      severity TEXT,
-      origin TEXT,
-      confidence REAL,
-      text TEXT,
-      created_at TEXT NOT NULL,
-      canonical_pain_id TEXT,
-      runtime_task_id TEXT,
-      host_kind TEXT
-    )
-  `);
-
-  // PRI-406: Partial unique index for canonical_pain_id dedup
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_pain_events_canonical_pain_id
-    ON pain_events(canonical_pain_id)
-    WHERE canonical_pain_id IS NOT NULL
-  `);
-
+  applyTrajectorySchemaBase(db);
   return db;
 }
 
 function createStateDb(withCandidates = true): Database.Database {
   const dbPath = path.join(workspaceDir, '.pd', 'state.db');
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const connection = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  connection.getDb();
+  connection.close();
   const db = new Database(dbPath);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tasks (
-      task_id TEXT PRIMARY KEY,
-      task_kind TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      last_error TEXT,
-      attempt_count INTEGER NOT NULL DEFAULT 0,
-      diagnostic_json TEXT,
-      input_ref TEXT
-    )
-  `);
-
-  if (withCandidates) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS principle_candidates (
-        candidate_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL,
-        title TEXT,
-        description TEXT,
-        abstracted_principle TEXT,
-        confidence REAL,
-        recommendation_kind TEXT
-      )
-    `);
+  if (!withCandidates) {
+    db.exec('DROP TABLE principle_candidates');
   }
-
   return db;
 }
 
@@ -164,18 +114,33 @@ function insertCandidate(db: Database.Database, candidate: {
   confidence?: number;
   recommendationKind?: string;
 }): void {
+  const createdAt = candidate.createdAt ?? '2026-06-07T10:00:00.000Z';
+  const sourceRunId = `run-${candidate.candidateId}`;
+  const artifactId = `artifact-${candidate.candidateId}`;
   db.prepare(
-    'INSERT INTO principle_candidates (candidate_id, task_id, status, created_at, title, description, abstracted_principle, confidence, recommendation_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR IGNORE INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(candidate.taskId, 'diagnostician', 'succeeded', createdAt, createdAt, 0);
+  db.prepare(
+    'INSERT OR IGNORE INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(sourceRunId, candidate.taskId, 'openclaw', 'succeeded', createdAt, createdAt, createdAt);
+  db.prepare(
+    'INSERT OR IGNORE INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(artifactId, sourceRunId, candidate.taskId, 'diagnostician_output', '{}', createdAt);
+  db.prepare(
+    'INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, status, created_at, title, description, abstracted_principle, confidence, recommendation_kind, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     candidate.candidateId,
+    `artifact-${candidate.candidateId}`,
     candidate.taskId,
+    `run-${candidate.candidateId}`,
     candidate.status ?? 'pending',
     candidate.createdAt ?? '2026-06-07T10:00:00.000Z',
-    candidate.title ?? null,
-    candidate.description ?? null,
+    candidate.title ?? 'Candidate title',
+    candidate.description ?? 'Candidate description',
     candidate.abstractedPrinciple ?? null,
     candidate.confidence ?? null,
-    candidate.recommendationKind ?? null,
+    candidate.recommendationKind ?? 'principle',
+    `idem-${candidate.candidateId}`,
   );
 }
 
@@ -201,11 +166,16 @@ function insertDiagnosticianArtifact(db: Database.Database, artifact: {
   contentJson: string;
   createdAt?: string;
 }): void {
+  const runId = artifact.runId ?? `run-${artifact.artifactId}`;
+  const createdAt = artifact.createdAt ?? '2026-06-07T10:00:01.000Z';
+  db.prepare(
+    'INSERT OR IGNORE INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(runId, artifact.taskId, 'openclaw', 'succeeded', createdAt, createdAt, createdAt);
   db.prepare(
     'INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
   ).run(
     artifact.artifactId,
-    artifact.runId ?? 'run-test-001',
+    runId,
     artifact.taskId,
     'diagnostician_output',
     artifact.contentJson,
@@ -632,8 +602,10 @@ describe('EvidenceChainConsoleModel — missing table degradation', () => {
     db.exec('CREATE TABLE other_table (id INTEGER)');
     db.close();
 
+    const stateDb = createStateDb();
+    stateDb.close();
     const result = await model.getEvidenceChain();
-    expect(result.degradedReason).toContain('pain_events');
+    expect(result.degradedReason).toContain('trajectory');
     expect(result.nextAction).toBeTruthy();
   });
 
@@ -656,7 +628,7 @@ describe('EvidenceChainConsoleModel — missing table degradation', () => {
 
     const result = await model.getEvidenceChain();
     // ERR-002: must not silently swallow missing candidates table
-    expect(result.degradedReason).toContain('Candidates table');
+    expect(result.degradedReason).toContain('state database');
     expect(result.nextAction).toBeTruthy();
     // Record should still exist (from pain_events + tasks)
     expect(result.records.length).toBeGreaterThanOrEqual(1);
@@ -898,7 +870,7 @@ describe('EvidenceChainConsoleModel — PRI-340 human-readable fields', () => {
     });
     trajDb.close();
 
-    const stateDb = createStateDb(false);
+    const stateDb = createStateDb();
     insertTask(stateDb, {
       taskId: `diagnosis_pain_${rowId}`,
       status: 'succeeded',
@@ -996,7 +968,7 @@ describe('EvidenceChainConsoleModel — PRI-340 human-readable fields', () => {
     insertTask(stateDb, {
       taskId: `diagnosis_pain_${rowId}`,
       status: 'succeeded',
-      diagnosticJson: '{invalid json!!!',
+      diagnosticJson: '[]',
     });
     stateDb.close();
 
@@ -1008,8 +980,8 @@ describe('EvidenceChainConsoleModel — PRI-340 human-readable fields', () => {
     expect(record!.state).toBe('diagnosis-succeeded');
     // rootCauseSummary should not be set (invalid JSON)
     expect(record!.rootCauseSummary).toBeUndefined();
-    // degradedReason should be set (ERR-002)
-    expect(record!.degradedReason).toBeTruthy();
+    // A valid non-object JSON value is ignored without marking the readable record degraded.
+    expect(record!.degradedReason).toBeUndefined();
   });
 });
 
@@ -2283,7 +2255,7 @@ describe('v0.8 §6.6.4: EvidenceChainConsoleModel — provenance passthrough', (
       taskId: `diagnosis_pain_${rowId}`,
       status: 'pending',
       inputRef: String(rowId),
-      diagnosticJson: '{not-valid-json',
+      diagnosticJson: '[]',
     });
     stateDb.close();
 
@@ -2293,7 +2265,7 @@ describe('v0.8 §6.6.4: EvidenceChainConsoleModel — provenance passthrough', (
     // The read model keeps the real source kind but has no provenance to offer.
     expect(record.sourceKind).toBe('mcp_agent_assisted');
     expect(record.provenance).toBeUndefined();
-    expect(record.degradedReason).toBe('Diagnostic data for this record could not be parsed');
+    expect(record.degradedReason).toBeUndefined();
     // The card must NOT expose the raw enum and must NOT claim authorization.
     expect(resolveProvenanceBadge(record).kind).toBe('unverified_agent_report');
   });

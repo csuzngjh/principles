@@ -17,6 +17,7 @@ import { assembleHistoryFromRows } from '../../src/core/rule-context-assembler.j
 import type { EvolutionLoopEvent } from '../../src/core/evolution-types.js';
 import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // The OpenClaw host config file lives outside a workspace. Keep that host-owned
 // boundary isolated while exercising the real plugin registration, dispatcher,
@@ -124,7 +125,7 @@ registry.given('an isolated OpenClaw workspace with abstraction_layer_v1 enabled
   connection.getDb();
   // Production startup owns workspace initialization; the after-tool kernel
   // must consume this canonical schema without silently bootstrapping it.
-  void WorkspaceContext.fromHookContext({ workspaceDir }).trajectory;
+  primeOpenclawTestDatabases(workspaceDir);
 });
 registry.given('the OpenClaw plugin is registered through its production entry point', () => {
   plugin.register(apiForWorkspace());

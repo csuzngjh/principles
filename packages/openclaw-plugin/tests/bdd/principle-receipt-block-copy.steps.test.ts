@@ -139,6 +139,7 @@ beforeEach(() => {
   clearPrincipleReceiptMetadataCache();
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-receipt-bdd-'));
   conn = new SqliteConnection(workspaceDir);
+  conn.getDb();
   legacyMode = false;
   blockReason = '';
 });

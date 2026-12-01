@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import type { OpenClawPluginApi } from '../src/openclaw-sdk.js';
-import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
 
 // PRI-523: the after_tool_call route drives the real production pain-evidence
 // kernel, which short-circuits (and skips the enrichment provider) when the
@@ -27,12 +27,7 @@ function workspaceWithTrajectory(): string {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
   const db = new Database(path.join(stateDir, 'trajectory.db'));
-  db.exec(`
-    CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL);
-    CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
-    CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL;
-  `);
+  applyTrajectorySchemaBase(db);
   db.close();
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   return workspaceDir;

@@ -784,13 +784,21 @@ async function sweepStateDb(args: {
   // keeps the manager so task rows go through its CAS authority.
   const stateManager = apply ? new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir }) : null;
   let db: DatabaseHandle;
-  if (stateManager !== null) {
-    await stateManager.initialize();
-    db = stateManager.connection.getDb();
-  } else {
-    db = new Database(stateDbPath, { readonly: true, fileMustExist: true });
-    db.pragma('busy_timeout = 5000');
-    db.pragma('query_only = ON');
+  try {
+    if (stateManager !== null) {
+      await stateManager.initialize();
+      db = stateManager.connection.getDb();
+    } else {
+      db = new Database(stateDbPath, { readonly: true, fileMustExist: true });
+      db.pragma('busy_timeout = 5000');
+      db.pragma('query_only = ON');
+    }
+  } catch (error) {
+    if (stateManager !== null) {
+      await stateManager.close().catch(() => undefined);
+    }
+    failures.push(`state_db_open_failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 160)}`);
+    return { counts, failures, notApplicable };
   }
   try {
     const likePattern = `%${GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX}${logicalKeyPrefix}%`;
@@ -1091,6 +1099,28 @@ function mergeCounts(target: SourceRevocationSweepCounts, source: Partial<Source
   }
 }
 
+async function validateApplyStateDbBaseline(workspaceDir: string): Promise<{ ok: true } | { ok: false; message: string; nextAction?: string }> {
+  const stateDbPath = resolveStateDbPath(workspaceDir);
+  if (!fs.existsSync(stateDbPath)) return { ok: true };
+  const manager = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+  try {
+    await manager.initialize();
+    manager.connection.getDb();
+    return { ok: true };
+  } catch (error) {
+    const details = typeof error === 'object' && error !== null && 'details' in error
+      ? (error as { details?: Record<string, unknown> }).details
+      : undefined;
+    return {
+      ok: false,
+      message: (error instanceof Error ? error.message : String(error)).slice(0, 240),
+      ...(typeof details?.nextAction === 'string' ? { nextAction: details.nextAction } : {}),
+    };
+  } finally {
+    await manager.close().catch(() => undefined);
+  }
+}
+
 export async function runSourceRevocationSweep(options: RunSourceRevocationSweepOptions): Promise<SourceRevocationSweepReport> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const apply = options.apply === true;
@@ -1144,6 +1174,22 @@ export async function runSourceRevocationSweep(options: RunSourceRevocationSweep
       nextAction: 'Nothing to purge: every recorded consent decision is granted (or no record exists).',
       checkedOnly: CHECKED_ONLY_LOCATIONS,
     };
+  }
+
+  if (apply) {
+    const stateBaseline = await validateApplyStateDbBaseline(workspaceDir);
+    if (!stateBaseline.ok) {
+      return {
+        outcome: 'failed',
+        workspaceDir,
+        ranAt,
+        apply,
+        hosts: [],
+        reason: `state_db_baseline_incompatible: ${stateBaseline.message}`,
+        nextAction: stateBaseline.nextAction ?? 'Inspect or repair the selected PD state database, then rerun the sweep. No revocation cleanup was started.',
+        checkedOnly: CHECKED_ONLY_LOCATIONS,
+      };
+    }
   }
 
   const trajectoryDbPath = path.join(stateDir, 'trajectory.db');
