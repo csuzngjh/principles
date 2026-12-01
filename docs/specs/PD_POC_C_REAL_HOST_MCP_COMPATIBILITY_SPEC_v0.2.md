@@ -845,7 +845,7 @@ Verdict：
 **两条 Host 路径必须分开记录，不得拼成一个强制调用序列：**
 
 - **C3-A Listing Path**：fresh disposable run 中 Host 观察到 capability，调用 `skills/list`，取得完整 Entry 并读取资源；不要求再调用 `skills/get`。
-- **C3-B URI-only Path**：在另一个 fresh run 中，通过 Server Instructions 或经授权的最小用户输入提供 Skill URI；Host 不依赖 listing 中已存在该 Entry，而是调用 `skills/get` 取得 Entry，再读取资源。若 list 返回空 / partial，Host 仍必须支持此路径。
+- **C3-B URI-only Path**：在另一个 fresh run 中，Candidate Server 的 `skills/list` 故意不返回目标 Entry（返回空或 partial listing），但 `skills/get` 仍能按 URI 返回该 Skill；通过 Server Instructions 或经授权的最小用户输入提供 Skill URI；Host 必须调用 `skills/get` 取得 Entry，再读取资源。该测试用于证明 Host 不依赖 listing 中已存在该 Entry。
 - Host 的总体 Skills Wire cell 可以在至少一条合法路径有真实 wire evidence 时记录 `PASS_HOST_WIRE`；同时必须分别记录 `listingPath` 和 `uriOnlyPath` 子结果。
 - 若 URI-only path 未触发或未获 D5 UI 授权，子结果为 `INCONCLUSIVE` / `BLOCKED`，不能写成 NOT_SUPPORTED；此时报告只能称为“观察到某条 Skills Wire 路径”，不能声称已验证完整 Skills Host conformance。
 - 若 URI-only path 已被有效触发，而 Host 不能按 URI 获取 / 加载 Skill，则在 Run Integrity PASS 前提下判 Host `FAIL`。
