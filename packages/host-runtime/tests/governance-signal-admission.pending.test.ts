@@ -8,7 +8,7 @@
  *  - rate limiting must not consume an attempt,
  *  - TTL / MAX_ATTEMPTS bound the candidate with no Pain and no task.
  */
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -94,6 +94,9 @@ beforeEach(() => {
   // B-class automatic submissions need the workspace flag (fail-closed default).
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   process.env.PENDING_REVIEW_KEY = 'test-key';
 });

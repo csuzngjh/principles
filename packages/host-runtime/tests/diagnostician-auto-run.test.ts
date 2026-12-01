@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
+import { createRuntimeStateHandle, getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
 import { runPendingDiagnosticianOnce, DIAGNOSTICIAN_AUTO_RUN_FLAG } from '../src/diagnostician-auto-run.js';
 
 const dirs: string[] = [];
@@ -19,6 +19,9 @@ function workspace(): string {
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
+  const state = new SqliteConnection(root);
+  state.getDb();
+  state.close();
   return root;
 }
 

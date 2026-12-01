@@ -5,7 +5,7 @@
  * agent_reported_owner_approved provenance; ordinary corrections use
  * automatic_hook. Bound submissions degrade honestly when evidence is absent.
  */
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -79,6 +79,9 @@ beforeEach(() => {
   // B-class automatic submissions need the workspace flag (fail-closed default).
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   process.env.EXPLICIT_KEY = 'test-key';
 });
@@ -354,10 +357,11 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
     writeAdmissionPayload(candidate.logicalObservationKey, payload);
     expect(isOwnerManualCorrectionEvidence(readAdmissionPayload(candidate.logicalObservationKey).correctionEvidence)).toBe(false);
 
+    const stateBefore = fs.readFileSync(path.join(workspaceDir, '.pd', 'state.db'));
     const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: candidate.logicalObservationKey, canonicalPainId: painId });
     expect(ensured.ok).toBe(false);
     if (!ensured.ok) expect(ensured.reason).toBe('admission_task_payload_invalid');
-    expect(fs.existsSync(path.join(workspaceDir, '.pd', 'state.db'))).toBe(false);
+    expect(fs.readFileSync(path.join(workspaceDir, '.pd', 'state.db'))).toEqual(stateBefore);
   });
 
   it('a confirmation fingerprint for different final text stays Agent-derived', async () => {
@@ -369,10 +373,11 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
     writeAdmissionPayload(candidate.logicalObservationKey, payload);
     expect(isOwnerManualCorrectionEvidence(readAdmissionPayload(candidate.logicalObservationKey).correctionEvidence)).toBe(false);
 
+    const stateBefore = fs.readFileSync(path.join(workspaceDir, '.pd', 'state.db'));
     const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: candidate.logicalObservationKey, canonicalPainId: painId });
     expect(ensured.ok).toBe(false);
     if (!ensured.ok) expect(ensured.reason).toBe('admission_task_payload_invalid');
-    expect(fs.existsSync(path.join(workspaceDir, '.pd', 'state.db'))).toBe(false);
+    expect(fs.readFileSync(path.join(workspaceDir, '.pd', 'state.db'))).toEqual(stateBefore);
   });
 
   it('an inconsistent admitted marker fails closed during recovery (no silent automatic_hook fallback)', async () => {

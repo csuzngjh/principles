@@ -1,4 +1,4 @@
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,12 +29,6 @@ import { getDefaultPdConfig, invalidatePainSignalBridge, TRAJECTORY_SCHEMA_VERSI
  * module boundary against a real workspace trajectory.db.
  */
 
-const BASELINE_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-];
 
 let workspaceDir: string;
 
@@ -58,6 +52,9 @@ beforeEach(() => {
   // B-class automatic submissions need the workspace flag (fail-closed default).
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   // JSON is valid YAML — same trick the sibling cycle tests use.
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   // PRI-1283 R2: continuation/reconciliation promotion additionally requires a

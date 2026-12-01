@@ -267,7 +267,8 @@ describe('production after-tool evidence kernel — Phase A (no automatic Pain)'
     const result = await createProductionHostRuntime({ painEnrichmentProvider: () => { enrichmentCalls += 1; return {}; } }).dispatch(failedWrite(workspaceDir));
 
     expect(enrichmentCalls).toBe(0);
-    expect(result).toEqual(expect.objectContaining({ warnings: ['trajectory_schema_invalid'], metadata: expect.objectContaining({ nextAction: 'run the supported PD workspace migration' }) }));
+    expect(result.warnings?.[0]).toContain('trajectory_schema_incompatible');
+    expect(result.metadata?.outcome).toBe('unavailable');
     expect(counts(workspaceDir, 'tool_calls')).toBe(0);
   });
 
@@ -281,7 +282,8 @@ describe('production after-tool evidence kernel — Phase A (no automatic Pain)'
     const result = await createProductionHostRuntime({ painEnrichmentProvider: () => { enrichmentCalls += 1; return {}; } }).dispatch(failedWrite(workspaceDir));
 
     expect(enrichmentCalls).toBe(0);
-    expect(result).toEqual(expect.objectContaining({ warnings: ['trajectory_schema_invalid'], metadata: expect.objectContaining({ nextAction: 'run the supported PD workspace migration' }) }));
+    expect(result.warnings?.[0]).toContain('trajectory_schema_incompatible');
+    expect(result.metadata?.outcome).toBe('unavailable');
     expect(counts(workspaceDir, 'tool_calls')).toBe(0);
   });
 

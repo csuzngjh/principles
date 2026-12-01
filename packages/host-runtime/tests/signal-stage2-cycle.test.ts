@@ -3,7 +3,7 @@
  * aggregate budget, serial CAS claims, and the "no classifier ⇒ still pending"
  * contract. Runs against a real trajectory.db.
  */
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -80,6 +80,9 @@ beforeEach(() => {
   config.internalAgents.defaultRuntime = 'pd.default';
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(workspaceDir);
+  state.getDb();
+  state.close();
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   process.env.STAGE2_KEY = 'test-key';
 });
