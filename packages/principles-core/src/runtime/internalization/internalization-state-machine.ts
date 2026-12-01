@@ -133,7 +133,7 @@ export interface NextTaskProposal {
   dependencyTaskIds: string[];
   inputArtifactRefs: ArtifactRef[];
   channel: InternalizationChannel;
-  /** PRI-720: inherited topology mode; ABSENT = legacy (pre-PRI-720) full-chain record. */
+  /** PRI-720: inherited topology mode; ABSENT = channel-aware default routing (no legacy full-chain reinterpretation). */
   pipelineMode?: PipelineTopologyMode;
   correlationId?: string;
 }

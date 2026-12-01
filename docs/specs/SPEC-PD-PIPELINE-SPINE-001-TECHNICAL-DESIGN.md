@@ -618,6 +618,8 @@ Phase 2B/3（`PRI-1293`，PR #2803）实施与评审发现 v0.9 未规定的以�
 
 ### R4-11. 历史任务血缘回填规则（v0.13 新增）
 
+> **已废止（Clean-Slate Phase 3A, PR #2860）**：写侧血缘回填已整体退役。`resolveAuthoritativeCorrelationIdWithLegacyBackfill` / `planLegacyLineageResolution` / `validateAndBackfillRepairLineage` 已删除；血缘不可证明的任务一律 fail-closed，不再回填历史 parent edge。本节保留为历史设计记录。
+
 - `dependencyTaskIds` 是**输入依赖**，`parentTaskId` 是**真实因果血缘**——二者语义不同，禁止因为 dependencyTaskIds 恰好一个元素就默认它是因果父节点。
 - 历史回填仅允许在`resolveAuthoritativeCorrelationIdWithLegacyBackfill` 单点进行，且必须依据**生产者特定证据**：
   - **RuleHost 时间戳链**：taskId 匹配 `<corr>-(philosopher|scribe)-<alnum>` 且 taskKind 与 id 中 stage 一致 + 恰好一个依赖 + 依赖存在且为合法前驱类型 + channel 一致 + correlation 不冲突。形状匹配后的任何证明失败（多依赖/前驱类型错误/依赖缺失）返回具体拒绝原因，不得落回"形状不匹配"分类。
@@ -638,13 +640,19 @@ Phase 2B/3（`PRI-1293`，PR #2803）实施与评审发现 v0.9 未规定的以�
 
 ### R4-12. Repair 任务身份完整验证（v0.14 新增）
 
+> **部分废止（Clean-Slate Phase 3A, PR #2860）**：文中"缺失可回填"与 CAS 回填契约已退役——parentTaskId/correlationId/repairTaskRole 缺失现为 `repair_lineage_incomplete` fail-closed。身份验证矩阵的其余部分仍然有效。
+
 确定性任务 id（artificerRepairTaskId）不证明 diagnosticJson 内 repairPayload 与请求一致。复用/完成路径必须验证：任务为 artificer 且可 hydrate；repairPayload 存在（缺失不得猜测来源）；payload 来源/iteration 与请求一致；payload 派生 id 与 taskId 互证；来源 Evaluator 真实存在且类型正确；repair 的 parentTaskId 指向来源 Evaluator（缺失可回填、冲突拒绝）；correlationId 与来源权威 id 一致（缺失可回填、冲突拒绝）；channel 一致。host-runtime Seeder、pd-cli Seeder 与 orchestrator REOPEN_SOURCE_EVALUATOR 完成路径共享核心 verifyRepairTaskIdentity 单一实现，禁止各自演化。验证失败 = 零业务写入 + 结构化 lineage_refused / concurrent_modification（保留 reason/detail）；任何 Evaluator 修改之前必须完成验证。回填经 updateTaskIfDiagnosticJsonUnchanged 全快照 CAS（含 leaseGeneration），CAS 落败即中止，不得持过期验证继续执行。
 
 ### R4-13. Reopen 快照生命周期（v0.14 新增）
 
+> **部分废止（Clean-Slate Phase 3A, PR #2860）**：血缘解析不再执行任何回填 CAS（写侧回填已退役）；快照生命周期与并发分类契约的其余部分仍然有效。
+
 reopenTaskForRevision 的血缘解析可能对目标任务自身执行回填 CAS，第一读快照随即失效。四阶段契约：① 读取 + hydrate + 状态/cause 检查 + 权威血缘解析（含必要历史回填）；② 重新读取目标任务并 hydrate，以第二快照为唯一权威（复查 taskKind/status/attempt/lease 全字段/parentTaskId/correlationId/cause 消费历史——同因已消费返回幂等 no-op，状态已变返回明确冲突，被并发 lease 不得强制覆盖）；③ 基于第二快照 mergePITaskMetadata（保留回填的 parentTaskId 与权威 correlationId、完整 consumedRevisionCauseIds，正确清理上一轮 runnerDecision/completionIntent，revisionCount 只递增一次）；④ 以第二快照全字段前提执行单次原子 CAS。CAS 落败后重读分类：同因已消费 = idempotent_replay_same_revision，否则 = concurrent_modification；不得伪装成功、不得清除并发 lease、不得自动无限重试。
 
 ### R4-14. 只读 lineage planner（v0.14 新增）
+
+> **已废止（Clean-Slate Phase 3A, PR #2860）**：`planLegacyLineageResolution` 已删除。dry-run 与 confirm 统一使用只读 `resolveAuthoritativeCorrelationId`；不可证明血缘即 fail-closed。本节保留为历史设计记录。
 
 planLegacyLineageResolution 与回填版走完全相同的推理路径（同一 inferLegacyParentTaskId、同一深度/环/孤儿分类），但不写库：推断边收集为 backfillEdges，再以 overlay getTask（虚拟补入计划边）跑 canonical resolver 终验——保证规划判定与回填后判定严格一致。dry-run 只使用 planner（零写入不变量）；confirm 执行既有 CAS 回填；Seeder 复用同一规划及验证规则。规划结果携带 authoritative correlationId/parentEdgeCount/backfillEdges/拒绝原因，调用方不得自行重新推断；CAS 并发冲突必须中止当前操作。
 

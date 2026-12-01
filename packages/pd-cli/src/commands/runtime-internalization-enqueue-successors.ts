@@ -443,10 +443,9 @@ export async function handleRuntimeInternalizationEnqueueSuccessors(opts: Enqueu
         // 预览若跳过该判定会把同一任务误报为 would_create_successor。此处只读
         // (resolveAuthoritativeCorrelationId 不写任何状态), 且拒绝映射经
         // mapCommitDecisionToAction 与确认路径逐字一致。
-        // PRI-1293 R7 (P2-1): dry-run 改用只读 planner — 与 confirm 的回填版
-        // 走同一推理路径 (同一 inferLegacyParentTaskId + canonical overlay
-        // 终验), 消除"dry-run 拒绝而 confirm 成功"的分叉; planner 不写库,
-        // dry-run 零写入不变量保持。
+        // PRI-1293 R7 (P2-1): dry-run 与 confirm 共用同一只读血缘判定
+        // (resolveAuthoritativeCorrelationId), 消除"dry-run 拒绝而 confirm
+        // 成功"的分叉; resolver 不写库, dry-run 零写入不变量保持。
         const transitionGate = await orchestrator.previewNextTaskTransitionGate(task.taskId);
         if (transitionGate !== null) {
           if (transitionGate.decision === 'revision_reopened' || transitionGate.decision === 'source_correction_reopened') {

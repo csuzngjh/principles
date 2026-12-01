@@ -14,8 +14,8 @@
  *   correlationId 与权威来源一致 + channel 一致。
  *
  * fail-closed 边界: 缺失 repairPayload、payload 来源/iteration 不一致、taskId
- * 互证失败, 一律拒绝 — 不得回填伪造修复身份。仅 parentTaskId/correlationId
- * 缺失且来源已证明时可安全补齐 (调用方经既有 CAS 执行, 本模块只读)。
+ * 互证失败, 一律拒绝 — 不得伪造修复身份。parentTaskId/correlationId/
+ * repairTaskRole 缺失同样拒绝: 血缘回填已退役, 不存在补齐路径 (本模块只读)。
  */
 
 import type { TaskRecord } from '../task-status.js';
@@ -39,7 +39,7 @@ function fail(reason: string, detail: string): RepairIdentityVerification {
 }
 
 /**
- * 只读验证 repair 任务身份。不写任何状态 — 回填由调用方经全快照 CAS 执行。
+ * 只读验证 repair 任务身份。不写任何状态。
  *
  * @param existing 复用/完成路径读到的 repair 任务行
  * @param expectedSourceEvaluatorTaskId 请求侧来源 Evaluator (seeder 参数或
@@ -67,8 +67,8 @@ export async function verifyRepairTaskIdentity(
   if (!payload) {
     return fail('repair_payload_missing', `task=${existing.taskId}`);
   }
-  // PRI-1299 OD-8: durable role is part of repair identity. Missing role on a
-  // payload-valid legacy row is backfillable; a wrong explicit role is conflict.
+  // PRI-1299 OD-8: durable role is part of repair identity. A wrong explicit
+  // role is conflict; a missing role fails closed as repair_lineage_incomplete.
   if (pi.repairTaskRole !== undefined && pi.repairTaskRole !== 'repair_artificer') {
     return fail('repair_role_mismatch', `task=${existing.taskId};role=${pi.repairTaskRole}`);
   }
@@ -113,7 +113,7 @@ export async function verifyRepairTaskIdentity(
   if (!srcPi) {
     return fail('repair_source_unreadable_metadata', `source=${payload.sourceEvaluatorTaskId}`);
   }
-  // 8. parentTaskId 一致性 (缺失 = 可回填, 冲突 = 拒绝)
+  // 8. parentTaskId 一致性 (缺失 = 下方 repair_lineage_incomplete 拒绝, 冲突 = 拒绝)
   const existingParent = typeof pi.parentTaskId === 'string' && pi.parentTaskId.trim() !== '' ? pi.parentTaskId.trim() : null;
   if (existingParent !== null && existingParent !== payload.sourceEvaluatorTaskId) {
     return fail(
@@ -348,7 +348,7 @@ export type EvaluatorArtificerDependencyResolution =
       readonly piTask: PITaskRecord;
       readonly payload: RepairPayload;
       readonly identity: VerifiedRepairIdentity;
-      /** payload-valid row whose durable role/parent/correlation is absent but backfillable. */
+      /** payload-valid row whose repair identity passed full verification. */
     }
   | { readonly kind: 'invalid'; readonly reason: string; readonly detail: string };
 

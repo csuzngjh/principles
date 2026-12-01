@@ -4,7 +4,7 @@
  *
  * Reports the §15 Owner-experience surface for one workspace:
  * - adapter/runtime versions + the G1 ingestion minimum Codex version;
- * - workspace init (config resolution), hook trust, dual registration;
+ * - workspace init (config resolution), hook trust;
  * - BOTH flag states (host.codex, codex_conversation_ingestion);
  * - consent state (decision metadata only — no captured text, ever);
  * - worker mode (no Companion ⇒ `manual_action_required`, never auto-closure);
@@ -438,7 +438,7 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
       : enforcement.reason);
   }
 
-  // ── Hook trust + dual registration ─────────────────────────────────────────
+  // ── Hook trust ─────────────────────────────────────────────────────────────
   const codexConfigDir = detectCodexConfigDir(homePaths.codexHome);
   const hooksTrust = detectHooksTrust(codexConfigDir);
   if (hooksTrust.reason) warnings.push(`hooks_trust: ${hooksTrust.reason}`);

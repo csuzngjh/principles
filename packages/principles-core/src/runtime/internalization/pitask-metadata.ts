@@ -389,9 +389,9 @@ export interface PITaskMetadata {
   channel: InternalizationChannel;
   /**
    * PRI-720: explicit topology mode. New seeds always write it
-   * ('standard' or 'full_chain') at seed time; ABSENT = a pre-PRI-720 record,
-   * which keeps the legacy full-chain topology (AC12 — no reinterpretation).
-   * Inherited unchanged by successor proposals.
+   * ('standard' or 'full_chain') at seed time. ABSENT no longer implies
+   * legacy full-chain (clean-slate Phase 3A): routing uses the channel-aware
+   * default. Inherited unchanged by successor proposals.
    */
   pipelineMode?: PipelineTopologyMode;
   timeoutMs: number;

@@ -53,9 +53,10 @@ export type InternalizationChannel =
  *   RuleCode sub-chain (artificer/evaluator are never created).
  * - `full_chain`: explicit Owner/operator override — the legacy full linear
  *   graph regardless of channel (test scenarios, explicit full-pipeline runs).
- * - Field ABSENT = a pre-PRI-720 record: legacy full-chain topology, never
- *   reinterpreted mid-flight (AC12). New seeds always write the field
- *   explicitly at seed time (prompt_full_pipeline flag or seed options);
+ * - Field ABSENT: no legacy reinterpretation remains (clean-slate Phase 3A).
+ *   Routing uses the channel-aware default — channel-bearing records follow
+ *   channel-native edges; channel-less records use the unscoped structural
+ *   graph. New seeds always write the field explicitly at seed time;
  *   successors inherit it unchanged.
  */
 export type PipelineTopologyMode = 'standard' | 'full_chain';

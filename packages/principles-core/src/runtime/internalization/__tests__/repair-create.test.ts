@@ -340,11 +340,12 @@ describe('createRepairTask — legacy repair rows and persistence', () => {
   it('legacy deterministic repair with incomplete lineage is refused and left untouched', async () => {
     const source = await seedSourceEvaluator('legacy-backfill');
     const legacy = await seedManualRepair(source, 1, { omitLineage: true, omitRole: true });
+    const before = need(await sm.getTask(legacy.taskId), 'legacy before');
 
     const result = await createRepairTask(sm, request(source, 1));
 
     expect(result).toMatchObject({ outcome: 'fail_closed', reason: 'repair_lineage_incomplete' });
-    expect(need(await sm.getTask(legacy.taskId), 'legacy after')).toEqual(need(await sm.getTask(legacy.taskId), 'legacy before'));
+    expect(need(await sm.getTask(legacy.taskId), 'legacy after')).toEqual(before);
   });
 
   it('legacy deterministic repair with unprovable source lineage is refused and left untouched', async () => {
@@ -406,7 +407,7 @@ describe('repairSeedErrorMessage — host/pd-cli backward-compatible error mappi
     expect(repairSeedErrorMessage(failure('missing_correlation_id_lineage', 'unrecoverable_chain_root_not_dreamer:evaluator:evaluator-x')))
       .toBe('evaluator_repair_seed_lineage_refused:missing_correlation_id_lineage:unrecoverable_chain_root_not_dreamer:evaluator:evaluator-x');
     expect(repairSeedErrorMessage({ outcome: 'conflict', reason: 'concurrent_modification', detail: 'changed', task: { taskId: 'artificer-repair-evaluator-x-r1' } as TaskRecord }))
-      .toBe('evaluator_repair_seed_concurrent_modification: repair task artificer-repair-evaluator-x-r1 changed during lineage backfill — seed NOT applied, safe to retry');
+      .toBe('evaluator_repair_seed_concurrent_modification: repair task artificer-repair-evaluator-x-r1 changed during repair creation — seed NOT applied, safe to retry');
     expect(repairSeedErrorMessage({ outcome: 'conflict', reason: 'terminal_repair_task', detail: 'repair task artificer-repair-evaluator-x-r1 already reached terminal status succeeded; refusing to reuse it as new corrective work (PRI-718 revise-ne-resume)', task: { taskId: 'artificer-repair-evaluator-x-r1' } as TaskRecord }))
       .toBe('repair task artificer-repair-evaluator-x-r1 already reached terminal status succeeded; refusing to reuse it as new corrective work (PRI-718 revise-ne-resume)');
     expect(repairSeedErrorMessage(failure('malformed_repair_payload', 'repairPayload failed structural validation')))

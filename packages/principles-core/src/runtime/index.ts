@@ -1611,8 +1611,8 @@ export type {
 } from './internalization/owner-resolution-service.js';
 export { deriveSuccessorTaskId } from './internalization/internalization-state-machine.js';
 export { verifyRepairTaskIdentity } from './internalization/repair-task-identity.js';
-// PRI-1300: repair 血缘校验 + 六项快照前提 CAS 回填的单一写侧实现 —
-// host-runtime / pd-cli 两个 seeder 复用路径共享, 禁止各自演化 hydrate+merge+CAS。
+// PRI-1300: repair 血缘校验的单一实现 — host-runtime / pd-cli 两个 seeder
+// 复用路径共享, 禁止各自演化。写侧血缘回填已退役: 不完整血缘 fail-closed。
 // PRI-1299 Phase 1: repair creation 的唯一权威 — identity lookup、payload/channel
 // adjudication、lineage proof、atomic insert 与 UNIQUE race re-arbitration。
 export { createRepairTask, repairSeedErrorMessage } from './internalization/repair-create.js';

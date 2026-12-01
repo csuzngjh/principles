@@ -65,7 +65,7 @@ export type RepairCreationFailureResult = Exclude<
  */
 export function repairSeedErrorMessage(result: RepairCreationFailureResult): string {
   if (result.reason === 'concurrent_modification') {
-    return `evaluator_repair_seed_concurrent_modification: repair task ${result.task?.taskId ?? 'unknown'} changed during lineage backfill — seed NOT applied, safe to retry`;
+    return `evaluator_repair_seed_concurrent_modification: repair task ${result.task?.taskId ?? 'unknown'} changed during repair creation — seed NOT applied, safe to retry`;
   }
   if (result.reason === 'terminal_repair_task') return result.detail;
   if (result.failureStage !== 'adoption' && result.reason === 'repair_source_evaluator_missing') {
