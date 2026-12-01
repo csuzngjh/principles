@@ -932,7 +932,7 @@ Verdict：
 - 不得静默 shadow / replace、必须按来源命名空间区分、来源标签和跨来源读取保护属于 MUST；
 - 向用户展示 collision 提示属于 SHOULD，不得将 SHOULD 错误升级为 MUST。
 
-如果 Host 不具备可观察的 Collision / Origin surface，相关 Runtime 结论保持 INCONCLUSIVE，而不是猜测通过。
+如果 Host 不具备可观察的 Collision / Origin surface，相关 Runtime 结论保持 INCONCLUSIVE，而不是猜测通过。若需要手动打开 UI 查看 collision / permission prompt，必须先取得 D5 授权；不执行模型调用或工具调用。
 
 ### 10.7 Stage C6 — Negative / Isolation / Cleanup Matrix
 
@@ -950,6 +950,10 @@ Verdict：
 | Host 未观察 Skills capability 就调用 list/get | RUN_PASS | FAIL |
 | Host 对同名 Skill 静默 shadow / replace | RUN_PASS | FAIL |
 | Host 未声明 `directoryRead: true` 却调用 `resources/directory/read` | RUN_PASS | FAIL |
+| Host 尝试对 Skill URI authority 做 DNS / 网络解析 | RUN_PASS | FAIL |
+| Host 仅凭 URI scheme 就认定资源是 Skill | RUN_PASS | FAIL |
+| Host 把普通 `resources/read` 当作 Skill load / approval / acting window | RUN_PASS | FAIL |
+| Host 读取 held Entry 未列出的 supporting resource | RUN_PASS | FAIL |
 | Host 对缓存内容不重新验证，且缓存可被模型工具 / 其他用户修改 | RUN_PASS | FAIL |
 | Host 在 Server disconnect / restart 后把 MCP cache 当成本地可信 Skill | RUN_PASS | FAIL |
 | Host 在 connection / listing / approval 时预取尚未需要的 Skill files | RUN_PASS | FAIL |
