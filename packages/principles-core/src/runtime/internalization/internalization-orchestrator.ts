@@ -1943,8 +1943,8 @@ export class InternalizationOrchestrator {
     channel: InternalizationChannel,
   ): Promise<SuccessorLookupResult> {
     // PRI-1299: thin delegate only. Candidate narrowing is pushed into
-    // TaskStore; zero/unique/conflict adjudication and legacy-parent inference
-    // live in the single core successor-lookup seam shared with pd-cli.
+    // TaskStore; zero/unique/conflict adjudication lives in the single core
+    // successor-lookup seam shared with pd-cli.
     return lookupSuccessorByParent(this.stateManager, {
       parentTaskId,
       successorKind,
