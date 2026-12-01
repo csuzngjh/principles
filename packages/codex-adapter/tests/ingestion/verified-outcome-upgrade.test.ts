@@ -96,8 +96,6 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     // Live PostToolUse observation of the same call: text-only → unknown,
     // stamped with the producing host (today's live writer always stamps).
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-    db.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    db.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL, tool_use_id TEXT, host_kind TEXT)');
     db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, exit_code, params_json, result_preview, created_at, tool_use_id, host_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(ROOT_SESSION, 'Bash', 'unknown', null, '{"invocation":"probe"}', 'probe raw text', new Date().toISOString(), TOOL_USE_ID, 'codex');
     db.close();
@@ -114,8 +112,6 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     // The WorkBuddy live writer stamped this unknown row in a shared
     // workspace; the Codex transcript upgrade must not claim or upgrade it.
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-    db.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    db.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL, tool_use_id TEXT, project_dir TEXT, host_kind TEXT)');
     db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, exit_code, params_json, result_preview, created_at, tool_use_id, host_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(ROOT_SESSION, 'Bash', 'unknown', null, '{"invocation":"wb-probe"}', 'workbuddy raw text', new Date().toISOString(), TOOL_USE_ID, 'workbuddy');
     db.close();
@@ -138,8 +134,6 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     // Pre-attribution live observation (written before the host_kind column
     // existed): identity collision must not let Codex implicitly adopt it.
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
-    db.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    db.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL, tool_use_id TEXT)');
     db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, exit_code, params_json, result_preview, created_at, tool_use_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(ROOT_SESSION, 'Bash', 'unknown', null, '{"invocation":"probe"}', 'probe raw text', new Date().toISOString(), TOOL_USE_ID);
     db.close();
