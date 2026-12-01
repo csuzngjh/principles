@@ -368,7 +368,7 @@ Client 只有在观察到 Server 声明 Skills Extension 后，才能发起 `ski
 - Skill A 的资源读取必须绑定来源 Server A，不得因 Skill 内容指示而跨到 Server B；跨来源读取必须明确批准并说明两个 Server；
 - 如果 Host 持久化 per-skill approval，必须绑定当时 Entry 的完整 `resources` URI + digest 集合；集合变化时必须撤销旧 Approval 并重新询问；
 - Host 不得在需要之前预取 Skill 文件；SKILL.md 在 Skill 被加载时读取，supporting files 在被引用 / 读取时获取；
-- 如果 Host 使用磁盘 Cache，必须保持缓存与本地 Skill Discovery 隔离，并按规范保护缓存完整性；不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；从该 Cache 读取的内容即使跨 Host restart 或 Server disconnect，仍必须按 MCP-origin 内容处理；
+- 如果 Host 使用磁盘 Cache，缓存位置必须从所有 filesystem-skill discovery paths 中排除；并按规范保护缓存完整性，不能只依赖缓存标签或 mtime 作为完整性验证；可通过 host-only writable / immutable cache，或每次读取时重新计算 SHA-256 验证；缓存路径和持久化记录必须保留 Server Label + URI；从该 Cache 读取的内容即使跨 Host restart 或 Server disconnect，仍必须按 MCP-origin 内容处理；
 - 如果 Skill 包含 nested Skill，外层 Skill 的 `resources` manifest 必须包含其 supporting files；同一文件可同时出现在 enclosing / nested Entry 的 manifest 中；外层 Skill 的批准不自动批准 nested Skill，激活 nested Skill 必须有独立、明确的用户同意；
 - Host MAY 选择在加载 Skill 时要求 per-skill 或 per-server 用户批准；本 SPEC 不把这种 UI / loading gate 强制为所有 Host 的统一 MUST，但代码执行权限仍必须遵守前述强制审批边界。
 
@@ -752,7 +752,7 @@ Self-test 只是 Run / Harness Readiness，不是 Real-host evidence。
 
 | 单元 | 记录内容 | 通过标准 |
 |---|---|---|
-| C0-01 Host version | 当前官方版本、CLI/Desktop 形态、官方来源 | 有可复算来源 |
+| C0-01 Host version | 当前官方版本、CLI/Desktop 形态、官方来源 | 由 Owner 提供版本输出或公开 release 信息；C0 不启动宿主二进制 |
 | C0-02 Disposable profile | 官方 profile/home/config override 机制 | 能证明不会读写生产 Profile |
 | C0-03 MCP config override | 隔离宿主如何读取 run root staged config | 无官方 / 可验证机制则 BLOCKED |
 | C0-04 Process isolation | Host + child process tree 的 OS sandbox 能力 | 默认拒绝边界可证明 |
@@ -760,7 +760,7 @@ Self-test 只是 Run / Harness Readiness，不是 Real-host evidence。
 | C0-06 Upstream capability docs | Modern / Skills 支持声明及适用版本 | 只作先验，不代替 runtime verdict |
 | C0-07 Artifact provenance | Host binary / staged plugin / server artifact 来源 | digest / version 可复算 |
 
-C0 不得读取生产 host config 或生产 cache。
+C0 不得启动宿主二进制，不得读取生产 host config 或生产 cache。需要安装态版本信息时，只能使用 Owner 提供的版本输出 / 脱敏导出或公开 release 信息。
 
 ### 10.2 Stage C1 — Current Legacy Real-host Baseline
 
