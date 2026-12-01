@@ -27,6 +27,7 @@ import { setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js'
 import type { CodexCatchUpResult } from '../../src/ingestion/catch-up.js';
 import { runHookExecutable, type HookRunResult } from '../helpers/pd-hook-runner.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 /**
  * PRI-624 Slice C worker-cycle matrix: the production hook (built dist,
@@ -42,13 +43,6 @@ const ROOT_SESSION = '01a048ae-b2a5-71a1-9faf-0226980f98ff';
 const TURN_1 = '01a048ae-b344-7eb2-804b-a2fa34302fb3';
 const ROLLOUT_UUID = '01a048ae-b2a5-71a1-9faf-0226980f98ff';
 const CORRECTION = '不要自作主张,这是错的,我说过修改前先调查已有实现';
-
-const BASELINE_DDL = [
-  'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
-  'CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)',
-  'CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)',
-  'CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL',
-];
 
 const dirs: string[] = [];
 
@@ -91,9 +85,7 @@ function makeWorkspace(overrides: { ingestion?: boolean; consumer?: boolean; hos
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
-  const trajectory = new Database(path.join(root, '.state', 'trajectory.db'));
-  for (const statement of BASELINE_DDL) trajectory.prepare(statement).run();
-  trajectory.close();
+  initializeCodexRuntimeBaseline(root);
   // PRI-1262 review-followup: the live hook consults the FORMAL consent ledger
   // before its first write — a fixture without a granted record degrades
   // before governance_signal_admissions even exists. Carry the granted record

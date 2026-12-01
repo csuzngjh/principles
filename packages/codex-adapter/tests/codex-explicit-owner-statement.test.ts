@@ -20,6 +20,7 @@ import { ingestGovernanceObservations, reconcileGovernanceContinuation } from '@
 import { processHookInvocation } from '../src/pd-hook.js';
 import { parseOwnerStatementPrefix, MAX_OWNER_STATEMENT_CHARS, recordExplicitOwnerStatement } from '../src/ingestion/explicit-owner-statement.js';
 import { setCodexTranscriptPortForTest } from '../src/ingestion/ingestion.js';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
 const FIXTURES = new URL('./fixtures/g1-contract/', import.meta.url);
 const ROOT_SESSION = '01a048ae-b2a5-71a1-9faf-0226980f98ff';
@@ -49,12 +50,7 @@ function makeWorkspace(ingestionEnabled: boolean): Workspace {
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   writeGrantedCodexConsent(root);
   // Canonical base tables (what `pd runtime init` creates in a real workspace).
-  const trajectory = new Database(path.join(root, '.state', 'trajectory.db'));
-  trajectory.exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-  trajectory.exec('CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, gfi_before REAL, gfi_after REAL, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL)');
-  trajectory.exec('CREATE TABLE pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL)');
-  trajectory.exec('CREATE UNIQUE INDEX idx_pain_events_canonical_pain_id ON pain_events(canonical_pain_id) WHERE canonical_pain_id IS NOT NULL');
-  trajectory.close();
+  initializeCodexRuntimeBaseline(root);
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-explicit-home-'));
   dirs.push(codexHome);
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');

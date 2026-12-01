@@ -6,6 +6,7 @@ import { ingestCodexConversation, catchUpCodexIngestion, setCodexTranscriptPortF
 import { listGovernanceCheckpoints, listGovernanceTurnTexts, readGovernanceCheckpoint } from '@principles/host-runtime';
 import { locateCodexTranscriptByRolloutIdentity } from '../../src/ingestion/transcript-locate.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 /**
  * PRI-624 Slice C catch-up: bounded non-destructive recovery of transcript
@@ -46,7 +47,7 @@ function writeConfig(ingestionEnabled: boolean): void {
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-catchup-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
+  initializeCodexRuntimeBaseline(workspaceDir);
   codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-home-'));
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');
   fs.mkdirSync(sessions, { recursive: true });

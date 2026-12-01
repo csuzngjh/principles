@@ -14,6 +14,7 @@ import { writeGrantedCodexConsent } from '../helpers/consent.js';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ingestCodexConversation, setCodexTranscriptPortForTest } from '@principles/codex-adapter';
+import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 const FIXTURES = new URL('../fixtures/g1-contract/', import.meta.url);
 const ROLLOUT_UUID = '01a048ae-b2a5-71a1-9faf-0226980f98ff';
@@ -50,7 +51,7 @@ beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-verified-upgrade-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   writeGrantedCodexConsent(workspaceDir);
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
+  initializeCodexRuntimeBaseline(workspaceDir);
   codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-verified-home-'));
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');
   fs.mkdirSync(sessions, { recursive: true });

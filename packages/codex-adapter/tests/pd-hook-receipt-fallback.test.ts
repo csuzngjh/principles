@@ -15,12 +15,14 @@ import { getDefaultPdConfig, RuntimeStateManager } from '@principles/core/runtim
 import { deriveSubmitTaskId, submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
 import { processHookInvocation } from '../src/pd-hook.js';
 import { writeGrantedCodexConsent } from './helpers/consent.js';
+import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
 const dirs: string[] = [];
 function workspace(minimalMetadata: boolean): { root: string; env: Record<string, string> } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-hook-b1-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
+  initializeCodexRuntimeBaseline(root);
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
   if (minimalMetadata) config.features['host_identity_minimal_metadata'].enabled = true;
