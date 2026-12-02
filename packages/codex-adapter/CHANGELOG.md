@@ -1,5 +1,17 @@
 # @principles/codex-adapter
 
+## 0.16.2
+
+### Patch Changes
+
+- 0cb8775: Wire the existing forward environment snapshot capture through the real OpenClaw, Codex, and WorkBuddy tool-call lifecycles, including host-supplied turn/call identity where available.
+- Updated dependencies [7f84ede]
+- Updated dependencies [0cb8775]
+- Updated dependencies [7d0ff42]
+- Updated dependencies [196396c]
+  - @principles/core@8.7.0
+  - @principles/host-runtime@4.10.0
+
 ## 0.16.1
 
 ### Patch Changes
