@@ -1,0 +1,277 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-400.woff2") format("woff2");
+      font-weight: 400;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-700.woff2") format("woff2");
+      font-weight: 700;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+
+    #s5-v1 {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: cover;
+      transform-origin: 960px 540px;
+      z-index: 1;
+    }
+
+    /* 承接上一场的窗口：从 1600×900 的原位放大到满屏，让真实宿主从同一个「治理窗口」里长出来 */
+    #s5-frame {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      box-sizing: border-box;
+      border: 1px solid rgba(226, 232, 240, 0.22);
+      border-radius: 20px;
+      transform-origin: 50% 50%;
+      box-shadow: 0 0 0 9999px #0b0f1a;
+      z-index: 5;
+    }
+
+    /* 只留宿主里「变更提案 · 待确认」这一块，四周渐暗（自然暗角，不是取景框） */
+    #s5-veil {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse 920px 640px at 50% 50%,
+        rgba(8, 11, 20, 0) 0%,
+        rgba(8, 11, 20, 0.42) 56%,
+        rgba(8, 11, 20, 0.82) 100%
+      );
+      opacity: 0;
+      z-index: 3;
+    }
+
+    #s5-lb {
+      position: absolute;
+      left: 110px;
+      top: 84px;
+      padding: 20px 24px 22px;
+      box-sizing: border-box;
+      border-left: 3px solid rgba(126, 184, 218, 0.7);
+      border-radius: 8px;
+      background: rgba(8, 11, 20, 0.82);
+      opacity: 0;
+      z-index: 6;
+    }
+    #s5-lb .tag {
+      font-family: "PD Mono", monospace;
+      font-size: 21px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+    }
+    #s5-lb .l1 {
+      margin-top: 14px;
+      font-size: 28px;
+      letter-spacing: 0.03em;
+      color: #e7ebf1;
+    }
+    #s5-lb .l2 {
+      margin-top: 6px;
+      font-size: 26px;
+      letter-spacing: 0.02em;
+      color: #a8b4c4;
+    }
+    #s5-chip {
+      display: inline-block;
+      margin-top: 16px;
+      padding: 9px 16px 10px;
+      border: 1px solid rgba(226, 184, 107, 0.6);
+      border-radius: 6px;
+      background: rgba(226, 184, 107, 0.12);
+      font-size: 24px;
+      letter-spacing: 0.04em;
+      color: #e9cd94;
+      opacity: 0;
+    }
+
+    /* 结尾的治理线：从宿主里那条边界收拢成品牌下划线 */
+    /* 宿主里的治理线：压在提案下方，四周压暗后才看得清 */
+    #s5-rule {
+      position: absolute;
+      left: 500px;
+      top: 930px;
+      width: 920px;
+      height: 2px;
+      background: linear-gradient(
+        to right,
+        rgba(126, 184, 218, 0) 0%,
+        rgba(159, 208, 234, 1) 8%,
+        rgba(159, 208, 234, 1) 92%,
+        rgba(126, 184, 218, 0) 100%
+      );
+      box-shadow: 0 0 0 3px rgba(11, 15, 26, 0.5), 0 0 24px rgba(126, 184, 218, 0.85);
+      opacity: 0;
+      z-index: 4;
+      transform-origin: 0% 50%;
+    }
+
+    /* 品牌下划线：同一条线换到结尾的位置重新画出 */
+    #s5-ul {
+      position: absolute;
+      left: 810px;
+      top: 480px;
+      width: 300px;
+      height: 2px;
+      background: linear-gradient(
+        to right,
+        rgba(126, 184, 218, 0.15) 0%,
+        rgba(126, 184, 218, 0.95) 50%,
+        rgba(126, 184, 218, 0.15) 100%
+      );
+      box-shadow: 0 0 18px rgba(126, 184, 218, 0.5);
+      opacity: 0;
+      z-index: 4;
+      transform-origin: 0% 50%;
+    }
+
+    #s5-brand {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 384px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      opacity: 0;
+      z-index: 7;
+    }
+    #s5-lockup {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      height: 68px;
+    }
+    #s5-logo {
+      width: 48px;
+      height: 48px;
+      background-image: url("assets/logo/logo.svg");
+      background-size: 48px 48px;
+      background-repeat: no-repeat;
+    }
+    #s5-name {
+      font-family: "PD Inter", sans-serif;
+      font-size: 58px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #fafaf7;
+    }
+    #s5-tag {
+      margin-top: 56px;
+      font-size: 28px;
+      letter-spacing: 0.14em;
+      color: #94a3b8;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s5" data-width="1920" data-height="1080">
+    <video
+      class="clip"
+      data-layout-allow-overflow
+      id="s5-v1"
+      data-start="0"
+      data-duration="3.92"
+      data-media-start="18.6"
+      data-track-index="2"
+      data-hf-media-start-basis="local"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/host/host-change-proposal.mp4"
+    ></video>
+
+    <div id="s5-frame" data-layout-ignore></div>
+
+    <div id="s5-veil" data-layout-ignore></div>
+
+    <div id="s5-rule" data-layout-ignore></div>
+    <div id="s5-ul" data-layout-ignore></div>
+    <div id="s5-lb">
+      <div class="tag" data-layout-ignore>05 / 回到真实宿主</div>
+      <div class="l1">真实宿主录屏 · OpenClaw · 隔离实验</div>
+      <div class="l2">单次隔离实验 · 原则自述开关已开启</div>
+      <div id="s5-chip">自述 ≠ 因果证据</div>
+    </div>
+
+    <div id="s5-brand">
+      <div id="s5-lockup">
+        <div id="s5-logo" role="img" aria-label="Principles Disciple"></div>
+        <div id="s5-name">Principles Disciple</div>
+      </div>
+      <div id="s5-tag">在行动之前，建立边界。</div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    /* 窗口先保持上一场结尾的尺寸，再放大到满屏 */
+    tl.fromTo("#s5-frame", { scale: 1.25 }, { scale: 1.5, duration: 0.5, ease: "power3.inOut" }, 0);
+    tl.to("#s5-frame", { opacity: 0, duration: 0.1 }, 0.5);
+
+    /* 有动机的镜头推进：从整块宿主界面推进到那一条变更提案 */
+    tl.fromTo(
+      "#s5-v1",
+      { x: 0, y: 0, scale: 1 },
+      { x: 66, y: 426, scale: 2.05, duration: 1.15, ease: "power3.inOut" },
+      0.05,
+    );
+
+    tl.fromTo("#s5-veil", { opacity: 0 }, { opacity: 1, duration: 0.62, ease: "power2.out" }, 0.45);
+
+    tl.fromTo("#s5-lb", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 0.55);
+    tl.fromTo("#s5-chip", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.4, ease: "power2.out" }, 1.05);
+
+    /* 治理线在这里变成「等待确认」的那条边界 */
+    tl.fromTo(
+      "#s5-rule",
+      { opacity: 0, scaleX: 0.22 },
+      { opacity: 1, scaleX: 1, duration: 0.5, ease: "power2.out" },
+      1.42,
+    );
+
+    /* 收尾：画面退到品牌签名，治理线换到结尾位置重新画出 */
+    tl.to("#s5-v1", { opacity: 0, duration: 0.55, ease: "sine.inOut" }, 3.12);
+    tl.to("#s5-veil", { opacity: 0, duration: 0.42, ease: "power2.in" }, 3.2);
+    tl.to("#s5-lb", { opacity: 0, duration: 0.3, ease: "power1.in" }, 3.15);
+    tl.to("#s5-rule", { opacity: 0, duration: 0.3, ease: "power1.in" }, 3.14);
+
+    tl.fromTo("#s5-ul", { opacity: 0, scaleX: 0 }, { opacity: 1, scaleX: 1, duration: 0.4, ease: "power2.out" }, 3.16);
+    tl.fromTo("#s5-brand", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 3.18);
+    tl.fromTo("#s5-tag", { opacity: 0 }, { opacity: 1, duration: 0.4, ease: "power2.out" }, 3.4);
+
+    window.__timelines["s5"] = tl;
+  </script>
+</template>

@@ -1,0 +1,26 @@
+{
+  "file": "D:\\Code\\principles\\packages\\website\\public\\homepage-demo-en.mp4",
+  "sha256": "b96cfae2988f5df1c5adba13a306a1a8d1c427bdfb2e26886abd3ed8a125c03d",
+  "size_bytes": 1399217,
+  "duration_sec": 30.0,
+  "format": "mov,mp4,m4a,3gp,3g2,mj2",
+  "bit_rate": 373124,
+  "video": [
+    {
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "fps": "30",
+      "bit_rate": "290402"
+    }
+  ],
+  "audio": [
+    {
+      "codec": "aac",
+      "sample_rate": "48000",
+      "channels": 1,
+      "bit_rate": "73651"
+    }
+  ],
+  "decode_check": "ok"
+}

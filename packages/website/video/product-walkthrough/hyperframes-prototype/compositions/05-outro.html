@@ -1,0 +1,174 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-400.woff2") format("woff2");
+      font-weight: 400;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-700.woff2") format("woff2");
+      font-weight: 700;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111827;
+      font-family: "PD Inter", "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s5-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.4;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.05) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.05) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+    #s5-glow {
+      position: absolute;
+      left: 960px;
+      top: 470px;
+      width: 1400px;
+      height: 1000px;
+      margin-left: -700px;
+      margin-top: -500px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(126, 184, 218, 0.11) 0%, rgba(126, 184, 218, 0) 62%);
+    }
+    #s5-stage {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #s5-l1,
+    #s5-l2 {
+      font-family: "PD Sans", sans-serif;
+      font-size: 66px;
+      font-weight: 500;
+      line-height: 1.42;
+      letter-spacing: 0.03em;
+    }
+    #s5-l1 {
+      color: #cbd5e1;
+    }
+    #s5-l2 {
+      color: #fafaf7;
+    }
+    #s5-sub {
+      margin-top: 26px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 32px;
+      font-weight: 400;
+      letter-spacing: 0.08em;
+      color: #7eb8da;
+    }
+    #s5-rule {
+      width: 240px;
+      height: 1px;
+      margin: 56px 0 44px;
+      background: rgba(203, 213, 225, 0.28);
+      transform-origin: 50% 50%;
+    }
+    #s5-lockup {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+    #s5-logo {
+      width: 44px;
+      height: 44px;
+      background-image: url("assets/logo/logo.svg");
+      background-size: 44px 44px;
+      background-repeat: no-repeat;
+    }
+    #s5-name {
+      font-family: "PD Inter", sans-serif;
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #fafaf7;
+    }
+    #s5-cat {
+      margin-top: 18px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 28px;
+      font-weight: 400;
+      letter-spacing: 0.14em;
+      color: #a8b4c4;
+    }
+    #s5-url {
+      margin-top: 14px;
+      font-family: "PD Mono", monospace;
+      font-size: 28px;
+      letter-spacing: 0.06em;
+      color: #7eb8da;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s5" data-width="1920" data-height="1080">
+    <div id="s5-grid" data-layout-ignore></div>
+    <div id="s5-glow" data-layout-ignore data-layout-allow-overflow></div>
+
+    <div id="s5-stage">
+      <div id="s5-l1">让原则进入行动，</div>
+      <div id="s5-l2">让行为接受检验。</div>
+      <div id="s5-sub">决定权始终属于你。</div>
+      <div id="s5-rule"></div>
+      <div id="s5-lockup">
+        <div id="s5-logo" role="img" aria-label="Principles Disciple"></div>
+        <div id="s5-name">Principles Disciple</div>
+      </div>
+      <div id="s5-cat">AI Agent 行为治理系统</div>
+      <div id="s5-url">github.com/csuzngjh/principles</div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      "#s5-l1",
+      { opacity: 0, filter: "blur(8px)", y: 18 },
+      { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.6, ease: "power4.out" },
+      0.15,
+    );
+    tl.fromTo(
+      "#s5-l2",
+      { opacity: 0, filter: "blur(8px)", y: 18 },
+      { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.6, ease: "power4.out" },
+      0.34,
+    );
+    tl.fromTo("#s5-sub", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" }, 0.82);
+    tl.fromTo("#s5-rule", { scaleX: 0, opacity: 0 }, { scaleX: 1, opacity: 1, duration: 0.5, ease: "power2.inOut" }, 1.45);
+    tl.fromTo(
+      "#s5-lockup",
+      { opacity: 0, y: 12, scale: 0.96 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "power3.out" },
+      1.75,
+    );
+    tl.fromTo("#s5-cat", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 2.05);
+    tl.fromTo("#s5-url", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 2.4);
+    tl.to("#s5-stage", { opacity: 0, duration: 0.38, ease: "power2.in" }, 5.6);
+    window.__timelines["s5"] = tl;
+  </script>
+</template>

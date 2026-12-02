@@ -1,0 +1,257 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c5-frame {
+      left: 160px;
+      top: 90px;
+      width: 1600px;
+      height: 780px;
+      opacity: 0;
+    }
+    /* 真实审批条目静帧：整段停在条目上，而不是播完 2.6 秒素材后露出空白的「今天」页 */
+    #c5-shot {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: cover;
+      transform-origin: 960px 540px;
+      opacity: 0;
+      z-index: 3;
+    }
+    #c5-ask {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 366px;
+      text-align: center;
+      font-size: 66px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #fafaf7;
+      opacity: 0;
+      z-index: 9;
+    }
+    #c5-ask2 {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 470px;
+      text-align: center;
+      font-size: 29px;
+      letter-spacing: 0.05em;
+      color: #93a2b8;
+      opacity: 0;
+      z-index: 9;
+    }
+    .decide {
+      position: absolute;
+      top: 600px;
+      width: 330px;
+      padding: 26px 0 28px;
+      text-align: center;
+      border: 1px solid rgba(126, 184, 218, 0.32);
+      border-radius: 10px;
+      font-size: 32px;
+      letter-spacing: 0.08em;
+      color: #cbd5e1;
+      background: rgba(16, 23, 38, 0.7);
+      opacity: 0;
+      z-index: 9;
+    }
+    #c5-d1 {
+      left: 390px;
+    }
+    #c5-d2 {
+      left: 755px;
+    }
+    #c5-d3 {
+      left: 1120px;
+      border-color: rgba(226, 184, 107, 0.5);
+      color: #e9cd94;
+    }
+    .c5-ring {
+      position: absolute;
+      border: 2px solid rgba(226, 184, 107, 0.85);
+      border-radius: 8px;
+      box-shadow: 0 0 24px rgba(226, 184, 107, 0.32);
+      opacity: 0;
+      z-index: 12;
+    }
+    #c5-ring-impact {
+      left: 232px;
+      top: 424px;
+      width: 500px;
+      height: 58px;
+    }
+    #c5-ring-btn {
+      left: 210px;
+      top: 628px;
+      width: 1020px;
+      height: 96px;
+    }
+    #c5-badge {
+      position: absolute;
+      left: 96px;
+      top: 880px;
+      padding: 10px 18px 11px;
+      border-left: 2px solid rgba(226, 184, 107, 0.7);
+      background: rgba(11, 15, 26, 0.94);
+      font-family: "PD Mono", monospace;
+      font-size: 20px;
+      letter-spacing: 0.06em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 22;
+    }
+    #c5-state {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      background: rgba(11, 15, 26, 0.97);
+      border-radius: 18px;
+      opacity: 0;
+      z-index: 23;
+    }
+    #c5-state p {
+      margin: 0;
+      font-family: "PD Mono", monospace;
+      font-size: 20px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+    }
+    #c5-state h3 {
+      margin: 26px 0 0;
+      font-size: 62px;
+      letter-spacing: 0.04em;
+      color: #fafaf7;
+    }
+    #c5-state small {
+      margin-top: 22px;
+      font-size: 24px;
+      letter-spacing: 0.04em;
+      color: #a8b4c4;
+    }
+  </style>
+
+  <div id="root" data-composition-id="c5" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <img id="c5-shot" src="assets/video/owner-approval-still.png" alt="" data-layout-ignore />
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c5-v2"
+      data-start="27.8"
+      data-duration="10.0"
+      data-hf-media-start-basis="local"
+      data-media-start="0.2"
+      data-track-index="3"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/principle-detail-case.mp4"
+    ></video>
+
+    <div id="c5-frame" class="frame" data-layout-ignore></div>
+
+    <div id="c5-ask">Owner 的三个选择</div>
+    <div id="c5-ask2">采用、修改，或者拒绝；决定权不在模型手里。</div>
+    <div class="decide" id="c5-d1">采用</div>
+    <div class="decide" id="c5-d2">修改</div>
+    <div class="decide" id="c5-d3">拒绝</div>
+
+    <div class="c5-ring" id="c5-ring-impact" data-layout-ignore></div>
+    <div class="c5-ring" id="c5-ring-btn" data-layout-ignore></div>
+
+    <div id="c5-badge">经 Owner 授权 · 由执行器完成审批 · 非真人点击</div>
+
+    <div id="c5-state" data-layout-ignore>
+      <p>APPROVED · PROMPT CHANNEL</p>
+      <h3>已批准，尚未生效</h3>
+      <small>下一步：进入激活流程</small>
+    </div>
+
+    <div class="chap" data-layout-ignore>
+      05 / Owner 审查
+      <span>决定权不在模型手里</span>
+    </div>
+    <div class="tag" id="c5-tag-concept" data-layout-ignore>概念示意 · 非产品界面</div>
+    <div class="tag" id="c5-tag-real" style="opacity: 0" data-layout-ignore>真实 Console · 审批页 · 隔离演示环境</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const C = { x: 960, y: 540 };
+    const frameFor = (srcX, srcY, winX, winY, s) => ({
+      x: winX - s * srcX - C.x * (1 - s),
+      y: winY - s * srcY - C.y * (1 - s),
+      scale: s,
+    });
+
+    // 审批条目：标题 / 影响 / 三个按钮都在取景框内
+    const APPROVAL = frameFor(1113, 280, 960, 480, 1.5);
+    const APPROVAL_IN = frameFor(1113, 280, 960, 480, 1.64);
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    // 概念段：三个选择，先讲清楚决定权在谁手里
+    tl.fromTo("#c5-ask", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" }, 0.5);
+    tl.fromTo("#c5-ask2", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 1.4);
+    tl.fromTo("#c5-d1", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 1.9);
+    tl.fromTo("#c5-d2", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 2.4);
+    tl.fromTo("#c5-d3", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 2.9);
+
+    // 切到真实审批条目：全程停在条目上并缓慢推近
+    // 先让概念层完全退场，再进入真实审批页，避免「概念标签 + 真实页面」同框
+    tl.to("#c5-ask, #c5-ask2, #c5-d1, #c5-d2, #c5-d3", { opacity: 0, duration: 0.4, ease: "power1.in" }, 6.2);
+    tl.to("#c5-tag-concept", { opacity: 0, duration: 0.3 }, 6.3);
+    tl.fromTo("#c5-tag-real", { opacity: 0 }, { opacity: 0.9, duration: 0.35 }, 6.9);
+    tl.fromTo("#c5-frame", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 7.0);
+    tl.set("#c5-shot", APPROVAL, 0);
+    tl.fromTo("#c5-shot", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 7.0);
+    tl.to("#c5-shot", { ...APPROVAL_IN, duration: 20.2, ease: "none" }, 7.4);
+
+    // 旁白说到「影响」「批准之后何时生效」时，圈出页面上的两处原话
+    tl.fromTo("#c5-ring-impact", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 8.2);
+    tl.to("#c5-ring-impact", { opacity: 0.45, duration: 1.0, yoyo: true, repeat: 1, ease: "sine.inOut" }, 10.0);
+    tl.fromTo("#c5-ring-btn", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 11.4);
+    tl.to("#c5-ring-btn", { opacity: 0.55, duration: 1.0, yoyo: true, repeat: 1, ease: "sine.inOut" }, 13.0);
+
+    // 事实边界：谁完成的这次审批
+    tl.fromTo("#c5-badge", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.5, ease: "power2.out" }, 14.8);
+    tl.to("#c5-badge", { boxShadow: "0 0 24px rgba(226,184,107,0.35)", duration: 0.9, yoyo: true, repeat: 1, ease: "sine.inOut" }, 21.6);
+
+    tl.to("#c5-ring-impact, #c5-ring-btn", { opacity: 0, duration: 0.5 }, 26.8);
+
+    // 批准之后：进入激活流程，但还没有影响任何执行
+    tl.to("#c5-shot, #c5-frame", { opacity: 0, duration: 0.55, ease: "power2.inOut" }, 27.6);
+    tl.to("#c5-badge", { opacity: 0, duration: 0.4 }, 27.6);
+    tl.set("#c5-v2", { x: 58, y: 10, scale: 1.12 }, 0);
+    tl.fromTo("#c5-v2", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 27.8);
+    tl.to("#c5-tag-real", { opacity: 0, duration: 0.4 }, 31.4);
+    tl.to("#c5-v2", { opacity: 0.12, duration: 0.5, ease: "power1.inOut" }, 31.6);
+    tl.fromTo("#c5-state", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.6, ease: "power2.out" }, 31.8);
+
+    window.__timelines["c5"] = tl;
+  </script>
+</template>

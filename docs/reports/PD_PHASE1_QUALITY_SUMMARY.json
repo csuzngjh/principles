@@ -1,0 +1,98 @@
+{
+  "schema": "pd-phase1-quality-summary.v1",
+  "generatedAt": "2026-11-29T11:17:46.615Z",
+  "execution_status": "INCOMPLETE / BLOCKED_WITH_EVIDENCE",
+  "execution_status_reason": "lab:probe could not run against real data: (1) the frozen T1 snapshot has no blob-manifest.json / blobs/ (observed exit: snapshot_blob_manifest_missing); (2) no D6 decision exists for this audit purpose; (3) the committed dataset is a redacted copy, which the probe maps to NOT_EVALUATED on all three paths.",
+  "total_records": 106,
+  "total_records_definition": "pain_events rows in the frozen T1 snapshot (trajectory.db), = pain-inventory.json record count",
+  "unique_pain_count": 106,
+  "unique_session_count": 32,
+  "independent_source_groups": 32,
+  "independent_source_groups_definition": "distinct session_id (CONTRACT §3 mechanical rule: all pains of one session are one group). No cross-session merges are on record.",
+  "duplicate_records": 0,
+  "duplicate_records_definition": "duplicate canonical_pain_id / duplicate frozen experimentPainId. 106 distinct pain ids out of 106 rows; 16 distinct originalPainId out of 16 samples.",
+  "multi_pain_sessions": 14,
+  "multi_pain_sessions_note": "14 of 32 sessions carry >1 pain (max 26 in one session). These are NOT independent sources; counting pains as sources would inflate 106 to ~3.3x the real source diversity.",
+  "complete_records": 0,
+  "complete_records_definition": "0 by construction, not by measurement shortfall: admission-probe.mjs:1947-1951 yields COMPLETE_FOR_ANALYSIS only when prefixCompleteness===PROVEN_COMPLETE, which is structurally unreachable while FIRST_WRITER_IDENTITY_PROVENANCE_AVAILABLE=false (:1058). The verdict is INCOMPLETE for every historical sample.",
+  "incomplete_records": 106,
+  "unrecoverable_records": 1,
+  "unrecoverable_records_definition": "manual_1787215181354_339nethw — a SPEC-named historical record verified ABSENT from the production trajectory.db (LIKE query, 0 rows; PAIN_INVENTORY.md:45). Not missing-by-link: never existed in the source of record.",
+  "stage_a_only_records": 25,
+  "stage_a_only_records_definition": "pain rows with no diagnosis_* task ever created (PAIN_INVENTORY.md:36) — recoverable for Stage A input assembly, unrecoverable for full-chain replay",
+  "failed_records": 10,
+  "failed_records_definition": "diagnostician or a stage task ended failed (PAIN_INVENTORY.md:34); environment/timeout class, not prompt-content class",
+  "pipeline_replay_ready": 0,
+  "expectation_labeling_ready": 0,
+  "behavior_branch_ready": 0,
+  "ready_counts_definition": "Deterministic blocker evaluation over the 16 frozen samples (admission-probe.mjs:1960-2007 applied to the committed dataset + the absence of authorization/expectation records). NOT a probe verdict: the probe did not run, so these are upper bounds that are exact in the blocked direction only.",
+  "ready_ceiling_if_unblocked": {
+    "PIPELINE_REPLAY": 14,
+    "EXPECTATION_LABELING": 16,
+    "BEHAVIOR_BRANCH": 0,
+    "note": "Replay ceiling 14 = 16 minus S01/S08 (session-bound with host_kind NULL → INGRESS_HOST_UNRESOLVABLE). Behavior-branch ceiling is structurally 0 for this snapshot form (ENVIRONMENT_UNAVAILABLE pushed unconditionally, :2748-2756). Labeling ceiling 16 assumes both an authorization and a contemporaneous expectation record can be authored for every sample."
+  },
+  "not_probed_records": 16,
+  "not_probed_definition": "All 16 frozen samples: no lab:probe run has ever covered real data (docs/reports/PD_LAB_V03_ADMISSION_PROBE.md:13-19,114-122).",
+  "three_path_detail": {
+    "PIPELINE_REPLAY": {
+      "total": 16,
+      "READY": 0,
+      "BLOCKED": 16,
+      "NOT_EVALUATED": 0,
+      "NOT_PROBED": 16,
+      "blocking_reason_distribution": {
+        "AUTHORIZATION_UNVERIFIED": 16,
+        "INGRESS_HOST_UNRESOLVABLE": 2
+      }
+    },
+    "EXPECTATION_LABELING": {
+      "total": 16,
+      "READY": 0,
+      "BLOCKED": 16,
+      "NOT_EVALUATED": 0,
+      "NOT_PROBED": 16,
+      "blocking_reason_distribution": {
+        "AUTHORIZATION_UNVERIFIED": 16,
+        "EXPECTATION_UNRESOLVED": 16
+      }
+    },
+    "BEHAVIOR_BRANCH": {
+      "total": 16,
+      "READY": 0,
+      "BLOCKED": 16,
+      "NOT_EVALUATED": 0,
+      "NOT_PROBED": 16,
+      "blocking_reason_distribution": {
+        "AUTHORIZATION_UNVERIFIED": 16,
+        "ENVIRONMENT_UNAVAILABLE": 16
+      }
+    }
+  },
+  "probe_execution": {
+    "attempted": true,
+    "runs": [
+      {
+        "argv": "node scripts/dev/pd-lab/admission-probe.mjs",
+        "result": "usage failure: missing required option --dataset (exit 2 path); usage text captured"
+      },
+      {
+        "argv": "node scripts/dev/pd-lab/admission-probe.mjs --dataset experiment/prompt-v2/dataset/pain-dataset.json --snapshot artifacts/pri-1245-prompt-v2-fidelity-backup/prompt-v2-inventory/snapshot --out .tmp/pd-phase1-probe/run-real",
+        "result": "{\"ok\":false,\"reason\":\"snapshot_blob_manifest_missing\"}",
+        "note": "The guard at :2542-2544 fires BEFORE openTrajectoryReadonly (:2555), so zero database bytes were read. This run is therefore evidence of the input-contract gap, not an unauthorized data access."
+      }
+    ],
+    "produced_reports": 0,
+    "reason": "snapshot not probe-ingestible; D6 absent"
+  },
+  "recoverability": {
+    "A_usable_as_is": 2,
+    "B_repairable": 0,
+    "C_needs_owner_decision": 12,
+    "D_unrecoverable": 2,
+    "classification_basis": "Per-sample over the 16 frozen samples. A = S15/S16 (stage-a-only by construction; pain anchor + session + timestamp are complete). D = S01/S08 (provenance=owner_reported_no_host_trace: the assembler short-circuits before any trace lookup, so no host trace ever existed — sqlite-context-assembler.ts:322-330). C = the remaining 12, whose rows are provably present in the hash-pinned snapshot but whose use requires a D6 decision.",
+    "inventory_level": {
+      "note": "At the 106-record level the split is different: 25 undiagnosed (stage-A only), 10 failed, 1 absent record, 70 with diagnosis."
+    }
+  }
+}

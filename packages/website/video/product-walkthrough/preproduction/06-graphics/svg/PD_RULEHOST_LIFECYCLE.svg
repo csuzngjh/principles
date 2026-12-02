@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">PD RuleHost Lifecycle</title>
+  <desc id="desc">Owner-approved principle moves through shadow observation, Owner review, live mode, runtime enforcement and rollback. Shadow cannot block. All runtime paths are fail-open.</desc>
+  <defs>
+    <pattern id="rhGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.05" stroke-width="2"/>
+    </pattern>
+    <marker id="rhArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7EB8DA"/>
+    </marker>
+    <marker id="rhArrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#D6A23C"/>
+    </marker>
+  </defs>
+
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#rhGrid)" opacity="0.35"/>
+  <circle cx="260" cy="880" r="380" fill="#7EB8DA" fill-opacity="0.05"/>
+
+  <text x="96" y="82" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="24" letter-spacing="4" fill="#7EB8DA">RULEHOST LIFECYCLE</text>
+  <text x="96" y="146" font-family="Inter, Noto Sans SC, sans-serif" font-size="60" font-weight="700" letter-spacing="-2" fill="#FAFAF7">Shadow first. Live only by Owner decision.</text>
+  <text x="96" y="188" font-family="Inter, Noto Sans SC, sans-serif" font-size="23" fill="#94A3B8">RuleCode channel (code_tool_hook) · snapshot of the current production path in packages/openclaw-plugin/src/core/rule-host.ts</text>
+
+  <!-- Stage 01 -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="96" y="256" width="380" height="134" rx="16" fill="#1F2937" stroke="#2F855A" stroke-opacity="0.7" stroke-width="2"/>
+    <text x="122" y="286" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#7EB8DA">01</text>
+    <text x="286" y="306" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Owner Approved Principle</text>
+    <text x="286" y="338" text-anchor="middle" font-size="19" fill="#CBD5E1">explicit Owner decision</text>
+    <text x="286" y="366" text-anchor="middle" font-size="18" fill="#94A3B8">no automatic approval</text>
+
+    <!-- Stage 02 -->
+    <rect x="532" y="256" width="380" height="134" rx="16" fill="#1F2937" stroke="#B7791F" stroke-opacity="0.8" stroke-width="2"/>
+    <text x="558" y="286" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#D6A23C">02</text>
+    <text x="722" y="306" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Shadow</text>
+    <text x="722" y="338" text-anchor="middle" font-size="19" fill="#D6A23C">observe only · cannot block</text>
+    <text x="722" y="366" text-anchor="middle" font-size="18" fill="#94A3B8">records what the rule would do</text>
+
+    <!-- Stage 03 -->
+    <rect x="968" y="256" width="380" height="134" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+    <text x="994" y="286" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#7EB8DA">03</text>
+    <text x="1158" y="306" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Observation</text>
+    <text x="1158" y="338" text-anchor="middle" font-size="19" fill="#CBD5E1">evidence from real tool calls</text>
+    <text x="1158" y="366" text-anchor="middle" font-size="18" fill="#94A3B8">reviewed before any enforcement</text>
+
+    <!-- Stage 04 -->
+    <rect x="1404" y="256" width="380" height="134" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+    <text x="1430" y="286" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#7EB8DA">04</text>
+    <text x="1594" y="306" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Owner Review</text>
+    <text x="1594" y="338" text-anchor="middle" font-size="19" fill="#CBD5E1">promote · edit · withdraw</text>
+    <text x="1594" y="366" text-anchor="middle" font-size="18" fill="#94A3B8">the only path to live</text>
+  </g>
+
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#rhArrow)" fill="none" opacity="0.85">
+    <path d="M476 323 H526"/>
+    <path d="M912 323 H962"/>
+    <path d="M1348 323 H1398"/>
+  </g>
+
+  <!-- Owner Review down to Live Mode -->
+  <path d="M1594 390 V478 H1624 V554" fill="none" stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#rhArrow)"/>
+  <text x="1602" y="460" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#D6A23C">PROMOTE</text>
+
+  <!-- Row 2: live flow (right to left) -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="1424" y="560" width="400" height="140" rx="16" fill="#1F2937" stroke="#B7791F" stroke-opacity="0.8" stroke-width="2"/>
+    <text x="1450" y="590" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#D6A23C">05</text>
+    <text x="1624" y="612" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Live Mode</text>
+    <text x="1624" y="644" text-anchor="middle" font-size="19" fill="#CBD5E1">explicit Owner promotion</text>
+    <text x="1624" y="672" text-anchor="middle" font-size="18" fill="#94A3B8">required before any enforcement</text>
+
+    <rect x="928" y="560" width="400" height="140" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+    <text x="954" y="590" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#7EB8DA">06</text>
+    <text x="1128" y="612" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Runtime Enforcement</text>
+    <text x="1128" y="644" text-anchor="middle" font-size="19" fill="#CBD5E1">block · require approval</text>
+    <text x="1128" y="672" text-anchor="middle" font-size="19" fill="#CBD5E1">auto-correct tool params</text>
+
+    <rect x="432" y="560" width="400" height="140" rx="16" fill="#1F2937" stroke="#2F855A" stroke-opacity="0.7" stroke-width="2"/>
+    <text x="458" y="590" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#7EB8DA">07</text>
+    <text x="632" y="612" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Rollback</text>
+    <text x="632" y="644" text-anchor="middle" font-size="19" fill="#CBD5E1">pd activation deactivate</text>
+    <text x="632" y="672" text-anchor="middle" font-size="18" fill="#94A3B8">idempotent · history retained</text>
+  </g>
+
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#rhArrow)" fill="none" opacity="0.85">
+    <path d="M1424 630 H1334"/>
+    <path d="M928 630 H838"/>
+  </g>
+
+  <!-- Fail-open boundary -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="96" y="790" width="1728" height="118" rx="16" fill="#1F2937" fill-opacity="0.7" stroke="#B7791F" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="10 8"/>
+    <text x="126" y="830" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="19" letter-spacing="3" fill="#D6A23C">FAIL-OPEN BOUNDARY</text>
+    <text x="126" y="864" font-size="24" fill="#FAFAF7">A failure inside PD returns allow and never blocks the host. Shadow never blocks; only an Owner-promoted live rule can.</text>
+    <text x="126" y="894" font-size="19" fill="#94A3B8">RuleHost never throws. Production gate degradation resolves to allow. Codex hooks fail to an empty decision and exit 0.</text>
+  </g>
+
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <text x="96" y="972" font-size="19" fill="#CBD5E1">Enforcement scope: tool calls only (write / bash / agent classes), not the model itself.</text>
+    <text x="96" y="1004" font-size="19" fill="#94A3B8">"Shadow" is a real runtime state, not a metaphor: it observes and produces evidence, but cannot deny a tool call.</text>
+  </g>
+
+  <text x="96" y="1046" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#94A3B8">PD DOES NOT MODIFY MODEL WEIGHTS · PRINCIPLES ARE NEVER AUTO-PROMOTED TO LIVE</text>
+</svg>

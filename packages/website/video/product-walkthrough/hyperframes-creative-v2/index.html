@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Principles Disciple — 20 秒创意样片（The Moment Before Action）</title>
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #111827;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="20"
+      data-width="1920"
+      data-height="1080"
+      data-fps="30"
+    >
+      <div
+        id="s1"
+        data-composition-id="s1"
+        data-composition-src="compositions/01-question.html"
+        data-start="0"
+        data-duration="2.8"
+        data-track-index="1"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s2"
+        data-composition-id="s2"
+        data-composition-src="compositions/02-evidence.html"
+        data-start="2.8"
+        data-duration="3.7"
+        data-track-index="2"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s3"
+        data-composition-id="s3"
+        data-composition-src="compositions/03-candidate.html"
+        data-start="6.5"
+        data-duration="4.5"
+        data-track-index="3"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s4"
+        data-composition-id="s4"
+        data-composition-src="compositions/04-owner.html"
+        data-start="11"
+        data-duration="4.7"
+        data-track-index="4"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s5"
+        data-composition-id="s5"
+        data-composition-src="compositions/05-host-brand.html"
+        data-start="15.7"
+        data-duration="4.3"
+        data-track-index="5"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 音乐床：《数字暖流》32.0–52.0 s。
+           选段依据：源 32 s 进入能量平台；40.0–41.5 s 有一次自然下沉（落在片子 8.0–9.5 s
+           的原则摘要阅读段）；42.5→43.0 s 抬升 8 dB（正好落在片子 11.0 s 的 Owner 决策段）。
+           源文件 −13.8 LUFS；volume 0.389 ≈ −8.2 dB，目标约 −22 LUFS。 -->
+      <audio
+        id="bgm"
+        class="clip"
+        data-start="0"
+        data-duration="20"
+        data-media-start="32"
+        data-track-index="9"
+        data-volume="0.389"
+        data-fade-in="0.3"
+        data-fade-out="0.9"
+        preload="auto"
+        src="assets/audio/bgm-shuzi-nuanliu.wav"
+      ></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

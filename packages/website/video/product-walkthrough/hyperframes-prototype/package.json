@@ -1,0 +1,13 @@
+{
+  "name": "pd-hyperframes-prototype",
+  "private": true,
+  "type": "module",
+  "description": "Principles Disciple 35 秒中文技术样片（HyperFrames 渲染工程）",
+  "scripts": {
+    "lint": "hyperframes lint",
+    "check": "hyperframes check",
+    "snapshot": "hyperframes snapshot --at 0,2,4.8,5.2,8,11.8,12.2,16,20.8,21.2,25,28.8,29.2,32,34.8",
+    "render": "hyperframes render --output renders/pd-prototype-zh-35s.mp4",
+    "preview": "hyperframes preview"
+  }
+}

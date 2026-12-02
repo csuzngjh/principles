@@ -1,0 +1,35 @@
+# Final validation run
+at: 2026-11-13T16:40:51.2305174+08:00
+contract: 1920x1080, 30 fps, H.264, full decode
+
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\03-console\recordings\activation.mp4 — 15.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\03-console\recordings\control-center.mp4 — 15.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\03-console\recordings\focus.mp4 — 15.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\03-console\recordings\pain.mp4 — 15.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\03-console\recordings\principles.mp4 — 15.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\demo-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\getting-started-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\governance-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\how-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\intro-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\problem-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\product-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\chapter-cards\tour-preview.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\sample-clips\intro-normalized.mp4 — 5.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\09-sample-output\sample-clips\sample-sequence-40s.mp4 — 40.000 s
+
+FAILURES: 0
+
+# E2E acceptance clips
+at: 2026-11-13T19:20:31.8274908+08:00
+contract: 1920x1080, 30 fps, H.264, full decode
+
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class1-host-ui-turn-edited.mp4 — 19.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class2-activation-live-edited.mp4 — 7.000 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class2-owner-approved-edited.mp4 — 2.600 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class2-principle-detail-active-edited.mp4 — 3.867 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class3-attempt1-cleanup-edited.mp4 — 19.300 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class3-attempt2-config-change-edited.mp4 — 23.800 s
+[PASS] D:\Code\principles\packages\website\video\product-walkthrough\preproduction\10-e2e-edited\class3-attempt3-selfreport-flag-on-edited.mp4 — 24.800 s
+
+FAILURES: 0

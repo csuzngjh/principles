@@ -1,0 +1,309 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s3-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 50% 50%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    #s3-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.45;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.05) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.05) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+    #s3-halo {
+      position: absolute;
+      left: 960px;
+      top: 540px;
+      width: 1500px;
+      height: 900px;
+      margin-left: -750px;
+      margin-top: -450px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(126, 184, 218, 0.12) 0%, rgba(126, 184, 218, 0) 62%);
+      opacity: 0.8;
+    }
+
+    /* 上一场收束的五条证据线 */
+    .hair {
+      position: absolute;
+      left: 320px;
+      width: 141px;
+      height: 1px;
+      background: rgba(126, 184, 218, 0.62);
+    }
+    #s3-h0 {
+      top: 470px;
+    }
+    #s3-h1 {
+      top: 486px;
+    }
+    #s3-h2 {
+      top: 502px;
+    }
+    #s3-h3 {
+      top: 518px;
+    }
+    #s3-h4 {
+      top: 534px;
+    }
+
+    /* 原则候选卡：整张卡从证据栈里生长出来 */
+    #s3-card {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      box-sizing: border-box;
+      border: 1px solid rgba(126, 184, 218, 0.24);
+      border-radius: 20px;
+      background: linear-gradient(180deg, rgba(26, 36, 54, 0.93) 0%, rgba(16, 23, 38, 0.97) 100%);
+      box-shadow:
+        0 40px 110px rgba(0, 0, 0, 0.6),
+        inset 0 1px 0 rgba(250, 250, 247, 0.05);
+      overflow: hidden;
+      transform-origin: 0px 322px;
+      opacity: 0.35;
+    }
+    #s3-spine {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 4px;
+      height: 720px;
+      background: linear-gradient(180deg, rgba(126, 184, 218, 0.2) 0%, rgba(126, 184, 218, 0.9) 22%, rgba(126, 184, 218, 0.9) 78%, rgba(126, 184, 218, 0.2) 100%);
+    }
+
+    #s3-chip {
+      position: absolute;
+      left: 84px;
+      top: 66px;
+      padding: 9px 16px 10px;
+      box-sizing: border-box;
+      border: 1px solid rgba(126, 184, 218, 0.45);
+      border-radius: 6px;
+      font-family: "PD Mono", monospace;
+      font-size: 21px;
+      letter-spacing: 0.16em;
+      color: #9fd0ea;
+      opacity: 0;
+    }
+
+    .hmask {
+      position: absolute;
+      left: 84px;
+      overflow: hidden;
+      width: 640px;
+    }
+    #s3-hm1 {
+      top: 236px;
+      height: 108px;
+    }
+    #s3-hm2 {
+      top: 340px;
+      height: 108px;
+    }
+    .hline {
+      font-size: 80px;
+      font-weight: 700;
+      line-height: 108px;
+      letter-spacing: 0.015em;
+      white-space: nowrap;
+      color: #fafaf7;
+    }
+
+    #s3-status {
+      position: absolute;
+      right: 84px;
+      top: 66px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 18px 10px;
+      box-sizing: border-box;
+      border: 1px solid rgba(226, 184, 107, 0.6);
+      border-radius: 6px;
+      font-size: 24px;
+      letter-spacing: 0.1em;
+      color: #e9cd94;
+      opacity: 0;
+    }
+    #s3-status i {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #e2b86b;
+    }
+
+    #s3-orig {
+      position: absolute;
+      left: 792px;
+      top: 214px;
+      width: 404px;
+      font-size: 15px;
+      line-height: 26px;
+      letter-spacing: 0.05em;
+      color: #cbd5e1;
+      opacity: 0.1;
+      overflow: hidden;
+      height: 322px;
+    }
+    #s3-origlab {
+      position: absolute;
+      left: 792px;
+      top: 180px;
+      font-family: "PD Mono", monospace;
+      font-size: 17px;
+      letter-spacing: 0.12em;
+      color: #6f7d92;
+      opacity: 0;
+    }
+
+    #s3-ul {
+      position: absolute;
+      left: 84px;
+      top: 456px;
+      width: 480px;
+      height: 3px;
+      background: linear-gradient(to right, rgba(126, 184, 218, 0.95), rgba(126, 184, 218, 0.15));
+      transform-origin: 0% 50%;
+      transform: scaleX(0);
+    }
+
+    #s3-src {
+      position: absolute;
+      left: 84px;
+      bottom: 76px;
+      font-size: 25px;
+      letter-spacing: 0.03em;
+      color: #8b97a9;
+      opacity: 0;
+    }
+    #s3-src b {
+      font-weight: 400;
+      color: #a8b4c4;
+    }
+
+    #s3-meta {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+      opacity: 0.9;
+    }
+    #s3-meta span {
+      display: block;
+      margin-top: 12px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 21px;
+      letter-spacing: 0.04em;
+      color: #6f7d92;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s3" data-width="1920" data-height="1080">
+    <div id="s3-bg" data-layout-ignore></div>
+    <div id="s3-grid" data-layout-ignore></div>
+    <div id="s3-halo" data-layout-ignore data-layout-allow-overflow></div>
+
+    <div class="hair" id="s3-h0" data-layout-ignore></div>
+    <div class="hair" id="s3-h1" data-layout-ignore></div>
+    <div class="hair" id="s3-h2" data-layout-ignore></div>
+    <div class="hair" id="s3-h3" data-layout-ignore></div>
+    <div class="hair" id="s3-h4" data-layout-ignore></div>
+
+    <div id="s3-card" data-hold data-layout-ignore>
+      <div id="s3-spine"></div>
+      <div id="s3-chip">原则摘要</div>
+      <div id="s3-status"><i></i>待审查</div>
+
+      <div class="hmask" id="s3-hm1"><div class="hline" id="s3-h1t">先说明影响，</div></div>
+      <div class="hmask" id="s3-hm2"><div class="hline" id="s3-h2t">再执行变更。</div></div>
+      <div id="s3-ul"></div>
+
+      <div id="s3-origlab">原文 · 145 字</div>
+      <div id="s3-orig">
+        当 Owner 明确要求有后果的变更（如配置、部署、数据修改）前先确认时：执行前必须以可观察证据输出变更依据与影响评估，暂停执行并等待 Owner 明确确认；未确认不得变更，且变更应优先采用最小、可逆的干预方式。Owner 明确授权的低风险自主操作除外。
+      </div>
+
+      <div id="s3-src">来源：<b>正式原则草案（Scribe）（未经改写）</b></div>
+    </div>
+
+    <div id="s3-meta" data-layout-ignore>
+      03 / 原则候选
+      <span>可审查，而不是已生效</span>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    /* 证据栈收拢成一条竖脊 */
+    tl.to(".hair", { opacity: 0, duration: 0.26, ease: "power1.in" }, 0.02);
+
+    /* 卡片从证据栈的位置生长出来（不是淡入一张卡片） */
+    tl.fromTo(
+      "#s3-card",
+      { scaleX: 0.0031, scaleY: 0.0889 },
+      { scaleX: 1, scaleY: 1, opacity: 1, duration: 0.56, ease: "power2.out" },
+      0.02,
+    );
+
+    tl.fromTo("#s3-chip", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.42, ease: "power2.out" }, 0.7);
+    tl.fromTo("#s3-origlab", { opacity: 0 }, { opacity: 1, duration: 0.4, ease: "power2.out" }, 0.76);
+    tl.fromTo("#s3-orig", { opacity: 0 }, { opacity: 0.1, duration: 0.6, ease: "power2.out" }, 0.76);
+
+    tl.fromTo(
+      "#s3-h1t",
+      { yPercent: 106, opacity: 0 },
+      { yPercent: 0, opacity: 1, duration: 0.62, ease: "power4.out" },
+      0.9,
+    );
+    tl.fromTo(
+      "#s3-h2t",
+      { yPercent: 106, opacity: 0 },
+      { yPercent: 0, opacity: 1, duration: 0.62, ease: "power4.out" },
+      1.08,
+    );
+
+    tl.fromTo("#s3-status", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.42, ease: "power2.out" }, 1.6);
+    tl.fromTo("#s3-src", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.42, ease: "power2.out" }, 1.84);
+
+    /* 静止阅读段：一条极慢画出的下划线，给画面一个持续但克制的动作 */
+    tl.fromTo("#s3-ul", { scaleX: 0 }, { scaleX: 1, duration: 1.05, ease: "power2.inOut" }, 2.24);
+    tl.fromTo("#s3-meta", { opacity: 0 }, { opacity: 0.9, duration: 0.4, ease: "power2.out" }, 1.1);
+
+    /* 静止阅读时间：只做极轻的光晕呼吸，不推拉画面 */
+    tl.fromTo("#s3-halo", { opacity: 0.55 }, { opacity: 0.92, duration: 1.6, ease: "sine.inOut" }, 2.3);
+
+    window.__timelines["s3"] = tl;
+  </script>
+</template>
