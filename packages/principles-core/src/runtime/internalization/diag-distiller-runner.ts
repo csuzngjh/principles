@@ -410,8 +410,10 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
         // Stage B model injects — `evidenceVisibility`, `decisionBoundaryAt`,
         // `evidence`, `trustedContextReceipt`, … — must not survive into the
         // persisted artifact, where the formation projection would read it
-        // back as the SERVER-authored visibility record (the router schema
-        // rejects such extras; this is the distiller's matching gate).
+        // back as the SERVER-authored visibility record. Note (PR #2872
+        // review F1): `DiagDistillerOutputV1Schema` does NOT reject extra
+        // keys (`Value.Check` accepts them); what removes them is exactly
+        // this `composeDistillerArtifactContent(output)` write boundary.
         contentJson: JSON.stringify(composeDistillerArtifactContent(output)),
         createdAt: now,
         updatedAt: now,

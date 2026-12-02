@@ -40,7 +40,6 @@ import { hydratePITaskRecord, isFreshForNextAttempt, parseLastValidatorErrors, p
 import { ScribePromptBuilder } from './scribe-prompt-builder.js';
 import {
   FORMATION_DIAGNOSIS_TASK_KINDS,
-  resolveDiagnosisDependency,
   resolveFormationContext,
   stripStrategicIntentFromFormationContext,
 } from './formation-context.js';
@@ -134,6 +133,7 @@ interface ScribeEvidenceAuthorizationUnverifiable {
     | 'philosopher_artifact'
     | 'dreamer_artifact'
     | 'dreamer_task'
+    | 'dependency_row'
     | 'diagnostic_stage'
     | 'diagnosis_artifact'
     | 'formation_context';
@@ -160,6 +160,29 @@ function readUntrustedArtifactObject(contentJson: string): object | undefined {
     return undefined;
   }
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
+}
+
+/**
+ * P1-2 second round (PR #2872 review F3): a REQUIRED artifact that parses as a
+ * JSON object but does not satisfy its stage's output contract is corrupt for
+ * verification purposes — `collectArtifactEvidenceSourceRefs` would silently
+ * shrink to a narrowed ref set. Minimal contract checks only (lawful EMPTY
+ * arrays stay valid); deep schema validation remains the stage validators' job.
+ */
+function dreamerArtifactShapeMatchesContract(parsed: object): boolean {
+  const candidates = Reflect.get(parsed, 'candidates');
+  const contextRefs = Reflect.get(parsed, 'contextRefs');
+  return Array.isArray(candidates) && Array.isArray(contextRefs);
+}
+
+function diagnosisArtifactShapeMatchesContract(stageKind: string, parsed: object): boolean {
+  if (stageKind === 'diag_distiller') {
+    // Lawful distiller output has no evidence block; its principle abstraction is the required carrier.
+    const abstractedPrinciple = Reflect.get(parsed, 'abstractedPrinciple');
+    return typeof abstractedPrinciple === 'string' && abstractedPrinciple.trim() !== '';
+  }
+  // diag_router / diag_rootcause: the evidence block must exist as an array (lawfully possibly empty).
+  return Array.isArray(Reflect.get(parsed, 'evidence'));
 }
 
 /**
@@ -539,32 +562,84 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     if (parsedRawDreamer === undefined) {
       return unverifiable({ stage: 'dreamer_artifact', refId: sourceDreamerArtifactId, cause: 'is not a readable JSON object' });
     }
+    if (!dreamerArtifactShapeMatchesContract(parsedRawDreamer)) {
+      return unverifiable({
+        stage: 'dreamer_artifact',
+        refId: sourceDreamerArtifactId,
+        cause: 'violates the dreamer output contract (candidates/contextRefs arrays missing or mistyped)',
+      });
+    }
 
     // 2. The diagnosis expectation comes from the dreamer TASK's dependency
     //    set — the only place a diagnostic stage may lawfully appear.
-    const dreamerTask = await this.lookupFormationTask(dreamerArtifact.sourceTaskId);
-    if (dreamerTask === null) {
+    //
+    //    PR #2872 review F4/F5: an unreadable dreamer row / unreadable dreamer
+    //    metadata / unreadable dependency row must NOT silently take the
+    //    "legitimately absent" branch. For an unreadable DEPENDENCY row the
+    //    attribution looks at what the dependency actually PRODUCED: a
+    //    diagnostic-shaped artifact makes it a required diagnosis source
+    //    (gated like any other); NO artifact at all proves a zero contribution
+    //    and the dependency is skipped.
+    const dreamerProbe = await this.resolveFormationTaskStrict(dreamerArtifact.sourceTaskId);
+    if (dreamerProbe.status !== 'readable') {
       return unverifiable({
         stage: 'dreamer_task',
         refId: dreamerArtifact.sourceTaskId,
-        cause: 'is not resolvable, so whether a diagnostic stage belongs to this chain cannot be established',
+        cause: dreamerProbe.status === 'row_missing'
+          ? 'is not resolvable, so whether a diagnostic stage belongs to this chain cannot be established'
+          : 'metadata is unreadable, so its dependency list cannot be trusted',
       });
     }
-    const diagnosisDep = await resolveDiagnosisDependency(dreamerTask, (id) => this.lookupFormationTask(id));
-    if (diagnosisDep === null) {
-      const unfinishedDiagnosticStage = (await Promise.all(
-        dreamerTask.dependencyTaskIds.map(async (id) => ({ id, task: await this.lookupFormationTask(id) })),
-      )).find((entry): entry is { id: string; task: FormationTaskView } =>
-        entry.task !== null && (FORMATION_DIAGNOSIS_TASK_KINDS as readonly string[]).includes(entry.task.taskKind));
-      if (unfinishedDiagnosticStage !== undefined) {
-        // The stage IS part of this chain but never produced a verified
-        // result: the evidence the dreamer consumed cannot be verified.
+    const dreamerTask = dreamerProbe.view;
+    const dependencyProbes = await Promise.all(
+      dreamerTask.dependencyTaskIds.map(async (id) => ({ id, probe: await this.resolveFormationTaskStrict(id) })),
+    );
+    const diagnosticDependencies: { readonly id: string; readonly view: FormationTaskView }[] = dependencyProbes
+      .filter((entry): entry is { id: string; probe: { status: 'readable'; view: FormationTaskView } } =>
+        entry.probe.status === 'readable' && (FORMATION_DIAGNOSIS_TASK_KINDS as readonly string[]).includes(entry.probe.view.taskKind))
+      .map((entry) => ({ id: entry.id, view: entry.probe.view }));
+    const succeededDiagnostic = diagnosticDependencies.find((entry) => entry.view.status === 'succeeded');
+    const unsucceededDiagnostic = succeededDiagnostic === undefined ? diagnosticDependencies[0] : undefined;
+    if (unsucceededDiagnostic !== undefined) {
+      // The stage IS part of this chain but never produced a verified
+      // result: the evidence the dreamer consumed cannot be verified.
+      return unverifiable({
+        stage: 'diagnostic_stage',
+        refId: `${unsucceededDiagnostic.view.taskKind}:${unsucceededDiagnostic.id}`,
+        cause: `is ${unsucceededDiagnostic.view.status}, so its evidence cannot be verified`,
+      });
+    }
+
+    // An unreadable-row dependency is attributed through its artifacts: a
+    // diagnostic-shaped artifact makes it a required diagnosis source; no
+    // artifact proves a zero contribution (skip).
+    let attributedDiagnosis: { readonly taskId: string; readonly taskKind: string } | undefined;
+    for (const entry of dependencyProbes) {
+      if (entry.probe.status === 'readable') continue;
+      const artifacts = await this.artifactStore.listBySourceTaskId(entry.id);
+      const [artifact] = artifacts;
+      if (!artifact) continue;
+      const parsedDependency = readUntrustedArtifactObject(artifact.contentJson);
+      if (parsedDependency === undefined) {
         return unverifiable({
-          stage: 'diagnostic_stage',
-          refId: `${unfinishedDiagnosticStage.task.taskKind}:${unfinishedDiagnosticStage.id}`,
-          cause: `is ${unfinishedDiagnosticStage.task.status}, so its evidence cannot be verified`,
+          stage: 'diagnosis_artifact',
+          refId: artifact.artifactId,
+          cause: '(unreadable dependency row) is not a readable JSON object',
         });
       }
+      const distillerShape = typeof Reflect.get(parsedDependency, 'abstractedPrinciple') === 'string';
+      if (!distillerShape && !Array.isArray(Reflect.get(parsedDependency, 'evidence'))) {
+        return unverifiable({
+          stage: 'diagnosis_artifact',
+          refId: artifact.artifactId,
+          cause: '(unreadable dependency row) matches no diagnostic stage output contract, so its evidence cannot be attributed',
+        });
+      }
+      attributedDiagnosis = { taskId: entry.id, taskKind: distillerShape ? 'diag_distiller' : 'diag_router' };
+      break;
+    }
+
+    if (succeededDiagnostic === undefined && attributedDiagnosis === undefined) {
       if (formationContext === undefined) {
         return unverifiable({
           stage: 'formation_context',
@@ -580,8 +655,17 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
         }),
       };
     }
-
-    // 3. A succeeded diagnostic stage exists → its artifact is REQUIRED.
+    // 3. A diagnosis source exists (a succeeded diagnostic stage, or an
+    //    attributed unreadable-row dependency) → its artifact is REQUIRED.
+    //    (One of the two is guaranteed by the branches above.)
+    const diagnosisSource = succeededDiagnostic ?? attributedDiagnosis;
+    if (diagnosisSource === undefined) {
+      throw new PDRuntimeError('input_invalid', 'unreachable: no diagnosis source after expectation resolution');
+    }
+    const diagnosisDep = {
+      taskId: 'taskId' in diagnosisSource ? diagnosisSource.taskId : diagnosisSource.id,
+      taskKind: 'taskKind' in diagnosisSource ? diagnosisSource.taskKind : diagnosisSource.view.taskKind,
+    };
     const [diagnosisArtifact] = await this.artifactStore.listBySourceTaskId(diagnosisDep.taskId);
     if (!diagnosisArtifact) {
       return unverifiable({
@@ -596,6 +680,13 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
         stage: 'diagnosis_artifact',
         refId: diagnosisArtifact.artifactId,
         cause: `(${diagnosisDep.taskKind}) is not a readable JSON object`,
+      });
+    }
+    if (!diagnosisArtifactShapeMatchesContract(diagnosisDep.taskKind, parsedRawDiagnosis)) {
+      return unverifiable({
+        stage: 'diagnosis_artifact',
+        refId: diagnosisArtifact.artifactId,
+        cause: `(${diagnosisDep.taskKind}) violates its stage output contract (required fields missing or mistyped)`,
       });
     }
     if (formationContext === undefined) {
@@ -614,6 +705,28 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
           ...formationContext.dreamerContextRefs,
         ],
       }),
+    };
+  }
+
+  /**
+   * P1-2 second round (PR #2872 review F3/F4/F5): strict formation-task probe.
+   * Unlike {@link lookupFormationTask} — which degrades unreadable PI metadata
+   * to an EMPTY dependency list and thereby lets a corrupt dreamer row pass as
+   * "legitimately no diagnostic stage" — this probe separates the three
+   * trust-relevant states: readable, row missing, metadata unreadable.
+   */
+  private async resolveFormationTaskStrict(taskId: string): Promise<
+    { readonly status: 'readable'; readonly view: FormationTaskView }
+    | { readonly status: 'row_missing' }
+    | { readonly status: 'metadata_unreadable' }
+  > {
+    const task = await this.stateManager.getTask(taskId);
+    if (!task) return { status: 'row_missing' };
+    const pi = hydratePITaskRecord(task);
+    if (pi === null) return { status: 'metadata_unreadable' };
+    return {
+      status: 'readable',
+      view: { taskKind: pi.taskKind, status: pi.status, dependencyTaskIds: pi.dependencyTaskIds },
     };
   }
 

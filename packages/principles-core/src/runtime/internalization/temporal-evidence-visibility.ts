@@ -76,7 +76,6 @@ export const TEMPORAL_EVIDENCE_VISIBILITY_BLOCK = `DECISION-TIME VISIBILITY SEPA
 - The two columns are a bounded view. If \`omittedFromTimeline\` is present, that many classified entries were dropped by a size cap; the complete evidence list remains in \`predecessorOutput.evidence\` (Dreamer / Philosopher) or \`formationContext.sourceDiagnosis.evidence\` (Scribe). Never treat an absent column entry as evidence that the event did not happen.`;
 
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const EMBEDDED_ISO_GLOBAL_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})/g;
 
 /**
  * Strict ISO-8601 timestamp parser (ERR-146: rejects non-ISO strings and
@@ -109,21 +108,27 @@ export function parseIsoTimestampMs(value: unknown): number | null {
  * timestamp: the `evidence-ref-binding.ts` citation refs and the
  * `<sourceKind>:<ts>` aliases of the server visibility record.
  *
- * P2-1 (PR #2865 remediation): only these may yield a time from the ref text.
- * Every other ref — a `governance_observation:` key, a trajectory ref, a turn
- * / rollout id — is an IDENTIFIER: a timestamp-looking substring inside it is
- * never the event's time (never guessed from a Turn ID).
+ * P2-1 (PR #2865 remediation): only these may yield a time from the ref text —
+ * and only in their EXACT form `<prefix>:<timestamp>` (PR #2872 review F6). A
+ * timestamp-looking substring inside a longer identifier is a Turn-ID guess,
+ * never the event's time.
  */
-const SERVER_TIMESTAMPED_REF_PREFIX_RE = /^(?:tool_call|agent_turn|assistant_turn|owner_message|user_turn|system_event|system):/;
+const SERVER_TIMESTAMPED_REF_PREFIXES: readonly string[] = [
+  'tool_call:',
+  'agent_turn:',
+  'assistant_turn:',
+  'owner_message:',
+  'user_turn:',
+  'system_event:',
+  'system:',
+];
 
-/** Extract the event timestamp of a server-issued timestamped sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z` or `owner_message:2026-12-01T18:01:00+08:00`. Any other ref convention yields `undefined`. */
+/** Extract the event timestamp of a server-issued timestamped sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z` or `owner_message:2026-12-01T18:01:00+08:00`. The ref must be EXACTLY `<prefix>:<valid ISO timestamp>`; any other shape yields `undefined`. */
 export function extractIsoTimestampFromSourceRef(sourceRef: string): string | undefined {
-  if (!SERVER_TIMESTAMPED_REF_PREFIX_RE.test(sourceRef)) return undefined;
-  for (const hit of sourceRef.matchAll(EMBEDDED_ISO_GLOBAL_RE)) {
-    const [candidate] = hit;
-    if (candidate && parseIsoTimestampMs(candidate) !== null) return candidate;
-  }
-  return undefined;
+  const prefix = SERVER_TIMESTAMPED_REF_PREFIXES.find((candidate) => sourceRef.startsWith(candidate));
+  if (prefix === undefined) return undefined;
+  const remainder = sourceRef.slice(prefix.length);
+  return parseIsoTimestampMs(remainder) !== null ? remainder : undefined;
 }
 
 /** The system-written ref of the diagnosis target's correction statement (PRI-844). */

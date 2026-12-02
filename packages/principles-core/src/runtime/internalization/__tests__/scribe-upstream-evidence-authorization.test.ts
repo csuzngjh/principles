@@ -147,8 +147,16 @@ interface ChainOptions {
   /** `false` → the dreamer task has NO diagnostic dependency: the diagnosis is legitimately absent (case A). */
   withDiagnosticStage?: boolean;
   diagnosisStatus?: TaskRecord['status'];
-  diagnosisArtifact?: 'present' | 'missing' | 'corrupt';
-  dreamerArtifact?: 'present' | 'missing' | 'corrupt';
+  diagnosisArtifact?: 'present' | 'missing' | 'corrupt' | 'empty-object';
+  dreamerArtifact?: 'present' | 'missing' | 'corrupt' | 'empty-object';
+  /** Corrupt the DREAMER TASK row's `diagnosticJson` (its dependency list becomes unreadable — review F4). */
+  dreamerMetadataCorrupt?: boolean;
+  /**
+   * Remove the DIAG task ROW while the dreamer still DECLARES the dependency
+   * (review F5): the stage kind cannot be attributed from the row, only from
+   * what the dependency produced.
+   */
+  dependencyRowMissing?: boolean;
   philosopherNamesDreamer?: boolean;
   withDreamerTaskRow?: boolean;
   diagnosisEvidence?: { sourceRef: string; note: string }[];
@@ -195,14 +203,20 @@ function buildChain(options: ChainOptions = {}): Chain {
       DREAMER_TASK,
       dreamerArtifact === 'corrupt'
         ? '{"valid": true, "taskId": "dreamer-p12", "candidates": ['
-        : { ...DREAMER_CONTENT, contextRefs: options.dreamerContextRefs ?? DREAMER_CONTENT.contextRefs },
+        : dreamerArtifact === 'empty-object'
+          ? {}
+          : { ...DREAMER_CONTENT, contextRefs: options.dreamerContextRefs ?? DREAMER_CONTENT.contextRefs },
     )));
   }
   if (diagnosisArtifact !== 'missing') {
     seeds.push(base.upsertArtifact(artifact(
       DIAG_ART,
       DIAG_TASK,
-      diagnosisArtifact === 'corrupt' ? 'not json at all' : diagnosisContent(evidence),
+      diagnosisArtifact === 'corrupt'
+        ? 'not json at all'
+        : diagnosisArtifact === 'empty-object'
+          ? {}
+          : diagnosisContent(evidence),
     )));
   }
 
@@ -247,8 +261,10 @@ function buildChain(options: ChainOptions = {}): Chain {
     [PHILO_TASK, piTask(PHILO_TASK, 'philosopher', { status: 'succeeded', dependencyTaskIds: [DREAMER_TASK] })],
     ...(options.withDreamerTaskRow === false
       ? []
-      : [[DREAMER_TASK, piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK] : [] })] as [string, TaskRecord]]),
-    ...(withDiagnosticStage
+      : [[DREAMER_TASK, options.dreamerMetadataCorrupt === true
+        ? { ...piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK] : [] }), diagnosticJson: 'not pi metadata at all' }
+        : piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK] : [] })] as [string, TaskRecord]]),
+    ...(withDiagnosticStage && options.dependencyRowMissing !== true
       ? [[DIAG_TASK, piTask(DIAG_TASK, 'diag_router', { status: options.diagnosisStatus ?? 'succeeded', dependencyTaskIds: [] })] as [string, TaskRecord]]
       : []),
   ]);
@@ -492,6 +508,58 @@ describe('P1-2: Scribe upstream-evidence authorization fails closed', () => {
   it('only ONE of several sources unverifiable (dreamer fine, diagnosis corrupt) → the whole run fails closed', async () => {
     const chain = buildChain({ diagnosisArtifact: 'corrupt' });
     await expectFailClosed(chain, 'diagnosis_artifact');
+  });
+
+  // ── Second round (PR #2872 review F3/F4/F5): structural corruption ──
+
+  it('F3: a required diagnosis artifact that is a JSON OBJECT but violates its stage contract ({}) → fail closed', async () => {
+    const chain = buildChain({ diagnosisArtifact: 'empty-object' });
+    const result = await expectFailClosed(chain, 'source_authorization_unverifiable');
+    expect(result.failureReason).toContain('diagnosis_artifact');
+    expect(result.failureReason).toContain('violates its stage output contract');
+  });
+
+  it('F3: a dreamer artifact that is a JSON OBJECT but violates its contract ({}) → fail closed', async () => {
+    const chain = buildChain({ dreamerArtifact: 'empty-object' });
+    const result = await expectFailClosed(chain, 'source_authorization_unverifiable');
+    expect(result.failureReason).toContain('dreamer_artifact');
+    expect(result.failureReason).toContain('candidates/contextRefs');
+  });
+
+  it('F3 regression: lawful EMPTY evidence / candidates arrays are NOT a contract violation', async () => {
+    const chain = buildChain({ diagnosisEvidence: [] });
+    const result = await chain.run();
+    expect(result.status, result.failureReason).toBe('succeeded');
+    expect(chain.startRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('F4: an unreadable dreamer metadata cannot prove the dependency list → fail closed (never the "legitimately absent" branch)', async () => {
+    const chain = buildChain({ dreamerMetadataCorrupt: true });
+    const result = await expectFailClosed(chain, 'source_authorization_unverifiable');
+    expect(result.failureReason).toContain('dreamer_task');
+    expect(result.failureReason).toContain('metadata is unreadable');
+  });
+
+  it('F5: a dependency row that is MISSING but produced a readable diagnostic artifact is attributed and still GATED (revocation blocks)', async () => {
+    const chain = buildChain({ dependencyRowMissing: true, diagnosisEvidence: [{ sourceRef: GOVERNED_CODEX_REF, note: 'excerpt' }] });
+    chain.revoke('codex');
+    const result = await expectFailClosed(chain, 'source_authorization_revoked');
+    expect(result.failureReason).toContain(GOVERNED_CODEX_REF);
+  });
+
+  it('F5: a dependency row that is MISSING with a corrupt artifact → fail closed (cannot attribute its stage)', async () => {
+    const chain = buildChain({ dependencyRowMissing: true, diagnosisArtifact: 'corrupt' });
+    const result = await expectFailClosed(chain, 'source_authorization_unverifiable');
+    expect(result.failureReason).toContain('diagnosis_artifact');
+    expect(result.failureReason).toContain('not a readable JSON object');
+  });
+
+  it('F5: a dependency row that is MISSING with NO artifact → provably zero contribution → lawful-absent degrade', async () => {
+    const chain = buildChain({ dependencyRowMissing: true, diagnosisArtifact: 'missing' });
+    const result = await chain.run();
+    expect(result.status, result.failureReason).toBe('succeeded');
+    expect(chain.startRun).toHaveBeenCalledTimes(1);
+    expect(chain.events('run_failed')).toHaveLength(0);
   });
 
   it('only ONE of several authorized sources revoked (codex allowed, workbuddy revoked) → blocked', async () => {

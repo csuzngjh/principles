@@ -48,7 +48,6 @@ import {
   isPersistedBoundaryCorroborated,
   parseIsoTimestampMs,
   resolveHostDecisionBoundary,
-  type EvidenceSourceKind,
   type HostTimelineEvent,
   type HostTimelineEventKind,
 } from '../../internalization/formation-context.js';
@@ -367,7 +366,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       }
     }
 
-    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2) / P1-1:
+    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2) / P1-1 + P2-1:
     // Deterministically establish `decisionBoundaryAt` from TRUSTED host
     // behavior evidence only, then tag evidence / conversation entries by
     // `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
@@ -381,24 +380,24 @@ export class SqliteContextAssembler implements ContextAssembler {
     //      of THIS task (`historyQuery.query(taskId)` reads `runs` by the
     //      diagnostician task id; each RunRecord becomes a system + assistant
     //      entry). B never participates in A's boundary.
-    const conversationOrigin: HostTimelineEvent['origin'] | undefined = usedPromotedWindow
+    //
+    // PR #2872 review F9: only the fullTrace carries PROVABLE original event
+    // times. The promoted window and the trajectory reader project the row's
+    // OBSERVATION time (`observed_at` — hook delivery, or the decoder clock
+    // when the host record carries none) into `ts`, which cannot prove when
+    // the event happened. Observation time is never event time, so those two
+    // origins neither anchor the boundary nor receive time-derived visibility
+    // labels; their entries stay in the window as CONTEXT, unclassified. The
+    // single exception is the Owner's verified correction turn, tagged by
+    // identity (an Owner act, whatever the clock says) below.
+    // Timeline-A provenance marker: the window CONTENT is delivered for
+    // diagnosis, but (review F9) its observation times neither anchor the
+    // boundary nor receive time-derived labels — see the tagging block below.
+    const conversationOrigin: 'promoted_window' | 'trajectory_reader' | undefined = usedPromotedWindow
       ? 'promoted_window'
       : usedTrajectoryFallback
         ? 'trajectory_reader'
         : undefined;
-    const conversationEvents: HostTimelineEvent[] = conversationOrigin === undefined
-      ? []
-      : conversationEntries.flatMap((entry): HostTimelineEvent[] => {
-          const ms = parseIsoTimestampMs(entry.ts);
-          if (ms === null) return [];
-          const kind: HostTimelineEventKind =
-            entry.role === 'user' ? 'user_turn'
-              : entry.role === 'assistant' ? 'assistant_turn'
-                : entry.role === 'tool' ? 'tool_call'
-                  : 'system';
-          return [{ kind, at: entry.ts.trim(), origin: conversationOrigin }];
-        });
-    // The source fullTrace is bound to the ORIGINAL pain, never to this task.
     const fullTraceEvents: HostTimelineEvent[] = (fullTrace?.timeline ?? []).flatMap((entry): HostTimelineEvent[] => {
       if (typeof entry.at !== 'string' || entry.at.length === 0) return [];
       const ms = parseIsoTimestampMs(entry.at);
@@ -415,7 +414,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // Pain evidence (diagnosisTarget.evidence) carries a CAPTURE time ("when
     // this evidence was observed"), not the time of the reviewed action: it
     // informs visibility classification below but never anchors the boundary.
-    const hostEvents = [...fullTraceEvents, ...conversationEvents];
+    const hostEvents = fullTraceEvents;
 
     // P2-2: whether the correction statement is an Owner act is the ONE
     // judgment `isOwnerManualCorrectionEvidence` makes (PRI-1283 round 3) —
@@ -425,15 +424,25 @@ export class SqliteContextAssembler implements ContextAssembler {
       && isOwnerManualCorrectionEvidence(diagnosisTarget.correctionEvidence)
       ? diagnosisTarget.correctionEvidence
       : undefined;
-    // The host turn carrying the Owner's correction: matched by its verbatim
-    // words or by the recorded correction time — never "any later user turn".
-    const isOwnerCorrectionTurn = (entry: HistoryQueryEntry): boolean =>
-      ownerCorrection !== undefined
-      && entry.role === 'user'
-      && ((typeof entry.text === 'string' && entry.text.trim() === ownerCorrection.text.trim())
-        || (ownerCorrection.occurredAt !== undefined
-          && parseIsoTimestampMs(entry.ts) !== null
-          && parseIsoTimestampMs(entry.ts) === parseIsoTimestampMs(ownerCorrection.occurredAt)));
+    // The host turn carrying the Owner's correction (PR #2872 review F10):
+    // bound by the recorded correction TIME when one exists (exactly one turn),
+    // otherwise by its verbatim words ONLY when exactly one window turn
+    // matches — duplicated text never widens the label to earlier turns.
+    const correctionTimeMs = ownerCorrection?.occurredAt !== undefined
+      ? parseIsoTimestampMs(ownerCorrection.occurredAt)
+      : null;
+    const isOwnerCorrectionTurn = (entry: HistoryQueryEntry): boolean => {
+      if (ownerCorrection === undefined || entry.role !== 'user') return false;
+      if (correctionTimeMs !== null) {
+        const entryMs = parseIsoTimestampMs(entry.ts);
+        return entryMs !== null && entryMs === correctionTimeMs;
+      }
+      if (typeof entry.text !== 'string' || entry.text.trim() !== ownerCorrection.text.trim()) return false;
+      const textMatches = conversationEntries.filter(
+        (candidate) => candidate.role === 'user' && typeof candidate.text === 'string' && candidate.text.trim() === ownerCorrection.text.trim(),
+      );
+      return textMatches.length === 1;
+    };
 
     // The Owner correction bounds the reviewed decision from above.
     let correctionOccurredAt = diagnosisTarget.correctionEvidence?.occurredAt;
@@ -451,16 +460,27 @@ export class SqliteContextAssembler implements ContextAssembler {
       ...(upperBoundMs !== null && upperBoundMs !== undefined ? { upperBoundExclusiveMs: upperBoundMs } : {}),
     });
     // A persisted boundary is not trusted because it exists: it must be
-    // corroborated by a trusted host event of THIS assembly (P1-1 §4).
+    // corroborated by a trusted host event of THIS assembly (P1-1 §4) — and it
+    // must be strictly EARLIER than the Owner correction (PR #2872 review
+    // F11): a post-correction boundary would classify post-correction material
+    // as decision-time visible, the exact failure this remediation exists to
+    // prevent.
     const persistedBoundary = dt.decisionBoundaryAt;
+    const persistedBoundaryMs = persistedBoundary !== undefined ? parseIsoTimestampMs(persistedBoundary) : null;
+    const persistedBoundaryBeforeCorrection = persistedBoundaryMs !== null
+      && (upperBoundMs === null || persistedBoundaryMs < upperBoundMs);
     const decisionBoundaryAt = resolvedBoundary !== undefined
       ? resolvedBoundary.decisionBoundaryAt
-      : persistedBoundary !== undefined && isPersistedBoundaryCorroborated(persistedBoundary, hostEvents)
+      : persistedBoundary !== undefined
+        && persistedBoundaryBeforeCorrection
+        && isPersistedBoundaryCorroborated(persistedBoundary, hostEvents)
         ? persistedBoundary.trim()
         : undefined;
     if (persistedBoundary !== undefined && decisionBoundaryAt === undefined) {
       ambiguityNotes.push(
-        `persisted decisionBoundaryAt is not corroborated by any trusted host event of this assembly; ignored (the original decision time is unknown)`,
+        persistedBoundaryBeforeCorrection
+          ? `persisted decisionBoundaryAt is not corroborated by any trusted host event of this assembly; ignored (the original decision time is unknown)`
+          : `persisted decisionBoundaryAt is not earlier than the Owner correction; ignored (a post-correction boundary can never be the decision time)`,
       );
     }
     if (decisionBoundaryAt !== undefined) {
@@ -487,29 +507,19 @@ export class SqliteContextAssembler implements ContextAssembler {
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }
-    // Only entries of the REVIEWED host trajectory (timeline A) carry temporal
-    // visibility. Run-history entries of the diagnostician's own task (timeline
-    // B) stay unclassified: labeling the diagnostic model's own output as
-    // "visible at decision time" would turn it into fabricated behavior
-    // evidence (P1-1 §5).
+    // Only entries carrying a PROVABLE event time receive time-derived
+    // visibility (PR #2872 review F9). The promoted window and the trajectory
+    // reader project the row's OBSERVATION time into `ts`, so their entries —
+    // like the diagnostician's own run-history entries (P1-1 §5) — stay
+    // UNCLASSIFIED: labeling them from an observation clock would turn
+    // ingestion time into decision-time evidence. The single identity-based
+    // exception is the Owner's VERIFIED correction turn: an Owner act is
+    // post-hoc whatever the clock says.
     if (conversationOrigin !== undefined && conversationEntries.length > 0) {
       conversationEntries = conversationEntries.map((entry) => {
-        const sourceKind: EvidenceSourceKind =
-          entry.role === 'user' ? 'user_turn'
-            : entry.role === 'assistant' ? 'assistant_turn'
-              : entry.role === 'tool' ? 'tool_call'
-                : 'system';
-        // The Owner's correction turn is post-hoc whatever the clock says (and
-        // whatever the boundary resolved to); every other turn is classified
-        // by time alone, so an ordinary later user message stays context.
         const visibility = isOwnerCorrectionTurn(entry)
           ? 'post_hoc_owner_clarification'
-          : classifyEvidenceVisibility({
-            sourceRef: `${sourceKind}:${entry.ts}`,
-            sourceKind,
-            capturedAt: entry.ts,
-            decisionBoundaryAt,
-          });
+          : undefined;
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }

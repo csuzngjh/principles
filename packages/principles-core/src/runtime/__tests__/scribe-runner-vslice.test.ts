@@ -1514,6 +1514,7 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
         valid: true,
         taskId: DREAMER_TASK_ID,
         candidates: [],
+        contextRefs: [],
         generatedAt: '2026-09-18T00:00:00.000Z',
       }));
     }
@@ -1538,7 +1539,21 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
             inputArtifactRefs: [],
             outputArtifactRefs: [],
           })
-        : JSON.stringify({ pi_metadata: { correlationId: params.seedCandidateId }, candidateId: params.seedCandidateId }),
+        : JSON.stringify({
+          // Real bridge seed shape: the FULL pi_metadata envelope (the Scribe's
+          // upstream verification reads it — PR #2872 F4) plus the top-level
+          // candidateId the identity chain reads.
+          pi_metadata: {
+            correlationId: params.seedCandidateId,
+            dependencyTaskIds: [],
+            channel: 'prompt',
+            timeoutMs: 300_000,
+            inputArtifactRefs: [],
+            outputArtifactRefs: [],
+            rejectionCount: 0,
+          },
+          candidateId: params.seedCandidateId,
+        }),
     };
 
     const stateManager = fenced({
