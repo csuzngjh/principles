@@ -128,7 +128,10 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
   it('real Scribe revision stamps a new artifact, preserves the old one, and Artificer reads the new successful run', async () => {
     const common = { artifactKind: 'principle' as const, lineageArtifactIds: [], validationStatus: 'validated' as const, createdAt: NOW, updatedAt: NOW };
     const store = handle.stateManager.piArtifactStore;
-    await store.upsertArtifact({ ...common, artifactId: 'pi-art-dreamer-old', sourceTaskId: 'dreamer', contentJson: '{}' });
+    // PRI-1332 second round (review F3): the Scribe verifies the dreamer
+    // artifact's stage contract, so the seed carries the lawful minimal
+    // dreamer shape instead of an empty object.
+    await store.upsertArtifact({ ...common, artifactId: 'pi-art-dreamer-old', sourceTaskId: 'dreamer', contentJson: JSON.stringify({ valid: true, taskId: 'dreamer', candidates: [], contextRefs: [] }) });
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-philosopher-old', sourceTaskId: 'philosopher', contentJson: JSON.stringify({ sourceDreamerArtifactId: 'pi-art-dreamer-old', principleCandidates: [] }) });
     const old = await store.upsertArtifact({ ...common, artifactId: 'old-scribe-artifact', sourceTaskId: 'scribe', contentJson: JSON.stringify({ sourceTrace: { dreamerArtifactId: 'pi-art-dreamer-old' }, principleDraft: { statement: 'OLD UNLINKED TEXT' } }) });
     const body = await bindBody();

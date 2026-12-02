@@ -210,6 +210,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * `{sourceRef, note}` with non-empty bounded strings, the same shape the
  * submit path's enrichment writes. Invalid input is a read failure, never a
  * partially-persisted evidence array.
+ *
+ * PR #2865 P2-1: the strict two-key shape is also what keeps an observation's
+ * time out of the diagnosis. A governance observation's `observed_at` is PD's
+ * observation/ingestion clock — hook delivery for `live_hook` rows; the host
+ * record's timestamp, or the decoder's clock when the record carries none,
+ * for `transcript` rows — never a provable ORIGINAL EVENT time. The readers
+ * (`pd-mcp-server` submit-assembly and the three host receipt fallbacks)
+ * therefore emit only `{sourceRef, note}`, and an entry that carries
+ * `capturedAt` / `observedAt` is rejected as a whole (fail closed): temporal
+ * visibility of governance evidence stays unknown until a persisted
+ * time-provenance marker exists.
  */
 export function validateTargetTurnEvidenceEntries(entries: readonly unknown[]): PainEvidenceEntry[] | null {
   const validated: PainEvidenceEntry[] = [];

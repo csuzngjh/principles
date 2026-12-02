@@ -16,6 +16,69 @@ import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js
 
 const PHILOSOPHER_TASK_ID = 'philosopher-001';
 const SCRIBE_TASK_ID = 'scribe-001';
+const LAWFUL_DREAMER_TASK_ID = 'dreamer-001';
+const LAWFUL_DREAMER_ART_ID = 'pi-art-dreamer-001';
+
+/**
+ * P1-2: the Scribe fails closed unless the dreamer the philosopher names is
+ * readable AND its task row places it in a lawful chain. The tests in this
+ * file exercise unrelated Scribe behaviors, so the harness completes that
+ * lawful upstream for whatever store it hands to the runner. The gate itself
+ * is proven — against a bare store — in
+ * `internalization/__tests__/scribe-upstream-evidence-authorization.test.ts`.
+ */
+function makeDreamerTask(): TaskRecord {
+  return {
+    taskId: LAWFUL_DREAMER_TASK_ID,
+    taskKind: 'dreamer',
+    status: 'succeeded',
+    attemptCount: 1,
+    maxAttempts: 3,
+    resultRef: 'dreamer://run-001',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    diagnosticJson: createPITaskDiagnosticJson({
+      dependencyTaskIds: [],
+      channel: 'prompt',
+      timeoutMs: 300_000,
+      inputArtifactRefs: [],
+      outputArtifactRefs: [{ artifactType: 'principle', ref: LAWFUL_DREAMER_ART_ID }],
+    }),
+  };
+}
+
+function makeDreamerArtifact(): PIArtifactRecord {
+  return {
+    artifactId: LAWFUL_DREAMER_ART_ID,
+    artifactKind: 'principle',
+    sourceTaskId: LAWFUL_DREAMER_TASK_ID,
+    lineageArtifactIds: [],
+    validationStatus: 'pending',
+    contentJson: JSON.stringify({
+      valid: true,
+      taskId: LAWFUL_DREAMER_TASK_ID,
+      candidates: [],
+      contextRefs: [],
+      generatedAt: new Date().toISOString(),
+    }),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function withLawfulDreamerUpstream(store: PIArtifactStore): PIArtifactStore {
+  const dreamer = makeDreamerArtifact();
+  return {
+    createArtifact: (record) => store.createArtifact(record),
+    upsertArtifact: (record) => store.upsertArtifact(record),
+    getArtifactById: (artifactId) =>
+      artifactId === dreamer.artifactId ? Promise.resolve(dreamer) : store.getArtifactById(artifactId),
+    listBySourceTaskId: (sourceTaskId) =>
+      sourceTaskId === LAWFUL_DREAMER_TASK_ID ? Promise.resolve([dreamer]) : store.listBySourceTaskId(sourceTaskId),
+    listLineage: (artifactId) => store.listLineage(artifactId),
+    updateValidationStatus: (artifactId, validationStatus) => store.updateValidationStatus(artifactId, validationStatus),
+  };
+}
 
 function makePhilosopherTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
   return {
@@ -135,6 +198,7 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
       getTask: vi.fn().mockImplementation((id: string) => {
         if (id === SCRIBE_TASK_ID) return Promise.resolve(scribeTask);
         if (id === PHILOSOPHER_TASK_ID) return Promise.resolve(philosopherTask);
+        if (id === LAWFUL_DREAMER_TASK_ID) return Promise.resolve(makeDreamerTask());
         return Promise.resolve(null);
       }),
       getRunsByTask: vi.fn().mockResolvedValue([{
@@ -177,8 +241,8 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
       runtimeAdapter,
       eventEmitter,
       validator,
-      artifactStore,
       ...overrides,
+      artifactStore: withLawfulDreamerUpstream(overrides.artifactStore ?? artifactStore),
     };
   }
 
@@ -1180,6 +1244,8 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
     withDreamer?: boolean;
     withDiagnosis?: boolean;
     dreamerArtifactId?: string;
+    /** `false` → the dreamer task has NO diagnostic dependency (legitimately absent diagnosis). */
+    withDiagnosticStage?: boolean;
   }) {
     const artifactStore = new MemoryPIArtifactStore();
     await artifactStore.upsertArtifact(makeArtifact({
@@ -1205,6 +1271,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
       }));
     }
 
+    const withDiagnosticStage = params.withDiagnosticStage !== false;
     const scribeTask = makeScribeTask();
     const philosopherTask = makePhilosopherTask();
     const dreamerTask: TaskRecord = {
@@ -1217,7 +1284,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
       createdAt: '2026-09-18T00:00:00.000Z',
       updatedAt: '2026-09-18T00:00:00.000Z',
       diagnosticJson: createPITaskDiagnosticJson({
-        dependencyTaskIds: [DIAG_TASK_ID],
+        dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK_ID] : [],
         channel: 'prompt',
         timeoutMs: 300_000,
         inputArtifactRefs: [],
@@ -1248,7 +1315,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
         if (id === SCRIBE_TASK_ID) return Promise.resolve(scribeTask);
         if (id === PHILOSOPHER_TASK_ID) return Promise.resolve(philosopherTask);
         if (id === DREAMER_TASK_ID) return Promise.resolve(dreamerTask);
-        if (id === DIAG_TASK_ID) return Promise.resolve(diagTask);
+        if (id === DIAG_TASK_ID) return Promise.resolve(withDiagnosticStage ? diagTask : null);
         return Promise.resolve(null);
       }),
       getRunsByTask: vi.fn().mockResolvedValue([{ runId: 'run-scribe-001', taskId: SCRIBE_TASK_ID, runtimeKind: 'scribe', startedAt: '2026-09-18T00:00:00.000Z' }]),
@@ -1294,7 +1361,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
     });
 
     const result = await runner.run(SCRIBE_TASK_ID);
-    return { result, capturedInput, emitTelemetry };
+    return { result, capturedInput, emitTelemetry, startRun: runtimeAdapter.startRun, artifactStore };
   }
 
   it('Case 1: dreamer + diagnosis both resolvable → payload carries the full formation context', async () => {
@@ -1320,26 +1387,32 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
     expect(String(capturedInput?.systemPrompt)).toContain('CANDIDATE PRIORITY (must obey)');
   });
 
-  it('Case 2: dreamer resolvable, diagnosis missing → payload degrades, run still succeeds', async () => {
-    const { result, capturedInput } = await runScribe({ withDiagnosis: false });
+  // ── P1-2 (PR #2865 remediation): these three cases used to assert "degrade
+  // and succeed". That was the fail-open bug: an upstream stage the topology
+  // requires could not be verified, yet the Scribe reached the model with an
+  // empty / narrowed authorization ref set. They now fail closed.
 
-    expect(result.status).toBe('succeeded');
-    const payload = JSON.parse(String(capturedInput?.inputPayload)) as {
-      formationContext?: { dreamerProposals: unknown[]; sourceDiagnosis?: unknown; truncationNotes: string[] };
-    };
+  it('Case 2 (P1-2): the diagnostic stage succeeded but its artifact is missing → fail closed (never degraded to "no diagnosis")', async () => {
+    const { result, capturedInput, startRun, artifactStore } = await runScribe({ withDiagnosis: false });
 
-    expect(payload.formationContext?.dreamerProposals).toHaveLength(2);
-    expect(payload.formationContext?.sourceDiagnosis).toBeUndefined();
-    expect(payload.formationContext?.truncationNotes.some((note) => note.includes('diagnosis omitted'))).toBe(true);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('input_invalid');
+    expect(result.failureReason).toContain('source_authorization_unverifiable');
+    expect(result.failureReason).toContain('diagnosis_artifact');
+    expect(result.failureReason).toContain(`diag_router:${DIAG_TASK_ID}`);
+    expect(startRun).not.toHaveBeenCalled();
+    expect(capturedInput).toBeUndefined();
+    expect(await artifactStore.listBySourceTaskId(SCRIBE_TASK_ID)).toHaveLength(0);
   });
 
-  it('Case 2b: dreamer artifact missing → no formationContext, prompt keeps its v3 shape, run succeeds', async () => {
-    const { result, capturedInput, emitTelemetry } = await runScribe({ withDreamer: false, withDiagnosis: false });
+  it('Case 2b (P1-2): dreamer artifact missing → fail closed; the gap stays observable', async () => {
+    const { result, capturedInput, emitTelemetry, startRun } = await runScribe({ withDreamer: false, withDiagnosis: false });
 
-    expect(result.status).toBe('succeeded');
-    const payload = JSON.parse(String(capturedInput?.inputPayload)) as Record<string, unknown>;
-    expect(Object.hasOwn(payload, 'formationContext')).toBe(false);
-    expect(String(capturedInput?.systemPrompt)).not.toContain('CANDIDATE PRIORITY');
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('source_authorization_unverifiable');
+    expect(result.failureReason).toContain('dreamer_artifact');
+    expect(startRun).not.toHaveBeenCalled();
+    expect(capturedInput).toBeUndefined();
 
     // rc-9: the gap is observable.
     expect(emitTelemetry).toHaveBeenCalledWith(
@@ -1350,12 +1423,27 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
     );
   });
 
-  it('Case 3: legacy flow without sourceDreamerArtifactId → no formationContext, run succeeds', async () => {
-    const { result, capturedInput } = await runScribe({ dreamerArtifactId: '' });
+  it('Case 3 (P1-2): a philosopher artifact without sourceDreamerArtifactId → the dreamer evidence cannot be located → fail closed', async () => {
+    const { result, capturedInput, startRun } = await runScribe({ dreamerArtifactId: '' });
 
-    expect(result.status).toBe('succeeded');
-    const payload = JSON.parse(String(capturedInput?.inputPayload)) as Record<string, unknown>;
-    expect(Object.hasOwn(payload, 'formationContext')).toBe(false);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('source_authorization_unverifiable');
+    expect(result.failureReason).toContain('philosopher_artifact');
+    expect(startRun).not.toHaveBeenCalled();
+    expect(capturedInput).toBeUndefined();
+  });
+
+  it('Case 4 (P1-2 regression): the dreamer has NO diagnostic dependency → the diagnosis is legitimately absent → the run degrades and succeeds', async () => {
+    const { result, capturedInput, startRun, artifactStore } = await runScribe({ withDiagnosticStage: false, withDiagnosis: false });
+
+    expect(result.status, result.failureReason).toBe('succeeded');
+    expect(startRun).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(String(capturedInput?.inputPayload)) as {
+      formationContext?: { dreamerProposals: unknown[]; sourceDiagnosis?: unknown; truncationNotes: string[] };
+    };
+    expect(payload.formationContext?.dreamerProposals).toHaveLength(2);
+    expect(payload.formationContext?.sourceDiagnosis).toBeUndefined();
+    expect(await artifactStore.listBySourceTaskId(SCRIBE_TASK_ID)).toHaveLength(1);
   });
 
   it('the scribe still echoes the authoritative dreamer lineage id (PRI-816 preserved)', async () => {
@@ -1426,6 +1514,7 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
         valid: true,
         taskId: DREAMER_TASK_ID,
         candidates: [],
+        contextRefs: [],
         generatedAt: '2026-09-18T00:00:00.000Z',
       }));
     }
@@ -1450,7 +1539,21 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
             inputArtifactRefs: [],
             outputArtifactRefs: [],
           })
-        : JSON.stringify({ pi_metadata: { correlationId: params.seedCandidateId }, candidateId: params.seedCandidateId }),
+        : JSON.stringify({
+          // Real bridge seed shape: the FULL pi_metadata envelope (the Scribe's
+          // upstream verification reads it — PR #2872 F4) plus the top-level
+          // candidateId the identity chain reads.
+          pi_metadata: {
+            correlationId: params.seedCandidateId,
+            dependencyTaskIds: [],
+            channel: 'prompt',
+            timeoutMs: 300_000,
+            inputArtifactRefs: [],
+            outputArtifactRefs: [],
+            rejectionCount: 0,
+          },
+          candidateId: params.seedCandidateId,
+        }),
     };
 
     const stateManager = fenced({
@@ -1538,17 +1641,23 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
     expect(stampedArtifact?.sourcePrincipleId).toBe(LEDGER_PID);
   });
 
-  it('writes the artifact unstamped + identity_stamp_skipped when the dreamer artifact is missing', async () => {
+  // P1-2 (PR #2865 remediation): a missing dreamer upstream no longer
+  // reaches the stamping step at all — the Scribe fails closed before any
+  // model input is built, so there is nothing to stamp and nothing written.
+
+  it('P1-2: the dreamer artifact missing → fail closed; nothing is written and no stamp event is emitted', async () => {
     const { result, stampedArtifact, emitTelemetry } = await runStampingScribe({
       seedCandidateId: SEED_CANDIDATE,
       candidateMatches: 1,
       withDreamerArtifact: false,
     });
 
-    expect(result.status).toBe('succeeded');
-    expect(stampedArtifact?.sourcePrincipleId).toBeUndefined();
-    const skipped = stampEvents(emitTelemetry, 'identity_stamp_skipped');
-    expect(skipped).toHaveLength(1);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('source_authorization_unverifiable');
+    expect(result.failureReason).toContain('dreamer_artifact');
+    expect(stampedArtifact).toBeNull();
+    expect(stampEvents(emitTelemetry, 'identity_stamp_skipped')).toHaveLength(0);
+    expect(stampEvents(emitTelemetry, 'identity_stamp_failed')).toHaveLength(0);
   });
 
   it('writes the artifact unstamped + identity_stamp_skipped when the lineage has 0 ledger matches', async () => {
@@ -1584,16 +1693,18 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
     expect(stampEvents(emitTelemetry, 'identity_stamp_skipped')).toHaveLength(1);
   });
 
-  it('writes the artifact unstamped when the chain has no dreamer lineage at all', async () => {
+  it('P1-2: a philosopher artifact with no dreamer lineage at all → fail closed; nothing is written', async () => {
     const { result, stampedArtifact, emitTelemetry } = await runStampingScribe({
       seedCandidateId: SEED_CANDIDATE,
       candidateMatches: 1,
       withDreamerLineage: false,
     });
 
-    expect(result.status).toBe('succeeded');
-    expect(stampedArtifact?.sourcePrincipleId).toBeUndefined();
-    expect(stampEvents(emitTelemetry, 'identity_stamp_skipped')).toHaveLength(1);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('source_authorization_unverifiable');
+    expect(result.failureReason).toContain('philosopher_artifact');
+    expect(stampedArtifact).toBeNull();
+    expect(stampEvents(emitTelemetry, 'identity_stamp_skipped')).toHaveLength(0);
   });
 
   it('legacy callers without ledgerIdentity deps never stamp and emit no stamp events', async () => {
