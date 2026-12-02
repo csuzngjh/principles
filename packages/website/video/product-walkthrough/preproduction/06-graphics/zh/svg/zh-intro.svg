@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-label="Principles Disciple 片头">
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+  <title>Principles Disciple — 片头</title>
+  <defs>
+    <radialGradient id="introGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7EB8DA" stop-opacity="0.16"/>
+      <stop offset="70%" stop-color="#7EB8DA" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="introGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.06" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#introGrid)" opacity="0.3"/>
+  <circle cx="960" cy="500" r="400" fill="url(#introGlow)"/>
+
+  <rect x="914" y="196" width="92" height="92" rx="22" fill="#FAFAF7"/>
+  <text x="960" y="256" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, Microsoft YaHei, monospace" font-size="36" font-weight="700" fill="#111827">PD</text>
+  <text x="960" y="392" text-anchor="middle" font-family="Inter, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="126" font-weight="700" letter-spacing="-6" fill="#FAFAF7">Principles Disciple</text>
+  <text x="960" y="448" text-anchor="middle" font-family="Noto Sans SC, Microsoft YaHei, sans-serif" font-size="30" fill="#7EB8DA">AI Agent 行为治理系统</text>
+  <rect x="850" y="504" width="220" height="3" fill="#7EB8DA"/>
+  <text x="960" y="620" text-anchor="middle" font-family="Noto Sans SC, Microsoft YaHei, sans-serif" font-size="62" fill="#CBD5E1">让 AI Agent 的行为</text>
+  <text x="960" y="700" text-anchor="middle" font-family="Noto Sans SC, Microsoft YaHei, sans-serif" font-size="62" fill="#FAFAF7">持续对齐你的原则</text>
+  <text x="960" y="866" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, Microsoft YaHei, monospace" font-size="21" letter-spacing="2.5" fill="#94A3B8">PRINCIPLES DISCIPLE</text>
+</svg>

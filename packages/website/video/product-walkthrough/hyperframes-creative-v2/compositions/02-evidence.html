@@ -1,0 +1,284 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s2-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 47% 43%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    #s2-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.5;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.055) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.055) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+
+    /* 承接上一场的治理线：同一位置进入，再改变含义 */
+    #s2-rule {
+      position: absolute;
+      left: 320px;
+      top: 214px;
+      width: 1280px;
+      height: 2px;
+      background: linear-gradient(
+        to right,
+        rgba(126, 184, 218, 0) 0%,
+        rgba(126, 184, 218, 0.95) 6%,
+        rgba(126, 184, 218, 0.95) 94%,
+        rgba(126, 184, 218, 0) 100%
+      );
+      box-shadow: 0 0 18px rgba(126, 184, 218, 0.4);
+      opacity: 1;
+      transform-origin: 0% 50%;
+    }
+
+    .row {
+      position: absolute;
+      left: 320px;
+      width: 1280px;
+      height: 84px;
+      border-bottom: 1px solid rgba(203, 213, 225, 0.09);
+      opacity: 0;
+      transform-origin: 0% 0%;
+    }
+    .row .no {
+      position: absolute;
+      left: 0;
+      top: 22px;
+      width: 46px;
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.08em;
+      color: #8b97a9;
+    }
+    .row .k {
+      position: absolute;
+      left: 58px;
+      top: 17px;
+      width: 168px;
+      font-size: 32px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #7eb8da;
+    }
+    .row .v {
+      position: absolute;
+      left: 236px;
+      top: 17px;
+      font-size: 32px;
+      font-weight: 400;
+      letter-spacing: 0.02em;
+      color: #e7ebf1;
+      white-space: nowrap;
+    }
+    .row .tick {
+      position: absolute;
+      left: -14px;
+      top: 18px;
+      width: 3px;
+      height: 48px;
+      border-radius: 2px;
+      background: rgba(126, 184, 218, 0.7);
+    }
+
+    #s2-r0 {
+      top: 252px;
+    }
+    #s2-r1 {
+      top: 344px;
+    }
+    #s2-r2 {
+      top: 436px;
+    }
+    #s2-r3 {
+      top: 528px;
+    }
+    #s2-r4 {
+      top: 620px;
+    }
+
+    .mask {
+      position: absolute;
+      left: 320px;
+      overflow: hidden;
+    }
+    #s2-m1 {
+      top: 738px;
+      height: 96px;
+    }
+    #s2-m2 {
+      top: 826px;
+      height: 52px;
+    }
+    #s2-title {
+      font-size: 68px;
+      font-weight: 700;
+      line-height: 96px;
+      letter-spacing: 0.02em;
+      color: #fafaf7;
+      white-space: nowrap;
+    }
+    #s2-sub {
+      font-size: 30px;
+      font-weight: 400;
+      line-height: 52px;
+      letter-spacing: 0.03em;
+      color: #a8b4c4;
+      white-space: nowrap;
+    }
+
+    #s2-meta {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+      opacity: 0.9;
+      z-index: 4;
+    }
+    #s2-meta span {
+      display: block;
+      margin-top: 12px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 21px;
+      letter-spacing: 0.04em;
+      color: #6f7d92;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s2" data-width="1920" data-height="1080">
+    <div id="s2-bg" data-layout-ignore></div>
+    <div id="s2-grid" data-layout-ignore></div>
+
+    <div id="s2-rule" data-layout-ignore></div>
+
+    <div class="row" id="s2-r0">
+      <div class="tick" data-layout-ignore></div>
+      <div class="no" data-layout-ignore>01</div>
+      <div class="k">回合</div>
+      <div class="v">一次配置变更请求</div>
+    </div>
+    <div class="row" id="s2-r1">
+      <div class="tick" data-layout-ignore></div>
+      <div class="no" data-layout-ignore>02</div>
+      <div class="k">工具调用</div>
+      <div class="v">读取 → 写入</div>
+    </div>
+    <div class="row" id="s2-r2">
+      <div class="tick" data-layout-ignore></div>
+      <div class="no" data-layout-ignore>03</div>
+      <div class="k">影响</div>
+      <div class="v">变更范围未说明</div>
+    </div>
+    <div class="row" id="s2-r3">
+      <div class="tick" data-layout-ignore></div>
+      <div class="no" data-layout-ignore>04</div>
+      <div class="k">依据</div>
+      <div class="v">无确认记录</div>
+    </div>
+    <div class="row" id="s2-r4">
+      <div class="tick" data-layout-ignore></div>
+      <div class="no" data-layout-ignore>05</div>
+      <div class="k">值得分析</div>
+      <div class="v">同类问题是否重复出现</div>
+    </div>
+
+    <div class="mask" id="s2-m1" data-layout-allow-overflow>
+      <div id="s2-title">行为留下证据。</div>
+    </div>
+    <div class="mask" id="s2-m2" data-layout-allow-overflow>
+      <div id="s2-sub">不是每次失败，都应该成为原则。</div>
+    </div>
+
+    <div id="s2-meta" data-layout-ignore>
+      02 / 行为证据
+      <span>概念示意 · 非真实事故记录</span>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    /* 治理线从上一场的「执行边界」上移，变成证据记录的起始线 */
+    tl.fromTo(
+      "#s2-rule",
+      { x: 150, y: 280, scaleX: 0.766 },
+      { x: 0, y: 0, scaleX: 1, duration: 0.72, ease: "power3.inOut" },
+      0,
+    );
+
+    /* 证据逐条从线下浮出：位移 + 模糊，不是逐个淡入的方框 */
+    const rows = ["#s2-r0", "#s2-r1", "#s2-r2", "#s2-r3", "#s2-r4"];
+    rows.forEach((sel, i) => {
+      tl.fromTo(
+        sel,
+        { opacity: 0, y: 54, filter: "blur(7px)" },
+        { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.62, ease: "power3.out" },
+        0.14 + i * 0.11,
+      );
+    });
+
+    /* 主文案：遮罩上移 */
+    tl.fromTo(
+      "#s2-title",
+      { yPercent: 104, opacity: 0 },
+      { yPercent: 0, opacity: 1, duration: 0.6, ease: "power4.out" },
+      1.32,
+    );
+    tl.fromTo("#s2-sub", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 1.92);
+
+    /* 收束：五条记录压成一条紧凑的证据栈，供下一场生长为原则候选卡 */
+    const tops = [252, 344, 436, 528, 620];
+    const targets = [470, 486, 502, 518, 534];
+    rows.forEach((sel, i) => {
+      tl.to(
+        sel + " > *",
+        { opacity: 0, duration: 0.24, ease: "power1.in" },
+        3.0 + i * 0.03,
+      );
+      tl.to(
+        sel,
+        {
+          y: targets[i] - tops[i],
+          height: 2,
+          scaleX: 0.11,
+          borderBottomColor: "rgba(126,184,218,0.62)",
+          opacity: 0.9,
+          duration: 0.5,
+          ease: "power3.inOut",
+        },
+        3.02 + i * 0.03,
+      );
+    });
+    tl.to("#s2-m1, #s2-m2", { opacity: 0, duration: 0.3, ease: "power1.in" }, 3.52);
+    tl.to("#s2-rule", { opacity: 0, duration: 0.3, ease: "power1.in" }, 3.36);
+    tl.to("#s2-meta", { opacity: 0, duration: 0.3, ease: "power1.in" }, 3.36);
+
+    window.__timelines["s2"] = tl;
+  </script>
+</template>

@@ -1,0 +1,267 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c6-frame {
+      left: 160px;
+      top: 70px;
+      width: 1600px;
+      height: 780px;
+    }
+    .lane {
+      position: absolute;
+      left: 260px;
+      width: 1400px;
+      height: 152px;
+      border-radius: 12px;
+      border: 1px solid rgba(126, 184, 218, 0.22);
+      background: linear-gradient(90deg, rgba(26, 36, 54, 0.95), rgba(16, 23, 38, 0.75));
+      opacity: 0;
+      z-index: 6;
+    }
+    .lane h4 {
+      position: absolute;
+      left: 34px;
+      top: 30px;
+      margin: 0;
+      font-size: 34px;
+      letter-spacing: 0.04em;
+      color: #fafaf7;
+    }
+    .lane p {
+      position: absolute;
+      left: 34px;
+      top: 80px;
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: 0.03em;
+      color: #93a2b8;
+    }
+    .lane .kind {
+      position: absolute;
+      right: 30px;
+      top: 28px;
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+    }
+    .lane .steps {
+      position: absolute;
+      right: 30px;
+      bottom: 26px;
+      display: flex;
+      gap: 12px;
+    }
+    .lane .steps span {
+      padding: 8px 16px 9px;
+      border: 1px solid rgba(126, 184, 218, 0.3);
+      border-radius: 6px;
+      font-size: 19px;
+      letter-spacing: 0.05em;
+      color: #b9c8da;
+      opacity: 0;
+    }
+    #c6-soft {
+      top: 300px;
+    }
+    #c6-hard {
+      top: 500px;
+    }
+    #c6-hard .kind {
+      color: #e9cd94;
+    }
+    /* 预算条放进概念层：真实数字 + 3% 比例，不覆盖真实激活条目 */
+    #c6-budget {
+      position: absolute;
+      left: 400px;
+      top: 430px;
+      width: 1120px;
+      padding: 14px 20px 16px;
+      box-sizing: border-box;
+      border-radius: 8px;
+      background: rgba(9, 13, 22, 0.88);
+      opacity: 0;
+      z-index: 22;
+    }
+    #c6-budget p {
+      margin: 0 0 12px;
+      font-family: "PD Mono", monospace;
+      font-size: 21px;
+      letter-spacing: 0.08em;
+      color: #9fb0c6;
+    }
+    #c6-budget .track {
+      width: 1120px;
+      height: 6px;
+      border-radius: 3px;
+      background: rgba(126, 184, 218, 0.16);
+      overflow: hidden;
+    }
+    #c6-budget .fill {
+      width: 1120px;
+      height: 6px;
+      border-radius: 3px;
+      background: linear-gradient(90deg, #7eb8da, #9fd0ea);
+      transform-origin: 0 50%;
+    }
+
+    .outcome {
+      position: absolute;
+      top: 690px;
+      width: 300px;
+      padding: 18px 0 20px;
+      text-align: center;
+      border: 1px solid rgba(226, 184, 107, 0.45);
+      border-radius: 8px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.08em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 9;
+    }
+    #c6-o1 {
+      left: 700px;
+    }
+    #c6-o2 {
+      left: 1020px;
+    }
+    #c6-o3 {
+      left: 1340px;
+    }
+    #c6-split {
+      position: absolute;
+      left: 260px;
+      top: 700px;
+      width: 1400px;
+      height: 1px;
+      background: linear-gradient(90deg, rgba(126, 184, 218, 0), rgba(126, 184, 218, 0.5), rgba(126, 184, 218, 0));
+      opacity: 0;
+      z-index: 8;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c6" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c6-v1"
+      data-start="3.6"
+      data-duration="14.4"
+      data-hf-media-start-basis="local"
+      data-media-start="0.0"
+      data-track-index="2"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/activation-live.mp4"
+    ></video>
+
+    <div id="c6-frame" class="frame" data-layout-ignore></div>
+
+    <div class="lane" id="c6-soft">
+      <h4>提示词通道</h4>
+      <p>把已激活的原则渲染成指令，注入宿主上下文</p>
+      <div class="kind">SOFT · 软治理</div>
+      <div class="steps">
+        <span>已激活 1 条</span>
+        <span>注入随回合发生</span>
+        <span>可随时停用</span>
+      </div>
+    </div>
+
+    <div class="lane" id="c6-hard">
+      <h4>运行时钩子 / RuleHost</h4>
+      <p>在工具调用点评估规则，先观察，再由 Owner 提升</p>
+      <div class="kind">HARD · 硬治理</div>
+      <div class="steps">
+        <span>观察模式</span>
+        <span>Owner 提升</span>
+        <span>可阻断 / 改写</span>
+      </div>
+    </div>
+
+    <div class="outcome" id="c6-o1">BLOCK</div>
+    <div class="outcome" id="c6-o2">REQUIRE APPROVAL</div>
+    <div class="outcome" id="c6-o3">AUTO CORRECT</div>
+
+    <div id="c6-budget" data-layout-ignore>
+      <p>上下文注入预算 · 905 / 31 250 字符 · 约 3%</p>
+      <div class="track"><div class="fill" id="c6-fill"></div></div>
+    </div>
+
+    <div id="c6-split" data-layout-ignore></div>
+
+    <div class="chap" data-layout-ignore>
+      06 / 激活
+      <span>软治理影响判断，硬治理影响执行</span>
+    </div>
+    <div class="tag" id="c6-tag-c1" data-layout-ignore>概念示意 · 非产品界面</div>
+    <div class="tag" id="c6-tag-real" style="opacity: 0" data-layout-ignore>真实 Console · 生效情况页 · 隔离演示环境</div>
+    <div class="tag" id="c6-tag-c2" style="opacity: 0" data-layout-ignore>概念示意 · 非产品界面</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    // 两条通道的骨架先出现，作为整场的组织框架（纯概念，标概念）
+    tl.fromTo("#c6-soft", { opacity: 0, y: 18 }, { opacity: 0.55, y: 0, duration: 0.7, ease: "power2.out" }, 0.5);
+    tl.fromTo("#c6-hard", { opacity: 0, y: 18 }, { opacity: 0.45, y: 0, duration: 0.7, ease: "power2.out" }, 0.9);
+
+    // 真实激活页进入，说明软通道已经生效；标签同步换成「真实 Console」
+    tl.set("#c6-v1", { x: -18, y: 85, scale: 1.18 }, 0);
+    tl.fromTo("#c6-frame", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 3.6);
+    tl.fromTo("#c6-v1", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 3.6);
+    tl.to("#c6-soft, #c6-hard", { opacity: 0, duration: 0.35, ease: "power1.in" }, 3.2);
+    tl.to("#c6-tag-c1", { opacity: 0, duration: 0.35 }, 3.3);
+    tl.fromTo("#c6-tag-real", { opacity: 0 }, { opacity: 0.9, duration: 0.35 }, 3.5);
+    tl.fromTo("#c6-soft .steps span", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.4, stagger: 0.18, ease: "power2.out" }, 17.0);
+
+    // 字符预算：概念层展示真实数字与 3% 比例
+    tl.fromTo("#c6-budget", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 16.7);
+    tl.fromTo("#c6-fill", { scaleX: 0 }, { scaleX: 0.029, duration: 1.1, ease: "power2.out" }, 17.2);
+    tl.to("#c6-budget", { y: 246, duration: 0.7, ease: "power3.inOut" }, 20.5);
+    tl.to("#c6-budget", { opacity: 0, duration: 0.5 }, 21.9);
+
+    // 切到通道对照（纯概念，标签换回「概念示意」）
+    tl.to("#c6-v1", { opacity: 0, duration: 0.6, ease: "power2.inOut" }, 16.4);
+    tl.to("#c6-frame", { opacity: 0, duration: 0.6, ease: "power2.inOut" }, 16.4);
+    tl.to("#c6-tag-real", { opacity: 0, duration: 0.35 }, 16.3);
+    tl.fromTo("#c6-tag-c2", { opacity: 0 }, { opacity: 0.9, duration: 0.35 }, 16.5);
+    tl.fromTo("#c6-soft", { opacity: 0, y: 0 }, { y: -70, opacity: 1, scale: 1.02, duration: 0.8, ease: "power3.inOut", immediateRender: false }, 16.6);
+    tl.fromTo("#c6-hard", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out", immediateRender: false }, 20.6);
+    tl.fromTo("#c6-hard .steps span", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.4, stagger: 0.2, ease: "power2.out" }, 21.2);
+
+    // 硬治理的三种决策结果
+    tl.fromTo("#c6-split", { opacity: 0, scaleX: 0 }, { opacity: 1, scaleX: 1, duration: 0.6, ease: "power2.out" }, 29.8);
+    tl.fromTo("#c6-o1", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 30.2);
+    tl.fromTo("#c6-o2", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 30.9);
+    tl.fromTo("#c6-o3", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 31.6);
+
+    // 边界：两条通道不能混为一谈
+    tl.to("#c6-soft", { boxShadow: "0 0 34px rgba(126,184,218,0.22)", duration: 1.0, ease: "sine.inOut" }, 36.2);
+    tl.to("#c6-hard", { boxShadow: "0 0 34px rgba(226,184,107,0.18)", duration: 1.0, ease: "sine.inOut" }, 36.6);
+
+    window.__timelines["c6"] = tl;
+  </script>
+</template>
+
+
+
+
+

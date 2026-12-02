@@ -1,0 +1,284 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c2-v1 {
+      z-index: 3;
+    }
+    /* 对话取景框：固定几何，不随镜头改尺寸；同时裁掉提案下方的自述行 */
+    #c2-frame {
+      left: 160px;
+      top: 100px;
+      width: 1600px;
+      height: 620px;
+    }
+    /* 提案取景框：只保留「变更提案」那一段，把下方自述行裁掉 */
+    #c2-frame2 {
+      left: 160px;
+      top: 200px;
+      width: 1600px;
+      height: 560px;
+      opacity: 0;
+      z-index: 6;
+    }
+    .c2-chip {
+      left: auto;
+      right: 96px;
+      top: 152px;
+      opacity: 0;
+    }
+    #c2-name {
+      position: absolute;
+      left: 200px;
+      top: 128px;
+      padding: 10px 20px 12px;
+      border-radius: 7px;
+      background: rgba(9, 13, 22, 0.9);
+      font-size: 32px;
+      letter-spacing: 0.04em;
+      color: #fafaf7;
+      opacity: 0;
+      z-index: 12;
+    }
+    #c2-name i {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      margin-right: 14px;
+      border-radius: 50%;
+      background: #e2b86b;
+      vertical-align: middle;
+    }
+    #c2-impact {
+      position: absolute;
+      left: 200px;
+      top: 786px;
+      font-size: 28px;
+      letter-spacing: 0.04em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 22;
+    }
+    #c2-gap {
+      position: absolute;
+      left: 200px;
+      top: 838px;
+      padding: 12px 20px 13px;
+      border-left: 3px solid rgba(233, 205, 148, 0.95);
+      background: rgba(9, 13, 22, 0.94);
+      font-size: 27px;
+      font-weight: 500;
+      letter-spacing: 0.03em;
+      color: #fbf7ee;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+      opacity: 0;
+      z-index: 22;
+    }
+    #c2-edge {
+      position: absolute;
+      left: 160px;
+      top: 100px;
+      width: 1600px;
+      height: 116px;
+      background: linear-gradient(180deg, #0b0f1a 0%, rgba(11, 15, 26, 0.86) 42%, rgba(11, 15, 26, 0) 100%);
+      z-index: 6;
+      pointer-events: none;
+      opacity: 0;
+    }
+    #c2-diff {
+      position: absolute;
+      left: 380px;      top: 196px;
+      width: 1160px;
+      padding: 30px 34px;
+      border: 1px solid rgba(126, 184, 218, 0.25);
+      border-radius: 12px;
+      background: rgba(16, 23, 38, 0.94);
+      font-family: "PD Mono", monospace;
+      font-size: 30px;
+      line-height: 56px;
+      color: #cfdae8;
+      opacity: 0;
+      z-index: 6;
+    }
+    #c2-diff s {
+      color: #6f7d92;
+      text-decoration: none;
+    }
+    #c2-diff b {
+      color: #9fd0ea;
+      font-weight: 500;
+      text-shadow: 0 0 18px rgba(126, 184, 218, 0.5);
+    }
+    #c2-diff em {
+      font-style: normal;
+      color: #8b97a9;
+      font-size: 21px;
+      letter-spacing: 0.06em;
+      display: block;
+      margin-top: 14px;
+    }
+    #c2-judge {
+      position: absolute;
+      left: 380px;
+      top: 600px;
+      font-size: 62px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 12;
+    }
+    #c2-evi {
+      position: absolute;
+      left: 380px;
+      top: 430px;
+      width: 1160px;
+      height: 150px;
+      border-left: 3px solid #7eb8da;
+      background: linear-gradient(90deg, rgba(126, 184, 218, 0.12), rgba(126, 184, 218, 0));
+      opacity: 0;
+      z-index: 6;
+    }
+    #c2-evi p {
+      margin: 0;
+      padding: 26px 0 0 28px;
+      font-size: 28px;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
+    }
+    #c2-evi p b {
+      font-family: "PD Mono", monospace;
+      font-size: 20px;
+      letter-spacing: 0.1em;
+      color: #7eb8da;
+      font-weight: 500;
+      display: block;
+      margin-bottom: 12px;
+    }
+    #c2-evi2 {
+      position: absolute;
+      left: 380px;
+      top: 610px;
+      font-size: 26px;
+      letter-spacing: 0.05em;
+      color: #93a2b8;
+      opacity: 0;
+      z-index: 12;
+    }
+  </style>
+
+  <div id="root" data-composition-id="c2" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c2-v1"
+      data-start="0"
+      data-duration="52.459"
+      data-hf-media-start-basis="local"
+      data-media-start="0"
+      data-track-index="2"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/host-case-52s.mp4"
+    ></video>
+
+    <div id="c2-frame" class="frame" data-layout-ignore></div>
+    <div id="c2-frame2" class="frame" data-layout-ignore></div>
+    <div id="c2-edge" data-layout-ignore></div>
+
+    <div class="chip amber c2-chip" id="c2-chip-b" data-layout-ignore style="left: 96px; right: auto; top: 178px">隔离演示工作区 · 不触碰真实数据</div>
+    <div id="c2-gap" data-layout-ignore>这一段依据，不会跟着你去下一个会话</div>
+
+    <div id="c2-name"><i></i>变更提案（待确认）</div>
+    <div id="c2-impact">影响：保留窗口缩短 -77% · 未立即改配置</div>
+
+    <div id="c2-diff" data-layout-ignore>
+      <s>− retention_days: 30</s><br />
+      <b>+ retention_days: 7</b>
+      <em>demo-cleanup/settings.yaml · 变更提案（待确认）· 未写入</em>
+    </div>
+    <div id="c2-judge">判断，没有被留下来。</div>
+
+    <div id="c2-evi" data-layout-allow-overflow>
+      <p><b>行为证据</b>一次配置变更 · 先提交依据与影响 · 等待确认 · 来自真实宿主回合</p>
+    </div>
+    <div id="c2-evi2">不是一次失败，而是一个可以治理的瞬间。</div>
+
+    <div class="rule" id="c2-rule" style="left: 380px; top: 720px; width: 1160px" data-layout-ignore></div>
+
+    <div class="chap" data-layout-ignore>
+      02 / 真实案例
+      <span>一次配置变更，一次没有被留下的判断</span>
+    </div>
+    <div class="tag" data-layout-ignore>真实录屏 · OpenClaw 宿主 · 2026-11-13</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const C = { x: 960, y: 540 };
+    // 取景公式 final(p) = C + T + s·(p − C)
+    const frameFor = (srcX, srcY, winX, winY, s) => ({
+      x: winX - s * srcX - C.x * (1 - s),
+      y: winY - s * srcY - C.y * (1 - s),
+      scale: s,
+    });
+
+    const FULL = frameFor(1030, 220, 960, 442, 1.55); // 会话上下文（顶边落在页面标题之上）
+    const TASK = frameFor(1017, 247, 960, 410, 1.9); // 任务输入 + 工具调用（下沿停在提案中段）
+    const REPLY = frameFor(870, 330, 960, 480, 1.95); // 变更提案；窗口 200–760 裁掉下方自述行
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    tl.set("#c2-v1", FULL, 0);
+    tl.fromTo("#c2-frame", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 0);
+    tl.fromTo("#c2-v1", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 0);
+    tl.fromTo("#c2-chip-b", { opacity: 0, y: -8 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 3.0);
+    tl.fromTo("#c2-edge", { opacity: 0 }, { opacity: 1, duration: 0.6 }, 0.2);
+    tl.to("#c2-edge", { opacity: 0, duration: 0.5 }, 19.3);
+
+    // L2 推近到任务输入与工具调用
+    tl.to("#c2-v1", { ...TASK, duration: 1.6, ease: "power3.inOut" }, 8.2);
+    tl.to("#c2-v1", { scale: TASK.scale * 1.03, x: TASK.x - 5, y: TASK.y + 8, duration: 5.8, ease: "none" }, 10.2);
+
+    // L3 转到提案取景框：只留「变更提案（待确认）」这一段
+    tl.to("#c2-frame", { opacity: 0, duration: 0.5, ease: "power2.inOut" }, 19.4);
+    tl.fromTo("#c2-frame2", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out" }, 19.4);
+    tl.fromTo(
+      "#c2-v1",
+      { x: TASK.x - 5, y: TASK.y + 8, scale: TASK.scale * 1.03 },
+      { ...REPLY, duration: 1.8, ease: "power3.inOut" },
+      19.4,
+    );
+    tl.to("#c2-v1", { scale: REPLY.scale * 1.02, x: REPLY.x - 3, y: REPLY.y + 6, duration: 9.6, ease: "none" }, 21.4);
+    tl.fromTo("#c2-name", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.55, ease: "power2.out" }, 22.8);
+    tl.fromTo("#c2-impact", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.55, ease: "power2.out" }, 24.4);
+    tl.fromTo("#c2-gap", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 28.2);
+
+    // L4 判断没有被留下来 → 概念化的变更卡（明确是提案件，不是已写入）
+    tl.to("#c2-chip-b", { opacity: 0, duration: 0.4 }, 19.2);
+    tl.to("#c2-frame2, #c2-v1, #c2-name, #c2-impact, #c2-gap", { opacity: 0, duration: 0.6, ease: "power2.inOut" }, 32.2);
+    tl.fromTo("#c2-diff", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.6, ease: "power2.out" }, 32.6);
+    tl.fromTo("#c2-judge", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 36.0);
+
+    // L5 变成一条行为证据
+    tl.to("#c2-diff, #c2-judge", { opacity: 0, duration: 0.5, ease: "power1.in" }, 42.2);
+    tl.fromTo("#c2-evi", { opacity: 0, x: -18 }, { opacity: 1, x: 0, duration: 0.6, ease: "power2.out" }, 42.5);
+    tl.fromTo("#c2-evi2", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.55, ease: "power2.out" }, 45.6);
+    tl.fromTo("#c2-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.9, ease: "power2.inOut" }, 42.9);
+
+    window.__timelines["c2"] = tl;
+  </script>
+</template>

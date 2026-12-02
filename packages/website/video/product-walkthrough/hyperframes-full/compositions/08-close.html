@@ -1,0 +1,235 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c8-frame {
+      left: 200px;
+      top: 90px;
+      width: 1520px;
+      height: 760px;
+    }
+    .stat {
+      position: absolute;
+      top: 520px;
+      width: 260px;
+      text-align: center;
+      opacity: 0;
+      z-index: 10;
+    }
+    .stat b {
+      display: block;
+      font-size: 72px;
+      font-weight: 700;
+      line-height: 1;
+      color: #eaf3fa;
+    }
+    .stat span {
+      display: block;
+      margin-top: 14px;
+      font-size: 22px;
+      letter-spacing: 0.08em;
+      color: #8b97a9;
+    }
+    #c8-s1 {
+      left: 420px;
+    }
+    #c8-s2 {
+      left: 700px;
+    }
+    #c8-s3 {
+      left: 980px;
+    }
+    #c8-s4 {
+      left: 1260px;
+    }
+    #c8-caveat {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 690px;
+      text-align: center;
+      font-size: 24px;
+      letter-spacing: 0.05em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 10;
+    }
+    .bound {
+      position: absolute;
+      left: 400px;
+      width: 1120px;
+      padding: 26px 0 26px 30px;
+      border-left: 2px solid rgba(126, 184, 218, 0.55);
+      font-size: 40px;
+      letter-spacing: 0.03em;
+      color: #e6edf5;
+      opacity: 0;
+      z-index: 10;
+    }
+    .bound small {
+      display: block;
+      margin-top: 12px;
+      font-size: 23px;
+      letter-spacing: 0.03em;
+      color: #8b97a9;
+    }
+    #c8-b1 {
+      top: 300px;
+    }
+    #c8-b2 {
+      top: 460px;
+    }
+    #c8-b3 {
+      top: 620px;
+    }
+    #c8-b3 small {
+      opacity: 0;
+    }
+    #c8-fact1 {
+      position: absolute;
+      padding: 7px 14px 8px;
+      border-left: 2px solid rgba(126, 184, 218, 0.6);
+      background: rgba(11, 15, 26, 0.9);
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.08em;
+      color: #9fb0c6;
+      opacity: 0;
+      z-index: 22;
+      left: 320px;
+      top: 878px;
+    }
+    #c8-final {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 690px;
+      text-align: center;
+      font-size: 44px;
+      letter-spacing: 0.06em;
+      color: #fafaf7;
+      opacity: 0;
+      z-index: 11;
+    }
+    #c8-final em {
+      font-style: normal;
+      color: #9fd0ea;
+    }
+    #c8-rule {
+      left: 660px;
+      top: 640px;
+      width: 600px;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c8" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+    <div class="grid" data-layout-ignore></div>
+
+    <img
+      class="vid"
+      data-layout-ignore
+      id="c8-v1"
+      src="assets/video/control-center-top.png"
+      alt=""
+    />
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c8-v2"
+      data-start="9.6"
+      data-duration="8.4"
+      data-hf-media-start-basis="local"
+      data-media-start="0.3"
+      data-track-index="3"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/activation.mp4"
+    ></video>
+
+    <div id="c8-frame" class="frame" data-layout-ignore></div>
+
+    <div class="stat" id="c8-s1"><b>4</b><span>投放</span></div>
+    <div class="stat" id="c8-s2"><b>0</b><span>Agent 报告应用</span></div>
+    <div class="stat" id="c8-s3"><b>0</b><span>观察到行为</span></div>
+    <div class="stat" id="c8-s4"><b>0</b><span>确认效果</span></div>
+    <div id="c8-caveat">演示工作区中的真实计数 · 自述口径 · 不等于行为改善</div>
+    <div id="c8-fact1">4 步闭环里，只有 03 需要你决定</div>
+
+    <div class="bound" id="c8-b1">不接管你的任务<small>PD 不调度 Agent，也不替你完成工作</small></div>
+    <div class="bound" id="c8-b2">不做通用记忆<small>只保留与行为治理有关的证据</small></div>
+    <div class="bound" id="c8-b3">不在你不知情时改变规则<small>任何激活都需要 Owner 决定，任何原则都可以停用</small></div>
+
+    <div class="brand" id="c8-brand">
+      <img src="assets/logo/logo.svg" alt="" />
+      <div class="name">Principles Disciple</div>
+      <div class="tagline">在行动之前，建立边界。</div>
+    </div>
+    <div class="rule" id="c8-rule" data-layout-ignore></div>
+    <div id="c8-final" hidden></div>
+
+
+    <div class="chap" data-layout-ignore>
+      08 / 证据与边界
+      <span>看到变化之前，先看清证据</span>
+    </div>
+    <div class="tag" id="c8-tag" data-layout-ignore>真实 Console · 控制中心 · 演示工作区</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    // 只取控制中心顶部的治理链路与就绪状态，避开下方与本节无关的 Codex 观测警告
+    tl.set("#c8-v1", { x: 0, y: 396, scale: 1.6 }, 0);
+    tl.fromTo("#c8-frame", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 0.4);
+    tl.fromTo("#c8-v1", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 0.4);
+    tl.to("#c8-v1", { x: -8, y: 375, scale: 1.66, duration: 5.6, ease: "none" }, 0.9);
+    tl.fromTo("#c8-fact1", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 4.6);
+
+    // 计数：真实数字 + 明确口径
+    tl.to("#c8-v1", { opacity: 0.1, duration: 0.8, ease: "power2.inOut" }, 9.4);
+    tl.set("#c8-v2", { x: 60, y: 140, scale: 1.2 }, 0);
+    tl.fromTo("#c8-v2", { opacity: 0 }, { opacity: 0.1, duration: 0.7, ease: "power2.out" }, 9.7);
+    ["#c8-s1", "#c8-s2", "#c8-s3", "#c8-s4"].forEach((sel, i) => {
+      tl.fromTo(sel, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 10.0 + i * 0.25);
+    });
+    tl.fromTo("#c8-caveat", { opacity: 0 }, { opacity: 1, duration: 0.6 }, 12.2);
+
+    // 边界
+    tl.to("#c8-frame, #c8-v1, #c8-v2", { opacity: 0, duration: 0.7, ease: "power2.inOut" }, 20.1);
+    tl.to("#c8-s1, #c8-s2, #c8-s3, #c8-s4, #c8-caveat, #c8-fact1", { opacity: 0, duration: 0.5 }, 19.9);
+    tl.to("#c8-tag", { opacity: 0, duration: 0.4 }, 20.0);
+    tl.fromTo("#c8-b1", { opacity: 0, x: -16 }, { opacity: 1, x: 0, duration: 0.55, ease: "power2.out" }, 20.6);
+    tl.fromTo("#c8-b2", { opacity: 0, x: -16 }, { opacity: 1, x: 0, duration: 0.55, ease: "power2.out" }, 23.6);
+    tl.fromTo("#c8-b3", { opacity: 0, x: -16 }, { opacity: 1, x: 0, duration: 0.55, ease: "power2.out" }, 26.6);
+    tl.fromTo("#c8-b3 small", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 30.2);
+
+    // 收尾：与旁白同步，不再提前抢跑
+    tl.to("#c8-b1, #c8-b2, #c8-b3", { opacity: 0, duration: 0.7, ease: "power1.inOut" }, 39.0);
+    tl.fromTo("#c8-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.9, ease: "power2.inOut" }, 40.0);
+    tl.fromTo("#c8-brand img", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.6, ease: "power2.out" }, 40.3);
+    tl.fromTo("#c8-brand .name", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.6, ease: "power2.out" }, 40.6);
+    tl.fromTo("#c8-brand .tagline", { opacity: 0 }, { opacity: 1, duration: 0.7, ease: "power2.out" }, 41.0);
+    tl.to("#c8-brand .tagline", { opacity: 0.5, duration: 1.2, ease: "sine.inOut" }, 45.4);
+
+    window.__timelines["c8"] = tl;
+  </script>
+</template>
+
+
+
+

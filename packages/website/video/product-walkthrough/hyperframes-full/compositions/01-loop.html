@@ -1,0 +1,317 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c1-win {
+      left: 480px;
+      top: 132px;
+      width: 960px;
+      height: 392px;
+    }
+    #c1-ghost1,
+    #c1-ghost2 {
+      left: 480px;
+      top: 132px;
+      width: 960px;
+      height: 392px;
+      border-radius: 12px;
+      border: 1px solid rgba(126, 184, 218, 0.22);
+      background: rgba(26, 36, 54, 0.55);
+      opacity: 0;
+      z-index: 1;
+      transform-origin: 50% 50%;
+    }
+    #c1-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 960px;
+      height: 54px;
+      border-bottom: 1px solid rgba(126, 184, 218, 0.16);
+      background: rgba(16, 23, 38, 0.9);
+      z-index: 2;
+    }
+    #c1-dot {
+      position: absolute;
+      left: 24px;
+      top: 23px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #7eb8da;
+      opacity: 0.7;
+    }
+    #c1-file {
+      position: absolute;
+      left: 46px;
+      top: 17px;
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.06em;
+      color: #9aa8bc;
+    }
+    #c1-state {
+      position: absolute;
+      right: 24px;
+      top: 17px;
+      font-size: 18px;
+      letter-spacing: 0.08em;
+      color: #6f7d92;
+    }
+    .code {
+      position: absolute;
+      left: 40px;
+      font-family: "PD Mono", monospace;
+      font-size: 24px;
+      line-height: 46px;
+      letter-spacing: 0.02em;
+      white-space: pre;
+      color: #cfdae8;
+      z-index: 2;
+    }
+    .code i {
+      font-style: normal;
+      color: #5f6d81;
+      display: inline-block;
+      width: 34px;
+    }
+    .code.add {
+      color: #9fd0ea;
+      text-shadow: 0 0 18px rgba(126, 184, 218, 0.55);
+    }
+    .code.add.warn {
+      color: #e9cd94;
+      text-shadow: 0 0 18px rgba(226, 184, 107, 0.45);
+    }
+    #c1-mark,
+    #c1-mark2 {
+      position: absolute;
+      left: 12px;
+      width: 3px;
+      height: 30px;
+      background: #7eb8da;
+      box-shadow: 0 0 16px rgba(126, 184, 218, 0.9);
+      transform-origin: 50% 0%;
+      z-index: 3;
+    }
+    #c1-mark2 {
+      background: #e2b86b;
+      box-shadow: 0 0 16px rgba(226, 184, 107, 0.85);
+      opacity: 0;
+    }
+    #c1-note {
+      position: absolute;
+      left: 40px;
+      bottom: 16px;
+      font-size: 19px;
+      letter-spacing: 0.05em;
+      color: #5f6d92;
+      z-index: 2;
+    }
+    #c1-empty {
+      left: 480px;
+      top: 132px;
+      width: 960px;
+      height: 392px;
+      border-radius: 12px;
+      border: 1px dashed rgba(126, 184, 218, 0.28);
+      background: rgba(12, 17, 28, 0.6);
+      opacity: 0;
+      z-index: 4;
+    }
+    #c1-empty p {
+      position: absolute;
+      left: 40px;
+      top: 34px;
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: 0.08em;
+      color: #6f7d92;
+    }
+    #c1-caret {
+      position: absolute;
+      left: 40px;
+      top: 76px;
+      width: 2px;
+      height: 30px;
+      background: #7eb8da;
+      opacity: 0;
+    }
+    .hair {
+      position: absolute;
+      left: 480px;
+      width: 960px;
+      height: 2px;
+      background: linear-gradient(90deg, rgba(126, 184, 218, 0), rgba(126, 184, 218, 0.85), rgba(126, 184, 218, 0));
+      opacity: 0;
+      z-index: 7;
+    }
+    #c1-logo {
+      position: absolute;
+      left: 200px;
+      top: 782px;
+      width: 44px;
+      height: 44px;
+      opacity: 0;
+      z-index: 32;
+    }
+    #c1-sign {
+      position: absolute;
+      left: 256px;
+      top: 790px;
+      font-size: 25px;
+      letter-spacing: 0.06em;
+      color: #cbd5e1;
+      opacity: 0;
+      z-index: 32;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+    <div class="grid" data-layout-ignore></div>
+
+    <div id="c1-ghost2" data-layout-ignore></div>
+    <div id="c1-ghost1" data-layout-ignore></div>
+
+    <div id="c1-win" class="card" data-layout-ignore>
+      <div id="c1-bar"></div>
+      <div id="c1-dot"></div>
+      <div id="c1-file">demo-cleanup/settings.yaml</div>
+      <div id="c1-state">未应用的变更</div>
+      <div class="code" id="c1-l1" style="top: 76px"><i>1</i>settings:</div>
+      <div class="code" id="c1-l2" style="top: 118px"><i>2</i>  retention:</div>
+      <div class="code" id="c1-l3" style="top: 160px"><i>3</i>-   owner_note: "保留 30 天"</div>
+      <div class="code add warn" id="c1-l4" style="top: 202px"><i>4</i>+   owner_note: ""</div>
+      <div class="code" id="c1-l5" style="top: 244px"><i>5</i>-   retention_days: 30</div>
+      <div class="code add" id="c1-l6" style="top: 286px"><i>6</i>+   retention_days: 7</div>
+      <div id="c1-mark" style="top: 290px"></div>
+      <div id="c1-mark2" style="top: 206px"></div>
+      <div id="c1-note">概念示意 · 演示工作区中的配置文件</div>
+    </div>
+
+    <div id="c1-empty" data-layout-ignore>
+      <p>新会话 · 空白上下文</p>
+      <div id="c1-caret"></div>
+    </div>
+
+    <div class="hair" id="c1-h1" style="top: 700px" data-layout-ignore></div>
+    <div class="hair" id="c1-h2" style="top: 730px" data-layout-ignore></div>
+    <div class="hair" id="c1-h3" style="top: 760px" data-layout-ignore></div>
+
+    <div class="rule" id="c1-rule" style="left: 400px; top: 730px; width: 1120px" data-layout-ignore></div>
+
+    <div class="mask" id="c1-m1" style="left: 400px; top: 552px; width: 1400px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">你让它改一处配置。</div>
+    </div>
+    <div class="mask" id="c1-m2" style="left: 400px; top: 552px; width: 1400px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">它改了，还<em>顺手动了别的地方</em>。</div>
+    </div>
+    <div class="mask" id="c1-m3" style="left: 400px; top: 552px; width: 1180px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">你提醒它：下次<em>先说影响</em>。</div>
+    </div>
+    <div class="mask" id="c1-m4" style="left: 400px; top: 552px; width: 1180px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">下一次，它还是<em>没有记住</em>。</div>
+    </div>
+    <div class="mask" id="c1-m5" style="left: 400px; top: 552px; width: 1180px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">换一个会话，一切归零。</div>
+    </div>
+    <div class="mask" id="c1-m6" style="left: 400px; top: 552px; width: 1400px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">你的判断，<em>没有被留下来</em>。</div>
+    </div>
+    <div class="mask" id="c1-m7" style="left: 400px; top: 552px; width: 1400px; height: 96px">
+      <div class="hero" style="position: relative; left: 0; top: 0">在行动之前，建立边界。</div>
+    </div>
+
+    <img id="c1-logo" src="assets/logo/logo.svg" alt="" data-layout-ignore />
+    <div id="c1-sign">Principles Disciple</div>
+
+    <div class="chap" data-layout-ignore>
+      01 / 问题
+      <span>同一句提醒，被重复了很多次</span>
+    </div>
+
+    <div class="tag" data-layout-ignore>概念示意 · 非产品界面 · 不代表任何真实提案</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // 首帧就有内容：配置文件和两处改动直接可见，不再留 1.2 秒空帧
+    tl.set("#c1-win", { opacity: 1, scale: 1 }, 0);
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+    // 首帧就把全部改动行显示出来（含 + retention_days: 7），不再靠逐行淡入拖时间
+    ["#c1-l1", "#c1-l2", "#c1-l3", "#c1-l4", "#c1-l5", "#c1-l6"].forEach((sel) => tl.set(sel, { opacity: 1, y: 0 }, 0));
+    tl.fromTo("#c1-l6", { textShadow: "0 0 0 rgba(126,184,218,0)" }, { textShadow: "0 0 26px rgba(126,184,218,0.85)", duration: 0.7, ease: "sine.out" }, 0.2);
+    tl.fromTo("#c1-mark", { scaleY: 0.2 }, { scaleY: 1, duration: 0.4, ease: "power2.out" }, 0.3);
+    tl.fromTo("#c1-note", { opacity: 0 }, { opacity: 1, duration: 0.5 }, 0.6);
+
+    // 旁白说到「顺手动了别的地方」时，把第二处改动标出来
+    tl.to("#c1-l3, #c1-l4", { backgroundColor: "rgba(226,184,107,0.14)", duration: 0.35 }, 5.9);
+    tl.fromTo("#c1-mark2", { opacity: 0, scaleY: 0.2 }, { opacity: 1, scaleY: 1, duration: 0.4, ease: "power2.out" }, 5.9);
+    tl.to("#c1-l3, #c1-l4", { backgroundColor: "rgba(0,0,0,0)", duration: 0.6 }, 8.3);
+    tl.to("#c1-mark2", { opacity: 0.35, duration: 0.6 }, 8.3);
+
+    // L0 你让它改一处配置 / 顺手动了别的地方
+    tl.fromTo("#c1-m1 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 1.5);
+    tl.to("#c1-m1 .hero", { yPercent: -108, duration: 0.4, ease: "power2.in" }, 5.5);
+    tl.fromTo("#c1-m2 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 5.9);
+
+    // L1 提醒 → 重复的三份配置
+    tl.to("#c1-m2 .hero", { yPercent: -108, duration: 0.4, ease: "power2.in" }, 8.4);
+    tl.fromTo("#c1-m3 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 8.6);
+    tl.fromTo("#c1-ghost1", { opacity: 0, x: 0, y: 0, scale: 1 }, { opacity: 0.34, x: 84, y: 66, scale: 0.955, duration: 0.9, ease: "power3.inOut" }, 9.4);
+    tl.fromTo("#c1-ghost2", { opacity: 0, x: 0, y: 0, scale: 1 }, { opacity: 0.14, x: 168, y: 132, scale: 0.91, duration: 1.0, ease: "power3.inOut" }, 10.2);
+    tl.to("#c1-m3 .hero", { yPercent: -108, duration: 0.4, ease: "power2.in" }, 12.9);
+    tl.fromTo("#c1-m4 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 13.1);
+
+    // L2 新会话 → 一切归零
+    tl.to("#c1-m4 .hero", { yPercent: -108, duration: 0.38, ease: "power2.in" }, 16.7);
+    tl.to("#c1-win", { opacity: 0, scale: 0.985, duration: 0.7, ease: "power2.inOut" }, 17.0);
+    tl.to("#c1-ghost1", { opacity: 0, x: 40, y: 30, duration: 0.7, ease: "power2.inOut" }, 17.0);
+    tl.to("#c1-ghost2", { opacity: 0, x: 90, y: 66, duration: 0.7, ease: "power2.inOut" }, 17.0);
+    tl.fromTo("#c1-empty", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 17.2);
+    tl.fromTo("#c1-caret", { opacity: 0 }, { opacity: 1, duration: 0.16, repeat: 9, yoyo: true, ease: "none" }, 17.5);
+    tl.fromTo("#c1-m5 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 17.3);
+
+    // L3 你的判断没有被留下来 → 三条约束细线
+    tl.to("#c1-m5 .hero", { yPercent: -108, duration: 0.38, ease: "power2.in" }, 21.2);
+    tl.to("#c1-empty", { opacity: 0, duration: 0.6, ease: "power2.inOut" }, 21.2);
+    tl.fromTo("#c1-h1", { opacity: 0, scaleX: 0.2 }, { opacity: 1, scaleX: 1, duration: 0.55, ease: "power3.out" }, 21.5);
+    tl.fromTo("#c1-h2", { opacity: 0, scaleX: 0.2 }, { opacity: 1, scaleX: 1, duration: 0.55, ease: "power3.out" }, 21.75);
+    tl.fromTo("#c1-h3", { opacity: 0, scaleX: 0.2 }, { opacity: 1, scaleX: 1, duration: 0.55, ease: "power3.out" }, 22.0);
+    tl.fromTo("#c1-m6 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 22.2);
+
+    // L4 三条线收束成一条治理线
+    tl.to("#c1-m6 .hero", { yPercent: -108, duration: 0.38, ease: "power2.in" }, 28.2);
+    tl.to("#c1-h1", { y: -36, opacity: 0, scaleX: 0.3, duration: 0.85, ease: "power2.inOut" }, 28.4);
+    tl.to("#c1-h3", { y: 36, opacity: 0, scaleX: 0.3, duration: 0.85, ease: "power2.inOut" }, 28.4);
+    tl.to("#c1-h2", { opacity: 0, duration: 0.5, ease: "power2.inOut" }, 28.9);
+    tl.fromTo("#c1-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.9, ease: "power2.inOut" }, 28.5);
+    tl.fromTo("#c1-m7 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 28.7);
+    // 品牌标记提前到 3 秒出现，不再等到 28 秒
+    tl.fromTo("#c1-logo", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 3.0);
+    tl.fromTo("#c1-sign", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 3.2);
+
+    // 收束：主线保持到本场结束，与下一场的宿主窗口同处暗场
+    tl.to("#c1-rule", { scaleX: 1.12, opacity: 0.42, duration: 1.4, ease: "sine.inOut" }, 34.2);
+
+    window.__timelines["c1"] = tl;
+  </script>
+</template>
+
+
+
+
+
+

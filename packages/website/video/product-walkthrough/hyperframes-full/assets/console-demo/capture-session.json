@@ -1,0 +1,74 @@
+{
+  "captured_at": "2026-11-13T15:41:05.714Z",
+  "base_url": "http://127.0.0.1:13200",
+  "workspace": "d:\\Code\\principles\\artifacts\\pd-video-demo-full",
+  "principle_id": "8af1ec8e-7c4c-412d-b482-f5b1aec0fd61",
+  "viewport": "1920x1080",
+  "recording_method": "CDP Page.startScreencast + FFmpeg concat (no cursor overlay, no clicks)",
+  "interaction": "read-only: navigate + scroll; no approve/activate/deactivate control touched",
+  "segments": [
+    {
+      "id": "focus",
+      "route": "/#/focus",
+      "clip": "assets/console-demo/clips/focus.mp4",
+      "clip_duration": 7.367,
+      "clip_sha256": "2fa7edcc094765843bd1d2f16ffabe57fa71ad7c7c419a087f6145a1e50b6ab5",
+      "still": "assets/console-demo/stills/focus.png",
+      "still_sha256": "f37d9d5a209634297152bd8ab9d3fdf7addb4848314e1953002e382006038ceb",
+      "screencast_frames": 4
+    },
+    {
+      "id": "pain",
+      "route": "/#/pain",
+      "clip": "assets/console-demo/clips/pain.mp4",
+      "clip_duration": 8.567,
+      "clip_sha256": "a77e2ee6ac4557d98d0ca7b8b517c058402704742d479cf5dec4a37df76a7ce7",
+      "still": "assets/console-demo/stills/pain.png",
+      "still_sha256": "3788c5666780e4a706efab846990018416c1fcdae2acd063cc944d7e99033d34",
+      "screencast_frames": 2
+    },
+    {
+      "id": "principles",
+      "route": "/#/principles",
+      "clip": "assets/console-demo/clips/principles.mp4",
+      "clip_duration": 5.733,
+      "clip_sha256": "3b7fbdc8cb550f9a181607fe31a2e84b76331a8d47e62094ad1c4e717fdb441d",
+      "still": "assets/console-demo/stills/principles.png",
+      "still_sha256": "4651965cb64bbc0bee2efb64a8d5b9ff6dcfe17fbd3a69fdfdda72913230087f",
+      "screencast_frames": 3
+    },
+    {
+      "id": "principle-detail",
+      "route": "/#/principles/8af1ec8e-7c4c-412d-b482-f5b1aec0fd61",
+      "clip": "assets/console-demo/clips/principle-detail.mp4",
+      "clip_duration": 11.633,
+      "clip_sha256": "51102536183c90d206ba1fa657ca27f0bacaeff251dbaeeaa0ec785851dd5482",
+      "still": "assets/console-demo/stills/principle-detail.png",
+      "still_sha256": "3e2e31010217fe3cc791e23050a34a1c427c9cdbd8ea21bb8c4475a924e25f26",
+      "screencast_frames": 8
+    },
+    {
+      "id": "activation",
+      "route": "/#/activation",
+      "clip": "assets/console-demo/clips/activation.mp4",
+      "clip_duration": 7.167,
+      "clip_sha256": "9f0680b8a530e5f299f68c7ce49fd13967880eb28058552c8b01e91dcce9626a",
+      "still": "assets/console-demo/stills/activation.png",
+      "still_sha256": "cfd7210860dc2a10a005c5d5f9e9fdc2e60c4bfeb82dddd765ebfd7d2a37ecaf",
+      "screencast_frames": 4
+    },
+    {
+      "id": "control-center",
+      "route": "/#/control-center",
+      "clip": "assets/console-demo/clips/control-center.mp4",
+      "clip_duration": 6.967,
+      "clip_sha256": "2f1d488a9884b918c34bfb46541fd0064d5de075817c95424c4a297cf670e502",
+      "still": "assets/console-demo/stills/control-center.png",
+      "still_sha256": "1b9cc5c1346edb6a16af62235b9478f0b3da164a2ab8973e9395e0f2b7bfafb0",
+      "screencast_frames": 3
+    }
+  ],
+  "page_errors": [
+    "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+  ]
+}

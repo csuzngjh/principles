@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">From Pain to Principle</title>
+  <desc id="desc">Behavior evidence flows to diagnosis, then a principle proposal, then Owner review and reversible activation. The diagram explicitly excludes automatic similarity clustering, fixed three-strike thresholds, and auto-activation.</desc>
+  <defs>
+    <pattern id="ppGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.05" stroke-width="2"/>
+    </pattern>
+    <marker id="ppArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7EB8DA"/>
+    </marker>
+  </defs>
+
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#ppGrid)" opacity="0.35"/>
+  <circle cx="1500" cy="180" r="360" fill="#7EB8DA" fill-opacity="0.05"/>
+
+  <text x="96" y="82" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="24" letter-spacing="4" fill="#7EB8DA">FROM BEHAVIOR EVIDENCE TO PRINCIPLE</text>
+  <text x="96" y="146" font-family="Inter, Noto Sans SC, sans-serif" font-size="60" font-weight="700" letter-spacing="-2" fill="#FAFAF7">A proposal is not a principle until the Owner says so.</text>
+  <text x="96" y="188" font-family="Inter, Noto Sans SC, sans-serif" font-size="23" fill="#94A3B8">Five observable stages · each has a production entry point in the current codebase</text>
+
+  <text x="120" y="248" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="3" fill="#7EB8DA">WHAT HAPPENS</text>
+
+  <!-- Stage 1 -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="120" y="280" width="300" height="150" rx="16" fill="#1F2937" stroke="#B7791F" stroke-opacity="0.7" stroke-width="2"/>
+    <text x="146" y="312" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#D6A23C">01</text>
+    <text x="270" y="344" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Behavior Evidence</text>
+    <text x="270" y="374" text-anchor="middle" font-size="19" fill="#CBD5E1">Pain capture</text>
+    <text x="270" y="404" text-anchor="middle" font-size="18" fill="#94A3B8">owner-relevant, traceable</text>
+
+    <!-- Stage 2 -->
+    <rect x="465" y="280" width="300" height="150" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+    <text x="491" y="312" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">02</text>
+    <text x="615" y="344" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Diagnosis</text>
+    <text x="615" y="374" text-anchor="middle" font-size="19" fill="#CBD5E1">root cause analysis</text>
+    <text x="615" y="404" text-anchor="middle" font-size="18" fill="#94A3B8">a hypothesis, not a verdict</text>
+
+    <!-- Stage 3 -->
+    <rect x="810" y="280" width="300" height="150" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.55" stroke-width="2"/>
+    <text x="836" y="312" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">03</text>
+    <text x="960" y="344" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Principle Proposal</text>
+    <text x="960" y="374" text-anchor="middle" font-size="19" fill="#CBD5E1">reviewable draft</text>
+    <text x="960" y="404" text-anchor="middle" font-size="18" fill="#94A3B8">source stays attached</text>
+
+    <!-- Stage 4 -->
+    <rect x="1155" y="280" width="300" height="150" rx="16" fill="#1F2937" stroke="#2F855A" stroke-opacity="0.7" stroke-width="2"/>
+    <text x="1181" y="312" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#2F855A">04</text>
+    <text x="1305" y="344" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Owner Review</text>
+    <text x="1305" y="374" text-anchor="middle" font-size="19" fill="#CBD5E1">approve · edit</text>
+    <text x="1305" y="404" text-anchor="middle" font-size="19" fill="#CBD5E1">defer · reject</text>
+
+    <!-- Stage 5 -->
+    <rect x="1500" y="280" width="300" height="150" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+    <text x="1526" y="312" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">05</text>
+    <text x="1650" y="344" text-anchor="middle" font-size="27" font-weight="700" fill="#FAFAF7">Activation</text>
+    <text x="1650" y="374" text-anchor="middle" font-size="19" fill="#CBD5E1">prompt · RuleHost</text>
+    <text x="1650" y="404" text-anchor="middle" font-size="19" fill="#CBD5E1">or defer / archive</text>
+  </g>
+
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#ppArrow)" fill="none" opacity="0.85">
+    <path d="M420 355 H459"/>
+    <path d="M765 355 H804"/>
+    <path d="M1110 355 H1149"/>
+    <path d="M1455 355 H1494"/>
+  </g>
+
+  <!-- Evidence cards -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="120" y="478" width="300" height="190" rx="14" fill="#1F2937" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.2" stroke-width="2"/>
+    <text x="146" y="516" font-size="20" font-weight="700" fill="#CBD5E1">Captured by</text>
+    <text x="146" y="550" font-size="18" fill="#94A3B8">host observation</text>
+    <text x="146" y="578" font-size="18" fill="#94A3B8">Owner manual record</text>
+    <text x="146" y="606" font-size="18" fill="#94A3B8">CLI pain record</text>
+    <text x="146" y="642" font-size="17" fill="#7EB8DA">traceable to a source</text>
+
+    <rect x="465" y="478" width="300" height="190" rx="14" fill="#1F2937" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.2" stroke-width="2"/>
+    <text x="491" y="516" font-size="20" font-weight="700" fill="#CBD5E1">Produces</text>
+    <text x="491" y="550" font-size="18" fill="#94A3B8">cause hypothesis</text>
+    <text x="491" y="578" font-size="18" fill="#94A3B8">affected scope</text>
+    <text x="491" y="606" font-size="18" fill="#94A3B8">supporting trace</text>
+    <text x="491" y="642" font-size="17" fill="#7EB8DA">no automatic action</text>
+
+    <rect x="810" y="478" width="300" height="190" rx="14" fill="#1F2937" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.2" stroke-width="2"/>
+    <text x="836" y="516" font-size="20" font-weight="700" fill="#CBD5E1">Contains</text>
+    <text x="836" y="550" font-size="18" fill="#94A3B8">proposed behavior rule</text>
+    <text x="836" y="578" font-size="18" fill="#94A3B8">original correction text</text>
+    <text x="836" y="606" font-size="18" fill="#94A3B8">evidence links</text>
+    <text x="836" y="642" font-size="17" fill="#7EB8DA">waiting for review</text>
+
+    <rect x="1155" y="478" width="300" height="190" rx="14" fill="#1F2937" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.2" stroke-width="2"/>
+    <text x="1181" y="516" font-size="20" font-weight="700" fill="#CBD5E1">Owner decides</text>
+    <text x="1181" y="550" font-size="18" fill="#94A3B8">keep the wording</text>
+    <text x="1181" y="578" font-size="18" fill="#94A3B8">edit before approval</text>
+    <text x="1181" y="606" font-size="18" fill="#94A3B8">defer or reject</text>
+    <text x="1181" y="642" font-size="17" fill="#7EB8DA">explicit, recorded</text>
+
+    <rect x="1500" y="478" width="300" height="190" rx="14" fill="#1F2937" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.2" stroke-width="2"/>
+    <text x="1526" y="516" font-size="20" font-weight="700" fill="#CBD5E1">Reversible</text>
+    <text x="1526" y="550" font-size="18" fill="#94A3B8">prompt guidance</text>
+    <text x="1526" y="578" font-size="18" fill="#94A3B8">RuleHost shadow first</text>
+    <text x="1526" y="606" font-size="18" fill="#94A3B8">live only if promoted</text>
+    <text x="1526" y="642" font-size="17" fill="#7EB8DA">withdraw anytime</text>
+  </g>
+
+  <!-- Exclusion lane -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="96" y="720" width="1728" height="250" rx="16" fill="#1F2937" fill-opacity="0.6" stroke="#B42318" stroke-opacity="0.4" stroke-width="2" stroke-dasharray="10 8"/>
+    <text x="126" y="762" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="18" letter-spacing="3" fill="#E07A6E">WHAT PD DOES NOT CLAIM</text>
+
+    <text x="126" y="804" font-size="22" fill="#FAFAF7">✕  Every mistake becomes a principle.</text>
+    <text x="126" y="840" font-size="22" fill="#FAFAF7">✕  A fixed “three strikes” threshold.</text>
+    <text x="126" y="876" font-size="22" fill="#FAFAF7">✕  Automatic similarity clustering as an implemented feature.</text>
+    <text x="126" y="912" font-size="22" fill="#FAFAF7">✕  Any principle activating without Owner review.</text>
+
+    <text x="1010" y="804" font-size="20" fill="#CBD5E1">✓  Related corrections are grouped and left uncounted.</text>
+    <text x="1010" y="840" font-size="20" fill="#CBD5E1">✓  Diagnosis is a proposal; the Owner keeps judgment.</text>
+    <text x="1010" y="876" font-size="20" fill="#CBD5E1">✓  Activation channels are observable and reversible.</text>
+    <text x="1010" y="912" font-size="20" fill="#CBD5E1">✓  Weak evidence can be deferred or archived.</text>
+  </g>
+
+  <text x="96" y="1040" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#94A3B8">SOURCE BOUNDARY: docs/product/PRODUCT_IDENTITY.md · docs/audit/governance-runtime-map.md</text>
+</svg>

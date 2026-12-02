@@ -86,6 +86,8 @@ packages/create-principles-disciple/workbuddy-adapter/
 # .claude/ and .zcode/ are local host tooling; never committed.
 .claude/
 .zcode/
+# .workbuddy/ is local agent scratch/handoff output; never committed.
+.workbuddy/
 claude/
 .planning/
 # Anchored to the checkout root: an unanchored `plans/` would also match

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>PD light background</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #F7F6F2; }
+  .bg { position: relative; width: 1920px; height: 1080px; background: #F7F6F2; overflow: hidden; }
+  .grid { position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(36,59,83,.055) 2px, transparent 2px), linear-gradient(90deg, rgba(36,59,83,.055) 2px, transparent 2px);
+    background-size: 64px 64px; opacity: .35; }
+  .glow { position: absolute; width: 900px; height: 900px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(36,59,83,.07) 0%, rgba(0,0,0,0) 70%); }
+  .vignette { position: absolute; inset: 0; background: rgba(255,255,255,0); }
+</style></head>
+<body><div class="bg">
+  <div class="grid"></div>
+  <div class="glow" style="left:60%; top:-260px;"></div>
+  <div class="vignette"></div>
+</div></body></html>

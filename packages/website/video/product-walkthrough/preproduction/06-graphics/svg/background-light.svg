@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+  <title>PD light background</title>
+  <defs>
+    <pattern id="lightGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#243B53" stroke-opacity="0.055" stroke-width="2"/>
+    </pattern>
+    <radialGradient id="lightGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#243B53" stop-opacity="0.07"/>
+      <stop offset="70%" stop-color="#243B53" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="#F7F6F2"/>
+  <rect width="1920" height="1080" fill="url(#lightGrid)" opacity="0.35"/>
+  <circle cx="1350" cy="60" r="450" fill="url(#lightGlow)"/>
+</svg>
