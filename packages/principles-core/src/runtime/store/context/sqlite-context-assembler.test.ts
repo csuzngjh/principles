@@ -2262,6 +2262,44 @@ describe('SqliteContextAssembler — decision boundary trusts host evidence only
     } finally { cleanupFixture(f); }
   });
 
+  it('R3-4 (Pain vs createdAt gap): without targetTurnId, an unrelated later run/call BEFORE delayed task createdAt cannot push decisionBoundaryAt forward (stays unknown)', async () => {
+    const taskId = 'task_boundary_pain_createdat_gap';
+    const painId = `pain-${taskId}`;
+    const sessionId = `sess-${taskId}`;
+    // Delayed diagnostician task creation at 10:05; Pain occurred at 10:01,
+    // followed by an unrelated tool_call at 10:02:05 BEFORE createdAt, with NO targetTurnId.
+    const diagTask = makeDiagTask(taskId, {
+      sourcePainId: painId,
+      sessionIdHint: sessionId,
+      createdAt: '2026-12-01T10:05:00.000Z',
+    });
+    const tasks = new Map([[taskId, diagTask]]);
+    const f = createFixture(tasks, { withLocator: true });
+    try {
+      await ensureSourceTask(f, 'task_src_gap', { sessionId, sourcePainId: painId });
+      await createRunWithPayloads(f, 'task_src_gap', {
+        startedAt: '2026-12-01T10:00:00.000Z',
+        endedAt: '2026-12-01T10:00:30.000Z',
+        inputPayload: JSON.stringify({
+          toolCalls: [{ toolName: 'edit_file', requestedAt: '2026-12-01T10:00:05.000Z', status: 'succeeded' }],
+        }),
+        outputPayload: '{}',
+      });
+      await createRunWithPayloads(f, 'task_src_gap', {
+        startedAt: '2026-12-01T10:02:00.000Z',
+        endedAt: '2026-12-01T10:02:30.000Z',
+        inputPayload: JSON.stringify({
+          toolCalls: [{ toolName: 'unrelated_between_pain_and_createdAt', requestedAt: '2026-12-01T10:02:05.000Z', status: 'succeeded' }],
+        }),
+        outputPayload: '{}',
+      });
+
+      const payload = await f.assembler.assemble(taskId);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(notesInclude(payload.ambiguityNotes, 'multiple candidate decision anchors before task createdAt without targetTurnId')).toBe(true);
+    } finally { cleanupFixture(f); }
+  });
+
   it('R3-4 (targetTurnId scoping): when a target turn is named, only host events bound to that turn may anchor decisionBoundaryAt', async () => {
     const taskId = 'task_boundary_target_turn';
     const painId = `pain-${taskId}`;
@@ -2628,6 +2666,22 @@ describe('SqliteContextAssembler — only a credibly Owner-authored correction i
     );
     expect(ambiguousPayload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
     expect(ambiguousPayload.conversationWindow.every((entry) => entry.visibility === undefined)).toBe(true);
+
+    // R3-5 follow-up: missing correctionEvidence.sessionId cannot prove session
+    // identity for turnIndex → mark NONE in conversationWindow; keep standalone label.
+    const missingSessionPayload = await makeTrajFixture(
+      'task_owner_traj_no_session',
+      [
+        { id: 1, turnIndex: 1, rawExcerpt: 'please update config', createdAt: T.ask },
+        { id: 2, turnIndex: 2, rawExcerpt: CORRECTION, createdAt: T.correction },
+      ],
+      {
+        text: CORRECTION, turnIndex: 2, occurredAt: T.correction,
+        classification: 'owner_statement', channel: 'openclaw_manual_pain',
+      },
+    );
+    expect(missingSessionPayload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
+    expect(missingSessionPayload.conversationWindow.every((entry) => entry.visibility === undefined)).toBe(true);
   });
 
   it('an agent-transcribed statement WITHOUT a bound Owner confirmation is not an Owner act: nothing is labeled an Owner clarification', async () => {

@@ -328,7 +328,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // and SKIP source trace lookup entirely — no-host-trace pain must not attempt
     // to bind a conversation trace it cannot legitimately claim.
     let fullTrace: FullTracePayloadV2 | null = null;
-    let boundaryTimeline: readonly TraceTimelineEntry[] = [];
+    let boundaryTimeline: readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] = [];
     if (dt.provenance === 'owner_reported_no_host_trace') {
       ambiguityNotes.push(
         'owner_reported_no_host_trace: no authenticated host session provenance available for CLI-submitted pain; fullTrace unavailable',
@@ -405,7 +405,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       : usedTrajectoryFallback
         ? 'trajectory_reader'
         : undefined;
-    const fullTraceEvents: HostTimelineEvent[] = boundaryTimeline.flatMap((entry): HostTimelineEvent[] => {
+    const fullTraceWithRun = boundaryTimeline.flatMap(({ entry, runId }): { readonly event: HostTimelineEvent; readonly runId: string; readonly ms: number }[] => {
       if (typeof entry.at !== 'string' || entry.at.length === 0) return [];
       const ms = parseIsoTimestampMs(entry.at);
       if (ms === null) return [];
@@ -416,8 +416,9 @@ export class SqliteContextAssembler implements ContextAssembler {
               : entry.kind === 'user_message' ? 'user_turn'
                 : entry.kind === 'system_event' ? 'system'
                   : undefined;
-      return kind === undefined ? [] : [{ kind, at: entry.at.trim(), origin: 'fulltrace' }];
+      return kind === undefined ? [] : [{ event: { kind, at: entry.at.trim(), origin: 'fulltrace' }, runId, ms }];
     });
+    const fullTraceEvents: HostTimelineEvent[] = fullTraceWithRun.map((item) => item.event);
     // Pain evidence (diagnosisTarget.evidence) carries a CAPTURE time ("when
     // this evidence was observed"), not the time of the reviewed action: it
     // informs visibility classification below but never anchors the boundary.
@@ -433,20 +434,19 @@ export class SqliteContextAssembler implements ContextAssembler {
       : undefined;
 
     // PR #2872 round-3: bind a conversationWindow turn as the Owner correction
-    // ONLY via a verified turn identifier (`turnIndex` from trajectory_reader
-    // with consistent session) AND ONLY when that identifier matches EXACTLY
-    // ONE user entry. Observation timestamps (`entry.ts`) and text-only
-    // matching are never used to tag window turns (an observation clock can
-    // match an unrelated row, and verbatim text can match an earlier
-    // contemporaneous expectation). The standalone verified
-    // `diagnosisTarget.correctionEvidence` always keeps its post-hoc label.
+    // ONLY via a verified turn identifier (`turnIndex` from trajectory_reader)
+    // WITH verifiable, matching session identity on BOTH sides, AND ONLY when
+    // that identifier matches EXACTLY ONE user entry. Observation timestamps
+    // (`entry.ts`) and text-only matching are never used to tag window turns.
+    // The standalone verified `diagnosisTarget.correctionEvidence` always keeps
+    // its post-hoc label.
     const uniqueOwnerCorrectionTurnIndex: number | undefined = (() => {
       if (ownerCorrection === undefined || conversationOrigin !== 'trajectory_reader') return undefined;
       if (ownerCorrection.turnIndex === undefined || conversationUserTurnIndices === undefined) return undefined;
       if (
-        ownerCorrection.sessionId !== undefined
-        && dt.sessionIdHint !== undefined
-        && ownerCorrection.sessionId !== dt.sessionIdHint
+        ownerCorrection.sessionId === undefined
+        || dt.sessionIdHint === undefined
+        || ownerCorrection.sessionId !== dt.sessionIdHint
       ) {
         return undefined;
       }
@@ -471,7 +471,31 @@ export class SqliteContextAssembler implements ContextAssembler {
       : null;
     const hasVerifiedOwnerCorrectionWithoutTrustedTime = ownerCorrection !== undefined && upperBoundMs === null;
 
-    const resolvedBoundary = hasVerifiedOwnerCorrectionWithoutTrustedTime
+    // PR #2872 round-3 follow-up: `dt.createdAt` is diagnostician task creation
+    // time, NOT a verifiable Pain occurrence time. Without a verified
+    // `targetTurnId`, a later unrelated run/call that happened AFTER the Pain
+    // but BEFORE `dt.createdAt` would still pass the `<= createdAt` ceiling.
+    // A source task containing a single unambiguous anchor of the winning kind
+    // (1 run, 1 timestamp) remains anchored; when multiple candidate runs or
+    // distinct-timestamp anchors survive without `targetTurnId`, we cannot
+    // prove the later one preceded the Pain, so `decisionBoundaryAt` stays
+    // unknown rather than shifting past the target action.
+    const ambiguousWithoutTargetTurn: boolean = (() => {
+      if (dt.targetTurnId !== undefined || hasVerifiedOwnerCorrectionWithoutTrustedTime) return false;
+      const boundedAnchors = fullTraceWithRun.filter(
+        (item) => (item.event.kind === 'tool_call' || item.event.kind === 'assistant_turn')
+          && (upperBoundMs === null || item.ms < upperBoundMs),
+      );
+      const winningAnchors = boundedAnchors.some((item) => item.event.kind === 'tool_call')
+        ? boundedAnchors.filter((item) => item.event.kind === 'tool_call')
+        : boundedAnchors;
+      if (winningAnchors.length <= 1) return false;
+      const distinctRuns = new Set(winningAnchors.map((item) => item.runId));
+      const distinctTimes = new Set(winningAnchors.map((item) => item.ms));
+      return distinctRuns.size > 1 || distinctTimes.size > 1;
+    })();
+
+    const resolvedBoundary = hasVerifiedOwnerCorrectionWithoutTrustedTime || ambiguousWithoutTargetTurn
       ? undefined
       : resolveHostDecisionBoundary({
         events: hostEvents,
@@ -490,7 +514,8 @@ export class SqliteContextAssembler implements ContextAssembler {
       && (upperBoundMs === null || persistedBoundaryMs < upperBoundMs);
     const decisionBoundaryAt = resolvedBoundary !== undefined
       ? resolvedBoundary.decisionBoundaryAt
-      : persistedBoundary !== undefined
+      : !ambiguousWithoutTargetTurn
+        && persistedBoundary !== undefined
         && persistedBoundaryBeforeCorrection
         && isPersistedBoundaryCorroborated(persistedBoundary, hostEvents)
         ? persistedBoundary.trim()
@@ -501,6 +526,10 @@ export class SqliteContextAssembler implements ContextAssembler {
     if (hasVerifiedOwnerCorrectionWithoutTrustedTime && (hasCandidateHostAnchor || persistedBoundary !== undefined)) {
       ambiguityNotes.push(
         'verified Owner correction lacks a trusted occurredAt; host events cannot be proven earlier than the correction, so decisionBoundaryAt stays unknown',
+      );
+    } else if (ambiguousWithoutTargetTurn) {
+      ambiguityNotes.push(
+        'source trace contains multiple candidate decision anchors before task createdAt without targetTurnId (createdAt is task creation time, not a verifiable Pain timestamp); decisionBoundaryAt stays unknown',
       );
     } else if (persistedBoundary !== undefined && decisionBoundaryAt === undefined) {
       ambiguityNotes.push(
@@ -582,7 +611,7 @@ export class SqliteContextAssembler implements ContextAssembler {
   private async buildFullTraceFromSource(
     dt: DiagnosticianTaskRecord,
     ambiguityNotes: string[],
-  ): Promise<{ fullTrace: FullTracePayloadV2; boundaryTimeline: readonly TraceTimelineEntry[] } | null> {
+  ): Promise<{ fullTrace: FullTracePayloadV2; boundaryTimeline: readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] } | null> {
     const located = await this.locateSourceRuns(dt, ambiguityNotes);
     if (located === null) return null;
     const fullTrace = SqliteContextAssembler.buildFullTraceV2({ dt, sourceTaskId: located.sourceTaskId, runs: located.runs, ambiguityNotes });
@@ -606,7 +635,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     dt: DiagnosticianTaskRecord;
     runs: readonly RunRecord[];
     ambiguityNotes: string[];
-  }): readonly TraceTimelineEntry[] {
+  }): readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] {
     const { dt, runs, ambiguityNotes } = opts;
     const painCutoffMs = parseIsoTimestampMs(dt.createdAt);
     if (painCutoffMs === null && dt.targetTurnId === undefined) {
@@ -635,18 +664,22 @@ export class SqliteContextAssembler implements ContextAssembler {
       );
     }
 
-    let timeline = buildFullTraceTimeline(eligibleRuns.map((r) => ({
-      runId: r.runId,
-      inputPayload: r.inputPayload,
-      outputPayload: r.outputPayload,
-      startedAt: r.startedAt,
-      endedAt: r.endedAt,
-      executionStatus: r.executionStatus,
-    }))).filter((entry) => entry.kind !== 'unknown');
+    let timeline: { readonly entry: TraceTimelineEntry; readonly runId: string }[] = eligibleRuns.flatMap((r) =>
+      buildFullTraceTimeline([{
+        runId: r.runId,
+        inputPayload: r.inputPayload,
+        outputPayload: r.outputPayload,
+        startedAt: r.startedAt,
+        endedAt: r.endedAt,
+        executionStatus: r.executionStatus,
+      }])
+        .filter((entry) => entry.kind !== 'unknown')
+        .map((entry) => ({ entry, runId: r.runId })),
+    );
 
     if (dt.targetTurnId !== undefined) {
       const beforeTurnFilter = timeline.length;
-      timeline = timeline.filter((entry) => {
+      timeline = timeline.filter(({ entry }) => {
         const meta = entry.metadata;
         if (!isRecord(meta) || !Object.hasOwn(meta, 'hostTurnId')) return false;
         return meta.hostTurnId === dt.targetTurnId;
@@ -660,7 +693,7 @@ export class SqliteContextAssembler implements ContextAssembler {
 
     if (painCutoffMs !== null) {
       let excludedPostPainEvents = 0;
-      timeline = timeline.filter((entry) => {
+      timeline = timeline.filter(({ entry }) => {
         if (typeof entry.at !== 'string') return false;
         const entryMs = parseIsoTimestampMs(entry.at);
         if (entryMs === null) return false;

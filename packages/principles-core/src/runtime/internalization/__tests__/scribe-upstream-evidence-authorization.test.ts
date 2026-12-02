@@ -157,6 +157,17 @@ interface ChainOptions {
    * what the dependency produced.
    */
   dependencyRowMissing?: boolean;
+  /**
+   * Extra dependency task IDs declared on the dreamer task (PR #2872 round-3
+   * multi-dependency F5 regression: unreadable sibling artifacts must never be
+   * skipped after finding one diagnostic artifact or a readable diagnostic dep).
+   */
+  extraDependencies?: readonly {
+    readonly taskId: string;
+    readonly taskRow?: TaskRecord;
+    readonly artifactId?: string;
+    readonly artifactContent?: unknown;
+  }[];
   philosopherNamesDreamer?: boolean;
   withDreamerTaskRow?: boolean;
   diagnosisEvidence?: { sourceRef: string; note: string }[];
@@ -219,6 +230,11 @@ function buildChain(options: ChainOptions = {}): Chain {
           : diagnosisContent(evidence),
     )));
   }
+  for (const extra of options.extraDependencies ?? []) {
+    if (extra.artifactId !== undefined && extra.artifactContent !== undefined) {
+      seeds.push(base.upsertArtifact(artifact(extra.artifactId, extra.taskId, extra.artifactContent)));
+    }
+  }
 
   const readCounts = { get: new Map<string, number>(), list: new Map<string, number>() };
   const next = (counter: Map<string, number>, key: string): number => {
@@ -256,17 +272,24 @@ function buildChain(options: ChainOptions = {}): Chain {
   };
 
   const withDiagnosticStage = options.withDiagnosticStage !== false;
+  const dreamerDeps = [
+    ...(withDiagnosticStage ? [DIAG_TASK] : []),
+    ...(options.extraDependencies ?? []).map((dep) => dep.taskId),
+  ];
   const tasks = new Map<string, TaskRecord>([
     [SCRIBE_TASK, piTask(SCRIBE_TASK, 'scribe', { status: 'leased', dependencyTaskIds: [PHILO_TASK] })],
     [PHILO_TASK, piTask(PHILO_TASK, 'philosopher', { status: 'succeeded', dependencyTaskIds: [DREAMER_TASK] })],
     ...(options.withDreamerTaskRow === false
       ? []
       : [[DREAMER_TASK, options.dreamerMetadataCorrupt === true
-        ? { ...piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK] : [] }), diagnosticJson: 'not pi metadata at all' }
-        : piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: withDiagnosticStage ? [DIAG_TASK] : [] })] as [string, TaskRecord]]),
+        ? { ...piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: dreamerDeps }), diagnosticJson: 'not pi metadata at all' }
+        : piTask(DREAMER_TASK, 'dreamer', { status: 'succeeded', dependencyTaskIds: dreamerDeps })] as [string, TaskRecord]]),
     ...(withDiagnosticStage && options.dependencyRowMissing !== true
       ? [[DIAG_TASK, piTask(DIAG_TASK, 'diag_router', { status: options.diagnosisStatus ?? 'succeeded', dependencyTaskIds: [] })] as [string, TaskRecord]]
       : []),
+    ...(options.extraDependencies ?? [])
+      .filter((dep): dep is typeof dep & { readonly taskRow: TaskRecord } => dep.taskRow !== undefined)
+      .map((dep): [string, TaskRecord] => [dep.taskId, dep.taskRow]),
   ]);
 
   const authorizedHosts = new Set<SourceMaterialHostKind>(['codex', 'workbuddy', 'openclaw']);
@@ -560,6 +583,53 @@ describe('P1-2: Scribe upstream-evidence authorization fails closed', () => {
     expect(result.status, result.failureReason).toBe('succeeded');
     expect(chain.startRun).toHaveBeenCalledTimes(1);
     expect(chain.events('run_failed')).toHaveLength(0);
+  });
+
+  it('F5 multi-dep: a SECOND unreadable dependency with a corrupt artifact is NOT skipped after the first valid diagnostic artifact → fail closed', async () => {
+    const chain = buildChain({
+      dependencyRowMissing: true,
+      diagnosisEvidence: [{ sourceRef: 'tool_call:clean-1', note: 'first unreadable dep valid' }],
+      extraDependencies: [
+        { taskId: 'diag-unreadable-2', artifactId: 'pi-art-unreadable-2', artifactContent: 'not json at all' },
+      ],
+    });
+    const result = await expectFailClosed(chain, 'source_authorization_unverifiable');
+    expect(result.failureReason).toContain('pi-art-unreadable-2');
+    expect(result.failureReason).toContain('not a readable JSON object');
+  });
+
+  it('F5 multi-dep: a SECOND unreadable dependency carrying a revoked governed ref is STILL gated after the first clean unreadable dependency', async () => {
+    const chain = buildChain({
+      dependencyRowMissing: true,
+      diagnosisEvidence: [{ sourceRef: 'tool_call:clean-1', note: 'first unreadable dep clean' }],
+      extraDependencies: [
+        {
+          taskId: 'diag-unreadable-revoked',
+          artifactId: 'pi-art-unreadable-revoked',
+          artifactContent: diagnosisContent([{ sourceRef: GOVERNED_CODEX_REF, note: 'revoked in second unreadable dep' }]),
+        },
+      ],
+    });
+    chain.revoke('codex');
+    const result = await expectFailClosed(chain, 'source_authorization_revoked');
+    expect(result.failureReason).toContain(GOVERNED_CODEX_REF);
+  });
+
+  it('F5 multi-dep: a readable succeeded diagnostic dependency does NOT mask a revoked ref carried by a coexisting unreadable dependency artifact', async () => {
+    const chain = buildChain({
+      dependencyRowMissing: false,
+      diagnosisEvidence: [{ sourceRef: 'tool_call:clean-readable', note: 'readable diagnostic dep is clean' }],
+      extraDependencies: [
+        {
+          taskId: 'diag-sibling-unreadable',
+          artifactId: 'pi-art-sibling-unreadable',
+          artifactContent: diagnosisContent([{ sourceRef: GOVERNED_WORKBUDDY_REF, note: 'revoked in unreadable sibling dep' }]),
+        },
+      ],
+    });
+    chain.revoke('workbuddy');
+    const result = await expectFailClosed(chain, 'source_authorization_revoked');
+    expect(result.failureReason).toContain(GOVERNED_WORKBUDDY_REF);
   });
 
   it('only ONE of several authorized sources revoked (codex allowed, workbuddy revoked) → blocked', async () => {

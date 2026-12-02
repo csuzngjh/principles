@@ -598,8 +598,8 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
       .filter((entry): entry is { id: string; probe: { status: 'readable'; view: FormationTaskView } } =>
         entry.probe.status === 'readable' && (FORMATION_DIAGNOSIS_TASK_KINDS as readonly string[]).includes(entry.probe.view.taskKind))
       .map((entry) => ({ id: entry.id, view: entry.probe.view }));
-    const succeededDiagnostic = diagnosticDependencies.find((entry) => entry.view.status === 'succeeded');
-    const unsucceededDiagnostic = succeededDiagnostic === undefined ? diagnosticDependencies[0] : undefined;
+    const succeededDiagnostics = diagnosticDependencies.filter((entry) => entry.view.status === 'succeeded');
+    const unsucceededDiagnostic = succeededDiagnostics.length === 0 ? diagnosticDependencies[0] : undefined;
     if (unsucceededDiagnostic !== undefined) {
       // The stage IS part of this chain but never produced a verified
       // result: the evidence the dreamer consumed cannot be verified.
@@ -610,36 +610,37 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
       });
     }
 
-    // An unreadable-row dependency is attributed through its artifacts: a
-    // diagnostic-shaped artifact makes it a required diagnosis source; no
-    // artifact proves a zero contribution (skip).
-    let attributedDiagnosis: { readonly taskId: string; readonly taskKind: string } | undefined;
+    // Every unreadable-row dependency is attributed through ALL of its
+    // artifacts (PR #2872 round-3 multi-dependency hardening): do not stop at
+    // the first diagnostic artifact, and never ignore attributed artifacts
+    // merely because a readable diagnostic dependency also succeeded.
+    const attributedDiagnosticArtifacts: { readonly taskId: string; readonly parsed: object }[] = [];
     for (const entry of dependencyProbes) {
       if (entry.probe.status === 'readable') continue;
       const artifacts = await this.artifactStore.listBySourceTaskId(entry.id);
-      const [artifact] = artifacts;
-      if (!artifact) continue;
-      const parsedDependency = readUntrustedArtifactObject(artifact.contentJson);
-      if (parsedDependency === undefined) {
-        return unverifiable({
-          stage: 'diagnosis_artifact',
-          refId: artifact.artifactId,
-          cause: '(unreadable dependency row) is not a readable JSON object',
-        });
+      if (artifacts.length === 0) continue;
+      for (const artifact of artifacts) {
+        const parsedDependency = readUntrustedArtifactObject(artifact.contentJson);
+        if (parsedDependency === undefined) {
+          return unverifiable({
+            stage: 'diagnosis_artifact',
+            refId: artifact.artifactId,
+            cause: '(unreadable dependency row) is not a readable JSON object',
+          });
+        }
+        const distillerShape = typeof Reflect.get(parsedDependency, 'abstractedPrinciple') === 'string';
+        if (!distillerShape && !Array.isArray(Reflect.get(parsedDependency, 'evidence'))) {
+          return unverifiable({
+            stage: 'diagnosis_artifact',
+            refId: artifact.artifactId,
+            cause: '(unreadable dependency row) matches no diagnostic stage output contract, so its evidence cannot be attributed',
+          });
+        }
+        attributedDiagnosticArtifacts.push({ taskId: entry.id, parsed: parsedDependency });
       }
-      const distillerShape = typeof Reflect.get(parsedDependency, 'abstractedPrinciple') === 'string';
-      if (!distillerShape && !Array.isArray(Reflect.get(parsedDependency, 'evidence'))) {
-        return unverifiable({
-          stage: 'diagnosis_artifact',
-          refId: artifact.artifactId,
-          cause: '(unreadable dependency row) matches no diagnostic stage output contract, so its evidence cannot be attributed',
-        });
-      }
-      attributedDiagnosis = { taskId: entry.id, taskKind: distillerShape ? 'diag_distiller' : 'diag_router' };
-      break;
     }
 
-    if (succeededDiagnostic === undefined && attributedDiagnosis === undefined) {
+    if (succeededDiagnostics.length === 0 && attributedDiagnosticArtifacts.length === 0) {
       if (formationContext === undefined) {
         return unverifiable({
           stage: 'formation_context',
@@ -655,40 +656,43 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
         }),
       };
     }
-    // 3. A diagnosis source exists (a succeeded diagnostic stage, or an
-    //    attributed unreadable-row dependency) → its artifact is REQUIRED.
-    //    (One of the two is guaranteed by the branches above.)
-    const diagnosisSource = succeededDiagnostic ?? attributedDiagnosis;
-    if (diagnosisSource === undefined) {
-      throw new PDRuntimeError('input_invalid', 'unreachable: no diagnosis source after expectation resolution');
+
+    // 3. Validate EVERY readable diagnostic dependency artifact AND collect
+    //    evidence refs from ALL readable + attributed diagnostic artifacts so
+    //    no corrupt or revoked upstream dependency can hide behind a clean one.
+    const verifiedDiagnosisContents: object[] = [];
+    for (const dep of succeededDiagnostics) {
+      const depArtifacts = await this.artifactStore.listBySourceTaskId(dep.id);
+      if (depArtifacts.length === 0) {
+        return unverifiable({
+          stage: 'diagnosis_artifact',
+          refId: `${dep.view.taskKind}:${dep.id}`,
+          cause: 'is missing or purged',
+        });
+      }
+      for (const diagnosisArtifact of depArtifacts) {
+        const parsedRawDiagnosis = readUntrustedArtifactObject(diagnosisArtifact.contentJson);
+        if (parsedRawDiagnosis === undefined) {
+          return unverifiable({
+            stage: 'diagnosis_artifact',
+            refId: diagnosisArtifact.artifactId,
+            cause: `(${dep.view.taskKind}) is not a readable JSON object`,
+          });
+        }
+        if (!diagnosisArtifactShapeMatchesContract(dep.view.taskKind, parsedRawDiagnosis)) {
+          return unverifiable({
+            stage: 'diagnosis_artifact',
+            refId: diagnosisArtifact.artifactId,
+            cause: `(${dep.view.taskKind}) violates its stage output contract (required fields missing or mistyped)`,
+          });
+        }
+        verifiedDiagnosisContents.push(parsedRawDiagnosis);
+      }
     }
-    const diagnosisDep = {
-      taskId: 'taskId' in diagnosisSource ? diagnosisSource.taskId : diagnosisSource.id,
-      taskKind: 'taskKind' in diagnosisSource ? diagnosisSource.taskKind : diagnosisSource.view.taskKind,
-    };
-    const [diagnosisArtifact] = await this.artifactStore.listBySourceTaskId(diagnosisDep.taskId);
-    if (!diagnosisArtifact) {
-      return unverifiable({
-        stage: 'diagnosis_artifact',
-        refId: `${diagnosisDep.taskKind}:${diagnosisDep.taskId}`,
-        cause: 'is missing or purged',
-      });
+    for (const attributed of attributedDiagnosticArtifacts) {
+      verifiedDiagnosisContents.push(attributed.parsed);
     }
-    const parsedRawDiagnosis = readUntrustedArtifactObject(diagnosisArtifact.contentJson);
-    if (parsedRawDiagnosis === undefined) {
-      return unverifiable({
-        stage: 'diagnosis_artifact',
-        refId: diagnosisArtifact.artifactId,
-        cause: `(${diagnosisDep.taskKind}) is not a readable JSON object`,
-      });
-    }
-    if (!diagnosisArtifactShapeMatchesContract(diagnosisDep.taskKind, parsedRawDiagnosis)) {
-      return unverifiable({
-        stage: 'diagnosis_artifact',
-        refId: diagnosisArtifact.artifactId,
-        cause: `(${diagnosisDep.taskKind}) violates its stage output contract (required fields missing or mistyped)`,
-      });
-    }
+
     if (formationContext === undefined) {
       return unverifiable({
         stage: 'formation_context',
@@ -696,11 +700,14 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
         cause: 'could not be resolved although the dreamer and diagnosis artifacts are readable',
       });
     }
+    const aggregatedDiagnosisRefs = verifiedDiagnosisContents.flatMap((diagnosisContent) =>
+      collectArtifactEvidenceSourceRefs({ diagnosisContent }),
+    );
     return {
       evidenceSourceRefs: collectArtifactEvidenceSourceRefs({
-        diagnosisContent: parsedRawDiagnosis,
         dreamerContent: parsedRawDreamer,
         extraRefs: [
+          ...aggregatedDiagnosisRefs,
           ...formationContext.sourceDiagnosis?.evidence.map((entry) => entry.sourceRef) ?? [],
           ...formationContext.dreamerContextRefs,
         ],
