@@ -48,6 +48,7 @@ interface Harness {
   readonly workspaceDir: string;
   readonly afterToolCall: AfterToolCallHandler;
   readonly commands: Map<string, PluginCommandDefinition>;
+  readonly warnings: string[];
 }
 
 const tempDirs: string[] = [];
@@ -73,11 +74,12 @@ function createWorkspace(options: { initializeTrajectory?: boolean } = {}): stri
 function registerPlugin(workspaceDir: string): Harness {
   let afterToolCall: AfterToolCallHandler | undefined;
   const commands = new Map<string, PluginCommandDefinition>();
+  const warnings: string[] = [];
   const api: OpenClawPluginApi = {
     id: 'principles-disciple',
     rootDir: workspaceDir,
     pluginConfig: { language: 'en', workspaceDir },
-    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    logger: { debug: () => {}, info: () => {}, warn: (message) => { warnings.push(String(message)); }, error: () => {} },
     config: {},
     registerCommand: (command) => { commands.set(command.name, command); },
     registerService: () => {},
@@ -92,7 +94,7 @@ function registerPlugin(workspaceDir: string): Harness {
   // fixture workspace so a machine-level config can never redirect the test.
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   if (!afterToolCall) throw new Error('after_tool_call handler was not registered');
-  return { workspaceDir, afterToolCall, commands };
+  return { workspaceDir, afterToolCall, commands, warnings };
 }
 
 function toolContext(workspaceDir: string, sessionId: string): PluginHookToolContext {
@@ -151,7 +153,7 @@ describe('Phase A default production path (unified shared runtime)', () => {
     }
   });
 
-  it('PRI-1309 characterization (registered-route durable-output inference): native event/ctx toolCallId and runId still persist tool_use_id NULL', async () => {
+  it('PRI-1329 native identity contract (registered route): event toolCallId persists as tool_use_id and runId persists as turn_id', async () => {
     const workspaceDir = createWorkspace();
     const { afterToolCall } = registerPlugin(workspaceDir);
     const sessionId = 'phase-a-identity-characterization';
@@ -178,7 +180,7 @@ describe('Phase A default production path (unified shared runtime)', () => {
     const db = openDb(workspaceDir);
     try {
       const rows = db.prepare(
-        'SELECT tool_name, outcome, exit_code, params_json, result_preview, tool_use_id, host_kind FROM tool_calls',
+        'SELECT tool_name, outcome, exit_code, params_json, result_preview, tool_use_id, turn_id, host_kind FROM tool_calls',
       ).all() as Array<{
         tool_name: string;
         outcome: string;
@@ -186,6 +188,7 @@ describe('Phase A default production path (unified shared runtime)', () => {
         params_json: string;
         result_preview: string | null;
         tool_use_id: string | null;
+        turn_id: string | null;
         host_kind: string | null;
       }>;
       expect(rows).toHaveLength(1);
@@ -193,13 +196,54 @@ describe('Phase A default production path (unified shared runtime)', () => {
         tool_name: 'exec',
         outcome: 'success',
         exit_code: 0,
-        tool_use_id: null,
+        tool_use_id: 'call_registered_identity_1',
+        turn_id: 'run_registered_identity_not_a_turn_or_call',
         host_kind: 'openclaw',
       });
+      expect(rows[0]!.tool_use_id).not.toBe('ctx_registered_identity_1');
+      expect(rows[0]!.tool_use_id).not.toBe(rows[0]!.turn_id);
       expect(JSON.parse(rows[0]!.params_json)).toMatchObject({ command: 'echo identity' });
       expect(typeof rows[0]!.result_preview).toBe('string');
     } finally {
       db.close();
+      WorkspaceContext.dispose(workspaceDir);
+    }
+  });
+
+  it('registered route surfaces same-call identity conflicts without overwriting the original evidence', async () => {
+    const workspaceDir = createWorkspace();
+    const harness = registerPlugin(workspaceDir);
+    const sessionId = 'phase-a-identity-conflict';
+    const event = (result: unknown): PluginHookAfterToolCallEvent => ({
+      toolName: 'exec',
+      params: { command: 'echo identity' },
+      result,
+      sessionId,
+      agentId: 'main',
+      durationMs: 9,
+      runId: 'run_registered_identity_conflict',
+      toolCallId: 'call_registered_identity_conflict',
+    });
+
+    try {
+      await harness.afterToolCall(event({ exitCode: 0, stdout: 'original output' }), toolContext(workspaceDir, sessionId));
+      await harness.afterToolCall(event({ exitCode: 0, stdout: 'conflicting replacement output' }), toolContext(workspaceDir, sessionId));
+
+      expect(harness.warnings.some((warning) => warning.includes('tool_call_identity_conflict:'))).toBe(true);
+      const db = openDb(workspaceDir);
+      try {
+        const rows = db.prepare('SELECT tool_use_id, turn_id, result_preview FROM tool_calls').all() as Array<{ tool_use_id: string | null; turn_id: string | null; result_preview: string | null }>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          tool_use_id: 'call_registered_identity_conflict',
+          turn_id: 'run_registered_identity_conflict',
+        });
+        expect(rows[0]?.result_preview).toContain('original output');
+        expect(rows[0]?.result_preview).not.toContain('conflicting replacement output');
+      } finally {
+        db.close();
+      }
+    } finally {
       WorkspaceContext.dispose(workspaceDir);
     }
   });

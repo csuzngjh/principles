@@ -37,11 +37,11 @@ function hostIdString(value: unknown): string | undefined {
 
 /**
  * PRI-750: narrow the host tool-id field with the same precedence as the pain
- * pipeline (pain.ts): `toolUseId` is the preferred event identifier,
- * `toolCallId` the fallback (both host-supported shapes).
+ * pipeline (pain.ts): formal `toolCallId` wins; the older host `toolUseId`
+ * spelling is only a fallback alias.
  */
 function hostToolIdString(event: { [key: string]: unknown }): string | undefined {
-  return hostIdString(Object.hasOwn(event, 'toolUseId') ? event.toolUseId : event.toolCallId);
+  return hostIdString(event.toolCallId) ?? hostIdString(event.toolUseId);
 }
 
 /**

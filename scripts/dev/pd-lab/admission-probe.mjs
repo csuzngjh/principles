@@ -2331,6 +2331,74 @@ function analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHash
 }
 
 // ---------------------------------------------------------------------------
+// BEHAVIOR_BRANCH forward environment evidence (PRI-1329)
+// ---------------------------------------------------------------------------
+const ENVIRONMENT_CAPTURE_SCHEMA = 'pd-environment-snapshot.v1';
+const ENVIRONMENT_FACT_COLUMNS = [
+  ['host_version', 'hostVersion'], ['runtime_version', 'runtimeVersion'],
+  ['agent_config_digest', 'agentConfigDigest'], ['model_config_digest', 'modelConfigDigest'],
+  ['repo_commit', 'repoCommit'], ['workspace_state_digest', 'workspaceStateDigest'],
+  ['feature_flags_digest', 'featureFlagsDigest'],
+];
+const ENVIRONMENT_PAYLOAD_KEYS = ['hostKind', ...ENVIRONMENT_FACT_COLUMNS.map(([, key]) => key)].sort();
+// Complete v1 environment evidence means every allow-listed fact is present.
+// A host that cannot prove repo/workspace provenance produces a truthful NULL,
+// and the probe consequently keeps the behavior branch NOT_EVALUATED rather
+// than silently redefining completeness.
+const REQUIRED_ENVIRONMENT_FACT_COLUMNS = ENVIRONMENT_FACT_COLUMNS.map(([column]) => column);
+const ENVIRONMENT_DIGEST_COLUMNS = ['agent_config_digest', 'model_config_digest', 'workspace_state_digest', 'feature_flags_digest'];
+const ENVIRONMENT_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+function analyzeEnvironmentEvidence(db, sample) {
+  const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='environment_snapshots'").get();
+  if (table === undefined) {
+    return { status: 'legacy_unavailable', impact: 'The snapshot contains no repository/environment capture for the decision point. Historical cases cannot support host behavior branches; this is a declared boundary, not a data defect.', nextAction: 'Use prospective capture for behavior research; do not replay historical pains as behavior claims.' };
+  }
+  const rows = db.prepare('SELECT * FROM environment_snapshots WHERE session_id IS ? ORDER BY captured_at, id').all(sample.sessionId);
+  if (rows.length === 0) {
+    return { status: 'legacy_unavailable', impact: 'The snapshot contains no environment capture row for this sample session. Absence of capture remains ENVIRONMENT_UNAVAILABLE; a malformed or partial capture is separately NOT_EVALUATED.', nextAction: 'Capture the environment through the owning host after-tool-call path in a prospective run; do not fabricate the missing row.' };
+  }
+  const sampleHost = sample.hostKind.trim().toLowerCase();
+  const painAtMs = isoTimeValue(sample.createdAt);
+  let digestFailure = false; let wrongHost = false; let futureCapture = false; let incomplete = false;
+  for (const row of rows) {
+    for (const column of ['capture_kind', 'capture_schema_version', 'captured_at', 'payload_json', 'payload_sha256']) {
+      if (typeof row[column] !== 'string') structuralFailure('environment_snapshot_invalid_type', `environment_snapshots.${column} must be TEXT`, { rowId: row.id, column });
+    }
+    for (const column of ['session_id', 'host_kind', ...ENVIRONMENT_FACT_COLUMNS.map(([name]) => name)]) {
+      if (row[column] !== null && typeof row[column] !== 'string') structuralFailure('environment_snapshot_invalid_type', `environment_snapshots.${column} must be TEXT or NULL`, { rowId: row.id, column });
+    }
+    let payload = null;
+    try { payload = JSON.parse(row.payload_json); } catch { payload = null; }
+    if (!isPlainObject(payload) || JSON.stringify(Object.keys(payload).sort()) !== JSON.stringify(ENVIRONMENT_PAYLOAD_KEYS)) { incomplete = true; continue; }
+    for (const key of ENVIRONMENT_PAYLOAD_KEYS) {
+      if (payload[key] !== null && typeof payload[key] !== 'string') structuralFailure('environment_snapshot_invalid_type', 'environment payload values must be strings or null', { rowId: row.id, key });
+    }
+    const digest = createHash('sha256').update(row.payload_json, 'utf8').digest('hex');
+    const digestValid = /^[0-9a-f]{64}$/.test(row.payload_sha256) && row.payload_sha256 === digest;
+    const consistent = payload.hostKind === (row.host_kind ?? null) && ENVIRONMENT_FACT_COLUMNS.every(([column, key]) => (payload[key] ?? null) === (row[column] ?? null));
+    if (!digestValid || !consistent) { digestFailure = true; continue; }
+    if (row.capture_kind !== 'after_tool_call' || row.capture_schema_version !== ENVIRONMENT_CAPTURE_SCHEMA || isoTimeValue(row.captured_at) === null) { incomplete = true; continue; }
+    const rowHost = typeof row.host_kind === 'string' ? row.host_kind.trim().toLowerCase() : '';
+    if (rowHost.length === 0 || rowHost !== sampleHost) { wrongHost = true; continue; }
+    const capturedAtMs = isoTimeValue(row.captured_at);
+    if (painAtMs !== null && capturedAtMs !== null && capturedAtMs > painAtMs) { futureCapture = true; continue; }
+    const missingRequiredFacts = REQUIRED_ENVIRONMENT_FACT_COLUMNS.filter((column) => typeof row[column] !== 'string' || row[column].length === 0);
+    const malformedDigestFacts = ENVIRONMENT_DIGEST_COLUMNS.filter((column) => typeof row[column] === 'string' && !ENVIRONMENT_DIGEST_PATTERN.test(row[column]));
+    if (missingRequiredFacts.length > 0 || malformedDigestFacts.length > 0) { incomplete = true; continue; }
+    // Capture and tool evidence are written in one transaction with the same
+    // timestamp. Requiring exactly one same-host tool row at that instant —
+    // carrying exact turn/call identity — is the strongest execution-round
+    // proof available in the v1 schema. Ambiguity stays incomplete.
+    const correlatedToolCalls = db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE session_id IS ? AND host_kind IS ? AND created_at IS ? AND turn_id IS NOT NULL AND tool_use_id IS NOT NULL').get(row.session_id, row.host_kind, row.captured_at).n;
+    if (correlatedToolCalls !== 1) { incomplete = true; continue; }
+    return { status: 'ready', rowId: row.id, factCount: REQUIRED_ENVIRONMENT_FACT_COLUMNS.length };
+  }
+  const reason = digestFailure ? 'environment_snapshot_digest_unverified' : wrongHost ? 'environment_snapshot_host_mismatch' : futureCapture ? 'environment_snapshot_after_decision_point' : incomplete ? 'environment_snapshot_incomplete' : 'environment_snapshot_unusable';
+  return { status: 'not_evaluated', reason, impact: `Environment evidence exists but cannot be verified as a complete matching capture for this sample (${reason}); the behavior branch is not evaluated.`, nextAction: 'Recapture prospective evidence through the owning host adapter with matching session/host identity and an intact payload digest.' };
+}
+
+// ---------------------------------------------------------------------------
 // Path readiness (CONTRACT §2.4 table) and completeness (SPEC §5.2)
 // ---------------------------------------------------------------------------
 
@@ -2354,7 +2422,7 @@ function prefixCompletenessReasonFor(state, missingReferences) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
-function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext) {
+function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
   const codes = new Set(problems.map((p) => p.code));
   const hostKind = sample.hostKind;
   // Same normalization as the production ingress decision (ab-lib
@@ -2478,12 +2546,20 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking).length > 0 ? 'BLOCKED' : 'READY';
   pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking);
 
-  // BEHAVIOR_BRANCH: the decision point's repository and environment must be
-  // recoverable. Historical cases carry no environment snapshot — always
-  // ENVIRONMENT_UNAVAILABLE for this snapshot form (CONTRACT §2.4 known case).
-  const behaviorBlocking = [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE'];
-  pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
-  pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+  // BEHAVIOR_BRANCH: legacy snapshots without an environment table keep the
+  // historical ENVIRONMENT_UNAVAILABLE/BLOCKED boundary. Forward-shape rows
+  // are evaluated only when session/host/capture identity and payload digest
+  // verify; missing or unverifiable forward evidence is NOT_EVALUATED.
+  if (environmentEvidence.status === 'not_evaluated') {
+    pathReadiness.BEHAVIOR_BRANCH = 'NOT_EVALUATED';
+    pathBlockers.BEHAVIOR_BRANCH = ['ENVIRONMENT_UNAVAILABLE'];
+  } else {
+    const behaviorBlocking = environmentEvidence.status === 'legacy_unavailable'
+      ? [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE']
+      : [...BASE_BLOCKING_CODES];
+    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
+    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+  }
 
   if (snapshotIntegrityDown) {
     for (const p of PATHS) {
@@ -3363,18 +3439,18 @@ function main() {
       );
     }
 
-    // BEHAVIOR_BRANCH environment evidence: the T1 snapshot form (two DBs +
-    // blobs) carries no repository/environment snapshot, so historical cases
-    // are always environment-unavailable (CONTRACT §2.4 known case).
-    problems.push(
-      makeProblem(
-        'ENVIRONMENT_UNAVAILABLE',
-        `snapshot:${path.basename(snapshotDir)}`,
-        [`dataset:${sample.caseId}`],
-        'The snapshot contains no repository/environment capture for the decision point. Historical cases cannot support host behavior branches (SPEC §6.1: historical pains only support pipeline research); this is a declared boundary, not a data defect.',
-        'Use rebuildable fixtures or prospective capture for behavior research; do not replay historical pains as behavior claims.',
-      ),
-    );
+    const environmentEvidence = analyzeEnvironmentEvidence(db, sample);
+    if (environmentEvidence.status !== 'ready') {
+      problems.push(
+        makeProblem(
+          'ENVIRONMENT_UNAVAILABLE',
+          `snapshot:${path.basename(snapshotDir)}`,
+          [`dataset:${sample.caseId}`],
+          environmentEvidence.impact,
+          environmentEvidence.nextAction,
+        ),
+      );
+    }
 
     problems.push(...sessionAnalysis.problems);
 
@@ -3410,6 +3486,7 @@ function main() {
       snapshotIntegrityFailed
         ? { fidelityMode: 'FULL_FIDELITY_DEGRADED', payloadIntegrityFailed: true }
         : { fidelityMode: snapshotManifest.fidelityMode, payloadIntegrityFailed: false },
+      environmentEvidence,
     );
 
     perSample.push({

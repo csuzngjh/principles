@@ -1,4 +1,5 @@
-import { createProductionHostRuntime, type ActivePrinciplePromptResult, type HostRuntime, type ProductionRuleContextRequest, type ProductionPainEnrichment } from '@principles/host-runtime';
+import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionPainEnrichment } from '@principles/host-runtime';
+import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
@@ -93,7 +94,7 @@ function contextFor(workspaceDir: string, sessionId: string | undefined, toolNam
  * context without model identity stays without model identity (WorkBuddy
  * semantics), never a guessed default.
  */
-function modelContextFor(context: PluginHookAgentContext): HostModelContext | undefined {
+function modelContextFor(context: PluginHookAgentContext | PluginHookToolContext): HostModelContext | undefined {
   const modelContext: { modelProviderId?: string; modelId?: string; contextTokenBudget?: unknown; contextWindowSource?: unknown } = {};
   if (typeof context.modelProviderId === 'string' && context.modelProviderId.length > 0) {
     modelContext.modelProviderId = context.modelProviderId;
@@ -108,6 +109,23 @@ function modelContextFor(context: PluginHookAgentContext): HostModelContext | un
     modelContext.contextWindowSource = context.contextWindowSource;
   }
   return Object.keys(modelContext).length > 0 ? (modelContext as HostModelContext) : undefined;
+}
+
+function environmentFactsFor(context: PluginHookAgentContext | PluginHookToolContext, workspaceDir: string): AfterToolCallEnvironmentFacts {
+  let agentConfigDigest: string | null = null;
+  let featureFlagsDigest: string | null = null;
+  const config = loadPdConfigForPlugin(workspaceDir);
+  if (config.ok) {
+    agentConfigDigest = environmentFactDigestOrNull(config.effective);
+    featureFlagsDigest = environmentFactDigestOrNull(computeFeatureFlagsFromConfig(config.effective).flags);
+  }
+  const modelContext = modelContextFor(context);
+  return {
+    runtimeVersion: process.version,
+    agentConfigDigest,
+    modelConfigDigest: environmentFactDigestOrNull(modelContext),
+    featureFlagsDigest,
+  };
 }
 
 export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): OpenClawHostRuntime {
@@ -193,6 +211,13 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     },
     // PRI-640: this adapter IS the OpenClaw host boundary — it owns host truth.
     hostKind: 'openclaw',
+    afterToolCallEnvironment(event) {
+      const payload = payloadFor(event);
+      const workspaceDir = typeof payload.context.workspaceDir === 'string' && payload.context.workspaceDir.length > 0
+        ? payload.context.workspaceDir
+        : event.context.workspaceDir;
+      return environmentFactsFor(payload.context, workspaceDir);
+    },
   });
 
   async function dispatch(payload: NativePayload, workspaceDir: string, sessionId: string | undefined): Promise<NativeResult> {
@@ -211,6 +236,11 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     const afterToolInput = isRecordValue(legacyAfterParams)
       ? legacyAfterParams
       : isRecordValue(afterEvent?.toolArgs) ? afterEvent.toolArgs : {};
+    const hostToolCallId = typeof afterEvent?.toolCallId === 'string' && afterEvent.toolCallId.trim().length > 0
+      ? afterEvent.toolCallId
+      : typeof afterEvent?.toolUseId === 'string' && afterEvent.toolUseId.trim().length > 0
+        ? afterEvent.toolUseId
+        : undefined;
     const event: HostEvent = {
       kind: payload.kind,
       context: {
@@ -227,6 +257,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
           // Absent/blank host id → no turnId (unknown stays unknown, never
           // synthesized), same discipline as the HostEventContext contract.
           ...(typeof afterEvent.runId === 'string' && afterEvent.runId.trim().length > 0 ? { turnId: afterEvent.runId } : {}),
+          ...(hostToolCallId !== undefined ? { toolCallId: hostToolCallId } : {}),
         } : {}),
         ...(modelContext !== undefined ? { modelContext } : {}),
       },

@@ -140,6 +140,94 @@ describe('production after-tool evidence kernel — Phase A (no automatic Pain)'
       expect(counts(workspaceDir, 'pain_events')).toBe(0);
     });
 
+    it('exact redelivery after a verified-outcome upgrade stays idempotent instead of falsely conflicting', async () => {
+      const workspaceDir = workspaceWithTrajectory();
+      const runtime = createProductionHostRuntime();
+      const original = failedWriteWithCallId(workspaceDir, 'call-a');
+      const unknownLiveObservation: HostEvent = {
+        ...original,
+        context: { ...original.context, toolOutput: { result: 'streaming partial output', durationMs: 12 } },
+      };
+
+      const first = await runtime.dispatch(unknownLiveObservation);
+      expect(first.metadata).toMatchObject({ duplicate: false, outcome: 'unknown' });
+      const upgrades = recordVerifiedToolOutcomes({
+        workspaceDir,
+        sessionId: 'session-523',
+        outcomes: [{
+          toolUseId: 'call-a',
+          toolName: 'write_file',
+          params: { file_path: '/etc/passwd', content: 'blocked content' },
+          exitCode: 1,
+          outputPreview: 'verified failure output',
+        }],
+      });
+      expect(upgrades).toHaveLength(1);
+      expect(upgrades[0]?.status).toBe('updated');
+
+      const replay = await runtime.dispatch(unknownLiveObservation);
+
+      expect(replay.metadata).toMatchObject({ duplicate: true });
+      expect(replay.metadata?.identityConflict).toBeUndefined();
+      expect(replay.warnings?.some((warning) => warning.startsWith('tool_call_identity_conflict:'))).not.toBe(true);
+      expect(counts(workspaceDir, 'tool_calls')).toBe(1);
+    });
+
+    it('same call id with conflicting evidence is visible and preserves the original row', async () => {
+      const workspaceDir = workspaceWithTrajectory();
+      const runtime = createProductionHostRuntime();
+      const original = failedWriteWithCallId(workspaceDir, 'call-a');
+      const changed: HostEvent = {
+        ...original,
+        context: { ...original.context, toolOutput: { error: 'EEXIST different failure', result: { exitCode: 1 }, durationMs: 12 } },
+      };
+
+      await runtime.dispatch(original);
+      const conflict = await runtime.dispatch(changed);
+
+      expect(conflict.metadata).toMatchObject({ duplicate: true, identityConflict: true });
+      expect(conflict.warnings?.some((warning) => warning.startsWith('tool_call_identity_conflict:'))).toBe(true);
+      expect(counts(workspaceDir, 'tool_calls')).toBe(1);
+      const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+      try {
+        const row = db.prepare('SELECT error_message, duration_ms FROM tool_calls').get() as { error_message?: unknown; duration_ms?: unknown } | undefined;
+        expect(row?.error_message).toBe('EACCES permission denied');
+        expect(row?.duration_ms).toBe(12);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('same call id with only a duration mismatch is still an identity conflict', async () => {
+      const workspaceDir = workspaceWithTrajectory();
+      const runtime = createProductionHostRuntime();
+      const original = failedWriteWithCallId(workspaceDir, 'call-a');
+      const durationChanged: HostEvent = {
+        ...original,
+        context: { ...original.context, toolOutput: { error: 'EACCES permission denied', result: { exitCode: 1 }, durationMs: 13 } },
+      };
+
+      await runtime.dispatch(original);
+      const conflict = await runtime.dispatch(durationChanged);
+
+      expect(conflict.metadata).toMatchObject({ duplicate: true, identityConflict: true });
+      expect(conflict.warnings?.some((warning) => warning.startsWith('tool_call_identity_conflict:'))).toBe(true);
+      expect(counts(workspaceDir, 'tool_calls')).toBe(1);
+    });
+
+    it('distinct call ids remain distinct even when bounded identity truncation makes their content fingerprints collide', async () => {
+      const workspaceDir = workspaceWithTrajectory();
+      const runtime = createProductionHostRuntime();
+      const sharedPrefix = `call-${'x'.repeat(2_100)}`;
+
+      const first = await runtime.dispatch(failedWriteWithCallId(workspaceDir, `${sharedPrefix}-1`));
+      const second = await runtime.dispatch(failedWriteWithCallId(workspaceDir, `${sharedPrefix}-2`));
+
+      expect(first.metadata).toMatchObject({ duplicate: false });
+      expect(second.metadata).toMatchObject({ duplicate: false });
+      expect(counts(workspaceDir, 'tool_calls')).toBe(2);
+    });
+
     it('legacy hosts without a call id keep content-shape dedup', async () => {
       const workspaceDir = workspaceWithTrajectory();
       const runtime = createProductionHostRuntime();

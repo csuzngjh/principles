@@ -378,9 +378,9 @@ export function prepareOrdinaryAfterToolCallForSharedRuntime(
   }
   const outcome = classifyToolCallOutcome(event);
   const observation = buildToolCallObservation(event, outcome, ctx.workspaceDir, profile);
-  const rawEventId = Object.hasOwn(event, 'toolUseId') ? event.toolUseId
-    : Object.hasOwn(event, 'toolCallId') ? event.toolCallId
-    : undefined;
+  const formalEventId = typeof event.toolCallId === 'string' && event.toolCallId.trim().length > 0 ? event.toolCallId : undefined;
+  const legacyEventId = typeof event.toolUseId === 'string' && event.toolUseId.trim().length > 0 ? event.toolUseId : undefined;
+  const rawEventId = formalEventId ?? legacyEventId;
   if (outcome.isFailure) {
     recordToolCallFailure(sessionId, event, outcome, observation, ctx.workspaceDir, wctx, { recordTrajectory: false });
   } else {
@@ -390,7 +390,12 @@ export function prepareOrdinaryAfterToolCallForSharedRuntime(
   // The shared kernel still owns the atomic tool_calls row. Phase A retired
   // the pain admission that used to ride on this enrichment; only the stable
   // event identity remains meaningful.
-  return typeof rawEventId === 'string' && rawEventId.trim().length > 0 ? { eventId: `openclaw:${rawEventId}` } : {};
+  if (rawEventId === undefined) return {};
+  const directEventId = `openclaw:${rawEventId}`;
+  // Host ids are external and unbounded. The shared enrichment contract is
+  // itself bounded, so long ids use a deterministic digest instead of being
+  // rejected as invalid enrichment and losing the whole tool-evidence write.
+  return { eventId: directEventId.length <= 500 ? directEventId : `openclaw:id-sha256:${computeHash(rawEventId)}` };
 }
 
 // ── Manual Pain Handler ─────────────────────────────────────────────────────

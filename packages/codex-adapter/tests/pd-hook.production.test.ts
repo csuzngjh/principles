@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getDefaultPdConfig, SqliteActivationStateStore, SqliteApprovalQueueStore, SqliteConnection, summarizeRuleCodeShadowEvents } from '@principles/core/runtime';
 import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
@@ -22,7 +23,26 @@ function invoke(payload: unknown) {
   // fileURLToPath instead of import.meta.dirname: dirname needs Node >=20.11
   // while ADR-0020 declares Node >=20 for the host runtime.
   const hookEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'pd-hook.js');
-  return spawnSync(process.execPath, [hookEntry], { input: JSON.stringify(payload), encoding: 'utf8' });
+  const cwd = typeof payload === 'object' && payload !== null && typeof Reflect.get(payload, 'cwd') === 'string'
+    ? Reflect.get(payload, 'cwd') as string
+    : process.cwd();
+  // The production hook deliberately prefers an initialized user-level Codex
+  // workspace. On a development machine that workspace may really exist (and
+  // may be an old v2 database), so an unsandboxed child would test the user's
+  // machine instead of this fixture. Pin every home-derived root into the
+  // fixture while leaving the production resolution logic itself intact.
+  const sandboxHome = path.join(cwd, '.test-home');
+  fs.mkdirSync(sandboxHome, { recursive: true });
+  const env = { ...process.env };
+  delete env.CODEX_HOME;
+  delete env.PD_EXPERIMENT_ROOT;
+  env.HOME = sandboxHome;
+  env.USERPROFILE = sandboxHome;
+  return spawnSync(process.execPath, [hookEntry], { input: JSON.stringify(payload), encoding: 'utf8', env });
+}
+function realCodexConfigFingerprint(): string | null {
+  const file = path.join(os.homedir(), '.codex', 'config.toml');
+  return fs.existsSync(file) ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
 }
 function base(root: string) { return { session_id: 'codex-session-523', turn_id: 'codex-turn-523', transcript_path: null, cwd: root, model: 'gpt-5.6', permission_mode: 'default' }; }
 async function artifact(root: string, input: { id: string; kind: 'principle' | 'rule'; principleId: string; ruleId?: string; content: object; channel: 'prompt' | 'code_tool_hook'; action: 'prompt_activate' | 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate'; target: string }) {
@@ -72,12 +92,51 @@ describe('pd-hook executable shared MVP paths', () => {
 
   it('persists exact PostToolUse evidence once in the selected Workspace', () => {
     const root = workspace(); trajectory(root);
+    const realConfigBefore = realCodexConfigFingerprint();
     const payload = { ...base(root), hook_event_name: 'PostToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'risky-523.txt'), content: 'x' }, tool_response: { exitCode: 1, error: 'EACCES' }, tool_use_id: 'call-post' };
     const result = invoke(payload);
     expect(result.status).toBe(0); expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse' } });
     const db = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
-    const rows = db.prepare('SELECT session_id, tool_name, outcome, exit_code FROM tool_calls').all(); db.close();
-    expect(rows).toEqual([{ session_id: 'codex-session-523', tool_name: 'write_file', outcome: 'failure', exit_code: 1 }]);
+    const rows = db.prepare('SELECT session_id, turn_id, tool_use_id, host_kind, tool_name, outcome, exit_code, created_at FROM tool_calls').all() as Record<string, unknown>[];
+    const schemaVersion = db.prepare('SELECT version FROM schema_version').all();
+    const environmentRows = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256 FROM environment_snapshots').all() as Record<string, unknown>[];
+    db.close();
+    expect(schemaVersion).toEqual([{ version: 3 }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ session_id: 'codex-session-523', turn_id: 'codex-turn-523', tool_use_id: 'call-post', host_kind: 'codex', tool_name: 'write_file', outcome: 'failure', exit_code: 1 });
+    expect(environmentRows).toHaveLength(1);
+    expect(environmentRows[0]).toMatchObject({ session_id: 'codex-session-523', capture_kind: 'after_tool_call', host_kind: 'codex', capture_schema_version: 'pd-environment-snapshot.v1', host_version: null, repo_commit: null, workspace_state_digest: null });
+    expect(environmentRows[0]!.runtime_version).toBe(process.version);
+    expect(environmentRows[0]!.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+    expect(environmentRows[0]!.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+    expect(environmentRows[0]!.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+    expect(JSON.parse(String(environmentRows[0]!.payload_json))).not.toHaveProperty('apiKey');
+    expect(environmentRows[0]!.payload_sha256).toBe(createHash('sha256').update(String(environmentRows[0]!.payload_json), 'utf8').digest('hex'));
+    expect(environmentRows[0]!.captured_at).toBe(rows[0]!.created_at);
+    const second = invoke(payload);
+    expect(second.status).toBe(0);
+    const verify = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
+    expect(verify.prepare('SELECT version FROM schema_version').all()).toEqual([{ version: 3 }]);
+    expect(verify.prepare('SELECT COUNT(*) AS count FROM environment_snapshots').get()).toEqual({ count: 1 });
+    verify.close();
+    expect(realCodexConfigFingerprint()).toBe(realConfigBefore);
+  });
+
+  it('keeps an incompatible trajectory schema fail-closed without rewriting it', () => {
+    const root = workspace();
+    fs.mkdirSync(path.join(root, '.state'), { recursive: true });
+    const dbPath = path.join(root, '.state', 'trajectory.db');
+    const legacy = new Database(dbPath);
+    legacy.exec('CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version (version) VALUES (2)');
+    legacy.close();
+    const result = invoke({ ...base(root), hook_event_name: 'PostToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'blocked-v2.txt'), content: 'x' }, tool_response: { exitCode: 1, error: 'EACCES' }, tool_use_id: 'call-v2' });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse' } });
+    expect(result.stderr).toContain('trajectory_schema_incompatible');
+    const verify = new Database(dbPath, { readonly: true });
+    expect(verify.prepare('SELECT version FROM schema_version').all()).toEqual([{ version: 2 }]);
+    expect(verify.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls', 'environment_snapshots')").all()).toEqual([]);
+    verify.close();
   });
 
   it('creates no workspace state when host.codex is disabled (flag-off no-side-effect)', () => {

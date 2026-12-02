@@ -1,12 +1,12 @@
 /**
- * PRI-1309 characterization — OpenClaw native after_tool_call identity through
- * the REAL adapter + shared production trajectory writer.
+ * PRI-1329 contract — OpenClaw native after_tool_call identity through the
+ * REAL adapter + shared production trajectory writer.
  *
- * These tests intentionally pin CURRENT behavior, not the desired end state:
- * OpenClaw native events can carry `runId` and `toolCallId`, while the shared
- * normalized context currently drops both. Durable row counts are therefore
- * measurements of the writer's content/enrichment identity behavior only;
- * unless explicitly stated they are not evidence about physical tool-call count.
+ * OpenClaw native events can carry `runId` and `toolCallId`. The adapter must
+ * preserve their distinct meanings: `runId` becomes turn identity, while the
+ * physical event `toolCallId` becomes durable `tool_calls.tool_use_id`. The
+ * legacy ctx surface is not an identity fallback; absent native evidence stays
+ * absent rather than being synthesized.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,6 +39,7 @@ interface ToolCallRow {
   readonly params_json: string;
   readonly result_preview: string | null;
   readonly tool_use_id: string | null;
+  readonly turn_id: string | null;
   readonly project_dir: string | null;
   readonly host_kind: string | null;
 }
@@ -102,6 +103,7 @@ function nativeAfterToolCall(input: {
   readonly runId?: string;
   readonly command?: string;
   readonly result?: unknown;
+  readonly durationMs?: number;
 }): PluginHookAfterToolCallEvent {
   return {
     toolName: 'exec',
@@ -109,7 +111,7 @@ function nativeAfterToolCall(input: {
     result: input.result ?? { exitCode: 0, stdout: 'verification ok' },
     sessionId: input.sessionId,
     agentId: 'main',
-    durationMs: 12,
+    durationMs: input.durationMs ?? 12,
     ...(input.runId !== undefined ? { runId: input.runId } : {}),
     ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
   };
@@ -119,7 +121,7 @@ function readToolCallRows(workspaceDir: string): ToolCallRow[] {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
   try {
     return db.prepare(`
-      SELECT id, session_id, tool_name, outcome, params_json, result_preview, tool_use_id, project_dir, host_kind
+      SELECT id, session_id, tool_name, outcome, params_json, result_preview, tool_use_id, turn_id, project_dir, host_kind
       FROM tool_calls
       ORDER BY id
     `).all() as ToolCallRow[];
@@ -169,8 +171,8 @@ afterEach(() => {
   }
 });
 
-describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', () => {
-  it('A: direct normalized-event capture — the native runId forwards as turnId (toolCallId/runId stay absent from context) and tool_use_id persists NULL', async () => {
+describe('PRI-1329 OpenClaw shared after_tool_call native identity contract', () => {
+  it('A: direct normalized-event capture — event toolCallId forwards as toolCallId, runId as turnId, and neither role is crossed', async () => {
     const workspaceDir = createWorkspace();
     const harness = createObservedRuntime(workspaceDir);
     const sessionId = 'oc-identity-session-a';
@@ -211,13 +213,13 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
       contextTokenBudget: 128_000,
       contextWindowSource: 'model',
     });
-    // Negative control for synthetic identity: neither native id is copied or
-    // reinterpreted as another lineage field on the shared normalized event.
-    expect(normalized.context.toolCallId).toBeUndefined();
-    // PD Phase 1.5 (review round 2): turnId IS the forwarded host runId —
-    // the shared writer persists it as tool_calls.turn_id for the exact
-    // Turn→ToolCall join. runId itself is still not copied as a context field.
+    // The formal native event surface wins over the distinct legacy ctx value;
+    // the two identity roles never cross-populate each other.
+    expect(normalized.context.toolCallId).toBe('call-native-a');
+    expect(normalized.context.toolCallId).not.toBe('ctx-native-a');
+    expect(normalized.context.toolCallId).not.toBe('run-native-a');
     expect(normalized.context.turnId).toBe('run-native-a');
+    expect(normalized.context.turnId).not.toBe('call-native-a');
     expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
 
     expect(harness.sharedResults).toHaveLength(1);
@@ -234,7 +236,8 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
       session_id: sessionId,
       tool_name: 'exec',
       outcome: 'success',
-      tool_use_id: null,
+      tool_use_id: 'call-native-a',
+      turn_id: 'run-native-a',
       host_kind: 'openclaw',
       project_dir: path.resolve(workspaceDir),
     });
@@ -243,7 +246,7 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expect(preview.eventId).toBe(metadata.eventId);
   });
 
-  it('B: distinct native toolCallIds yield two rows through indirect enrichment identity; SQLite row count is INCONCLUSIVE about physical calls', async () => {
+  it('B: distinct native toolCallIds are distinct physical calls even when session and runId match', async () => {
     const workspaceDir = createWorkspace();
     const harness = createObservedRuntime(workspaceDir);
     const sessionId = 'oc-identity-session-distinct';
@@ -263,21 +266,18 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expectAdapterResultExposesNoIdentityMetadata(firstAdapterResult);
     expectAdapterResultExposesNoIdentityMetadata(secondAdapterResult);
     expect(harness.normalizedEvents).toHaveLength(2);
+    expect(harness.normalizedEvents.map((normalized) => normalized.context.toolCallId)).toEqual(['call-native-distinct-1', 'call-native-distinct-2']);
     for (const normalized of harness.normalizedEvents) {
-      expect(normalized.context.toolCallId).toBeUndefined();
-      // Review round 2: turnId = the forwarded host runId (both dispatches
-      // carry run-native-distinct).
       expect(normalized.context.turnId).toBe('run-native-distinct');
+      expect(normalized.context.turnId).not.toBe(normalized.context.toolCallId);
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
     expect(duplicateStatuses(harness.sharedResults)).toEqual([false, false]);
 
     const rows = readToolCallRows(workspaceDir);
-    // Measurement only: two rows happened to be written for this two-dispatch
-    // fixture. Because tool_use_id is NULL on both, the rows cannot prove that
-    // two physical host calls occurred rather than redelivery/enrichment noise.
     expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.tool_use_id)).toEqual([null, null]);
+    expect(rows.map((row) => row.tool_use_id)).toEqual(['call-native-distinct-1', 'call-native-distinct-2']);
+    expect(rows.map((row) => row.turn_id)).toEqual(['run-native-distinct', 'run-native-distinct']);
     expect(rows.map((row) => row.host_kind)).toEqual(['openclaw', 'openclaw']);
     expect(rows[0]?.params_json).toBe(rows[1]?.params_json);
     expect(rows[0]?.result_preview).not.toBe(rows[1]?.result_preview);
@@ -286,30 +286,26 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     expect(firstPreview.eventId).not.toBe(secondPreview.eventId);
   });
 
-  it('B-control: without a native toolCallId an exact repeat collapses to one row; row count is not physical-call evidence', async () => {
+  it('B-control: without native event ids, unsupported ctx identity is not a fallback and exact content remains a duplicate', async () => {
     const workspaceDir = createWorkspace();
     const harness = createObservedRuntime(workspaceDir);
     const sessionId = 'oc-identity-session-no-native-id';
-    const context = nativeContext(workspaceDir, sessionId);
-    const repeated = nativeAfterToolCall({
-      sessionId,
-      runId: 'run-native-no-call-id',
-    });
+    const context = {
+      ...nativeContext(workspaceDir, sessionId),
+      toolCallId: 'ctx-not-a-supported-fallback',
+      runId: 'ctx-run-not-a-supported-fallback',
+    };
+    const repeated = nativeAfterToolCall({ sessionId });
 
     const firstAdapterResult = await harness.adapter.dispatchAfterToolCall(repeated, context);
-    const secondAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall({
-      sessionId,
-      runId: 'run-native-no-call-id',
-    }), context);
+    const secondAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall({ sessionId }), context);
 
     expectAdapterResultExposesNoIdentityMetadata(firstAdapterResult);
     expectAdapterResultExposesNoIdentityMetadata(secondAdapterResult);
     expect(harness.normalizedEvents).toHaveLength(2);
     for (const normalized of harness.normalizedEvents) {
       expect(normalized.context.toolCallId).toBeUndefined();
-      // Review round 2: turnId = the forwarded host runId (both dispatches
-      // carry run-native-no-call-id).
-      expect(normalized.context.turnId).toBe('run-native-no-call-id');
+      expect(normalized.context.turnId).toBeUndefined();
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
     expect(duplicateStatuses(harness.sharedResults)).toEqual([false, true]);
@@ -319,10 +315,32 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     // whether the input represented one redelivery or two physical calls.
     expect(rows).toHaveLength(1);
     expect(rows[0]?.tool_use_id).toBeNull();
+    expect(rows[0]?.turn_id).toBeNull();
     expect(rows[0]?.host_kind).toBe('openclaw');
   });
 
-  it('C: same native toolCallId folds identical content but changed content splits — enrichment/content identity is not true host identity', async () => {
+  it('B-alias: legacy event toolUseId is only a fallback and formal toolCallId wins', async () => {
+    const workspaceDir = createWorkspace();
+    const harness = createObservedRuntime(workspaceDir);
+    const longAliasOnly = `tooluse-alias-only-${'x'.repeat(600)}`;
+
+    await harness.adapter.dispatchAfterToolCall({
+      ...nativeAfterToolCall({ sessionId: 'oc-identity-session-alias-only', runId: 'run-alias-only' }),
+      toolUseId: longAliasOnly,
+    }, nativeContext(workspaceDir, 'oc-identity-session-alias-only'));
+    await harness.adapter.dispatchAfterToolCall({
+      ...nativeAfterToolCall({ sessionId: 'oc-identity-session-alias-both', runId: 'run-alias-both', toolCallId: 'call-formal-wins' }),
+      toolUseId: 'tooluse-alias-loses',
+    }, nativeContext(workspaceDir, 'oc-identity-session-alias-both'));
+
+    expect(harness.normalizedEvents.map((normalized) => normalized.context.toolCallId)).toEqual([longAliasOnly, 'call-formal-wins']);
+    const rows = readToolCallRows(workspaceDir);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.tool_use_id)).toEqual([longAliasOnly, 'call-formal-wins']);
+    expect(rows.map((row) => row.turn_id)).toEqual(['run-alias-only', 'run-alias-both']);
+  });
+
+  it('C: same native toolCallId is idempotent for exact redelivery and fail-visible without overwrite for conflicting content', async () => {
     const workspaceDir = createWorkspace();
     const harness = createObservedRuntime(workspaceDir);
     const sessionId = 'oc-identity-session-redelivery';
@@ -334,34 +352,50 @@ describe('PRI-1309 OpenClaw shared after_tool_call identity characterization', (
     } as const;
 
     const firstAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall(identity), context);
+    const originalRowId = readToolCallRows(workspaceDir)[0]?.id;
+    expect(typeof originalRowId).toBe('number');
     const redeliveryAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall(identity), context);
     const changedAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall({
       ...identity,
       result: { exitCode: 0, stdout: 'changed output for the same native id' },
     }), context);
+    const durationChangedAdapterResult = await harness.adapter.dispatchAfterToolCall(nativeAfterToolCall({
+      ...identity,
+      durationMs: 13,
+    }), context);
 
     expectAdapterResultExposesNoIdentityMetadata(firstAdapterResult);
     expectAdapterResultExposesNoIdentityMetadata(redeliveryAdapterResult);
     expectAdapterResultExposesNoIdentityMetadata(changedAdapterResult);
-    expect(duplicateStatuses(harness.sharedResults)).toEqual([false, true, false]);
+    expectAdapterResultExposesNoIdentityMetadata(durationChangedAdapterResult);
+    expect(firstAdapterResult.warnings).toEqual([]);
+    expect(redeliveryAdapterResult.warnings).toEqual([]);
+    expect(changedAdapterResult.warnings).toEqual(['tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved']);
+    expect(durationChangedAdapterResult.warnings).toEqual(['tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved']);
+    expect(duplicateStatuses(harness.sharedResults)).toEqual([false, true, true, true]);
+    expect(metadataOf(harness.sharedResults[0]).identityConflict).toBeUndefined();
+    expect(metadataOf(harness.sharedResults[1]).identityConflict).toBeUndefined();
+    expect(metadataOf(harness.sharedResults[2]).identityConflict).toBe(true);
+    expect(metadataOf(harness.sharedResults[3]).identityConflict).toBe(true);
+
     const rows = readToolCallRows(workspaceDir);
-    expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.tool_use_id)).toEqual([null, null]);
-    expect(rows.map((row) => row.host_kind)).toEqual(['openclaw', 'openclaw']);
-    expect(rows[0]?.result_preview).not.toBe(rows[1]?.result_preview);
-    const firstPreview = parseResultPreview(rows[0]?.result_preview ?? null);
-    const changedPreview = parseResultPreview(rows[1]?.result_preview ?? null);
-    // Measured nuance: although both dispatches supply the same native id to
-    // the enrichment provider, the shared writer's derived eventId still
-    // changes with the result content. The persisted preview is therefore
-    // content/enrichment identity, not stable physical host-call identity.
-    expect(firstPreview.eventId).not.toBe(changedPreview.eventId);
-    expect(firstPreview.result).not.toEqual(changedPreview.result);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.id).toBe(originalRowId);
+    expect(rows[0]).toMatchObject({
+      session_id: sessionId,
+      tool_use_id: 'call-native-redelivery',
+      turn_id: 'run-native-redelivery',
+      host_kind: 'openclaw',
+    });
+    const persistedPreviewText = rows[0]?.result_preview ?? '';
+    expect(persistedPreviewText).toContain('verification ok');
+    expect(persistedPreviewText).not.toContain('changed output for the same native id');
+    const persistedPreview = parseResultPreview(rows[0]?.result_preview ?? null);
+    expect(persistedPreview.eventId).toBe(metadataOf(harness.sharedResults[0]).eventId);
     for (const normalized of harness.normalizedEvents) {
-      expect(normalized.context.toolCallId).toBeUndefined();
-      // Review round 2: turnId = the forwarded host runId (all three
-      // dispatches carry run-native-redelivery).
+      expect(normalized.context.toolCallId).toBe('call-native-redelivery');
       expect(normalized.context.turnId).toBe('run-native-redelivery');
+      expect(normalized.context.turnId).not.toBe(normalized.context.toolCallId);
       expect(Reflect.get(normalized.context, 'runId')).toBeUndefined();
     }
   });

@@ -29,6 +29,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -67,6 +68,36 @@ import {
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3'); // same resolution as the helpers fixture
+
+function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Record<string, unknown> = {}) {
+  const facts: Record<string, string | null> = {
+    hostKind: 'openclaw', hostVersion: 'openclaw-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: `sha256:${'a'.repeat(64)}`,
+    modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}`,
+  };
+  const input = {
+    session_id: 'sess-healthy', capture_kind: 'after_tool_call', captured_at: T0,
+    capture_schema_version: 'pd-environment-snapshot.v1', ...overrides,
+  } as Record<string, unknown>;
+  const payloadInput = (overrides.payload as Record<string, unknown> | undefined) ?? facts;
+  const payloadJson = JSON.stringify(payloadInput);
+  const digest = overrides.payload_sha256 ?? createHash('sha256').update(payloadJson, 'utf8').digest('hex');
+  const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+  try {
+    db.prepare(`INSERT INTO environment_snapshots (session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      input.session_id, input.capture_kind, payloadInput.hostKind ?? null, payloadInput.hostVersion ?? null,
+      payloadInput.runtimeVersion ?? null, payloadInput.agentConfigDigest ?? null, payloadInput.modelConfigDigest ?? null,
+      payloadInput.repoCommit ?? null, payloadInput.workspaceStateDigest ?? null, payloadInput.featureFlagsDigest ?? null,
+      input.capture_schema_version, input.captured_at, payloadJson, digest,
+    );
+    db.prepare("UPDATE tool_calls SET host_kind = ?, turn_id = 'turn-env-capture', tool_use_id = 'call-env-capture', created_at = ? WHERE session_id = ? AND tool_name = 'tool-1'")
+      .run('openclaw', input.captured_at, input.session_id);
+  } finally { db.close(); }
+  const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.components.trajectoryDb.sha256 = sha256File(path.join(world.snapshotDir, 'trajectory.db'));
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+}
 
 // ---------------------------------------------------------------------------
 // Data-integrity checks (TECH §5.2 table rows → CONTRACT §2.4 codes)
@@ -389,6 +420,64 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
     expect(codesOf(out, 'S01')).toEqual(['ENVIRONMENT_UNAVAILABLE']);
     expect(out.report.perSample[0].pathReadiness.BEHAVIOR_BRANCH).toBe('BLOCKED');
     expect(out.report.perSample[0].completeness).toBe('INCOMPLETE'); // prefix UNKNOWN is a completeness blocker (r6)
+  });
+
+  it('forward environment evidence: a digest-valid matching capture makes BEHAVIOR_BRANCH READY', () => {
+    const world = buildHealthyWorld('env-ready');
+    insertEnvironmentSnapshot(world);
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    if (run.status !== 0) console.error(`probe stderr: ${run.stderr}`);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(out.report.perSample[0].pathReadiness.BEHAVIOR_BRANCH).toBe('READY');
+    expect(out.report.perSample[0].pathBlockers.BEHAVIOR_BRANCH).toEqual([]);
+    expect(codesOf(out, 'S01')).not.toContain('ENVIRONMENT_UNAVAILABLE');
+  });
+
+  it.each([
+    ['incomplete', { payload: { hostKind: 'openclaw', hostVersion: null, runtimeVersion: null, agentConfigDigest: null, modelConfigDigest: null, repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: null } }],
+    ['missing-model-digest', { payload: { hostKind: 'openclaw', hostVersion: null, runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent', modelConfigDigest: null, repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: 'sha256:flags' } }],
+    ['malformed-fact-digest', { payload: { hostKind: 'openclaw', hostVersion: 'openclaw-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent', modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}` } }],
+    ['digest-mismatch', { payload_sha256: '0'.repeat(64) }],
+    ['host-mismatch', { payload: { hostKind: 'codex', hostVersion: 'codex-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: `sha256:${'a'.repeat(64)}`, modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}` } }],
+    ['capture-after-pain', { captured_at: '2026-09-01T10:06:00.000Z' }],
+  ])('forward environment evidence: %s is NOT_EVALUATED rather than complete', (_name, overrides) => {
+    const world = buildHealthyWorld(`env-${_name}`);
+    insertEnvironmentSnapshot(world, overrides as Record<string, unknown>);
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(out.report.perSample[0].pathReadiness.BEHAVIOR_BRANCH).toBe('NOT_EVALUATED');
+    expect(out.report.perSample[0].pathBlockers.BEHAVIOR_BRANCH).toEqual(['ENVIRONMENT_UNAVAILABLE']);
+    expect(codesOf(out, 'S01')).toContain('ENVIRONMENT_UNAVAILABLE');
+  });
+
+  it('forward environment evidence: a non-string payload fact type fails closed', () => {
+    const world = buildHealthyWorld('env-invalid-type');
+    insertEnvironmentSnapshot(world, { payload: { hostKind: 'openclaw', hostVersion: null, runtimeVersion: 22, agentConfigDigest: null, modelConfigDigest: null, repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: null } });
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('environment_snapshot_invalid_type');
+  });
+
+  it('forward environment evidence: withdrawn authorization still blocks BEHAVIOR_BRANCH', () => {
+    const world = buildHealthyWorld('env-auth-withdrawn');
+    insertEnvironmentSnapshot(world);
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const authFile = writeJson(world.root, 'auth.json', {
+      S01: { ...fullGrant('S01'), status: 'withdrawn' },
+    });
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', authFile, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(out.report.perSample[0].authorizationStatus).toBe('withdrawn');
+    expect(codesOf(out, 'S01')).toContain('AUTHORIZATION_UNVERIFIED');
+    expect(out.report.perSample[0].pathReadiness.BEHAVIOR_BRANCH).toBe('BLOCKED');
+    expect(out.report.perSample[0].pathBlockers.BEHAVIOR_BRANCH).toContain('AUTHORIZATION_UNVERIFIED');
   });
 
   it('structured evidenceRefs that do not resolve → REFERENCE_UNAVAILABLE (3 kinds); non-structural refs are not guessed', () => {
