@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 const root = process.cwd();
 const args = process.argv.slice(2);
 const hasJsonFlag = args.includes('--json');
+const allowIncompleteControlledEvidence = args.includes('--allow-incomplete-controlled-evidence');
 function optionValue(name, fallback) {
   const index = args.indexOf(name);
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
@@ -198,8 +199,10 @@ function finish() {
   const outputChecks = checks.map((check) => check.status === 'FAIL'
     ? { ...check, nextAction: 'Do not use the expansion plan as evidence; correct the artifact or input mismatch, then rerun this read-only verifier.' }
     : check);
+  const incompleteControlledEvidence = verificationCompleteness !== 'COMPLETE_CONTROLLED_EVIDENCE_AVAILABLE';
+  const ok = failed.length === 0 && (!incompleteControlledEvidence || allowIncompleteControlledEvidence);
   const result = {
-    ok: failed.length === 0,
+    ok,
     schema: 'pd-r4-t7b-dataset-expansion-plan-verification.v1',
     plan: path.relative(root, planPath),
     markdown: path.relative(root, markdownPath),
@@ -209,6 +212,8 @@ function finish() {
     failCount: failed.length,
     skipCount: skipped.length,
     verificationCompleteness,
+    incompleteControlledEvidence,
+    incompleteControlledEvidenceAllowed: allowIncompleteControlledEvidence,
     checks: outputChecks,
   };
   if (hasJsonFlag) {
@@ -220,7 +225,7 @@ function finish() {
     }
     process.stdout.write(`${result.ok ? 'PASS' : 'FAIL'} verify-r4-t7b-dataset-expansion-plan (${result.passCount} pass, ${result.failCount} fail, ${result.skipCount} skip)\n`);
   }
-  process.exitCode = failed.length === 0 ? 0 : 1;
+  process.exitCode = ok ? 0 : 1;
 }
 
 record('plan_schema_and_status', plan.schema === 'pd-r4-t7b-dataset-expansion-plan.v1' && plan.status === 'PREPARATION_COMPLETE_T7B_NOT_STARTED', {
@@ -275,9 +280,14 @@ record('controlled_input_json_parse', invalidControlledInputs.length === 0 ? (co
   ...(invalidControlledInputs.length ? { error: `invalid controlled JSON: ${invalidControlledInputs.join(',')}` } : {}),
 });
 
-record('historical_row_count', rows.length === 106 && auditRows.length === 106, { detail: `plan=${rows.length}, audit=${auditRows.length}` });
-record('pain_event_id_unique', new Set(rows.map((row) => row.painEventId)).size === rows.length && new Set(auditRows.map((row) => row.painEventId)).size === auditRows.length);
-record('canonical_pain_id_unique_in_source_audit', lineage.coreMetrics?.uniqueCanonicalPainIds === 106 && lineage.coreMetrics?.duplicateCanonicalPainIds === 0 && lineage.coreMetrics?.nullCanonicalPainIds === 0);
+const inventoryRows = inventory.pains ?? [];
+record('historical_row_count', rows.length === 106 && auditRows.length === 106 && inventoryRows.length === 106, { detail: `plan=${rows.length}, audit=${auditRows.length}, inventory=${inventoryRows.length}` });
+record('pain_event_id_unique', new Set(rows.map((row) => row.painEventId)).size === rows.length && new Set(auditRows.map((row) => row.painEventId)).size === auditRows.length && new Set(inventoryRows.map((row) => row.painEventId)).size === inventoryRows.length);
+const auditCanonicalIds = auditRows.map((row) => row.canonicalPainId);
+record('canonical_pain_id_unique_in_source_audit', auditCanonicalIds.every(Boolean) && new Set(auditCanonicalIds).size === auditRows.length && lineage.coreMetrics?.uniqueCanonicalPainIds === 106 && lineage.coreMetrics?.duplicateCanonicalPainIds === 0 && lineage.coreMetrics?.nullCanonicalPainIds === 0);
+const inventorySessionCardinalities = Object.values(countBy(inventoryRows, (row) => row.sessionId)).sort((a, b) => a - b);
+const auditGroupCardinalities = Object.values(countBy(auditRows, (row) => row.sessionId)).sort((a, b) => a - b);
+record('inventory_session_group_cardinalities_match_audit', isDeepStrictEqual(inventorySessionCardinalities, auditGroupCardinalities) && inventorySessionCardinalities.length === 32, { detail: `inventoryGroups=${inventorySessionCardinalities.length}` });
 
 const badTraceRows = rows.filter((row) => {
   const audit = auditByPainEventId.get(row.painEventId);
@@ -288,7 +298,14 @@ const badTraceRows = rows.filter((row) => {
     || row.hostKind !== audit.hostKind
     || row.source !== audit.source
     || row.createdAt !== audit.createdAt
-    || row.frozenSampleId !== audit.frozenSampleId;
+    || row.frozenSampleId !== audit.frozenSampleId
+    || row.sessionEvidenceStatus !== audit.sessionEvidence?.status
+    || row.pipelineReplayStatus !== audit.researchPaths?.pipelineReplay?.status
+    || row.diagnosisLinkageStatus !== audit.diagnosisLinkage?.status
+    || !isDeepStrictEqual(row.trajectoryRowsBeforePain, audit.linkage?.trajectoryRowsBeforePain)
+    || row.relevantToolActionsBeforePain !== audit.linkage?.relevantToolActionsBeforePain
+    || row.environmentSnapshotStatus !== ((audit.linkage?.digestValidatedEnvironmentSnapshotsBeforePain ?? 0) > 0 ? 'DIGEST_VALIDATED_PRESENT' : 'ABSENT_IN_HISTORICAL_SNAPSHOT')
+    || !isDeepStrictEqual(row.strictEvidence, audit.strictEvidence);
 });
 record('all_rows_traceable_to_lineage_audit', badTraceRows.length === 0, badTraceRows.length ? { error: `bad trace rows: ${badTraceRows.slice(0, 5).map((row) => row.painEventId).join(',')}` } : {});
 const inventoryByPainEventId = new Map((inventory.pains ?? []).map((row) => [row.painEventId, row]));
@@ -336,7 +353,9 @@ const badGroups = groups.filter((group) => {
     || group.strongLineageBeyondFrozenRows !== derived.strongLineageBeyondFrozenRows
     || group.requiresOwnerExpectationReview !== derived.requiresOwnerExpectationReview
     || group.requiresHostNativeCrossCheck !== derived.requiresHostNativeCrossCheck
-    || group.recommendedNextAction !== derived.recommendedNextAction;
+    || group.recommendedNextAction !== derived.recommendedNextAction
+    || !sameCountMap(group.missingEvidenceCounts, countArrayValues(groupRows, 'missingEvidence'))
+    || !sameList(group.frozenSamples, [...new Set(groupRows.map((row) => row.frozenSampleId).filter(Boolean))].sort());
 });
 record('source_group_row_and_classification_consistency', badGroups.length === 0, badGroups.length ? { error: badGroups.slice(0, 5).map((group) => group.sourceGroupId).join(',') } : {});
 record('queue_matches_source_groups', sameCountMap(countBy(queue, (item) => item.sourceGroupId), countBy(groups, (group) => group.sourceGroupId)));
@@ -380,7 +399,7 @@ record('frozen_and_enrichment_group_accounting', derivedFrozenStrongGroupIds.len
 
 const strongGroupIds = new Set(rows.filter((row) => row.classification === 'STRONG_LINEAGE').map((row) => row.sourceGroupId));
 record('strong_lineage_candidate_group_count', strongGroupIds.size === 21 && plan.verifiedBaseline?.strongLineageCandidateGroups === 21, { detail: `derived=${strongGroupIds.size}` });
-record('strict_complete_events_zero', lineage.coreMetrics?.strictCompleteEvents === 0 && plan.verifiedBaseline?.strictCompleteBehaviorDeviationEvents === 0 && rows.every((row) => row.evidenceCompleteness?.strictComplete === false));
+record('strict_complete_events_zero', lineage.coreMetrics?.strictCompleteEvents === 0 && plan.verifiedBaseline?.strictCompleteBehaviorDeviationEvents === 0 && rows.every((row) => row.evidenceCompleteness?.strictComplete === false && row.strictEvidence?.strictCompleteEvent === false));
 record('target_arithmetic', plan.targets?.target50?.requiredAdditionalRealIndependentGroups === 29
   && plan.targets?.target100?.requiredAdditionalRealIndependentGroups === 79
   && plan.routeAHistoricalRepair?.additionalIndependentGroupsBeyondIdentified21Ceiling === 0);

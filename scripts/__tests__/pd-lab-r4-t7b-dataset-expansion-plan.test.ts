@@ -22,8 +22,8 @@ type VerificationResult = {
   checks: Array<{ id: string; status: string; error?: string; nextAction?: string }>;
 };
 
-function runVerifier(planPath = PLAN): { status: number | null; result: VerificationResult } {
-  const run = spawnSync(process.execPath, [CLI, '--json', '--plan', planPath], {
+function runVerifier(planPath = PLAN, extraArgs: string[] = ['--allow-incomplete-controlled-evidence']): { status: number | null; result: VerificationResult } {
+  const run = spawnSync(process.execPath, [CLI, '--json', '--plan', planPath, ...extraArgs], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   });
@@ -79,6 +79,18 @@ describe('pd R4/T7b dataset expansion plan verifier', () => {
     }
   });
 
+  it('fails closed by default when controlled evidence is unavailable', () => {
+    const missing = path.join(tmpdir(), 'missing-controlled-pri1328.json');
+    const run = spawnSync(process.execPath, [CLI, '--json', '--plan', PLAN, '--probe', missing, '--authorizations', missing, '--d6', missing], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    const result = JSON.parse(run.stdout) as VerificationResult & { verificationCompleteness?: string };
+    expect(run.status).toBe(1);
+    expect(result.ok).toBe(false);
+    expect(result.verificationCompleteness).toBe('INCOMPLETE_CONTROLLED_INPUTS_UNAVAILABLE');
+  });
+
   it('fails closed if a row is incorrectly marked as R4/T7b authorized', () => {
     const mutated = writeMutatedPlan((plan) => {
       plan.historicalCandidateClassification.candidateRows[0].r4T7bExpansionAuthorizationStatus = 'GRANTED';
@@ -121,6 +133,17 @@ describe('pd R4/T7b dataset expansion plan verifier', () => {
     const { status, result } = runVerifier(mutated);
     expect(status).toBe(1);
     expect(result.checks.find((check) => check.id === 'sentinel_rows_have_no_actionable_supplementability')?.status).toBe('FAIL');
+  });
+
+  it('fails closed if strict evidence is inflated without changing the summary flag', () => {
+    const mutated = writeMutatedPlan((plan) => {
+      const row = plan.historicalCandidateClassification.candidateRows.find((entry: any) => entry.painEventId === 102);
+      row.strictEvidence.strictCompleteEvent = true;
+      row.strictEvidence.digestValidatedEnvironmentEvidence = true;
+    });
+    const { status, result } = runVerifier(mutated);
+    expect(status).toBe(1);
+    expect(result.checks.find((check) => check.id === 'all_rows_traceable_to_lineage_audit')?.status).toBe('FAIL');
   });
 
   it('fails closed if a frozen sample id is remapped to the wrong pain row', () => {
