@@ -6,6 +6,8 @@ import { createPITaskDiagnosticJson, RuntimeStateManager } from '@principles/cor
 import { handleRuntimeInternalizationRunOnce } from '../../src/commands/runtime-internalization-run-once.js';
 
 const workspaceDirs: string[] = [];
+const DREAMER_TASK_ID = 'scribe-integration-dreamer';
+const DREAMER_ARTIFACT_ID = 'pi-art-scribe-integration-dreamer';
 const PHILOSOPHER_TASK_ID = 'scribe-integration-philosopher';
 const SCRIBE_TASK_ID = 'scribe-integration-task';
 const PHILOSOPHER_ARTIFACT_ID = 'pi-art-scribe-integration-source';
@@ -28,13 +30,37 @@ async function seedScribeTask(workspaceDir: string): Promise<void> {
         inputArtifactRefs,
         outputArtifactRefs: [],
       });
+    // PR #2865 P1-2: the Scribe fails closed unless the dreamer the philosopher
+    // names is readable and its task row places it in the lawful chain
+    // (dreamer → philosopher → scribe). A succeeded philosopher always carries
+    // `sourceDreamerArtifactId` (its validator requires it), so the seed models
+    // the real chain: a dreamer task (no diagnostic stage — legitimately
+    // absent) and its artifact.
+    await stateManager.createTask({
+      taskId: DREAMER_TASK_ID,
+      taskKind: 'dreamer',
+      status: 'succeeded',
+      attemptCount: 1,
+      maxAttempts: 3,
+      diagnosticJson: diagnosticJson([], []),
+    });
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId: DREAMER_ARTIFACT_ID,
+      artifactKind: 'principle',
+      sourceTaskId: DREAMER_TASK_ID,
+      lineageArtifactIds: [],
+      validationStatus: 'validated',
+      contentJson: JSON.stringify({ valid: true, taskId: DREAMER_TASK_ID, candidates: [], contextRefs: [] }),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
     await stateManager.createTask({
       taskId: PHILOSOPHER_TASK_ID,
       taskKind: 'philosopher',
       status: 'pending',
       attemptCount: 0,
       maxAttempts: 3,
-      diagnosticJson: diagnosticJson([], []),
+      diagnosticJson: diagnosticJson([DREAMER_TASK_ID], []),
     });
     // SPEC §5.3: the terminal write carries the fence + runId of this acquisition.
     const seedOwner = 'seed';
@@ -51,10 +77,11 @@ async function seedScribeTask(workspaceDir: string): Promise<void> {
       artifactId: PHILOSOPHER_ARTIFACT_ID,
       artifactKind: 'principle',
       sourceTaskId: PHILOSOPHER_TASK_ID,
-      lineageArtifactIds: [],
+      lineageArtifactIds: [DREAMER_ARTIFACT_ID],
       validationStatus: 'validated',
       contentJson: JSON.stringify({
         taskId: PHILOSOPHER_TASK_ID,
+        sourceDreamerArtifactId: DREAMER_ARTIFACT_ID,
         thesis: 'Verify the source behavior before making a change.',
         principleCandidate: {
           title: 'Verify before changing',

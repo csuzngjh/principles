@@ -38,8 +38,14 @@ import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { assembleIntentContractV2 } from './intent-contract.js';
 import { hydratePITaskRecord, isFreshForNextAttempt, parseLastValidatorErrors, parseSeedSourcePainId, type LastValidatorErrors } from './pitask-metadata.js';
 import { ScribePromptBuilder } from './scribe-prompt-builder.js';
-import { resolveFormationContext, stripStrategicIntentFromFormationContext } from './formation-context.js';
+import {
+  FORMATION_DIAGNOSIS_TASK_KINDS,
+  resolveDiagnosisDependency,
+  resolveFormationContext,
+  stripStrategicIntentFromFormationContext,
+} from './formation-context.js';
 import type { FormationContext, FormationTaskView } from './formation-context.js';
+import type { PIArtifactRecord } from './pi-artifact.js';
 import { collectUpstreamNormalisedText } from './artificer-intent-preflight.js';
 import { reconcileLineageEcho } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
@@ -107,14 +113,53 @@ interface ScribeContext {
   /**
    * Step 3 (Exp-2): full unbounded set of upstream evidence sourceRefs for
    * model-boundary authorization re-verification before calling the LLM.
+   * EMPTY when `evidenceAuthorizationUnverifiable` is set — the run must not
+   * proceed on a narrowed ref list.
    */
   readonly evidenceSourceRefs: readonly string[];
   /**
-   * Non-null when an expected upstream diagnosis or dreamer artifact could not
-   * be loaded/parsed to build the full unbounded sourceRef set — invokeRuntime
-   * fails closed instead of running on a truncated/narrowed ref list.
+   * P1-2: a stage the task topology requires could not be verified (missing,
+   * purged, corrupt, or the chain cannot be walked). invokeRuntime fails
+   * closed instead of running on a truncated / narrowed source set.
    */
-  readonly evidenceAuthorizationUnverifiableReason?: string;
+  readonly evidenceAuthorizationUnverifiable?: ScribeEvidenceAuthorizationUnverifiable;
+}
+
+/**
+ * P1-2: why the Scribe's upstream evidence could not be verified. Ids and
+ * causes only — never evidence text (it may be logged / surfaced).
+ */
+interface ScribeEvidenceAuthorizationUnverifiable {
+  readonly stage:
+    | 'philosopher_artifact'
+    | 'dreamer_artifact'
+    | 'dreamer_task'
+    | 'diagnostic_stage'
+    | 'diagnosis_artifact'
+    | 'formation_context';
+  /** The artifact or task the cause refers to (`<taskKind>:<taskId>` for a stage). */
+  readonly refId: string;
+  readonly cause: string;
+  readonly nextAction: string;
+}
+
+interface ScribeUpstreamEvidence {
+  readonly evidenceSourceRefs: string[];
+  readonly evidenceAuthorizationUnverifiable?: ScribeEvidenceAuthorizationUnverifiable;
+}
+
+const SCRIBE_UPSTREAM_REPAIR_NEXT_ACTION =
+  'Repair or re-run the named upstream stage, then retry the Scribe task; no model input was produced from unverified evidence.';
+
+/** rc-1/rc-2: an artifact body counts as read only when it is a non-null, non-array JSON object. */
+function readUntrustedArtifactObject(contentJson: string): object | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(contentJson);
+  } catch {
+    return undefined;
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
 }
 
 /**
@@ -396,45 +441,14 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
             : []),
         ];
 
-        // Step 3 (Exp-2): collect full unbounded diagnosis + dreamer evidence
-        // sourceRefs before any budget cap drops entries, so invokeRuntime can
-        // re-verify consent against every sourceRef that contributed. Fail
-        // closed if an expected diagnosis artifact cannot be re-read/parsed.
-        const rawDiagArtifactId = resolvedFormationContext?.provenance.sourceDiagnosisArtifactId ?? null;
-        let parsedRawDiagnosis: unknown;
-        let parsedRawDreamer: unknown;
-        let evidenceAuthorizationUnverifiableReason: string | undefined;
-        if (rawDiagArtifactId !== null) {
-          try {
-            const rawDiag = await this.artifactStore.getArtifactById(rawDiagArtifactId);
-            if (!rawDiag) {
-              evidenceAuthorizationUnverifiableReason = `diagnosis artifact ${rawDiagArtifactId} could not be re-read for authorization verification`;
-            } else {
-              parsedRawDiagnosis = JSON.parse(rawDiag.contentJson);
-            }
-          } catch {
-            evidenceAuthorizationUnverifiableReason = `diagnosis artifact ${rawDiagArtifactId} failed to load or parse for authorization verification`;
-          }
-        }
-        if (evidenceAuthorizationUnverifiableReason === undefined && sourceDreamerArtifactId !== undefined && resolvedFormationContext !== undefined) {
-          try {
-            const rawDreamer = await this.artifactStore.getArtifactById(sourceDreamerArtifactId);
-            if (!rawDreamer) {
-              evidenceAuthorizationUnverifiableReason = `dreamer artifact ${sourceDreamerArtifactId} could not be re-read for authorization verification`;
-            } else {
-              parsedRawDreamer = JSON.parse(rawDreamer.contentJson);
-            }
-          } catch {
-            evidenceAuthorizationUnverifiableReason = `dreamer artifact ${sourceDreamerArtifactId} failed to load or parse for authorization verification`;
-          }
-        }
-        const evidenceSourceRefs = collectArtifactEvidenceSourceRefs({
-          diagnosisContent: parsedRawDiagnosis,
-          dreamerContent: parsedRawDreamer,
-          extraRefs: [
-            ...(resolvedFormationContext?.sourceDiagnosis?.evidence.map((entry) => entry.sourceRef) ?? []),
-            ...(resolvedFormationContext?.dreamerContextRefs ?? []),
-          ],
+        // Step 3 (Exp-2) / P1-2: the upstream-evidence expectation is derived
+        // from the task topology — never from what the formation resolver
+        // happened to project — and every RAW upstream artifact is re-read so
+        // the authorization gate sees the complete, untruncated sourceRef set.
+        const upstreamEvidence = await this.collectVerifiedUpstreamEvidence({
+          philosopherArtifactId: firstArtifact.artifactId,
+          sourceDreamerArtifactId,
+          formationContext: resolvedFormationContext,
         });
 
         // PRI-1047 修复 A: 携带新鲜的上一轮 validator 拒绝（镜像
@@ -449,9 +463,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
           philosopherTaskId: depId,
           channel: piTask?.channel ?? null,
           strategicAnchoring: this.isIntentAnchoringEnabled(),
-          evidenceSourceRefs,
-          ...(evidenceAuthorizationUnverifiableReason !== undefined
-            ? { evidenceAuthorizationUnverifiableReason }
+          evidenceSourceRefs: upstreamEvidence.evidenceSourceRefs,
+          ...(upstreamEvidence.evidenceAuthorizationUnverifiable !== undefined
+            ? { evidenceAuthorizationUnverifiable: upstreamEvidence.evidenceAuthorizationUnverifiable }
             : {}),
           ...(priorValidatorErrors !== undefined ? { priorValidatorErrors } : {}),
         };
@@ -461,6 +475,146 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     }
 
     throw new PDRuntimeError('input_invalid', 'Philosopher dependency artifact not found');
+  }
+
+  /**
+   * P1-2 (PR #2865 remediation): establish the upstream-evidence expectation
+   * of the Scribe model boundary and collect the COMPLETE evidence sourceRef
+   * set of the RAW upstream artifacts.
+   *
+   * The lawful formation chain is `diagnosis? → dreamer → philosopher →
+   * scribe`: the dreamer the philosopher names always exists (a required,
+   * validated philosopher-output field), while a diagnostic stage is optional
+   * and can only appear in the dreamer task's dependency set. Hence:
+   *
+   *   A. no diagnostic stage among the dreamer's dependencies → the diagnosis
+   *      is legitimately absent; the run degrades exactly as before;
+   *   B. a stage the topology requires cannot be read (missing, purged,
+   *      corrupt), or the chain cannot be walked at all → the context is
+   *      marked unverifiable and invokeRuntime fails closed. B is never
+   *      converted into A.
+   *
+   * Nothing here decides authorization — `assertArtifactEvidenceAuthorized`
+   * remains the one gate, fed with every sourceRef BEFORE any budget cap can
+   * drop entries. The returned reasons carry ids and causes only, never
+   * evidence text.
+   */
+  private async collectVerifiedUpstreamEvidence(params: {
+    readonly philosopherArtifactId: string;
+    readonly sourceDreamerArtifactId: string | undefined;
+    readonly formationContext: FormationContext | undefined;
+  }): Promise<ScribeUpstreamEvidence> {
+    const { formationContext } = params;
+    const unverifiable = (
+      detail: Omit<ScribeEvidenceAuthorizationUnverifiable, 'nextAction'>,
+    ): ScribeUpstreamEvidence => ({
+      evidenceSourceRefs: [],
+      evidenceAuthorizationUnverifiable: { ...detail, nextAction: SCRIBE_UPSTREAM_REPAIR_NEXT_ACTION },
+    });
+
+    // 1. The dreamer the philosopher names — the only way the Scribe locates
+    //    the formation evidence. A succeeded philosopher always carries it.
+    if (params.sourceDreamerArtifactId === undefined) {
+      return unverifiable({
+        stage: 'philosopher_artifact',
+        refId: params.philosopherArtifactId,
+        cause: 'carries no sourceDreamerArtifactId, so the dreamer evidence cannot be located',
+      });
+    }
+    const { sourceDreamerArtifactId } = params;
+    let dreamerArtifact: PIArtifactRecord | null | undefined;
+    try {
+      dreamerArtifact = await this.artifactStore.getArtifactById(sourceDreamerArtifactId);
+    } catch (error) {
+      return unverifiable({
+        stage: 'dreamer_artifact',
+        refId: sourceDreamerArtifactId,
+        cause: `could not be read (${error instanceof Error ? error.message : String(error)})`,
+      });
+    }
+    if (!dreamerArtifact) {
+      return unverifiable({ stage: 'dreamer_artifact', refId: sourceDreamerArtifactId, cause: 'is missing or purged' });
+    }
+    const parsedRawDreamer = readUntrustedArtifactObject(dreamerArtifact.contentJson);
+    if (parsedRawDreamer === undefined) {
+      return unverifiable({ stage: 'dreamer_artifact', refId: sourceDreamerArtifactId, cause: 'is not a readable JSON object' });
+    }
+
+    // 2. The diagnosis expectation comes from the dreamer TASK's dependency
+    //    set — the only place a diagnostic stage may lawfully appear.
+    const dreamerTask = await this.lookupFormationTask(dreamerArtifact.sourceTaskId);
+    if (dreamerTask === null) {
+      return unverifiable({
+        stage: 'dreamer_task',
+        refId: dreamerArtifact.sourceTaskId,
+        cause: 'is not resolvable, so whether a diagnostic stage belongs to this chain cannot be established',
+      });
+    }
+    const diagnosisDep = await resolveDiagnosisDependency(dreamerTask, (id) => this.lookupFormationTask(id));
+    if (diagnosisDep === null) {
+      const unfinishedDiagnosticStage = (await Promise.all(
+        dreamerTask.dependencyTaskIds.map(async (id) => ({ id, task: await this.lookupFormationTask(id) })),
+      )).find((entry): entry is { id: string; task: FormationTaskView } =>
+        entry.task !== null && (FORMATION_DIAGNOSIS_TASK_KINDS as readonly string[]).includes(entry.task.taskKind));
+      if (unfinishedDiagnosticStage !== undefined) {
+        // The stage IS part of this chain but never produced a verified
+        // result: the evidence the dreamer consumed cannot be verified.
+        return unverifiable({
+          stage: 'diagnostic_stage',
+          refId: `${unfinishedDiagnosticStage.task.taskKind}:${unfinishedDiagnosticStage.id}`,
+          cause: `is ${unfinishedDiagnosticStage.task.status}, so its evidence cannot be verified`,
+        });
+      }
+      if (formationContext === undefined) {
+        return unverifiable({
+          stage: 'formation_context',
+          refId: sourceDreamerArtifactId,
+          cause: 'could not be resolved although the dreamer artifact is readable',
+        });
+      }
+      // A: legitimately absent — degrade exactly as before.
+      return {
+        evidenceSourceRefs: collectArtifactEvidenceSourceRefs({
+          dreamerContent: parsedRawDreamer,
+          extraRefs: [...formationContext.dreamerContextRefs],
+        }),
+      };
+    }
+
+    // 3. A succeeded diagnostic stage exists → its artifact is REQUIRED.
+    const [diagnosisArtifact] = await this.artifactStore.listBySourceTaskId(diagnosisDep.taskId);
+    if (!diagnosisArtifact) {
+      return unverifiable({
+        stage: 'diagnosis_artifact',
+        refId: `${diagnosisDep.taskKind}:${diagnosisDep.taskId}`,
+        cause: 'is missing or purged',
+      });
+    }
+    const parsedRawDiagnosis = readUntrustedArtifactObject(diagnosisArtifact.contentJson);
+    if (parsedRawDiagnosis === undefined) {
+      return unverifiable({
+        stage: 'diagnosis_artifact',
+        refId: diagnosisArtifact.artifactId,
+        cause: `(${diagnosisDep.taskKind}) is not a readable JSON object`,
+      });
+    }
+    if (formationContext === undefined) {
+      return unverifiable({
+        stage: 'formation_context',
+        refId: sourceDreamerArtifactId,
+        cause: 'could not be resolved although the dreamer and diagnosis artifacts are readable',
+      });
+    }
+    return {
+      evidenceSourceRefs: collectArtifactEvidenceSourceRefs({
+        diagnosisContent: parsedRawDiagnosis,
+        dreamerContent: parsedRawDreamer,
+        extraRefs: [
+          ...formationContext.sourceDiagnosis?.evidence.map((entry) => entry.sourceRef) ?? [],
+          ...formationContext.dreamerContextRefs,
+        ],
+      }),
+    };
   }
 
   /**
@@ -566,10 +720,21 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
   }
 
   async invokeRuntime(taskId: string, context: ScribeContext): Promise<RunHandle> {
-    if (context.evidenceAuthorizationUnverifiableReason !== undefined) {
+    const unverifiable = context.evidenceAuthorizationUnverifiable;
+    if (unverifiable !== undefined) {
+      // P1-2: fail closed. A stage the topology requires could not be
+      // verified, so the sourceRef set is incomplete and the authorization
+      // gate below could only pass by not seeing the missing material.
       throw new PDRuntimeError(
         'input_invalid',
-        `source_authorization_unverifiable: ${context.evidenceAuthorizationUnverifiableReason}; Scribe model input for task ${taskId} is blocked.`,
+        `source_authorization_unverifiable: ${unverifiable.stage} '${unverifiable.refId}' ${unverifiable.cause}; Scribe model input for task ${taskId} is blocked. nextAction: ${unverifiable.nextAction}`,
+        {
+          code: 'source_authorization_unverifiable',
+          stage: unverifiable.stage,
+          refId: unverifiable.refId,
+          cause: unverifiable.cause,
+          nextAction: unverifiable.nextAction,
+        },
       );
     }
 
