@@ -1,5 +1,20 @@
 # create-principles-disciple
 
+## 1.158.0
+
+### Minor Changes
+
+- 7f84ede: Pipeline convergence connection fixes (SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Steps 1–3):
+  
+  - Focus Dreamer exploration on the seeded candidate's persisted `sourceRecommendation` with observable degradation when absent.
+  - Surface read-only shadow association suggestions (`diagnostician-association-shadow.ts`, `authorizesGeneration: false`) in PD Console rule-binding review without automatic writes.
+  - Wire model-boundary source-material authorization re-verification (`assertArtifactEvidenceAuthorized`) into Dreamer, Philosopher, and Scribe runners and extend `formation-context.ts` + collection layer with deterministic `decisionBoundaryAt` / `visible_at_decision_time` / `post_hoc_owner_clarification` separation.
+  - Review remediation (PRI-1332): the Scribe fails closed — no model call — when a required upstream artifact (the dreamer the philosopher names, or the diagnosis of a succeeded diagnostic stage) is missing, purged or corrupt; the decision boundary is derived only from authenticated host-trajectory sources (never the diagnostician's own run records); only a credibly Owner-authored correction is a post-hoc Owner clarification; evidence time is never guessed from an identifier and stays unknown without a server-recorded classification.
+
+### Patch Changes
+
+- 573e368: Split the PD Console runtime validators (`src/ui/utils/validators.ts`, 5,394 lines) into one module per business domain under `src/ui/utils/validators/`, behind a thin re-export barrel. Pure structural change: every validator moved verbatim, no validation rule changed, and consumers keep importing from `utils/validators.js`.
+
 ## 1.157.9
 
 ### Patch Changes

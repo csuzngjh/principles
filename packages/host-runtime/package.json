@@ -1,6 +1,6 @@
 {
   "name": "@principles/host-runtime",
-  "version": "4.9.4",
+  "version": "4.10.0",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
   "main": "./dist/index.js",
@@ -39,7 +39,7 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
-    "@principles/core": "^8.6.0",
+    "@principles/core": "^8.7.0",
     "@principles/install-layout": "^0.12.0",
     "better-sqlite3": "^13.0.3",
     "js-yaml": "^5.4.3"
