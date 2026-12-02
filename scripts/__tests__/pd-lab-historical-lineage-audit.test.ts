@@ -34,7 +34,7 @@ function createStateDb(file: string, version: string) {
       task_id TEXT PRIMARY KEY, task_kind TEXT NOT NULL, status TEXT NOT NULL,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_owner TEXT, lease_expires_at TEXT,
       attempt_count INTEGER NOT NULL, max_attempts INTEGER NOT NULL, last_error TEXT,
-      input_ref TEXT, result_ref TEXT, diagnostic_json TEXT
+      input_ref TEXT, result_ref TEXT, diagnostic_json TEXT, lease_generation INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE runs(
       run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_kind TEXT, execution_status TEXT NOT NULL,
@@ -268,6 +268,8 @@ describe('pd-lab historical lineage audit CLI', () => {
     expect(cliGroup.independent).toBe(false);
     expect(audit.toolAttribution.statusCounts.unavailable_schema_no_turn_id).toBe(1);
     expect(audit.strictCompleteEventComponents.strictCompleteEvents).toBe(0);
+    expect(audit.painRowValidation.valid).toBe(2);
+    expect(audit.painRowValidation.problemCounts.invalid_reason_type).toBeUndefined();
     expect(audit.integrity.immutability.status).toBe('unchanged');
   });
 
@@ -311,6 +313,9 @@ describe('pd-lab historical lineage audit CLI', () => {
       candidate_independent_source_groups: 1,
       frozen_sample_source_groups: 1,
     });
+    expect(audit.independence.sourceGroups.ids.original_source_groups).toHaveLength(2);
+    expect(audit.independence.sourceGroups.ids.verified_independent_source_groups).toHaveLength(1);
+    expect(audit.independence.sourceGroups.ids.candidate_independent_source_groups).toEqual(audit.independence.sourceGroups.ids.frozen_sample_source_groups);
   });
 
   it('accepts direct snapshot-child input and resolves snapshot-report.json from the parent root', () => {
@@ -382,22 +387,56 @@ describe('pd-lab historical lineage audit CLI', () => {
     unlinkSync(path.join(missingBlobSnapshot, 'blob-manifest.json'));
     const missingBlob = runCli(['--snapshot', missingBlobSnapshot, '--out', path.join(missingBlobRoot, 'out')]);
     expect(JSON.parse(missingBlob.stderr).reason).toBe('snapshot_blob_manifest_missing');
+
+    const unsafeRefRoot = makeRoot();
+    const unsafeRefSnapshot = makeSnapshot(unsafeRefRoot, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
+    const unsafeBlobManifestPath = path.join(unsafeRefSnapshot, 'blob-manifest.json');
+    const unsafeBlobManifest = JSON.parse(readFileSync(unsafeBlobManifestPath, 'utf8'));
+    unsafeBlobManifest.files[0].ref = '../escape';
+    writeFileSync(unsafeBlobManifestPath, JSON.stringify(unsafeBlobManifest));
+    const unsafeSnapshotManifestPath = path.join(unsafeRefSnapshot, 'snapshot-manifest.json');
+    const unsafeSnapshotManifest = JSON.parse(readFileSync(unsafeSnapshotManifestPath, 'utf8'));
+    unsafeSnapshotManifest.components.blobStore.manifestSha256 = sha256(readFileSync(unsafeBlobManifestPath));
+    writeFileSync(unsafeSnapshotManifestPath, JSON.stringify(unsafeSnapshotManifest));
+    const unsafeRef = runCli(['--snapshot', unsafeRefSnapshot, '--out', path.join(unsafeRefRoot, 'out')]);
+    expect(JSON.parse(unsafeRef.stderr).reason).toBe('blob_manifest_invalid_structure');
   });
 
-  it('fails closed when corroborating snapshot-report database digests do not match the bytes', () => {
+  it('exposes snapshot-report database digest mismatch as non-authoritative corroboration failure', () => {
     const root = makeRoot();
     const snapshot = makeSnapshot(root, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
     const reportPath = path.join(root, 'snapshot-report.json');
     const report = JSON.parse(readFileSync(reportPath, 'utf8'));
     report.snapshots.state.sha256 = '0'.repeat(64);
     writeFileSync(reportPath, JSON.stringify(report));
-    const result = runCli(['--snapshot', snapshot, '--out', path.join(root, 'out')]);
-    expect(result.status).toBe(1);
-    expect(JSON.parse(result.stderr).reason).toBe('input_snapshot_digest_mismatch');
-    expect(existsSync(path.join(root, 'out'))).toBe(false);
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out]));
+    const audit = readAudit(out);
+    expect(audit.snapshotAdmission).toMatchObject({ formality: 'FORMAL', status: 'ADMITTED', mode: 'FULL_FIDELITY' });
+    expect(audit.snapshotConsistency.digestFindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ component: 'state', status: 'DIGEST_MISMATCH' }),
+      { component: 'trajectory', status: 'DIGEST_MATCH' },
+    ]));
+    expect(audit.snapshotConsistency.corroboration.status).toBe('NOT_CORROBORATED');
+    expect(audit.snapshotConsistency.corroboration.problems).toContain('digest_binding_mismatch');
   });
 
-  it('fails closed on ambiguous layout and on snapshot-report missing from the parent root', () => {
+  it('keeps the manifest authoritative when snapshot-report consistency disagrees', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
+    const reportPath = path.join(root, 'snapshot-report.json');
+    const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+    report.consistency.status = 'PARTIAL_CONSISTENCY';
+    writeFileSync(reportPath, JSON.stringify(report));
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out]));
+    const audit = readAudit(out);
+    expect(audit.snapshotAdmission).toMatchObject({ formality: 'FORMAL', status: 'ADMITTED', consistencyStatus: 'CONSISTENT_WITHIN_WINDOW' });
+    expect(audit.snapshotConsistency.corroboration.status).toBe('NOT_CORROBORATED');
+    expect(audit.snapshotConsistency.corroboration.problems).toContain('consistency_declaration_mismatch');
+  });
+
+  it('fails closed on ambiguous layout while treating a missing snapshot-report as unavailable corroboration', () => {
     const root = makeRoot();
     const snapshot = makeSnapshot(root);
     writeFileSync(path.join(root, 'state.db'), readFileSync(path.join(snapshot, 'state.db')));
@@ -406,13 +445,15 @@ describe('pd-lab historical lineage audit CLI', () => {
     expect(JSON.parse(ambiguous.stderr).reason).toBe('snapshot_layout_ambiguous');
 
     const root2 = makeRoot();
-    const snapshot2 = makeSnapshot(root2);
-    const missingReportRoot = makeRoot();
-    mkdirSync(path.join(missingReportRoot, 'snapshot'), { recursive: true });
-    writeFileSync(path.join(missingReportRoot, 'snapshot', 'state.db'), readFileSync(path.join(snapshot2, 'state.db')));
-    writeFileSync(path.join(missingReportRoot, 'snapshot', 'trajectory.db'), readFileSync(path.join(snapshot2, 'trajectory.db')));
-    const missing = runCli(['--snapshot', path.join(missingReportRoot, 'snapshot'), '--out', path.join(missingReportRoot, 'out')]);
-    expect(JSON.parse(missing.stderr).reason).toBe('snapshot_report_missing');
+    const snapshot2 = makeSnapshot(root2, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
+    unlinkSync(path.join(root2, 'snapshot-report.json'));
+    const out2 = path.join(root2, 'out');
+    parseStdout(runCli(['--snapshot', snapshot2, '--out', out2]));
+    const audit = readAudit(out2);
+    expect(audit.snapshotAdmission).toMatchObject({ formality: 'FORMAL', status: 'ADMITTED', mode: 'FULL_FIDELITY' });
+    expect(audit.snapshotConsistency.corroboration).toMatchObject({ status: 'NOT_CORROBORATED', availability: 'UNAVAILABLE' });
+    expect(audit.snapshotConsistency.corroboration.problems).toContain('snapshot_report_missing');
+    expect(audit.evidenceAvailability.snapshotReport.status).toBe('UNAVAILABLE_OPTIONAL_EVIDENCE');
   });
 
   it('validates exact writer lineage contracts instead of accepting a diagnostician-shaped row', () => {
@@ -433,6 +474,21 @@ describe('pd-lab historical lineage audit CLI', () => {
     expect(diagnosisRow.status).toBe('lineage_mismatch');
   });
 
+  it('treats pain_events.runtime_task_id as corroboration rather than the lineage invariant', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root);
+    const trajectory = new Database(path.join(snapshot, 'trajectory.db'));
+    trajectory.prepare("UPDATE pain_events SET runtime_task_id = 'foreign-runtime-task' WHERE canonical_pain_id = 'cp1'").run();
+    trajectory.close();
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out, '--allow-legacy-baseline', 'state=003,trajectory=2']));
+    const audit = readAudit(out);
+    const cp1 = audit.perPain.find((row: any) => row.canonicalPainId === 'cp1');
+    expect(cp1.diagnosisLinkage.status).toBe('matched');
+    expect(cp1.diagnosisLinkage.runtimeBacklinkStatus).toBe('conflicts_with_persisted_diagnosis_rows');
+    expect(audit.diagnosisLinkage.painDiagnosisToPain.items.find((row: any) => row.painId === 'cp1').status).toBe('matched');
+  });
+
   it('pain_diagnoses strong chain distinguishes incomplete evidence, true mismatches, and missing anchors', () => {
     const root = makeRoot();
     const snapshot = makeSnapshot(root);
@@ -442,6 +498,7 @@ describe('pd-lab historical lineage audit CLI', () => {
       insertTask.run(taskId, kind, 'succeeded', '2026-11-01T10:03:00.000Z', '2026-11-01T10:03:01.000Z', null, null, 1, 3, null, inputRef, null, JSON.stringify(diagnostic));
     };
     addTask('task-null-input', 'diagnostician', null, { sourcePainId: 'cp-null-input', evidence: [] });
+    addTask('task-incomplete-payload', 'diagnostician', 'cp-incomplete-payload', null);
     addTask('task-source-conflict', 'diagnostician', 'cp-source-conflict', { sourcePainId: 'cp-other', evidence: [] });
     addTask('task-wrong-kind', 'worker', 'cp-wrong-kind', { sourcePainId: 'cp-wrong-kind', evidence: [] });
     const insertDiagnosis = state.prepare('INSERT INTO pain_diagnoses VALUES (?,?,?,?,?,?,?,?,?,?)');
@@ -449,6 +506,7 @@ describe('pd-lab historical lineage audit CLI', () => {
       insertDiagnosis.run(`${taskId}::diag-chain`, painId, taskId, 'diag-chain', 'Design', 'redacted root cause', JSON.stringify([{ sourceRef: 'pain:1', note: 'redacted' }]), 0.8, null, '2026-11-01T10:03:02.000Z');
     };
     addDiagnosis('cp-null-input', 'task-null-input');
+    addDiagnosis('cp-incomplete-payload', 'task-incomplete-payload');
     addDiagnosis('cp-source-conflict', 'task-source-conflict');
     addDiagnosis('cp-wrong-kind', 'task-wrong-kind');
     addDiagnosis('cp-missing-task', 'missing-task');
@@ -456,7 +514,7 @@ describe('pd-lab historical lineage audit CLI', () => {
     state.close();
     const trajectory = new Database(path.join(snapshot, 'trajectory.db'));
     const insertPain = trajectory.prepare('INSERT INTO pain_events(session_id,source,score,reason,severity,origin,confidence,text,canonical_pain_id,runtime_task_id,host_kind,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    for (const canonical of ['cp-null-input', 'cp-source-conflict', 'cp-wrong-kind', 'cp-missing-task']) {
+    for (const canonical of ['cp-null-input', 'cp-incomplete-payload', 'cp-source-conflict', 'cp-wrong-kind', 'cp-missing-task']) {
       insertPain.run('cli', 'manual', 50, 'redacted', 'moderate', 'user_explicit', 1, 'SECRET-CHAIN', canonical, null, null, '2026-11-01T10:03:00.000Z');
     }
     trajectory.close();
@@ -466,6 +524,7 @@ describe('pd-lab historical lineage audit CLI', () => {
     const byPain = new Map<string, any>(audit.diagnosisLinkage.painDiagnosisToPain.items.map((row: any) => [row.painId, row]));
     expect(byPain.get('cp-null-input').status).toBe('incomplete_lineage_evidence');
     expect(byPain.get('cp-null-input').status).not.toBe('lineage_mismatch');
+    expect(byPain.get('cp-incomplete-payload').status).toBe('incomplete_lineage_evidence');
     expect(byPain.get('cp-source-conflict')).toMatchObject({ status: 'lineage_mismatch', mismatchFields: ['diagnostic_json.sourcePainId'] });
     expect(byPain.get('cp-wrong-kind').status).toBe('invalid_task_kind');
     expect(byPain.get('cp-missing-task').status).toBe('missing_task_anchor');
@@ -481,6 +540,7 @@ describe('pd-lab historical lineage audit CLI', () => {
     const insertPain = trajectory.prepare('INSERT INTO pain_events(session_id,source,score,reason,severity,origin,confidence,text,canonical_pain_id,runtime_task_id,host_kind,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     insertPain.run('unknown', 'manual', 50, 'redacted', 'moderate', 'user_explicit', 1, 'SECRET-UNKNOWN', 'cp-unknown', null, null, '2026-11-01T10:03:00.000Z');
     insertPain.run('missing-session', 'manual', 50, 'redacted', 'moderate', 'user_explicit', 1, 'SECRET-MISSING', 'cp-missing-session', null, null, '2026-11-01T10:03:00.000Z');
+    insertPain.run('', 'manual', 50, 'redacted', 'moderate', 'user_explicit', 1, 'SECRET-EMPTY-SESSION', 'cp-empty-session', null, null, '2026-11-01T10:03:00.000Z');
     insertPain.run('s-real', 'manual', 50, 'redacted', 'moderate', 'user_explicit', 1, 'SECRET-SAME-INSTANT', 'cp-same-instant', null, 'openclaw', '2026-11-01T09:59:00.000Z');
     trajectory.close();
     const out = path.join(root, 'out');
@@ -489,12 +549,28 @@ describe('pd-lab historical lineage audit CLI', () => {
     const byId = new Map<string, any>(audit.perPain.map((row: any) => [row.canonicalPainId, row]));
     expect(byId.get('cp-unknown').sessionEvidence).toMatchObject({ status: 'INVALID_SESSION', reason: 'sentinel_session_id' });
     expect(byId.get('cp-missing-session').sessionEvidence).toMatchObject({ status: 'MISSING_SESSION', reason: 'missing_session_row' });
+    expect(byId.get('cp-empty-session').sessionEvidence).toMatchObject({ status: 'INVALID_SESSION', reason: 'missing_or_malformed_session_id' });
     expect(byId.get('cp-same-instant').sessionEvidence.status).toBe('UNBOUND_SESSION');
     expect(byId.get('cp-same-instant').sessionEvidence.reason).toBe('ordering_unproven_same_instant_only');
     expect(audit.independence.sessions.count).toBe(1);
-    expect(audit.coreMetrics.invalidSessionPainRows).toBe(2);
+    expect(audit.coreMetrics.invalidSessionPainRows).toBe(3);
     expect(audit.coreMetrics.missingSessionPainRows).toBe(1);
     expect(audit.coreMetrics.unboundSessionPainRows).toBe(1);
+  });
+
+  it('does not count trajectory rows before the session start as independent session evidence', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root);
+    const trajectory = new Database(path.join(snapshot, 'trajectory.db'));
+    trajectory.prepare("UPDATE sessions SET started_at = '2026-11-01T09:59:45.000Z' WHERE session_id = 's-real'").run();
+    trajectory.close();
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out, '--allow-legacy-baseline', 'state=003,trajectory=2']));
+    const audit = readAudit(out);
+    const cp1 = audit.perPain.find((row: any) => row.canonicalPainId === 'cp1');
+    expect(cp1.sessionEvidence.status).toBe('UNBOUND_SESSION');
+    expect(cp1.strictEvidence.verifiedRealSession).toBe(false);
+    expect(audit.independence.sessions.count).toBe(0);
   });
 
   it('does not inherit probe readiness on a legacy snapshot that cannot digest-bind the admission report', () => {
@@ -553,6 +629,25 @@ describe('pd-lab historical lineage audit CLI', () => {
       expect(audit.strictCompleteEventComponents.counts.recoverableConversationContent).toBe(0);
       expect(audit.strictCompleteEventComponents.strictCompleteEvents).toBe(0);
     }
+  });
+
+  it('does not verify a blob when the manifest byte count disagrees with the file bytes', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
+    const blobManifestPath = path.join(snapshot, 'blob-manifest.json');
+    const blobManifest = JSON.parse(readFileSync(blobManifestPath, 'utf8'));
+    blobManifest.files[0].bytes += 1;
+    writeFileSync(blobManifestPath, JSON.stringify(blobManifest));
+    const snapshotManifestPath = path.join(snapshot, 'snapshot-manifest.json');
+    const snapshotManifest = JSON.parse(readFileSync(snapshotManifestPath, 'utf8'));
+    snapshotManifest.components.blobStore.manifestSha256 = sha256(readFileSync(blobManifestPath));
+    writeFileSync(snapshotManifestPath, JSON.stringify(snapshotManifest));
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out]));
+    const audit = readAudit(out);
+    expect(audit.blobCoverage.statusCounts.BLOB_REFERENCE_UNVERIFIED).toBe(1);
+    expect(audit.blobCoverage.payloadFailures).toEqual([expect.objectContaining({ status: 'BLOB_REFERENCE_UNVERIFIED', failureKind: 'byte_count_mismatch' })]);
+    expect(audit.blobCoverage.verifiedManifestEntries).toBe(0);
   });
 
   it('marks blob references unavailable in a formal DB_ONLY snapshot instead of counting them as verified zeros', () => {
@@ -676,6 +771,40 @@ describe('pd-lab historical lineage audit CLI', () => {
     for (const secret of ['SECRET-PAIN-BODY', 'SECRET-PAIN-BODY-2', 'SECRET-USER-LONG-BODY', 'SECRET-ASSISTANT-BODY', 'SECRET-CLI-USER', 'SECRET-PARAMS', 'SECRET-RESULT']) {
       expect(serialized).not.toContain(secret);
     }
+  });
+
+  it('separates trajectory-context candidates from conservative strong-lineage candidates', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root, { formal: true, stateVersion: '004', trajectoryVersion: 3 });
+    const trajectory = new Database(path.join(snapshot, 'trajectory.db'));
+    trajectory.prepare('INSERT INTO pain_events(session_id,source,score,reason,severity,origin,confidence,text,canonical_pain_id,runtime_task_id,host_kind,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('s-real', 'automatic_detector', 70, 'redacted pain', 'severe', 'system_infer', 0.8, 'SECRET-NO-LINEAGE', 'cp-no-lineage', null, 'openclaw', '2026-11-01T10:02:30.000Z');
+    trajectory.close();
+    const manifestPath = path.join(snapshot, 'snapshot-manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.components.trajectoryDb.sha256 = sha256(readFileSync(path.join(snapshot, 'trajectory.db')));
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const out = path.join(root, 'out');
+    parseStdout(runCli(['--snapshot', snapshot, '--out', out]));
+    const audit = readAudit(out);
+    const row = audit.perPain.find((item: any) => item.canonicalPainId === 'cp-no-lineage');
+    expect(row.researchPaths.pipelineReplay.status).toBe('trajectory_context_candidate');
+    expect(row.diagnosisLinkage.status).toBe('missing_pain_diagnosis_row');
+    expect(audit.coreMetrics.pipelineReplayTrajectoryContextCandidatesTotal).toBe(2);
+    expect(audit.coreMetrics.pipelineReplayStrongLineageCandidatesTotal).toBe(1);
+    expect(audit.coreMetrics.totalIndependentResearchCases).toBe(1);
+  });
+
+  it('fails closed for a non-empty WAL sidecar instead of consuming unbound bytes', () => {
+    const root = makeRoot();
+    const snapshot = makeSnapshot(root);
+    writeFileSync(path.join(snapshot, 'trajectory.db-wal'), Buffer.from('unbound wal bytes'));
+    const result = runCli(['--snapshot', snapshot, '--out', path.join(root, 'out'), '--allow-legacy-baseline', 'state=003,trajectory=2']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    const failure = JSON.parse(result.stderr);
+    expect(failure.reason).toBe('snapshot_wal_unbound');
+    expect(existsSync(path.join(root, 'out'))).toBe(false);
   });
 
   it('write-once output refuses a second run at the same output directory', () => {

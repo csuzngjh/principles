@@ -101,24 +101,38 @@ function resolveSnapshotLayout(input) {
   if (!directPair && !childPair) fail('snapshot_layout_invalid', { input: inputPath, detail: 'expected a root containing snapshot/state.db and snapshot/trajectory.db, or direct input of that snapshot child' });
   if (childPair) {
     const reportPath = path.join(inputPath, 'snapshot-report.json');
-    if (!existsSync(reportPath)) fail('snapshot_report_missing', { input: inputPath, expectedPath: reportPath });
-    return { inputPath, inputKind: 'root', rootDir: inputPath, snapshotDir: childDir, reportPath };
+    return { inputPath, inputKind: 'root', rootDir: inputPath, snapshotDir: childDir, reportPath: existsSync(reportPath) ? reportPath : null, misplacedReportPath: null };
   }
   const rootDir = path.dirname(inputPath);
   const reportPath = path.join(rootDir, 'snapshot-report.json');
-  if (existsSync(reportPath) && existsSync(path.join(inputPath, 'snapshot-report.json'))) fail('snapshot_layout_ambiguous', { input: inputPath, detail: 'snapshot-report.json exists both in parent root and snapshot child' });
-  if (!existsSync(reportPath)) fail('snapshot_report_missing', { input: inputPath, expectedPath: reportPath, detail: 'snapshot-report.json is resolved from the parent root, not inside the snapshot child' });
-  return { inputPath, inputKind: 'snapshot-child', rootDir, snapshotDir: inputPath, reportPath };
+  const childReportPath = path.join(inputPath, 'snapshot-report.json');
+  if (existsSync(reportPath) && existsSync(childReportPath)) fail('snapshot_layout_ambiguous', { input: inputPath, detail: 'snapshot-report.json exists both in parent root and snapshot child' });
+  return { inputPath, inputKind: 'snapshot-child', rootDir, snapshotDir: inputPath, reportPath: existsSync(reportPath) ? reportPath : null, misplacedReportPath: !existsSync(reportPath) && existsSync(childReportPath) ? childReportPath : null };
 }
 
 function validateSnapshotReport(file, inputHashes) {
-  const report = readJsonInput('snapshot-report', file);
+  if (file === null) {
+    return { raw: null, file: null, takenAt: null, consistencyStatus: null, bindingFindings: [], availability: 'UNAVAILABLE', problems: ['snapshot_report_missing'] };
+  }
+  let report = null;
+  const problems = [];
+  try {
+    report = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    problems.push('invalid_json');
+  }
+  if (problems.length === 0 && !isObject(report)) problems.push('top_level_not_object');
+  if (problems.length > 0) {
+    return { raw: null, file, takenAt: null, consistencyStatus: null, bindingFindings: [], availability: 'INVALID', problems };
+  }
   const takenAt = report.takenAt ?? report.capturedAt ?? report.finishedAt ?? null;
-  if (!nonEmpty(takenAt) || ms(takenAt) === null) fail('snapshot_report_invalid_structure', { file, detail: 'missing or unparseable takenAt/capturedAt/finishedAt' });
+  if (!nonEmpty(takenAt) || ms(takenAt) === null) problems.push('missing_or_unparseable_taken_at');
   let consistencyStatus = null;
   if (isObject(report.consistency) && typeof report.consistency.status === 'string') {
-    if (!CONSISTENCY_STATES.has(report.consistency.status)) fail('snapshot_report_invalid_structure', { file, declared: report.consistency.status });
-    consistencyStatus = report.consistency.status;
+    if (CONSISTENCY_STATES.has(report.consistency.status)) consistencyStatus = report.consistency.status;
+    else problems.push('invalid_consistency_status');
+  } else {
+    problems.push('consistency_missing');
   }
   const bindingFindings = [];
   if (isObject(report.snapshots)) {
@@ -127,9 +141,9 @@ function validateSnapshotReport(file, inputHashes) {
       if (declared === undefined) {
         bindingFindings.push({ component: key, status: 'UNDECLARED' });
       } else if (typeof declared !== 'string' || !SHA256_RE.test(declared)) {
-        fail('snapshot_report_invalid_structure', { file, detail: `snapshots.${key}.sha256 must be lowercase hex when present` });
+        bindingFindings.push({ component: key, status: 'MALFORMED_DIGEST' });
       } else if (declared !== inputHashes[hashKey]) {
-        fail('input_snapshot_digest_mismatch', { mismatches: [{ input: 'snapshotReport', component: key, declared, actual: inputHashes[hashKey] }] });
+        bindingFindings.push({ component: key, status: 'DIGEST_MISMATCH', declared, actual: inputHashes[hashKey] });
       } else {
         bindingFindings.push({ component: key, status: 'DIGEST_MATCH' });
       }
@@ -137,7 +151,8 @@ function validateSnapshotReport(file, inputHashes) {
   } else {
     bindingFindings.push({ component: 'state', status: 'UNDECLARED' }, { component: 'trajectory', status: 'UNDECLARED' });
   }
-  return { raw: report, file, takenAt, consistencyStatus, bindingFindings };
+  if (bindingFindings.some((row) => row.status !== 'DIGEST_MATCH')) problems.push('digest_binding_unverified');
+  return { raw: report, file, takenAt: problems.includes('missing_or_unparseable_taken_at') ? null : takenAt, consistencyStatus, bindingFindings, availability: problems.length ? 'INVALID' : 'AVAILABLE', problems };
 }
 
 function verifyDbComponent(snapshotDir, file, label, component, expectedName) {
@@ -177,10 +192,10 @@ function loadBlobManifest(file) {
   for (const [index, entry] of parsed.files.entries()) {
     if (!isObject(entry) || !nonEmpty(entry.ref) || typeof entry.sha256 !== 'string' || !SHA256_RE.test(entry.sha256)) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}] must carry ref and lowercase sha256` });
     if (!BLOB_REF_RE.test(entry.ref)) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}].ref must match ${BLOB_REF_RE}` });
-    if (entry.bytes !== undefined && (!Number.isInteger(entry.bytes) || entry.bytes < 0)) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}].bytes must be a non-negative integer when present` });
-    if (entry.path !== undefined && entry.path !== `blobs/${entry.ref}`) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}].path must be blobs/<ref> when present` });
+    if (!Number.isInteger(entry.bytes) || entry.bytes < 0) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}].bytes must be a non-negative integer` });
+    if (entry.path !== `blobs/${entry.ref}`) fail('blob_manifest_invalid_structure', { file, detail: `files[${index}].path must be blobs/<ref>` });
     if (byRef.has(entry.ref)) fail('blob_manifest_invalid_structure', { file, detail: 'duplicate blob ref' });
-    byRef.set(entry.ref, { sha256: entry.sha256, bytes: entry.bytes === undefined ? null : entry.bytes, path: entry.path ?? null });
+    byRef.set(entry.ref, { sha256: entry.sha256, bytes: entry.bytes, path: entry.path });
   }
   return { raw: parsed, byRef, file };
 }
@@ -282,6 +297,19 @@ function copyDbForReadonlyOpen(sourcePath, targetDir, baseName) {
   try { if (existsSync(wal) && statSync(wal).isFile() && statSync(wal).size > 0) copyFileSync(wal, `${target}-wal`); }
   catch (error) { fail('snapshot_input_unreadable', { file: wal, cause: String(error?.message ?? error).slice(0, 100) }); }
   return target;
+}
+function inspectDbSidecars(label, dbPath) {
+  const inspect = (suffix) => {
+    const file = `${dbPath}${suffix}`;
+    if (!existsSync(file)) return { file, present: false, sizeBytes: 0, sha256: null };
+    const stat = statSync(file);
+    return { file, present: stat.isFile(), sizeBytes: stat.isFile() ? stat.size : null, sha256: stat.isFile() ? sha256File(file) : null };
+  };
+  return { label, wal: inspect('-wal'), shm: inspect('-shm') };
+}
+function validateNoUnboundWal(sidecars) {
+  const nonzero = sidecars.filter((entry) => entry.wal.present && entry.wal.sizeBytes > 0).map((entry) => ({ db: entry.label, file: entry.wal.file, sizeBytes: entry.wal.sizeBytes, sha256: entry.wal.sha256 }));
+  if (nonzero.length) fail('snapshot_wal_unbound', { detail: 'non-empty WAL sidecars can alter query results but this audit input provides no digest-bound WAL contract; checkpoint or formally bind them before auditing', nonzero });
 }
 
 function validateRequiredDbObjects(state, traj, trajectoryVersion) {
@@ -428,7 +456,7 @@ function painRowProblems(row) {
   if (typeof row.score !== 'number' || !Number.isFinite(row.score)) problems.push('invalid_score');
   if (row.severity !== null && !nonEmpty(row.severity)) problems.push('invalid_severity');
   if (row.severity === null) problems.push('missing_severity');
-  if (typeof row.reason !== 'string') problems.push('invalid_reason_type');
+  if (row.reasonType !== 'text') problems.push('invalid_reason_type');
   if (!(row.confidence === null || (typeof row.confidence === 'number' && row.confidence >= 0 && row.confidence <= 1))) problems.push('invalid_confidence');
   if (row.canonical_pain_id !== null && !nonEmpty(row.canonical_pain_id)) problems.push('invalid_canonical_pain_id_type');
   if (row.runtime_task_id !== null && !nonEmpty(row.runtime_task_id)) problems.push('invalid_runtime_task_id_type');
@@ -469,7 +497,10 @@ function main() {
     const statePath = path.join(layout.snapshotDir, 'state.db');
     const trajectoryPath = path.join(layout.snapshotDir, 'trajectory.db');
     const inputFiles = { snapshotRoot: layout.rootDir, snapshotDir: layout.snapshotDir, snapshotReport: layout.reportPath, stateDb: statePath, trajectoryDb: trajectoryPath };
-    const inputHashes = { stateDbSha256: sha256File(statePath), trajectoryDbSha256: sha256File(trajectoryPath), snapshotReportSha256: sha256File(layout.reportPath) };
+    const inputHashes = { stateDbSha256: sha256File(statePath), trajectoryDbSha256: sha256File(trajectoryPath), snapshotReportSha256: null };
+    const dbSidecars = [inspectDbSidecars('state', statePath), inspectDbSidecars('trajectory', trajectoryPath)];
+    validateNoUnboundWal(dbSidecars);
+    if (layout.reportPath) inputHashes.snapshotReportSha256 = sha256File(layout.reportPath);
     const snapshotReport = validateSnapshotReport(layout.reportPath, inputHashes);
     const snapshotManifest = loadSnapshotManifest(layout.snapshotDir);
     if (snapshotManifest) inputHashes.snapshotManifestSha256 = snapshotManifest.manifestSha256;
@@ -511,8 +542,17 @@ function main() {
     if (admission) validateAdmission(admission, path.resolve(args.admissionReport));
     const mismatches = [...(inventory ? validateOptionalSnapshotHashes('inventory', inventory, inputHashes) : []), ...(dataset ? validateOptionalSnapshotHashes('dataset', dataset, inputHashes) : [])];
     if (mismatches.length) fail('input_snapshot_digest_mismatch', { mismatches });
-    if (snapshotManifest && snapshotReport.consistencyStatus === null) fail('snapshot_report_invalid_structure', { file: snapshotReport.file, detail: 'formal snapshots require snapshot-report consistency.status so report and manifest semantics can be compared' });
-    if (snapshotManifest && snapshotReport.consistencyStatus && snapshotReport.consistencyStatus !== snapshotManifest.consistencyStatus) fail('snapshot_consistency_declaration_mismatch', { snapshotReport: snapshotReport.consistencyStatus, snapshotManifest: snapshotManifest.consistencyStatus });
+    const snapshotReportCorroborationProblems = [...snapshotReport.problems];
+    if (layout.misplacedReportPath) snapshotReportCorroborationProblems.push('misplaced_report_inside_snapshot_child_ignored');
+    if (snapshotManifest && snapshotReport.consistencyStatus === null) snapshotReportCorroborationProblems.push('consistency_not_corroborated');
+    if (snapshotManifest && snapshotReport.consistencyStatus && snapshotReport.consistencyStatus !== snapshotManifest.consistencyStatus) snapshotReportCorroborationProblems.push('consistency_declaration_mismatch');
+    if (snapshotReport.bindingFindings.some((row) => row.status === 'DIGEST_MISMATCH' || row.status === 'MALFORMED_DIGEST')) snapshotReportCorroborationProblems.push('digest_binding_mismatch');
+    const snapshotReportCorroboration = {
+      availability: snapshotReport.availability,
+      status: snapshotReportCorroborationProblems.length === 0 ? 'CORROBORATED' : 'NOT_CORROBORATED',
+      problems: [...new Set(snapshotReportCorroborationProblems)],
+      rule: 'snapshot-report.json is corroborating legacy evidence only; the digest-bound snapshot manifest remains the formal authority',
+    };
     let admissionEvidenceBinding = admission ? 'UNEVALUATED' : 'NOT_PROVIDED';
     if (admission) {
       const admissionDatasetSha = admission.inputDatasetSha256 ?? admission.evidenceRefs?.inputDatasetSha256;
@@ -536,7 +576,7 @@ function main() {
 
     const toolCols = columns(traj, 'tool_calls');
     const envTable = tableExists(traj, 'environment_snapshots');
-    const painRows = traj.prepare('SELECT id, session_id, source, score, severity, origin, confidence, length(text) AS textLength, canonical_pain_id, runtime_task_id, host_kind, created_at FROM pain_events ORDER BY created_at, id').all();
+    const painRows = traj.prepare('SELECT id, session_id, source, score, severity, origin, confidence, length(text) AS textLength, typeof(reason) AS reasonType, length(reason) AS reasonLength, canonical_pain_id, runtime_task_id, host_kind, created_at FROM pain_events ORDER BY created_at, id').all();
     const sessions = new Map(traj.prepare('SELECT session_id, started_at, updated_at FROM sessions').all().map((r) => [r.session_id, r]));
     const users = traj.prepare('SELECT id, session_id, turn_index, created_at, raw_text IS NOT NULL AND length(raw_text) > 0 AS hasRaw, blob_ref FROM user_turns').all();
     const assistants = traj.prepare('SELECT id, session_id, run_id, created_at, raw_text IS NOT NULL AND length(raw_text) > 0 AS hasRaw, blob_ref FROM assistant_turns').all();
@@ -555,7 +595,7 @@ function main() {
     const tasksById = new Map(taskRows.map((task) => [task.task_id, task]));
     const diagnosticianTasks = taskRows.filter((task) => task.task_kind === 'diagnostician');
     const taskValidation = new Map();
-    const validTasksByPain = new Map();
+    const tasksByInputRefPain = new Map();
     let malformedDiagnosticianTaskCount = 0;
     for (const task of diagnosticianTasks) {
       const validation = diagnosticianProblems(task);
@@ -565,8 +605,8 @@ function main() {
       // diagnostician row by that endpoint even when the optional diagnostic
       // payload is incomplete; payload conflicts are validated separately.
       if (validation.inputRef) {
-        if (!validTasksByPain.has(validation.inputRef)) validTasksByPain.set(validation.inputRef, []);
-        validTasksByPain.get(validation.inputRef).push(task);
+        if (!tasksByInputRefPain.has(validation.inputRef)) tasksByInputRefPain.set(validation.inputRef, []);
+        tasksByInputRefPain.get(validation.inputRef).push(task);
       }
     }
     const frozenByOriginalPain = new Map((dataset?.samples ?? []).map((sample) => [sample.originalPainId, sample]));
@@ -590,13 +630,17 @@ function main() {
       const sessionId = pain.session_id ?? '';
       const row = sessions.get(sessionId) ?? null;
       const base = { sessionId, row, verified: false, independent: false };
-      if (!sessionId) return { ...base, status: 'MISSING_SESSION', reason: 'missing_session_id' };
+      if (!sessionId) return { ...base, status: 'INVALID_SESSION', reason: 'missing_or_malformed_session_id' };
       if (sessionId === 'cli' || sessionId === 'unknown') return { ...base, status: 'INVALID_SESSION', reason: 'sentinel_session_id', sentinelId: sessionId };
       if (!row) return { ...base, status: 'MISSING_SESSION', reason: 'missing_session_row' };
-      if (ms(row.started_at) === null) return { ...base, status: 'INVALID_SESSION', reason: 'malformed_session_start' };
-      const strictUserRows = rowsStrictlyBefore(users, sessionId, pain.created_at).length;
-      const strictAssistantRows = rowsStrictlyBefore(assistants, sessionId, pain.created_at).length;
-      const strictToolRows = rowsStrictlyBefore(tools, sessionId, pain.created_at).length;
+      const startedMs = ms(row.started_at);
+      const updatedMs = ms(row.updated_at);
+      if (startedMs === null) return { ...base, status: 'INVALID_SESSION', reason: 'malformed_session_start' };
+      if (updatedMs === null || updatedMs < startedMs) return { ...base, status: 'INVALID_SESSION', reason: 'malformed_session_timestamps' };
+      const withinSessionAndBeforePain = (rows, timeField = 'created_at') => rowsStrictlyBefore(rows, sessionId, pain.created_at, timeField).filter((candidate) => ms(candidate[timeField]) >= startedMs);
+      const strictUserRows = withinSessionAndBeforePain(users).length;
+      const strictAssistantRows = withinSessionAndBeforePain(assistants).length;
+      const strictToolRows = withinSessionAndBeforePain(tools).length;
       const sameInstantRows = rowsSameInstant(users, sessionId, pain.created_at).length
         + rowsSameInstant(assistants, sessionId, pain.created_at).length
         + rowsSameInstant(tools, sessionId, pain.created_at).length;
@@ -616,6 +660,7 @@ function main() {
       environmentSnapshots: Number(trajectoryVersion) >= 3 ? { status: 'AVAILABLE' } : { status: 'UNAVAILABLE_OPTIONAL_EVIDENCE', reason: 'legacy trajectory schema v2 has no environment_snapshots table' },
       blobStore: blobStoreAvailable ? { status: 'AVAILABLE' } : (snapshotManifest?.fidelityMode === 'DB_ONLY' ? { status: 'NOT_EVALUATED', reason: 'DB_ONLY snapshot declares blobStore NOT_CAPTURED; blob-dependent evidence is not evaluated and is never a verified zero' } : { status: 'UNAVAILABLE_OPTIONAL_EVIDENCE', reason: snapshotManifest === null ? 'legacy snapshot has no formal blob manifest' : 'snapshot manifest declares blobStore NOT_CAPTURED' }),
       expectationProbe: { status: expectationAvailability, binding: admissionEvidenceBinding, reason: expectationAvailability === 'AVAILABLE' ? null : (admission ? 'probe report is not digest-bound to this snapshot manifest; probe outcomes are not inherited' : 'both --dataset and a snapshot-bound --admission-report are required for probe-backed expectation readiness') },
+      snapshotReport: { status: snapshotReportCorroboration.status === 'CORROBORATED' ? 'AVAILABLE' : 'UNAVAILABLE_OPTIONAL_EVIDENCE', corroboration: snapshotReportCorroboration.status, reason: snapshotReportCorroboration.status === 'CORROBORATED' ? null : 'snapshot-report.json is corroborating legacy evidence and is unavailable, invalid, or not digest/semantics-bound to this snapshot' },
     };
     const turnContentStatus = (row) => {
       if (row.hasRaw) return INLINE_CONTENT_PRESENT;
@@ -629,7 +674,7 @@ function main() {
       const canonical = pain.canonical_pain_id ?? null;
       const taskId = pain.runtime_task_id ?? null;
       const directTask = taskId ? tasksById.get(taskId) ?? null : null;
-      const reverseTasks = canonical ? validTasksByPain.get(canonical) ?? [] : [];
+      const reverseTasks = canonical ? tasksByInputRefPain.get(canonical) ?? [] : [];
       const diagnosisRecords = canonical ? painDiagnosisRows.filter((row) => row.pain_id === canonical) : [];
       const diagnosisLineageRows = diagnosisRecords.map((row) => ({ row, lineage: painDiagnosisLineageByRowId.get(row.id) }));
       const lineageStatusOf = (status) => diagnosisLineageRows.filter((entry) => entry.lineage?.status === status);
@@ -653,12 +698,15 @@ function main() {
             : 'conflicts_with_persisted_diagnosis_rows';
       painLinkageItems.push({ canonicalPainId: canonical, runtimeTaskId: taskId, status: diagnosisStatus, runtimeBacklinkStatus, painDiagnosisRows: diagnosisRecords.length, matchedPainDiagnosisRows: matchedDiagnoses.length });
 
-      const uBefore = rowsStrictlyBefore(users, pain.session_id, pain.created_at);
-      const aBefore = rowsStrictlyBefore(assistants, pain.session_id, pain.created_at);
-      const tBefore = rowsStrictlyBefore(tools, pain.session_id, pain.created_at);
-      const envBefore = rowsStrictlyBefore(envRows, pain.session_id, pain.created_at, 'captured_at');
-      const validEnvBefore = envBefore.filter((row) => row.contractValid && row.host_kind === pain.host_kind);
       const sess = sessionEvidence(pain);
+      const painMs = ms(pain.created_at);
+      const startMs = sess.row ? ms(sess.row.started_at) : null;
+      const withinSessionWindow = (row, timeField = 'created_at') => startMs !== null && ms(row[timeField]) !== null && ms(row[timeField]) >= startMs;
+      const uBefore = rowsStrictlyBefore(users, pain.session_id, pain.created_at).filter((row) => withinSessionWindow(row));
+      const aBefore = rowsStrictlyBefore(assistants, pain.session_id, pain.created_at).filter((row) => withinSessionWindow(row));
+      const tBefore = rowsStrictlyBefore(tools, pain.session_id, pain.created_at).filter((row) => withinSessionWindow(row));
+      const envBefore = rowsStrictlyBefore(envRows, pain.session_id, pain.created_at, 'captured_at').filter((row) => withinSessionWindow(row, 'captured_at'));
+      const validEnvBefore = envBefore.filter((row) => row.contractValid && row.host_kind === pain.host_kind);
       const contentStatus = turnContentStatus;
       const recoverableUsers = uBefore.filter((row) => [INLINE_CONTENT_PRESENT, BLOB_CONTENT_VERIFIED].includes(contentStatus(row)));
       const recoverableAssistants = aBefore.filter((row) => [INLINE_CONTENT_PRESENT, BLOB_CONTENT_VERIFIED].includes(contentStatus(row)));
@@ -673,8 +721,6 @@ function main() {
       }
       const exactToolsBefore = Number(trajectoryVersion) >= 3 ? relevantToolsBefore.filter((tool) => tool.turn_id && (assistantRunsStrictlyBefore.get(`${tool.session_id}\0${tool.turn_id}`) ?? 0) === 1) : [];
       const exactToolTurnAssociation = Number(trajectoryVersion) >= 3 && sess.verified && exactToolsBefore.length > 0;
-      const painMs = ms(pain.created_at);
-      const startMs = sess.row ? ms(sess.row.started_at) : null;
       const chronologyMalformed = users.some((row) => row.session_id === pain.session_id && ms(row.created_at) === null)
         || assistants.some((row) => row.session_id === pain.session_id && ms(row.created_at) === null)
         || tools.some((row) => row.session_id === pain.session_id && ms(row.created_at) === null)
@@ -687,7 +733,7 @@ function main() {
       let pipelineStatus;
       if (!validHost(pain.host_kind) || !sess.verified || !conversation) pipelineStatus = 'not_recoverable_host_or_trajectory_unavailable';
       else if (!recoverableConversation) pipelineStatus = 'supplementable_source_content_incomplete';
-      else pipelineStatus = 'lineage_candidate';
+      else pipelineStatus = 'trajectory_context_candidate';
       const frozen = canonical ? frozenByOriginalPain.get(canonical) ?? null : null;
       const probeUsable = admissionEvidenceBinding === 'BOUND_TO_SNAPSHOT_MANIFEST';
       const admissionSample = probeUsable && frozen ? admissionByCase.get(frozen.experimentPainId) ?? admissionByCase.get(frozen.originalPainId) ?? null : null;
@@ -761,7 +807,7 @@ function main() {
         },
         researchPaths: {
           pipelineReplay: { status: admissionSample ? (admissionSample.pathReadiness?.PIPELINE_REPLAY === 'READY' ? 'probe_ready' : 'probe_blocked') : pipelineStatus, blockerSummary: blockerSummary(admissionSample?.pathBlockers?.PIPELINE_REPLAY) },
-          expectationLabeling: { status: admissionSample ? (expectationReady ? 'probe_ready' : 'probe_blocked') : (!probeUsable ? (frozen ? 'unavailable_probe_input' : (pipelineStatus === 'lineage_candidate' ? 'supplementable_needs_owner_expectation' : 'not_recoverable_host_or_trajectory_unavailable')) : (frozen ? 'probe_sample_missing' : (pipelineStatus === 'lineage_candidate' ? 'supplementable_needs_owner_expectation' : 'not_recoverable_host_or_trajectory_unavailable'))), blockerSummary: blockerSummary(admissionSample?.pathBlockers?.EXPECTATION_LABELING) },
+          expectationLabeling: { status: admissionSample ? (expectationReady ? 'probe_ready' : 'probe_blocked') : (!probeUsable ? (frozen ? 'unavailable_probe_input' : (pipelineStatus === 'trajectory_context_candidate' ? 'supplementable_needs_owner_expectation' : 'not_recoverable_host_or_trajectory_unavailable')) : (frozen ? 'probe_sample_missing' : (pipelineStatus === 'trajectory_context_candidate' ? 'supplementable_needs_owner_expectation' : 'not_recoverable_host_or_trajectory_unavailable'))), blockerSummary: blockerSummary(admissionSample?.pathBlockers?.EXPECTATION_LABELING) },
           behaviorBranch: { status: admissionSample ? (admissionSample.pathReadiness?.BEHAVIOR_BRANCH === 'READY' ? 'probe_ready' : 'probe_blocked') : (validEnvBefore.length > 0 ? 'lineage_candidate' : 'unrecoverable_environment_unavailable'), blockerSummary: blockerSummary(admissionSample?.pathBlockers?.BEHAVIOR_BRANCH) },
         },
       };
@@ -840,7 +886,7 @@ function main() {
     const contentStatusCounts = {};
     for (const row of [...users, ...assistants]) { const status = turnContentStatus(row); contentStatusCounts[status] = (contentStatusCounts[status] ?? 0) + 1; }
 
-    const pipelineCandidates = perPain.filter((row) => ['lineage_candidate', 'probe_ready'].includes(row.researchPaths.pipelineReplay.status) && row.sessionEvidence.independent);
+    const pipelineCandidates = perPain.filter((row) => ['trajectory_context_candidate', 'probe_ready'].includes(row.researchPaths.pipelineReplay.status) && row.sessionEvidence.independent);
     const allFrozenRows = perPain.filter((row) => row.frozenSampleId);
     const frozenRows = allFrozenRows.filter((row) => row.sessionEvidence.independent);
     const frozenIds = new Set(allFrozenRows.map((row) => row.canonicalPainId));
@@ -851,6 +897,13 @@ function main() {
     const frozenCandidateSessions = new Set(pipelineCandidates.filter((row) => frozenIds.has(row.canonicalPainId)).map((row) => row.sessionId));
     const newCandidateSessions = new Set(newPipelineCandidates.map((row) => row.sessionId));
     const novelCandidateSessions = [...newCandidateSessions].filter((session) => !frozenSessions.has(session));
+    const strongLineageCandidates = pipelineCandidates.filter((row) => row.diagnosisLinkage.status === 'matched');
+    const strongLineageCandidateSessions = new Set(strongLineageCandidates.map((row) => row.sessionId));
+    const strongLineageFrozenCandidates = strongLineageCandidates.filter((row) => frozenIds.has(row.canonicalPainId));
+    const strongLineageFrozenSessions = new Set(strongLineageFrozenCandidates.map((row) => row.sessionId));
+    const strongLineageNewCandidates = strongLineageCandidates.filter((row) => !frozenIds.has(row.canonicalPainId));
+    const strongLineageNewSessions = new Set(strongLineageNewCandidates.map((row) => row.sessionId));
+    const strongLineageNovelSessions = [...strongLineageNewSessions].filter((session) => !frozenSessions.has(session));
     const expectationReady = perPain.filter((row) => row.strictEvidence.expectationProbeReady);
     const expectationSupplementable = perPain.filter((row) => row.researchPaths.expectationLabeling.status === 'supplementable_needs_owner_expectation');
     const unrecoverable = perPain.filter((row) => row.researchPaths.pipelineReplay.status.startsWith('not_recoverable'));
@@ -873,6 +926,17 @@ function main() {
       validatedTimeOrdering: perPain.filter((p) => p.strictEvidence.validatedTimeOrdering).length,
     };
     const strictComplete = perPain.filter((p) => p.strictEvidence.strictCompleteEvent).length;
+    const sourceGroupIdBySession = new Map(sourceGroups.map((group) => [group.sessionId, group.sourceGroupId]));
+    const sourceGroupIdsForSessions = (sessionSet) => [...sessionSet].map((session) => sourceGroupIdBySession.get(session ?? '(missing-session)')).filter(Boolean).sort();
+    const sourceGroupIds = {
+      original_source_groups: sourceGroups.map((group) => group.sourceGroupId).sort(),
+      verified_independent_source_groups: independentGroups.map((group) => group.sourceGroupId).sort(),
+      unbound_session_groups: sourceGroups.filter((group) => group.sessionEvidenceStatus === 'UNBOUND_SESSION').map((group) => group.sourceGroupId).sort(),
+      missing_session_groups: sourceGroups.filter((group) => group.sessionEvidenceStatus === 'MISSING_SESSION').map((group) => group.sourceGroupId).sort(),
+      invalid_session_groups: sourceGroups.filter((group) => group.sessionEvidenceStatus === 'INVALID_SESSION').map((group) => group.sourceGroupId).sort(),
+      candidate_independent_source_groups: sourceGroupIdsForSessions(candidateSessions),
+      frozen_sample_source_groups: sourceGroupIdsForSessions(frozenRawSessions),
+    };
 
     const coreMetrics = {
       painEventsTotal: painRows.length,
@@ -926,9 +990,26 @@ function main() {
       strictDigestValidatedEnvironmentEvidence: strictComponents.digestValidatedEnvironmentEvidence,
       strictExpectationProbeReady: strictComponents.expectationProbeReady,
       strictValidatedTimeOrdering: strictComponents.validatedTimeOrdering,
+      painDiagnosisRowsTotal: painDiagnosisToPain.length,
+      painDiagnosisRowsMissingPainAnchor: painDiagnosisToPain.filter((row) => row.status === 'missing_pain_anchor').length,
+      painDiagnosisRowsMissingTaskAnchor: painDiagnosisToPain.filter((row) => row.status === 'missing_task_anchor').length,
+      painDiagnosisRowsInvalidTaskKind: painDiagnosisToPain.filter((row) => row.status === 'invalid_task_kind').length,
+      painDiagnosisRowsLineageMismatch: painDiagnosisToPain.filter((row) => row.status === 'lineage_mismatch').length,
+      painDiagnosisRowsIncompleteLineageEvidence: painDiagnosisToPain.filter((row) => row.status === 'incomplete_lineage_evidence').length,
+      environmentSnapshotsTotal: envRows.length,
+      environmentSnapshotsContractValid: envRows.filter((row) => row.contractValid).length,
+      environmentSnapshotsContractInvalid: envRows.filter((row) => !row.contractValid).length,
       pipelineReplayCandidatesTotal: pipelineCandidates.length,
       pipelineReplayCandidatesFrozen: pipelineCandidates.filter((row) => frozenIds.has(row.canonicalPainId)).length,
       pipelineReplayCandidatesBeyondFrozen: newPipelineCandidates.length,
+      pipelineReplayTrajectoryContextCandidatesTotal: pipelineCandidates.length,
+      pipelineReplayTrajectoryContextCandidateGroups: candidateSessions.size,
+      pipelineReplayStrongLineageCandidatesTotal: strongLineageCandidates.length,
+      pipelineReplayStrongLineageCandidatesFrozen: strongLineageFrozenCandidates.length,
+      pipelineReplayStrongLineageCandidatesBeyondFrozen: strongLineageNewCandidates.length,
+      pipelineReplayStrongLineageCandidateGroups: strongLineageCandidateSessions.size,
+      pipelineReplayStrongLineageFrozenCandidateGroups: strongLineageFrozenSessions.size,
+      pipelineReplayStrongLineageNovelGroupsBeyondFrozen: strongLineageNovelSessions.length,
       frozenPainRows: allFrozenRows.length,
       frozenVerifiedPainRows: frozenRows.length,
       frozenSampleSourceGroups: frozenRawSessions.size,
@@ -941,7 +1022,7 @@ function main() {
       candidate_independent_source_groups: candidateSessions.size,
       novelIndependentGroupsBeyondFrozen: novelCandidateSessions.length,
       retainedFrozenPlusNovelSourceGroups: frozenSessions.size + novelCandidateSessions.length,
-      totalIndependentResearchCases: candidateSessions.size,
+      totalIndependentResearchCases: strongLineageCandidateSessions.size,
       pipelineInsufficientRows: unrecoverable.length,
       expectationProbeReadyRows: expectationReady.length,
     };
@@ -950,12 +1031,12 @@ function main() {
       schema: REPORT_SCHEMA,
       generatedAt: new Date().toISOString(),
       readOnly: true,
-      inputs: { layout: { input: layout.inputPath, inputKind: layout.inputKind, rootDir: layout.rootDir, snapshotDir: layout.snapshotDir }, files: inputFiles, sha256: inputHashes },
+      inputs: { layout: { input: layout.inputPath, inputKind: layout.inputKind, rootDir: layout.rootDir, snapshotDir: layout.snapshotDir }, files: inputFiles, sha256: inputHashes, dbSidecars },
       snapshotAdmission,
       evidenceAvailability,
       dbObjectValidation: { status: 'valid', requiredRule: 'producer core tables and audit-consumed columns must exist; conditional schema-v3 objects are required only for trajectory v3', optionalEvidenceRule: 'unavailable optional evidence is UNAVAILABLE_OPTIONAL_EVIDENCE, never a verified zero' },
       baseline: { mode: strictOk ? 'current-clean-slate' : 'legacy-forensic', state: { found: stateVersion, required: '004', versionsPresent: stateVersionRows }, trajectory: { found: trajectoryVersion, required: 3 }, warning: strictOk ? null : 'Frozen historical snapshot is below clean-slate baseline; results are explicit degraded forensic lineage evidence, not formal full-fidelity proof or proof of current writer correctness.' },
-      snapshotConsistency: { evidenceFile: 'snapshot-report.json', takenAt: snapshotReport.takenAt, status: snapshotManifest?.consistencyStatus ?? snapshotReport.consistencyStatus ?? 'UNPROVEN', formal: snapshotManifest !== null, digestFindings: snapshotReportDigestFindings, note: 'Cross-database capture consistency is separate from cross-database write latency; pain_events.runtime_task_id is corroborating only and is never treated as the atomic lineage invariant.' },
+      snapshotConsistency: { evidenceFile: 'snapshot-report.json', takenAt: snapshotReport.takenAt, status: snapshotManifest?.consistencyStatus ?? snapshotReport.consistencyStatus ?? 'UNPROVEN', formal: snapshotManifest !== null, digestFindings: snapshotReportDigestFindings, corroboration: snapshotReportCorroboration, note: 'Cross-database capture consistency is separate from cross-database write latency; pain_events.runtime_task_id is corroborating only and is never treated as the atomic lineage invariant.' },
       tableCounts: { state: Object.fromEntries(['tasks', 'runs', 'artifacts', 'pain_diagnoses', 'pi_artifacts', 'principle_candidates'].map((name) => [name, count(state, name)])), trajectory: Object.fromEntries(['sessions', 'pain_events', 'user_turns', 'assistant_turns', 'tool_calls', 'environment_snapshots'].map((name) => [name, count(traj, name)])) },
       integrity: { stateIntegrityCheck: state.pragma('integrity_check', { simple: true }), trajectoryIntegrityCheck: traj.pragma('integrity_check', { simple: true }) },
       inventory: { painEvents: { total: painRows.length, uniqueCanonicalIds: coreMetrics.uniqueCanonicalPainIds, nullCanonicalIds: coreMetrics.nullCanonicalPainIds, duplicateCanonicalIds: duplicateCanonical.size } },
@@ -972,6 +1053,7 @@ function main() {
           invalid_session_groups: sessionGroupStatusCounts.INVALID_SESSION ?? 0,
           candidate_independent_source_groups: candidateSessions.size,
           frozen_sample_source_groups: frozenRawSessions.size,
+          ids: sourceGroupIds,
           denominator: painRows.length,
           groupStatusCounts: sessionGroupStatusCounts,
           rule: 'a mechanical session group is independent only when at least one pain in it has VERIFIED_SESSION evidence; cli and unknown are sentinel INVALID_SESSION values',
@@ -994,8 +1076,9 @@ function main() {
       blobCoverage: { referencedRows: blobRefs.length, manifestPresent: blobStoreAvailable, availability: evidenceAvailability.blobStore, statusCounts: blobStatusCounts, contentStatusCounts, stateMachine: [INLINE_CONTENT_PRESENT, BLOB_CONTENT_VERIFIED, BLOB_REFERENCE_UNVERIFIED, BLOB_MISSING, CONTENT_MISSING], manifestEntries: snapshotManifest?.blobManifest?.byRef.size ?? 0, verifiedManifestEntries: [...blobPayloads.byRef.values()].filter((row) => row.digestVerified).length, payloadFailures: blobPayloads.failures, rawAnchors: { userTurnsWithRawOrBlob: users.filter((row) => row.hasRaw || row.blob_ref).length, assistantTurnsWithRawOrBlob: assistants.filter((row) => row.hasRaw || row.blob_ref).length } },
       strictCompleteEventComponents: { counts: strictComponents, denominator: painRows.length, strictCompleteEvents: strictComplete, rule: 'every evidence component must be true; unavailable optional/schema evidence is never counted as verified' },
       researchSummary: {
-        pipelineReplayCandidates: { total: pipelineCandidates.length, frozen: coreMetrics.pipelineReplayCandidatesFrozen, beyondFrozen16: newPipelineCandidates.length, denominator: painRows.length },
-        candidateIndependence: { allCandidatePains: pipelineCandidates.length, allCandidateSourceGroups: candidateSessions.size, frozenPainsRetained: allFrozenRows.length, frozenPainsVerifiedSession: frozenRows.length, frozenSourceGroupsRetained: frozenRawSessions.size, frozenSourceGroupsVerifiedSession: frozenSessions.size, frozenCandidateSourceGroups: frozenCandidateSessions.size, beyondFrozenPains: newPipelineCandidates.length, beyondFrozenSourceGroups: newCandidateSessions.size, novelBeyondFrozenSourceGroups: novelCandidateSessions.length, unionFrozenPlusNovelSourceGroups: frozenSessions.size + novelCandidateSessions.length, usableIndependentResearchCaseSourceGroups: candidateSessions.size, interpretation: 'usableIndependentResearchCaseSourceGroups counts only source groups with at least one current lineage-qualified pipeline-replay candidate; retained but non-candidate frozen groups are inventory, not usable research cases', denominator: painRows.length },
+        pipelineReplayCandidates: { total: pipelineCandidates.length, frozen: coreMetrics.pipelineReplayCandidatesFrozen, beyondFrozen16: newPipelineCandidates.length, denominator: painRows.length, meaning: 'trajectory-context candidates only; this tier does not claim cross-database diagnosis lineage' },
+        strongLineagePipelineReplayCandidates: { total: strongLineageCandidates.length, frozen: strongLineageFrozenCandidates.length, beyondFrozen16: strongLineageNewCandidates.length, sourceGroups: strongLineageCandidateSessions.size, frozenSourceGroups: strongLineageFrozenSessions.size, novelBeyondFrozenSourceGroups: strongLineageNovelSessions.length, denominator: painRows.length, meaning: 'conservative research-candidate tier requiring both trajectory context and matched pain_diagnoses strong lineage' },
+        candidateIndependence: { allCandidatePains: pipelineCandidates.length, allCandidateSourceGroups: candidateSessions.size, strongLineagePains: strongLineageCandidates.length, strongLineageSourceGroups: strongLineageCandidateSessions.size, frozenPainsRetained: allFrozenRows.length, frozenPainsVerifiedSession: frozenRows.length, frozenSourceGroupsRetained: frozenRawSessions.size, frozenSourceGroupsVerifiedSession: frozenSessions.size, frozenCandidateSourceGroups: frozenCandidateSessions.size, strongLineageFrozenCandidateSourceGroups: strongLineageFrozenSessions.size, beyondFrozenPains: newPipelineCandidates.length, beyondFrozenSourceGroups: newCandidateSessions.size, strongLineageBeyondFrozenPains: strongLineageNewCandidates.length, strongLineageBeyondFrozenSourceGroups: strongLineageNewSessions.size, novelBeyondFrozenSourceGroups: novelCandidateSessions.length, strongLineageNovelBeyondFrozenSourceGroups: strongLineageNovelSessions.length, unionFrozenPlusNovelSourceGroups: frozenSessions.size + novelCandidateSessions.length, usableIndependentResearchCaseSourceGroups: strongLineageCandidateSessions.size, interpretation: 'usableIndependentResearchCaseSourceGroups is conservative: only source groups with at least one trajectory-context candidate whose pain_diagnoses strong lineage is matched; trajectory-only rows remain lower-confidence mining leads', denominator: painRows.length },
         expectationLabeling: { probeReady: expectationReady.length, supplementableNeedsOwnerExpectation: expectationSupplementable.length, unavailableProbeInput: expectationAvailability === 'UNAVAILABLE_OPTIONAL_EVIDENCE', denominator: painRows.length },
         behaviorBranchCandidates: { total: perPain.filter((row) => row.researchPaths.behaviorBranch.status !== 'unrecoverable_environment_unavailable' && row.researchPaths.behaviorBranch.status !== 'probe_blocked').length, denominator: painRows.length },
         unrecoverableForPipelineReplay: { total: unrecoverable.length, denominator: painRows.length },
