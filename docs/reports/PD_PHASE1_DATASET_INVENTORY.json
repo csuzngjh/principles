@@ -1,0 +1,188 @@
+{
+  "schema": "pd-phase1-dataset-inventory.v1",
+  "generatedAt": "2026-11-29T11:17:46.613Z",
+  "repository": "https://github.com/csuzngjh/principles",
+  "datasets": [
+    {
+      "dataset_id": "pain-inventory",
+      "version": "PD-SPEC-001 Phase 0c (snapshot 2026-11-15T02:45Z)",
+      "paths": [
+        "experiment/prompt-v2/dataset/pain-inventory.json",
+        "experiment/prompt-v2/dataset/PAIN_INVENTORY.md"
+      ],
+      "source_type": "real_production",
+      "record_count": 106,
+      "record_unit": "pain_events rows (trajectory.db), one row per pain signal",
+      "source_group_count": 32,
+      "host_distribution": {
+        "(null)": 6,
+        "openclaw": 100
+      },
+      "source_distribution": {
+        "manual": 33,
+        "user_empathy": 1,
+        "tool_failure": 1,
+        "user_correction": 52,
+        "llm_paralysis": 19
+      },
+      "time_range": [
+        "2026-09-01T12:31:27.009Z",
+        "2026-11-12T08:33:12.047Z"
+      ],
+      "provenance_status": "verified_against_snapshot_counts (106/106 match, snapshot-report.json)",
+      "completeness_status": "incomplete_for_all (no sample can reach PROVEN_COMPLETE; FIRST_WRITER_IDENTITY_PROVENANCE_AVAILABLE=false)",
+      "consumer_modules": [
+        "experiment/prompt-v2/scripts/build-inventory.mjs",
+        "experiment/prompt-v2/dataset/DATASET_SELECTION.md (selection pool)"
+      ],
+      "audit_status": "AUDITED",
+      "digest_sha256": "28c3170465a81cac1a91abb529bc75ff776de8931f89b9958faff7c6de1d0414",
+      "privacy": "field-redacted public copy; verbatim text replaced by sha256 placeholders"
+    },
+    {
+      "dataset_id": "pain-dataset",
+      "version": "PD-SPEC-001 frozen 2026-11-15T02:45:25.423Z",
+      "paths": [
+        "experiment/prompt-v2/dataset/pain-dataset.json",
+        "experiment/prompt-v2/dataset/dataset-manifest.json"
+      ],
+      "source_type": "real_production (subset of pain-inventory)",
+      "record_count": 16,
+      "record_unit": "frozen samples S01..S16, each = one pain_event + persisted diagnosis/formation artifacts",
+      "source_group_count": 14,
+      "host_distribution": {
+        "(null)": 2,
+        "openclaw": 14
+      },
+      "source_distribution": {
+        "manual": 6,
+        "user_correction": 8,
+        "llm_paralysis": 1,
+        "tool_failure": 1
+      },
+      "time_range": [
+        "2026-09-01T12:31:27.009Z",
+        "2026-11-12T08:33:12.047Z"
+      ],
+      "provenance_status": "verified (snapshot SHA-256 match: state f25c8fab…, trajectory 4dcb401e…)",
+      "completeness_status": "structurally intact, content-redacted in the committed copy; full-fidelity copy exists at artifacts/pri-1245-prompt-v2-fidelity-backup/prompt-v2-inventory/pain-dataset.full.json (1,090,717 B, sha256 0db86954…)",
+      "consumer_modules": [
+        "scripts/dev/pd-lab/admission-probe.mjs (--dataset)",
+        "experiment/prompt-v2/scripts/ab/ab-lib.mjs"
+      ],
+      "audit_status": "AUDITED",
+      "digest_sha256": "eca679573f91f6b886ad01bae355bedb0001b8af585f60715c22f08f171b5487",
+      "full_fidelity_digest_sha256": "0db86954ab6c22474de64188142aed10df8479ab6c797634bb27ee54baec7d6b",
+      "privacy": "field-redacted public copy"
+    },
+    {
+      "dataset_id": "pain-real-llm-bdd-golden",
+      "version": "PRI-1147 v1.0.0-frozen (2026-11-07T09:40+08:00)",
+      "paths": [
+        "scripts/dev/pain-real-llm-bdd/golden-dataset.json"
+      ],
+      "source_type": "synthetic_authored",
+      "record_count": 45,
+      "record_unit": "hand-authored BDD cases A1..H6 with expected_label/expected_stage/expected_final",
+      "source_group_count": 0,
+      "host_distribution": {},
+      "source_distribution": {
+        "authored": 45
+      },
+      "time_range": [
+        "2026-11-07T09:40+08:00",
+        "2026-11-07T09:40+08:00"
+      ],
+      "provenance_status": "authored; frozenBeforeFirstModelCall=true; labels derived from SPEC-PD-PAIN-SEMANTICS-AND-DETECTION-ARCHITECTURE-001-v0.3.1, NOT from production records",
+      "completeness_status": "no session/turn/toolcall lineage by construction (context object empty: 0 keys)",
+      "consumer_modules": [
+        "scripts/dev/pain-real-llm-bdd/run-*.mjs",
+        "compute-metrics.mjs"
+      ],
+      "audit_status": "AUDITED — NOT real historical data",
+      "privacy": "synthetic text"
+    },
+    {
+      "dataset_id": "ple-pilot-01 / ple-pilot-02",
+      "version": "pd-principles-dataset.v0.1 (0.1.0 / 0.2.0)",
+      "paths": [
+        "scripts/dev/principle-learning-lab/fixtures/dataset-manifest.json",
+        "scripts/dev/principle-learning-lab/fixtures-v2/dataset-manifest.json"
+      ],
+      "source_type": "synthetic_pilot",
+      "record_count": null,
+      "record_unit": "episode fixture manifests (synthetic:true, syntheticMarkers present)",
+      "source_group_count": null,
+      "host_distribution": {},
+      "source_distribution": {
+        "synthetic": null
+      },
+      "time_range": [
+        "2026-10-15",
+        "2026-10-15"
+      ],
+      "provenance_status": "declared synthetic",
+      "completeness_status": "not_applicable",
+      "consumer_modules": [
+        "scripts/dev/principle-learning-lab/**"
+      ],
+      "audit_status": "INVENTORIED (out of Phase 1 population)",
+      "privacy": "synthetic"
+    },
+    {
+      "dataset_id": "prompt-v2-ab-run-corpus",
+      "version": "#2653 grid-2 + invalid/extension batches",
+      "paths": [
+        "artifacts/pri-1245-prompt-v2-fidelity-backup/prompt-v2-ab/"
+      ],
+      "source_type": "real_production_derived (model runs over the 16 frozen samples)",
+      "record_count": 16,
+      "record_unit": "16 samples x 2 arms replays; 1,319 files / 1,779,742,965 B",
+      "source_group_count": 14,
+      "host_distribution": {
+        "openclaw": 14,
+        "(null)": 2
+      },
+      "source_distribution": {},
+      "time_range": [
+        "2026-11-15T03:37:27Z",
+        "2026-11-15T04:28:14Z"
+      ],
+      "provenance_status": "copy-verification-manifest.json: 1,319/1,319 files sha256-verified 2026-11-16",
+      "completeness_status": "per-arm workspaces carry a FRESH .pd/state.db (1.47 MB) + a COPY of the historical trajectory.db (43.5 MB) — historical state.db runs are not in the arm",
+      "consumer_modules": [
+        "experiment/prompt-v2/scripts/ab/**",
+        "experiment/prompt-v2/reports/AB_EXPERIMENT_ACCEPTANCE_REPORT.md"
+      ],
+      "audit_status": "INVENTORIED",
+      "privacy": "gitignored local archive; never committed"
+    },
+    {
+      "dataset_id": "snapshot-t1-prompt-v2",
+      "version": "T1 2026-11-15 (capturedAt per snapshot-report.json)",
+      "paths": [
+        "artifacts/pri-1245-prompt-v2-fidelity-backup/prompt-v2-inventory/snapshot/"
+      ],
+      "source_type": "real_production",
+      "record_count": 106,
+      "record_unit": "trajectory.db pain_events (106); state.db tasks 1509 / runs 2269 / pi_artifacts 1266 / pain_diagnoses 83",
+      "source_group_count": 32,
+      "host_distribution": {
+        "openclaw": 100,
+        "(null)": 6
+      },
+      "source_distribution": {},
+      "time_range": [
+        "2026-09-01T12:31:27.009Z",
+        "2026-11-12T08:33:12.047Z"
+      ],
+      "provenance_status": "re-hashed by this audit: state.db f25c8fab…c4e8 / trajectory.db 4dcb401e…b6b5 — both match dataset-manifest.json exactly",
+      "completeness_status": "BOTH databases present and hash-pinned, BUT no blob-manifest.json and no blobs/ → not probe-ingestible",
+      "consumer_modules": [
+        "lab:probe (--snapshot) — currently cannot ingest it"
+      ],
+      "audit_status": "AUDITED (metadata + hashes only; rows not read — D6 absent)",
+      "privacy": "gitignored; contains full-fidelity production text"
+    }
+  ]
+}

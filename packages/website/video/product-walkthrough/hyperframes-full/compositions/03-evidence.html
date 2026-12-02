@@ -1,0 +1,218 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c3-frame {
+      left: 160px;
+      top: 90px;
+      width: 1600px;
+      height: 780px;
+    }
+    /* 字段标签放在卡片下方、字幕安全区之上，并加深色底板保证可读 */
+    .c3-field {
+      position: absolute;
+      top: 762px;
+      width: 330px;
+      padding: 12px 0 14px;
+      text-align: center;
+      font-size: 23px;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
+      background: rgba(9, 13, 22, 0.82);
+      border-radius: 7px;
+      opacity: 0;
+      z-index: 22;
+    }
+    .c3-field b {
+      display: block;
+      margin-bottom: 8px;
+      font-family: "PD Mono", monospace;
+      font-size: 18px;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+      font-weight: 500;
+    }
+    #c3-warn {
+      position: absolute;
+      left: 748px;
+      top: 236px;
+      width: 684px;
+      height: 88px;
+      border: 2px solid rgba(226, 184, 107, 0.8);
+      border-radius: 10px;
+      box-shadow: 0 0 26px rgba(226, 184, 107, 0.3);
+      opacity: 0;
+      z-index: 10;
+    }
+    .dot {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #7eb8da;
+      box-shadow: 0 0 18px rgba(126, 184, 218, 0.8);
+      opacity: 0;
+      z-index: 9;
+    }
+    .sig {
+      position: absolute;
+      left: 640px;
+      width: 640px;
+      height: 2px;
+      background: linear-gradient(90deg, rgba(126, 184, 218, 0), rgba(126, 184, 218, 0.9), rgba(126, 184, 218, 0));
+      opacity: 0;
+      z-index: 8;
+    }
+    .sig-label {
+      position: absolute;
+      left: 1300px;
+      font-size: 24px;
+      letter-spacing: 0.05em;
+      color: #a8b4c4;
+      opacity: 0;
+      z-index: 9;
+    }
+    #c3-once {
+      position: absolute;
+      left: 560px;
+      top: 250px;
+      width: 800px;
+      text-align: center;
+      font-size: 40px;
+      letter-spacing: 0.04em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 9;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c3" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c3-v1"
+      data-start="4.2"
+      data-duration="22.4"
+      data-hf-media-start-basis="local"
+      data-media-start="0.6"
+      data-track-index="2"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/pain.mp4"
+    ></video>
+
+    <div id="c3-frame" class="frame" data-layout-ignore></div>
+
+    <div class="c3-field" id="c3-f1" style="left: 300px"><b>TRIGGER</b>触发行为</div>
+    <div class="c3-field" id="c3-f2" style="left: 660px"><b>CONCLUSION</b>PD 的结论</div>
+    <div class="c3-field" id="c3-f3" style="left: 1020px"><b>CONFIDENCE</b>置信度</div>
+    <div class="c3-field" id="c3-f4" style="left: 1380px"><b>SOURCE</b>来源是否可追溯</div>
+
+    <div class="mask" id="c3-m1" style="left: 300px; top: 460px; width: 1320px; height: 100px">
+      <div class="hero" style="position: relative; left: 0; top: 0">行为证据，不是错误日志。</div>
+    </div>
+    <div class="mask" id="c3-m2" style="left: 300px; top: 250px; width: 1320px; height: 100px">
+      <div class="hero" style="position: relative; left: 0; top: 0">一次偶发的失误，<em>不应该变成原则</em>。</div>
+    </div>
+    <div class="mask" id="c3-m3" style="left: 300px; top: 250px; width: 1360px; height: 100px">
+      <div class="hero" style="position: relative; left: 0; top: 0">重复出现的模式，<em>才值得诊断</em>。</div>
+    </div>
+
+    <div class="dot" id="c3-d1" style="left: 380px; top: 596px"></div>
+    <div class="sig" id="c3-s1" style="top: 608px"></div>
+    <div class="sig" id="c3-s2" style="top: 668px"></div>
+    <div class="sig" id="c3-s3" style="top: 728px"></div>
+    <div class="sig-label" id="c3-l1" style="top: 596px">第 1 次 · 偶发</div>
+    <div class="sig-label" id="c3-l2" style="top: 656px">第 2 次 · 同类</div>
+    <div class="sig-label" id="c3-l3" style="top: 716px">第 3 次 · 待你确认</div>
+
+    <div class="rule" id="c3-rule" style="left: 400px; top: 860px; width: 1120px; z-index: 22" data-layout-ignore></div>
+
+    <div id="c3-warn" data-layout-ignore></div>
+
+    <div class="chap" data-layout-ignore>
+      03 / 诊断
+      <span>从一条记录，到一种模式</span>
+    </div>
+    <div class="tag" id="c3-tag-real" style="opacity: 0" data-layout-ignore>真实 Console · 证据页 · 演示工作区</div>
+    <div class="tag" id="c3-tag-concept" style="opacity: 0" data-layout-ignore>概念示意 · 非产品界面</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const C = { x: 960, y: 540 };
+    const frameFor = (srcX, srcY, winX, winY, s) => ({
+      x: winX - s * srcX - C.x * (1 - s),
+      y: winY - s * srcY - C.y * (1 - s),
+      scale: s,
+    });
+
+    // 证据卡片区域（源画面）x 724–1433 / y 461–863
+    const CARD = frameFor(1078, 662, 960, 470, 1.55);
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    tl.fromTo("#c3-m1 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.66, ease: "power4.out" }, 0.6);
+    tl.to("#c3-m1 .hero", { yPercent: -108, duration: 0.4, ease: "power2.in" }, 4.3);
+
+    tl.set("#c3-v1", { x: 0, y: 0, scale: 1.0 }, 0);
+    tl.fromTo("#c3-frame", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power2.out" }, 4.3);
+    tl.to("#c3-v1", { x: CARD.x, y: CARD.y, scale: CARD.scale, duration: 1.4, ease: "power3.inOut" }, 5.0);
+    tl.fromTo("#c3-v1", { opacity: 0 }, { opacity: 1, duration: 0.5 }, 4.3);
+    // 标签只在真实页面出现后才出现：标题卡阶段不挂「真实 Console」标签
+    tl.fromTo("#c3-tag-real", { opacity: 0 }, { opacity: 0.9, duration: 0.4 }, 4.3);
+
+    // 字段标签：与页面真实字段同名，不再暗示「宿主 / 重复度」字段
+    ["#c3-f1", "#c3-f2", "#c3-f3", "#c3-f4"].forEach((sel, i) => {
+      tl.fromTo(sel, { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 5.0 + i * 0.35);
+    });
+    tl.to("#c3-f1, #c3-f2, #c3-f3, #c3-f4", { opacity: 0, duration: 0.5, ease: "power1.in" }, 19.6);
+
+    // 拉回整页，圈出页面原话「自动相似度检测功能暂未上线」
+    tl.to("#c3-v1", { x: 0, y: 0, scale: 1.0, duration: 1.4, ease: "power3.inOut" }, 19.4);
+    tl.fromTo("#c3-d1", { opacity: 0, scale: 0.4 }, { opacity: 1, scale: 1, duration: 0.6, ease: "power2.out" }, 20.0);
+    tl.fromTo("#c3-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.9, ease: "power2.inOut" }, 20.4);
+    tl.to("#c3-rule", { opacity: 0.3, duration: 1.2, ease: "sine.inOut" }, 25.6);
+    tl.fromTo("#c3-warn", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out" }, 20.4);
+    tl.to("#c3-warn", { opacity: 0.55, duration: 0.9, yoyo: true, repeat: 1, ease: "sine.inOut" }, 23.0);
+
+    // 偶发 vs 重复
+    tl.to("#c3-frame", { opacity: 0, duration: 0.7, ease: "power2.inOut" }, 26.2);
+    tl.to("#c3-v1, #c3-warn", { opacity: 0, duration: 0.7, ease: "power2.inOut" }, 26.2);
+    tl.to("#c3-d1", { opacity: 0, duration: 0.5 }, 26.2);
+    tl.to("#c3-tag-real", { opacity: 0, duration: 0.4 }, 26.2);
+    tl.fromTo("#c3-tag-concept", { opacity: 0 }, { opacity: 0.9, duration: 0.4 }, 26.4);
+    tl.fromTo("#c3-m2 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.66, ease: "power4.out" }, 28.7);
+
+    tl.to("#c3-m2 .hero", { yPercent: -108, duration: 0.4, ease: "power2.in" }, 33.2);
+    tl.fromTo("#c3-s1", { opacity: 0, scaleX: 0.12 }, { opacity: 0.45, scaleX: 1, duration: 0.7, ease: "power3.out" }, 33.4);
+    tl.fromTo("#c3-s2", { opacity: 0, scaleX: 0.12 }, { opacity: 0.72, scaleX: 1, duration: 0.7, ease: "power3.out" }, 33.8);
+    tl.fromTo("#c3-s3", { opacity: 0, scaleX: 0.12 }, { opacity: 1, scaleX: 1, duration: 0.7, ease: "power3.out" }, 34.2);
+    tl.fromTo("#c3-l1", { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: 0.4 }, 33.5);
+    tl.fromTo("#c3-l2", { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: 0.4 }, 33.9);
+    tl.fromTo("#c3-l3", { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: 0.4 }, 34.3);
+    tl.fromTo("#c3-m3 .hero", { yPercent: 108 }, { yPercent: 0, duration: 0.66, ease: "power4.out" }, 34.0);
+
+    tl.to("#c3-s1, #c3-l1", { opacity: 0.16, duration: 0.9, ease: "power1.inOut" }, 38.0);
+    tl.to("#c3-s2", { opacity: 0.4, duration: 0.9 }, 38.0);
+
+    window.__timelines["c3"] = tl;
+  </script>
+</template>
+
+
+
+

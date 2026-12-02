@@ -1,0 +1,69 @@
+{
+  "total": 334.175,
+  "scenes": [
+    {
+      "id": "ch01",
+      "src": "compositions/01-loop.html",
+      "start": 0,
+      "duration": 36.593,
+      "track": 1,
+      "title": "开场 · 反复纠正的循环"
+    },
+    {
+      "id": "ch02",
+      "src": "compositions/02-case.html",
+      "start": 36.593,
+      "duration": 51.717,
+      "track": 2,
+      "title": "一次真实的配置变更"
+    },
+    {
+      "id": "ch03",
+      "src": "compositions/03-evidence.html",
+      "start": 88.31,
+      "duration": 43.945,
+      "track": 3,
+      "title": "从证据到诊断"
+    },
+    {
+      "id": "ch04",
+      "src": "compositions/04-candidate.html",
+      "start": 132.255,
+      "duration": 33.949,
+      "track": 4,
+      "title": "原则候选"
+    },
+    {
+      "id": "ch05",
+      "src": "compositions/05-review.html",
+      "start": 166.204,
+      "duration": 37.794,
+      "track": 5,
+      "title": "Owner 审查与批准"
+    },
+    {
+      "id": "ch06",
+      "src": "compositions/06-channels.html",
+      "start": 203.998,
+      "duration": 42.373,
+      "track": 6,
+      "title": "激活与治理通道"
+    },
+    {
+      "id": "ch07",
+      "src": "compositions/07-host.html",
+      "start": 246.371,
+      "duration": 38.102,
+      "track": 7,
+      "title": "回到真实宿主"
+    },
+    {
+      "id": "ch08",
+      "src": "compositions/08-close.html",
+      "start": 284.473,
+      "duration": 49.702,
+      "track": 8,
+      "title": "证据回看与边界"
+    }
+  ]
+}

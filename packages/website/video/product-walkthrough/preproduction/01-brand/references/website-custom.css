@@ -1,0 +1,253 @@
+/* ── Font Stack & CSS Variables ─────────────────────────── */
+:root {
+  --vp-font-family-base: 'Inter', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono', monospace;
+
+  /* Light mode defaults */
+  --accent: #243B53;
+  --accent-dim: rgba(36, 59, 83, 0.08);
+  --accent-border: rgba(36, 59, 83, 0.15);
+
+  --surface: #F7F6F2;
+  --border: rgba(0, 0, 0, 0.08);
+  --text-main: #1A1D23;
+  --text-secondary: #5A5F6B;
+  /* SPEC-PD-UIUX-001 R5: muted must read ≥4.5:1 on real backgrounds
+     (white page 5.25:1, --surface 4.86:1) — boundary/disclaimer copy is body
+     text, not decoration. Still dimmer than --text-secondary (5.91:1). */
+  --text-muted: #676C79;
+}
+
+/* Dark mode — serene values */
+:root.dark {
+  --accent: #7EB8DA;
+  --accent-dim: rgba(126, 184, 218, 0.10);
+  --accent-border: rgba(126, 184, 218, 0.12);
+
+  --surface: #13151A;
+  --border: rgba(255, 255, 255, 0.06);
+  --text-main: #E0E2E6;
+  --text-secondary: #8A8F99;
+  /* SPEC-PD-UIUX-001 R5: 2.60:1 was unreadable; 5.26:1 on --surface and 5.47:1
+     on the page background, still dimmer than --text-secondary (5.63:1). */
+  --text-muted: #838A97;
+}
+
+/* Legacy compat — map old names to accent */
+:root {
+  --cyan: var(--accent);
+  --blue: var(--accent);
+  --violet: var(--accent);
+  --amber: var(--accent);
+}
+
+/* Typography & Fluid Scales */
+.pd-home-wrapper {
+  color: var(--text-main);
+  font-family: var(--vp-font-family-base);
+  overflow-x: hidden;
+}
+
+.pd-section {
+  width: min(1152px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 88px 0;
+}
+
+.pd-eyebrow {
+  margin: 0;
+  color: var(--accent) !important;
+  font: 600 12px/1.4 var(--vp-font-family-mono) !important;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pd-home-wrapper h1 {
+  font-size: clamp(36px, 5.5vw, 64px);
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  font-weight: 400;
+  color: var(--text-main);
+  margin-bottom: 1.5rem;
+}
+
+.pd-home-wrapper h2 {
+  font-size: clamp(24px, 3vw, 36px);
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  font-weight: 500;
+  color: var(--text-main);
+  margin-bottom: 1rem;
+}
+
+.pd-home-wrapper p {
+  font-size: 16px;
+  line-height: 1.85;
+  color: var(--text-secondary);
+}
+
+/* Minimal Cards */
+.pd-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  transition: border-color 0.3s ease;
+}
+
+.pd-card:hover {
+  border-color: var(--accent-border);
+}
+
+/* Friction Node */
+.friction-node {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.5;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* Hero Image Container */
+.hero-visual {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  animation: hero-fade 900ms ease-out both;
+  aspect-ratio: 21 / 9;
+  width: 100%;
+}
+
+.hero-visual img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.85;
+}
+
+:root.dark .hero-visual::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 60%, rgba(11, 13, 17, 0.5) 100%);
+  pointer-events: none;
+}
+
+@keyframes hero-fade {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Buttons */
+.pd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1.75rem;
+  min-height: 44px;
+  border-radius: 99px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none !important;
+  transition: all 0.25s ease;
+  cursor: pointer;
+}
+
+.pd-btn-brand {
+  background: var(--accent);
+  color: #fff !important;
+  border: none;
+}
+
+:root.dark .pd-btn-brand { color: #0B0D11 !important; }
+.pd-btn-brand:hover { opacity: 0.88; }
+
+.pd-btn-alt {
+  background: transparent;
+  color: var(--text-secondary) !important;
+  border: 1px solid var(--border);
+}
+
+.pd-btn-alt:hover {
+  color: var(--text-main) !important;
+  border-color: var(--accent-border);
+}
+
+.pd-btn:focus-visible,
+.pd-home-wrapper a:focus-visible,
+.pd-home-wrapper button:focus-visible,
+.pd-home-wrapper video:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* VitePress Overrides */
+.VPHome { padding-bottom: 0 !important; background: transparent !important; }
+.VPSidebarItem .text:has(+ .coming-soon), a[href*="coming-soon"] { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+.VPNavBar { background-color: rgba(var(--vp-c-bg-rgb), 0.85) !important; backdrop-filter: blur(8px) !important; border-bottom: 1px solid var(--vp-c-border) !important; }
+
+/* ── Macro Engine Flowchart ──────────────────────────────── */
+.macro-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  margin: 3rem 0;
+  padding: 2rem;
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+}
+
+.flow-node {
+  padding: 0.75rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.85rem;
+  color: var(--text-main);
+  text-align: center;
+  min-width: 180px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.flow-node.highlight { border-color: var(--accent); background: var(--accent-dim); }
+
+.flow-arrow {
+  width: 2px;
+  height: 20px;
+  background: linear-gradient(to bottom, var(--accent), transparent);
+  position: relative;
+}
+
+.flow-arrow::after {
+  content: "▼";
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 8px;
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .pd-section {
+    width: min(100% - 32px, 1152px);
+    padding: 56px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pd-home-wrapper *,
+  .pd-home-wrapper *::before,
+  .pd-home-wrapper *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "source": [
+    "packages/website/video/homepage-demo/design.md",
+    "packages/website/.vitepress/theme/custom.css (light + dark tokens)",
+    "packages/website/public/images/logo.svg (brand mark)"
+  ],
+  "notes": "Video palette follows design.md (dark editorial system). Website UI tokens are recorded separately because the site has both light and dark themes.",
+  "video": {
+    "deepInk": "#111827",
+    "darkSurface": "#1F2937",
+    "governanceBlue": "#243B53",
+    "quietCyan": "#7EB8DA",
+    "warmSurfaceText": "#FAFAF7",
+    "secondaryText": "#CBD5E1",
+    "mutedText": "#94A3B8",
+    "governedGreen": "#2F855A",
+    "mutedAmber": "#B7791F",
+    "riskRed": "#B42318"
+  },
+  "website": {
+    "light": {
+      "accent": "#243B53",
+      "surface": "#F7F6F2",
+      "textMain": "#1A1D23",
+      "textSecondary": "#5A5F6B",
+      "textMuted": "#676C79",
+      "border": "rgba(0, 0, 0, 0.08)"
+    },
+    "dark": {
+      "accent": "#7EB8DA",
+      "surface": "#13151A",
+      "textMain": "#E0E2E6",
+      "textSecondary": "#8A8F99",
+      "textMuted": "#838A97",
+      "border": "rgba(255, 255, 255, 0.06)"
+    }
+  },
+  "semantics": {
+    "quietCyan": "explain-first / focus / approved-by-owner accents",
+    "mutedAmber": "overreach or pending-review state",
+    "governedGreen": "approved / passing state",
+    "riskRed": "failed or blocked state",
+    "governanceBlue": "structural / tooling surfaces"
+  },
+  "typography": {
+    "display": "Inter 700",
+    "body": "Inter 400",
+    "cjk": "Noto Sans SC",
+    "mono": "JetBrains Mono 500"
+  }
+}

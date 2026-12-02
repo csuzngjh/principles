@@ -1,0 +1,196 @@
+{
+  "generated_at": "2026-11-13T12:09:08.908Z",
+  "viewport": "1920x1080",
+  "renderer": "playwright chromium",
+  "assets": [
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/logo-lockup-dark.svg",
+      "rendered": "01-brand/logo/rendered/logo-lockup-dark.png",
+      "width": 1600,
+      "height": 400,
+      "sha256": "060df44d1a27e75621ca99dedafd86d30d5fa321d79fd82a742e719e30f560ff",
+      "bytes": 22762
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/logo-lockup-light.svg",
+      "rendered": "01-brand/logo/rendered/logo-lockup-light.png",
+      "width": 1600,
+      "height": 400,
+      "sha256": "99c76a9aeafd9b50c46f9835ef1957887d21650212cd4bf14e948641c94eafe4",
+      "bytes": 22302
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-01-why.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-01-why.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "402a09205e59429b55ab40cd7a764f4df1fb44f4e20e7918f0991f3a09b58913",
+      "bytes": 142292
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-02-what.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-02-what.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "dc3081d29ae4ba393627c1c1b2dbed1e11c591b4d9322e5518c2b2e43c314bd0",
+      "bytes": 138451
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-03-how.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-03-how.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "9be8d4b3bcd3b094eaabf91f6e482a5081af7d79a27fbfc9cb81afe7b3c4f489",
+      "bytes": 139151
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-04-tour.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-04-tour.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b67b89407adde849ba5016f0b9ba69015a87c9b430e2446441b03c81729cebda",
+      "bytes": 142447
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-05-demo.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-05-demo.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "8206e254fc356637cab80465ed9634253f14f5bd48f2cd8954915ed7cedce06f",
+      "bytes": 145948
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-06-governance.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-06-governance.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "0803404aaba00a827574399d1661da7d6b1dbe00207c5a0fb8a3eb35c9c4f82d",
+      "bytes": 149738
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-chapter-07-start.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-chapter-07-start.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "e80981b343426e83c67d000b8f3f024df7f6e66ff5e7ed7fe73509c0a5c86e1c",
+      "bytes": 142238
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-intro.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-intro.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "532df85f2318455cbb64a94afb581e78112dc68f77e0300eb17271eb22d0a773",
+      "bytes": 192275
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/zh/svg/zh-outro.svg",
+      "rendered": "06-graphics/zh/rendered/svg-verify/zh-outro.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "082e6e9b9220967d6325b75da7ca49b7f0d1415464430ada9d3c2499fd03a9da",
+      "bytes": 192576
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-01-why.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-01-why.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "9e006f81cb663a7990c845183d026c33c9ddf86ccd57652db62075df07ac3d89",
+      "bytes": 240955
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-02-what.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-02-what.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "206510a308c46e2ad99cfa67809486454a1193d2abea4938506d40c2dec46fba",
+      "bytes": 237436
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-03-how.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-03-how.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b57aee950120fa2a1077c6e41aedb2d23f2aa5c55498b65927a48f5c0b0bea40",
+      "bytes": 238379
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-04-tour.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-04-tour.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "2ff9f33d03e9af140a49cd81beceeb80c45389ae58f60e325a776f7f6f2f16a7",
+      "bytes": 240971
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-05-demo.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-05-demo.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "73fb61f27c1e0f6a84b5ff830bf1464a627870c1b09030cac88e8742e550e6c5",
+      "bytes": 245259
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-06-governance.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-06-governance.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "0660fabaf89ad31742d3bb5cc7755b1e9d27853fe5725a03947bbc7534bacdf1",
+      "bytes": 248852
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-chapter-07-start.html",
+      "rendered": "06-graphics/zh/rendered/zh-chapter-07-start.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "04f8a841e36c85673b342746e48dd125eb863cc6789ede7ef102e8abd770c4fc",
+      "bytes": 242291
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-intro.html",
+      "rendered": "06-graphics/zh/rendered/zh-intro.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "6142b0bd9028220432e9fe65746a67363846439efb777ef12bc938c5e3e9c69c",
+      "bytes": 327342
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-outro.html",
+      "rendered": "06-graphics/zh/rendered/zh-outro.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "845857112234e45d6a76a0e2717f14c6ff789b27392275127bdbc01e86a5a6e0",
+      "bytes": 318297
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/zh/html/zh-subtitle-style.html",
+      "rendered": "06-graphics/zh/rendered/zh-subtitle-style.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "24050df10b6fb9668c176f545f4b489b0afc3d0fb3cff8a8725edf6bc5c7037d",
+      "bytes": 300631
+    }
+  ]
+}

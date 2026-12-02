@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">PD Governance Architecture</title>
+  <desc id="desc">Owner-governed loop from behavior evidence to diagnosis, principle proposal, Owner review, activation through prompt and RuleHost channels, agent host, and later observation. All runtime channels are fail-open.</desc>
+  <defs>
+    <pattern id="archGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.05" stroke-width="2"/>
+    </pattern>
+    <marker id="archArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7EB8DA"/>
+    </marker>
+    <marker id="archArrowMuted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#archGrid)" opacity="0.35"/>
+  <circle cx="1680" cy="80" r="360" fill="#7EB8DA" fill-opacity="0.05"/>
+
+  <text x="96" y="82" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="24" letter-spacing="4" fill="#7EB8DA">PD GOVERNANCE ARCHITECTURE</text>
+  <text x="96" y="146" font-family="Inter, Noto Sans SC, sans-serif" font-size="60" font-weight="700" letter-spacing="-2" fill="#FAFAF7">Evidence becomes a reviewable principle, then runtime behavior</text>
+  <text x="96" y="188" font-family="Inter, Noto Sans SC, sans-serif" font-size="23" fill="#94A3B8">Owner-governed loop · channels verified against docs/audit/governance-runtime-map.md</text>
+
+  <!-- Row: governance loop -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <g>
+      <rect x="97" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.55" stroke-width="2"/>
+      <text x="204" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Owner</text>
+      <text x="204" y="306" text-anchor="middle" font-size="19" fill="#CBD5E1">decision authority</text>
+      <text x="204" y="330" text-anchor="middle" font-size="17" fill="#94A3B8">keeps judgment</text>
+    </g>
+    <g>
+      <rect x="349" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+      <text x="456" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Behavior</text>
+      <text x="456" y="306" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Evidence</text>
+      <text x="456" y="332" text-anchor="middle" font-size="17" fill="#94A3B8">Pain · observed or recorded</text>
+    </g>
+    <g>
+      <rect x="601" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+      <text x="708" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Diagnosis</text>
+      <text x="708" y="306" text-anchor="middle" font-size="19" fill="#CBD5E1">root cause analysis</text>
+      <text x="708" y="330" text-anchor="middle" font-size="17" fill="#94A3B8">not a value verdict</text>
+    </g>
+    <g>
+      <rect x="853" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+      <text x="960" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Principle</text>
+      <text x="960" y="306" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Proposal</text>
+      <text x="960" y="332" text-anchor="middle" font-size="17" fill="#94A3B8">reviewable draft</text>
+    </g>
+    <g>
+      <rect x="1105" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.55" stroke-width="2"/>
+      <text x="1212" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Owner Review</text>
+      <text x="1212" y="306" text-anchor="middle" font-size="18" fill="#CBD5E1">approve · edit · defer</text>
+      <text x="1212" y="330" text-anchor="middle" font-size="18" fill="#CBD5E1">or reject</text>
+    </g>
+    <g>
+      <rect x="1357" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#2F855A" stroke-opacity="0.7" stroke-width="2"/>
+      <text x="1464" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Approved</text>
+      <text x="1464" y="306" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Principles</text>
+      <text x="1464" y="332" text-anchor="middle" font-size="17" fill="#94A3B8">reversible intent</text>
+    </g>
+    <g>
+      <rect x="1609" y="240" width="214" height="110" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+      <text x="1716" y="278" text-anchor="middle" font-size="26" font-weight="700" fill="#FAFAF7">Activation</text>
+      <text x="1716" y="306" text-anchor="middle" font-size="19" fill="#CBD5E1">channel dispatch</text>
+      <text x="1716" y="330" text-anchor="middle" font-size="17" fill="#94A3B8">prompt · hook · ledger</text>
+    </g>
+  </g>
+
+  <!-- Horizontal arrows -->
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#archArrow)" opacity="0.85">
+    <path d="M311 295 H343"/>
+    <path d="M563 295 H595"/>
+    <path d="M815 295 H847"/>
+    <path d="M1067 295 H1099"/>
+    <path d="M1319 295 H1351"/>
+    <path d="M1571 295 H1603"/>
+  </g>
+
+  <!-- Activation splits into two runtime channels -->
+  <g fill="none" stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#archArrow)" opacity="0.85">
+    <path d="M1716 350 V404 H640 V448"/>
+    <path d="M1716 404 H1280 V448"/>
+  </g>
+
+  <!-- Runtime channels -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <g>
+      <rect x="390" y="452" width="500" height="150" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+      <text x="640" y="492" text-anchor="middle" font-size="30" font-weight="700" fill="#FAFAF7">Prompt Governance</text>
+      <text x="640" y="528" text-anchor="middle" font-size="19" fill="#CBD5E1">Soft channel · approved principles as context</text>
+      <text x="640" y="558" text-anchor="middle" font-size="19" fill="#CBD5E1">Shapes attention; cannot block an action</text>
+      <text x="640" y="586" text-anchor="middle" font-size="18" letter-spacing="1" fill="#94A3B8">FAIL-OPEN</text>
+    </g>
+    <g>
+      <rect x="1030" y="452" width="500" height="150" rx="16" fill="#1F2937" stroke="#B7791F" stroke-opacity="0.75" stroke-width="2"/>
+      <text x="1280" y="492" text-anchor="middle" font-size="30" font-weight="700" fill="#FAFAF7">RuleHost Governance</text>
+      <text x="1280" y="528" text-anchor="middle" font-size="19" fill="#CBD5E1">Hard channel · tool-call hooks</text>
+      <text x="1280" y="558" text-anchor="middle" font-size="19" fill="#D6A23C">Starts in shadow: observe only, cannot block</text>
+      <text x="1280" y="586" text-anchor="middle" font-size="17" letter-spacing="1" fill="#94A3B8">LIVE ONLY AFTER OWNER PROMOTION · FAIL-OPEN</text>
+    </g>
+  </g>
+
+  <!-- Channels feed the host -->
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#archArrow)" opacity="0.85" fill="none">
+    <path d="M640 602 V684"/>
+    <path d="M1280 602 V684"/>
+  </g>
+
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="390" y="690" width="1140" height="110" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+    <text x="960" y="732" text-anchor="middle" font-size="30" font-weight="700" fill="#FAFAF7">Agent Host</text>
+    <text x="960" y="764" text-anchor="middle" font-size="21" fill="#CBD5E1">OpenClaw · Codex · host runtime executes the task</text>
+    <text x="960" y="788" text-anchor="middle" font-size="17" fill="#94A3B8">PD supplies governance; the host owns execution</text>
+  </g>
+
+  <path d="M960 800 V884" stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#archArrow)" fill="none"/>
+
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="97" y="890" width="1726" height="100" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.35" stroke-width="2"/>
+    <text x="960" y="930" text-anchor="middle" font-size="28" font-weight="700" fill="#FAFAF7">Future Observation</text>
+    <text x="960" y="962" text-anchor="middle" font-size="20" fill="#CBD5E1">Owner checks comparable later behavior · pd trace links evidence to outcome · any activation can be withdrawn</text>
+  </g>
+
+  <!-- Loop back to the Owner -->
+  <path d="M97 940 H52 V295 H91" fill="none" stroke="#94A3B8" stroke-width="2.5" stroke-dasharray="9 8" marker-end="url(#archArrowMuted)"/>
+  <text x="44" y="620" transform="rotate(-90 44 620)" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#94A3B8">LATER EVIDENCE FEEDS THE NEXT REVIEW</text>
+
+  <text x="97" y="1046" font-family="Inter, Noto Sans SC, sans-serif" font-size="18" fill="#94A3B8">Fail-open boundary: if PD itself fails, the host continues. Captured governance actions are observable and reversible; nothing activates without Owner review.</text>
+</svg>

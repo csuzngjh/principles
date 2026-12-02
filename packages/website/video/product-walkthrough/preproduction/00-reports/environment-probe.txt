@@ -1,0 +1,33 @@
+# Environment probe
+captured_at: 2026-11-13T16:35:59.7889577+08:00
+
+OS: Microsoft Windows 11 专业版 10.0.26200 build 26200
+CPU: 13th Gen Intel(R) Core(TM) i9-13900KF
+RAM: 63.8 GiB
+Disk free (D:): 1,041.6 GiB
+PowerShell: 7.6.2
+git: git version 2.40.0.windows.1
+node: v26.12.1
+npm: 11.20.0
+python: Python 3.11.9
+ffmpeg: ffmpeg version 8.1-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers
+ffprobe: ffprobe version 8.1-essentials_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers
+playwright: 1.64.1
+chromium: C:\Users\Administrator\AppData\Local\ms-playwright\chromium-1248\chrome-win64\chrome.exe
+screen: 2560x1440 primary=True
+
+## ffmpeg encoders (selected)
+ V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
+ V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 RGB (codec h264)
+ A....D aac                  AAC (Advanced Audio Coding)
+ A....D aac_mf               AAC via MediaFoundation (codec aac)
+## ffmpeg filters (selected)
+ .. acrossfade        N->A       Cross fade two input audio streams.
+ T. afade             A->A       Fade in/out input audio.
+ .. loudnorm          A->A       EBU R128 loudness normalization
+ T. drawtext          V->V       Draw text on top of video frames using libfreetype library.
+ TS fade              V->V       Fade in/out input video.
+ .. tile              V->V       Tile several successive frames together.
+ .. untile            V->V       Untile a frame into a sequence of frames.
+ .S xfade             VV->V      Cross fade one video with another video.
+ .. zoompan           V->V       Apply Zoom & Pan effect.

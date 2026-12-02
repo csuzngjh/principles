@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Principles Disciple — 中文产品介绍与真实操作演示（334.175s）</title>
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #0b0f1a;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="film"
+      data-start="0"
+      data-duration="334.175"
+      data-width="1920"
+      data-height="1080"
+      data-fps="30"
+    >
+      <!-- ch01 · 开场 · 反复纠正的循环 · 0.000–36.593 s -->
+      <div
+        id="ch01"
+        data-composition-id="ch01"
+        data-composition-src="compositions/01-loop.html"
+        data-start="0"
+        data-duration="36.593"
+        data-track-index="1"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch02 · 一次真实的配置变更 · 36.593–88.310 s -->
+      <div
+        id="ch02"
+        data-composition-id="ch02"
+        data-composition-src="compositions/02-case.html"
+        data-start="36.593"
+        data-duration="51.717"
+        data-track-index="2"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch03 · 从证据到诊断 · 88.310–132.255 s -->
+      <div
+        id="ch03"
+        data-composition-id="ch03"
+        data-composition-src="compositions/03-evidence.html"
+        data-start="88.31"
+        data-duration="43.945"
+        data-track-index="3"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch04 · 原则候选 · 132.255–166.204 s -->
+      <div
+        id="ch04"
+        data-composition-id="ch04"
+        data-composition-src="compositions/04-candidate.html"
+        data-start="132.255"
+        data-duration="33.949"
+        data-track-index="4"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch05 · Owner 审查与批准 · 166.204–203.998 s -->
+      <div
+        id="ch05"
+        data-composition-id="ch05"
+        data-composition-src="compositions/05-review.html"
+        data-start="166.204"
+        data-duration="37.794"
+        data-track-index="5"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch06 · 激活与治理通道 · 203.998–246.371 s -->
+      <div
+        id="ch06"
+        data-composition-id="ch06"
+        data-composition-src="compositions/06-channels.html"
+        data-start="203.998"
+        data-duration="42.373"
+        data-track-index="6"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch07 · 回到真实宿主 · 246.371–284.473 s -->
+      <div
+        id="ch07"
+        data-composition-id="ch07"
+        data-composition-src="compositions/07-host.html"
+        data-start="246.371"
+        data-duration="38.102"
+        data-track-index="7"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <!-- ch08 · 证据回看与边界 · 284.473–334.175 s -->
+      <div
+        id="ch08"
+        data-composition-id="ch08"
+        data-composition-src="compositions/08-close.html"
+        data-start="284.473"
+        data-duration="49.702"
+        data-track-index="8"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["film"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

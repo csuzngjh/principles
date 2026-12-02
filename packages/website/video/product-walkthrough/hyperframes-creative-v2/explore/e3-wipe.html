@@ -1,0 +1,125 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+    }
+    #e3-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 50% 50%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    #e3-clip {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      border-radius: 20px;
+      overflow: hidden;
+      z-index: 2;
+    }
+    #e3-dark {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(26, 36, 54, 0.97) 0%, rgba(16, 23, 38, 1) 100%);
+      z-index: 2;
+    }
+    #e3-dark .t1,
+    #e3-dark .t2 {
+      position: absolute;
+      left: 84px;
+      font-size: 76px;
+      font-weight: 700;
+      line-height: 104px;
+      white-space: nowrap;
+      color: #fafaf7;
+    }
+    #e3-dark .t1 {
+      top: 236px;
+    }
+    #e3-dark .t2 {
+      top: 336px;
+    }
+    #e3-v1 {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1280px;
+      height: 720px;
+      object-fit: cover;
+      transform: translate(247px, 358px) scale(1.85);
+      transform-origin: 50% 50%;
+      z-index: 1;
+    }
+    #e3-frame {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      box-sizing: border-box;
+      border: 1px solid rgba(226, 232, 240, 0.25);
+      border-radius: 20px;
+      box-shadow: 0 0 0 9999px #0b0f1a, 0 40px 110px rgba(0, 0, 0, 0.6);
+      z-index: 4;
+    }
+    #e3-tag {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 24px;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+      z-index: 5;
+    }
+    #e3-note {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 960px;
+      text-align: center;
+      font-size: 26px;
+      color: #8b97a9;
+      z-index: 5;
+    }
+  </style>
+
+  <div id="root" data-composition-id="e3" data-width="1920" data-height="1080">
+    <div id="e3-bg" data-layout-ignore></div>
+    <div id="e3-clip">
+      <video id="e3-v1" muted playsinline preload="auto" src="assets/console/owner-approved.mp4" data-start="0" data-duration="3" data-media-start="0.1"></video>
+      <div id="e3-dark">
+        <div class="t1">先说明影响，</div>
+        <div class="t2">再执行变更。</div>
+      </div>
+    </div>
+    <div id="e3-frame" data-layout-ignore></div>
+    <div id="e3-tag">探索 B1 · 卡片内横向替换</div>
+    <div id="e3-note">B1：同一矩形内，表面被真实界面横向擦除</div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#e3-dark .t1, #e3-dark .t2", { opacity: 0, duration: 0.28, ease: "power1.in" }, 0.2);
+    tl.fromTo("#e3-dark", { xPercent: 0 }, { xPercent: -100, duration: 0.62, ease: "power3.inOut" }, 0.3);
+    tl.fromTo("#e3-note", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 1.2);
+    window.__timelines["e3"] = tl;
+  </script>
+</template>

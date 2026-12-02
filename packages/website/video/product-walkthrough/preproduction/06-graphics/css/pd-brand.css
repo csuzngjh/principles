@@ -1,0 +1,95 @@
+/* PD product-video design tokens.
+   Source: packages/website/video/homepage-demo/design.md and the website theme.
+   Do not invent a second palette; extend this file instead. */
+:root {
+  --pd-deep-ink: #111827;
+  --pd-dark-surface: #1F2937;
+  --pd-governance-blue: #243B53;
+  --pd-quiet-cyan: #7EB8DA;
+  --pd-warm-text: #FAFAF7;
+  --pd-text-secondary: #CBD5E1;
+  --pd-text-muted: #94A3B8;
+  --pd-governed-green: #2F855A;
+  --pd-muted-amber: #B7791F;
+  --pd-risk-red: #B42318;
+
+  --pd-font-display: "Inter", "Noto Sans SC", "Segoe UI", sans-serif;
+  --pd-font-body: "Inter", "Noto Sans SC", "Segoe UI", sans-serif;
+  --pd-font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+
+  --pd-radius-card: 18px;
+  --pd-radius-badge: 10px;
+  --pd-safe-x: 96px;
+  --pd-safe-y: 60px;
+  --pd-title-size: 104px;
+  --pd-chapter-title-size: 112px;
+}
+
+.pd-canvas {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: var(--pd-deep-ink);
+  color: var(--pd-warm-text);
+  font-family: var(--pd-font-body);
+}
+
+/* Fine engineering grid used by the 30s film; keep it at low opacity. */
+.pd-grid::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(126, 184, 218, 0.06) 2px, rgba(126, 184, 218, 0) 2px),
+    linear-gradient(90deg, rgba(126, 184, 218, 0.06) 2px, rgba(126, 184, 218, 0) 2px);
+  background-size: 64px 64px;
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.pd-glow {
+  position: absolute;
+  width: 760px;
+  height: 760px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(126, 184, 218, 0.16) 0%, rgba(126, 184, 218, 0) 70%);
+  pointer-events: none;
+}
+
+.pd-mono {
+  font-family: var(--pd-font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.pd-eyebrow {
+  color: var(--pd-quiet-cyan);
+  font-family: var(--pd-font-mono);
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.pd-rule {
+  width: 180px;
+  height: 3px;
+  background: var(--pd-quiet-cyan);
+}
+
+.pd-subtitle {
+  position: absolute;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  max-width: 1500px;
+  padding: 18px 34px;
+  border-radius: 12px;
+  background: rgba(17, 24, 39, 0.82);
+  border: 1px solid rgba(126, 184, 218, 0.35);
+  color: var(--pd-warm-text);
+  font-size: 40px;
+  line-height: 1.4;
+  text-align: center;
+}

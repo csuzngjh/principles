@@ -1,0 +1,125 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+    }
+    #e4-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 50% 50%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    #e4-stage {
+      position: absolute;
+      inset: 0;
+      perspective: 1500px;
+      z-index: 2;
+    }
+    #e4-card {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      border-radius: 20px;
+      overflow: hidden;
+      transform-origin: 50% 50%;
+      transform: rotateY(-17deg) rotateX(7deg) scale(0.92);
+      box-shadow: 0 60px 140px rgba(0, 0, 0, 0.7);
+      border: 1px solid rgba(226, 232, 240, 0.22);
+      background: #0f1726;
+    }
+    #e4-v1 {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1280px;
+      height: 720px;
+      object-fit: cover;
+      transform: translate(280px, 406px) scale(2.1);
+      transform-origin: 50% 50%;
+    }
+    #e4-dark {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(26, 36, 54, 0.97) 0%, rgba(16, 23, 38, 1) 100%);
+      z-index: 2;
+    }
+    #e4-dark .t1,
+    #e4-dark .t2 {
+      position: absolute;
+      left: 84px;
+      font-size: 76px;
+      font-weight: 700;
+      line-height: 104px;
+      white-space: nowrap;
+      color: #fafaf7;
+    }
+    #e4-dark .t1 {
+      top: 236px;
+    }
+    #e4-dark .t2 {
+      top: 336px;
+    }
+    #e4-tag {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 24px;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+      z-index: 5;
+    }
+    #e4-note {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 960px;
+      text-align: center;
+      font-size: 26px;
+      color: #8b97a9;
+      z-index: 5;
+    }
+  </style>
+
+  <div id="root" data-composition-id="e4" data-width="1920" data-height="1080">
+    <div id="e4-bg" data-layout-ignore></div>
+    <div id="e4-stage">
+      <div id="e4-card">
+        <video id="e4-v1" muted playsinline preload="auto" src="assets/console/owner-approved.mp4" data-start="0" data-duration="3" data-media-start="0.1"></video>
+        <div id="e4-dark">
+          <div class="t1">先说明影响，</div>
+          <div class="t2">再执行变更。</div>
+        </div>
+      </div>
+    </div>
+    <div id="e4-tag">探索 B2 · 透视中的形态匹配</div>
+    <div id="e4-note">B2：卡片带透视浮起，真实界面在卡内出现，再摆正并占满画面</div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#e4-dark .t1, #e4-dark .t2", { opacity: 0, duration: 0.3, ease: "power1.in" }, 0.15);
+    tl.to("#e4-dark", { opacity: 0, duration: 0.5, ease: "power1.inOut" }, 0.35);
+    tl.to("#e4-card", { rotateY: 0, rotateX: 0, duration: 0.9, ease: "power3.inOut" }, 0.6);
+    tl.to("#e4-card", { scale: 1.5, duration: 0.9, ease: "power3.inOut" }, 0.95);
+    tl.fromTo("#e4-note", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 1.5);
+    window.__timelines["e4"] = tl;
+  </script>
+</template>

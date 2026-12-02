@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Creative v2 — 视觉探索（A1/A2 · B1/B2）</title>
+    <script src="assets/gsap.min.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #0b0f1a;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="explore" data-start="0" data-duration="12" data-width="1920" data-height="1080" data-fps="30">
+      <div data-composition-id="e1" data-composition-src="e1-spine-grow.html" data-start="0" data-duration="3" data-track-index="1" data-width="1920" data-height="1080"></div>
+      <div data-composition-id="e2" data-composition-src="e2-frame-draw.html" data-start="3" data-duration="3" data-track-index="2" data-width="1920" data-height="1080"></div>
+      <div data-composition-id="e3" data-composition-src="e3-wipe.html" data-start="6" data-duration="3" data-track-index="3" data-width="1920" data-height="1080"></div>
+      <div data-composition-id="e4" data-composition-src="e4-perspective.html" data-start="9" data-duration="3" data-track-index="4" data-width="1920" data-height="1080"></div>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["explore"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

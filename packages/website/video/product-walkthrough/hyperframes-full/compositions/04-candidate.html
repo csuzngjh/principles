@@ -1,0 +1,247 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c4-card {
+      transform-origin: 0px 520px;
+    }
+    #c4-chip {
+      left: 84px;
+      top: 66px;
+    }
+    #c4-status {
+      right: 84px;
+      top: 66px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      opacity: 0;
+    }
+    #c4-status i {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #e2b86b;
+    }
+    .c4-hero {
+      position: absolute;
+      left: 84px;
+      font-size: 80px;
+      font-weight: 700;
+      line-height: 104px;
+      letter-spacing: 0.015em;
+      white-space: nowrap;
+      color: #fafaf7;
+      z-index: 6;
+    }
+    /* 原文摘录：只显示可读的三行，完整 145 字交给 Console */
+    #c4-orig {
+      position: absolute;
+      left: 580px;
+      top: 180px;
+      width: 600px;
+      padding: 20px 24px 22px;
+      box-sizing: border-box;
+      border-left: 2px solid rgba(126, 184, 218, 0.55);
+      background: rgba(10, 15, 26, 0.42);
+      border-radius: 0 8px 8px 0;
+      font-size: 27px;
+      line-height: 46px;
+      letter-spacing: 0.01em;
+      color: #cfe6f5;
+      opacity: 0;
+      z-index: 5;
+    }
+    #c4-origlab {
+      position: absolute;
+      left: 580px;
+      top: 372px;
+      font-family: "PD Mono", monospace;
+      font-size: 21px;
+      letter-spacing: 0.06em;
+      color: #8b97a9;
+      opacity: 0;
+      z-index: 6;
+    }
+    #c4-underline {
+      position: absolute;
+      left: 404px;
+      top: 506px;
+      width: 480px;
+      height: 3px;
+      background: linear-gradient(90deg, #7eb8da, rgba(126, 184, 218, 0));
+      transform-origin: 0 50%;
+      z-index: 6;
+    }
+    .anno {
+      position: absolute;
+      font-size: 22px;
+      letter-spacing: 0.05em;
+      color: #a8b4c4;
+      opacity: 0;
+      z-index: 8;
+    }
+    .anno b {
+      display: block;
+      font-family: "PD Mono", monospace;
+      font-size: 18px;
+      letter-spacing: 0.12em;
+      color: #7eb8da;
+      font-weight: 500;
+      margin-bottom: 7px;
+    }
+    .anno-line {
+      position: absolute;
+      height: 1px;
+      background: rgba(126, 184, 218, 0.45);
+      transform-origin: 0 50%;
+      opacity: 0;
+      z-index: 7;
+    }
+    #c4-steps {
+      position: absolute;
+      left: 700px;
+      top: 104px;
+      display: flex;
+      gap: 10px;
+      opacity: 0;
+      z-index: 14;
+    }
+    #c4-steps span {
+      padding: 7px 15px 8px;
+      border: 1px solid rgba(126, 184, 218, 0.26);
+      border-radius: 4px;
+      background: rgba(11, 15, 26, 0.62);
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.12em;
+      color: #6f7d92;
+      transition: none;
+    }
+    #c4-steps span.on {
+      border-color: rgba(126, 184, 218, 0.72);
+      color: #dceaf5;
+    }
+    #c4-steps span.done {
+      border-color: rgba(47, 133, 90, 0.65);
+      color: #8fd3ac;
+    }
+    #c4-count {
+      position: absolute;
+      left: 404px;
+      top: 646px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.1em;
+      color: #9fb0c6;
+      opacity: 0;
+      z-index: 22;
+    }
+    #c4-count b {
+      color: #9fd0ea;
+      font-weight: 400;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c4" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <div id="c4-card" class="card" data-layout-ignore>
+      <div class="spine"></div>
+      <div id="c4-chip" class="chip">原则摘要</div>
+      <div id="c4-status" class="chip amber"><i></i>待审查</div>
+      <div id="c4-orig">
+        执行前必须以可观察证据输出变更依据与影响评估，暂停执行并等待 Owner 明确确认；未确认不得变更。
+      </div>
+      <div id="c4-origlab">原文摘录 · 完整原文 145 字，可在 Console 展开</div>
+    </div>
+
+    <div id="c4-steps" data-layout-ignore>
+      <span id="c4-s1">起草</span>
+      <span id="c4-s2">待审查</span>
+      <span id="c4-s3">由你决定</span>
+    </div>
+    <div id="c4-count" data-layout-ignore>可核对项 <b>3 / 3</b></div>
+
+    <div class="mask" style="left: 404px; top: 416px; width: 1160px; height: 116px">
+      <div class="c4-hero" id="c4-h1" style="position: relative; left: 0; top: 0">先说明影响，</div>
+    </div>
+    <div class="mask" style="left: 404px; top: 520px; width: 1160px; height: 116px">
+      <div class="c4-hero" id="c4-h2" style="position: relative; left: 0; top: 0">再执行变更。</div>
+    </div>
+    <div id="c4-underline" data-layout-ignore></div>
+
+    <div class="anno" id="c4-a1" style="left: 880px; top: 602px"><b>SOURCE</b>原文可追溯</div>
+    <div class="anno" id="c4-a2" style="left: 1110px; top: 602px"><b>TRIGGER</b>触发条件</div>
+    <div class="anno" id="c4-a3" style="left: 1340px; top: 602px"><b>BOUNDARY</b>边界与例外</div>
+
+    <div class="chap" data-layout-ignore>
+      04 / 原则候选
+      <span>可审查，而不是已生效</span>
+    </div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // 从上一场的三条证据线位置长成一张卡片
+    tl.fromTo(
+      "#c4-card",
+      { scaleX: 0.0028, scaleY: 0.055, opacity: 0.3 },
+      { scaleX: 1, scaleY: 1, opacity: 1, duration: 0.72, ease: "power2.out" },
+      0.9,
+    );
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+    tl.fromTo("#c4-chip", { opacity: 0, y: -10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 1.5);
+    tl.fromTo("#c4-origlab", { opacity: 0 }, { opacity: 0.85, duration: 0.5 }, 16.9);
+    tl.fromTo("#c4-orig", { opacity: 0 }, { opacity: 0.55, duration: 0.6 }, 1.8);
+    tl.to("#c4-orig", { opacity: 0.94, duration: 0.9, ease: "power2.out" }, 16.8);
+    tl.fromTo("#c4-h1", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 1.95);
+    tl.fromTo("#c4-h2", { yPercent: 108 }, { yPercent: 0, duration: 0.62, ease: "power4.out" }, 2.2);
+    tl.fromTo("#c4-underline", { scaleX: 0 }, { scaleX: 1, duration: 1.05, ease: "power3.inOut" }, 3.2);
+
+    // 候选状态：系统起草，但不自动生效
+    tl.fromTo("#c4-status", { opacity: 0, y: -10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 6.6);
+    tl.to("#c4-status", { boxShadow: "0 0 26px rgba(226,184,107,0.45)", duration: 0.9, yoyo: true, repeat: 1, ease: "sine.inOut" }, 12.8);
+
+    // 起草 → 待审查 → 由你决定：三步进度把长镜头切成可读的小节
+    tl.fromTo("#c4-steps", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out" }, 3.4);
+    tl.call(() => document.querySelector("#c4-s1").classList.add("on"), null, 3.6);
+    tl.call(() => {
+      document.querySelector("#c4-s1").classList.add("done");
+      document.querySelector("#c4-s2").classList.add("on");
+    }, null, 7.4);
+    tl.call(() => {
+      document.querySelector("#c4-s2").classList.add("done");
+      document.querySelector("#c4-s3").classList.add("on");
+    }, null, 13.2);
+
+    // 可追溯的三个维度（横排，全部在画内）
+    tl.fromTo("#c4-a1", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 17.0);
+    tl.fromTo("#c4-a2", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 17.9);
+    tl.fromTo("#c4-a3", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 18.8);
+    tl.fromTo("#c4-count", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, 22.2);
+
+    // 原文成为指纹
+    tl.to("#c4-orig", { opacity: 1, borderLeftColor: "rgba(126,184,218,0.95)", duration: 1.2, ease: "sine.inOut" }, 26.4);
+    tl.to("#c4-origlab", { opacity: 1, duration: 0.6 }, 26.6);
+    tl.to("#c4-underline", { boxShadow: "0 0 26px rgba(126,184,218,0.75)", duration: 1.0, ease: "sine.inOut" }, 27.0);
+
+    tl.to("#c4-a1, #c4-a2, #c4-a3", { opacity: 0, duration: 0.6, ease: "power1.in" }, 30.4);
+
+    window.__timelines["c4"] = tl;
+  </script>
+</template>
+
+
+

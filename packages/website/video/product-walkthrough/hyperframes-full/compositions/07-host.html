@@ -1,0 +1,205 @@
+<template>
+  <link rel="stylesheet" href="assets/style/film.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #c7-frame {
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      transform-origin: 0% 0%;
+    }
+    #c7-ring {
+      position: absolute;
+      left: 790px;
+      top: 512px;
+      width: 870px;
+      height: 64px;
+      border: 2px solid rgba(226, 184, 107, 0.8);
+      border-radius: 10px;
+      box-shadow: 0 0 30px rgba(226, 184, 107, 0.38);
+      opacity: 0;
+      z-index: 8;
+    }
+    #c7-badge {
+      position: absolute;
+      left: 120px;
+      top: 206px;
+      padding: 12px 20px 13px;
+      border: 1px solid rgba(226, 184, 107, 0.62);
+      border-radius: 8px;
+      background: rgba(11, 15, 26, 0.86);
+      font-size: 23px;
+      letter-spacing: 0.04em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 10;
+    }
+    #c7-badge2 {
+      position: absolute;
+      left: 120px;
+      top: 274px;
+      padding: 9px 16px 10px;
+      border: 1px solid rgba(226, 184, 107, 0.4);
+      border-radius: 6px;
+      background: rgba(11, 15, 26, 0.86);
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.1em;
+      color: #e9cd94;
+      opacity: 0;
+      z-index: 10;
+    }
+    .attempt {
+      position: absolute;
+      top: 600px;
+      width: 380px;
+      padding: 18px 0 20px;
+      text-align: center;
+      border: 1px solid rgba(126, 184, 218, 0.26);
+      border-radius: 8px;
+      background: rgba(16, 23, 38, 0.9);
+      font-family: "PD Mono", monospace;
+      font-size: 20px;
+      letter-spacing: 0.08em;
+      color: #9fb0c6;
+      opacity: 0;
+      z-index: 10;
+    }
+    #c7-a1 {
+      left: 300px;
+    }
+    #c7-a2 {
+      left: 770px;
+    }
+    #c7-a3 {
+      left: 1240px;
+      border-color: rgba(226, 184, 107, 0.66);
+      color: #e9cd94;
+    }
+    #c7-edge {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 400px;
+      height: 1080px;
+      background: linear-gradient(90deg, #0b0f1a 0%, #0b0f1a 62%, rgba(11, 15, 26, 0.9) 82%, rgba(11, 15, 26, 0) 100%);
+      z-index: 6;
+      pointer-events: none;
+    }
+    #c7-note {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 700px;
+      text-align: center;
+      font-size: 23px;
+      letter-spacing: 0.04em;
+      color: #93a2b8;
+      opacity: 0;
+      z-index: 10;
+    }
+    #c7-rule {
+      left: 620px;
+      top: 760px;
+      width: 980px;
+    }
+  </style>
+
+  <div id="root" class="scene" data-composition-id="c7" data-width="1920" data-height="1080">
+    <div class="bg" data-layout-ignore></div>
+
+    <video
+      class="clip vid"
+      data-layout-allow-overflow
+      id="c7-v1"
+      data-start="0"
+      data-duration="37.642"
+      data-hf-media-start-basis="local"
+      data-media-start="0"
+      data-track-index="2"
+      muted
+      preload="auto"
+      playsinline
+      src="assets/video/host-selfreport-tail.mp4"
+    ></video>
+
+    <div id="c7-frame" class="frame" data-layout-ignore></div>
+    <div id="c7-edge" data-layout-ignore></div>
+    <div id="c7-ring" data-layout-allow-overflow></div>
+    <div class="rule" id="c7-rule" data-layout-ignore></div>
+
+    <div id="c7-badge">单次隔离实验 · 自述开关已开启</div>
+    <div id="c7-badge2">PRINCIPLE_RECEIPT_SELF_REPORT · DEFAULT OFF</div>
+
+    <div class="attempt" id="c7-a1">ATTEMPT 1 · 无标注</div>
+    <div class="attempt" id="c7-a2">ATTEMPT 2 · 无标注</div>
+    <div class="attempt" id="c7-a3">ATTEMPT 3 · 有标注</div>
+    <div id="c7-note">另外两次同类任务没有出现标注，也不代表原则没有生效</div>
+
+    <div class="chap" data-layout-ignore>
+      07 / 回到宿主
+      <span>一次真实的回合，一条不能越界的证据</span>
+    </div>
+    <div class="tag" data-layout-ignore>真实宿主录屏 · OpenClaw · 隔离实验</div>
+
+    <div class="scrim" data-layout-ignore></div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const C = { x: 960, y: 540 };
+    const frameFor = (srcX, srcY, winX, winY, s) => ({
+      x: winX - s * srcX - C.x * (1 - s),
+      y: winY - s * srcY - C.y * (1 - s),
+      scale: s,
+    });
+    // 最终回复中「变更提案（待确认）」与「📌 应用了你的原则」所在区域；
+    // 取景整体上移，让正文停在字幕安全区之上
+    const REPLY = frameFor(720, 430, 960, 440, 1.6);
+
+    tl.fromTo(".chap", { opacity: 0, y: -10 }, { opacity: 0.94, y: 0, duration: 0.5, ease: "power2.out" }, 0.15);
+    tl.to(".chap", { opacity: 0, duration: 0.5, ease: "power1.in" }, 2.2);
+
+    // 从上一场的 1600×900 窗口继续放大到满屏
+    tl.set("#c7-v1", { x: 0, y: 0, scale: 1.25 }, 0);
+    tl.to("#c7-v1", { scale: 1.5, duration: 0.6, ease: "power3.inOut" }, 0.05);
+    tl.fromTo("#c7-frame", { x: 0, y: 0, scaleX: 1, scaleY: 1 }, { x: -160, y: -120, scaleX: 1.25, scaleY: 1.25, duration: 0.6, ease: "power3.inOut" }, 0.05);
+    tl.to("#c7-frame", { opacity: 0, duration: 0.7, ease: "power2.inOut" }, 0.9);
+
+    // 推进到「变更提案（待确认）」与原则标注行
+    tl.to("#c7-v1", { x: REPLY.x, y: REPLY.y, scale: REPLY.scale, duration: 1.5, ease: "power3.inOut" }, 4.4);
+    tl.fromTo("#c7-ring", { opacity: 0, scaleY: 0.9 }, { opacity: 1, scaleY: 1, duration: 0.5, ease: "power2.out" }, 5.9);
+
+    // 事实边界
+    tl.fromTo("#c7-badge", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.5, ease: "power2.out" }, 13.1);
+    tl.fromTo("#c7-badge2", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.5, ease: "power2.out" }, 13.5);
+
+    // 另外两次同类任务没有标注
+    tl.to("#c7-ring", { opacity: 0, duration: 0.4 }, 23.2);
+    tl.to("#c7-v1", { opacity: 0.32, duration: 0.8, ease: "power2.inOut" }, 23.2);
+    tl.fromTo("#c7-a1", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 17.4);
+    tl.fromTo("#c7-a2", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 17.9);
+    tl.fromTo("#c7-a3", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: "power2.out" }, 18.4);
+    tl.fromTo("#c7-note", { opacity: 0 }, { opacity: 1, duration: 0.5 }, 24.8);
+
+    // 收束：自述只是标注
+    tl.to("#c7-a1, #c7-a2, #c7-a3, #c7-note", { opacity: 0, duration: 0.5, ease: "power1.in" }, 31.8);
+    tl.to("#c7-v1", { opacity: 1, duration: 0.6 }, 31.8);
+    tl.fromTo("#c7-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.8, ease: "power2.inOut" }, 32.1);
+    tl.to("#c7-badge", { borderColor: "rgba(226,184,107,0.95)", duration: 0.6 }, 32.6);
+
+    window.__timelines["c7"] = tl;
+  </script>
+</template>
+
+
+
+
