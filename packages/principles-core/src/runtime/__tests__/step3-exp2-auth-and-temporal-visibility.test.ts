@@ -35,16 +35,22 @@ import { createMinimalPITaskRecord } from '../internalization/peer-runner-contra
 import { serializePITaskMetadata } from '../internalization/pitask-metadata.js';
 import {
   classifyEvidenceVisibility,
+  classifyOwnerMessageSource,
+  extractIsoTimestampFromSourceRef,
+  isPersistedBoundaryCorroborated,
   parseIsoTimestampMs,
   partitionDiagnosisEvidenceByVisibility,
   projectDiagnosisOutput,
-  resolveDecisionBoundaryAt,
   resolveFormationContext,
+  resolveHostDecisionBoundary,
   FORMATION_DIAGNOSIS_EVIDENCE_LIMIT,
   FORMATION_DIAGNOSIS_MAX_CHARS,
   FORMATION_TIMELINE_VISIBLE_LIMIT,
   FORMATION_TOTAL_MAX_CHARS,
   TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
+  type HostTimelineEvent,
+  type HostTimelineEventKind,
+  type HostTimelineEventOrigin,
 } from '../internalization/formation-context.js';
 import { DreamerPromptBuilder } from '../internalization/dreamer-prompt-builder.js';
 import { readDiagnosticianOutputFromEnvelope } from '../diagnostician-output.js';
@@ -537,14 +543,20 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       capturedAt: boundary,
       decisionBoundaryAt: boundary,
     })).toBe('visible_at_decision_time');
-    // Strictly after boundary -> post_hoc_owner_clarification
+    // Strictly after boundary -> an ORDINARY user follow-up is context, never
+    // an Owner clarification (P2-2); a non-Owner event is likewise unknown.
     expect(classifyEvidenceVisibility({
       sourceRef: 'user_turn:followup-1',
       sourceKind: 'user_turn',
       capturedAt: '2026-12-01T10:00:11.000Z',
       decisionBoundaryAt: boundary,
-    })).toBe('post_hoc_owner_clarification');
-    // Owner correction is ALWAYS post_hoc_owner_clarification, even without timestamps.
+    })).toBeUndefined();
+    expect(classifyEvidenceVisibility({
+      sourceRef: 'tool_call:after-1',
+      capturedAt: '2026-12-01T10:00:11.000Z',
+      decisionBoundaryAt: boundary,
+    })).toBeUndefined();
+    // Explicit Owner correction is ALWAYS post_hoc_owner_clarification, even without timestamps.
     expect(classifyEvidenceVisibility({ sourceRef: 'owner_correction' })).toBe('post_hoc_owner_clarification');
     expect(classifyEvidenceVisibility({
       sourceRef: 'owner_correction',
@@ -552,19 +564,22 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       decisionBoundaryAt: boundary,
     })).toBe('post_hoc_owner_clarification');
 
-    // resolveDecisionBoundaryAt selects the latest tool/assistant turn at or before correctionOccurredAt.
-    expect(resolveDecisionBoundaryAt({
-      conversationWindow: [
-        { ts: '2026-12-01T10:00:00.000Z', role: 'user' },
-        { ts: '2026-12-01T10:00:05.000Z', role: 'tool' },
-        { ts: '2026-12-01T10:00:10.000Z', role: 'assistant' },
-        { ts: '2026-12-01T10:01:00.000Z', role: 'user' },
+    // P1-3: the boundary is the latest trusted tool_call before the Owner
+    // correction; a later tool_result / assistant turn never moves it.
+    const T = (minute: number, second: number) => `2026-12-01T10:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}.000Z`;
+    const host = (kind: HostTimelineEventKind, at: string, origin: HostTimelineEventOrigin = 'promoted_window'): HostTimelineEvent => ({ kind, at, origin });
+    expect(resolveHostDecisionBoundary({
+      events: [
+        host('user_turn', T(0, 0)),
+        host('tool_call', T(0, 5)),
+        host('assistant_turn', T(0, 10)),
+        host('user_turn', T(1, 0)),
       ],
-      correctionOccurredAt: '2026-12-01T10:01:00.000Z',
-    })).toBe('2026-12-01T10:00:10.000Z');
+      upperBoundExclusiveMs: parseIsoTimestampMs(T(1, 0)) ?? undefined,
+    })).toMatchObject({ decisionBoundaryAt: T(0, 5), anchorKind: 'tool_call' });
   });
 
-  it('evidence collection layer (SqliteContextAssembler) deterministically computes decisionBoundaryAt and tags post-hoc Owner corrections', async () => {
+  it('evidence collection layer (SqliteContextAssembler) never borrows the decision boundary from the diagnostician’s own run history; an explicit Owner correction stays post-hoc (P1-1 / P2-2)', async () => {
     const workspaceDir = createTempDir();
     const stateManager = new RuntimeStateManager({ workspaceDir });
     await stateManager.initialize();
@@ -627,30 +642,17 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
 
       const payload = await assembler.assemble(diagTaskId);
 
-      // Decision boundary = the reviewed assistant response timestamp (before the 10:01:00 correction).
-      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe('2026-12-01T10:00:10.000Z');
-      // Owner correction is deterministically marked post_hoc_owner_clarification.
+      // P1-1: `historyQuery.query(taskId)` is the diagnostician task's OWN run
+      // history (timeline B). It is not the reviewed host trajectory, so it
+      // can neither establish the decision boundary nor be classified — the
+      // original decision time stays unknown instead of being borrowed from
+      // the diagnostician's own run clock.
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(payload.conversationWindow.map((e) => e.visibility)).toEqual([undefined, undefined, undefined, undefined]);
+      // An explicitly submitted Owner correction is post-hoc whatever the boundary resolved to.
       expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
-      // Evidence entries deterministically classified by capturedAt <= decisionBoundaryAt.
-      expect(payload.diagnosisTarget.evidence).toEqual([
-        expect.objectContaining({
-          sourceRef: 'tool_call:edit-config-1',
-          capturedAt: '2026-12-01T10:00:05.000Z',
-          visibility: 'visible_at_decision_time',
-        }),
-        expect.objectContaining({
-          sourceRef: 'user_turn:after-1',
-          capturedAt: '2026-12-01T10:01:05.000Z',
-          visibility: 'post_hoc_owner_clarification',
-        }),
-      ]);
-      // Conversation window turns at/before boundary are decision-time visible; post-boundary Owner correction is post-hoc.
-      expect(payload.conversationWindow.map((e) => ({ ts: e.ts, role: e.role, visibility: e.visibility }))).toEqual([
-        { ts: '2026-12-01T10:00:00.000Z', role: 'user', visibility: 'visible_at_decision_time' },
-        { ts: '2026-12-01T10:00:05.000Z', role: 'tool', visibility: 'visible_at_decision_time' },
-        { ts: '2026-12-01T10:00:10.000Z', role: 'assistant', visibility: 'visible_at_decision_time' },
-        { ts: '2026-12-01T10:01:00.000Z', role: 'user', visibility: 'post_hoc_owner_clarification' },
-      ]);
+      // With no trusted boundary, time-classified evidence stays unknown (never `visible_at_decision_time` by default).
+      expect(payload.diagnosisTarget.evidence?.map((e) => e.visibility)).toEqual([undefined, undefined]);
     } finally {
       await stateManager.close();
     }
@@ -922,7 +924,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
         bySourceRef: {
           'user_turn:2026-12-01T10:01:00.000Z': {
             visibility: 'post_hoc_owner_clarification' as const,
-            sourceKind: 'user_turn' as const,
+            sourceKind: 'owner_correction' as const,
           },
         },
       },
@@ -933,6 +935,50 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
     expect(timeline?.decisionBoundaryAt).toBe('2026-12-01T10:00:10.000Z');
     expect(timeline?.visibleAtDecisionTime).toHaveLength(0);
     expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual(['user_turn:2026-12-01T10:01:00.000Z']);
+
+    // P2-2: a server entry that claims `post_hoc_owner_clarification` for a
+    // record whose own kind says ORDINARY user turn (the pre-P2-2
+    // over-classification shape, e.g. an artifact written by older code) is
+    // not an Owner clarification. It is demoted to unknown — and still never
+    // promoted into the decision-time column by the forged capturedAt.
+    const overclassified = partitionDiagnosisEvidenceByVisibility({
+      ...forgedWithoutServerVis,
+      evidenceVisibility: {
+        decisionBoundaryAt: '2026-12-01T10:00:10.000Z',
+        bySourceRef: {
+          'user_turn:2026-12-01T10:01:00.000Z': {
+            visibility: 'post_hoc_owner_clarification' as const,
+            sourceKind: 'user_turn' as const,
+          },
+        },
+      },
+    });
+    expect(overclassified).toBeUndefined();
+    // The LLM-forged `visibility: visible_at_decision_time` on the evidence entry itself never survives either way.
+    expect(overclassified?.visibleAtDecisionTime ?? []).toHaveLength(0);
+
+    // V4c (adversarial review): a SERVER record whose visible claim contradicts
+    // its own recorded time (capturedAt AFTER the boundary) is not adoptable —
+    // the deterministic re-check wins and the entry stays unknown. Likewise a
+    // visible claim with NO provable capture time.
+    const v4cBoundary = '2026-12-01T10:00:10.000Z';
+    const contradictory = partitionDiagnosisEvidenceByVisibility({
+      evidence: [
+        { sourceRef: 'tool_call:late', note: 'record claims visible, time says post-boundary' },
+        { sourceRef: 'governance_observation:codex|r|t|user', note: 'record claims visible, no provable time' },
+        { sourceRef: 'tool_call:early', note: 'record claims visible, re-derived visible (positive control)' },
+      ],
+      evidenceVisibility: {
+        decisionBoundaryAt: v4cBoundary,
+        bySourceRef: {
+          'tool_call:late': { visibility: 'visible_at_decision_time', capturedAt: '2026-12-01T10:00:30.000Z', sourceKind: 'tool_call' },
+          'governance_observation:codex|r|t|user': { visibility: 'visible_at_decision_time' },
+          'tool_call:early': { visibility: 'visible_at_decision_time', capturedAt: '2026-12-01T10:00:00.000Z', sourceKind: 'tool_call' },
+        },
+      },
+    });
+    expect(contradictory?.visibleAtDecisionTime.map((e) => e.sourceRef)).toEqual(['tool_call:early']);
+    expect(contradictory?.postHocOwnerClarifications ?? []).toHaveLength(0);
   });
 
   it('CR-4 & P1-1 & P1-3: post-boundary non-Owner tool_call is NOT labeled Owner clarification, post-correction turns fail closed, and non-Z offsets classify cleanly', () => {
@@ -951,61 +997,193 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       decisionBoundaryAt: boundary,
     })).toBeUndefined();
 
-    // P1-3: non-Z timezone offsets (+08:00) embedded in sourceRef are supported.
+    // P1-3: non-Z timezone offsets (+08:00) embedded in sourceRef are supported —
+    // but ONLY a trusted Owner correction may be post-hoc (P2-2): an ordinary
+    // `owner_message:` user turn after the boundary is context, unknown…
     expect(classifyEvidenceVisibility({
       sourceRef: 'owner_message:2026-12-01T18:01:00.000+08:00',
       decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00',
+    })).toBeUndefined();
+    // …while the same turn carrying the server's trusted classification is the Owner's correction.
+    expect(classifyEvidenceVisibility({
+      sourceRef: 'owner_message:2026-12-01T18:01:00.000+08:00',
+      sourceKind: 'owner_correction',
+      decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00',
     })).toBe('post_hoc_owner_clarification');
 
-    // P1-1: never fall back to post-correction host turns when no pre-correction turn exists;
-    // reject same-millisecond tie; ignore non-host fullTraceTimeline kinds (user_message).
-    expect(resolveDecisionBoundaryAt({
-      conversationWindow: [
-        { ts: '2026-12-01T10:01:00.000Z', role: 'user' },
-        { ts: '2026-12-01T10:01:05.000Z', role: 'assistant' },
-      ],
-      correctionOccurredAt: '2026-12-01T10:01:00.000Z',
+    // P1-1 / P1-3: the pure boundary resolver ignores diagnostician_run rows,
+    // never anchors on tool_result / user_turn, never falls back past the
+    // correction, and keeps the tool_call anchor against later events.
+    const ev = (kind: HostTimelineEventKind, at: string, origin: HostTimelineEventOrigin = 'promoted_window'): HostTimelineEvent => ({ kind, at, origin });
+    // Only the diagnostician's own records → unknown.
+    expect(resolveHostDecisionBoundary({
+      events: [ev('assistant_turn', '2026-12-01T10:05:00.000Z', 'diagnostician_run'), ev('system', '2026-12-01T10:04:30.000Z', 'diagnostician_run')],
     })).toBeUndefined();
-    expect(resolveDecisionBoundaryAt({
-      conversationWindow: [
-        { ts: '2026-12-01T10:01:00.000Z', role: 'assistant' },
-      ],
-      correctionOccurredAt: '2026-12-01T10:01:00.000Z',
+    // No trusted pre-correction anchor → unknown (never a post-correction apology turn).
+    expect(resolveHostDecisionBoundary({
+      events: [ev('assistant_turn', '2026-12-01T10:01:05.000Z')],
+      upperBoundExclusiveMs: parseIsoTimestampMs('2026-12-01T10:01:00.000Z') ?? undefined,
     })).toBeUndefined();
-    expect(resolveDecisionBoundaryAt({
-      fullTraceTimeline: [
-        { ts: '2026-12-01T10:00:05.000Z', kind: 'user_message' },
+    // tool_result / user_turn never anchor.
+    expect(resolveHostDecisionBoundary({ events: [ev('tool_result', '2026-12-01T10:00:30.000Z'), ev('user_turn', '2026-12-01T10:00:40.000Z')] })).toBeUndefined();
+    // tool_call anchors; later tool_result / assistant / diagnostician_run cannot move it.
+    expect(resolveHostDecisionBoundary({
+      events: [
+        ev('tool_call', '2026-12-01T10:00:00.000Z'),
+        ev('tool_result', '2026-12-01T10:00:30.000Z'),
+        ev('assistant_turn', '2026-12-01T10:00:40.000Z'),
+        ev('assistant_turn', '2026-12-01T10:05:00.000Z', 'diagnostician_run'),
       ],
+    })).toEqual({ decisionBoundaryAt: '2026-12-01T10:00:00.000Z', anchorKind: 'tool_call', origin: 'promoted_window' });
+    // Without a tool_call, the latest trusted assistant_turn anchors.
+    const assistantAnchored = resolveHostDecisionBoundary({ events: [ev('assistant_turn', '2026-12-01T10:00:10.000Z'), ev('assistant_turn', '2026-12-01T10:00:20.000Z')] });
+    expect(assistantAnchored?.decisionBoundaryAt).toBe('2026-12-01T10:00:20.000Z');
+    expect(assistantAnchored?.anchorKind).toBe('assistant_turn');
+    // A persisted boundary is corroborated only by a trusted anchor event with the same instant.
+    expect(isPersistedBoundaryCorroborated('2026-12-01T10:00:00.000Z', [ev('tool_call', '2026-12-01T10:00:00.000Z')])).toBe(true);
+    expect(isPersistedBoundaryCorroborated('2026-12-01T10:00:00.000Z', [ev('assistant_turn', '2026-12-01T10:00:00.000Z', 'diagnostician_run')])).toBe(false);
+    expect(isPersistedBoundaryCorroborated('2026-12-01T10:00:00.000Z', [ev('tool_result', '2026-12-01T10:00:00.000Z')])).toBe(false);
+    expect(isPersistedBoundaryCorroborated('not-a-timestamp', [ev('tool_call', '2026-12-01T10:00:00.000Z')])).toBe(false);
+  });
+
+  it('P2-2: only a trusted Owner correction / Owner-reported feedback is post-hoc; ordinary user turns are never Owner clarifications', () => {
+    const boundary = '2026-12-01T10:00:10.000Z';
+    const after = '2026-12-01T10:01:00.000Z';
+    // 1. Ordinary follow-up user message after the boundary → context, unknown.
+    expect(classifyOwnerMessageSource({ sourceRef: 'user_turn:2026-12-01T10:01:00.000Z', sourceKind: 'user_turn' })).toBe('ordinary_user_message');
+    expect(classifyEvidenceVisibility({ sourceRef: 'user_turn:2026-12-01T10:01:00.000Z', sourceKind: 'user_turn', capturedAt: after, decisionBoundaryAt: boundary })).toBeUndefined();
+    expect(classifyEvidenceVisibility({ sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', capturedAt: after, decisionBoundaryAt: boundary })).toBeUndefined();
+    // A tool call / assistant turn is never an Owner message, whatever its clock says.
+    expect(classifyOwnerMessageSource({ sourceRef: 'tool_call:2026-12-01T10:01:00.000Z', sourceKind: 'tool_call' })).toBe('unknown');
+    // 2. Explicit Owner correction (system-written ref) → post-hoc, regardless of timestamps.
+    expect(classifyOwnerMessageSource({ sourceRef: 'owner_correction', sourceKind: 'owner_correction' })).toBe('owner_correction');
+    expect(classifyEvidenceVisibility({ sourceRef: 'owner_correction' })).toBe('post_hoc_owner_clarification');
+    // The trusted classification travels as the server-recorded `sourceKind`: it
+    // is what the context assembler records for the host turn that carries a
+    // credibly Owner-authored correction (decided by `isOwnerManualCorrectionEvidence`).
+    expect(classifyOwnerMessageSource({ sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', sourceKind: 'owner_correction' })).toBe('owner_correction');
+    expect(classifyEvidenceVisibility({ sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', sourceKind: 'owner_correction' })).toBe('post_hoc_owner_clarification');
+    // The same turn WITHOUT that classification stays an ordinary user message:
+    // a timestamp or a later position never promotes it.
+    expect(classifyOwnerMessageSource({ sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', sourceKind: 'user_turn' })).toBe('ordinary_user_message');
+    // 3. Explicit Owner-reported feedback (`owner_reported:<channel>` — the pain-ingress convention).
+    expect(classifyOwnerMessageSource({ sourceRef: 'owner_reported:cli' })).toBe('owner_feedback');
+    expect(classifyEvidenceVisibility({ sourceRef: 'owner_reported:cli' })).toBe('post_hoc_owner_clarification');
+    // 4. Unknown source → unknown, never promoted to a clarification.
+    expect(classifyOwnerMessageSource({ sourceRef: 'governance_observation:codex|r|t|user' })).toBe('unknown');
+    expect(classifyEvidenceVisibility({ sourceRef: 'governance_observation:codex|r|t|user', capturedAt: after, decisionBoundaryAt: boundary })).toBeUndefined();
+    // 5. User message with unknown time → unknown (never fabricated as visible or post-hoc).
+    expect(classifyEvidenceVisibility({ sourceRef: 'user_turn:no-timestamp', sourceKind: 'user_turn', decisionBoundaryAt: boundary })).toBeUndefined();
+    expect(classifyEvidenceVisibility({ sourceRef: 'user_turn:2026-12-01T10:01:00.000Z', sourceKind: 'user_turn', capturedAt: after })).toBeUndefined();
+    // A user turn AT decision time is the contemporaneous expectation: visible.
+    expect(classifyEvidenceVisibility({ sourceRef: 'user_turn:2026-12-01T10:00:00.000Z', sourceKind: 'user_turn', capturedAt: '2026-12-01T10:00:00.000Z', decisionBoundaryAt: boundary })).toBe('visible_at_decision_time');
+
+    // End-to-end through the timeline partition: an ordinary post-boundary user turn
+    // does NOT enter the post-hoc Owner column; a trusted correction does.
+    // (The server record is the classification authority — the third entry is
+    // the over-classified shape older code wrote for ANY later user turn.)
+    const timeline = partitionDiagnosisEvidenceByVisibility({
+      evidence: [
+        { sourceRef: 'tool_call:2026-12-01T10:00:00.000Z', note: 'the reviewed action' },
+        { sourceRef: 'user_turn:2026-12-01T10:01:00.000Z', note: 'ordinary follow-up' },
+        { sourceRef: 'owner_correction', note: 'Owner clarified afterwards' },
+      ],
+      evidenceVisibility: {
+        decisionBoundaryAt: boundary,
+        bySourceRef: {
+          'tool_call:2026-12-01T10:00:00.000Z': { visibility: 'visible_at_decision_time', capturedAt: '2026-12-01T10:00:00.000Z', sourceKind: 'tool_call' },
+          'user_turn:2026-12-01T10:01:00.000Z': { visibility: 'post_hoc_owner_clarification', capturedAt: after, sourceKind: 'user_turn' },
+          owner_correction: { visibility: 'post_hoc_owner_clarification', sourceKind: 'owner_correction' },
+        },
+      },
+    });
+    expect(timeline?.visibleAtDecisionTime.map((e) => e.sourceRef)).toEqual(['tool_call:2026-12-01T10:00:00.000Z']);
+    expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual(['owner_correction']);
+    // Positive control: the same ordinary turn enters the post-hoc column ONLY
+    // when the server record carries the trusted Owner-correction classification.
+    const trusted = partitionDiagnosisEvidenceByVisibility({
+      evidence: [{ sourceRef: 'user_turn:2026-12-01T10:01:00.000Z', note: 'Owner clarified afterwards' }],
+      evidenceVisibility: {
+        decisionBoundaryAt: boundary,
+        bySourceRef: { 'user_turn:2026-12-01T10:01:00.000Z': { visibility: 'post_hoc_owner_clarification', sourceKind: 'owner_correction' } },
+      },
+    });
+    expect(trusted?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual(['user_turn:2026-12-01T10:01:00.000Z']);
+  });
+
+  it('P2-1: evidence time comes only from a provable event-time field — ingestion time, identifier refs and malformed times stay unknown', () => {
+    const boundary = '2026-12-01T10:00:10.000Z';
+    // 1. Trusted time present: a server-issued timestamped ref (the evidence-ref-binding citation conventions).
+    expect(extractIsoTimestampFromSourceRef('tool_call:2026-12-01T10:00:05.000Z')).toBe('2026-12-01T10:00:05.000Z');
+    expect(extractIsoTimestampFromSourceRef('owner_message:2026-12-01T18:01:00.000+08:00')).toBe('2026-12-01T18:01:00.000+08:00');
+    expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:2026-12-01T10:00:05.000Z', sourceKind: 'evidence', decisionBoundaryAt: boundary })).toBe('visible_at_decision_time');
+    // A server-RECORDED capturedAt is trusted as-is.
+    expect(classifyEvidenceVisibility({ sourceRef: 'trajectory://s-1/t-4', sourceKind: 'evidence', capturedAt: '2026-12-01T10:00:05.000Z', decisionBoundaryAt: boundary })).toBe('visible_at_decision_time');
+
+    // 2. Only ingestion time: a governance-observation ref carries no event time. A
+    //    timestamp-looking substring inside the identifier is a Turn-ID guess, never the event's time.
+    expect(extractIsoTimestampFromSourceRef('governance_observation:codex|rollout-2026-12-01T09:00:00.000Z|turn-1|user')).toBeUndefined();
+    expect(extractIsoTimestampFromSourceRef('governance_observation:wb|2026-12-01T09:00:00.000Z|rec-7')).toBeUndefined();
+    expect(extractIsoTimestampFromSourceRef('governance_observation:codex|rollout-1|turn-1|user')).toBeUndefined();
+    expect(classifyEvidenceVisibility({ sourceRef: 'governance_observation:wb|2026-12-01T09:00:00.000Z|rec-7', sourceKind: 'evidence', decisionBoundaryAt: boundary })).toBeUndefined();
+    //    Other identifier conventions (trajectory / plugin refs) are not timestamped refs either.
+    expect(extractIsoTimestampFromSourceRef('plugin_trajectory:2026-12-01T09:00:00.000Z:7')).toBeUndefined();
+    expect(extractIsoTimestampFromSourceRef('trajectory://2026-12-01T09:00:00.000Z/t-4')).toBeUndefined();
+
+    // 3. No time field at all → unknown (never defaulted to the boundary, to "now", or to visible).
+    expect(classifyEvidenceVisibility({ sourceRef: 'trajectory://s-1/t-4', sourceKind: 'evidence', decisionBoundaryAt: boundary })).toBeUndefined();
+
+    // 4. Illegal / impossible time formats → unknown, never coerced.
+    for (const bad of ['2026-02-30T10:00:00.000Z', 'March 1, 2026', '2026-12-01', 'not-a-timestamp', '']) {
+      expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:edit-1', sourceKind: 'tool_call', capturedAt: bad, decisionBoundaryAt: boundary })).toBeUndefined();
+    }
+    expect(extractIsoTimestampFromSourceRef('tool_call:2026-02-30T10:00:00.000Z')).toBeUndefined();
+
+    // 5. Unknown boundary ⇒ nothing is decision-time visible except a trusted Owner correction (never fabricated).
+    expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:2026-12-01T10:00:05.000Z', sourceKind: 'evidence' })).toBeUndefined();
+    expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:edit-1', sourceKind: 'tool_call', capturedAt: '2026-12-01T10:00:05.000Z' })).toBeUndefined();
+    expect(classifyEvidenceVisibility({ sourceRef: 'owner_correction', sourceKind: 'owner_correction' })).toBe('post_hoc_owner_clarification');
+    expect(partitionDiagnosisEvidenceByVisibility({
+      evidence: [{ sourceRef: 'governance_observation:wb|2026-12-01T09:00:00.000Z|rec-7', note: 'excerpt' }],
+      evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef: {} },
     })).toBeUndefined();
-    // When correctionOccurredAt is absent, match correctionText to avoid picking a trailing apology turn.
-    expect(resolveDecisionBoundaryAt({
-      conversationWindow: [
-        { ts: '2026-12-01T10:00:10.000Z', role: 'assistant', text: 'Done.' },
-        { ts: '2026-12-01T10:01:00.000Z', role: 'user', text: 'Never edit config without asking.' },
-        { ts: '2026-12-01T10:01:05.000Z', role: 'assistant', text: 'Sorry, I will ask next time.' },
-      ],
-      correctionText: 'Never edit config without asking.',
-    })).toBe('2026-12-01T10:00:10.000Z');
   });
 
   it('timeline caps: decision-time entries bounded, post-hoc Owner clarifications prioritized, omissions counted (rc-9)', () => {
     const boundary = '2026-12-01T10:00:10.000Z';
-    // 12 decision-time entries + 2 post-hoc entries, with owner_correction LAST (index 13).
+    // 12 decision-time entries + 2 post-hoc Owner entries, with owner_correction LAST (index 13),
+    // plus one ORDINARY post-boundary user turn that must never reach the post-hoc column.
     const evidence = [
       ...Array.from({ length: 12 }, (_, i) => ({ sourceRef: `tool_call:2026-12-01T09:59:${String(i).padStart(2, '0')}.000Z`, note: `Pre-boundary tool ${i}` })),
-      { sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', note: 'Owner clarified afterwards' },
+      { sourceRef: 'owner_reported:cli', note: 'Owner reported the same problem' },
+      { sourceRef: 'owner_message:2026-12-01T10:01:00.000Z', note: 'ordinary follow-up afterwards' },
       { sourceRef: 'owner_correction', note: 'Always ask before editing config.' },
     ];
-    const timeline = partitionDiagnosisEvidenceByVisibility({ evidence, evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef: {} } });
+    // The server record classifies exactly what the assembler classified: the
+    // 12 tool calls + the two Owner acts; the ordinary user turn is unknown.
+    type ServerEntry = {
+      visibility: 'visible_at_decision_time' | 'post_hoc_owner_clarification';
+      capturedAt?: string;
+      sourceKind: 'tool_call' | 'evidence' | 'owner_correction';
+    };
+    const bySourceRef: Record<string, ServerEntry> = Object.fromEntries(evidence.slice(0, 12).map((entry, i) => [
+      entry.sourceRef,
+      { visibility: 'visible_at_decision_time', capturedAt: `2026-12-01T09:59:${String(i).padStart(2, '0')}.000Z`, sourceKind: 'tool_call' } satisfies ServerEntry,
+    ]));
+    bySourceRef['owner_reported:cli'] = { visibility: 'post_hoc_owner_clarification', sourceKind: 'evidence' };
+    bySourceRef.owner_correction = { visibility: 'post_hoc_owner_clarification', sourceKind: 'owner_correction' };
+    const timeline = partitionDiagnosisEvidenceByVisibility({ evidence, evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef } });
     expect(timeline?.visibleAtDecisionTime).toHaveLength(FORMATION_TIMELINE_VISIBLE_LIMIT);
     // Post-hoc Owner clarifications are never displaced by decision-time volume.
     expect(timeline?.postHocOwnerClarifications.map((e) => e.sourceRef)).toEqual([
-      'owner_message:2026-12-01T10:01:00.000Z',
+      'owner_reported:cli',
       'owner_correction',
     ]);
+    // The ordinary post-boundary user turn is in neither column (P2-2).
+    expect(JSON.stringify(timeline)).not.toContain('owner_message:2026-12-01T10:01:00.000Z');
     expect(timeline?.omittedFromTimeline).toBe(12 - FORMATION_TIMELINE_VISIBLE_LIMIT);
     // No omission -> no omittedFromTimeline key (absence is meaningful, not a defaulted 0).
-    const small = partitionDiagnosisEvidenceByVisibility({ evidence: evidence.slice(0, 2), evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef: {} } });
+    const small = partitionDiagnosisEvidenceByVisibility({ evidence: evidence.slice(0, 2), evidenceVisibility: { decisionBoundaryAt: boundary, bySourceRef } });
     expect(small).toBeDefined();
     expect(Object.hasOwn(small ?? {}, 'omittedFromTimeline')).toBe(false);
   });
@@ -1031,7 +1209,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
         decisionBoundaryAt: '2026-12-01T10:00:10.000Z',
         bySourceRef: {
           [refA]: { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:05.000Z', sourceKind: 'tool_call' as const },
-          [refB]: { visibility: 'post_hoc_owner_clarification' as const, capturedAt: '2026-12-01T10:01:00.000Z', sourceKind: 'user_turn' as const },
+          [refB]: { visibility: 'post_hoc_owner_clarification' as const, capturedAt: '2026-12-01T10:01:00.000Z', sourceKind: 'owner_correction' as const },
           'tool_call:extra-1': { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:06.000Z', sourceKind: 'tool_call' as const },
           'tool_call:extra-2': { visibility: 'visible_at_decision_time' as const, capturedAt: '2026-12-01T10:00:07.000Z', sourceKind: 'tool_call' as const },
           owner_correction: { visibility: 'post_hoc_owner_clarification' as const, capturedAt: '2026-12-01T10:01:05.000Z', sourceKind: 'owner_correction' as const },
@@ -1379,5 +1557,103 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
     const combinedPayload = JSON.parse(combinedPrompt.message) as Record<string, unknown>;
     expect(combinedPayload.focusedRecommendation).toMatchObject({ candidateId: 'cand-1' });
     expect(combinedPayload.evidenceTimeline).toMatchObject({ decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00' });
+  });
+
+  it('P2-1 / P1-1: the real DiagRootCauseRunner only RECORDS the assembler’s classification — an ISO-looking governance ref and an untagged run-history stub are never turned into decision-time evidence', async () => {
+    const artifactStore = new MemoryPIArtifactStore();
+    const stageATaskId = 'diag-rootcause-p21';
+    const stageATask = {
+      ...createMinimalPITaskRecord(stageATaskId, 'diag_rootcause', 'prompt'),
+      status: 'leased' as const,
+      attemptCount: 1,
+      maxAttempts: 3,
+    };
+    const stateManager = fenced({
+      acquireLease: vi.fn().mockResolvedValue(stageATask),
+      getTask: vi.fn().mockResolvedValue(stageATask),
+      getRunsByTask: vi.fn().mockResolvedValue([{ runId: 'run-p21', taskId: stageATaskId }]),
+      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [{ runId: 'run-p21', taskId: stageATaskId }], degradedRuns: [] }),
+      runStore: { updateRun: vi.fn().mockResolvedValue(undefined) },
+      updateRunOutput: vi.fn().mockResolvedValue(undefined),
+      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+      markTaskFailed: vi.fn().mockResolvedValue(undefined),
+      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+    });
+    const isoLookingGovernanceRef = 'governance_observation:wb|2026-12-01T18:00:05.000+08:00|rec-7';
+    const reviewedToolCallRef = 'tool_call:2026-12-01T18:00:05.000+08:00';
+    const ownEarlierOutputRef = 'agent_turn:2026-12-01T18:00:08.000+08:00';
+    // The assembled context: the assembler knows the boundary, tagged exactly
+    // ONE window turn (the reviewed host tool call, timeline A) and left the
+    // governance evidence + the diagnostician's own earlier run-history stub
+    // (timeline B) UNCLASSIFIED.
+    const contextAssembler = {
+      assemble: vi.fn().mockResolvedValue({
+        contextId: 'ctx-p21',
+        contextHash: 'hash-p21',
+        taskId: stageATaskId,
+        workspaceDir: '/tmp/ws',
+        sourceRefs: [isoLookingGovernanceRef],
+        diagnosisTarget: {
+          painId: 'pain-p21',
+          decisionBoundaryAt: '2026-12-01T18:00:10.000+08:00',
+          // `observed_at` is ingestion time → the assembler assigned no visibility.
+          evidence: [{ sourceRef: isoLookingGovernanceRef, note: 'excerpt' }],
+        },
+        conversationWindow: [
+          { ts: '2026-12-01T18:00:05.000+08:00', role: 'tool' as const, text: 'edit_file', visibility: 'visible_at_decision_time' as const },
+          // Timeline B: the diagnostician's OWN earlier output — delivered for context, never classified.
+          { ts: '2026-12-01T18:00:08.000+08:00', role: 'assistant' as const, text: 'DIAGNOSTICIAN MODEL OUTPUT — not host behavior' },
+        ],
+        fullTrace: null,
+      }),
+    };
+    const stageAAdapter = makeAdapterCapturing([], () => ({
+      valid: true,
+      diagnosisId: 'diag-p21',
+      taskId: stageATaskId,
+      summary: 'Edited config without asking',
+      // The model cites all three (each is bound to the trusted context).
+      causalChain: [{ why: 1, statement: 'Did not confirm', evidenceRefs: [isoLookingGovernanceRef] }],
+      rootCause: 'Assumption: assumed config edit allowed',
+      rootCauseCategory: 'Assumption',
+      evidence: [
+        { sourceRef: isoLookingGovernanceRef, note: 'claimed decision-time material' },
+        { sourceRef: reviewedToolCallRef, note: 'the reviewed tool call' },
+        { sourceRef: ownEarlierOutputRef, note: 'the diagnostician’s own earlier output' },
+      ],
+      confidence: 0.85,
+    }));
+
+    const stageARes = await new DiagRootCauseRunner(
+      {
+        stateManager,
+        runtimeAdapter: stageAAdapter,
+        eventEmitter: makeEventEmitter(),
+        validator: new DefaultDiagRootCauseValidator(),
+        artifactStore,
+        contextAssembler,
+        sourceMaterialAuthorization: makeAuthPort({ workbuddy: true }),
+      },
+      { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 10, timeoutMs: 5_000 },
+    ).run(stageATaskId);
+    expect(stageARes.status, stageARes.failureReason).toBe('succeeded');
+    const [stored] = await artifactStore.listBySourceTaskId(stageATaskId);
+    const parsed = JSON.parse(stored?.contentJson ?? '{}') as {
+      evidence: { sourceRef: string }[];
+      evidenceVisibility: { bySourceRef: Record<string, { visibility: string }> };
+    };
+
+    // Positive control: the ONE entry the assembler classified is recorded.
+    expect(parsed.evidenceVisibility.bySourceRef[reviewedToolCallRef]?.visibility).toBe('visible_at_decision_time');
+    // Neither the ISO-looking governance ref nor the diagnostician's own
+    // earlier output gets a server entry — a timestamp embedded in a cited ref
+    // is not a classification.
+    expect(Object.hasOwn(parsed.evidenceVisibility.bySourceRef, isoLookingGovernanceRef)).toBe(false);
+    expect(Object.hasOwn(parsed.evidenceVisibility.bySourceRef, ownEarlierOutputRef)).toBe(false);
+    const timeline = partitionDiagnosisEvidenceByVisibility(parsed);
+    expect(timeline?.visibleAtDecisionTime.map((e) => e.sourceRef)).toEqual([reviewedToolCallRef]);
+    // The original evidence is preserved (never dropped) — it is simply not time-classified.
+    expect(parsed.evidence.map((e) => e.sourceRef)).toEqual([isoLookingGovernanceRef, reviewedToolCallRef, ownEarlierOutputRef]);
   });
 });

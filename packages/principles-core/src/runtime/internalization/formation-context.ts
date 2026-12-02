@@ -45,7 +45,7 @@ import { isAuthoredSnapshotSection } from '../intent/intent-snapshot.js';
 import {
   classifyEvidenceVisibility,
   extractIsoTimestampFromSourceRef,
-  isOwnerMessageSource,
+  isOwnerClarificationSource,
   isValidDeterministicEvidenceVisibilityRecord,
 } from './temporal-evidence-visibility.js';
 import type {
@@ -148,10 +148,13 @@ interface FormationDiagnosisViolatedPrinciple {
 export {
   TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
   classifyEvidenceVisibility,
+  classifyOwnerMessageSource,
   extractIsoTimestampFromSourceRef,
+  isOwnerClarificationSource,
+  isPersistedBoundaryCorroborated,
   isValidDeterministicEvidenceVisibilityRecord,
   parseIsoTimestampMs,
-  resolveDecisionBoundaryAt,
+  resolveHostDecisionBoundary,
 } from './temporal-evidence-visibility.js';
 export type {
   DeterministicEvidenceVisibilityEntry,
@@ -160,6 +163,10 @@ export type {
   EvidenceTimeVisibility,
   FormationDiagnosisEvidence,
   FormationEvidenceTimeline,
+  HostTimelineEvent,
+  HostTimelineEventKind,
+  HostTimelineEventOrigin,
+  OwnerMessageClassification,
 } from './temporal-evidence-visibility.js';
 
 /**
@@ -180,9 +187,9 @@ function classifyDiagnosisEvidenceEntries(
     return { entries: [] };
   }
   // Security boundary (P0 anti-spoofing): read `decisionBoundaryAt` and
-  // `capturedAt` EXCLUSIVELY from server-authored `evidenceVisibility` or
-  // embedded ISO timestamps in `sourceRef` — NEVER from LLM-authored fields
-  // (`diagnosisContent.decisionBoundaryAt` or `evidence[].capturedAt`).
+  // `capturedAt` EXCLUSIVELY from the server-authored `evidenceVisibility`
+  // record — NEVER from LLM-authored fields (`diagnosisContent.decisionBoundaryAt`
+  // or `evidence[].capturedAt`).
   const rawVisRecord: unknown = Object.hasOwn(diagnosisContent, 'evidenceVisibility')
     ? Reflect.get(diagnosisContent, 'evidenceVisibility')
     : undefined;
@@ -208,20 +215,34 @@ function classifyDiagnosisEvidenceEntries(
     const serverEntry = serverVis !== undefined && Object.hasOwn(serverVis.bySourceRef, sourceRef)
       ? serverVis.bySourceRef[sourceRef]
       : undefined;
-    const capturedAt = serverEntry?.capturedAt ?? extractIsoTimestampFromSourceRef(sourceRef);
+    if (serverEntry === undefined) {
+      // P1-1 §5 / P2-1 (PR #2865 remediation): the server record is the ONLY
+      // classification authority. A ref it does not classify — the
+      // diagnostician's own run-history output, an identifier with a
+      // timestamp-looking key, an evidence item whose capture time is unknown —
+      // stays UNKNOWN. Its time is never re-derived from the ref text (never
+      // guessed from a Turn ID).
+      projected.push({ sourceRef: clamp(sourceRef), note: clamp(rawNote) });
+      continue;
+    }
+    const capturedAt = serverEntry.capturedAt ?? extractIsoTimestampFromSourceRef(sourceRef);
 
-    // Deterministic re-check always overrides: owner_correction and post-boundary
-    // Owner messages can never be reclassified as decision-time visible, and
-    // non-Owner post-boundary events are never mislabeled as Owner clarifications.
+    // Deterministic re-check is AUTHORITATIVE (adversarial review V4c): a
+    // server `visible_at_decision_time` claim is adopted only when the
+    // re-check can re-derive it. When it cannot — the boundary is missing, the
+    // entry carries no provable time, or the recorded time is post-boundary
+    // (an inconsistent/corrupt record) — the entry stays UNKNOWN: better to
+    // lose one trustworthy evidence item than to turn an unverifiable claim
+    // into an established behavioral fact. Only the boundary-independent
+    // trusted Owner correction keeps its fallback.
     const computedVisibility = classifyEvidenceVisibility({
       sourceRef,
-      sourceKind: serverEntry?.sourceKind,
+      sourceKind: serverEntry.sourceKind,
       capturedAt,
       decisionBoundaryAt,
-    }) ?? (serverEntry?.visibility === 'visible_at_decision_time'
-      || (serverEntry?.visibility === 'post_hoc_owner_clarification'
-        && isOwnerMessageSource(sourceRef, serverEntry.sourceKind))
-      ? serverEntry.visibility
+    }) ?? (serverEntry.visibility === 'post_hoc_owner_clarification'
+      && isOwnerClarificationSource(sourceRef, serverEntry.sourceKind)
+      ? 'post_hoc_owner_clarification'
       : undefined);
 
     projected.push({

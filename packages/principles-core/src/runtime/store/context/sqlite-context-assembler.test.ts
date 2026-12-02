@@ -23,7 +23,8 @@ import { SqliteTrajectoryLocator } from '../trajectory/sqlite-trajectory-locator
 import { SqliteSourceTraceLocator } from '../trajectory/sqlite-source-trace-locator.js';
 import { SqliteContextAssembler } from './sqlite-context-assembler.js';
 import { applyTrajectorySchemaBase } from '../../trajectory-schema.js';
-import { DiagnosticianContextPayloadSchema } from '../../context-payload.js';
+import { DiagnosticianContextPayloadSchema, type DiagnosticianContextPayload } from '../../context-payload.js';
+import { fingerprintStatement } from '../candidate/admission-document.js';
 import type { DiagnosticianTaskRecord } from '../../task-status.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { RunRecord, RunExecutionStatus } from '../../runtime-protocol.js';
@@ -1983,5 +1984,308 @@ describe('SqliteContextAssembler — promoted evidence window', () => {
       expect(payload.conversationWindow).toEqual([]);
       expect(notesInclude(payload.ambiguityNotes, 'no promoted observations')).toBe(true);
     } finally { cleanupFixture(f); }
+  });
+});
+
+/**
+ * P1-1 / P1-3 (SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001): the original decision
+ * boundary may ONLY be derived from the reviewed HOST trajectory. The
+ * diagnostician's own RunRecords (timeline B) must never pollute it.
+ *
+ * Every test here executes REAL SQLite queries: real `SqliteHistoryQuery` over
+ * the real `runs` table, real `SqliteRunStore`, real `SqliteSourceTraceLocator`
+ * over a real `trajectory.db`, and the real `SqliteContextAssembler`. Nothing
+ * mocks the assembler's final return value.
+ */
+describe('SqliteContextAssembler — decision boundary trusts host evidence only (P1-1 / P1-3)', () => {
+  const T = {
+    hostAction: '2026-12-01T10:00:00.000Z',
+    newEvidence: '2026-12-01T10:02:00.000Z',
+    diagStart: '2026-12-01T10:04:30.000Z',
+    diagOutput: '2026-12-01T10:05:00.000Z',
+  };
+
+  /** Diagnostician task whose own run carries a NON-EMPTY assistant output at `diagOutput`. */
+  function makeDiagTask(taskId: string, overrides?: Partial<DiagnosticianTaskRecord>): DiagnosticianTaskRecord {
+    return makeDiagnosticianTask({
+      taskId,
+      sourcePainId: `pain-${taskId}`,
+      sessionIdHint: `sess-${taskId}`,
+      attemptCount: 1,
+      ...overrides,
+    });
+  }
+
+  async function seedOwnRun(f: TestFixture, taskId: string, options?: { startedAt: string; endedAt?: string }): Promise<RunRecord> {
+    const existing = await f.sqliteTaskStore.getTask(taskId);
+    if (!existing) {
+      await f.sqliteTaskStore.createTask({
+        taskId, taskKind: 'diagnostician', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+        inputRef: `pain-${taskId}`,
+      } satisfies Omit<TaskRecord, 'createdAt' | 'updatedAt'>);
+    }
+    return f.runStore.createRun({
+      runId: `run_${taskId}_${Math.random().toString(36).slice(2, 8)}`,
+      taskId,
+      attemptNumber: 1,
+      executionStatus: 'succeeded',
+      startedAt: options?.startedAt ?? T.diagStart,
+      endedAt: options?.endedAt ?? T.diagOutput,
+      runtimeKind: 'openclaw',
+      inputPayload: JSON.stringify({ type: 'diagnostician_input', taskId }),
+      outputPayload: JSON.stringify({ type: 'assistant_turns', text: 'DIAGNOSTICIAN MODEL OUTPUT — not host behavior' }),
+    } satisfies Omit<RunRecord, 'createdAt' | 'updatedAt'> & { endedAt?: string });
+  }
+
+  it('Scenario A: a trusted host event at 10:00 anchors the boundary; 10:02 evidence is NOT decision-time visible; the 10:05 diagnostician output never affects it', async () => {
+    const taskId = 'task_boundary_a';
+    const f = createPromotedFixture(taskId, `pain-${taskId}`);
+    f.taskMap.set(taskId, makeDiagTask(taskId, { workspaceDir: f.tmpDir }));
+    try {
+      // Trusted host trajectory (promoted evidence window bound to this pain).
+      const promotionRef = `pain-${taskId}`;
+      seedGovernanceObservations(f.tmpDir, [
+        { kind: 'user_turn', visibleText: 'please update the config', sourceOrder: 1, observedAt: '2026-12-01T09:59:00.000Z', promotionRef },
+        { kind: 'tool_call', sourceOrder: 2, observedAt: T.hostAction, toolFactsJson: JSON.stringify({ facts: { toolName: 'edit_file', params: { path: 'config.yaml' } } }), promotionRef },
+        { kind: 'assistant_turn', visibleText: 'done', sourceOrder: 3, observedAt: '2026-12-01T10:00:05.000Z', promotionRef },
+      ]);
+      // Timeline B: the diagnostician's own model execution, LATER than every host event.
+      await seedOwnRun(f, taskId);
+      // Pain evidence captured at 10:02 — after the reviewed action.
+      f.taskMap.set(taskId, makeDiagTask(taskId, {
+        workspaceDir: f.tmpDir,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: `pain-${taskId}`, sessionIdHint: `sess-${taskId}`, workspaceDir: f.tmpDir,
+          evidence: [{ sourceRef: 'tool_call:2026-12-01T10:02:00.000Z', note: 'new evidence produced at 10:02', capturedAt: T.newEvidence }],
+        }),
+      }));
+
+      const payload = await f.assembler.assemble(taskId);
+
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T.hostAction);
+      // The promoted window is timeline A: its tool call is decision-time visible.
+      const toolEntry = payload.conversationWindow.find((entry) => entry.role === 'tool');
+      expect(toolEntry?.visibility).toBe('visible_at_decision_time');
+      // 10:02 evidence is strictly after the boundary → unknown, never decision-time visible.
+      const late = payload.diagnosisTarget.evidence?.[0];
+      expect(late?.visibility).not.toBe('visible_at_decision_time');
+      // The diagnostician's own output is nowhere in the conversation window's
+      // trusted timeline and never sets the boundary.
+      expect(payload.conversationWindow.some((entry) => entry.text?.includes('DIAGNOSTICIAN MODEL OUTPUT'))).toBe(false);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).not.toBe(T.diagOutput);
+    } finally { cleanupFixture(f); }
+  });
+
+  it('Scenario B: ONLY the diagnostician\'s own RunRecords exist → the boundary stays unknown', async () => {
+    const taskId = 'task_boundary_b';
+    const tasks = new Map([[taskId, makeDiagTask(taskId)]]);
+    const f = createFixture(tasks);
+    try {
+      await seedOwnRun(f, taskId);
+      const before = await f.historyQuery.query(taskId);
+      // Positive control: the real history query DID read the diagnostician's
+      // own non-empty assistant output from `runs`.
+      expect(before.entries.some((entry) => entry.role === 'assistant' && entry.text?.includes('DIAGNOSTICIAN MODEL OUTPUT'))).toBe(true);
+
+      const payload = await f.assembler.assemble(taskId);
+
+      // The run-history window is still delivered for diagnosis context…
+      expect(payload.conversationWindow.some((entry) => entry.text?.includes('DIAGNOSTICIAN MODEL OUTPUT'))).toBe(true);
+      // …but it must never anchor the decision boundary, and its entries must
+      // not be labeled as decision-time visible evidence.
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(payload.conversationWindow.every((entry) => entry.visibility === undefined)).toBe(true);
+    } finally { cleanupFixture(f); }
+  });
+
+  it('Scenario C: only a trusted host tool_call, no tool_result → the tool_call anchors the boundary', async () => {
+    const taskId = 'task_boundary_c';
+    const f = createPromotedFixture(taskId, `pain-${taskId}`);
+    f.taskMap.set(taskId, makeDiagTask(taskId, { workspaceDir: f.tmpDir }));
+    try {
+      seedGovernanceObservations(f.tmpDir, [
+        { kind: 'tool_call', sourceOrder: 1, observedAt: T.hostAction, toolFactsJson: JSON.stringify({ facts: { toolName: 'edit_file', params: { path: 'a' } } }), promotionRef: `pain-${taskId}` },
+      ]);
+
+      const payload = await f.assembler.assemble(taskId);
+
+      // Positive control: the real promoted-window read DID surface the tool call.
+      expect(payload.conversationWindow.map((entry) => entry.role)).toEqual(['tool']);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T.hostAction);
+      expect(payload.conversationWindow[0]?.visibility).toBe('visible_at_decision_time');
+    } finally { cleanupFixture(f); }
+  });
+
+  it('Scenario D: tool_call, then tool_result, then the diagnostician output — neither later event moves the boundary', async () => {
+    const taskId = 'task_boundary_d';
+    const painId = `pain-${taskId}`;
+    const sessionId = `sess-${taskId}`;
+    const diagTask = makeDiagTask(taskId, { sourcePainId: painId, sessionIdHint: sessionId });
+    const tasks = new Map([[taskId, diagTask]]);
+    const f = createFixture(tasks, { withLocator: true });
+    try {
+      // Source host task bound to the SAME pain (trusted fullTrace): one run whose
+      // payload yields a tool_call at 10:00 and a tool_result at 10:01.
+      await ensureSourceTask(f, 'task_src_host_d', { sessionId, sourcePainId: painId });
+      await createRunWithPayloads(f, 'task_src_host_d', {
+        inputPayload: JSON.stringify({ toolCalls: [{ toolName: 'edit_file', status: 'succeeded', params: { path: 'config.yaml' }, result: 'ok' }] }),
+        outputPayload: '{}',
+      });
+      const [srcRun] = await f.runStore.listRunsByTask('task_src_host_d');
+      expect(srcRun).toBeDefined();
+      // Timeline B: the diagnostician's own later run.
+      await seedOwnRun(f, taskId);
+
+      const payload = await f.assembler.assemble(taskId);
+
+      // Positive control: the real fullTrace really carries both host events.
+      const trace = payload.fullTrace;
+      const kinds = trace != null && 'timeline' in trace ? trace.timeline.map((entry) => entry.kind) : [];
+      expect(kinds).toContain('tool_call');
+      expect(kinds).toContain('tool_result');
+      // Boundary = the tool_call time (the source run's startedAt), not the
+      // tool_result (endedAt) and not the diagnostician output.
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(srcRun?.startedAt);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).not.toBe(T.diagOutput);
+    } finally { cleanupFixture(f); }
+  });
+
+  it('a persisted decisionBoundaryAt is ignored when no trusted host event of this assembly corroborates it', async () => {
+    const taskId = 'task_boundary_uncorroborated';
+    const tasks = new Map([[taskId, makeDiagTask(taskId, {
+      diagnosticJson: JSON.stringify({ sourcePainId: `pain-${taskId}`, decisionBoundaryAt: '2026-12-01T10:05:00.000Z' }),
+    })]]);
+    const f = createFixture(tasks);
+    try {
+      await seedOwnRun(f, taskId);
+      const payload = await f.assembler.assemble(taskId);
+
+      // The persisted value equals the diagnostician's own output time; with no
+      // trusted host event it is NOT trusted merely because it exists.
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(notesInclude(payload.ambiguityNotes, 'not corroborated by any trusted host event')).toBe(true);
+    } finally { cleanupFixture(f); }
+  });
+});
+
+describe('SqliteContextAssembler — only a credibly Owner-authored correction is a post-hoc Owner clarification (P2-2)', () => {
+  const CORRECTION = '以后修改配置前必须先问我确认';
+  const T = {
+    ask: '2026-12-01T09:59:00.000Z',
+    action: '2026-12-01T10:00:00.000Z',
+    done: '2026-12-01T10:00:05.000Z',
+    correction: '2026-12-01T10:01:00.000Z',
+    laterFollowUp: '2026-12-01T10:05:00.000Z',
+  };
+  type Correction = Record<string, unknown>;
+
+  /**
+   * Real promoted evidence window (timeline A): the reviewed action, the
+   * correction turn and one MORE ordinary user turn afterwards.
+   */
+  async function assembleWithCorrection(taskId: string, correction: Correction | undefined): Promise<DiagnosticianContextPayload> {
+    const f = createPromotedFixture(taskId, `pain-${taskId}`);
+    f.taskMap.set(taskId, makeDiagnosticianTask({
+      taskId,
+      sourcePainId: `pain-${taskId}`,
+      workspaceDir: f.tmpDir,
+      diagnosticJson: JSON.stringify({
+        sourcePainId: `pain-${taskId}`, sessionIdHint: `sess-${taskId}`, workspaceDir: f.tmpDir,
+        ...(correction !== undefined ? { correctionEvidence: correction } : {}),
+      }),
+    }));
+    try {
+      const promotionRef = `pain-${taskId}`;
+      seedGovernanceObservations(f.tmpDir, [
+        { kind: 'user_turn', visibleText: 'please update the config', sourceOrder: 1, observedAt: T.ask, promotionRef },
+        { kind: 'tool_call', sourceOrder: 2, observedAt: T.action, toolFactsJson: JSON.stringify({ facts: { toolName: 'edit_file', params: { path: 'config.yaml' } } }), promotionRef },
+        { kind: 'assistant_turn', visibleText: 'done', sourceOrder: 3, observedAt: T.done, promotionRef },
+        { kind: 'user_turn', visibleText: CORRECTION, sourceOrder: 4, observedAt: T.correction, promotionRef },
+        { kind: 'user_turn', visibleText: 'also please run the tests', sourceOrder: 5, observedAt: T.laterFollowUp, promotionRef },
+      ]);
+      return await f.assembler.assemble(taskId);
+    } finally { cleanupFixture(f); }
+  }
+
+  const visibilityByTime = (payload: DiagnosticianContextPayload): Record<string, string | undefined> =>
+    Object.fromEntries(payload.conversationWindow.map((entry) => [entry.ts, entry.visibility]));
+
+  it('an explicitly submitted Owner correction: the statement AND its host turn are post-hoc; the later ordinary user turn is not', async () => {
+    const payload = await assembleWithCorrection('task_owner_explicit', {
+      text: CORRECTION, sessionId: 'sess-task_owner_explicit', occurredAt: T.correction,
+      classification: 'owner_statement', channel: 'openclaw_manual_pain',
+    });
+    expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T.action);
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
+    // Positive control: the real window really carries the correction turn and the later follow-up.
+    expect(payload.conversationWindow.map((entry) => entry.ts)).toEqual([T.ask, T.action, T.done, T.correction, T.laterFollowUp]);
+    expect(visibilityByTime(payload)).toEqual({
+      [T.ask]: 'visible_at_decision_time',
+      [T.action]: 'visible_at_decision_time',
+      // The assistant reply after the tool call is post-boundary, non-Owner: unknown (P1-3).
+      [T.done]: undefined,
+      [T.correction]: 'post_hoc_owner_clarification',
+      [T.laterFollowUp]: undefined,
+    });
+  });
+
+  it('the correction turn is identified by the recorded correction time even when the window text differs', async () => {
+    const payload = await assembleWithCorrection('task_owner_by_time', {
+      text: 'sanitized text that no longer equals the transcript turn', occurredAt: T.correction,
+      classification: 'owner_statement', channel: 'cli_owner_statement',
+    });
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
+    expect(visibilityByTime(payload)[T.correction]).toBe('post_hoc_owner_clarification');
+    expect(visibilityByTime(payload)[T.laterFollowUp]).toBeUndefined();
+  });
+
+  it('an agent-transcribed statement WITHOUT a bound Owner confirmation is not an Owner act: nothing is labeled an Owner clarification', async () => {
+    const payload = await assembleWithCorrection('task_owner_agent_unconfirmed', {
+      text: CORRECTION, occurredAt: T.correction, classification: 'owner_statement', channel: 'codex_explicit_agent',
+    });
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBeUndefined();
+    expect(visibilityByTime(payload)).toEqual({
+      [T.ask]: 'visible_at_decision_time',
+      [T.action]: 'visible_at_decision_time',
+      [T.done]: undefined,
+      [T.correction]: undefined,
+      [T.laterFollowUp]: undefined,
+    });
+  });
+
+  it('an agent-transcribed statement WITH a verbatim-turn confirmation bound to the persisted text IS an Owner act', async () => {
+    const payload = await assembleWithCorrection('task_owner_agent_confirmed', {
+      text: CORRECTION, occurredAt: T.correction, classification: 'owner_statement', channel: 'codex_explicit_agent',
+      ownerConfirmation: { kind: 'owner_verbatim_turn_match', statementFingerprint: fingerprintStatement(CORRECTION) },
+    });
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBe('post_hoc_owner_clarification');
+    expect(visibilityByTime(payload)[T.correction]).toBe('post_hoc_owner_clarification');
+    expect(visibilityByTime(payload)[T.laterFollowUp]).toBeUndefined();
+  });
+
+  it('a confirmation bound to DIFFERENT text never matches', async () => {
+    const payload = await assembleWithCorrection('task_owner_agent_mismatch', {
+      text: CORRECTION, occurredAt: T.correction, classification: 'owner_statement', channel: 'codex_explicit_agent',
+      ownerConfirmation: { kind: 'owner_verbatim_turn_match', statementFingerprint: fingerprintStatement('some other statement') },
+    });
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBeUndefined();
+    expect(visibilityByTime(payload)[T.correction]).toBeUndefined();
+  });
+
+  it('a correction record with no declared channel (legacy behavior-trace semantics) is not promoted to an Owner clarification', async () => {
+    const payload = await assembleWithCorrection('task_owner_no_channel', {
+      text: CORRECTION, sessionId: 'sess-task_owner_no_channel', occurredAt: T.correction,
+    });
+    expect(payload.diagnosisTarget.correctionEvidence?.visibility).toBeUndefined();
+    expect(visibilityByTime(payload)[T.correction]).toBeUndefined();
+    // The reviewed action itself is unaffected: still the decision boundary.
+    expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T.action);
+  });
+
+  it('without any correction record, every post-boundary user turn is an ordinary message — never an Owner clarification', async () => {
+    const payload = await assembleWithCorrection('task_owner_absent', undefined);
+    expect(payload.diagnosisTarget.correctionEvidence).toBeUndefined();
+    expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T.action);
+    expect(Object.values(visibilityByTime(payload))).not.toContain('post_hoc_owner_clarification');
   });
 });

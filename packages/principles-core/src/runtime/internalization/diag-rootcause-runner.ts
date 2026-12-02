@@ -30,8 +30,6 @@ import {
 } from '../source-material-authorization.js';
 import { assertPayloadSourceAuthorization } from './source-authorization-boundary.js';
 import {
-  classifyEvidenceVisibility,
-  extractIsoTimestampFromSourceRef,
   parseIsoTimestampMs,
   type DeterministicEvidenceVisibilityEntry,
   type DeterministicEvidenceVisibilityRecord,
@@ -687,11 +685,11 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
    
   /**
    * Step 3 (Exp-2): server-computed deterministic evidence visibility map.
-   * Built strictly from the assembled context payload (`decisionBoundaryAt`,
-   * `capturedAt`, event source kind) — NEVER from LLM output claims.
+   * A pure RECORD of what the context assembler classified (`decisionBoundaryAt`,
+   * per-turn and per-evidence `visibility`) — never from LLM output claims and
+   * never re-derived here.
    */
   private static buildServerEvidenceVisibility(
-    output: DiagRootCauseOutputV1,
     painPayload: DiagnosticianContextPayload,
   ): DeterministicEvidenceVisibilityRecord | undefined {
     const target = painPayload?.diagnosisTarget;
@@ -703,7 +701,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       DeterministicEvidenceVisibilityEntry
     >;
 
-    if (target?.correctionEvidence !== undefined) {
+    // P2-2: the correction statement is an Owner clarification only when the
+    // assembler stamped it as one (its verdict is `isOwnerManualCorrectionEvidence`).
+    if (target?.correctionEvidence?.visibility === 'post_hoc_owner_clarification') {
       const occurredAt = parseIsoTimestampMs(target.correctionEvidence.occurredAt) !== null
         ? target.correctionEvidence.occurredAt?.trim()
         : undefined;
@@ -717,69 +717,63 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // Index conversationWindow turns using the exact evidence-ref-binding.ts
     // citation conventions plus `<sourceKind>:<ts>` so Stage A citations (including
     // non-Z timezone offsets) are deterministically anchored server-side.
+    //
+    // P1-1 / P2-2: the temporal classification of each turn is RECORDED from
+    // the assembled context, never re-derived here. The context assembler is
+    // the one authority that knows which timeline a turn belongs to (the
+    // diagnostician's own run history is never classified) and which user turn
+    // carries a credibly Owner-authored correction. Re-deriving from role +
+    // timestamp alone used to label ordinary user turns as Owner
+    // clarifications and run-history stubs as decision-time evidence.
     for (const turn of painPayload?.conversationWindow ?? []) {
       const turnTs = parseIsoTimestampMs(turn.ts) !== null ? turn.ts.trim() : undefined;
-      if (turnTs === undefined) continue;
-      const sourceKind: EvidenceSourceKind =
+      if (turnTs === undefined || turn.visibility === undefined) continue;
+      const roleSourceKind: EvidenceSourceKind =
         turn.role === 'user' ? 'user_turn'
           : turn.role === 'assistant' ? 'assistant_turn'
             : turn.role === 'tool' ? 'tool_call'
               : 'system';
+      // A user turn the assembler classified as post-hoc IS the Owner's
+      // correction turn: carry the trusted classification, not `user_turn`.
+      const sourceKind: EvidenceSourceKind =
+        turn.visibility === 'post_hoc_owner_clarification' && roleSourceKind === 'user_turn'
+          ? 'owner_correction'
+          : roleSourceKind;
       const bindingRef =
         turn.role === 'user' ? `owner_message:${turnTs}`
           : turn.role === 'assistant' ? `agent_turn:${turnTs}`
             : turn.role === 'tool' ? `tool_call:${turnTs}`
               : `system_event:${turnTs}`;
-      const visibility = classifyEvidenceVisibility({
-        sourceRef: bindingRef,
-        sourceKind,
-        capturedAt: turnTs,
-        decisionBoundaryAt,
-      });
-      if (visibility === undefined) continue;
       const recordEntry: DeterministicEvidenceVisibilityEntry = {
-        visibility,
+        visibility: turn.visibility,
         capturedAt: turnTs,
         sourceKind,
       };
       if (!Object.hasOwn(bySourceRef, bindingRef)) bySourceRef[bindingRef] = recordEntry;
-      const altRef = `${sourceKind}:${turnTs}`;
+      // The role-kind alias stays the citation convention the model is told to
+      // use; it resolves to the same trusted classification.
+      const altRef = `${roleSourceKind}:${turnTs}`;
       if (!Object.hasOwn(bySourceRef, altRef)) bySourceRef[altRef] = recordEntry;
     }
 
     for (const entry of target?.evidence ?? []) {
       if (Object.hasOwn(bySourceRef, entry.sourceRef)) continue;
+      // Recorded from the assembler's verdict (never re-derived here).
+      if (entry.visibility === undefined) continue;
       const capturedAt = parseIsoTimestampMs(entry.capturedAt) !== null ? entry.capturedAt?.trim() : undefined;
-      const visibility = classifyEvidenceVisibility({
-        sourceRef: entry.sourceRef,
+      bySourceRef[entry.sourceRef] = {
+        visibility: entry.visibility,
+        ...(capturedAt !== undefined ? { capturedAt } : {}),
         sourceKind: 'evidence',
-        capturedAt,
-        decisionBoundaryAt,
-      });
-      if (visibility !== undefined) {
-        bySourceRef[entry.sourceRef] = {
-          visibility,
-          ...(capturedAt !== undefined ? { capturedAt } : {}),
-          sourceKind: 'evidence',
-        };
-      }
+      };
     }
 
-    for (const entry of Array.isArray(output.evidence) ? output.evidence : []) {
-      if (Object.hasOwn(bySourceRef, entry.sourceRef)) continue;
-      const embeddedCapturedAt = extractIsoTimestampFromSourceRef(entry.sourceRef);
-      const visibility = classifyEvidenceVisibility({
-        sourceRef: entry.sourceRef,
-        capturedAt: embeddedCapturedAt,
-        decisionBoundaryAt,
-      });
-      if (visibility !== undefined) {
-        bySourceRef[entry.sourceRef] = {
-          visibility,
-          ...(embeddedCapturedAt !== undefined ? { capturedAt: embeddedCapturedAt } : {}),
-        };
-      }
-    }
+    // No third pass over the model's own citations (PR #2865 remediation,
+    // P1-1 §5 / P2-1): re-deriving a classification from a timestamp embedded
+    // in a cited ref used to label entries the context assembler had
+    // deliberately left UNCLASSIFIED — the diagnostician's own run-history
+    // stubs, or evidence whose explicit capture time is post-boundary. An
+    // entry the assembler did not classify is unknown, full stop.
 
     if (decisionBoundaryAt === undefined && Object.keys(bySourceRef).length === 0) {
       return undefined;
@@ -797,7 +791,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     readonly painPayload: DiagnosticianContextPayload;
   }): Record<string, unknown> {
     const { taskId, output, snapshot, painPayload } = params;
-    const serverEvidenceVisibility = DiagRootCauseRunner.buildServerEvidenceVisibility(output, painPayload);
+    const serverEvidenceVisibility = DiagRootCauseRunner.buildServerEvidenceVisibility(painPayload);
     // P0 anti-spoofing: project model evidence entries strictly to `{ sourceRef, note }`
     // so LLM-authored `capturedAt` / `visibility` fields never survive into artifacts.
     const sanitizedEvidence = Array.isArray(output.evidence)

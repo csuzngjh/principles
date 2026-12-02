@@ -45,9 +45,12 @@ import {
 } from '../../source-material-authorization.js';
 import {
   classifyEvidenceVisibility,
+  isPersistedBoundaryCorroborated,
   parseIsoTimestampMs,
-  resolveDecisionBoundaryAt,
+  resolveHostDecisionBoundary,
   type EvidenceSourceKind,
+  type HostTimelineEvent,
+  type HostTimelineEventKind,
 } from '../../internalization/formation-context.js';
 
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
@@ -364,36 +367,112 @@ export class SqliteContextAssembler implements ContextAssembler {
       }
     }
 
-    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2):
-    // Deterministically establish `decisionBoundaryAt` (reviewed tool call or
-    // host assistant response timestamp) and tag evidence / conversation entries
-    // by `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
-    // CR-10: do not let empty-text diagnostician run stubs set the host
-    // decision boundary; when the window came from run-history AND a real
-    // source `fullTrace` is present, prefer `fullTrace.timeline` over run-history.
-    const hostBoundaryWindow = usedPromotedWindow || usedTrajectoryFallback
-      ? conversationEntries
-      : (fullTrace === null && historyHasUsableText
-          ? conversationEntries.filter((entry) =>
-              (typeof entry.text === 'string' && entry.text.trim().length > 0)
-              || (entry.role === 'tool' && (entry.toolName !== undefined || entry.toolResultSummary !== undefined)),
-            )
-          : undefined);
-    const decisionBoundaryAt = resolveDecisionBoundaryAt({
-      persistedDecisionBoundaryAt: dt.decisionBoundaryAt,
-      conversationWindow: hostBoundaryWindow,
-      fullTraceTimeline: fullTrace?.timeline
-        .filter((entry): entry is typeof entry & { at: string } => typeof entry.at === 'string' && entry.at.length > 0)
-        .map((entry) => ({ ts: entry.at, kind: entry.kind })),
-      correctionOccurredAt: diagnosisTarget.correctionEvidence?.occurredAt,
-      correctionText: diagnosisTarget.correctionEvidence?.text,
+    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2) / P1-1:
+    // Deterministically establish `decisionBoundaryAt` from TRUSTED host
+    // behavior evidence only, then tag evidence / conversation entries by
+    // `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
+    //
+    // Two timelines are kept apart at the DATA-SOURCE level (not by filtering
+    // empty text):
+    //   A. the reviewed host trajectory — the fullTrace bound to the source
+    //      pain, the authorized promoted evidence window, the authorized
+    //      trajectory reader bound to the target session/turn;
+    //   B. the diagnostician's OWN execution trajectory — the run-history rows
+    //      of THIS task (`historyQuery.query(taskId)` reads `runs` by the
+    //      diagnostician task id; each RunRecord becomes a system + assistant
+    //      entry). B never participates in A's boundary.
+    const conversationOrigin: HostTimelineEvent['origin'] | undefined = usedPromotedWindow
+      ? 'promoted_window'
+      : usedTrajectoryFallback
+        ? 'trajectory_reader'
+        : undefined;
+    const conversationEvents: HostTimelineEvent[] = conversationOrigin === undefined
+      ? []
+      : conversationEntries.flatMap((entry): HostTimelineEvent[] => {
+          const ms = parseIsoTimestampMs(entry.ts);
+          if (ms === null) return [];
+          const kind: HostTimelineEventKind =
+            entry.role === 'user' ? 'user_turn'
+              : entry.role === 'assistant' ? 'assistant_turn'
+                : entry.role === 'tool' ? 'tool_call'
+                  : 'system';
+          return [{ kind, at: entry.ts.trim(), origin: conversationOrigin }];
+        });
+    // The source fullTrace is bound to the ORIGINAL pain, never to this task.
+    const fullTraceEvents: HostTimelineEvent[] = (fullTrace?.timeline ?? []).flatMap((entry): HostTimelineEvent[] => {
+      if (typeof entry.at !== 'string' || entry.at.length === 0) return [];
+      const ms = parseIsoTimestampMs(entry.at);
+      if (ms === null) return [];
+      const kind: HostTimelineEventKind | undefined =
+        entry.kind === 'tool_call' ? 'tool_call'
+          : entry.kind === 'tool_result' ? 'tool_result'
+            : entry.kind === 'assistant_message' ? 'assistant_turn'
+              : entry.kind === 'user_message' ? 'user_turn'
+                : entry.kind === 'system_event' ? 'system'
+                  : undefined;
+      return kind === undefined ? [] : [{ kind, at: entry.at.trim(), origin: 'fulltrace' }];
     });
+    // Pain evidence (diagnosisTarget.evidence) carries a CAPTURE time ("when
+    // this evidence was observed"), not the time of the reviewed action: it
+    // informs visibility classification below but never anchors the boundary.
+    const hostEvents = [...fullTraceEvents, ...conversationEvents];
+
+    // P2-2: whether the correction statement is an Owner act is the ONE
+    // judgment `isOwnerManualCorrectionEvidence` makes (PRI-1283 round 3) —
+    // the same verdict that governs consent exemption. Only an Owner act is a
+    // post-hoc Owner clarification; agent-derived text stays plain context.
+    const ownerCorrection = diagnosisTarget.correctionEvidence !== undefined
+      && isOwnerManualCorrectionEvidence(diagnosisTarget.correctionEvidence)
+      ? diagnosisTarget.correctionEvidence
+      : undefined;
+    // The host turn carrying the Owner's correction: matched by its verbatim
+    // words or by the recorded correction time — never "any later user turn".
+    const isOwnerCorrectionTurn = (entry: HistoryQueryEntry): boolean =>
+      ownerCorrection !== undefined
+      && entry.role === 'user'
+      && ((typeof entry.text === 'string' && entry.text.trim() === ownerCorrection.text.trim())
+        || (ownerCorrection.occurredAt !== undefined
+          && parseIsoTimestampMs(entry.ts) !== null
+          && parseIsoTimestampMs(entry.ts) === parseIsoTimestampMs(ownerCorrection.occurredAt)));
+
+    // The Owner correction bounds the reviewed decision from above.
+    let correctionOccurredAt = diagnosisTarget.correctionEvidence?.occurredAt;
+    if (correctionOccurredAt === undefined && diagnosisTarget.correctionEvidence !== undefined && conversationOrigin !== undefined) {
+      const correctionText = diagnosisTarget.correctionEvidence.text.trim();
+      const matched = conversationEntries.find(
+        (entry) => entry.role === 'user' && typeof entry.text === 'string' && entry.text.trim() === correctionText,
+      );
+      if (matched) correctionOccurredAt = matched.ts;
+    }
+    const upperBoundMs = correctionOccurredAt !== undefined ? parseIsoTimestampMs(correctionOccurredAt) : null;
+
+    const resolvedBoundary = resolveHostDecisionBoundary({
+      events: hostEvents,
+      ...(upperBoundMs !== null && upperBoundMs !== undefined ? { upperBoundExclusiveMs: upperBoundMs } : {}),
+    });
+    // A persisted boundary is not trusted because it exists: it must be
+    // corroborated by a trusted host event of THIS assembly (P1-1 §4).
+    const persistedBoundary = dt.decisionBoundaryAt;
+    const decisionBoundaryAt = resolvedBoundary !== undefined
+      ? resolvedBoundary.decisionBoundaryAt
+      : persistedBoundary !== undefined && isPersistedBoundaryCorroborated(persistedBoundary, hostEvents)
+        ? persistedBoundary.trim()
+        : undefined;
+    if (persistedBoundary !== undefined && decisionBoundaryAt === undefined) {
+      ambiguityNotes.push(
+        `persisted decisionBoundaryAt is not corroborated by any trusted host event of this assembly; ignored (the original decision time is unknown)`,
+      );
+    }
     if (decisionBoundaryAt !== undefined) {
       diagnosisTarget.decisionBoundaryAt = decisionBoundaryAt;
+    } else {
+      // Unknown stays unknown: never the diagnostician run time, the task
+      // creation time or the completion time.
+      delete diagnosisTarget.decisionBoundaryAt;
     }
-    if (diagnosisTarget.correctionEvidence !== undefined) {
+    if (ownerCorrection !== undefined) {
       diagnosisTarget.correctionEvidence = {
-        ...diagnosisTarget.correctionEvidence,
+        ...ownerCorrection,
         visibility: 'post_hoc_owner_clarification',
       };
     }
@@ -408,19 +487,29 @@ export class SqliteContextAssembler implements ContextAssembler {
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }
-    if (decisionBoundaryAt !== undefined && conversationEntries.length > 0) {
+    // Only entries of the REVIEWED host trajectory (timeline A) carry temporal
+    // visibility. Run-history entries of the diagnostician's own task (timeline
+    // B) stay unclassified: labeling the diagnostic model's own output as
+    // "visible at decision time" would turn it into fabricated behavior
+    // evidence (P1-1 §5).
+    if (conversationOrigin !== undefined && conversationEntries.length > 0) {
       conversationEntries = conversationEntries.map((entry) => {
         const sourceKind: EvidenceSourceKind =
           entry.role === 'user' ? 'user_turn'
             : entry.role === 'assistant' ? 'assistant_turn'
               : entry.role === 'tool' ? 'tool_call'
                 : 'system';
-        const visibility = classifyEvidenceVisibility({
-          sourceRef: `${sourceKind}:${entry.ts}`,
-          sourceKind,
-          capturedAt: entry.ts,
-          decisionBoundaryAt,
-        });
+        // The Owner's correction turn is post-hoc whatever the clock says (and
+        // whatever the boundary resolved to); every other turn is classified
+        // by time alone, so an ordinary later user message stays context.
+        const visibility = isOwnerCorrectionTurn(entry)
+          ? 'post_hoc_owner_clarification'
+          : classifyEvidenceVisibility({
+            sourceRef: `${sourceKind}:${entry.ts}`,
+            sourceKind,
+            capturedAt: entry.ts,
+            decisionBoundaryAt,
+          });
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }
