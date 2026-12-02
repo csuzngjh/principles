@@ -16,12 +16,13 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getNestedRecord, parseJsonRecord } from '../i18n-test-helper.js';
+import { readValidatorsSource } from '../validators-source-helper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = join(__dirname, '..', '..', '..', 'src', 'ui');
 
 const PAGE_SOURCE = readFileSync(join(SRC_ROOT, 'pages', 'settings', 'UpdatePage.tsx'), 'utf-8');
-const VALIDATOR_SOURCE = readFileSync(join(SRC_ROOT, 'utils', 'validators.ts'), 'utf-8');
+const VALIDATOR_SOURCE = readValidatorsSource(SRC_ROOT);
 
 const EN = parseJsonRecord(readFileSync(join(SRC_ROOT, 'i18n', 'en.json'), 'utf-8'));
 const ZH = parseJsonRecord(readFileSync(join(SRC_ROOT, 'i18n', 'zh-CN.json'), 'utf-8'));
