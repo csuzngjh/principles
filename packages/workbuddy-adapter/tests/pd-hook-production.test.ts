@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { escapeXml } from '@principles/core/prompt-builder';
@@ -210,11 +211,22 @@ describe('three MVP paths through the real production runtime', () => {
 
     const db = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
     const rows = db.prepare('SELECT session_id, tool_name, outcome, exit_code FROM tool_calls ORDER BY id').all();
+    const environmentRows = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, payload_json, payload_sha256 FROM environment_snapshots ORDER BY id').all() as Record<string, unknown>[];
     db.close();
     expect(rows).toEqual([
       { session_id: '01a130ba-7d8f-7e0a-9c58-a9d7aade3447', tool_name: 'Bash', outcome: 'failure', exit_code: 7 },
       { session_id: '01a130ba-742f-703e-a8d6-2902387259ee', tool_name: 'Read', outcome: 'failure', exit_code: null },
     ]);
+    expect(environmentRows).toHaveLength(2);
+    for (const row of environmentRows) {
+      expect(row).toMatchObject({ capture_kind: 'after_tool_call', host_kind: 'workbuddy', capture_schema_version: 'pd-environment-snapshot.v1', host_version: '2.161.0', repo_commit: null, workspace_state_digest: null });
+      expect(row.runtime_version).toBe(process.version);
+      expect(row.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+      expect(row.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+      expect(row.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+      expect(JSON.parse(String(row.payload_json))).not.toHaveProperty('apiKey');
+      expect(row.payload_sha256).toBe(createHash('sha256').update(String(row.payload_json), 'utf8').digest('hex'));
+    }
   });
 
   it('delivery evidence lands durably through the frozen workbuddy source kind (schema CHECK migrated for the third host)', async () => {

@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkbuddyRuleContextProvider, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -550,11 +550,20 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       };
       evidenceDiagnostics.push(diagnostic('degraded', `adaptive_activation_${adaptive.readiness}:${adaptive.reason}`, adaptive.nextAction));
     }
+    const hostVersionValue = typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'version') : undefined;
+    const hostVersion = typeof hostVersionValue === 'string' && hostVersionValue.trim().length > 0 ? hostVersionValue : null;
     const result: HostEventResult = await createProductionHostRuntime({
       ...(adaptive?.ok ? { adaptiveGapProvider: adaptive.provider } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
       hostKind: 'workbuddy',
       toolSemantics,
+      afterToolCallEnvironment: {
+        hostVersion,
+        runtimeVersion: process.version,
+        agentConfigDigest: environmentFactDigestOrNull(config.effective),
+        modelConfigDigest: environmentFactDigestOrNull(event.context.modelContext),
+        featureFlagsDigest: environmentFactDigestOrNull(flags),
+      },
       events: workbuddyEventEmitter(stateDir, evidenceContext, () => adaptiveTurnFact),
       // SPEC-RULECODE-HOST-PROMOTION-001 C: the V2 rule context provider over
       // WorkBuddy's own observable trajectory (same-session tool_calls rows

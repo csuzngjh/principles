@@ -399,7 +399,7 @@ export function recordVerifiedToolOutcomes(args: {
  * this shared handler (OpenClaw / Codex adapters) — never guessed inside the
  * writer. Omitted -> NULL (unknown).
  */
-export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter; environmentProvider?: () => Pick<NonNullable<Parameters<typeof recordEnvironmentSnapshot>[1]>, 'hostVersion' | 'runtimeVersion' | 'agentConfigDigest' | 'modelConfigDigest' | 'repoCommit' | 'workspaceStateDigest' | 'featureFlagsDigest'> } = {}) {
+export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter; environmentProvider?: (event: HostEvent) => Pick<NonNullable<Parameters<typeof recordEnvironmentSnapshot>[1]>, 'hostVersion' | 'runtimeVersion' | 'agentConfigDigest' | 'modelConfigDigest' | 'repoCommit' | 'workspaceStateDigest' | 'featureFlagsDigest'> } = {}) {
   // PD Phase 1.5: sessions whose environment evidence was already captured by
   // THIS handler process — one row per session, not one per tool call.
   const envCapturedSessions = new Set<string>();
@@ -531,7 +531,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         if (!envCapturedSessions.has(event.context.sessionId)) {
           envCapturedSessions.add(event.context.sessionId);
           try {
-            const env = options.environmentProvider?.();
+            const env = options.environmentProvider?.(event);
             recordEnvironmentSnapshot(db, {
               sessionId: event.context.sessionId,
               captureKind: 'after_tool_call',

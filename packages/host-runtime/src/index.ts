@@ -13,6 +13,7 @@ import { buildActivePrinciplePromptContext } from './active-principle-prompt.js'
 import { createProductionRuleHostGate, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import type { RuleImplementationRuntime } from './rule-implementation-runtime.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
+import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
 
 export * from './active-principle-prompt.js';
@@ -41,6 +42,7 @@ export { resolvePdHome } from '@principles/install-layout';
 export * from './production-rulehost-gate.js';
 export * from './rule-implementation-runtime.js';
 export * from './production-pain-evidence.js';
+export * from './environment-facts.js';
 export * from './governance-observation-store.js';
 // PRI-1265: the governance-observation-backed TrajectoryTurnReader injected by
 // pd-cli diagnose/pain retry and the Codex/WorkBuddy workers.
@@ -331,15 +333,7 @@ export function createProductionHostRuntime(
      * it and the row records NULL (unknown), never a guess and never a
      * secret-bearing value.
      */
-    afterToolCallEnvironment?: {
-      hostVersion?: string | null;
-      runtimeVersion?: string | null;
-      agentConfigDigest?: string | null;
-      modelConfigDigest?: string | null;
-      repoCommit?: string | null;
-      workspaceStateDigest?: string | null;
-      featureFlagsDigest?: string | null;
-    };
+    afterToolCallEnvironment?: AfterToolCallEnvironmentFacts | ((event: HostEvent) => AfterToolCallEnvironmentFacts);
     /** PRI-634-F: host-declared tool semantics supplied by the constructing host adapter. */
     toolSemantics?: ToolSemanticRegistry;
     /**
@@ -407,7 +401,11 @@ export function createProductionHostRuntime(
       ...(options.events ? { events: options.events } : {}),
       // PD Phase 1.5 (SPEC R10): adapter-supplied environment facts for the
       // forward evidence capture; fields the adapter omits stay NULL.
-      ...(afterToolCallEnvironment ? { environmentProvider: () => afterToolCallEnvironment } : {}),
+      ...(afterToolCallEnvironment ? {
+        environmentProvider: typeof afterToolCallEnvironment === 'function'
+          ? afterToolCallEnvironment
+          : () => afterToolCallEnvironment,
+      } : {}),
     }),
     beforeToolCall: options.beforeToolCall ?? productionGate,
     async beforePromptBuild(event) {
