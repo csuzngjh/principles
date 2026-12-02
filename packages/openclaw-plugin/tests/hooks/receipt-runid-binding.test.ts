@@ -77,12 +77,30 @@ describe('PRI-750 receipt chain runId/toolCallId binding (OpenClaw after_tool_ca
       result: { exitCode: 1 },
       error: 'boom',
       runId: 'run-abc',
+      toolCallId: '',
       toolUseId: 'alias-call-9',
     };
     recordToolCallFailure('s-runid', event as never, outcomeFailure, observation, workspaceDir, mockWctx as never, { recordTrajectory: false });
     expect(mockEventLog.recordToolCall).toHaveBeenCalledWith(
       's-runid',
       expect.objectContaining({ toolName: 'edit', runId: 'run-abc', toolCallId: 'alias-call-9' }),
+    );
+  });
+
+  it('formal toolCallId wins when the legacy toolUseId alias is also present', () => {
+    const event = {
+      toolName: 'edit',
+      params: { file_path: 'x.txt' },
+      result: { exitCode: 1 },
+      error: 'boom',
+      runId: 'run-abc',
+      toolCallId: 'call-formal',
+      toolUseId: 'tooluse-alias',
+    };
+    recordToolCallFailure('s-runid', event as never, outcomeFailure, observation, workspaceDir, mockWctx as never, { recordTrajectory: false });
+    expect(mockEventLog.recordToolCall).toHaveBeenCalledWith(
+      's-runid',
+      expect.objectContaining({ toolName: 'edit', runId: 'run-abc', toolCallId: 'call-formal' }),
     );
   });
 

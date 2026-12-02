@@ -494,6 +494,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     const paramsJson = stable(sanitizedParams);
     const resultPreview = preview({ eventId, result: sanitizeValue(outcome.result, 0, event.context.workspaceDir) });
     let duplicate = false;
+    let identityConflict = false;
 
     try {
       db.transaction(() => {
@@ -504,18 +505,49 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // colliding row from ANOTHER host (or an unattributed legacy row) is
         // NOT this delivery's duplicate, so both hosts keep independent
         // records instead of the second being swallowed.
-        if (event.context.toolCallId !== undefined
-          && (options.hostKind !== undefined
-            ? db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ?').get(event.context.sessionId, event.context.toolCallId, options.hostKind)
-            : db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId)) !== undefined) {
-          duplicate = true;
-          return;
+        if (event.context.toolCallId !== undefined) {
+          const existing = (options.hostKind !== undefined
+            ? db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ?').get(event.context.sessionId, event.context.toolCallId, options.hostKind)
+            : db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId)) as Record<string, unknown> | undefined;
+          if (existing !== undefined) {
+            duplicate = true;
+            // Same physical host-call identity is idempotent only when the
+            // evidence content agrees. A same-id/different-content delivery is
+            // a conflict: preserve the first evidence and surface the anomaly
+            // rather than splitting the call or overwriting history.
+            // CR-01 upgrades a live `unknown` row in place when verified
+            // transcript evidence arrives. Receiving that same original
+            // low-confidence live observation again must not be misclassified
+            // as a conflict merely because the durable row is now final. The
+            // schema has no separate first-delivery fingerprint, so this
+            // direction ignores mutable outcome/exit/preview finalization
+            // facts while still comparing immutable call facts below.
+            const verifiedUpgradeReplay = outcome.outcome === 'unknown' && existing.outcome !== 'unknown';
+            identityConflict = existing.tool_name !== toolName
+              || (existing.duration_ms ?? null) !== (outcome.durationMs ?? null)
+              || existing.params_json !== paramsJson
+              || (existing.turn_id ?? null) !== (event.context.turnId ?? null)
+              || (!verifiedUpgradeReplay && (
+                existing.outcome !== outcome.outcome
+                || (existing.exit_code ?? null) !== (outcome.exitCode ?? null)
+                || (existing.error_message ?? null) !== (outcome.error ?? null)
+                || existing.result_preview !== resultPreview
+              ));
+            if (identityConflict) {
+              warnings.push('tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved');
+            }
+            return;
+          }
         }
         // Review R3/P2: the content-shape fallback dedup is host-scoped the
-        // same way — identical content from two hosts is two records.
-        if ((options.hostKind !== undefined
-          ? db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_name = ? AND params_json = ? AND outcome = ? AND exit_code IS ? AND error_message IS ? AND result_preview IS ? AND host_kind = ?').get(event.context.sessionId, toolName, paramsJson, outcome.outcome, outcome.exitCode, outcome.error ?? null, resultPreview, options.hostKind)
-          : db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_name = ? AND params_json = ? AND outcome = ? AND exit_code IS ? AND error_message IS ? AND result_preview IS ?').get(event.context.sessionId, toolName, paramsJson, outcome.outcome, outcome.exitCode, outcome.error ?? null, resultPreview)) !== undefined) {
+        // same way — identical content from two hosts is two records. It is
+        // only a fallback for hosts WITHOUT a physical call id: once the host
+        // supplies toolCallId, a different id is a different physical call even
+        // when the bounded content fingerprint happens to match.
+        if (event.context.toolCallId === undefined
+          && (options.hostKind !== undefined
+            ? db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_name = ? AND params_json = ? AND outcome = ? AND exit_code IS ? AND error_message IS ? AND result_preview IS ? AND host_kind = ?').get(event.context.sessionId, toolName, paramsJson, outcome.outcome, outcome.exitCode, outcome.error ?? null, resultPreview, options.hostKind)
+            : db.prepare('SELECT 1 FROM tool_calls WHERE session_id = ? AND tool_name = ? AND params_json = ? AND outcome = ? AND exit_code IS ? AND error_message IS ? AND result_preview IS ?').get(event.context.sessionId, toolName, paramsJson, outcome.outcome, outcome.exitCode, outcome.error ?? null, resultPreview)) !== undefined) {
           duplicate = true;
           return;
         }
@@ -551,7 +583,11 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
             warnings.push(`environment_snapshot_failed:${envError instanceof Error ? envError.message.slice(0, 200) : String(envError).slice(0, 200)}`);
           }
         }
-      })();
+        // The dedupe probes above must hold the write lock before reading:
+        // otherwise two processes can both observe no row and both insert the
+        // same physical redelivery. `.immediate()` serializes that check-write
+        // critical section without introducing a second writer mechanism.
+      }).immediate();
     } catch (error) {
       return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), `trajectory_write_failed:${error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)}`], metadata: { outcome: outcome.outcome, duplicate: false, nextAction: 'inspect the workspace trajectory database and retry' } };
     } finally {
@@ -563,7 +599,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
       source: event.source,
       ...(emissionWarning || warnings.length > 0 ? { warnings: [...(emissionWarning ? [emissionWarning] : []), ...warnings] } : {}),
       metadata: {
-        eventId, outcome: outcome.outcome, ...(outcome.unknownReason !== undefined ? { outcomeReason: outcome.unknownReason } : {}), exitCode: outcome.exitCode, duplicate,
+        eventId, outcome: outcome.outcome, ...(outcome.unknownReason !== undefined ? { outcomeReason: outcome.unknownReason } : {}), exitCode: outcome.exitCode, duplicate, ...(identityConflict ? { identityConflict: true } : {}),
       } };
   };
 }
