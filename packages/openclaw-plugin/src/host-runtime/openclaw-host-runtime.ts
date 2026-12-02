@@ -111,7 +111,7 @@ function modelContextFor(context: PluginHookAgentContext | PluginHookToolContext
   return Object.keys(modelContext).length > 0 ? (modelContext as HostModelContext) : undefined;
 }
 
-function environmentFactsFor(context: PluginHookToolContext, workspaceDir: string): AfterToolCallEnvironmentFacts {
+function environmentFactsFor(context: PluginHookAgentContext | PluginHookToolContext, workspaceDir: string): AfterToolCallEnvironmentFacts {
   let agentConfigDigest: string | null = null;
   let featureFlagsDigest: string | null = null;
   const config = loadPdConfigForPlugin(workspaceDir);
@@ -213,7 +213,6 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     hostKind: 'openclaw',
     afterToolCallEnvironment(event) {
       const payload = payloadFor(event);
-      if (payload.kind !== 'after_tool_call') return { runtimeVersion: process.version };
       const workspaceDir = typeof payload.context.workspaceDir === 'string' && payload.context.workspaceDir.length > 0
         ? payload.context.workspaceDir
         : event.context.workspaceDir;
@@ -253,6 +252,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
           // Absent/blank host id → no turnId (unknown stays unknown, never
           // synthesized), same discipline as the HostEventContext contract.
           ...(typeof afterEvent.runId === 'string' && afterEvent.runId.trim().length > 0 ? { turnId: afterEvent.runId } : {}),
+          ...(typeof afterEvent.toolCallId === 'string' && afterEvent.toolCallId.trim().length > 0 ? { toolCallId: afterEvent.toolCallId } : {}),
         } : {}),
         ...(modelContext !== undefined ? { modelContext } : {}),
       },

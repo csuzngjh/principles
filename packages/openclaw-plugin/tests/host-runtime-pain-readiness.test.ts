@@ -86,16 +86,18 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
       onAfterToolResult: () => undefined,
     });
     await runtime.dispatchAfterToolCall(
-      { toolName: 'write_file', params: { file_path: 'src/a.ts' }, error: 'denied', runId: 'run-42' },
+      { toolName: 'write_file', params: { file_path: 'src/a.ts' }, error: 'denied', runId: 'run-42', toolCallId: 'tool-call-42' },
       { workspaceDir, sessionId: 'session-turn', modelProviderId: 'openclaw-test-provider', modelId: 'openclaw-test-model', contextTokenBudget: 8192 },
     );
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {
-      const row = db.prepare('SELECT turn_id FROM tool_calls WHERE session_id = ?').get('session-turn') as { turn_id?: string | null };
+      const row = db.prepare('SELECT turn_id, tool_use_id, host_kind, created_at FROM tool_calls WHERE session_id = ?').get('session-turn') as { turn_id?: string | null; tool_use_id?: string | null; host_kind?: string | null; created_at?: string };
       expect(row.turn_id).toBe('run-42');
+      expect(row.tool_use_id).toBe('tool-call-42');
+      expect(row.host_kind).toBe('openclaw');
       const joined = db.prepare('SELECT COUNT(*) AS n FROM tool_calls tc JOIN assistant_turns aturn ON aturn.run_id = tc.turn_id').get() as { n: number };
       expect(joined.n).toBe(1); // exact association, not a timestamp window
-      const environment = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, payload_json, payload_sha256 FROM environment_snapshots').all() as Record<string, unknown>[];
+      const environment = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256 FROM environment_snapshots').all() as Record<string, unknown>[];
       expect(environment).toHaveLength(1);
       expect(environment[0]).toMatchObject({ session_id: 'session-turn', capture_kind: 'after_tool_call', host_kind: 'openclaw', capture_schema_version: 'pd-environment-snapshot.v1', host_version: null, repo_commit: null, workspace_state_digest: null });
       expect(environment[0]!.runtime_version).toBe(process.version);
@@ -104,6 +106,7 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
       expect(environment[0]!.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
       expect(JSON.parse(String(environment[0]!.payload_json))).not.toHaveProperty('apiKey');
       expect(environment[0]!.payload_sha256).toBe(createHash('sha256').update(String(environment[0]!.payload_json), 'utf8').digest('hex'));
+      expect(environment[0]!.captured_at).toBe(row.created_at);
     } finally {
       db.close();
     }

@@ -2341,12 +2341,13 @@ const ENVIRONMENT_FACT_COLUMNS = [
   ['feature_flags_digest', 'featureFlagsDigest'],
 ];
 const ENVIRONMENT_PAYLOAD_KEYS = ['hostKind', ...ENVIRONMENT_FACT_COLUMNS.map(([, key]) => key)].sort();
-// Minimum decision-relevant environment facts for the v1 capture contract.
-// hostVersion/repoCommit/workspaceStateDigest remain explicit provenance gaps
-// when a host cannot prove them; their absence is reported as a limitation by
-// the wiring review, but the four facts below are required before behavior
-// evidence can be called complete.
-const REQUIRED_ENVIRONMENT_FACT_COLUMNS = ['runtime_version', 'agent_config_digest', 'model_config_digest', 'feature_flags_digest'];
+// Complete v1 environment evidence means every allow-listed fact is present.
+// A host that cannot prove repo/workspace provenance produces a truthful NULL,
+// and the probe consequently keeps the behavior branch NOT_EVALUATED rather
+// than silently redefining completeness.
+const REQUIRED_ENVIRONMENT_FACT_COLUMNS = ENVIRONMENT_FACT_COLUMNS.map(([column]) => column);
+const ENVIRONMENT_DIGEST_COLUMNS = ['agent_config_digest', 'model_config_digest', 'workspace_state_digest', 'feature_flags_digest'];
+const ENVIRONMENT_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 function analyzeEnvironmentEvidence(db, sample) {
   const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='environment_snapshots'").get();
@@ -2383,9 +2384,15 @@ function analyzeEnvironmentEvidence(db, sample) {
     const capturedAtMs = isoTimeValue(row.captured_at);
     if (painAtMs !== null && capturedAtMs !== null && capturedAtMs > painAtMs) { futureCapture = true; continue; }
     const missingRequiredFacts = REQUIRED_ENVIRONMENT_FACT_COLUMNS.filter((column) => typeof row[column] !== 'string' || row[column].length === 0);
-    if (missingRequiredFacts.length > 0) { incomplete = true; continue; }
-    const factCount = ENVIRONMENT_FACT_COLUMNS.filter(([column]) => typeof row[column] === 'string' && row[column].length > 0).length;
-    return { status: 'ready', rowId: row.id, factCount };
+    const malformedDigestFacts = ENVIRONMENT_DIGEST_COLUMNS.filter((column) => typeof row[column] === 'string' && !ENVIRONMENT_DIGEST_PATTERN.test(row[column]));
+    if (missingRequiredFacts.length > 0 || malformedDigestFacts.length > 0) { incomplete = true; continue; }
+    // Capture and tool evidence are written in one transaction with the same
+    // timestamp. Requiring exactly one same-host tool row at that instant —
+    // carrying exact turn/call identity — is the strongest execution-round
+    // proof available in the v1 schema. Ambiguity stays incomplete.
+    const correlatedToolCalls = db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE session_id IS ? AND host_kind IS ? AND created_at IS ? AND turn_id IS NOT NULL AND tool_use_id IS NOT NULL').get(row.session_id, row.host_kind, row.captured_at).n;
+    if (correlatedToolCalls !== 1) { incomplete = true; continue; }
+    return { status: 'ready', rowId: row.id, factCount: REQUIRED_ENVIRONMENT_FACT_COLUMNS.length };
   }
   const reason = digestFailure ? 'environment_snapshot_digest_unverified' : wrongHost ? 'environment_snapshot_host_mismatch' : futureCapture ? 'environment_snapshot_after_decision_point' : incomplete ? 'environment_snapshot_incomplete' : 'environment_snapshot_unusable';
   return { status: 'not_evaluated', reason, impact: `Environment evidence exists but cannot be verified as a complete matching capture for this sample (${reason}); the behavior branch is not evaluated.`, nextAction: 'Recapture prospective evidence through the owning host adapter with matching session/host identity and an intact payload digest.' };

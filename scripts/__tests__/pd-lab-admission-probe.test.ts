@@ -71,8 +71,8 @@ const Database = require('better-sqlite3'); // same resolution as the helpers fi
 
 function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Record<string, unknown> = {}) {
   const facts: Record<string, string | null> = {
-    hostKind: 'openclaw', hostVersion: null, runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent',
-    modelConfigDigest: 'sha256:model', repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: 'sha256:flags',
+    hostKind: 'openclaw', hostVersion: 'openclaw-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: `sha256:${'a'.repeat(64)}`,
+    modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}`,
   };
   const input = {
     session_id: 'sess-healthy', capture_kind: 'after_tool_call', captured_at: T0,
@@ -90,6 +90,8 @@ function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Re
       payloadInput.repoCommit ?? null, payloadInput.workspaceStateDigest ?? null, payloadInput.featureFlagsDigest ?? null,
       input.capture_schema_version, input.captured_at, payloadJson, digest,
     );
+    db.prepare("UPDATE tool_calls SET host_kind = ?, turn_id = 'turn-env-capture', tool_use_id = 'call-env-capture', created_at = ? WHERE session_id = ? AND tool_name = 'tool-1'")
+      .run('openclaw', input.captured_at, input.session_id);
   } finally { db.close(); }
   const manifestPath = path.join(world.snapshotDir, 'snapshot-manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -437,8 +439,10 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
   it.each([
     ['incomplete', { payload: { hostKind: 'openclaw', hostVersion: null, runtimeVersion: null, agentConfigDigest: null, modelConfigDigest: null, repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: null } }],
     ['missing-model-digest', { payload: { hostKind: 'openclaw', hostVersion: null, runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent', modelConfigDigest: null, repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: 'sha256:flags' } }],
+    ['malformed-fact-digest', { payload: { hostKind: 'openclaw', hostVersion: 'openclaw-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent', modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}` } }],
     ['digest-mismatch', { payload_sha256: '0'.repeat(64) }],
-    ['host-mismatch', { payload: { hostKind: 'codex', hostVersion: null, runtimeVersion: 'v22.0.0', agentConfigDigest: 'sha256:agent', modelConfigDigest: 'sha256:model', repoCommit: null, workspaceStateDigest: null, featureFlagsDigest: 'sha256:flags' } }],
+    ['host-mismatch', { payload: { hostKind: 'codex', hostVersion: 'codex-test-1', runtimeVersion: 'v22.0.0', agentConfigDigest: `sha256:${'a'.repeat(64)}`, modelConfigDigest: `sha256:${'b'.repeat(64)}`, repoCommit: 'c'.repeat(40), workspaceStateDigest: `sha256:${'d'.repeat(64)}`, featureFlagsDigest: `sha256:${'e'.repeat(64)}` } }],
+    ['capture-after-pain', { captured_at: '2026-09-01T10:06:00.000Z' }],
   ])('forward environment evidence: %s is NOT_EVALUATED rather than complete', (_name, overrides) => {
     const world = buildHealthyWorld(`env-${_name}`);
     insertEnvironmentSnapshot(world, overrides as Record<string, unknown>);

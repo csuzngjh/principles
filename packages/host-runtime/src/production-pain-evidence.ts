@@ -529,7 +529,6 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // Capture failure degrades to a warning and never blocks the tool
         // evidence write (rc-9).
         if (!envCapturedSessions.has(event.context.sessionId)) {
-          envCapturedSessions.add(event.context.sessionId);
           try {
             const env = options.environmentProvider?.(event);
             recordEnvironmentSnapshot(db, {
@@ -547,6 +546,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
               capturedAt: createdAt,
               payload: {},
             });
+            envCapturedSessions.add(event.context.sessionId);
           } catch (envError) {
             warnings.push(`environment_snapshot_failed:${envError instanceof Error ? envError.message.slice(0, 200) : String(envError).slice(0, 200)}`);
           }

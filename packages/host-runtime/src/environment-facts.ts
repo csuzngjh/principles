@@ -18,7 +18,7 @@ export interface AfterToolCallEnvironmentFacts {
  * order deterministic and marks oversized input explicitly inside the hashed
  * canonical form.
  */
-export function digestEnvironmentFact(value: unknown): string {
+function digestEnvironmentFact(value: unknown): string {
   const canonical = canonicalStringify(value);
   return `sha256:${createHash('sha256').update(canonical.text, 'utf8').digest('hex')}`;
 }
