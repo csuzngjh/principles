@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntimeStateHandle, type RuntimeStateHandle } from '../../runtime-state-handle.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
+import { serializePITaskMetadata } from '../pitask-metadata.js';
 import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
 import { StoreEventEmitter } from '../../store/event-emitter.js';
 import { ArtificerRunner } from '../artificer-runner.js';
@@ -28,9 +29,22 @@ describe('candidate identity is verified before expensive model work', () => {
     handle = await createRuntimeStateHandle({ workspaceDir: dir });
     artifacts = new MemoryPIArtifactStore();
     current = identity;
-    await handle.stateManager.createTask({ taskId: 'dreamer-task', taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3, diagnosticJson: JSON.stringify({ candidateId: 'candidate' }) });
+    // P1-2 second round: the Scribe now verifies the dreamer upstream
+    // (metadata readable + artifact contract), so the seed carries the real
+    // bridge shape: the pi_metadata envelope AND the top-level candidateId the
+    // identity chain reads.
+    await handle.stateManager.createTask({
+      taskId: 'dreamer-task', taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+      diagnosticJson: JSON.stringify({
+        ...JSON.parse(serializePITaskMetadata({ dependencyTaskIds: [], channel: 'code_tool_hook', timeoutMs: 1000, inputArtifactRefs: [], outputArtifactRefs: [] })),
+        candidateId: 'candidate',
+      }),
+    });
     const common = { lineageArtifactIds: [], validationStatus: 'pending' as const, createdAt: identity.checkedAt, updatedAt: identity.checkedAt };
-    await artifacts.upsertArtifact({ ...common, artifactId: 'pi-dreamer-source', artifactKind: 'principle', sourceTaskId: 'dreamer-task', contentJson: '{}' });
+    await artifacts.upsertArtifact({
+      ...common, artifactId: 'pi-dreamer-source', artifactKind: 'principle', sourceTaskId: 'dreamer-task',
+      contentJson: JSON.stringify({ valid: true, taskId: 'dreamer-task', candidates: [], contextRefs: [] }),
+    });
     await artifacts.upsertArtifact({ ...common, artifactId: 'scribe-source', artifactKind: 'principle', sourceTaskId: 'scribe-task', sourcePrincipleId: PID, contentJson: JSON.stringify({ sourceTrace: { dreamerArtifactId: 'pi-dreamer-source' }, identityResolution: identity }) });
   });
   afterEach(async () => { await handle.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -71,7 +85,7 @@ describe('candidate identity is verified before expensive model work', () => {
     }
     const store = handle.stateManager.piArtifactStore;
     const common = { artifactKind: 'principle' as const, lineageArtifactIds: [], validationStatus: 'pending' as const, createdAt: identity.checkedAt, updatedAt: identity.checkedAt };
-    await store.upsertArtifact({ ...common, artifactId: 'pi-dreamer-source', sourceTaskId: 'dreamer-task', contentJson: '{}' });
+    await store.upsertArtifact({ ...common, artifactId: 'pi-dreamer-source', sourceTaskId: 'dreamer-task', contentJson: JSON.stringify({ valid: true, taskId: 'dreamer-task', candidates: [], contextRefs: [] }) });
     await store.upsertArtifact({ ...common, artifactId: 'philosopher-source', sourceTaskId: 'philosopher-task', contentJson: JSON.stringify({ sourceDreamerArtifactId: 'pi-dreamer-source', principleCandidates: [] }) });
     const runtimeAdapter = new TestDoubleRuntimeAdapter({ onFetchOutput: (runId: string) => {
       if (changeDuringModel) current = { ...identity, bindingRevision: 3, decisionId: 'new-decision' };

@@ -67,6 +67,32 @@ interface DiagDistillerContext {
   readonly coreGrounding: boolean;
 }
 
+/**
+ * P0 anti-spoofing (PR #2865 remediation, adversarial review ADV-2): compose
+ * the persisted artifact from the schema-known fields ONLY. The distiller
+ * output schema has no evidence / temporal fields, so any extra key a
+ * compromised model emits (`evidenceVisibility`, `decisionBoundaryAt`,
+ * `evidence`, `capturedAt`, `trustedContextReceipt`, …) is a forgery of
+ * server-computed trust state and is dropped here — never persisted where the
+ * formation projection could read it back as the SERVER-authored record.
+ * (Mirrors `composeArtifactContent` in diag-rootcause-runner.ts.)
+ */
+function composeDistillerArtifactContent(output: DiagDistillerOutputV1): Record<string, unknown> {
+  return {
+    valid: output.valid,
+    taskId: output.taskId,
+    sourceRootCauseArtifactId: output.sourceRootCauseArtifactId,
+    abstractedPrinciple: output.abstractedPrinciple,
+    rationale: output.rationale,
+    groundedOnCorePrincipleIds: [...output.groundedOnCorePrincipleIds],
+    scope: output.scope,
+    confidence: output.confidence,
+    ...(output.principleQualityConfidence !== undefined ? { principleQualityConfidence: output.principleQualityConfidence } : {}),
+    ...(output.transferabilityConfidence !== undefined ? { transferabilityConfidence: output.transferabilityConfidence } : {}),
+    ...(output.ambiguityNotes !== undefined ? { ambiguityNotes: [...output.ambiguityNotes] } : {}),
+  };
+}
+
 // ── Dependencies ─────────────────────────────────────────────────────────────
 
 export interface DiagDistillerRunnerDeps extends PeerRunnerDeps {
@@ -378,7 +404,17 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
         sourceTaskId: taskId,
         lineageArtifactIds,
         validationStatus: 'pending',
-        contentJson: JSON.stringify(output),
+        // P0 anti-spoofing (PR #2865 remediation, adversarial review ADV-2):
+        // compose from the schema-known fields ONLY. `DiagDistillerOutputV1`
+        // has no evidence / temporal fields, so anything else a compromised
+        // Stage B model injects — `evidenceVisibility`, `decisionBoundaryAt`,
+        // `evidence`, `trustedContextReceipt`, … — must not survive into the
+        // persisted artifact, where the formation projection would read it
+        // back as the SERVER-authored visibility record. Note (PR #2872
+        // review F1): `DiagDistillerOutputV1Schema` does NOT reject extra
+        // keys (`Value.Check` accepts them); what removes them is exactly
+        // this `composeDistillerArtifactContent(output)` write boundary.
+        contentJson: JSON.stringify(composeDistillerArtifactContent(output)),
         createdAt: now,
         updatedAt: now,
       });

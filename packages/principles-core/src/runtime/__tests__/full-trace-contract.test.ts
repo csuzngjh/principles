@@ -442,6 +442,77 @@ describe('buildFullTraceTimeline', () => {
 
     expect(timeline.some((e) => e.kind === 'tool_call' && e.summary.includes('WriteFile'))).toBe(true);
   });
+
+  it('uses explicit event-level timestamps for tool_call, user_message, and assistant_message instead of inheriting run.startedAt / run.endedAt', () => {
+    const runs: RunRecordLike[] = [
+      {
+        runId: 'run_explicit_times',
+        inputPayload: JSON.stringify({
+          hostTurnId: 'turn-42',
+          userTurns: [{ text: 'update config', occurredAt: '2026-12-01T10:01:00.000Z' }],
+          toolCalls: [
+            {
+              toolName: 'edit_file',
+              status: 'succeeded',
+              requestedAt: '2026-12-01T10:05:00.000Z',
+              completedAt: '2026-12-01T10:05:20.000Z',
+              params: { path: 'config.yaml' },
+              result: 'ok',
+            },
+          ],
+        }),
+        outputPayload: JSON.stringify({
+          turns: [{ text: 'done', occurredAt: '2026-12-01T10:05:45.000Z' }],
+        }),
+        startedAt: '2026-12-01T10:00:00.000Z',
+        endedAt: '2026-12-01T10:06:00.000Z',
+        executionStatus: 'succeeded',
+      },
+    ];
+
+    const timeline = buildFullTraceTimeline(runs);
+    const userEntry = timeline.find((e) => e.kind === 'user_message');
+    const callEntry = timeline.find((e) => e.kind === 'tool_call');
+    const resultEntry = timeline.find((e) => e.kind === 'tool_result');
+    const assistantEntry = timeline.find((e) => e.kind === 'assistant_message');
+
+    expect(userEntry?.at).toBe('2026-12-01T10:01:00.000Z');
+    expect(callEntry?.at).toBe('2026-12-01T10:05:00.000Z');
+    expect(resultEntry?.at).toBe('2026-12-01T10:05:20.000Z');
+    expect(assistantEntry?.at).toBe('2026-12-01T10:05:45.000Z');
+    expect(callEntry?.metadata?.hostTurnId).toBe('turn-42');
+    expect(assistantEntry?.metadata?.hostTurnId).toBe('turn-42');
+  });
+
+  it('sets at=null on tool_call, user_message, and assistant_message when no event-level timestamp exists (never inherits run.startedAt / run.endedAt)', () => {
+    const runs: RunRecordLike[] = [
+      {
+        runId: 'run_no_event_times',
+        inputPayload: JSON.stringify({
+          userTurns: [{ text: 'update config' }],
+          toolCalls: [{ toolName: 'edit_file', status: 'succeeded', result: 'ok' }],
+        }),
+        outputPayload: JSON.stringify({
+          turns: [{ text: 'done' }],
+        }),
+        startedAt: '2026-12-01T10:00:00.000Z',
+        endedAt: '2026-12-01T10:06:00.000Z',
+        executionStatus: 'succeeded',
+      },
+      {
+        runId: 'run_single_tool_no_time',
+        inputPayload: JSON.stringify({ toolName: 'WriteFile', params: { path: '/tmp/a' } }),
+        outputPayload: '{}',
+        startedAt: '2026-12-01T10:00:00.000Z',
+        executionStatus: 'succeeded',
+      },
+    ];
+
+    const timeline = buildFullTraceTimeline(runs);
+    expect(timeline.find((e) => e.kind === 'user_message')?.at).toBeNull();
+    expect(timeline.filter((e) => e.kind === 'tool_call').every((e) => e.at === null)).toBe(true);
+    expect(timeline.find((e) => e.kind === 'assistant_message')?.at).toBeNull();
+  });
 });
 
 // ── Source Refs Builder Tests ──

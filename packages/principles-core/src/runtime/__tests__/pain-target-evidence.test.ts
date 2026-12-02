@@ -24,7 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { pickDiagnosticianCandidate } from '../diagnostician-candidate.js';
-import { reconcileWaitingTargetEvidenceTasks, TARGET_EVIDENCE_RECONCILE_SCOPE, TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE, type TargetTurnEvidenceRead } from '../pain-target-evidence-reconcile.js';
+import { reconcileWaitingTargetEvidenceTasks, TARGET_EVIDENCE_RECONCILE_SCOPE, TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE, validateTargetTurnEvidenceEntries, type TargetTurnEvidenceRead } from '../pain-target-evidence-reconcile.js';
 import { submitPainCapability } from '../pain-submit-capability.js';
 import { createDiagnosticianTaskId } from '../pain-signal-bridge.js';
 import { PainSignalBridge } from '../pain-signal-bridge.js';
@@ -1527,5 +1527,24 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     // And a third, later pass finds nothing left to do.
     const again = await reconcileWaitingTargetEvidenceTasks({ stateManager, readTargetTurnEvidence: read, sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT, nowIso, limit: 25 });
     expect(again).toMatchObject({ checked: 0, flipped: 0, backfilled: 0 });
+  });
+});
+
+describe('PR #2865 P2-1 — target-turn evidence carries no time a reader could pass off as an event time', () => {
+  it('accepts the exact { sourceRef, note } projection and rejects any entry that smuggles a capturedAt (fail closed, never partially persisted)', () => {
+    const clean = [
+      { sourceRef: 'governance_observation:codex|rollout-1|turn-1|user', note: 'the words the Owner typed' },
+      { sourceRef: 'governance_observation:codex|rollout-1|turn-1|assistant', note: 'the reply' },
+    ];
+    expect(validateTargetTurnEvidenceEntries(clean)).toEqual(clean);
+
+    // An observation time (ingestion clock) or any other unprovable time on an
+    // entry makes the WHOLE array invalid: no evidence is persisted from it.
+    // This is what keeps `observed_at` from entering the diagnosis as `capturedAt`.
+    const withIngestionTime = [{ ...clean[0], capturedAt: '2026-12-01T10:05:00.000Z' }, clean[1]] as unknown;
+    expect(validateTargetTurnEvidenceEntries(withIngestionTime as never[])).toBeNull();
+    expect(validateTargetTurnEvidenceEntries([{ ...clean[0], observedAt: '2026-12-01T10:05:00.000Z' }] as never[])).toBeNull();
+    // A time forged with an illegal format is equally refused.
+    expect(validateTargetTurnEvidenceEntries([{ ...clean[0], capturedAt: 'yesterday' }] as never[])).toBeNull();
   });
 });

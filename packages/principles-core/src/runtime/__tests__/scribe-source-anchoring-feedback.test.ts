@@ -20,6 +20,10 @@ import type { PDRuntimeAdapter } from '../runtime-protocol.js';
 const PHILOSOPHER_TASK_ID = 'philosopher-pri1047-001';
 const SCRIBE_TASK_ID = 'scribe-pri1047-001';
 const PHILOSOPHER_ARTIFACT_ID = 'pi-art-' + PHILOSOPHER_TASK_ID + '-run-1';
+// P1-2: the Scribe fails closed without a verifiable dreamer upstream, so this
+// harness completes the lawful chain (dreamer task + artifact, no diagnostic stage).
+const DREAMER_TASK_ID = 'dreamer-pri1047-001';
+const DREAMER_ARTIFACT_ID = 'pi-art-' + DREAMER_TASK_ID + '-run-1';
 
 const OWNER_SENTENCE = '非简单行为变更先调查现状，交付SPEC和技术方案，明确调用链、输入输出、成本、失败处理、验收及回滚，经Owner确认后再编码；方向认可和操作权限不得替代设计确认。';
 const OWNER_MATERIAL_NOTE = 'Owner原文引用："虽然AI写了SPEC，但没有在编码前交Owner审阅...测试通过不能替代设计批准...应改进：' + OWNER_SENTENCE + '"';
@@ -100,10 +104,27 @@ describe('SPEC-PRI-1047 R01 - scribe source-anchoring success boundary + validat
         inputArtifactRefs: [], outputArtifactRefs: [], pipelineMode: 'standard',
       }),
     });
+    await handle.stateManager.createTask({
+      taskId: DREAMER_TASK_ID, taskKind: 'dreamer', status: 'succeeded',
+      attemptCount: 1, maxAttempts: 3, resultRef: 'dreamer://run-1',
+      diagnosticJson: createPITaskDiagnosticJson({
+        dependencyTaskIds: [], channel: 'code_tool_hook', timeoutMs: 300_000,
+        inputArtifactRefs: [], outputArtifactRefs: [], pipelineMode: 'standard',
+      }),
+    });
+    await handle.stateManager.piArtifactStore.upsertArtifact({
+      artifactId: DREAMER_ARTIFACT_ID, artifactKind: 'principle', sourceTaskId: DREAMER_TASK_ID,
+      lineageArtifactIds: [], validationStatus: 'validated',
+      contentJson: JSON.stringify({ valid: true, taskId: DREAMER_TASK_ID, candidates: [], contextRefs: [], generatedAt: now }),
+      createdAt: now, updatedAt: now,
+    });
     await handle.stateManager.piArtifactStore.upsertArtifact({
       artifactId: PHILOSOPHER_ARTIFACT_ID, artifactKind: 'principle', sourceTaskId: PHILOSOPHER_TASK_ID,
-      lineageArtifactIds: [], validationStatus: 'validated',
-      contentJson: JSON.stringify({ taskId: PHILOSOPHER_TASK_ID, analysis: OWNER_MATERIAL_NOTE, thesis: '', risks: [] }),
+      lineageArtifactIds: [DREAMER_ARTIFACT_ID], validationStatus: 'validated',
+      contentJson: JSON.stringify({
+        taskId: PHILOSOPHER_TASK_ID, sourceDreamerArtifactId: DREAMER_ARTIFACT_ID,
+        analysis: OWNER_MATERIAL_NOTE, thesis: '', risks: [],
+      }),
       createdAt: now, updatedAt: now,
     });
     await handle.stateManager.createTask({
@@ -125,7 +146,7 @@ describe('SPEC-PRI-1047 R01 - scribe source-anchoring success boundary + validat
     return new ScribeRunner({
       stateManager: handle.stateManager,
       runtimeAdapter: adapter,
-      eventEmitter: { emitTelemetry: () => undefined } as never,
+      eventEmitter: { emitTelemetry: () => undefined },
       artifactStore: handle.stateManager.piArtifactStore,
       validator: new DefaultScribeValidator({ requireRuleCodeContracts: true }),
     }, { owner: 'pri1047-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });

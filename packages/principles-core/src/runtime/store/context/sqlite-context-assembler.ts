@@ -22,6 +22,7 @@ import {
   type FullTracePayloadV2,
   type PainEvidenceEntry,
   type PainCorrectionEvidence,
+  type TraceTimelineEntry,
   DiagnosticianContextPayloadSchema,
   validateFullTracePayload,
   sanitizeFullTracePayload,
@@ -45,9 +46,11 @@ import {
 } from '../../source-material-authorization.js';
 import {
   classifyEvidenceVisibility,
+  isPersistedBoundaryCorroborated,
   parseIsoTimestampMs,
-  resolveDecisionBoundaryAt,
-  type EvidenceSourceKind,
+  resolveHostDecisionBoundary,
+  type HostTimelineEvent,
+  type HostTimelineEventKind,
 } from '../../internalization/formation-context.js';
 
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
@@ -298,18 +301,20 @@ export class SqliteContextAssembler implements ContextAssembler {
     // starve the diagnosis of the session's original turns.
     const historyHasUsableText = conversationEntries.some((entry) => typeof entry.text === 'string' && entry.text.trim().length > 0);
     let usedTrajectoryFallback = false;
+    let conversationUserTurnIndices: readonly (number | undefined)[] | undefined;
     if (!usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
       // must not substitute the target), and never a guessed "latest" turn.
-      const trajectoryEntries = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, { targetTurnId: dt.targetTurnId, hostKind: dt.hostKind });
-      if (trajectoryEntries.length > 0) {
+      const trajectoryResult = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, { targetTurnId: dt.targetTurnId, hostKind: dt.hostKind });
+      if (trajectoryResult.entries.length > 0) {
         if (conversationEntries.length > 0) {
           ambiguityNotes.push(
             `run-history window had ${conversationEntries.length} entries with no usable text; replaced by the authorized trajectory turns for sessionId=${dt.sessionIdHint}`,
           );
         }
-        conversationEntries = trajectoryEntries;
+        conversationEntries = trajectoryResult.entries;
+        conversationUserTurnIndices = trajectoryResult.userTurnIndices;
         usedTrajectoryFallback = true;
         // Remove the "No conversation history" note since we now have entries
         const noHistIdx = ambiguityNotes.findIndex((n) => n.includes('No conversation history'));
@@ -323,6 +328,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // and SKIP source trace lookup entirely — no-host-trace pain must not attempt
     // to bind a conversation trace it cannot legitimately claim.
     let fullTrace: FullTracePayloadV2 | null = null;
+    let boundaryTimeline: readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] = [];
     if (dt.provenance === 'owner_reported_no_host_trace') {
       ambiguityNotes.push(
         'owner_reported_no_host_trace: no authenticated host session provenance available for CLI-submitted pain; fullTrace unavailable',
@@ -336,7 +342,10 @@ export class SqliteContextAssembler implements ContextAssembler {
       // Build fullTrace from source pain trajectory (PRI-171 / PRI-189).
       // Source trace comes from the original execution that caused the pain signal,
       // NOT from the diagnostician task's own runs.
-      fullTrace = await this.buildFullTraceFromSource(dt, ambiguityNotes);
+      const fullTraceResult = await this.buildFullTraceFromSource(dt, ambiguityNotes);
+      if (fullTraceResult !== null) {
+        ({ fullTrace, boundaryTimeline } = fullTraceResult);
+      }
     }
 
     // PRI-255: Set traceAvailability based on fullTrace result
@@ -364,36 +373,181 @@ export class SqliteContextAssembler implements ContextAssembler {
       }
     }
 
-    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2):
-    // Deterministically establish `decisionBoundaryAt` (reviewed tool call or
-    // host assistant response timestamp) and tag evidence / conversation entries
-    // by `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
-    // CR-10: do not let empty-text diagnostician run stubs set the host
-    // decision boundary; when the window came from run-history AND a real
-    // source `fullTrace` is present, prefer `fullTrace.timeline` over run-history.
-    const hostBoundaryWindow = usedPromotedWindow || usedTrajectoryFallback
-      ? conversationEntries
-      : (fullTrace === null && historyHasUsableText
-          ? conversationEntries.filter((entry) =>
-              (typeof entry.text === 'string' && entry.text.trim().length > 0)
-              || (entry.role === 'tool' && (entry.toolName !== undefined || entry.toolResultSummary !== undefined)),
-            )
-          : undefined);
-    const decisionBoundaryAt = resolveDecisionBoundaryAt({
-      persistedDecisionBoundaryAt: dt.decisionBoundaryAt,
-      conversationWindow: hostBoundaryWindow,
-      fullTraceTimeline: fullTrace?.timeline
-        .filter((entry): entry is typeof entry & { at: string } => typeof entry.at === 'string' && entry.at.length > 0)
-        .map((entry) => ({ ts: entry.at, kind: entry.kind })),
-      correctionOccurredAt: diagnosisTarget.correctionEvidence?.occurredAt,
-      correctionText: diagnosisTarget.correctionEvidence?.text,
+    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2) / P1-1 + P2-1:
+    // Deterministically establish `decisionBoundaryAt` from TRUSTED host
+    // behavior evidence only, then tag evidence / conversation entries by
+    // `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
+    //
+    // Two timelines are kept apart at the DATA-SOURCE level (not by filtering
+    // empty text):
+    //   A. the reviewed host trajectory — the fullTrace bound to the source
+    //      pain, the authorized promoted evidence window, the authorized
+    //      trajectory reader bound to the target session/turn;
+    //   B. the diagnostician's OWN execution trajectory — the run-history rows
+    //      of THIS task (`historyQuery.query(taskId)` reads `runs` by the
+    //      diagnostician task id; each RunRecord becomes a system + assistant
+    //      entry). B never participates in A's boundary.
+    //
+    // PR #2872 review F9: only the fullTrace carries PROVABLE original event
+    // times. The promoted window and the trajectory reader project the row's
+    // OBSERVATION time (`observed_at` — hook delivery, or the decoder clock
+    // when the host record carries none) into `ts`, which cannot prove when
+    // the event happened. Observation time is never event time, so those two
+    // origins neither anchor the boundary nor receive time-derived visibility
+    // labels; their entries stay in the window as CONTEXT, unclassified. The
+    // single exception is the Owner's verified correction turn, tagged by
+    // identity (an Owner act, whatever the clock says) below.
+    // Timeline-A provenance marker: the window CONTENT is delivered for
+    // diagnosis, but (review F9) its observation times neither anchor the
+    // boundary nor receive time-derived labels — see the tagging block below.
+    const conversationOrigin: 'promoted_window' | 'trajectory_reader' | undefined = usedPromotedWindow
+      ? 'promoted_window'
+      : usedTrajectoryFallback
+        ? 'trajectory_reader'
+        : undefined;
+    const fullTraceWithRun = boundaryTimeline.flatMap(({ entry, runId }): { readonly event: HostTimelineEvent; readonly runId: string; readonly ms: number }[] => {
+      if (typeof entry.at !== 'string' || entry.at.length === 0) return [];
+      const ms = parseIsoTimestampMs(entry.at);
+      if (ms === null) return [];
+      const kind: HostTimelineEventKind | undefined =
+        entry.kind === 'tool_call' ? 'tool_call'
+          : entry.kind === 'tool_result' ? 'tool_result'
+            : entry.kind === 'assistant_message' ? 'assistant_turn'
+              : entry.kind === 'user_message' ? 'user_turn'
+                : entry.kind === 'system_event' ? 'system'
+                  : undefined;
+      return kind === undefined ? [] : [{ event: { kind, at: entry.at.trim(), origin: 'fulltrace' }, runId, ms }];
     });
+    const fullTraceEvents: HostTimelineEvent[] = fullTraceWithRun.map((item) => item.event);
+    // Pain evidence (diagnosisTarget.evidence) carries a CAPTURE time ("when
+    // this evidence was observed"), not the time of the reviewed action: it
+    // informs visibility classification below but never anchors the boundary.
+    const hostEvents = fullTraceEvents;
+
+    // P2-2: whether the correction statement is an Owner act is the ONE
+    // judgment `isOwnerManualCorrectionEvidence` makes (PRI-1283 round 3) —
+    // the same verdict that governs consent exemption. Only an Owner act is a
+    // post-hoc Owner clarification; agent-derived text stays plain context.
+    const ownerCorrection = diagnosisTarget.correctionEvidence !== undefined
+      && isOwnerManualCorrectionEvidence(diagnosisTarget.correctionEvidence)
+      ? diagnosisTarget.correctionEvidence
+      : undefined;
+
+    // PR #2872 round-3: bind a conversationWindow turn as the Owner correction
+    // ONLY via a verified turn identifier (`turnIndex` from trajectory_reader)
+    // WITH verifiable, matching session identity on BOTH sides, AND ONLY when
+    // that identifier matches EXACTLY ONE user entry. Observation timestamps
+    // (`entry.ts`) and text-only matching are never used to tag window turns.
+    // The standalone verified `diagnosisTarget.correctionEvidence` always keeps
+    // its post-hoc label.
+    const uniqueOwnerCorrectionTurnIndex: number | undefined = (() => {
+      if (ownerCorrection === undefined || conversationOrigin !== 'trajectory_reader') return undefined;
+      if (ownerCorrection.turnIndex === undefined || conversationUserTurnIndices === undefined) return undefined;
+      if (
+        ownerCorrection.sessionId === undefined
+        || dt.sessionIdHint === undefined
+        || ownerCorrection.sessionId !== dt.sessionIdHint
+      ) {
+        return undefined;
+      }
+      const matchingIndices: number[] = [];
+      for (let i = 0; i < conversationEntries.length; i += 1) {
+        if (conversationEntries[i]?.role === 'user' && conversationUserTurnIndices[i] === ownerCorrection.turnIndex) {
+          matchingIndices.push(i);
+        }
+      }
+      return matchingIndices.length === 1 ? matchingIndices[0] : undefined;
+    })();
+
+    // PR #2872 round-3: ONLY a verified Owner correction bounds the reviewed
+    // decision from above, and ONLY via its own trusted `occurredAt` — never
+    // from an unverified `diagnosisTarget.correctionEvidence` and never by
+    // falling back to a window row's observation timestamp (`ts`). When a
+    // verified Owner correction exists WITHOUT a valid `occurredAt`, we cannot
+    // prove any candidate anchor preceded the correction, so
+    // `decisionBoundaryAt` stays unknown.
+    const upperBoundMs = ownerCorrection?.occurredAt !== undefined
+      ? parseIsoTimestampMs(ownerCorrection.occurredAt)
+      : null;
+    const hasVerifiedOwnerCorrectionWithoutTrustedTime = ownerCorrection !== undefined && upperBoundMs === null;
+
+    // PR #2872 round-3 follow-up: `dt.createdAt` is diagnostician task creation
+    // time, NOT a verifiable Pain occurrence time. Without a verified
+    // `targetTurnId`, a later unrelated run/call that happened AFTER the Pain
+    // but BEFORE `dt.createdAt` would still pass the `<= createdAt` ceiling.
+    // A source task containing a single unambiguous anchor of the winning kind
+    // (1 run, 1 timestamp) remains anchored; when multiple candidate runs or
+    // distinct-timestamp anchors survive without `targetTurnId`, we cannot
+    // prove the later one preceded the Pain, so `decisionBoundaryAt` stays
+    // unknown rather than shifting past the target action.
+    const ambiguousWithoutTargetTurn: boolean = (() => {
+      if (dt.targetTurnId !== undefined || hasVerifiedOwnerCorrectionWithoutTrustedTime) return false;
+      const boundedAnchors = fullTraceWithRun.filter(
+        (item) => (item.event.kind === 'tool_call' || item.event.kind === 'assistant_turn')
+          && (upperBoundMs === null || item.ms < upperBoundMs),
+      );
+      const winningAnchors = boundedAnchors.some((item) => item.event.kind === 'tool_call')
+        ? boundedAnchors.filter((item) => item.event.kind === 'tool_call')
+        : boundedAnchors;
+      if (winningAnchors.length <= 1) return false;
+      const distinctRuns = new Set(winningAnchors.map((item) => item.runId));
+      const distinctTimes = new Set(winningAnchors.map((item) => item.ms));
+      return distinctRuns.size > 1 || distinctTimes.size > 1;
+    })();
+
+    const resolvedBoundary = hasVerifiedOwnerCorrectionWithoutTrustedTime || ambiguousWithoutTargetTurn
+      ? undefined
+      : resolveHostDecisionBoundary({
+        events: hostEvents,
+        ...(upperBoundMs !== null ? { upperBoundExclusiveMs: upperBoundMs } : {}),
+      });
+    // A persisted boundary is not trusted because it exists: it must be
+    // corroborated by a trusted host event of THIS assembly (P1-1 §4) — and it
+    // must be strictly EARLIER than the verified Owner correction (PR #2872
+    // review F11): a post-correction boundary would classify post-correction
+    // material as decision-time visible, the exact failure this remediation
+    // exists to prevent.
+    const persistedBoundary = dt.decisionBoundaryAt;
+    const persistedBoundaryMs = persistedBoundary !== undefined ? parseIsoTimestampMs(persistedBoundary) : null;
+    const persistedBoundaryBeforeCorrection = persistedBoundaryMs !== null
+      && !hasVerifiedOwnerCorrectionWithoutTrustedTime
+      && (upperBoundMs === null || persistedBoundaryMs < upperBoundMs);
+    const decisionBoundaryAt = resolvedBoundary !== undefined
+      ? resolvedBoundary.decisionBoundaryAt
+      : !ambiguousWithoutTargetTurn
+        && persistedBoundary !== undefined
+        && persistedBoundaryBeforeCorrection
+        && isPersistedBoundaryCorroborated(persistedBoundary, hostEvents)
+        ? persistedBoundary.trim()
+        : undefined;
+    const hasCandidateHostAnchor = hostEvents.some(
+      (event) => event.kind === 'tool_call' || event.kind === 'assistant_turn',
+    );
+    if (hasVerifiedOwnerCorrectionWithoutTrustedTime && (hasCandidateHostAnchor || persistedBoundary !== undefined)) {
+      ambiguityNotes.push(
+        'verified Owner correction lacks a trusted occurredAt; host events cannot be proven earlier than the correction, so decisionBoundaryAt stays unknown',
+      );
+    } else if (ambiguousWithoutTargetTurn) {
+      ambiguityNotes.push(
+        'source trace contains multiple candidate decision anchors before task createdAt without targetTurnId (createdAt is task creation time, not a verifiable Pain timestamp); decisionBoundaryAt stays unknown',
+      );
+    } else if (persistedBoundary !== undefined && decisionBoundaryAt === undefined) {
+      ambiguityNotes.push(
+        persistedBoundaryBeforeCorrection
+          ? `persisted decisionBoundaryAt is not corroborated by any trusted host event of this assembly; ignored (the original decision time is unknown)`
+          : `persisted decisionBoundaryAt is not earlier than the Owner correction; ignored (a post-correction boundary can never be the decision time)`,
+      );
+    }
     if (decisionBoundaryAt !== undefined) {
       diagnosisTarget.decisionBoundaryAt = decisionBoundaryAt;
+    } else {
+      // Unknown stays unknown: never the diagnostician run time, the task
+      // creation time or the completion time.
+      delete diagnosisTarget.decisionBoundaryAt;
     }
-    if (diagnosisTarget.correctionEvidence !== undefined) {
+    if (ownerCorrection !== undefined) {
       diagnosisTarget.correctionEvidence = {
-        ...diagnosisTarget.correctionEvidence,
+        ...ownerCorrection,
         visibility: 'post_hoc_owner_clarification',
       };
     }
@@ -408,21 +562,18 @@ export class SqliteContextAssembler implements ContextAssembler {
         return visibility !== undefined ? { ...entry, visibility } : entry;
       });
     }
-    if (decisionBoundaryAt !== undefined && conversationEntries.length > 0) {
-      conversationEntries = conversationEntries.map((entry) => {
-        const sourceKind: EvidenceSourceKind =
-          entry.role === 'user' ? 'user_turn'
-            : entry.role === 'assistant' ? 'assistant_turn'
-              : entry.role === 'tool' ? 'tool_call'
-                : 'system';
-        const visibility = classifyEvidenceVisibility({
-          sourceRef: `${sourceKind}:${entry.ts}`,
-          sourceKind,
-          capturedAt: entry.ts,
-          decisionBoundaryAt,
-        });
-        return visibility !== undefined ? { ...entry, visibility } : entry;
-      });
+    // Only entries carrying a PROVABLE event time receive time-derived
+    // visibility (PR #2872 review F9). The promoted window and the trajectory
+    // reader project the row's OBSERVATION time into `ts`, so their entries —
+    // like the diagnostician's own run-history entries (P1-1 §5) — stay
+    // UNCLASSIFIED. The single identity-based exception is a user turn bound
+    // uniquely by verified `turnIndex` to the verified Owner correction.
+    if (uniqueOwnerCorrectionTurnIndex !== undefined) {
+      conversationEntries = conversationEntries.map((entry, index) => (
+        index === uniqueOwnerCorrectionTurnIndex
+          ? { ...entry, visibility: 'post_hoc_owner_clarification' }
+          : entry
+      ));
     }
 
     // Compute contextHash after trajectory fallback and visibility tagging so it
@@ -460,10 +611,106 @@ export class SqliteContextAssembler implements ContextAssembler {
   private async buildFullTraceFromSource(
     dt: DiagnosticianTaskRecord,
     ambiguityNotes: string[],
-  ): Promise<FullTracePayloadV2 | null> {
+  ): Promise<{ fullTrace: FullTracePayloadV2; boundaryTimeline: readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] } | null> {
     const located = await this.locateSourceRuns(dt, ambiguityNotes);
     if (located === null) return null;
-    return SqliteContextAssembler.buildFullTraceV2({ dt, sourceTaskId: located.sourceTaskId, runs: located.runs, ambiguityNotes });
+    const fullTrace = SqliteContextAssembler.buildFullTraceV2({ dt, sourceTaskId: located.sourceTaskId, runs: located.runs, ambiguityNotes });
+    if (fullTrace === null) return null;
+    const boundaryTimeline = SqliteContextAssembler.selectBoundaryTimeline({
+      dt,
+      runs: located.runs,
+      ambiguityNotes,
+    });
+    return { fullTrace, boundaryTimeline };
+  }
+
+  /**
+   * PR #2872 round-3: scope source-task events eligible for decision-boundary
+   * resolution to the target turn (when named) and to runs/events occurring no
+   * later than the Pain task creation timestamp (`dt.createdAt`). Later runs on
+   * the same source task must never push `decisionBoundaryAt` past the target
+   * action.
+   */
+  private static selectBoundaryTimeline(opts: {
+    dt: DiagnosticianTaskRecord;
+    runs: readonly RunRecord[];
+    ambiguityNotes: string[];
+  }): readonly { readonly entry: TraceTimelineEntry; readonly runId: string }[] {
+    const { dt, runs, ambiguityNotes } = opts;
+    const painCutoffMs = parseIsoTimestampMs(dt.createdAt);
+    if (painCutoffMs === null && dt.targetTurnId === undefined) {
+      if (runs.length > 0) {
+        ambiguityNotes.push(
+          'pain task carries an unreadable createdAt and no targetTurnId; source runs cannot be proven prior to the pain, so decisionBoundaryAt stays unknown',
+        );
+      }
+      return [];
+    }
+
+    let excludedPostPainRuns = 0;
+    const eligibleRuns = painCutoffMs === null
+      ? runs
+      : runs.filter((run) => {
+        const startedMs = parseIsoTimestampMs(run.startedAt);
+        if (startedMs === null || startedMs > painCutoffMs) {
+          excludedPostPainRuns += 1;
+          return false;
+        }
+        return true;
+      });
+    if (excludedPostPainRuns > 0) {
+      ambiguityNotes.push(
+        `source trace boundary selection excluded ${excludedPostPainRuns} run(s) whose start time is unreadable or later than the pain task (createdAt=${dt.createdAt})`,
+      );
+    }
+
+    let timeline: { readonly entry: TraceTimelineEntry; readonly runId: string }[] = eligibleRuns.flatMap((r) =>
+      buildFullTraceTimeline([{
+        runId: r.runId,
+        inputPayload: r.inputPayload,
+        outputPayload: r.outputPayload,
+        startedAt: r.startedAt,
+        endedAt: r.endedAt,
+        executionStatus: r.executionStatus,
+      }])
+        .filter((entry) => entry.kind !== 'unknown')
+        .map((entry) => ({ entry, runId: r.runId })),
+    );
+
+    if (dt.targetTurnId !== undefined) {
+      const beforeTurnFilter = timeline.length;
+      timeline = timeline.filter(({ entry }) => {
+        const meta = entry.metadata;
+        if (!isRecord(meta) || !Object.hasOwn(meta, 'hostTurnId')) return false;
+        return meta.hostTurnId === dt.targetTurnId;
+      });
+      if (beforeTurnFilter > 0 && timeline.length === 0) {
+        ambiguityNotes.push(
+          `source trace boundary selection found no host events bound to targetTurnId=${dt.targetTurnId}; decisionBoundaryAt stays unknown`,
+        );
+      }
+    }
+
+    if (painCutoffMs !== null) {
+      let excludedPostPainEvents = 0;
+      timeline = timeline.filter(({ entry }) => {
+        if (typeof entry.at !== 'string') return false;
+        const entryMs = parseIsoTimestampMs(entry.at);
+        if (entryMs === null) return false;
+        if (entryMs > painCutoffMs) {
+          excludedPostPainEvents += 1;
+          return false;
+        }
+        return true;
+      });
+      if (excludedPostPainEvents > 0) {
+        ambiguityNotes.push(
+          `source trace boundary selection excluded ${excludedPostPainEvents} event(s) timestamped after the pain task was recorded (createdAt=${dt.createdAt})`,
+        );
+      }
+    }
+
+    return timeline;
   }
 
   private async locateSourceRuns(
@@ -586,34 +833,42 @@ export class SqliteContextAssembler implements ContextAssembler {
     sessionId: string,
     ambiguityNotes: string[],
     target?: { readonly targetTurnId?: string; readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy' },
-  ): HistoryQueryEntry[] {
+  ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[] } {
     const { targetTurnId } = target ?? {};
     const reader = this.trajectoryTurnReader;
     // Caller guarantees reader is defined; guard for type safety
-    if (!reader) return [];
+    if (!reader) return { entries: [], userTurnIndices: [] };
 
     if (targetTurnId !== undefined) {
       if (reader.listTurnTextsForHostTurnId === undefined) {
         ambiguityNotes.push(
           `Target turn ${targetTurnId} named for sessionId=${sessionId} but the trajectory reader cannot read by host turn id; session-wide substitution skipped`,
         );
-        return [];
+        return { entries: [], userTurnIndices: [] };
       }
       const exact = reader.listTurnTextsForHostTurnId(sessionId, targetTurnId, target?.hostKind);
-      const entries: HistoryQueryEntry[] = [];
+      const tagged: { entry: HistoryQueryEntry; userTurnIndex?: number }[] = [];
       for (const turn of exact.userTurns) {
-        entries.push({ ts: turn.createdAt, role: 'user', text: turn.rawExcerpt });
+        tagged.push({
+          entry: { ts: turn.createdAt, role: 'user', text: turn.rawExcerpt },
+          userTurnIndex: turn.turnIndex,
+        });
       }
       for (const turn of exact.assistantTurns) {
-        entries.push({ ts: turn.createdAt, role: 'assistant', text: sanitizeString(turn.sanitizedText) });
+        tagged.push({
+          entry: { ts: turn.createdAt, role: 'assistant', text: sanitizeString(turn.sanitizedText) },
+        });
       }
-      entries.sort((a, b) => a.ts.localeCompare(b.ts));
-      if (entries.length === 0) {
+      tagged.sort((a, b) => a.entry.ts.localeCompare(b.entry.ts));
+      if (tagged.length === 0) {
         ambiguityNotes.push(
           `Target turn ${targetTurnId} for sessionId=${sessionId} has no readable text in the authorized trajectory store; session-wide substitution skipped`,
         );
       }
-      return entries;
+      return {
+        entries: tagged.map((item) => item.entry),
+        userTurnIndices: tagged.map((item) => item.userTurnIndex),
+      };
     }
 
     // PRI-1319: scope the session-level read to the pain's own host when the
@@ -623,35 +878,43 @@ export class SqliteContextAssembler implements ContextAssembler {
     const userTurns = reader.listUserTurnsForSession(sessionId, target?.hostKind);
     const assistantTurns = reader.listAssistantTurns(sessionId, target?.hostKind);
 
-    const entries: HistoryQueryEntry[] = [];
+    const tagged: { entry: HistoryQueryEntry; userTurnIndex?: number }[] = [];
 
     for (const turn of userTurns) {
-      entries.push({
-        ts: turn.createdAt,
-        role: 'user',
-        text: turn.rawExcerpt,
+      tagged.push({
+        entry: {
+          ts: turn.createdAt,
+          role: 'user',
+          text: turn.rawExcerpt,
+        },
+        userTurnIndex: turn.turnIndex,
       });
     }
 
     for (const turn of assistantTurns) {
-      entries.push({
-        ts: turn.createdAt,
-        role: 'assistant',
-        text: sanitizeString(turn.sanitizedText),
+      tagged.push({
+        entry: {
+          ts: turn.createdAt,
+          role: 'assistant',
+          text: sanitizeString(turn.sanitizedText),
+        },
       });
     }
 
     // Sort by timestamp ascending
-    entries.sort((a, b) => a.ts.localeCompare(b.ts));
+    tagged.sort((a, b) => a.entry.ts.localeCompare(b.entry.ts));
 
     // ERR-002: No silent degradation — if trajectory also has no turns, add note
-    if (entries.length === 0) {
+    if (tagged.length === 0) {
       ambiguityNotes.push(
         `Trajectory fallback attempted for sessionId=${sessionId} but no turns found in trajectory database`,
       );
     }
 
-    return entries;
+    return {
+      entries: tagged.map((item) => item.entry),
+      userTurnIndices: tagged.map((item) => item.userTurnIndex),
+    };
   }
 
   private static extractStringField(obj: Record<string, unknown>, key: string): string | undefined {
