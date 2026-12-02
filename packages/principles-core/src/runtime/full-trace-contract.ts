@@ -19,6 +19,7 @@
  */
 import { Type, type Static } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
+import { parseIsoTimestampMs } from './internalization/temporal-evidence-visibility.js';
 
 // ── Trace Event Kind ──
 
@@ -391,9 +392,52 @@ function tryParseJson(input: string | undefined): Record<string, unknown> | null
 }
 
 function extractStringField(obj: Record<string, unknown>, field: string): string | undefined {
+  if (!Object.hasOwn(obj, field)) return undefined;
   const value = obj[field];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Extract an explicit event-level ISO-8601 timestamp from a payload object
+ * (PR #2872 round-3: never substitute `run.startedAt` / `run.endedAt` for a
+ * tool call, user message or assistant message that carries no provable event
+ * time of its own — an inherited run start time can place a decision boundary
+ * earlier than the actual request).
+ */
+function extractExplicitIsoTimestamp(
+  obj: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | null {
+  if (obj === null) return null;
+  for (const key of keys) {
+    if (!Object.hasOwn(obj, key)) continue;
+    const value = obj[key];
+    if (typeof value !== 'string' || value.length === 0 || value !== value.trim()) continue;
+    if (parseIsoTimestampMs(value) !== null) return value;
+  }
+  return null;
+}
+
+function extractTurnIdField(obj: Record<string, unknown> | null): string | undefined {
+  if (obj === null) return undefined;
+  return extractStringField(obj, 'hostTurnId') ?? extractStringField(obj, 'turnId');
+}
+
+function extractSingleTurnObject(parsed: Record<string, unknown> | null, key: 'userTurns' | 'turns'): Record<string, unknown> | null {
+  if (parsed === null || !Object.hasOwn(parsed, key)) return null;
+  const raw = parsed[key];
+  if (!Array.isArray(raw) || raw.length !== 1) return null;
+  const first: unknown = raw[0];
+  return isPlainRecord(first) ? first : null;
+}
+
+const TOOL_CALL_EVENT_TIME_KEYS: readonly string[] = ['requestedAt', 'startedAt', 'occurredAt', 'at', 'timestamp'];
+const TOOL_RESULT_EVENT_TIME_KEYS: readonly string[] = ['completedAt', 'endedAt', 'resultAt'];
+const MESSAGE_EVENT_TIME_KEYS: readonly string[] = ['occurredAt', 'at', 'timestamp', 'createdAt'];
 
 function extractUserTurnText(parsed: Record<string, unknown>): string | undefined {
   if (Array.isArray(parsed.userTurns)) {
@@ -427,6 +471,9 @@ export function buildFullTraceTimeline(runs: readonly RunRecordLike[]): TraceTim
   for (const run of runs) {
     const inputParsed = tryParseJson(run.inputPayload);
     const outputParsed = tryParseJson(run.outputPayload);
+    const inputTurnId = extractTurnIdField(inputParsed);
+    const outputTurnId = extractTurnIdField(outputParsed);
+    const runTurnId = inputTurnId ?? outputTurnId;
 
     let inputProducedEntry = false;
     let outputProducedEntry = false;
@@ -436,48 +483,64 @@ export function buildFullTraceTimeline(runs: readonly RunRecordLike[]): TraceTim
       : undefined;
 
     if (userText) {
+      const singleUserTurn = extractSingleTurnObject(inputParsed, 'userTurns');
+      const userAt = extractExplicitIsoTimestamp(inputParsed, MESSAGE_EVENT_TIME_KEYS)
+        ?? extractExplicitIsoTimestamp(singleUserTurn, MESSAGE_EVENT_TIME_KEYS);
+      const userTurnId = extractTurnIdField(singleUserTurn) ?? inputTurnId ?? outputTurnId;
       timeline.push({
-        at: run.startedAt ?? null,
+        at: userAt,
         kind: 'user_message',
         summary: userText.length > 200 ? userText.slice(0, 200) + '...[truncated]' : userText,
         rawPreview: userText.length > 500 ? userText.slice(0, 500) + '...[truncated]' : undefined,
+        ...(userTurnId ? { metadata: { hostTurnId: userTurnId } } : {}),
       });
       inputProducedEntry = true;
     }
 
-    const toolCalls = inputParsed?.toolCalls ?? outputParsed?.toolCalls;
+    const toolCallsFromInput = inputParsed !== null && Object.hasOwn(inputParsed, 'toolCalls') ? inputParsed.toolCalls : undefined;
+    const toolCalls = toolCallsFromInput ?? (outputParsed !== null && Object.hasOwn(outputParsed, 'toolCalls') ? outputParsed.toolCalls : undefined);
+    const toolCallsFallbackTurnId = toolCallsFromInput !== undefined ? (inputTurnId ?? outputTurnId) : (outputTurnId ?? inputTurnId);
     if (Array.isArray(toolCalls)) {
       for (const tc of toolCalls) {
-        if (typeof tc !== 'object' || tc === null) continue;
-        const tcObj = tc as Record<string, unknown>;
-        const toolName = typeof tcObj.toolName === 'string' ? tcObj.toolName : typeof tcObj.name === 'string' ? tcObj.name : 'unknown';
-        const status = typeof tcObj.status === 'string' ? tcObj.status : undefined;
+        if (!isPlainRecord(tc)) continue;
+        const toolName = extractStringField(tc, 'toolName') ?? extractStringField(tc, 'name') ?? 'unknown';
+        const status = extractStringField(tc, 'status');
+        const toolCallAt = extractExplicitIsoTimestamp(tc, TOOL_CALL_EVENT_TIME_KEYS);
+        const tcTurnId = extractTurnIdField(tc) ?? toolCallsFallbackTurnId;
+        const tcError = Object.hasOwn(tc, 'error') ? tc.error : undefined;
+        const tcResult = Object.hasOwn(tc, 'result') ? tc.result : undefined;
+        const tcParams = Object.hasOwn(tc, 'params') ? tc.params : undefined;
         timeline.push({
-          at: run.startedAt ?? null,
+          at: toolCallAt,
           kind: 'tool_call',
           summary: `${toolName}${status ? ` (${status})` : ''}`,
-          rawPreview: tcObj.params ? JSON.stringify(tcObj.params).slice(0, 500) : undefined,
+          rawPreview: tcParams ? JSON.stringify(tcParams).slice(0, 500) : undefined,
           metadata: {
             toolName,
             ...(status ? { status } : {}),
-            ...(tcObj.error ? { error: typeof tcObj.error === 'string' ? tcObj.error : JSON.stringify(tcObj.error) } : {}),
+            ...(tcError ? { error: typeof tcError === 'string' ? tcError : JSON.stringify(tcError) } : {}),
+            ...(tcTurnId ? { hostTurnId: tcTurnId } : {}),
           },
         });
         inputProducedEntry = true;
 
-        if (tcObj.result || tcObj.error) {
+        if (tcResult || tcError) {
+          const toolResultAt = extractExplicitIsoTimestamp(tc, TOOL_RESULT_EVENT_TIME_KEYS)
+            ?? (run.endedAt !== undefined && parseIsoTimestampMs(run.endedAt) !== null ? run.endedAt.trim() : null);
           timeline.push({
-            at: run.endedAt ?? run.startedAt ?? null,
+            at: toolResultAt,
             kind: 'tool_result',
-            summary: tcObj.error
+            summary: tcError
               ? `Error from ${toolName}`
               : `Result from ${toolName}`,
-            rawPreview: tcObj.result
-              ? (typeof tcObj.result === 'string' ? tcObj.result : JSON.stringify(tcObj.result)).slice(0, 500)
+            rawPreview: tcResult
+              ? (typeof tcResult === 'string' ? tcResult : JSON.stringify(tcResult)).slice(0, 500)
               : undefined,
-            metadata: tcObj.error
-              ? { toolName, error: typeof tcObj.error === 'string' ? tcObj.error : JSON.stringify(tcObj.error) }
-              : { toolName },
+            metadata: {
+              toolName,
+              ...(tcError ? { error: typeof tcError === 'string' ? tcError : JSON.stringify(tcError) } : {}),
+              ...(tcTurnId ? { hostTurnId: tcTurnId } : {}),
+            },
           });
           outputProducedEntry = true;
         }
@@ -485,12 +548,17 @@ export function buildFullTraceTimeline(runs: readonly RunRecordLike[]): TraceTim
     } else if (inputParsed) {
       const toolName = extractStringField(inputParsed, 'toolName') ?? extractStringField(inputParsed, 'name');
       if (toolName) {
+        const toolCallAt = extractExplicitIsoTimestamp(inputParsed, TOOL_CALL_EVENT_TIME_KEYS);
         timeline.push({
-          at: run.startedAt ?? null,
+          at: toolCallAt,
           kind: 'tool_call',
           summary: `${toolName} (${run.executionStatus})`,
           rawPreview: inputParsed.params ? JSON.stringify(inputParsed.params).slice(0, 500) : undefined,
-          metadata: { toolName, status: run.executionStatus },
+          metadata: {
+            toolName,
+            status: run.executionStatus,
+            ...(runTurnId ? { hostTurnId: runTurnId } : {}),
+          },
         });
         inputProducedEntry = true;
       }
@@ -501,11 +569,16 @@ export function buildFullTraceTimeline(runs: readonly RunRecordLike[]): TraceTim
       : undefined;
 
     if (assistantText) {
+      const singleAssistantTurn = extractSingleTurnObject(outputParsed, 'turns');
+      const assistantAt = extractExplicitIsoTimestamp(outputParsed, MESSAGE_EVENT_TIME_KEYS)
+        ?? extractExplicitIsoTimestamp(singleAssistantTurn, MESSAGE_EVENT_TIME_KEYS);
+      const assistantTurnId = extractTurnIdField(singleAssistantTurn) ?? outputTurnId ?? inputTurnId;
       timeline.push({
-        at: run.endedAt ?? run.startedAt ?? null,
+        at: assistantAt,
         kind: 'assistant_message',
         summary: assistantText.length > 200 ? assistantText.slice(0, 200) + '...[truncated]' : assistantText,
         rawPreview: assistantText.length > 500 ? assistantText.slice(0, 500) + '...[truncated]' : undefined,
+        ...(assistantTurnId ? { metadata: { hostTurnId: assistantTurnId } } : {}),
       });
       outputProducedEntry = true;
     }

@@ -123,11 +123,12 @@ const SERVER_TIMESTAMPED_REF_PREFIXES: readonly string[] = [
   'system:',
 ];
 
-/** Extract the event timestamp of a server-issued timestamped sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z` or `owner_message:2026-12-01T18:01:00+08:00`. The ref must be EXACTLY `<prefix>:<valid ISO timestamp>`; any other shape yields `undefined`. */
+/** Extract the event timestamp of a server-issued timestamped sourceRef such as `agent_turn:2026-11-11T16:55:52.656Z` or `owner_message:2026-12-01T18:01:00+08:00`. The ref must be EXACTLY `<prefix>:<valid ISO timestamp>` with no surrounding whitespace; any other shape yields `undefined`. */
 export function extractIsoTimestampFromSourceRef(sourceRef: string): string | undefined {
   const prefix = SERVER_TIMESTAMPED_REF_PREFIXES.find((candidate) => sourceRef.startsWith(candidate));
   if (prefix === undefined) return undefined;
   const remainder = sourceRef.slice(prefix.length);
+  if (remainder.length === 0 || remainder !== remainder.trim()) return undefined;
   return parseIsoTimestampMs(remainder) !== null ? remainder : undefined;
 }
 

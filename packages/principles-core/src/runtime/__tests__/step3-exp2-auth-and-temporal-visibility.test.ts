@@ -1133,11 +1133,21 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
     // 3. No time field at all → unknown (never defaulted to the boundary, to "now", or to visible).
     expect(classifyEvidenceVisibility({ sourceRef: 'trajectory://s-1/t-4', sourceKind: 'evidence', decisionBoundaryAt: boundary })).toBeUndefined();
 
-    // 4. Illegal / impossible time formats → unknown, never coerced.
+    // 4. Illegal / impossible / whitespace-padded time formats → unknown, never coerced.
     for (const bad of ['2026-02-30T10:00:00.000Z', 'March 1, 2026', '2026-12-01', 'not-a-timestamp', '']) {
       expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:edit-1', sourceKind: 'tool_call', capturedAt: bad, decisionBoundaryAt: boundary })).toBeUndefined();
     }
     expect(extractIsoTimestampFromSourceRef('tool_call:2026-02-30T10:00:00.000Z')).toBeUndefined();
+    // PR #2872 round-3 (R3-1): leading or trailing whitespace violates the exact `<prefix>:<ISO>` form.
+    for (const padded of [
+      'tool_call: 2026-12-01T10:00:05.000Z',
+      'tool_call:2026-12-01T10:00:05.000Z ',
+      'tool_call:\t2026-12-01T10:00:05.000Z',
+      'owner_message: 2026-12-01T18:01:00.000+08:00',
+    ]) {
+      expect(extractIsoTimestampFromSourceRef(padded)).toBeUndefined();
+      expect(classifyEvidenceVisibility({ sourceRef: padded, sourceKind: 'evidence', decisionBoundaryAt: boundary })).toBeUndefined();
+    }
 
     // 5. Unknown boundary ⇒ nothing is decision-time visible except a trusted Owner correction (never fabricated).
     expect(classifyEvidenceVisibility({ sourceRef: 'tool_call:2026-12-01T10:00:05.000Z', sourceKind: 'evidence' })).toBeUndefined();
