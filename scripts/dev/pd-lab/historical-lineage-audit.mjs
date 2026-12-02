@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -237,8 +237,17 @@ function hashBlob(snapshotDir, ref) {
     const realBlob = realpathSync(blobPath);
     const rel = path.relative(realRoot, realBlob);
     if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, status: 'outside_blobs_root' };
-    const bytes = readFileSync(blobPath);
-    return { ok: true, sha256: sha256Bytes(bytes), bytes: bytes.length };
+    // Hash the file descriptor of the validated real path: a path-based read
+    // after the symlink/containment checks is a check-then-use race (CWE-367)
+    // because the directory entry can be swapped between check and read.
+    const fd = openSync(realBlob, 'r');
+    try {
+      if (!fstatSync(fd).isFile()) return { ok: false, status: 'not_regular_file' };
+      const bytes = readFileSync(fd);
+      return { ok: true, sha256: sha256Bytes(bytes), bytes: bytes.length };
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     return { ok: false, status: error?.code === 'ENOENT' ? 'file_missing' : 'unreadable' };
   }
