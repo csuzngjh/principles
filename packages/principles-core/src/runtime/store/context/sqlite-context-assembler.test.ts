@@ -8,7 +8,7 @@
  * Uses a mock TaskStore (returns DiagnosticianTaskRecord) and real SQLite
  * RunStore + HistoryQuery for integration coverage.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -2001,6 +2001,17 @@ describe('SqliteContextAssembler — promoted evidence window', () => {
  * mocks the assembler's final return value.
  */
 describe('SqliteContextAssembler — decision boundary trusts host evidence only (P1-1 / P1-3)', () => {
+  // PR #2872 review F7: the run-history control seeds records at a FIXED past
+  // time; the history query bounds reads by `now`. Pin the clock so the query
+  // always sees the seeded rows regardless of the wall-clock date, and restore
+  // after the describe.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-05T00:00:00.000Z') });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   const T = {
     hostAction: '2026-12-01T10:00:00.000Z',
     newEvidence: '2026-12-01T10:02:00.000Z',
