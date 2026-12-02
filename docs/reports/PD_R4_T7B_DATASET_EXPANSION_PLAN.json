@@ -1,6 +1,6 @@
 {
   "schema": "pd-r4-t7b-dataset-expansion-plan.v1",
-  "generatedAt": "2026-12-02T07:53:50.042Z",
+  "generatedAt": "2026-12-02T08:03:38.316Z",
   "status": "PREPARATION_COMPLETE_T7B_NOT_STARTED",
   "authority": {
     "spec": "docs/specs/SPEC-PD-LAB-EXPERIMENT-INTEGRATION-001-v0.3.md §6.1/§6.2/§6.3 §11 R4",
@@ -183,6 +183,24 @@
           "validatedTimeOrdering": false,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "sentinel"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 8,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "VERIFIED_SESSION_UNAVAILABLE",
@@ -259,6 +277,24 @@
           "validatedTimeOrdering": false,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "sentinel"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 8,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "VERIFIED_SESSION_UNAVAILABLE",
@@ -335,6 +371,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -390,6 +444,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -445,6 +517,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -515,6 +605,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -569,6 +677,24 @@
           "validatedTimeOrdering": false,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "sentinel"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 8,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "VERIFIED_SESSION_UNAVAILABLE",
@@ -628,6 +754,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -685,6 +829,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_ATTRIBUTION_UNRESOLVED",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -740,6 +902,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -794,6 +974,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "COMPLETE_CONVERSATION_CONTENT_UNAVAILABLE",
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
@@ -850,6 +1048,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -903,6 +1119,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -958,6 +1192,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1013,6 +1265,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1068,6 +1338,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1123,6 +1411,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "RESEARCH_INFERENCE",
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 6,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "COMPLETE_CONVERSATION_CONTENT_UNAVAILABLE",
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
@@ -1198,6 +1504,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1252,6 +1576,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1306,6 +1648,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1360,6 +1720,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1414,6 +1792,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1468,6 +1864,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1538,6 +1952,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1608,6 +2040,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1662,6 +2112,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1716,6 +2184,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1770,6 +2256,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1824,6 +2328,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1878,6 +2400,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1932,6 +2472,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -1986,6 +2544,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2040,6 +2616,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2094,6 +2688,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2148,6 +2760,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2202,6 +2832,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2256,6 +2904,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2310,6 +2976,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2364,6 +3048,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2418,6 +3120,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2472,6 +3192,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2525,6 +3263,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2597,6 +3353,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2651,6 +3425,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2705,6 +3497,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2759,6 +3569,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2813,6 +3641,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2867,6 +3713,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2921,6 +3785,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -2975,6 +3857,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3029,6 +3929,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3083,6 +4001,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3137,6 +4073,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3191,6 +4145,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3245,6 +4217,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3299,6 +4289,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3353,6 +4361,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3406,6 +4432,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3461,6 +4505,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3516,6 +4578,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3571,6 +4651,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3626,6 +4724,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3681,6 +4797,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3736,6 +4870,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3791,6 +4943,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3846,6 +5016,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3901,6 +5089,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -3956,6 +5162,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4011,6 +5235,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4066,6 +5308,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4122,6 +5382,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4176,6 +5454,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4230,6 +5526,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4300,6 +5614,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "EXPLICIT_AT_TIME",
+          "dependsOnToolOutput": true
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4369,6 +5701,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4423,6 +5773,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4477,6 +5845,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4531,6 +5917,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4585,6 +5989,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": null,
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4655,6 +6077,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4709,6 +6149,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4763,6 +6221,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4817,6 +6293,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4871,6 +6365,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "pri768_named_scenario"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4925,6 +6437,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -4979,6 +6509,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5033,6 +6581,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5086,6 +6652,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5141,6 +6725,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5196,6 +6798,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5251,6 +6871,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5306,6 +6944,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5361,6 +7017,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "LATER_CLARIFICATION",
+          "dependsOnToolOutput": true
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5432,6 +7106,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "EXPLICIT_AT_TIME",
+          "dependsOnToolOutput": true
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 6,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "COMPLETE_CONVERSATION_CONTENT_UNAVAILABLE",
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
@@ -5505,6 +7197,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5560,6 +7270,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 6,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "COMPLETE_CONVERSATION_CONTENT_UNAVAILABLE",
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
@@ -5617,6 +7345,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 6,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "COMPLETE_CONVERSATION_CONTENT_UNAVAILABLE",
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
@@ -5674,6 +7420,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5730,6 +7494,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "RESEARCH_INFERENCE",
+          "dependsOnToolOutput": true
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5799,6 +7581,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5854,6 +7654,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 5,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "HOST_BOUND_PRE_PAIN_TOOL_ACTION_UNAVAILABLE",
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
@@ -5910,6 +7728,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "OWNER_BOUND_READY",
+          "basis": "EXPLICIT_AT_TIME",
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 2,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_READY",
         "missingEvidence": [
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
           "DIGEST_VALIDATED_ENVIRONMENT_UNAVAILABLE"
@@ -5976,6 +7812,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 3,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
           "DIGEST_VALIDATED_ENVIRONMENT_UNAVAILABLE",
@@ -6029,6 +7883,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "OWNER_BOUND_READY",
+          "basis": "EXPLICIT_AT_TIME",
+          "dependsOnToolOutput": false
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 2,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_READY",
         "missingEvidence": [
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
           "DIGEST_VALIDATED_ENVIRONMENT_UNAVAILABLE"
@@ -6094,6 +7966,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "NOT_PROBED_OR_UNREVIEWED",
+          "basis": null,
+          "dependsOnToolOutput": null
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "NOT_PROBED"
+        },
+        "authorizationStatus": "NOT_AUTHORIZED_FOR_R4_T7B",
+        "labelingStatus": "UNREVIEWED",
         "missingEvidence": [
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
           "DIGEST_VALIDATED_ENVIRONMENT_UNAVAILABLE",
@@ -6148,6 +8038,24 @@
           "validatedTimeOrdering": true,
           "strictCompleteEvent": false
         },
+        "caseKind": "HISTORICAL_CANDIDATE",
+        "taskScenario": {
+          "status": "NOT_CLASSIFIABLE_FROM_REDACTED_INPUTS",
+          "sessionLabelShape": "uuid_session"
+        },
+        "expectationEvidence": {
+          "status": "PROBE_BLOCKED_OR_UNRESOLVED",
+          "basis": "EXPLICIT_AT_TIME",
+          "dependsOnToolOutput": true
+        },
+        "environmentSnapshotStatus": "ABSENT_IN_HISTORICAL_SNAPSHOT",
+        "evidenceCompleteness": {
+          "strictComplete": false,
+          "missingEvidenceCount": 4,
+          "admissionCompleteness": "INCOMPLETE"
+        },
+        "authorizationStatus": "granted",
+        "labelingStatus": "EXPECTATION_LABELING_NOT_READY",
         "missingEvidence": [
           "EXACT_TOOL_TURN_ATTRIBUTION_UNAVAILABLE",
           "DIGEST_VALIDATED_ENVIRONMENT_UNAVAILABLE",
