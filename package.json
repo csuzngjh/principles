@@ -65,6 +65,7 @@
     "lab:summary": "node experiment/prompt-v2/scripts/ab/ab-blind-summary.mjs",
     "lab:card": "node scripts/dev/pd-lab/build-decision-input.mjs",
     "lab:probe": "node scripts/dev/pd-lab/admission-probe.mjs",
+    "lab:lineage-audit": "node scripts/dev/pd-lab/historical-lineage-audit.mjs",
     "lab:judge-validate": "node scripts/dev/pd-lab/judge-protocol-validate.mjs",
     "lab:qualify": "node scripts/dev/pd-lab/t6-qualify.mjs",
     "dev:evolution-evidence": "node scripts/dev/pipeline-evolution/collect-evidence.mjs",
