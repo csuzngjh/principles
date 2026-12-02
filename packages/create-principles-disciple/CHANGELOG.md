@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.157.9
+
+### Patch Changes
+
+- 49ca316: Propagate the Clean-Slate Phase 3A retirement semantics through host installers, runtime workers, health commands, and successor enqueueing.
+
 ## 1.157.8
 
 ### Patch Changes

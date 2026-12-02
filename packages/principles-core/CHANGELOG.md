@@ -1,5 +1,16 @@
 # Changelog
 
+## 8.6.0
+
+### Minor Changes
+
+- 49ca316: Remove the retired Codex legacy global-hook registration parser from the public host surface as part of the Clean-Slate Phase 3A retirement chain.
+- 49ca316: Remove internalization lineage history-backfill planning and repair-lineage CAS backfill exports; current tasks must already carry complete authoritative lineage.
+
+### Patch Changes
+
+- dd3e3cd: Retire legacy parent inference for internalization successor lookup; successor identity now requires an explicit persisted parentTaskId, and unparented historical rows are no longer inferred as successors.
+
 ## 8.5.3
 
 ### Patch Changes
