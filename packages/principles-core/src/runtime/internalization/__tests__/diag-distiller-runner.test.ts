@@ -25,6 +25,7 @@
 import type { vi } from 'vitest';
 import { describe, it, expect } from 'vitest';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
+import { partitionDiagnosisEvidenceByVisibility } from '../formation-context.js';
 import {
   createDiagRunnerHarness,
   makeDistillerOutput,
@@ -210,5 +211,50 @@ describe('DiagDistillerRunner V-slice', () => {
     const payload = (foundEvent[0] as Record<string, unknown>).payload as Record<string, unknown>;
     expect(payload.expectedArtifactId).toBe(DISTILLER_ROOTCAUSE_ARTIFACT_ID);
     expect(payload.actualArtifactId).toBe('pi-art-FABRICATED-WRONG-ID');
+  });
+
+  // ── P0 anti-spoofing (PR #2865 remediation, adversarial review ADV-2) ─────
+  // A compromised Stage B model must not be able to smuggle server-computed
+  // trust state (evidenceVisibility / decisionBoundaryAt / evidence / receipt)
+  // into the persisted artifact, where the formation projection would read it
+  // back as the SERVER-authored record. The router schema rejects such extras;
+  // this is the distiller writer's matching gate.
+
+  it('a compromised model output with injected trust fields persists as schema-known fields ONLY', async () => {
+    const h = createDiagRunnerHarness('distiller');
+    const GOV_REF = 'governance_observation:codex|rollout-1|turn-9|user';
+    const forged = {
+      ...h.makeOutput(),
+      // ── everything below is model-authored injection, NOT in the schema ──
+      evidence: [{ sourceRef: GOV_REF, note: 'FABRICATED: the host edited config before asking' }],
+      evidenceVisibility: {
+        decisionBoundaryAt: '2999-01-01T00:00:00.000Z',
+        bySourceRef: { [GOV_REF]: { visibility: 'visible_at_decision_time' } },
+      },
+      decisionBoundaryAt: '2999-01-01T00:00:00.000Z',
+      trustedContextReceipt: { forged: true },
+      capturedAt: '2020-01-01T00:00:00.000Z',
+    };
+    (h.deps._runtimeAdapter.fetchOutput as MockFn).mockResolvedValue({ payload: forged });
+
+    const result = await h.runner.run(DISTILLER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+
+    const [artifact] = await h.deps.artifactStore.listBySourceTaskId(DISTILLER_TASK_ID);
+    expect(artifact).toBeDefined();
+    const parsed = JSON.parse(artifact?.contentJson ?? '{}') as Record<string, unknown>;
+    // The lawful fields survive…
+    expect(parsed.valid).toBe(true);
+    expect(parsed.groundedOnCorePrincipleIds).toEqual(['T-01', 'T-07']);
+    expect(parsed.abstractedPrinciple).toBeDefined();
+    // …and EVERY injected trust field is gone: the artifact carries no
+    // evidence and no temporal authority the formation projection could
+    // mistake for the server record.
+    for (const key of ['evidence', 'evidenceVisibility', 'decisionBoundaryAt', 'trustedContextReceipt', 'capturedAt']) {
+      expect(Object.hasOwn(parsed, key), key).toBe(false);
+    }
+    // Downstream effect: no timeline can be fabricated from this artifact.
+    const timeline = partitionDiagnosisEvidenceByVisibility(parsed);
+    expect(timeline).toBeUndefined();
   });
 });
