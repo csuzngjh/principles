@@ -1,0 +1,493 @@
+{
+  "generated_at": "2026-11-13T08:35:39.934Z",
+  "viewport": "1920x1080",
+  "renderer": "playwright chromium",
+  "assets": [
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/logo-lockup-dark.svg",
+      "rendered": "01-brand/logo/rendered/logo-lockup-dark.png",
+      "width": 1600,
+      "height": 400,
+      "sha256": "060df44d1a27e75621ca99dedafd86d30d5fa321d79fd82a742e719e30f560ff",
+      "bytes": 22762
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/logo-lockup-light.svg",
+      "rendered": "01-brand/logo/rendered/logo-lockup-light.png",
+      "width": 1600,
+      "height": 400,
+      "sha256": "99c76a9aeafd9b50c46f9835ef1957887d21650212cd4bf14e948641c94eafe4",
+      "bytes": 22302
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/background-dark.html",
+      "rendered": "06-graphics/rendered/background-dark.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "cf79425f023c3d8f5009be93ac84e4379e4e19f41a734e9dc10f266162773376",
+      "bytes": 594242
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/background-light.html",
+      "rendered": "06-graphics/rendered/background-light.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "e487e8140c6f429d56a579d133b68412ffc93f13652444f8a1b86c2b0a68127c",
+      "bytes": 199879
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-01-problem-en.html",
+      "rendered": "06-graphics/rendered/chapter-01-problem-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "fe3e6c60440ae25f8e2b66e7c14c27edfacd270bb8c1681b48b87a6fdf07b4b9",
+      "bytes": 235699
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-01-problem-zh.html",
+      "rendered": "06-graphics/rendered/chapter-01-problem-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "521db36c46d71a52cce58656160a9a43a7fb0b256b947fb7ff8cdc0229c30e26",
+      "bytes": 230477
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-02-product-en.html",
+      "rendered": "06-graphics/rendered/chapter-02-product-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "e969795ee7a04ae09cf162654d21c337aa9c355398584cbca64e28ab23621fb4",
+      "bytes": 243098
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-02-product-zh.html",
+      "rendered": "06-graphics/rendered/chapter-02-product-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "65e0d2431456f242f6b984eab2f05dffc0665d8154c0b11af9b989a6b9163bb3",
+      "bytes": 242065
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-03-how-en.html",
+      "rendered": "06-graphics/rendered/chapter-03-how-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "8c397b7981ddb36f080bb225bdd9db4f3233e7e57c2e7087eb0575338720f1fc",
+      "bytes": 250491
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-03-how-zh.html",
+      "rendered": "06-graphics/rendered/chapter-03-how-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "cfe49dfb6da40ded4ebf53b32809f714aa6c938d826f5c4b6ee63b3c89d6c8d0",
+      "bytes": 244628
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-04-tour-en.html",
+      "rendered": "06-graphics/rendered/chapter-04-tour-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "f04011d5bb63780c485d8b49aee184886a2a68ce5639c7c529d5c02440daa5fa",
+      "bytes": 240949
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-04-tour-zh.html",
+      "rendered": "06-graphics/rendered/chapter-04-tour-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "50fc983246f2276fde8aadaee4b29ee38e93d7578197a9785d7513b76fd897c5",
+      "bytes": 241104
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-05-demo-en.html",
+      "rendered": "06-graphics/rendered/chapter-05-demo-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "2a2c1901e7c8aea9283e31fe0707c56857cb4628c18e91effdf63141f9351239",
+      "bytes": 253848
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-05-demo-zh.html",
+      "rendered": "06-graphics/rendered/chapter-05-demo-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "73b031804a17dc438cacb30db1008682d66c5bf93daecbd19154534dafcf7857",
+      "bytes": 245992
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-06-governance-en.html",
+      "rendered": "06-graphics/rendered/chapter-06-governance-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "c625226f3515660dadbf6efd7cfd18009e1fa6edaecf4bfc3839d94d9bea947e",
+      "bytes": 251042
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-06-governance-zh.html",
+      "rendered": "06-graphics/rendered/chapter-06-governance-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "2658fb3cae9810c1e8703df66a93ba82c02e2909e871262842639de2caff79db",
+      "bytes": 246974
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-07-getting-started-en.html",
+      "rendered": "06-graphics/rendered/chapter-07-getting-started-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "5f033f2ca43b3deadd2cfe5aba0cae3f91fbaa0b169b13a90b41ef1b3ba292bc",
+      "bytes": 246578
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/chapter-07-getting-started-zh.html",
+      "rendered": "06-graphics/rendered/chapter-07-getting-started-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "0abccf97410ea116185168a1c2ddfedc3660c879b98e8d31a4d9fb91c3af0109",
+      "bytes": 243928
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/intro-en.html",
+      "rendered": "06-graphics/rendered/intro-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "6b6260183da1d67545a0bf33252152257fd54c617cd6a0a79d9dec1e1386bef1",
+      "bytes": 329721
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/intro-zh.html",
+      "rendered": "06-graphics/rendered/intro-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "ee001c919aadc47438147eb612ba96c3f0e0b9a76fa3100ea83f64ae1486194e",
+      "bytes": 320809
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/outro-en.html",
+      "rendered": "06-graphics/rendered/outro-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "96220cb629719134e65b18cedc2a399530a609923c5cc3245513f9c7a8297175",
+      "bytes": 329682
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/outro-zh.html",
+      "rendered": "06-graphics/rendered/outro-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "53b1231f3fecb1c3a528ec55aea09b31a656f5c5a99fbc38f3572aa3208c941d",
+      "bytes": 313541
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/PD_GOVERNANCE_ARCHITECTURE.svg",
+      "rendered": "06-graphics/rendered/PD_GOVERNANCE_ARCHITECTURE.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "da3332493aa4153b09237680ef2858df79b0451eb6ed3f79e5ddc6b1b63bd88a",
+      "bytes": 191672
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/PD_OWNER_AGENT_RELATIONSHIP.svg",
+      "rendered": "06-graphics/rendered/PD_OWNER_AGENT_RELATIONSHIP.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "6c36eb2389fb82bb7fb86a06923bff7ed9e4e0df4420ddff37dbb090831e6e70",
+      "bytes": 229826
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/PD_PAIN_TO_PRINCIPLE.svg",
+      "rendered": "06-graphics/rendered/PD_PAIN_TO_PRINCIPLE.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "cf2e06fedf657bf29be8d7a32d870499d89a3735fdfebda24d1002424714ded7",
+      "bytes": 214827
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/PD_RULEHOST_LIFECYCLE.svg",
+      "rendered": "06-graphics/rendered/PD_RULEHOST_LIFECYCLE.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "c75320b176343f4358d3138beaa170c8ef4378e6614284046864e7d029dd7e75",
+      "bytes": 193496
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/product-name-en.html",
+      "rendered": "06-graphics/rendered/product-name-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "4a9901c1cc1ed8d05efeeb0be805b0b8d510d42159d65cfaec33c16876b0632f",
+      "bytes": 268559
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/product-name-zh.html",
+      "rendered": "06-graphics/rendered/product-name-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "d5fabc1b88d81e187e28576b990c0455595efc809686a54689ce513f761b4873",
+      "bytes": 266074
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/subtitle-style-en.html",
+      "rendered": "06-graphics/rendered/subtitle-style-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "fc6d8cfabec0584eb98fe642d02057e52ae81a7ca6cbe0a342b4141097710a5d",
+      "bytes": 300177
+    },
+    {
+      "source_kind": "html",
+      "source": "06-graphics/html/subtitle-style-zh.html",
+      "rendered": "06-graphics/rendered/subtitle-style-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "78eb8872c4115e481c5f43559ea09af5c66ddcc462d85152ae00ced9b1ff91d8",
+      "bytes": 298378
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/background-dark.svg",
+      "rendered": "06-graphics/rendered/svg-verify/background-dark.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "2bef5e6aca5033a05d9bcfa23cc6d60e498291ec0b3d8ae4e50b3c46bd301d1f",
+      "bytes": 115916
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/background-light.svg",
+      "rendered": "06-graphics/rendered/svg-verify/background-light.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b29a8f9042487ac1b2bb4c1d304b4ee51546c984b00b20e452286e8e1cc4393b",
+      "bytes": 101444
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-01-problem-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-01-problem-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "8e77435f097855f7156f36a7cea7b1164cfc1598dbb0ab3d95475ee0f55fb28f",
+      "bytes": 137036
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-01-problem-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-01-problem-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "36526a1cf1f529fe980deb156dcaef1beb7a5b423f96d2b3a8515cb0254322e5",
+      "bytes": 132095
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-02-product-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-02-product-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "911b09e0b975fc247d2668c4f231e81675eff9a89160e86b0e2a6ac0e888d155",
+      "bytes": 142809
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-02-product-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-02-product-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "3cd7b285819cb0062a0004926d2d0ff16f2d836902928e3d8923a12eeade1e81",
+      "bytes": 141546
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-03-how-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-03-how-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "163ec8b23b01e83b74165d5427fb160633a9c76f02f902961304e1875c63bc5f",
+      "bytes": 147608
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-03-how-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-03-how-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "e0f52b471c37ab6ee904798b1ce550e1b08d1b16b5525d675703335dd72072ca",
+      "bytes": 143968
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-04-tour-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-04-tour-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "70f30e987d7a2f64a2e985d7f3b154740702968753dbf0633156618a5176008e",
+      "bytes": 141139
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-04-tour-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-04-tour-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "ebf36a33e5a2628b973739ce21929ff5928d90bfa2dc5c73fa104499d8e0e179",
+      "bytes": 140943
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-05-demo-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-05-demo-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "4a95d8e33cd346f343b771f5390aed1df3f40620759e556e00d378b5173e7600",
+      "bytes": 154192
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-05-demo-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-05-demo-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "222d31099cbf8663873120b5fadd8e207dc09162e6551da6787325bbc5b0b2fa",
+      "bytes": 145864
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-06-governance-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-06-governance-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "12a87826c050b5f17a1d5b5f4d30f89d1a50b4ea52ae5b5352109c6c194a3310",
+      "bytes": 149373
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-06-governance-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-06-governance-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "7ab4669b421a8aac09e191e74ef36fa1b6b2109b7e652186d341320626610410",
+      "bytes": 146675
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-07-getting-started-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-07-getting-started-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "d30c44a66c3ee342cc3888a5d404140ed098b45053d11537b6e193bb19fcd02c",
+      "bytes": 145982
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/chapter-07-getting-started-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/chapter-07-getting-started-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "652e67e77a2d1f67d9757aa3b7a116fdcc846f0189100971e6625ad427f8c12e",
+      "bytes": 142802
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/intro-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/intro-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b5d2d1bd21e5ac0cd82b1174b7004713a4c5e18c8bd6ff55d7787c9ab4340d38",
+      "bytes": 196770
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/intro-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/intro-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "62c8c6ad346cb752558ff10a1d20cb1438301010007b694fbf0112e98a23993a",
+      "bytes": 185976
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/outro-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/outro-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b4b0193609e55ed699797ab48bedc676b47e9cce8c313982276eec72e624e6d1",
+      "bytes": 197507
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/outro-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/outro-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "d06d2d4ce2e6cb947fff9972add84bae65186d4b28ef1e103b52bf37cc575bcc",
+      "bytes": 179452
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/product-name-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/product-name-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b73c8f1a1f54d8c1aa85eeeb896a526e27f236ee46e85bc6f5bed93689cad48a",
+      "bytes": 144157
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/product-name-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/product-name-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "1c270cbc37c7061112ec1448652f8a336ba7a56aa0ff21a55515c54fdcd98f41",
+      "bytes": 142978
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/subtitle-style-en.svg",
+      "rendered": "06-graphics/rendered/svg-verify/subtitle-style-en.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "6c3eec094025102df8fb368933e5e4ec92c941b8dab06824e9795e61f829a6ab",
+      "bytes": 36491
+    },
+    {
+      "source_kind": "svg",
+      "source": "06-graphics/svg/subtitle-style-zh.svg",
+      "rendered": "06-graphics/rendered/svg-verify/subtitle-style-zh.png",
+      "width": 1920,
+      "height": 1080,
+      "sha256": "b93e8a0b576d249c5a0ab65b3c8ee4f6189c3c5d3c013c3d8fb789363a66da02",
+      "bytes": 36999
+    }
+  ]
+}

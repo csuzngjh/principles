@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">Owner and Agent Relationship</title>
+  <desc id="desc">The Agent runs daily tasks and produces behavior evidence. The Owner reviews and approves principles. PD supplies the technical mechanism. The Agent never holds final approval authority.</desc>
+  <defs>
+    <pattern id="oaGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.05" stroke-width="2"/>
+    </pattern>
+    <marker id="oaArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7EB8DA"/>
+    </marker>
+  </defs>
+
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#oaGrid)" opacity="0.35"/>
+  <circle cx="960" cy="520" r="460" fill="#7EB8DA" fill-opacity="0.045"/>
+
+  <text x="96" y="82" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="24" letter-spacing="4" fill="#7EB8DA">OWNER / AGENT RELATIONSHIP</text>
+  <text x="96" y="146" font-family="Inter, Noto Sans SC, sans-serif" font-size="60" font-weight="700" letter-spacing="-2" fill="#FAFAF7">The Agent does the work. The Owner keeps judgment.</text>
+  <text x="96" y="188" font-family="Inter, Noto Sans SC, sans-serif" font-size="23" fill="#94A3B8">PD is the mechanism between them — not a replacement for either role.</text>
+
+  <!-- Owner column -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="96" y="250" width="664" height="100" rx="16" fill="#1F2937" stroke="#2F855A" stroke-opacity="0.75" stroke-width="2"/>
+    <text x="126" y="292" font-size="34" font-weight="700" fill="#FAFAF7">Owner</text>
+    <text x="126" y="324" font-size="20" fill="#CBD5E1">Governance decision-maker</text>
+    <text x="730" y="310" text-anchor="end" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#2F855A">APPROVAL AUTHORITY</text>
+
+    <g>
+      <rect x="96" y="380" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="126" y="418" font-size="24" fill="#FAFAF7">Reviews evidence and principle proposals</text>
+      <text x="126" y="446" font-size="18" fill="#94A3B8">sees what the Agent did and why a rule is proposed</text>
+    </g>
+    <g>
+      <rect x="96" y="484" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="126" y="522" font-size="24" fill="#FAFAF7">Approves, edits, defers or rejects</text>
+      <text x="126" y="550" font-size="18" fill="#94A3B8">nothing activates without an explicit Owner decision</text>
+    </g>
+    <g>
+      <rect x="96" y="588" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="126" y="626" font-size="24" fill="#FAFAF7">Chooses the activation channel</text>
+      <text x="126" y="654" font-size="18" fill="#94A3B8">prompt guidance, RuleHost, or defer / archive</text>
+    </g>
+    <g>
+      <rect x="96" y="692" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="126" y="730" font-size="24" fill="#FAFAF7">Withdraws or rolls back at any time</text>
+      <text x="126" y="758" font-size="18" fill="#94A3B8">every activation is reversible and observable</text>
+    </g>
+  </g>
+
+  <!-- Center mechanism -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="824" y="250" width="272" height="530" rx="20" fill="#243B53" fill-opacity="0.55" stroke="#7EB8DA" stroke-opacity="0.45" stroke-width="2"/>
+    <rect x="924" y="286" width="72" height="72" rx="16" fill="#FAFAF7"/>
+    <text x="960" y="334" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="30" font-weight="700" fill="#111827">PD</text>
+    <text x="960" y="398" text-anchor="middle" font-size="24" font-weight="700" fill="#FAFAF7">Governance</text>
+    <text x="960" y="428" text-anchor="middle" font-size="24" font-weight="700" fill="#FAFAF7">mechanism</text>
+    <text x="960" y="474" text-anchor="middle" font-size="18" fill="#CBD5E1">evidence capture</text>
+    <text x="960" y="504" text-anchor="middle" font-size="18" fill="#CBD5E1">diagnosis</text>
+    <text x="960" y="534" text-anchor="middle" font-size="18" fill="#CBD5E1">reviewable proposal</text>
+    <text x="960" y="564" text-anchor="middle" font-size="18" fill="#CBD5E1">activation + rollback</text>
+    <text x="960" y="594" text-anchor="middle" font-size="18" fill="#CBD5E1">later observation</text>
+    <text x="960" y="662" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">NO VALUE JUDGMENT</text>
+    <text x="960" y="690" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">NO AUTO-APPROVAL</text>
+    <text x="960" y="718" text-anchor="middle" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="16" letter-spacing="2" fill="#7EB8DA">FAIL-OPEN</text>
+  </g>
+
+  <!-- Agent column -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="1160" y="250" width="664" height="100" rx="16" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.55" stroke-width="2"/>
+    <text x="1190" y="292" font-size="34" font-weight="700" fill="#FAFAF7">Agent</text>
+    <text x="1190" y="324" font-size="20" fill="#CBD5E1">Daily task runner</text>
+    <text x="1794" y="310" text-anchor="end" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#94A3B8">EXECUTION ONLY</text>
+
+    <g>
+      <rect x="1160" y="380" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="1190" y="418" font-size="24" fill="#FAFAF7">Executes tasks and calls tools</text>
+      <text x="1190" y="446" font-size="18" fill="#94A3B8">planning, file edits, commands, verification</text>
+    </g>
+    <g>
+      <rect x="1160" y="484" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="1190" y="522" font-size="24" fill="#FAFAF7">Produces behavior evidence</text>
+      <text x="1190" y="550" font-size="18" fill="#94A3B8">successes, failures and corrections become observable</text>
+    </g>
+    <g>
+      <rect x="1160" y="588" width="664" height="88" rx="14" fill="#1F2937" stroke="#7EB8DA" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="1190" y="626" font-size="24" fill="#FAFAF7">Receives governed instructions</text>
+      <text x="1190" y="654" font-size="18" fill="#94A3B8">prompt context and live tool-call rules</text>
+    </g>
+    <g>
+      <rect x="1160" y="692" width="664" height="88" rx="14" fill="#1F2937" stroke="#B42318" stroke-opacity="0.55" stroke-width="2"/>
+      <text x="1190" y="730" font-size="24" fill="#FAFAF7">Never approves its own principles</text>
+      <text x="1190" y="758" font-size="18" fill="#94A3B8">final authority stays with the Owner</text>
+    </g>
+  </g>
+
+  <!-- Connectors -->
+  <g stroke="#7EB8DA" stroke-width="2.5" marker-end="url(#oaArrow)" fill="none" opacity="0.9">
+    <path d="M760 470 H818"/>
+    <path d="M818 600 H766"/>
+    <path d="M1160 470 H1102"/>
+    <path d="M1102 600 H1154"/>
+  </g>
+  <g font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="15" letter-spacing="1" fill="#94A3B8">
+    <text x="789" y="456" text-anchor="middle">REVIEW</text>
+    <text x="789" y="626" text-anchor="middle">PROPOSAL</text>
+    <text x="1131" y="456" text-anchor="middle">EVIDENCE</text>
+    <text x="1131" y="626" text-anchor="middle">GUIDANCE</text>
+  </g>
+
+  <!-- Bottom statement -->
+  <g font-family="Inter, Noto Sans SC, sans-serif">
+    <rect x="96" y="828" width="1728" height="150" rx="16" fill="#1F2937" fill-opacity="0.7" stroke="#7EB8DA" stroke-opacity="0.3" stroke-width="2"/>
+    <text x="126" y="872" font-size="26" font-weight="700" fill="#FAFAF7">PD supplies the mechanism. The Owner supplies judgment. The Agent supplies the work.</text>
+    <text x="126" y="910" font-size="20" fill="#CBD5E1">No principle activates without review. No Agent decides its own governance. No runtime channel is allowed to block the host when PD itself fails.</text>
+    <text x="126" y="948" font-size="18" fill="#94A3B8">This is the product boundary; it is not a claim that every correction becomes a principle.</text>
+  </g>
+
+  <text x="96" y="1042" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="17" letter-spacing="2" fill="#94A3B8">OWNER-GOVERNED · REVERSIBLE · OBSERVABLE</text>
+</svg>

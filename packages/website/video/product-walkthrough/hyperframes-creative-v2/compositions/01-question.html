@@ -1,0 +1,311 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s1-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 47% 43%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    #s1-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.5;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.055) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.055) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+    #s1-glowline {
+      position: absolute;
+      left: 400px;
+      top: 410px;
+      width: 1120px;
+      height: 180px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(126, 184, 218, 0.14) 0%, rgba(126, 184, 218, 0) 66%);
+      opacity: 0.55;
+      filter: blur(6px);
+    }
+
+    #s1-cam {
+      position: absolute;
+      inset: 0;
+      transform-origin: 700px 500px;
+    }
+
+    /* 通用代码窗口：概念示意，不是产品界面 */
+    #s1-win {
+      position: absolute;
+      left: 470px;
+      top: 170px;
+      width: 980px;
+      height: 400px;
+      box-sizing: border-box;
+      border: 1px solid rgba(126, 184, 218, 0.2);
+      border-radius: 16px;
+      background: linear-gradient(180deg, rgba(26, 36, 54, 0.94) 0%, rgba(17, 24, 39, 0.96) 100%);
+      box-shadow:
+        0 32px 80px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(250, 250, 247, 0.05);
+      overflow: hidden;
+    }
+    #s1-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 980px;
+      height: 58px;
+      border-bottom: 1px solid rgba(126, 184, 218, 0.1);
+      background: rgba(250, 250, 247, 0.022);
+    }
+    #s1-dot {
+      position: absolute;
+      left: 26px;
+      top: 24px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #7eb8da;
+      opacity: 0.75;
+    }
+    #s1-file {
+      position: absolute;
+      left: 52px;
+      top: 16px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
+    }
+    #s1-badge {
+      position: absolute;
+      right: 24px;
+      top: 19px;
+      font-size: 21px;
+      letter-spacing: 0.06em;
+      color: #a8b4c4;
+    }
+
+    .ln {
+      position: absolute;
+      left: 64px;
+      width: 852px;
+      height: 62px;
+      line-height: 62px;
+      font-family: "PD Mono", monospace;
+      font-size: 30px;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .ln .no {
+      position: absolute;
+      left: -40px;
+      width: 28px;
+      text-align: right;
+      color: #7c8a9c;
+      font-size: 22px;
+    }
+    .ln.dim {
+      opacity: 0.55;
+    }
+    .ln.dim .tx {
+      color: #8b97a9;
+    }
+    .ln.hot .tx {
+      color: #eaf6ff;
+      text-shadow: 0 0 22px rgba(126, 184, 218, 0.55);
+    }
+    #s1-l1 {
+      top: 72px;
+    }
+    #s1-l2 {
+      top: 134px;
+    }
+    #s1-l3 {
+      top: 196px;
+    }
+    #s1-l4 {
+      top: 258px;
+    }
+    #s1-mark {
+      position: absolute;
+      left: 48px;
+      top: 258px;
+      width: 3px;
+      height: 62px;
+      border-radius: 2px;
+      background: #7eb8da;
+      transform-origin: 50% 0%;
+    }
+    #s1-note {
+      position: absolute;
+      left: 64px;
+      bottom: 18px;
+      font-size: 20px;
+      letter-spacing: 0.05em;
+      color: #6f7d92;
+    }
+
+    /* 治理线：贯穿全片的隐喻，此处第一次出现 */
+    #s1-rule {
+      position: absolute;
+      left: 470px;
+      top: 494px;
+      width: 980px;
+      height: 2px;
+      background: linear-gradient(
+        to right,
+        rgba(126, 184, 218, 0) 0%,
+        rgba(126, 184, 218, 0.95) 8%,
+        rgba(126, 184, 218, 0.95) 92%,
+        rgba(126, 184, 218, 0) 100%
+      );
+      transform-origin: 0% 50%;
+      box-shadow: 0 0 18px rgba(126, 184, 218, 0.55);
+    }
+
+    .qmask {
+      position: absolute;
+      left: 470px;
+      overflow: hidden;
+      height: 112px;
+    }
+    #s1-qm1 {
+      top: 688px;
+    }
+    #s1-qm2 {
+      top: 796px;
+    }
+    .qline {
+      font-size: 82px;
+      font-weight: 700;
+      line-height: 112px;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    #s1-q1 {
+      color: #b9c6d6;
+    }
+    #s1-q2 {
+      color: #fafaf7;
+    }
+    #s1-q2 em {
+      font-style: normal;
+      color: #7eb8da;
+    }
+
+    #s1-meta {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 22px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+      opacity: 0.9;
+    }
+    #s1-meta span {
+      display: block;
+      margin-top: 12px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 21px;
+      letter-spacing: 0.04em;
+      color: #6f7d92;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s1" data-width="1920" data-height="1080">
+    <div id="s1-bg" data-layout-ignore></div>
+    <div id="s1-grid" data-layout-ignore></div>
+    <div id="s1-glowline" data-layout-ignore data-layout-allow-overflow></div>
+
+    <div id="s1-cam" data-layout-allow-overflow>
+      <div id="s1-win" data-layout-ignore>
+        <div id="s1-bar">
+          <div id="s1-dot"></div>
+          <div id="s1-file">settings.yaml</div>
+          <div id="s1-badge">未应用的变更</div>
+        </div>
+
+        <div class="ln dim" id="s1-l1"><span class="no">1</span><span class="tx">retention:</span></div>
+        <div class="ln dim" id="s1-l2"><span class="no">2</span><span class="tx">&nbsp;&nbsp;owner_note: ""</span></div>
+        <div class="ln dim" id="s1-l3"><span class="no">3</span><span class="tx">- retention_days: 30</span></div>
+        <div class="ln hot" id="s1-l4"><span class="tx">+ retention_days: 7</span></div>
+        <div id="s1-mark"></div>
+
+        <div id="s1-note">概念示意 · 非产品界面</div>
+      </div>
+
+      <div class="qmask" id="s1-qm1"><div class="qline" id="s1-q1">这次修改，</div></div>
+      <div class="qmask" id="s1-qm2"><div class="qline" id="s1-q2">需要先确认吗<em>？</em></div></div>
+    </div>
+
+    <div id="s1-rule" data-layout-ignore></div>
+
+    <div id="s1-meta" data-layout-ignore>
+      01 / 一次配置变更
+      <span>行动之前，边界在哪里</span>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    /* 极慢推近：机位几乎不动，但画面在 2.8 s 内持续收紧 */
+    tl.fromTo("#s1-cam", { scale: 1.06 }, { scale: 1.11, duration: 2.8, ease: "none" }, 0);
+
+    /* 改动行的高亮标记 */
+    tl.fromTo("#s1-mark", { scaleY: 0.3 }, { scaleY: 1, duration: 0.5, ease: "power3.out" }, 0.16);
+
+    /* 问题进入：遮罩上移，不是逐行淡入 */
+    tl.fromTo(
+      "#s1-q1",
+      { yPercent: 108, opacity: 0 },
+      { yPercent: 0, opacity: 1, duration: 0.52, ease: "power4.out" },
+      0.6,
+    );
+    tl.fromTo(
+      "#s1-q2",
+      { yPercent: 108, opacity: 0 },
+      { yPercent: 0, opacity: 1, duration: 0.56, ease: "power4.out" },
+      0.76,
+    );
+
+    /* 治理线横向展开（0.98 s 与音乐重音对齐） */
+    tl.fromTo("#s1-rule", { scaleX: 0, opacity: 1 }, { scaleX: 1, duration: 0.55, ease: "power2.inOut" }, 0.98);
+
+    /* 无关区域降低对比度 */
+    tl.to(".ln.dim", { opacity: 0.22, duration: 0.38, ease: "power1.out" }, 1.55);
+    tl.to("#s1-bar", { opacity: 0.34, duration: 0.38, ease: "power1.out" }, 1.6);
+    tl.to("#s1-note", { opacity: 0.42, duration: 0.38, ease: "power1.out" }, 1.6);
+    tl.to("#s1-meta", { opacity: 0.35, duration: 0.38, ease: "power1.out" }, 1.6);
+
+    tl.to("#s1-glowline", { opacity: 0.95, duration: 0.5, ease: "sine.inOut" }, 1.55);
+    tl.to("#s1-glowline", { opacity: 0.5, duration: 0.6, ease: "sine.inOut" }, 2.05);
+
+    /* 交棒：只留下治理线，下一场从同一位置继续 */
+    tl.to("#s1-cam", { opacity: 0, duration: 0.38, ease: "power2.in" }, 2.38);
+
+    window.__timelines["s1"] = tl;
+  </script>
+</template>

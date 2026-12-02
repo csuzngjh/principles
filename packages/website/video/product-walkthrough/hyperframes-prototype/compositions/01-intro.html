@@ -1,0 +1,201 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-400.woff2") format("woff2");
+      font-weight: 400;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-700.woff2") format("woff2");
+      font-weight: 700;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111827;
+      font-family: "PD Inter", "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s1-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.55;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.07) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.07) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+    #s1-glow {
+      position: absolute;
+      left: 960px;
+      top: 500px;
+      width: 1280px;
+      height: 1280px;
+      margin-left: -640px;
+      margin-top: -640px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(126, 184, 218, 0.17) 0%, rgba(126, 184, 218, 0) 62%);
+    }
+    #s1-stage {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #s1-logo {
+      width: 112px;
+      height: 112px;
+      margin-bottom: 44px;
+      background-image: url("assets/logo/logo.svg");
+      background-size: 112px 112px;
+      background-repeat: no-repeat;
+    }
+    #s1-title {
+      font-size: 118px;
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1;
+      color: #fafaf7;
+    }
+    #s1-cat {
+      margin-top: 22px;
+      font-family: "PD Sans", sans-serif;
+      font-size: 32px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #7eb8da;
+    }
+    #s1-rule {
+      width: 220px;
+      height: 3px;
+      margin: 40px 0 34px;
+      background: #7eb8da;
+      transform-origin: 50% 50%;
+    }
+    #s1-tag {
+      font-family: "PD Sans", sans-serif;
+      text-align: center;
+    }
+    #s1-tag1,
+    #s1-tag2 {
+      font-size: 58px;
+      font-weight: 400;
+      line-height: 1.36;
+      letter-spacing: 0.02em;
+    }
+    #s1-tag1 {
+      color: #cbd5e1;
+    }
+    #s1-tag2 {
+      color: #fafaf7;
+    }
+    #s1-mono {
+      margin-top: 66px;
+      font-family: "PD Mono", monospace;
+      font-size: 19px;
+      letter-spacing: 0.34em;
+      color: #94a3b8;
+    }
+
+    .cap {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 38px;
+      display: flex;
+      justify-content: center;
+      opacity: 0;
+    }
+    .cap span {
+      display: inline-block;
+      padding: 15px 28px 16px;
+      border-radius: 10px;
+      background: rgba(17, 24, 39, 0.9);
+      color: #f4f6f9;
+      font-family: "PD Sans", sans-serif;
+      font-size: 30px;
+      line-height: 1.1;
+      letter-spacing: 0.01em;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s1" data-width="1920" data-height="1080">
+    <div id="s1-grid" data-layout-ignore></div>
+    <div id="s1-glow" data-layout-ignore data-layout-allow-overflow></div>
+
+    <div id="s1-stage">
+      <div id="s1-logo" role="img" aria-label="Principles Disciple"></div>
+      <div id="s1-title">Principles Disciple</div>
+      <div id="s1-cat">AI Agent 行为治理系统</div>
+      <div id="s1-rule"></div>
+      <div id="s1-tag">
+        <div id="s1-tag1">少一点重复纠正，</div>
+        <div id="s1-tag2">多一点确定感。</div>
+      </div>
+      <div id="s1-mono" data-layout-ignore>PRINCIPLES DISCIPLE</div>
+    </div>
+
+    <div class="cap" id="s1-cap1" data-layout-allow-caption-zone>
+      <span>AI Agent 的行为，值得被认真对待。</span>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      "#s1-logo",
+      { opacity: 0.8, scale: 0.92 },
+      { opacity: 1, scale: 1, duration: 0.8, ease: "power3.out" },
+      0,
+    );
+    tl.fromTo(
+      "#s1-title",
+      { opacity: 0, filter: "blur(10px)", y: 16 },
+      { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.6, ease: "power4.out" },
+      0.52,
+    );
+    tl.fromTo(
+      "#s1-cat",
+      { opacity: 0, y: 12 },
+      { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" },
+      0.95,
+    );
+    tl.fromTo("#s1-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.55, ease: "power2.inOut" }, 1.28);
+    tl.fromTo(
+      "#s1-tag1",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" },
+      1.62,
+    );
+    tl.fromTo(
+      "#s1-tag2",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" },
+      1.8,
+    );
+    tl.fromTo("#s1-mono", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.out" }, 2.5);
+    tl.to("#s1-cap1", { opacity: 1, duration: 0.3, ease: "power2.out" }, 0.95);
+    tl.to("#s1-cap1", { opacity: 0, duration: 0.22, ease: "power2.in" }, 4.4);
+    tl.to("#s1-stage", { opacity: 0, filter: "blur(6px)", y: -10, duration: 0.45, ease: "power2.in" }, 4.5);
+    window.__timelines["s1"] = tl;
+  </script>
+</template>

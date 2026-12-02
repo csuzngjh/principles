@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-label="Principles Disciple product name card">
+  <style>
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-400.woff2") format("woff2"); font-weight: 400; }
+    @font-face { font-family: "Inter"; src: url("../../01-brand/typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+    @font-face { font-family: "JetBrains Mono"; src: url("../../01-brand/typography/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500; }
+  </style>
+  <title>Principles Disciple — product name card</title>
+  <defs>
+    <radialGradient id="nameGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7EB8DA" stop-opacity="0.16"/>
+      <stop offset="70%" stop-color="#7EB8DA" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="nameGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#7EB8DA" stroke-opacity="0.06" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect width="1920" height="1080" fill="#111827"/>
+  <rect width="1920" height="1080" fill="url(#nameGrid)" opacity="0.3"/>
+  <circle cx="1740" cy="120" r="390" fill="url(#nameGlow)"/>
+
+  <text x="140" y="470" font-family="Inter, Noto Sans SC, sans-serif" font-size="128" font-weight="700" letter-spacing="-6" fill="#FAFAF7">Principles</text>
+  <text x="140" y="604" font-family="Inter, Noto Sans SC, sans-serif" font-size="128" font-weight="700" letter-spacing="-6" fill="#FAFAF7">Disciple</text>
+  <text x="140" y="690" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="30" letter-spacing="5" fill="#7EB8DA">AI AGENT GOVERNANCE SYSTEM</text>
+  <rect x="140" y="742" width="190" height="3" fill="#7EB8DA"/>
+  <text x="140" y="822" font-family="Inter, Noto Sans SC, sans-serif" font-size="38" fill="#CBD5E1">Reviewable · Reversible · Observable</text>
+  <text x="96" y="1028" font-family="JetBrains Mono, Noto Sans SC, monospace" font-size="21" letter-spacing="2.5" fill="#94A3B8">PD · PRODUCT NAME CARD</text>
+</svg>

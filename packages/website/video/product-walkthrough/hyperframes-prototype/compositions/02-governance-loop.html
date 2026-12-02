@@ -1,0 +1,341 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-400.woff2") format("woff2");
+      font-weight: 400;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Inter";
+      src: url("assets/fonts/inter-700.woff2") format("woff2");
+      font-weight: 700;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111827;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s2-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0.45;
+      background-image:
+        linear-gradient(to right, rgba(126, 184, 218, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(126, 184, 218, 0.06) 1px, transparent 1px);
+      background-size: 64px 64px;
+    }
+    #s2-glow {
+      position: absolute;
+      left: 960px;
+      top: 520px;
+      width: 1600px;
+      height: 900px;
+      margin-left: -800px;
+      margin-top: -450px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(126, 184, 218, 0.1) 0%, rgba(126, 184, 218, 0) 60%);
+    }
+    #s2-stage {
+      position: absolute;
+      inset: 0;
+    }
+
+    #s2-eyebrow {
+      position: absolute;
+      left: 120px;
+      top: 126px;
+      font-family: "PD Mono", monospace;
+      font-size: 28px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+    }
+    #s2-title {
+      position: absolute;
+      left: 120px;
+      top: 168px;
+      font-size: 56px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      line-height: 1.2;
+      color: #fafaf7;
+    }
+    #s2-sub {
+      position: absolute;
+      left: 120px;
+      top: 254px;
+      font-size: 28px;
+      font-weight: 400;
+      letter-spacing: 0.02em;
+      color: #a8b4c4;
+    }
+
+    .node {
+      position: absolute;
+      top: 470px;
+      width: 300px;
+      height: 150px;
+      padding: 26px 26px;
+      box-sizing: border-box;
+      border: 1px solid rgba(203, 213, 225, 0.16);
+      border-radius: 16px;
+      background: rgba(250, 250, 247, 0.035);
+    }
+    .node .idx {
+      font-family: "PD Mono", monospace;
+      font-size: 20px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+    }
+    .node .name {
+      margin-top: 16px;
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #fafaf7;
+      white-space: nowrap;
+    }
+    .node .check {
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #2f855a;
+      color: #ffffff;
+      font-size: 16px;
+      line-height: 26px;
+      text-align: center;
+      opacity: 0;
+    }
+
+    #s2-lines {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+    }
+    #s2-return-label {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 740px;
+      text-align: center;
+      font-size: 28px;
+      font-weight: 400;
+      letter-spacing: 0.04em;
+      color: #a8b4c4;
+      opacity: 0;
+    }
+
+    .cap {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 38px;
+      display: flex;
+      justify-content: center;
+      opacity: 0;
+    }
+    .cap span {
+      display: inline-block;
+      padding: 15px 28px 16px;
+      border-radius: 10px;
+      background: rgba(17, 24, 39, 0.9);
+      color: #f4f6f9;
+      font-size: 30px;
+      line-height: 1.1;
+      letter-spacing: 0.01em;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s2" data-width="1920" data-height="1080">
+    <div id="s2-grid" data-layout-ignore></div>
+    <div id="s2-glow" data-layout-ignore data-layout-allow-overflow></div>
+
+    <div id="s2-stage">
+      <div id="s2-eyebrow">02 / 治理生命周期</div>
+      <div id="s2-title">从行为证据，到可审查的原则</div>
+      <div id="s2-sub">PD 负责收集与诊断；是否生效，由 Owner 决定。</div>
+
+      <svg id="s2-lines" viewBox="0 0 1920 1080" aria-hidden="true">
+        <line id="s2-c0" x1="402" y1="545" x2="442" y2="545" stroke="#7eb8da" stroke-width="2" />
+        <line id="s2-c1" x1="758" y1="545" x2="798" y2="545" stroke="#7eb8da" stroke-width="2" />
+        <line id="s2-c2" x1="1114" y1="545" x2="1154" y2="545" stroke="#7eb8da" stroke-width="2" />
+        <line id="s2-c3" x1="1470" y1="545" x2="1510" y2="545" stroke="#7eb8da" stroke-width="2" />
+        <path id="s2-a0" d="M442 539 L454 545 L442 551 Z" fill="#7eb8da" opacity="0" />
+        <path id="s2-a1" d="M798 539 L810 545 L798 551 Z" fill="#7eb8da" opacity="0" />
+        <path id="s2-a2" d="M1154 539 L1166 545 L1154 551 Z" fill="#7eb8da" opacity="0" />
+        <path id="s2-a3" d="M1510 539 L1522 545 L1510 551 Z" fill="#7eb8da" opacity="0" />
+        <path
+          id="s2-return"
+          d="M1672 626 L1672 690 Q1672 706 1656 706 L264 706 Q248 706 248 690 L248 626"
+          fill="none"
+          stroke="#7eb8da"
+          stroke-width="2"
+          opacity="0.75"
+        />
+        <path id="s2-a4" d="M242 638 L248 626 L254 638 Z" fill="#7eb8da" opacity="0" />
+      </svg>
+
+      <div class="node" id="s2-n0" style="left: 98px">
+        <div class="idx" data-layout-ignore>01</div>
+        <div class="name">行为证据</div>
+        <div class="check">✓</div>
+      </div>
+      <div class="node" id="s2-n1" style="left: 454px">
+        <div class="idx" data-layout-ignore>02</div>
+        <div class="name">诊断</div>
+        <div class="check">✓</div>
+      </div>
+      <div class="node" id="s2-n2" style="left: 810px">
+        <div class="idx" data-layout-ignore>03</div>
+        <div class="name">原则候选</div>
+        <div class="check">✓</div>
+      </div>
+      <div class="node" id="s2-n3" style="left: 1166px">
+        <div class="idx" data-layout-ignore>04</div>
+        <div class="name">Owner 审查</div>
+        <div class="check">✓</div>
+      </div>
+      <div class="node" id="s2-n4" style="left: 1522px">
+        <div class="idx" data-layout-ignore>05</div>
+        <div class="name">激活</div>
+        <div class="check">✓</div>
+      </div>
+
+      <div id="s2-return-label">观察后续行为，可随时停用</div>
+
+      <div class="cap" id="s2-cap1" data-layout-allow-caption-zone>
+        <span>每一次重复纠正，都是行为证据。</span>
+      </div>
+      <div class="cap" id="s2-cap2" data-layout-allow-caption-zone>
+        <span>PD 整理成候选；是否生效，由你决定。</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s2-eyebrow", { opacity: 0, x: -12 }, { opacity: 1, x: 0, duration: 0.5, ease: "power3.out" }, 0.12);
+    tl.fromTo(
+      "#s2-title",
+      { opacity: 0, filter: "blur(8px)", y: 14 },
+      { opacity: 1, filter: "blur(0px)", y: 0, duration: 0.55, ease: "power4.out" },
+      0.22,
+    );
+    tl.fromTo("#s2-sub", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 0.55);
+
+    const nodes = ["#s2-n0", "#s2-n1", "#s2-n2", "#s2-n3", "#s2-n4"];
+    nodes.forEach((sel, i) => {
+      tl.fromTo(
+        sel,
+        { opacity: 0, y: 20 },
+        { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" },
+        0.62 + i * 0.13,
+      );
+    });
+
+    const conns = ["#s2-c0", "#s2-c1", "#s2-c2", "#s2-c3"];
+    const arrows = ["#s2-a0", "#s2-a1", "#s2-a2", "#s2-a3"];
+    conns.forEach((sel, i) => {
+      tl.fromTo(
+        sel,
+        { strokeDasharray: 40, strokeDashoffset: 40 },
+        { strokeDashoffset: 0, duration: 0.26, ease: "power2.out" },
+        1.55 + i * 0.1,
+      );
+      tl.fromTo(arrows[i], { opacity: 0 }, { opacity: 1, duration: 0.12, ease: "none" }, 1.79 + i * 0.1);
+    });
+
+    tl.fromTo(
+      "#s2-n3",
+      { borderColor: "rgba(203,213,225,0.16)", backgroundColor: "rgba(250,250,247,0.035)", scale: 1 },
+      {
+        borderColor: "rgba(126,184,218,0.85)",
+        backgroundColor: "rgba(126,184,218,0.09)",
+        scale: 1.025,
+        duration: 0.3,
+        ease: "power2.out",
+      },
+      2.72,
+    );
+    tl.to(
+      "#s2-n3",
+      {
+        borderColor: "rgba(47,133,90,0.7)",
+        backgroundColor: "rgba(47,133,90,0.11)",
+        scale: 1,
+        duration: 0.35,
+        ease: "power2.inOut",
+      },
+      3.95,
+    );
+    tl.to("#s2-n3 .check", { opacity: 1, duration: 0.2, ease: "power2.out" }, 4.0);
+
+    tl.fromTo(
+      "#s2-n4",
+      { borderColor: "rgba(203,213,225,0.16)", backgroundColor: "rgba(250,250,247,0.035)", scale: 1 },
+      {
+        borderColor: "rgba(126,184,218,0.85)",
+        backgroundColor: "rgba(126,184,218,0.09)",
+        scale: 1.025,
+        duration: 0.3,
+        ease: "power2.out",
+      },
+      4.15,
+    );
+    tl.to(
+      "#s2-n4",
+      {
+        borderColor: "rgba(47,133,90,0.7)",
+        backgroundColor: "rgba(47,133,90,0.11)",
+        scale: 1,
+        duration: 0.35,
+        ease: "power2.inOut",
+      },
+      5.15,
+    );
+    tl.to("#s2-n4 .check", { opacity: 1, duration: 0.2, ease: "power2.out" }, 5.2);
+
+    const ret = document.getElementById("s2-return");
+    const retLen = ret.getTotalLength();
+    tl.fromTo(
+      ret,
+      { strokeDasharray: retLen, strokeDashoffset: retLen },
+      { strokeDashoffset: 0, duration: 0.85, ease: "power2.inOut" },
+      5.05,
+    );
+    tl.fromTo("#s2-a4", { opacity: 0 }, { opacity: 1, duration: 0.12, ease: "none" }, 5.85);
+    tl.fromTo("#s2-return-label", { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.4, ease: "power2.out" }, 5.3);
+
+    tl.to("#s2-cap1", { opacity: 1, duration: 0.28, ease: "power2.out" }, 0.25);
+    tl.to("#s2-cap1", { opacity: 0, duration: 0.2, ease: "power2.in" }, 3.15);
+    tl.to("#s2-cap2", { opacity: 1, duration: 0.28, ease: "power2.out" }, 3.35);
+    tl.to("#s2-cap2", { opacity: 0, duration: 0.2, ease: "power2.in" }, 6.75);
+
+    tl.to("#s2-stage", { opacity: 0, duration: 0.3, ease: "power2.in" }, 6.68);
+    window.__timelines["s2"] = tl;
+  </script>
+</template>

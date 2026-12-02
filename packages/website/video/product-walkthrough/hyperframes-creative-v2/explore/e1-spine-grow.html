@@ -1,0 +1,144 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #0b0f1a;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #e1-bg {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1180px 780px at 50% 50%, #1a2436 0%, #111827 58%, #0a0e18 100%);
+    }
+    .row {
+      position: absolute;
+      left: 320px;
+      width: 1280px;
+      height: 84px;
+      border-bottom: 1px solid rgba(126, 184, 218, 0.5);
+      transform-origin: 0% 0%;
+    }
+    .row span {
+      position: absolute;
+      left: 0;
+      top: 18px;
+      font-size: 30px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: #9fd0ea;
+    }
+    #e1-r0 {
+      top: 470px;
+    }
+    #e1-r1 {
+      top: 486px;
+    }
+    #e1-r2 {
+      top: 502px;
+    }
+    #e1-r3 {
+      top: 518px;
+    }
+    #e1-r4 {
+      top: 534px;
+    }
+    #e1-card {
+      position: absolute;
+      left: 320px;
+      top: 180px;
+      width: 1280px;
+      height: 720px;
+      box-sizing: border-box;
+      border: 1px solid rgba(126, 184, 218, 0.26);
+      border-radius: 20px;
+      background: linear-gradient(180deg, rgba(26, 36, 54, 0.94) 0%, rgba(16, 23, 38, 0.98) 100%);
+      transform-origin: 0px 322px;
+      opacity: 0.35;
+      overflow: hidden;
+    }
+    #e1-card .t1,
+    #e1-card .t2 {
+      position: absolute;
+      left: 84px;
+      font-size: 76px;
+      font-weight: 700;
+      line-height: 104px;
+      white-space: nowrap;
+    }
+    #e1-card .t1 {
+      top: 236px;
+    }
+    #e1-card .t2 {
+      top: 336px;
+    }
+    #e1-tag {
+      position: absolute;
+      left: 120px;
+      top: 92px;
+      font-family: "PD Mono", monospace;
+      font-size: 24px;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+    }
+    #e1-note {
+      position: absolute;
+      left: 320px;
+      bottom: 66px;
+      font-size: 26px;
+      letter-spacing: 0.04em;
+      color: #8b97a9;
+    }
+  </style>
+
+  <div id="root" data-composition-id="e1" data-width="1920" data-height="1080">
+    <div id="e1-bg" data-layout-ignore></div>
+    <div id="e1-card" data-layout-ignore>
+      <div class="t1">先说明影响，</div>
+      <div class="t2">再执行变更。</div>
+    </div>
+    <div class="row" id="e1-r0"><span>回合 · 一次配置变更请求</span></div>
+    <div class="row" id="e1-r1"><span>工具调用 · 读取 → 写入</span></div>
+    <div class="row" id="e1-r2"><span>影响 · 变更范围未说明</span></div>
+    <div class="row" id="e1-r3"><span>依据 · 无确认记录</span></div>
+    <div class="row" id="e1-r4"><span>值得分析 · 重复出现</span></div>
+    <div id="e1-tag">探索 A1 · 卡片从证据栈生长</div>
+    <div id="e1-note">A1：证据收束成竖脊 → 卡片从这条脊向外撑开</div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const rows = ["#e1-r0", "#e1-r1", "#e1-r2", "#e1-r3", "#e1-r4"];
+    const tops = [470, 486, 502, 518, 534];
+    rows.forEach((sel, i) => {
+      tl.fromTo(sel + " span", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 0.1 + i * 0.06);
+      tl.to(sel + " span", { opacity: 0, duration: 0.18 }, 0.42 + i * 0.04);
+      tl.to(sel, { y: 0, scaleX: 0.11, height: 2, opacity: 0.8, duration: 0.3, ease: "power2.inOut" }, 0.42 + i * 0.04);
+      tl.set(sel, { opacity: 0 }, 0.95);
+    });
+    tl.fromTo(
+      "#e1-card",
+      { scaleX: 0.0031, scaleY: 0.0889 },
+      { scaleX: 1, scaleY: 1, opacity: 1, duration: 0.85, ease: "power3.inOut" },
+      0.86,
+    );
+    tl.fromTo("#e1-card .t1", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.4, ease: "power3.out" }, 1.5);
+    tl.fromTo("#e1-card .t2", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.4, ease: "power3.out" }, 1.62);
+    tl.fromTo("#e1-note", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 2.2);
+    window.__timelines["e1"] = tl;
+  </script>
+</template>

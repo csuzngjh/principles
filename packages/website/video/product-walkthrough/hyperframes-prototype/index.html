@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Principles Disciple — 35 秒中文技术样片</title>
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #111827;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="35"
+      data-width="1920"
+      data-height="1080"
+      data-fps="30"
+    >
+      <div
+        id="s1"
+        data-composition-id="s1"
+        data-composition-src="compositions/01-intro.html"
+        data-start="0"
+        data-duration="5"
+        data-track-index="1"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s2"
+        data-composition-id="s2"
+        data-composition-src="compositions/02-governance-loop.html"
+        data-start="5"
+        data-duration="7"
+        data-track-index="2"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s3"
+        data-composition-id="s3"
+        data-composition-src="compositions/03-console-demo.html"
+        data-start="12"
+        data-duration="9"
+        data-track-index="3"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s4"
+        data-composition-id="s4"
+        data-composition-src="compositions/04-host-demo.html"
+        data-start="21"
+        data-duration="8"
+        data-track-index="4"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+      <div
+        id="s5"
+        data-composition-id="s5"
+        data-composition-src="compositions/05-outro.html"
+        data-start="29"
+        data-duration="6"
+        data-track-index="5"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- 音乐床：Owner 自制曲目《数字暖流》，取 32–67 s（35 s）。-->
+      <!-- 源文件 −13.8 LUFS / 真峰 0.0 dBFS；volume 0.389 ≈ −8.2 dB → 目标约 −22 LUFS。-->
+      <audio
+        id="bgm"
+        class="clip"
+        data-start="0"
+        data-duration="35"
+        data-media-start="32"
+        data-track-index="9"
+        data-volume="0.389"
+        data-fade-in="0.3"
+        data-fade-out="1"
+        preload="auto"
+        src="assets/audio/bgm-shuzi-nuanliu.wav"
+      ></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

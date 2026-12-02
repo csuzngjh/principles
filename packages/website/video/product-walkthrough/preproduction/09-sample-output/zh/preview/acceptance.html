@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>内部验收预览 · PD 中文素材包</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0B1220; color: #E5E7EB;
+         font-family: "Inter", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+  header { padding: 24px 40px; border-bottom: 1px solid #1F2937; display: flex;
+           align-items: baseline; gap: 20px; position: sticky; top: 0; background: #0B1220; z-index: 5; }
+  header h1 { font-size: 22px; margin: 0; font-weight: 700; }
+  .badge { font-size: 12px; letter-spacing: .12em; color: #B7791F;
+           border: 1px solid #B7791F; border-radius: 999px; padding: 4px 12px; }
+  .meta { margin-left: auto; font-size: 12px; color: #94A3B8; font-family: ui-monospace, monospace; }
+  main { padding: 32px 40px 80px; display: grid; gap: 40px; }
+  section h2 { font-size: 15px; letter-spacing: .1em; color: #7EB8DA; margin: 0 0 16px;
+               font-weight: 600; text-transform: none; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .grid.three { grid-template-columns: repeat(3, 1fr); }
+  .grid.two { grid-template-columns: repeat(2, 1fr); }
+  figure { margin: 0; background: #111827; border: 1px solid #1F2937; border-radius: 10px; overflow: hidden; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { padding: 10px 12px; font-size: 12px; color: #94A3B8; }
+  .note { font-size: 12px; color: #B7791F; margin-top: 8px; }
+  video { width: 100%; display: block; background: #000; }
+  .sub { background: #111827; border: 1px solid #1F2937; border-radius: 10px; padding: 20px 24px; }
+  .sub p { font-size: 20px; line-height: 1.5; margin: 0; }
+  .sub .timecode { font-family: ui-monospace, monospace; font-size: 12px; color: #7EB8DA; margin-bottom: 8px; }
+  ol.srt { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.7; color: #CBD5E1; }
+  ol.srt li span { color: #7EB8DA; font-family: ui-monospace, monospace; font-size: 12px; margin-right: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PD 中文素材包 · 内部验收预览</h1>
+  <span class="badge">INTERNAL ACCEPTANCE ONLY</span>
+  <span class="meta">source 8582e5dd · 1920×1080 · 30fps</span>
+</header>
+
+<main>
+  <section>
+    <h2>片头 / 片尾 / 章节卡（简体中文专用）</h2>
+    <div class="grid">
+      <figure><img src="../../../06-graphics/zh/rendered/zh-intro.png" alt="片头" /><figcaption>片头 · 让 AI Agent 的行为持续对齐你的原则</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-outro.png" alt="片尾" /><figcaption>片尾 · 决定权始终属于你</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-01-why.png" alt="第 01 章" /><figcaption>第 01 章 · 为什么需要 PD</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-02-what.png" alt="第 02 章" /><figcaption>第 02 章 · PD 是什么</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-03-how.png" alt="第 03 章" /><figcaption>第 03 章 · PD 如何工作</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-04-tour.png" alt="第 04 章" /><figcaption>第 04 章 · 产品功能导览</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-05-demo.png" alt="第 05 章" /><figcaption>第 05 章 · 真实操作演示</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-06-governance.png" alt="第 06 章" /><figcaption>第 06 章 · 行为治理与控制</figcaption></figure>
+      <figure><img src="../../../06-graphics/zh/rendered/zh-chapter-07-start.png" alt="第 07 章" /><figcaption>第 07 章 · 如何开始使用</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>中文测试序列（45s，仅视觉验收）</h2>
+    <video id="seq" controls preload="auto" src="../sample-clips/zh-sequence-45s.mp4"></video>
+    <p class="note">这是章节卡的拼接检查片，不是正式成片，不得对外发布。</p>
+  </section>
+
+  <section>
+    <h2>E2E 真实录制（纯时间裁剪）</h2>
+    <div class="grid three">
+      <figure><video controls preload="metadata" src="../../../10-e2e-edited/class3-attempt1-cleanup-edited.mp4"></video><figcaption>清理任务 · LOCAL_RUNTIME_EVIDENCE</figcaption></figure>
+      <figure><video controls preload="metadata" src="../../../10-e2e-edited/class3-attempt2-config-change-edited.mp4"></video><figcaption>配置变更任务 · LOCAL_RUNTIME_EVIDENCE</figcaption></figure>
+      <figure><video controls preload="metadata" src="../../../10-e2e-edited/class3-attempt3-selfreport-flag-on-edited.mp4"></video><figcaption>宿主回合 · 实验性自述开关已开启（非默认）</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>最新 Console（隔离环境 · 空状态）</h2>
+    <div class="grid three">
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-focus.png" alt="今天" /><figcaption>今天 · 空状态</figcaption></figure>
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-pain.png" alt="证据" /><figcaption>证据 · 空状态</figcaption></figure>
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-principles.png" alt="原则库" /><figcaption>原则库 · 空状态</figcaption></figure>
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-activation.png" alt="生效情况" /><figcaption>生效情况 · 空状态</figcaption></figure>
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-control-center.png" alt="控制中心" /><figcaption>控制中心</figcaption></figure>
+      <figure><img src="../../../03-console/latest-20261113/screenshots/live-examiner.png" alt="Examiner" /><figcaption>Examiner</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>中文字幕抽样</h2>
+    <div class="sub">
+      <div class="timecode">00:05:12,800 → 00:05:19,500</div>
+      <p>决定权始终属于你。</p>
+    </div>
+    <div class="sub" style="margin-top:16px">
+      <div class="timecode">00:03:56,000 → 00:04:02,500</div>
+      <p>该开关默认关闭，默认安装不会出现这行标注。</p>
+    </div>
+    <ol class="srt" style="margin-top:16px">
+      <li><span>00:00:01,000</span>Principles Disciple / AI Agent 行为治理系统</li>
+      <li><span>00:02:28,000</span>这是 PD 的审核控制台，全部在本地运行</li>
+      <li><span>00:04:25,500</span>不修改模型权重，不自行采用原则，任何原则都可以撤回</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>
+

@@ -1,0 +1,29 @@
+{
+  "url": "https://principles-website.pages.dev/install",
+  "captured_at": "2026-11-13T08:33:28.562Z",
+  "http_status": 200,
+  "title": "Install Principles Disciple | Principles Disciple",
+  "viewport": "1920x1080",
+  "segments": [
+    {
+      "file": "05-installation/screenshots/install-page-01.png",
+      "sha256": "506af65a2b03b4a77a5026285419689592efdf48f2711f7a54aed52ee385939e",
+      "scroll_index": 0
+    },
+    {
+      "file": "05-installation/screenshots/install-page-02.png",
+      "sha256": "506af65a2b03b4a77a5026285419689592efdf48f2711f7a54aed52ee385939e",
+      "scroll_index": 1
+    },
+    {
+      "file": "05-installation/screenshots/install-page-03.png",
+      "sha256": "506af65a2b03b4a77a5026285419689592efdf48f2711f7a54aed52ee385939e",
+      "scroll_index": 2
+    }
+  ],
+  "full_page": {
+    "file": "05-installation/screenshots/install-page-full.png",
+    "sha256": "506af65a2b03b4a77a5026285419689592efdf48f2711f7a54aed52ee385939e"
+  },
+  "console_errors": []
+}

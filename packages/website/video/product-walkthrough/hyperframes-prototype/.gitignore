@@ -1,0 +1,7 @@
+# 渲染产物与缓存不进入版本库（素材与工程文件保留）
+renders/
+.hyperframes/
+.hyperframes-cache/
+.hf-cache/
+node_modules/
+*.log

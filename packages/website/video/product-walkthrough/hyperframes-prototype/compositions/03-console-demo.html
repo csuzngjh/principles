@@ -1,0 +1,267 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "PD Sans";
+      src: url("assets/fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "PD Mono";
+      src: url("assets/fonts/jetbrains-mono-500.woff2") format("woff2");
+      font-weight: 500;
+      font-display: block;
+    }
+
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #111827;
+      font-family: "PD Sans", sans-serif;
+      color: #fafaf7;
+    }
+    #s3-stage {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+    }
+    .clip.vid {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1920px;
+      height: 1080px;
+      object-fit: cover;
+      z-index: 1;
+      background: #f7f6f2;
+    }
+
+    /* 五段式案例进度：常驻，仅颜色变化，不做位移 */
+    #s3-progress {
+      position: absolute;
+      left: 120px;
+      top: 34px;
+      width: 1680px;
+      height: 4px;
+      display: flex;
+      gap: 10px;
+      z-index: 8;
+    }
+    #s3-progress i {
+      flex: 1;
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(127, 141, 161, 0.38);
+    }
+
+    #s3-head {
+      position: absolute;
+      left: 120px;
+      top: 74px;
+      opacity: 0;
+      font-family: "PD Mono", monospace;
+      font-size: 28px;
+      letter-spacing: 0.16em;
+      color: #7eb8da;
+      z-index: 8;
+    }
+
+    .card {
+      position: absolute;
+      inset: 0;
+      padding: 0 120px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      opacity: 0;
+      z-index: 6;
+    }
+    .step {
+      font-size: 28px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      color: #7eb8da;
+    }
+    .head {
+      margin-top: 30px;
+      font-size: 58px;
+      font-weight: 700;
+      line-height: 1.4;
+      letter-spacing: 0.01em;
+      color: #fafaf7;
+    }
+    .divider {
+      width: 96px;
+      height: 3px;
+      margin: 42px 0 34px;
+      background: #7eb8da;
+      opacity: 0.55;
+    }
+    .body {
+      font-size: 34px;
+      font-weight: 400;
+      line-height: 1.5;
+      color: #e7ebf1;
+    }
+    .note {
+      margin-top: 16px;
+      font-size: 28px;
+      font-weight: 400;
+      color: #a8b4c4;
+    }
+
+    #s3-quote {
+      width: 1160px;
+      margin-top: 30px;
+      padding: 34px 40px 36px;
+      box-sizing: border-box;
+      border-left: 4px solid #7eb8da;
+      border-radius: 10px;
+      background: rgba(250, 250, 247, 0.045);
+    }
+    #s3-quote p {
+      margin: 0;
+      font-size: 36px;
+      font-weight: 400;
+      line-height: 1.72;
+      letter-spacing: 0.01em;
+      color: #f2f4f7;
+    }
+    #s3-src {
+      margin-top: 24px;
+      font-size: 28px;
+      font-weight: 400;
+      color: #a8b4c4;
+    }
+
+    /* 录屏佐证：只保留常驻角标，不做任何跟随式取景框 */
+    .lb {
+      position: absolute;
+      left: 56px;
+      bottom: 54px;
+      max-width: 1100px;
+      padding: 18px 24px 20px;
+      box-sizing: border-box;
+      border-left: 4px solid #7eb8da;
+      border-radius: 8px;
+      background: rgba(17, 24, 39, 0.93);
+      opacity: 0;
+      z-index: 9;
+    }
+    .lb .line {
+      font-size: 28px;
+      font-weight: 500;
+      line-height: 1.45;
+      color: #e7ebf1;
+      white-space: nowrap;
+    }
+    .lb .line.muted {
+      margin-top: 4px;
+      font-size: 28px;
+      font-weight: 400;
+      color: #a8b4c4;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s3" data-width="1920" data-height="1080">
+    <!-- 真实 Console 录屏：短促佐证，1× 原速，机位固定 -->
+    <video
+      class="clip vid" data-layout-allow-overflow
+      id="s3-v1"
+      data-start="5.62"
+      data-duration="1.78"
+      data-media-start="0.4"
+      data-track-index="2"
+      data-hf-media-start-basis="local"
+      muted
+      playsinline
+      preload="auto"
+      src="assets/console/principle-detail-active.mp4"
+    ></video>
+
+    <video
+      class="clip vid" data-layout-allow-overflow
+      id="s3-v2"
+      data-start="7.4"
+      data-duration="1.6"
+      data-media-start="2.2"
+      data-track-index="3"
+      data-hf-media-start-basis="local"
+      muted
+      playsinline
+      preload="auto"
+      src="assets/console/activation-live.mp4"
+    ></video>
+
+    <div id="s3-stage">
+      <div id="s3-progress" data-layout-ignore>
+        <i id="s3-p1"></i>
+        <i id="s3-p2"></i>
+        <i id="s3-p3"></i>
+        <i id="s3-p4"></i>
+        <i id="s3-p5"></i>
+      </div>
+
+      <div id="s3-head">03 / 案例 · 一次配置变更</div>
+
+      <div class="card" id="s3-b1">
+        <div class="step">01 · 痛点场景</div>
+        <div class="head">Agent 直接动手改配置，<br />影响范围还没说清。</div>
+        <div class="divider" data-layout-ignore></div>
+        <div class="step">02 · 行为证据</div>
+        <div class="body">每个回合都留下可追溯的记录。</div>
+        <div class="note">这是原则的输入，不是效果证明。</div>
+      </div>
+
+      <div class="card" id="s3-b2">
+        <div class="step">03 · 原则候选 · 原文</div>
+        <div id="s3-quote" data-hold data-layout-allow-overflow>
+          <p>当 Owner 明确要求有后果的变更（如配置、部署、数据修改）前<br />先确认时：执行前必须以可观察证据输出变更依据与影响评估，<br />暂停执行并等待 Owner 明确确认；未确认不得变更，且变更应<br />优先采用最小、可逆的干预方式。<br />Owner 明确授权的低风险自主操作除外。</p>
+        </div>
+        <div id="s3-src">来源：正式原则草案（Scribe）（未经改写）</div>
+      </div>
+
+      <div class="lb" id="s3-lb1" data-layout-allow-caption-zone>
+        <div class="line">真实 Console 录屏 · 原则详情</div>
+        <div class="line muted">2026-11-13 · 隔离演示环境 · 1× 原速</div>
+      </div>
+
+      <div class="lb" id="s3-lb2" data-layout-allow-caption-zone>
+        <div class="line">真实 Console 录屏 · 生效情况</div>
+        <div class="line muted">批准：由 Owner 授权的执行器完成</div>
+        <div class="line muted">激活：上下文提示通道 · 可停用</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    /* 进度：只改颜色，不改尺寸与位置 */
+    tl.to("#s3-p1", { backgroundColor: "#7eb8da", duration: 0.25, ease: "none" }, 0.05);
+    tl.to("#s3-p2", { backgroundColor: "#7eb8da", duration: 0.25, ease: "none" }, 0.3);
+    tl.to("#s3-p3", { backgroundColor: "#7eb8da", duration: 0.25, ease: "none" }, 1.94);
+    tl.to("#s3-p4", { backgroundColor: "#7eb8da", duration: 0.25, ease: "none" }, 7.46);
+    tl.to("#s3-p5", { backgroundColor: "#7eb8da", duration: 0.25, ease: "none" }, 8.12);
+
+    tl.to("#s3-head", { opacity: 1, duration: 0.4, ease: "power1.out" }, 0.05);
+    tl.to("#s3-head", { opacity: 0, duration: 0.2, ease: "power1.in" }, 1.68);
+
+    /* 01–02 场景与证据：一整块静态呈现，只淡入淡出 */
+    tl.fromTo("#s3-b1", { opacity: 0 }, { opacity: 1, duration: 0.22, ease: "power1.out" }, 0.05);
+    tl.to("#s3-b1", { opacity: 0, duration: 0.18, ease: "power1.in" }, 1.72);
+
+    /* 03 原则原文：本场最长停留 */
+    tl.fromTo("#s3-b2", { opacity: 0 }, { opacity: 1, duration: 0.24, ease: "power1.out" }, 1.94);
+    tl.set("#s3-b2", { opacity: 0 }, 5.62);
+
+    /* 录屏佐证角标 */
+    tl.fromTo("#s3-lb1", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, 5.66);
+    tl.to("#s3-lb1", { opacity: 0, duration: 0.1, ease: "power1.in" }, 7.34);
+    tl.fromTo("#s3-lb2", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, 7.44);
+
+    window.__timelines["s3"] = tl;
+  </script>
+</template>

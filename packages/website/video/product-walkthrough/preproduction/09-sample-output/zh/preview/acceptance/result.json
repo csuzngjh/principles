@@ -1,0 +1,92 @@
+{
+  "gate": "Gate 7",
+  "url": "http://127.0.0.1:13333/09-sample-output/zh/preview/acceptance.html",
+  "viewport": "1920x1080",
+  "browser": "chromium 153.0.8010.12",
+  "at": "2026-11-13T12:18:55.229Z",
+  "clip_durations": [
+    19.3,
+    23.8,
+    24.8
+  ],
+  "checks": [
+    {
+      "name": "images load",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "name": "no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920
+      }
+    },
+    {
+      "name": "internal label present",
+      "pass": true,
+      "detail": "内部验收预览 · PD 中文素材包"
+    },
+    {
+      "name": "sequence decodable",
+      "pass": true,
+      "detail": {
+        "duration": 45,
+        "readyState": 4,
+        "error": null
+      }
+    },
+    {
+      "name": "sequence duration 45s",
+      "pass": true,
+      "detail": 45
+    },
+    {
+      "name": "sequence playing",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "name": "e2e clip count",
+      "pass": true,
+      "detail": 3
+    },
+    {
+      "name": "clip 1 decodable",
+      "pass": true,
+      "detail": 19.3
+    },
+    {
+      "name": "clip 2 decodable",
+      "pass": true,
+      "detail": 23.8
+    },
+    {
+      "name": "clip 3 decodable",
+      "pass": true,
+      "detail": 24.8
+    },
+    {
+      "name": "subtitle samples",
+      "pass": true,
+      "detail": 3
+    },
+    {
+      "name": "no console errors",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "name": "no page errors",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "name": "no failed requests",
+      "pass": true,
+      "detail": []
+    }
+  ],
+  "passed": true
+}

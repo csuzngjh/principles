@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="400" viewBox="0 0 1600 400" role="img" aria-label="Principles Disciple logo lockup, dark background">
+  <title>Principles Disciple — dark lockup</title>
+  <style>
+    @font-face { font-family: "Inter"; src: url("../typography/inter-700.woff2") format("woff2"); font-weight: 700; }
+  </style>
+  <rect width="1600" height="400" fill="#111827"/>
+  <rect x="120" y="132" width="136" height="136" rx="30" fill="#FAFAF7"/>
+  <text x="188" y="226" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="56" font-weight="700" fill="#111827">PD</text>
+  <text x="300" y="214" font-family="Inter, Segoe UI, sans-serif" font-size="76" font-weight="700" letter-spacing="-3" fill="#FAFAF7">Principles Disciple</text>
+  <text x="302" y="262" font-family="JetBrains Mono, monospace" font-size="24" letter-spacing="5" fill="#7EB8DA">AI AGENT GOVERNANCE SYSTEM</text>
+</svg>
