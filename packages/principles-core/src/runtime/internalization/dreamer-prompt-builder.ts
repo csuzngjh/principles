@@ -26,6 +26,10 @@ import { buildCoreAxiomBlock } from '../core-principles/core-axiom-block.js';
 import type { CoreAxiomBlockOptions } from '../core-principles/core-axiom-block.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
+import {
+  TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
+  type FormationEvidenceTimeline,
+} from './formation-context.js';
 
 /**
  * SIA v1.2 prompt layer. Kept separate from the Prompt V2 exploration body so
@@ -40,11 +44,58 @@ const DREAMER_SIA_V12_DUAL_ANCHOR_BLOCK = `DUAL ANCHOR (SIA v1.2):
 
 const DREAMER_SIA_V12_OUTPUT_CONSTRAINT = '- strategicPerspective MUST be grounded in the strategic basis actually present in predecessorOutput (intentTension / intentSnapshot.sections) plus the CORE AXIOMS; it never introduces a new relevance verdict (Stage A is the only authority) and never cites an absent section.';
 
+/**
+ * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 1: additive candidate-focus
+ * layer. Injected ONLY when the seeded candidate's persisted recommendation is
+ * supplied in `promptInput.focusedRecommendation` so unfocused / legacy calls
+ * stay byte-identical to the frozen V2.1 Owner template.
+ */
+const DREAMER_FOCUSED_RECOMMENDATION_BLOCK = `FOCUSED RECOMMENDATION SCOPE:
+
+- The input JSON includes \`focusedRecommendation\`, which identifies the SPECIFIC seeded recommendation assigned to this Dreamer chain.
+- Anchor your exploration and candidate generation strictly to alternative decision mechanisms that operationalize or address \`focusedRecommendation\`.
+- Treat the rest of \`predecessorOutput\` (including rootCause, evidence, violatedPrinciples, intentSnapshot, and any OTHER recommendations listed in \`predecessorOutput.recommendations\`) strictly as supporting background context.
+- Do NOT answer, duplicate, or hijack OTHER independent recommendations from the same diagnosis — those belong to their own separate Dreamer chains.
+- Apply the global 1-5 candidate limit strictly within the scope of \`focusedRecommendation\`, not across unrelated sibling recommendations in \`predecessorOutput\`.
+- Preserve factual grounding from \`predecessorOutput\` evidence; do not invent failures, agent actions, or capabilities absent from the supplied input.`;
+
+export interface DreamerFocusedRecommendation {
+  readonly candidateId: string;
+  readonly recommendationRef?: string;
+  readonly kind?: string;
+  readonly title?: string;
+  readonly description: string;
+  readonly triggerPattern?: string;
+  readonly action?: string;
+  readonly abstractedPrinciple?: string;
+}
+
+export interface DreamerProtocolInstructionOptions extends CoreAxiomBlockOptions {
+  /**
+   * When true, injects the `FOCUSED RECOMMENDATION SCOPE` guidance telling the
+   * Dreamer to scope exploration to `focusedRecommendation` while treating the
+   * rest of `predecessorOutput` as background context. Defaults to false so
+   * unfocused calls stay byte-identical to the frozen V2.1 template.
+   */
+  readonly hasFocusedRecommendation?: boolean;
+  /**
+   * Step 3 (Exp-2): when true, injects the deterministic temporal-visibility
+   * separation directive distinguishing `visibleAtDecisionTime` from
+   * `postHocOwnerClarifications`. Defaults to false so legacy calls stay
+   * byte-identical to the frozen V2.1 template.
+   */
+  readonly hasTemporalVisibility?: boolean;
+}
+
 interface DreamerPromptBuilderInput {
   taskId: string;
   contextHash: string;
   contextRefs: readonly string[];
   predecessorOutput: unknown;
+  /** Seeded candidate recommendation assigned to this Dreamer chain (Step 1). */
+  focusedRecommendation?: DreamerFocusedRecommendation;
+  /** Step 3 (Exp-2): deterministically separated decision-time vs post-hoc evidence. */
+  evidenceTimeline?: FormationEvidenceTimeline;
   /** Inject core axiom grounding section (default: false). */
   coreGrounding?: boolean;
   /** Output language for bilingual principle statements. */
@@ -56,6 +107,8 @@ export interface DreamerPromptInput {
   contextHash: string;
   contextRefs: readonly string[];
   predecessorOutput: unknown;
+  focusedRecommendation?: DreamerFocusedRecommendation;
+  evidenceTimeline?: FormationEvidenceTimeline;
 }
 
 interface DreamerPromptBuildResult {
@@ -83,12 +136,18 @@ interface DreamerPromptBuildResult {
  * (byte-identical to the pre-PRI-714 instruction).
  */
 export function buildDreamerProtocolInstruction(
-  opts: CoreAxiomBlockOptions = {},
+  opts: DreamerProtocolInstructionOptions = {},
 ): string {
   const coreAxiomsBlock = buildCoreAxiomBlock(opts);
   // PRI-714: output-language directive for the candidate fields (empty string
   // when outputLanguage is undefined — instruction stays byte-identical).
   const languageDirective = buildLanguageDirective(opts.outputLanguage, 'dreamer');
+  const focusedRecommendationSection = opts.hasFocusedRecommendation === true
+    ? `\n\n${DREAMER_FOCUSED_RECOMMENDATION_BLOCK}`
+    : '';
+  const temporalVisibilitySection = opts.hasTemporalVisibility === true
+    ? `\n\n${TEMPORAL_EVIDENCE_VISIBILITY_BLOCK}`
+    : '';
 
   return `You are a Dreamer agent in a principle internalization pipeline.
 
@@ -114,7 +173,7 @@ INPUT AND EVIDENCE DISCIPLINE:
 6. Do not assume tools, permissions, external services, approval mechanisms, or runtime capabilities that the input does not establish.
 7. When evidence is incomplete, narrow the candidate's scope and calibrate confidence downward rather than inventing missing facts.
 
-${DREAMER_SIA_V12_DUAL_ANCHOR_BLOCK}
+${DREAMER_SIA_V12_DUAL_ANCHOR_BLOCK}${focusedRecommendationSection}${temporalVisibilitySection}
 
 EXPLORATION BEFORE SELECTION:
 
@@ -277,6 +336,8 @@ export class DreamerPromptBuilder {
     const dreamerInstruction = buildDreamerProtocolInstruction({
       coreGrounding,
       outputLanguage,
+      hasFocusedRecommendation: input.focusedRecommendation !== undefined,
+      hasTemporalVisibility: input.evidenceTimeline !== undefined,
     });
 
     const promptInput: DreamerPromptInput = {
@@ -284,6 +345,12 @@ export class DreamerPromptBuilder {
       contextHash: input.contextHash,
       contextRefs: input.contextRefs,
       predecessorOutput: input.predecessorOutput,
+      ...(input.focusedRecommendation !== undefined
+        ? { focusedRecommendation: input.focusedRecommendation }
+        : {}),
+      ...(input.evidenceTimeline !== undefined
+        ? { evidenceTimeline: input.evidenceTimeline }
+        : {}),
     };
 
     const message = JSON.stringify(promptInput);

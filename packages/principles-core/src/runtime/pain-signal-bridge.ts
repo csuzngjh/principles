@@ -96,6 +96,7 @@ export function boundCorrectionEvidenceText(
 export interface PainEvidenceEntry {
   sourceRef: string;
   note: string;
+  capturedAt?: string;
 }
 
 /**
@@ -120,6 +121,8 @@ export interface PainDetectedData {
   /** Codex Governance Closure SPEC §12: provenance `host_context_bound` names the host. */
   hostKind?: GovernanceHostKind;
   evidence?: PainEvidenceEntry[];
+  /** Step 3: deterministic timestamp of the reviewed tool call or host response. */
+  decisionBoundaryAt?: string;
   /**
    * SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5.6: the principle a
    * `principle_deviation` deviated from. Persisted into diagnosticJson so the
@@ -619,6 +622,9 @@ function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): str
             })()
           : {})),
     evidence: data.evidence ?? [],
+    ...(typeof data.decisionBoundaryAt === 'string' && data.decisionBoundaryAt.trim() !== ''
+      ? { decisionBoundaryAt: data.decisionBoundaryAt.trim() }
+      : {}),
     workspaceDir: workspaceDir ?? null,
     // PRI-844: the Owner's verbatim correction rides as its own top-level
     // field (NOT inside evidence[], whose notes are capped at 200 chars).

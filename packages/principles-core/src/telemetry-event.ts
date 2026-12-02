@@ -113,6 +113,7 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('dreamer_update_output_failed'),
   Type.Literal('dreamer_raw_output_snapshot_failed'),
   Type.Literal('dreamer_context_partial'),
+  Type.Literal('dreamer_focused_recommendation_unavailable'),
   Type.Literal('dreamer_mark_failed_error'),
   Type.Literal('dreamer_mark_retry_error'),
   // PRI-new: Philosopher runner events (BasePeerRunner migration)

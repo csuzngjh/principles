@@ -4,10 +4,12 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   deriveRuleBindingCardState, groupRuleBindingQueue, canOfferRuleBindingResume, canOfferSourceCorrection,
+  deriveInitialSelectedTargetId, resolveSelectedTargetAfterSearch,
   RULE_BINDING_CARD_STATE_KEY, RULE_BINDING_CARD_STATE_CLASS, PAIN_SOURCE_KEY,
   type RuleBindingCardState,
 } from '../../src/ui/pages/focus/RuleCandidateBindingPanel.js';
-import type { RuleBindingQueueItem } from '../../src/shared/rule-candidate-binding-contract.js';
+import { SHADOW_AMBIGUITY_OR_DANGLING_REASONS } from '../../src/server/models/RuleCandidateBindingConsoleModel.js';
+import type { RuleBindingQueueItem, RuleBindingReviewView } from '../../src/shared/rule-candidate-binding-contract.js';
 import { parseJsonRecord } from './i18n-test-helper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -122,5 +124,126 @@ describe('RuleCandidateBindingPanel pure display logic (PRI-1048)', () => {
     // The resume CTA must be gated on real eligibility, not rendered unconditionally.
     expect(source).toMatch(/canOfferRuleBindingResume\(\{ \.\.\.item, resume: review\.resume \}\)/);
     expect(source).toContain('data-testid="rule-binding-counts"');
+    // Step 2: form pre-fill goes through deriveInitialSelectedTargetId, search preserves manual choice, radio names are scoped per candidate.
+    expect(source).toContain('deriveInitialSelectedTargetId(result.data)');
+    expect(source).toContain('resolveSelectedTargetAfterSearch(current, result.data)');
+    expect(source).toContain('name={`binding-target-${review.candidateId}`}');
+    expect(source).toContain('data-testid="rule-binding-suggested-target"');
+    expect(source).toContain('data-testid="rule-binding-suggested-target-warning"');
+  });
+
+  it('Step 2 shadow suggestedTarget pre-fills ONLY unique eligible proposed hits and NEVER pre-fills on ambiguity, dangling targets, or revoked candidates', () => {
+    const targetA = { principleId: '11111111-2222-4222-8222-222222222222', text: 'Protect scope.', status: 'active', version: 1, digest: `sha256:${'a'.repeat(64)}` };
+    const targetB = { principleId: '33333333-4444-4444-8444-444444444444', text: 'Verify output.', status: 'candidate', version: 1, digest: `sha256:${'b'.repeat(64)}` };
+    const baseReview: Pick<RuleBindingReviewView, 'currentBinding' | 'suggestedTarget' | 'eligibleTargets'> = {
+      currentBinding: null,
+      eligibleTargets: [targetA, targetB],
+      suggestedTarget: {
+        mode: 'shadow',
+        source: 'source_declared_relation',
+        authorizesGeneration: false,
+        status: 'proposed',
+        reason: 'canonical_identity_proposed',
+        nextAction: null,
+        principleId: targetA.principleId,
+        principleText: targetA.text,
+        recommendationRef: 'rule-1',
+        targetCandidateId: 'cand-p1',
+        ambiguityWarning: false,
+      },
+    };
+
+    // Unique eligible proposed hit -> pre-fills radio selection.
+    expect(deriveInitialSelectedTargetId(baseReview)).toBe(targetA.principleId);
+
+    // Revoked candidate -> NEVER pre-fills the revoked/suggested target (prevents accidental one-click re-bind, P1-2).
+    expect(deriveInitialSelectedTargetId({
+      ...baseReview,
+      currentBinding: { action: 'revoke', principleId: targetA.principleId, reason: 'Withdrawn.', revision: 2 },
+    })).toBe('');
+
+    // Search reload preserves Owner's manual choice (P2-2 / CR-2) instead of snapping back to suggested target.
+    expect(resolveSelectedTargetAfterSearch(targetB.principleId, baseReview)).toBe(targetB.principleId);
+    expect(resolveSelectedTargetAfterSearch(targetB.principleId, { eligibleTargets: [targetA] })).toBe('');
+
+    // Ambiguous / dangling / unresolved -> NEVER pre-fills.
+    expect(deriveInitialSelectedTargetId({
+      ...baseReview,
+      suggestedTarget: {
+        mode: 'shadow',
+        source: 'source_declared_relation',
+        authorizesGeneration: false,
+        status: 'unresolved',
+        reason: 'ambiguous',
+        nextAction: 'Review manually.',
+        principleId: null,
+        principleText: null,
+        recommendationRef: 'rule-1',
+        targetCandidateId: null,
+        ambiguityWarning: true,
+      },
+    })).toBe('');
+
+    expect(deriveInitialSelectedTargetId({
+      ...baseReview,
+      suggestedTarget: {
+        mode: 'shadow',
+        source: 'source_declared_relation',
+        authorizesGeneration: false,
+        status: 'unresolved',
+        reason: 'target_missing',
+        nextAction: 'Target principle missing from ledger.',
+        principleId: null,
+        principleText: null,
+        recommendationRef: 'rule-1',
+        targetCandidateId: null,
+        ambiguityWarning: true,
+      },
+    })).toBe('');
+
+    // Proposed target not present in current eligibleTargets (e.g. search filter) -> does NOT pre-fill.
+    expect(deriveInitialSelectedTargetId({
+      ...baseReview,
+      eligibleTargets: [targetB],
+    })).toBe('');
+
+    // Already bound -> does NOT pre-fill.
+    expect(deriveInitialSelectedTargetId({
+      ...baseReview,
+      currentBinding: { action: 'bind', principleId: targetA.principleId, reason: 'Bound.', revision: 1 },
+    })).toBe('');
+
+    // Null suggestion -> does NOT pre-fill.
+    expect(deriveInitialSelectedTargetId({ ...baseReview, suggestedTarget: null })).toBe('');
+  });
+
+  it('Step 2 localizes every shadow suggestion label and every ambiguity/unresolved reason code in BOTH zh-CN and en', () => {
+    const zh = parseJsonRecord(readFileSync(join(I18N_ROOT, 'zh-CN.json'), 'utf8'));
+    const en = parseJsonRecord(readFileSync(join(I18N_ROOT, 'en.json'), 'utf8'));
+    const resolve = (root: Record<string, unknown>, key: string): unknown =>
+      key.split('.').reduce<unknown>((acc, part) => (acc && typeof acc === 'object' && Object.hasOwn(acc as Record<string, unknown>, part) ? (acc as Record<string, unknown>)[part] : undefined), root);
+    const keys = [
+      'pages.focus.ruleBinding.suggestedTargetTitle',
+      'pages.focus.ruleBinding.suggestedStatusProposed',
+      'pages.focus.ruleBinding.suggestedStatusUnresolved',
+      'pages.focus.ruleBinding.suggestedTargetReadonlyNote',
+      'pages.focus.ruleBinding.suggestedTargetNotInList',
+      'pages.focus.ruleBinding.suggestedTargetBadge',
+      'pages.focus.ruleBinding.suggestedTargetAmbiguityTitle',
+      'pages.focus.ruleBinding.suggestedTargetUnresolvedTitle',
+      'pages.focus.ruleBinding.suggestedTargetUnresolvedReason',
+      'pages.focus.ruleBinding.suggestionReason.missing',
+      'pages.focus.ruleBinding.suggestionReason.context_receipt_missing',
+      'pages.focus.ruleBinding.suggestionReason.no_supported_target',
+      'pages.focus.ruleBinding.suggestionReason.insufficient_evidence',
+      'pages.focus.ruleBinding.suggestionReason.ledger_unavailable',
+      'pages.focus.ruleBinding.suggestionReason.ledger_corrupt',
+      'pages.focus.ruleBinding.suggestionReason.identity_source_unavailable',
+      ...[...SHADOW_AMBIGUITY_OR_DANGLING_REASONS].map(reason => `pages.focus.ruleBinding.suggestionReason.${reason}`),
+    ];
+    for (const key of keys) {
+      expect(resolve(zh, key), `zh missing ${key}`).toBeTypeOf('string');
+      expect(resolve(en, key), `en missing ${key}`).toBeTypeOf('string');
+    }
   });
 });

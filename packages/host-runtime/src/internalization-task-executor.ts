@@ -58,7 +58,9 @@ import {
   type EvaluatorRunnerResult,
   type EvaluatorRunnerOptions,
   type RolloutReviewerRunnerResult,
+  type SourceMaterialAuthorizationPort,
 } from '@principles/core/runtime';
+import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
 /**
  * Runner 遥测窄端口 — 与 core `PeerRunnerTelemetryEmitter` 结构等价
@@ -81,6 +83,11 @@ export interface SelectedInternalizationTaskBaseDeps {
   readonly artifactStore: PIArtifactStore;
   /** Workspace 根 — ledgerIdentity 装配的唯一事实来源。 */
   readonly workspaceDir: string;
+  /**
+   * Step 3 (Exp-2): optional model-boundary source-material authorization port.
+   * Defaults to the live consent-ledger port for `workspaceDir`.
+   */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 /** Runner 构造/执行选项 — 原样转发 (各入口既有语义保持)。 */
@@ -193,15 +200,17 @@ export async function executeSelectedInternalizationTask(
   // Scribe 另需 listForCandidate (chain stamping)；Artificer 只读解析。
   // 一次装配、按 kind 结构化满足各自 deps 形状。
   const ledgerIdentity = buildWorkspaceLedgerIdentity(workspaceDir, stateManager);
+  const sourceMaterialAuthorization = input.sourceMaterialAuthorization
+    ?? createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   switch (input.taskKind) {
     case 'dreamer':
       return new DreamerRunner(
-        { stateManager, runtimeAdapter, eventEmitter, artifactStore, validator: new DefaultDreamerValidator() },
+        { stateManager, runtimeAdapter, eventEmitter, artifactStore, validator: new DefaultDreamerValidator(), sourceMaterialAuthorization },
         runnerOptions,
       ).run(taskId);
     case 'philosopher':
       return new PhilosopherRunner(
-        { stateManager, runtimeAdapter, eventEmitter, artifactStore, validator: new DefaultPhilosopherValidator() },
+        { stateManager, runtimeAdapter, eventEmitter, artifactStore, validator: new DefaultPhilosopherValidator(), sourceMaterialAuthorization },
         runnerOptions,
       ).run(taskId);
     case 'scribe':
@@ -212,6 +221,7 @@ export async function executeSelectedInternalizationTask(
           // I2 — CHAIN STAMPING (Owner review of PR #1856, P1): 完整三元身份
           // (resolveForCandidate / isAvailable / listForCandidate)。
           ledgerIdentity,
+          sourceMaterialAuthorization,
         },
         runnerOptions,
       ).run(taskId);

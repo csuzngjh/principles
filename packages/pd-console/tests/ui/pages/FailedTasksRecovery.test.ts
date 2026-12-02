@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getNestedRecord, parseJsonRecord } from '../i18n-test-helper.js';
+import { readValidatorsSource } from '../validators-source-helper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // __dirname = packages/pd-console/tests/ui/pages
@@ -34,7 +35,7 @@ const pageSource = readFileSync(
   'utf8',
 );
 const apiSource = readFileSync(join(SRC_ROOT, 'ui', 'api.ts'), 'utf8');
-const validatorsSource = readFileSync(join(SRC_ROOT, 'ui', 'utils', 'validators.ts'), 'utf8');
+const validatorsSource = readValidatorsSource(join(SRC_ROOT, 'ui'));
 const focusSource = readFileSync(join(SRC_ROOT, 'ui', 'pages', 'focus', 'FocusPage.tsx'), 'utf8');
 const serverIndexSource = readFileSync(join(SRC_ROOT, 'server', 'index.ts'), 'utf8');
 const enJson = parseJsonRecord(

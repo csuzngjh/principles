@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readValidatorsSource } from './validators-source-helper.js';
 
 const PKG_ROOT = path.resolve(__dirname, "..", "..");
 const UI_SRC = path.join(PKG_ROOT, "src", "ui");
@@ -30,7 +31,7 @@ beforeAll(() => {
   );
   approvalReaderSrc = fs.readFileSync(path.join(UI_SRC, "pages", "focus", "ApprovalSubjectReading.tsx"), "utf-8");
   apiSrc = fs.readFileSync(path.join(UI_SRC, "api.ts"), "utf-8");
-  validatorsSrc = fs.readFileSync(path.join(UI_SRC, "utils", "validators.ts"), "utf-8");
+  validatorsSrc = readValidatorsSource(UI_SRC);
   enJson = JSON.parse(
     fs.readFileSync(path.join(UI_SRC, "i18n", "en.json"), "utf-8"),
   );

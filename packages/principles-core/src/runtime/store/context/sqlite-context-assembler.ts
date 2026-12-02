@@ -43,6 +43,12 @@ import {
   type SourceMaterialAuthorizationPort,
   type SourceMaterialHostKind,
 } from '../../source-material-authorization.js';
+import {
+  classifyEvidenceVisibility,
+  parseIsoTimestampMs,
+  resolveDecisionBoundaryAt,
+  type EvidenceSourceKind,
+} from '../../internalization/formation-context.js';
 
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
 
@@ -291,6 +297,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // (e.g. a diagnostic task's own empty system/assistant stubs) must not
     // starve the diagnosis of the session's original turns.
     const historyHasUsableText = conversationEntries.some((entry) => typeof entry.text === 'string' && entry.text.trim().length > 0);
+    let usedTrajectoryFallback = false;
     if (!usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
@@ -303,6 +310,7 @@ export class SqliteContextAssembler implements ContextAssembler {
           );
         }
         conversationEntries = trajectoryEntries;
+        usedTrajectoryFallback = true;
         // Remove the "No conversation history" note since we now have entries
         const noHistIdx = ambiguityNotes.findIndex((n) => n.includes('No conversation history'));
         if (noHistIdx !== -1) {
@@ -310,10 +318,6 @@ export class SqliteContextAssembler implements ContextAssembler {
         }
       }
     }
-
-    // Compute contextHash after trajectory fallback so it reflects final conversationWindow
-    const serialized = JSON.stringify(conversationEntries);
-    const contextHash = createHash('sha256').update(serialized).digest('hex');
 
     // PRI-255: For CLI-only pain, add explicit degradation note about missing trace
     // and SKIP source trace lookup entirely — no-host-trace pain must not attempt
@@ -359,6 +363,72 @@ export class SqliteContextAssembler implements ContextAssembler {
         }
       }
     }
+
+    // SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2):
+    // Deterministically establish `decisionBoundaryAt` (reviewed tool call or
+    // host assistant response timestamp) and tag evidence / conversation entries
+    // by `capturedAt <= decisionBoundaryAt` + event source kind. Never LLM-set.
+    // CR-10: do not let empty-text diagnostician run stubs set the host
+    // decision boundary; when the window came from run-history AND a real
+    // source `fullTrace` is present, prefer `fullTrace.timeline` over run-history.
+    const hostBoundaryWindow = usedPromotedWindow || usedTrajectoryFallback
+      ? conversationEntries
+      : (fullTrace === null && historyHasUsableText
+          ? conversationEntries.filter((entry) =>
+              (typeof entry.text === 'string' && entry.text.trim().length > 0)
+              || (entry.role === 'tool' && (entry.toolName !== undefined || entry.toolResultSummary !== undefined)),
+            )
+          : undefined);
+    const decisionBoundaryAt = resolveDecisionBoundaryAt({
+      persistedDecisionBoundaryAt: dt.decisionBoundaryAt,
+      conversationWindow: hostBoundaryWindow,
+      fullTraceTimeline: fullTrace?.timeline
+        .filter((entry): entry is typeof entry & { at: string } => typeof entry.at === 'string' && entry.at.length > 0)
+        .map((entry) => ({ ts: entry.at, kind: entry.kind })),
+      correctionOccurredAt: diagnosisTarget.correctionEvidence?.occurredAt,
+      correctionText: diagnosisTarget.correctionEvidence?.text,
+    });
+    if (decisionBoundaryAt !== undefined) {
+      diagnosisTarget.decisionBoundaryAt = decisionBoundaryAt;
+    }
+    if (diagnosisTarget.correctionEvidence !== undefined) {
+      diagnosisTarget.correctionEvidence = {
+        ...diagnosisTarget.correctionEvidence,
+        visibility: 'post_hoc_owner_clarification',
+      };
+    }
+    if (Array.isArray(diagnosisTarget.evidence)) {
+      diagnosisTarget.evidence = diagnosisTarget.evidence.map((entry) => {
+        const visibility = classifyEvidenceVisibility({
+          sourceRef: entry.sourceRef,
+          sourceKind: 'evidence',
+          capturedAt: entry.capturedAt,
+          decisionBoundaryAt,
+        });
+        return visibility !== undefined ? { ...entry, visibility } : entry;
+      });
+    }
+    if (decisionBoundaryAt !== undefined && conversationEntries.length > 0) {
+      conversationEntries = conversationEntries.map((entry) => {
+        const sourceKind: EvidenceSourceKind =
+          entry.role === 'user' ? 'user_turn'
+            : entry.role === 'assistant' ? 'assistant_turn'
+              : entry.role === 'tool' ? 'tool_call'
+                : 'system';
+        const visibility = classifyEvidenceVisibility({
+          sourceRef: `${sourceKind}:${entry.ts}`,
+          sourceKind,
+          capturedAt: entry.ts,
+          decisionBoundaryAt,
+        });
+        return visibility !== undefined ? { ...entry, visibility } : entry;
+      });
+    }
+
+    // Compute contextHash after trajectory fallback and visibility tagging so it
+    // reflects the final serialized conversationWindow (CR-11).
+    const serialized = JSON.stringify(conversationEntries);
+    const contextHash = createHash('sha256').update(serialized).digest('hex');
 
     // PRI-1283 R2: sourceRefs mirror the (already filtered) diagnosisTarget
     // evidence — a revoked source's ref must not survive as a payload ref.
@@ -597,10 +667,15 @@ export class SqliteContextAssembler implements ContextAssembler {
         typeof (e as Record<string, unknown>).sourceRef === 'string' &&
         typeof (e as Record<string, unknown>).note === 'string'
       )
-      .map((e) => ({
-        sourceRef: e.sourceRef,
-        note: e.note.slice(0, MAX_EVIDENCE_NOTE_CHARS),
-      }))
+      .map((e) => {
+        const rawCapturedAt: unknown = Object.hasOwn(e, 'capturedAt') ? Reflect.get(e, 'capturedAt') : undefined;
+        const capturedAt = parseIsoTimestampMs(rawCapturedAt) !== null ? String(rawCapturedAt).trim() : undefined;
+        return {
+          sourceRef: e.sourceRef,
+          note: e.note.slice(0, MAX_EVIDENCE_NOTE_CHARS),
+          ...(capturedAt !== undefined ? { capturedAt } : {}),
+        };
+      })
       .slice(0, MAX_EVIDENCE_ENTRIES);
   }
 
@@ -707,6 +782,15 @@ export class SqliteContextAssembler implements ContextAssembler {
             hostKind: resolveDiagnosticianHostKind(SqliteContextAssembler.extractStringField(parsed, 'hostKind')),
             provenanceReason: SqliteContextAssembler.extractStringField(parsed, 'provenanceReason'),
             evidence: SqliteContextAssembler.extractEvidence(parsed),
+            decisionBoundaryAt: (() => {
+              const raw = SqliteContextAssembler.extractStringField(parsed, 'decisionBoundaryAt');
+              if (raw === undefined) return undefined;
+              if (parseIsoTimestampMs(raw) !== null) return raw.trim();
+              ambiguityNotes.push(
+                `diagnosticJson for task ${task.taskId} carries an unreadable decisionBoundaryAt; ignored`,
+              );
+              return undefined;
+            })(),
             correctionEvidence: SqliteContextAssembler.extractCorrectionEvidence(parsed),
           };
         } else {
@@ -736,6 +820,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       hostKind: extra.hostKind,
       provenanceReason: extra.provenanceReason,
       evidence: extra.evidence,
+      decisionBoundaryAt: extra.decisionBoundaryAt,
       correctionEvidence: extra.correctionEvidence,
       submissionTurnId: extra.submissionTurnId,
       targetTurnId: extra.targetTurnId,

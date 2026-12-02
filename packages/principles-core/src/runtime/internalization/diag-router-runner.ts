@@ -63,6 +63,7 @@ import {
   type SourceMaterialAuthorizationPort,
 } from '../source-material-authorization.js';
 import { assertArtifactEvidenceAuthorized } from './source-authorization-boundary.js';
+import { isValidDeterministicEvidenceVisibilityRecord } from './formation-context.js';
 import type {
   PeerRunnerOptions,
   PeerRunnerDeps,
@@ -635,9 +636,19 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
         `Stage A artifact for DiagRouter task ${taskId} carries a malformed intentSnapshot — the strategic basis cannot be passed through.`,
       );
     }
+    // Step 3 (Exp-2): additive passthrough of Stage A's SERVER-authored
+    // deterministic evidence visibility map (never LLM-authored).
+    const stageAEvidenceVisibility = context.rootCauseOutput.evidenceVisibility;
+    if (stageAEvidenceVisibility !== undefined && !isValidDeterministicEvidenceVisibilityRecord(stageAEvidenceVisibility)) {
+      throw new PDRuntimeError(
+        'input_invalid',
+        `Stage A artifact for DiagRouter task ${taskId} carries a malformed evidenceVisibility record — deterministic visibility cannot be passed through.`,
+      );
+    }
     const routerContentJson = JSON.stringify({
       ...output,
       ...(stageAIntentSnapshot !== undefined ? { intentSnapshot: stageAIntentSnapshot } : {}),
+      ...(stageAEvidenceVisibility !== undefined ? { evidenceVisibility: stageAEvidenceVisibility } : {}),
       trustedContextReceipt: {
         schemaVersion: 'router-context-v2',
         taskId,

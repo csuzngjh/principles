@@ -85,7 +85,10 @@ import type {
 } from '@principles/core/runtime';
 import * as path from 'node:path';
 import { loadPdConfig } from './pd-config-loader.js';
-import { createEvaluatorRuntimeContext } from '@principles/host-runtime';
+import {
+  createConsentLedgerSourceMaterialAuthorization,
+  createEvaluatorRuntimeContext,
+} from '@principles/host-runtime';
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after main, matching codebase convention */
 import { compileDemoRule } from './demo-rule-compiler.js';
 
@@ -336,13 +339,14 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
     stages.push({ name: 'pain_lookup', status: 'succeeded', taskId: dreamerSeedTaskId });
     onProgress('pain_lookup', 'succeeded', `dreamerTaskId=${dreamerSeedTaskId}`);
 
+    const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(opts.workspaceDir);
     // ── Stage: dreamer ──
     onProgress('dreamer', 'start');
     if (dreamerLookup.taskStatus === 'succeeded') {
       stages.push({ name: 'dreamer', taskId: dreamerSeedTaskId, status: 'succeeded' });
     } else {
       const dreamerRunner = new DreamerRunner(
-        { stateManager, runtimeAdapter: agentAdapters.dreamer, eventEmitter, validator: new DefaultDreamerValidator(), artifactStore },
+        { stateManager, runtimeAdapter: agentAdapters.dreamer, eventEmitter, validator: new DefaultDreamerValidator(), artifactStore, sourceMaterialAuthorization },
         runnerOptsFor(agentAdapters.dreamer),
       );
       const dreamerResult = await runStage(dreamerRunner, dreamerSeedTaskId, { maxStageRetries, pollIntervalMs });
@@ -388,7 +392,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
       stages.push({ name: 'philosopher', taskId: philosopherTaskId, status: 'succeeded', reason: 'successor_reused_succeeded: persisted result reused, not re-executed' });
     } else {
       const philosopherRunner = new PhilosopherRunner(
-        { stateManager, runtimeAdapter: agentAdapters.philosopher, eventEmitter, validator: new DefaultPhilosopherValidator(), artifactStore },
+        { stateManager, runtimeAdapter: agentAdapters.philosopher, eventEmitter, validator: new DefaultPhilosopherValidator(), artifactStore, sourceMaterialAuthorization },
         runnerOptsFor(agentAdapters.philosopher),
       );
       const philosopherResult = await runStage(philosopherRunner, philosopherTaskId, { maxStageRetries, pollIntervalMs });
@@ -434,6 +438,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
       const scribeRunner = new ScribeRunner(
         {
           stateManager, runtimeAdapter: agentAdapters.scribe, eventEmitter, validator: new DefaultScribeValidator({ requireRuleCodeContracts: true }), artifactStore,
+          sourceMaterialAuthorization,
           // I2 — CHAIN STAMPING: stamp the ledger principle UUID at write time
           // so the artifact reaches the dispatcher gate with a resolvable
           // identity. backfillScribeIdentity below stays authoritative for the

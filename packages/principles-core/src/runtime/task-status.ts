@@ -121,7 +121,10 @@ export const DiagnosticianTaskRecordSchema = Type.Intersect([
     evidence: Type.Optional(Type.Array(Type.Object({
       sourceRef: Type.String({ minLength: 1 }),
       note: Type.String({ minLength: 1, maxLength: 200 }),
+      capturedAt: Type.Optional(Type.String({ minLength: 1 })),
     }))),
+    /** Real timestamp of the reviewed tool call or host response (Step 3 deterministic visibility boundary). */
+    decisionBoundaryAt: Type.Optional(Type.String({ minLength: 1 })),
     // PRI-844: the Owner's verbatim correction, when the persisted
     // diagnosticJson carries one. Optional — legacy rows predate the field.
     correctionEvidence: Type.Optional(PainCorrectionEvidenceSchema),

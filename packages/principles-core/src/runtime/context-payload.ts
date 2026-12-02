@@ -51,6 +51,11 @@ export const HistoryQueryEntrySchema = Type.Object({
   toolName: Type.Optional(Type.String()),
   toolResultSummary: Type.Optional(Type.String()),
   eventType: Type.Optional(Type.String()),
+  /** Deterministically computed from ts <= decisionBoundaryAt and event source kind; never LLM-assigned. */
+  visibility: Type.Optional(Type.Union([
+    Type.Literal('visible_at_decision_time'),
+    Type.Literal('post_hoc_owner_clarification'),
+  ])),
 });
 
 export type HistoryQueryEntry = Static<typeof HistoryQueryEntrySchema>;
@@ -114,6 +119,13 @@ export interface TraceUnavailableDetail {
 export const PainEvidenceEntrySchema = Type.Object({
   sourceRef: Type.String({ minLength: 1 }),
   note: Type.String({ minLength: 1, maxLength: 200 }),
+  /** ISO-8601 capture timestamp of this evidence item when recorded at collection time. */
+  capturedAt: Type.Optional(Type.String({ minLength: 1 })),
+  /** Deterministically computed from capturedAt <= decisionBoundaryAt and source kind; never LLM-assigned. */
+  visibility: Type.Optional(Type.Union([
+    Type.Literal('visible_at_decision_time'),
+    Type.Literal('post_hoc_owner_clarification'),
+  ])),
 });
 
 export type PainEvidenceEntry = Static<typeof PainEvidenceEntrySchema>;
@@ -170,6 +182,8 @@ export const PainCorrectionEvidenceSchema = Type.Object({
     kind: Type.Literal('owner_verbatim_turn_match'),
     statementFingerprint: Type.String({ minLength: 1 }),
   })),
+  /** Deterministically stamped by the collection layer: Owner corrections are always post-hoc clarifications. */
+  visibility: Type.Optional(Type.Literal('post_hoc_owner_clarification')),
 });
 
 export type PainCorrectionEvidence = Static<typeof PainCorrectionEvidenceSchema>;
@@ -264,6 +278,13 @@ export const DiagnosisTargetSchema = Type.Object({
     nextAction: Type.String(),
   })),
   evidence: Type.Optional(Type.Array(PainEvidenceEntrySchema)),
+  /**
+   * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3: deterministic timestamp of
+   * the reviewed tool call or host assistant response. Evidence captured at or
+   * before this boundary is `visible_at_decision_time`; Owner clarifications
+   * and later messages are `post_hoc_owner_clarification`.
+   */
+  decisionBoundaryAt: Type.Optional(Type.String({ minLength: 1 })),
   /**
    * PRI-844: the Owner's verbatim correction, when this pain's context
    * contains one. Absent = no correction evidence available — the prompt
