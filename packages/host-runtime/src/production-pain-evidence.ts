@@ -506,9 +506,10 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // NOT this delivery's duplicate, so both hosts keep independent
         // records instead of the second being swallowed.
         if (event.context.toolCallId !== undefined) {
-          const existing = (options.hostKind !== undefined
+          const existingRow: unknown = options.hostKind !== undefined
             ? db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ?').get(event.context.sessionId, event.context.toolCallId, options.hostKind)
-            : db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId)) as Record<string, unknown> | undefined;
+            : db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId);
+          const existing = isRecord(existingRow) ? existingRow : undefined;
           if (existing !== undefined) {
             duplicate = true;
             // Same physical host-call identity is idempotent only when the
