@@ -1,5 +1,15 @@
 # @principles/host-runtime
 
+## 4.9.4
+
+### Patch Changes
+
+- 49ca316: Propagate the Clean-Slate Phase 3A retirement semantics through host installers, runtime workers, health commands, and successor enqueueing.
+- Updated dependencies [49ca316]
+- Updated dependencies [49ca316]
+- Updated dependencies [dd3e3cd]
+  - @principles/core@8.6.0
+
 ## 4.9.3
 
 ### Patch Changes

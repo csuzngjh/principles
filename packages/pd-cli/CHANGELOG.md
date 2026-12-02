@@ -1,5 +1,20 @@
 # @principles/pd-cli
 
+## 2.14.4
+
+### Patch Changes
+
+- 49ca316: Propagate the Clean-Slate Phase 3A retirement semantics through host installers, runtime workers, health commands, and successor enqueueing.
+- Updated dependencies [49ca316]
+- Updated dependencies [49ca316]
+- Updated dependencies [49ca316]
+- Updated dependencies [1830115]
+- Updated dependencies [dd3e3cd]
+  - @principles/core@8.6.0
+  - @principles/host-runtime@4.9.4
+  - @principles/codex-adapter@0.16.1
+  - @principles/workbuddy-adapter@0.10.1
+
 ## 2.14.3
 
 ### Patch Changes
