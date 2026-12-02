@@ -88,3 +88,63 @@ export function assertArtifactEvidenceAuthorized(input: {
     );
   }
 }
+
+function appendUniqueRef(target: string[], seen: Set<string>, value: unknown): void {
+  if (typeof value !== 'string') return;
+  const trimmed = value.trim();
+  if (trimmed === '' || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  target.push(trimmed);
+}
+
+/**
+ * SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 3 (Exp-2): extract all
+ * evidence sourceRefs embedded in untrusted upstream diagnosis / dreamer /
+ * formation payloads so Dreamer, Philosopher, and Scribe invoke the exact same
+ * `assertArtifactEvidenceAuthorized` gate before calling any LLM (rc-1/rc-2).
+ */
+export function collectArtifactEvidenceSourceRefs(input: {
+  readonly diagnosisContent?: unknown;
+  readonly dreamerContent?: unknown;
+  readonly extraRefs?: readonly string[];
+}): string[] {
+  const refs: string[] = [];
+  const seen = new Set<string>();
+
+  if (input.diagnosisContent !== null && typeof input.diagnosisContent === 'object' && !Array.isArray(input.diagnosisContent)) {
+    if (Object.hasOwn(input.diagnosisContent, 'evidence')) {
+      const evidence: unknown = Reflect.get(input.diagnosisContent, 'evidence');
+      if (Array.isArray(evidence)) {
+        for (const entry of evidence) {
+          if (entry !== null && typeof entry === 'object' && !Array.isArray(entry) && Object.hasOwn(entry, 'sourceRef')) {
+            appendUniqueRef(refs, seen, Reflect.get(entry, 'sourceRef'));
+          }
+        }
+      }
+    }
+    if (Object.hasOwn(input.diagnosisContent, 'trustedContextReceipt')) {
+      const receipt: unknown = Reflect.get(input.diagnosisContent, 'trustedContextReceipt');
+      if (receipt !== null && typeof receipt === 'object' && !Array.isArray(receipt) && Object.hasOwn(receipt, 'evidenceRefs')) {
+        const receiptRefs: unknown = Reflect.get(receipt, 'evidenceRefs');
+        if (Array.isArray(receiptRefs)) {
+          for (const ref of receiptRefs) appendUniqueRef(refs, seen, ref);
+        }
+      }
+    }
+  }
+
+  if (input.dreamerContent !== null && typeof input.dreamerContent === 'object' && !Array.isArray(input.dreamerContent)) {
+    if (Object.hasOwn(input.dreamerContent, 'contextRefs')) {
+      const contextRefs: unknown = Reflect.get(input.dreamerContent, 'contextRefs');
+      if (Array.isArray(contextRefs)) {
+        for (const ref of contextRefs) appendUniqueRef(refs, seen, ref);
+      }
+    }
+  }
+
+  for (const ref of input.extraRefs ?? []) {
+    appendUniqueRef(refs, seen, ref);
+  }
+
+  return refs;
+}

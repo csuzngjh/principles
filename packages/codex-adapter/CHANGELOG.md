@@ -1,5 +1,18 @@
 # @principles/codex-adapter
 
+## 0.16.1
+
+### Patch Changes
+
+- 49ca316: Propagate the Clean-Slate Phase 3A retirement semantics through host installers, runtime workers, health commands, and successor enqueueing.
+- 1830115: Close the Codex worker's remaining implicit state.db bootstrap path so missing runtime databases fail closed with explicit initialization guidance.
+- Updated dependencies [49ca316]
+- Updated dependencies [49ca316]
+- Updated dependencies [49ca316]
+- Updated dependencies [dd3e3cd]
+  - @principles/core@8.6.0
+  - @principles/host-runtime@4.9.4
+
 ## 0.16.0
 
 ### Minor Changes
