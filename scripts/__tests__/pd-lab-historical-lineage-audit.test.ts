@@ -167,19 +167,19 @@ function writeFormalManifests(root: string, snapshot: string, opts: SnapshotOpti
 
 function rebindSnapshotDbDigests(root: string, snapshot: string) {
   const manifestPath = path.join(snapshot, 'snapshot-manifest.json');
-  if (existsSync(manifestPath)) {
+  try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     manifest.components.stateDb.sha256 = sha256(readFileSync(path.join(snapshot, 'state.db')));
     manifest.components.trajectoryDb.sha256 = sha256(readFileSync(path.join(snapshot, 'trajectory.db')));
     writeFileSync(manifestPath, JSON.stringify(manifest));
-  }
+  } catch { /* no formal snapshot manifest in this fixture */ }
   const reportPath = path.join(root, 'snapshot-report.json');
-  if (existsSync(reportPath)) {
+  try {
     const report = JSON.parse(readFileSync(reportPath, 'utf8'));
     if (report.snapshots?.state) report.snapshots.state.sha256 = sha256(readFileSync(path.join(snapshot, 'state.db')));
     if (report.snapshots?.trajectory) report.snapshots.trajectory.sha256 = sha256(readFileSync(path.join(snapshot, 'trajectory.db')));
     writeFileSync(reportPath, JSON.stringify(report));
-  }
+  } catch { /* no formal snapshot report in this fixture */ }
 }
 
 function makeSnapshot(root: string, opts: SnapshotOptions = {}) {
