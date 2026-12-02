@@ -391,4 +391,95 @@ describe('resolveSourceDeclaredRelations (read-only shadow, SPEC v0.6 §6)', () 
       expect(result).not.toHaveProperty('authorizesGeneration');
     }
   });
+
+  // ── Review P0-A + P1-5 regressions: trusted-context gate & recommendation_ref lifecycle ──
+
+  it('rejects a linked canonical_principle NOT exposed in trustedContextReceipt (P0-A)', () => {
+    const unexposedRule: DiagnosticianRecommendationV2 = {
+      kind: 'rule',
+      recommendationRef: 'rule-1',
+      description: 'Block unexposed target',
+      triggerPattern: 'write_file',
+      action: 'block',
+      principleAssociation: {
+        status: 'linked',
+        relation: 'implements',
+        target: { type: 'canonical_principle', principleId: PRINCIPLE_ID },
+        rationale: 'Points to a principle absent from the historical exposure receipt.',
+        evidenceRefs: ['trace:1'],
+      },
+    };
+    const out = makeOutput([unexposedRule]);
+    // Receipt exposes NO canonical principles (empty allowlist).
+    const envelope = makeEnvelope(out, { status: 'available', principles: [] });
+    const result = resolve({
+      envelope,
+      runOutput: out,
+      candidates: [
+        { candidateId: 'cand-rule-1', artifactId: ARTIFACT_ID, recommendationKind: 'rule', sourceRecommendation: unexposedRule },
+      ],
+      resolveCanonicalEligibility: () => ({ eligible: true }),
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      resolutions: [
+        {
+          candidateId: 'cand-rule-1',
+          status: 'unresolved',
+          reason: 'principle_not_in_context',
+          authorizesGeneration: false,
+        },
+      ],
+    });
+  });
+
+  it('rejects a linked rule citing evidenceRefs NOT exposed in trustedContextReceipt (P0-A)', () => {
+    const fabricatedEvidenceRule: DiagnosticianRecommendationV2 = {
+      ...ruleRec,
+      principleAssociation: {
+        status: 'linked',
+        relation: 'implements',
+        target: { type: 'recommendation_ref', recommendationRef: 'principle-1' },
+        rationale: 'Cites unexposed evidence.',
+        evidenceRefs: ['fabricated:999'],
+      },
+    };
+    const out = makeOutput([principleRec, fabricatedEvidenceRule]);
+    const result = resolve({
+      envelope: makeEnvelope(out),
+      runOutput: out,
+      candidates: [
+        { candidateId: 'cand-principle-1', artifactId: ARTIFACT_ID, recommendationKind: 'principle', sourceRecommendation: principleRec },
+        { candidateId: 'cand-rule-1', artifactId: ARTIFACT_ID, recommendationKind: 'rule', sourceRecommendation: fabricatedEvidenceRule },
+      ],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      resolutions: [
+        {
+          candidateId: 'cand-rule-1',
+          status: 'unresolved',
+          reason: 'evidence_not_in_context',
+          authorizesGeneration: false,
+        },
+      ],
+    });
+  });
+
+  it('rejects a recommendation_ref target whose canonical principle is deprecated/ineligible (P1-5)', () => {
+    const result = resolve({
+      resolveCanonicalEligibility: () => ({ eligible: false, reason: 'ineligible' }),
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      resolutions: [
+        {
+          candidateId: 'candidate-1',
+          status: 'unresolved',
+          reason: 'target_ineligible',
+          authorizesGeneration: false,
+        },
+      ],
+    });
+  });
 });

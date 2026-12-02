@@ -55,6 +55,14 @@ import type {
 } from '../runner/peer-runner-types.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { validateCandidateIdentityReceipt } from '../principle-tree/rule-candidate-binding.js';
+import {
+  denyAllSourceMaterialAuthorization,
+  type SourceMaterialAuthorizationPort,
+} from '../source-material-authorization.js';
+import {
+  assertArtifactEvidenceAuthorized,
+  collectArtifactEvidenceSourceRefs,
+} from './source-authorization-boundary.js';
 
 // ── Scribe-specific context ──────────────────────────────────────────────────
 
@@ -96,6 +104,17 @@ interface ScribeContext {
    * IntentContract V2 (the server owns the strategic fields).
    */
   readonly strategicAnchoring: boolean;
+  /**
+   * Step 3 (Exp-2): full unbounded set of upstream evidence sourceRefs for
+   * model-boundary authorization re-verification before calling the LLM.
+   */
+  readonly evidenceSourceRefs: readonly string[];
+  /**
+   * Non-null when an expected upstream diagnosis or dreamer artifact could not
+   * be loaded/parsed to build the full unbounded sourceRef set — invokeRuntime
+   * fails closed instead of running on a truncated/narrowed ref list.
+   */
+  readonly evidenceAuthorizationUnverifiableReason?: string;
 }
 
 /**
@@ -205,6 +224,12 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
     readonly isAvailable: () => boolean;
     readonly listForCandidate: (candidateId: string) => readonly { readonly id: string }[];
   };
+  /**
+   * Step 3 (Exp-2): model-boundary authorization re-verification port
+   * (PRI-1283 R2). Absent defaults to fail-closed `denyAllSourceMaterialAuthorization`
+   * for consent-governed sourceRefs.
+   */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 // ── ScribeRunner ─────────────────────────────────────────────────────────────
@@ -212,6 +237,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
 export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> {
   private readonly validator: ScribeValidator;
   private readonly ledgerIdentity?: ScribeRunnerDeps['ledgerIdentity'];
+  private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: ScribeRunnerDeps, options: ScribeRunnerOptions) {
     super(deps, options, {
@@ -225,6 +251,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     });
     this.validator = deps.validator;
     this.ledgerIdentity = deps.ledgerIdentity;
+    this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   }
 
   /** Identity absence awaits Owner action and consumes no model attempt. */
@@ -369,6 +396,47 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
             : []),
         ];
 
+        // Step 3 (Exp-2): collect full unbounded diagnosis + dreamer evidence
+        // sourceRefs before any budget cap drops entries, so invokeRuntime can
+        // re-verify consent against every sourceRef that contributed. Fail
+        // closed if an expected diagnosis artifact cannot be re-read/parsed.
+        const rawDiagArtifactId = resolvedFormationContext?.provenance.sourceDiagnosisArtifactId ?? null;
+        let parsedRawDiagnosis: unknown;
+        let parsedRawDreamer: unknown;
+        let evidenceAuthorizationUnverifiableReason: string | undefined;
+        if (rawDiagArtifactId !== null) {
+          try {
+            const rawDiag = await this.artifactStore.getArtifactById(rawDiagArtifactId);
+            if (!rawDiag) {
+              evidenceAuthorizationUnverifiableReason = `diagnosis artifact ${rawDiagArtifactId} could not be re-read for authorization verification`;
+            } else {
+              parsedRawDiagnosis = JSON.parse(rawDiag.contentJson);
+            }
+          } catch {
+            evidenceAuthorizationUnverifiableReason = `diagnosis artifact ${rawDiagArtifactId} failed to load or parse for authorization verification`;
+          }
+        }
+        if (evidenceAuthorizationUnverifiableReason === undefined && sourceDreamerArtifactId !== undefined && resolvedFormationContext !== undefined) {
+          try {
+            const rawDreamer = await this.artifactStore.getArtifactById(sourceDreamerArtifactId);
+            if (!rawDreamer) {
+              evidenceAuthorizationUnverifiableReason = `dreamer artifact ${sourceDreamerArtifactId} could not be re-read for authorization verification`;
+            } else {
+              parsedRawDreamer = JSON.parse(rawDreamer.contentJson);
+            }
+          } catch {
+            evidenceAuthorizationUnverifiableReason = `dreamer artifact ${sourceDreamerArtifactId} failed to load or parse for authorization verification`;
+          }
+        }
+        const evidenceSourceRefs = collectArtifactEvidenceSourceRefs({
+          diagnosisContent: parsedRawDiagnosis,
+          dreamerContent: parsedRawDreamer,
+          extraRefs: [
+            ...(resolvedFormationContext?.sourceDiagnosis?.evidence.map((entry) => entry.sourceRef) ?? []),
+            ...(resolvedFormationContext?.dreamerContextRefs ?? []),
+          ],
+        });
+
         // PRI-1047 修复 A: 携带新鲜的上一轮 validator 拒绝（镜像
         // ArtificerRunner 的 priorValidatorErrors 消费模式）。
         const priorValidatorErrors = this.readFreshPriorValidatorErrors(taskId, task);
@@ -381,6 +449,10 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
           philosopherTaskId: depId,
           channel: piTask?.channel ?? null,
           strategicAnchoring: this.isIntentAnchoringEnabled(),
+          evidenceSourceRefs,
+          ...(evidenceAuthorizationUnverifiableReason !== undefined
+            ? { evidenceAuthorizationUnverifiableReason }
+            : {}),
           ...(priorValidatorErrors !== undefined ? { priorValidatorErrors } : {}),
         };
         return this.ledgerIdentity?.resolveForCandidate
@@ -494,6 +566,13 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
   }
 
   async invokeRuntime(taskId: string, context: ScribeContext): Promise<RunHandle> {
+    if (context.evidenceAuthorizationUnverifiableReason !== undefined) {
+      throw new PDRuntimeError(
+        'input_invalid',
+        `source_authorization_unverifiable: ${context.evidenceAuthorizationUnverifiableReason}; Scribe model input for task ${taskId} is blocked.`,
+      );
+    }
+
     const {coreGrounding} = this.resolvedOptions;
 
     let parsedPhilosopherArtifact: unknown;
@@ -532,6 +611,16 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     const finalMessage = revisionFeedback
       ? `${message}\n\n<revision_feedback>\n${revisionFeedback}\n</revision_feedback>${priorErrorsBlock}`
       : `${message}${priorErrorsBlock}`;
+
+    // Step 3 (Exp-2): run the authorization re-verification AFTER the last
+    // await (resolveRevisionFeedback) and immediately before startRun so no
+    // revocation landing during feedback lookup can slip into the LLM request.
+    assertArtifactEvidenceAuthorized({
+      stage: 'scribe',
+      taskId,
+      evidenceSourceRefs: context.evidenceSourceRefs,
+      port: this.sourceMaterialAuthorization,
+    });
 
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },

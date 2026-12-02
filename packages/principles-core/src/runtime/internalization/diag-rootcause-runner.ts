@@ -29,6 +29,14 @@ import {
   type SourceMaterialAuthorizationPort,
 } from '../source-material-authorization.js';
 import { assertPayloadSourceAuthorization } from './source-authorization-boundary.js';
+import {
+  classifyEvidenceVisibility,
+  extractIsoTimestampFromSourceRef,
+  parseIsoTimestampMs,
+  type DeterministicEvidenceVisibilityEntry,
+  type DeterministicEvidenceVisibilityRecord,
+  type EvidenceSourceKind,
+} from './formation-context.js';
 import type { ContextAssembler } from '../store/context/context-assembler.js';
 import type { TaskRecord } from '../task-status.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
@@ -605,7 +613,12 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         // SPEC v1.2 §6.3: `intentSnapshot` is a SERVER-authored sibling key of
         // the model output — the model schema has no such field, so it can
         // neither produce nor overwrite it.
-        contentJson: JSON.stringify(this.composeArtifactContent(taskId, output, context.intentSnapshot)),
+        contentJson: JSON.stringify(this.composeArtifactContent({
+          taskId,
+          output,
+          snapshot: context.intentSnapshot,
+          painPayload: context.painPayload,
+        })),
         createdAt: now,
         updatedAt: now,
       });
@@ -672,11 +685,124 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
    * (flag off, template-only, or no snapshot). A model cannot anchor itself.
    */
    
-  private composeArtifactContent(
-    taskId: string,
+  /**
+   * Step 3 (Exp-2): server-computed deterministic evidence visibility map.
+   * Built strictly from the assembled context payload (`decisionBoundaryAt`,
+   * `capturedAt`, event source kind) — NEVER from LLM output claims.
+   */
+  private static buildServerEvidenceVisibility(
     output: DiagRootCauseOutputV1,
-    snapshot: IntentSnapshot | undefined,
-  ): Record<string, unknown> {
+    painPayload: DiagnosticianContextPayload,
+  ): DeterministicEvidenceVisibilityRecord | undefined {
+    const target = painPayload?.diagnosisTarget;
+    const decisionBoundaryAt = parseIsoTimestampMs(target?.decisionBoundaryAt) !== null
+      ? target?.decisionBoundaryAt?.trim()
+      : undefined;
+    const bySourceRef: Record<string, DeterministicEvidenceVisibilityEntry> = Object.create(null) as Record<
+      string,
+      DeterministicEvidenceVisibilityEntry
+    >;
+
+    if (target?.correctionEvidence !== undefined) {
+      const occurredAt = parseIsoTimestampMs(target.correctionEvidence.occurredAt) !== null
+        ? target.correctionEvidence.occurredAt?.trim()
+        : undefined;
+      bySourceRef.owner_correction = {
+        visibility: 'post_hoc_owner_clarification',
+        ...(occurredAt !== undefined ? { capturedAt: occurredAt } : {}),
+        sourceKind: 'owner_correction',
+      };
+    }
+
+    // Index conversationWindow turns using the exact evidence-ref-binding.ts
+    // citation conventions plus `<sourceKind>:<ts>` so Stage A citations (including
+    // non-Z timezone offsets) are deterministically anchored server-side.
+    for (const turn of painPayload?.conversationWindow ?? []) {
+      const turnTs = parseIsoTimestampMs(turn.ts) !== null ? turn.ts.trim() : undefined;
+      if (turnTs === undefined) continue;
+      const sourceKind: EvidenceSourceKind =
+        turn.role === 'user' ? 'user_turn'
+          : turn.role === 'assistant' ? 'assistant_turn'
+            : turn.role === 'tool' ? 'tool_call'
+              : 'system';
+      const bindingRef =
+        turn.role === 'user' ? `owner_message:${turnTs}`
+          : turn.role === 'assistant' ? `agent_turn:${turnTs}`
+            : turn.role === 'tool' ? `tool_call:${turnTs}`
+              : `system_event:${turnTs}`;
+      const visibility = classifyEvidenceVisibility({
+        sourceRef: bindingRef,
+        sourceKind,
+        capturedAt: turnTs,
+        decisionBoundaryAt,
+      });
+      if (visibility === undefined) continue;
+      const recordEntry: DeterministicEvidenceVisibilityEntry = {
+        visibility,
+        capturedAt: turnTs,
+        sourceKind,
+      };
+      if (!Object.hasOwn(bySourceRef, bindingRef)) bySourceRef[bindingRef] = recordEntry;
+      const altRef = `${sourceKind}:${turnTs}`;
+      if (!Object.hasOwn(bySourceRef, altRef)) bySourceRef[altRef] = recordEntry;
+    }
+
+    for (const entry of target?.evidence ?? []) {
+      if (Object.hasOwn(bySourceRef, entry.sourceRef)) continue;
+      const capturedAt = parseIsoTimestampMs(entry.capturedAt) !== null ? entry.capturedAt?.trim() : undefined;
+      const visibility = classifyEvidenceVisibility({
+        sourceRef: entry.sourceRef,
+        sourceKind: 'evidence',
+        capturedAt,
+        decisionBoundaryAt,
+      });
+      if (visibility !== undefined) {
+        bySourceRef[entry.sourceRef] = {
+          visibility,
+          ...(capturedAt !== undefined ? { capturedAt } : {}),
+          sourceKind: 'evidence',
+        };
+      }
+    }
+
+    for (const entry of Array.isArray(output.evidence) ? output.evidence : []) {
+      if (Object.hasOwn(bySourceRef, entry.sourceRef)) continue;
+      const embeddedCapturedAt = extractIsoTimestampFromSourceRef(entry.sourceRef);
+      const visibility = classifyEvidenceVisibility({
+        sourceRef: entry.sourceRef,
+        capturedAt: embeddedCapturedAt,
+        decisionBoundaryAt,
+      });
+      if (visibility !== undefined) {
+        bySourceRef[entry.sourceRef] = {
+          visibility,
+          ...(embeddedCapturedAt !== undefined ? { capturedAt: embeddedCapturedAt } : {}),
+        };
+      }
+    }
+
+    if (decisionBoundaryAt === undefined && Object.keys(bySourceRef).length === 0) {
+      return undefined;
+    }
+    return {
+      ...(decisionBoundaryAt !== undefined ? { decisionBoundaryAt } : {}),
+      bySourceRef: { ...bySourceRef },
+    };
+  }
+
+  private composeArtifactContent(params: {
+    readonly taskId: string;
+    readonly output: DiagRootCauseOutputV1;
+    readonly snapshot: IntentSnapshot | undefined;
+    readonly painPayload: DiagnosticianContextPayload;
+  }): Record<string, unknown> {
+    const { taskId, output, snapshot, painPayload } = params;
+    const serverEvidenceVisibility = DiagRootCauseRunner.buildServerEvidenceVisibility(output, painPayload);
+    // P0 anti-spoofing: project model evidence entries strictly to `{ sourceRef, note }`
+    // so LLM-authored `capturedAt` / `visibility` fields never survive into artifacts.
+    const sanitizedEvidence = Array.isArray(output.evidence)
+      ? output.evidence.map((entry) => ({ sourceRef: entry.sourceRef, note: entry.note }))
+      : output.evidence;
     if (!snapshot) {
       // REVIEW FIX (PR #2652 P0-5) + P0-2: `intentSnapshot` AND `intentTension`
       // are server-authored. The output schema is permissive about extra keys,
@@ -684,9 +810,14 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       // persisted as if the server had captured it. Dropping the tension is
       // what makes downstream relevance deterministically `not_configured`
       // instead of a fabricated `confirmed` conflict.
-      const content: Record<string, unknown> = { ...output };
+      const content: Record<string, unknown> = { ...output, evidence: sanitizedEvidence };
       delete content.intentSnapshot;
       delete content.intentTension;
+      delete content.evidenceVisibility;
+      delete content.decisionBoundaryAt;
+      if (serverEvidenceVisibility !== undefined) {
+        content.evidenceVisibility = serverEvidenceVisibility;
+      }
       return content;
     }
 
@@ -744,8 +875,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         ? { ...output.intentTension, relatedIntentFields: accepted, intentDocHash: snapshot.contentHash }
         : undefined;
 
-    return {
+    const result: Record<string, unknown> = {
       ...output,
+      evidence: sanitizedEvidence,
       ...(intentTension !== undefined ? { intentTension } : { intentTension: undefined }),
       // A declaration whose references were ALL rejected must stay explicitly
       // empty — falling back to the full capture would re-admit the very
@@ -754,6 +886,12 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         ? emptyIntentSnapshotSections(snapshot)
         : filterIntentSnapshotSections(snapshot, accepted),
     };
+    delete result.evidenceVisibility;
+    delete result.decisionBoundaryAt;
+    if (serverEvidenceVisibility !== undefined) {
+      result.evidenceVisibility = serverEvidenceVisibility;
+    }
+    return result;
   }
 
   /**

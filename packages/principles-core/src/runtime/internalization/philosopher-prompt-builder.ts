@@ -26,6 +26,10 @@ import { buildCoreAxiomBlock } from '../core-principles/core-axiom-block.js';
 import type { CoreAxiomBlockOptions } from '../core-principles/core-axiom-block.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
+import {
+  TEMPORAL_EVIDENCE_VISIBILITY_BLOCK,
+  type FormationEvidenceTimeline,
+} from './formation-context.js';
 
 interface PhilosopherPromptBuilderInput {
   taskId: string;
@@ -38,6 +42,8 @@ interface PhilosopherPromptBuilderInput {
    * (the degradation is emitted by the runner as an event).
    */
   diagnosisArtifact?: unknown;
+  /** Step 3 (Exp-2): deterministically separated decision-time vs post-hoc evidence. */
+  evidenceTimeline?: FormationEvidenceTimeline;
   /** Inject core axiom grounding section (default: false). */
   coreGrounding?: boolean;
   /** Output language for bilingual principle statements. */
@@ -51,6 +57,8 @@ export interface PhilosopherPromptInput {
   sourceDreamerArtifactId: string;
   /** SIA v1.2: only included when the diagnosis actually resolved. */
   diagnosisArtifact?: unknown;
+  /** Step 3 (Exp-2): only included when temporal evidence metadata resolved. */
+  evidenceTimeline?: FormationEvidenceTimeline;
 }
 
 interface PhilosopherPromptBuildResult {
@@ -83,6 +91,8 @@ DUAL ANCHOR REVIEW (the payload carries diagnosisArtifact — the Stage A/C diag
 export interface PhilosopherProtocolOptions extends CoreAxiomBlockOptions {
   /** SIA v1.2: the Stage A diagnosis is present in the payload. */
   readonly dualAnchor?: boolean;
+  /** Step 3 (Exp-2): deterministic temporal visibility split is present in the payload. */
+  readonly temporalVisibility?: boolean;
 }
 
 /**
@@ -101,12 +111,13 @@ export interface PhilosopherProtocolOptions extends CoreAxiomBlockOptions {
 export function buildPhilosopherProtocolInstruction(
   opts: PhilosopherProtocolOptions = {},
 ): string {
-  const { dualAnchor = false, ...axiomOpts } = opts;
+  const { dualAnchor = false, temporalVisibility = false, ...axiomOpts } = opts;
   const coreAxiomsBlock = buildCoreAxiomBlock(axiomOpts);
   // PRI-714: output-language directive (empty string when outputLanguage is
   // undefined — instruction stays byte-identical).
   const languageDirective = buildLanguageDirective(axiomOpts.outputLanguage, 'philosopher');
   const dualAnchorBlock = dualAnchor ? PHILOSOPHER_DUAL_ANCHOR_BLOCK : '';
+  const temporalVisibilityBlock = temporalVisibility ? `\n${TEMPORAL_EVIDENCE_VISIBILITY_BLOCK}` : '';
 
   return `You are a Philosopher agent in a principle internalization pipeline. Your role is to critically evaluate the Dreamer's alternative decision analysis and distill the STRONGEST defensible principle candidate from it. You are NOT required to accept every Dreamer candidate.
 
@@ -143,7 +154,7 @@ CONSTRAINTS:
 - sourceDreamerArtifactId MUST be copied exactly from input.sourceDreamerArtifactId (non-empty string)
 - generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
 - If the CORE AXIOMS section is provided, check whether the new principle candidate duplicates or contradicts any existing core axiom. If it does, note this in the risks array
-${dualAnchorBlock}${languageDirective}`;
+${dualAnchorBlock}${temporalVisibilityBlock}${languageDirective}`;
 }
 
 export class PhilosopherPromptBuilder {
@@ -163,6 +174,7 @@ export class PhilosopherPromptBuilder {
       coreGrounding,
       outputLanguage,
       dualAnchor: input.diagnosisArtifact !== undefined,
+      temporalVisibility: input.evidenceTimeline !== undefined,
     });
 
     const promptInput: PhilosopherPromptInput = {
@@ -171,6 +183,7 @@ export class PhilosopherPromptBuilder {
       dreamerArtifact: input.dreamerArtifact,
       sourceDreamerArtifactId: input.sourceDreamerArtifactId,
       ...(input.diagnosisArtifact !== undefined ? { diagnosisArtifact: input.diagnosisArtifact } : {}),
+      ...(input.evidenceTimeline !== undefined ? { evidenceTimeline: input.evidenceTimeline } : {}),
     };
 
     const message = JSON.stringify(promptInput);

@@ -1,4 +1,4 @@
-import type { RuleBindingReviewView, RuleBindingQueueView, RuleBindingQueueItem, RuleBindingBoundPrincipleView, RuleBindingSourceCorrectionView } from '../../shared/rule-candidate-binding-contract.js';
+import type { RuleBindingReviewView, RuleBindingQueueView, RuleBindingQueueItem, RuleBindingBoundPrincipleView, RuleBindingSourceCorrectionView, RuleBindingSuggestedTargetView } from '../../shared/rule-candidate-binding-contract.js';
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function integer(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
 function stringOrNull(value: unknown): value is string | null { return value === null || typeof value === 'string'; }
@@ -48,6 +48,41 @@ function validateSourceCorrection(value: unknown): RuleBindingSourceCorrectionVi
     status: value.status, reason: value.reason, scribeTaskId: value.scribeTaskId,
     artificerTaskId: value.artificerTaskId, scribeArtifactDigest: value.scribeArtifactDigest,
     expectedBindingRevision: value.expectedBindingRevision,
+  };
+}
+
+function validateSuggestedTarget(value: unknown): RuleBindingSuggestedTargetView | null | 'invalid' {
+  if (value === null) return null;
+  if (!record(value)
+    || value.mode !== 'shadow'
+    || value.source !== 'source_declared_relation'
+    || value.authorizesGeneration !== false
+    || (value.status !== 'proposed' && value.status !== 'unresolved')
+    || typeof value.reason !== 'string' || value.reason.trim() === ''
+    || !stringOrNull(value.nextAction)
+    || !stringOrNull(value.principleId)
+    || !stringOrNull(value.principleText)
+    || !stringOrNull(value.recommendationRef)
+    || !stringOrNull(value.targetCandidateId)
+    || typeof value.ambiguityWarning !== 'boolean') return 'invalid';
+  if (value.status === 'proposed' && (value.reason !== 'canonical_identity_proposed' || value.principleId === null || value.principleId.trim() === '' || value.ambiguityWarning)) {
+    return 'invalid';
+  }
+  if (value.status === 'unresolved' && (value.principleId !== null || value.principleText !== null || value.targetCandidateId !== null)) {
+    return 'invalid';
+  }
+  return {
+    mode: 'shadow',
+    source: 'source_declared_relation',
+    authorizesGeneration: false,
+    status: value.status,
+    reason: value.reason,
+    nextAction: value.nextAction,
+    principleId: value.principleId,
+    principleText: value.principleText,
+    recommendationRef: value.recommendationRef,
+    targetCandidateId: value.targetCandidateId,
+    ambiguityWarning: value.ambiguityWarning,
   };
 }
 
@@ -137,15 +172,17 @@ export function validateBindingReview(value: unknown): RuleBindingReviewView | n
     if (!record(p) || typeof p.principleId !== 'string' || typeof p.text !== 'string' || typeof p.status !== 'string' || !integer(p.version) || typeof p.digest !== 'string') return null;
     eligibleTargets.push({ principleId: p.principleId, text: p.text, status: p.status, version: p.version, digest: p.digest });
   }
-  if (!Object.hasOwn(value, 'generation') || !Object.hasOwn(value, 'resume') || !Object.hasOwn(value, 'sourceCorrection')) return null;
+  if (!Object.hasOwn(value, 'suggestedTarget') || !Object.hasOwn(value, 'generation') || !Object.hasOwn(value, 'resume') || !Object.hasOwn(value, 'sourceCorrection')) return null;
+  const suggestedTarget = validateSuggestedTarget(value.suggestedTarget);
   const generation = validateGeneration(value.generation);
   const resume = validateResume(value.resume);
   const sourceCorrection = validateSourceCorrection(value.sourceCorrection);
-  if (generation === 'invalid' || resume === 'invalid' || sourceCorrection === 'invalid') return null;
+  if (suggestedTarget === 'invalid' || generation === 'invalid' || resume === 'invalid' || sourceCorrection === 'invalid') return null;
   return {
     candidateId: value.candidateId, candidateText: value.candidateText, sourcePain,
     evidence: value.evidence, candidateDigest: value.candidateDigest, currentRevision: value.currentRevision,
     currentBinding, boundPrinciple, eligibleTargets,
+    suggestedTarget,
     generation,
     resume,
     sourceCorrection,

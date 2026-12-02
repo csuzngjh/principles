@@ -207,15 +207,13 @@ interface ResolveSourceDeclaredRelationsInput {
  *
  * Semantic correctness is never claimed (`not_evaluated`).
  *
- * Delivery boundary (PRI-1146 P2-02): this resolver is NOT wired into any
- * production path yet — no console, CLI or runner calls it, and nothing
- * consumes its results outside tests. It reads the canonical persisted shape
- * so a future Owner-facing read surface can adopt it unchanged; wiring it (and
- * acting on any `proposed` result) is explicit follow-up work while
- * OD-01/02/03 remain pending. It never writes ruleCandidateBindings, never
- * triggers Scribe, never activates a Principle, and a `proposed` result is a
- * system source declaration (`basis: 'source_declared_relation'`), never an
- * Owner Identity Receipt.
+ * Delivery boundary (SPEC-PD-PIPELINE-CONVERGENCE-3STAGE-001 Step 2):
+ * wired into PD Console read-only rule-binding review strictly as a pre-fill
+ * suggestion (`mode: 'shadow'`, `authorizesGeneration: false`) while OD-01/02/03
+ * remain pending. It never writes ruleCandidateBindings, never triggers Scribe,
+ * never activates a Principle, and a `proposed` result is a system source
+ * declaration (`basis: 'source_declared_relation'`), never an Owner Identity
+ * Receipt.
  */
 export function resolveSourceDeclaredRelations(
   input: ResolveSourceDeclaredRelationsInput,
@@ -277,11 +275,16 @@ export function resolveSourceDeclaredRelations(
   const resolutions: SourceDeclaredRelationResolution[] = [];
   for (const [recommendationRef, row] of rowsByRef) {
     const rule = output.recommendations.find((item) => item.recommendationRef === recommendationRef);
-    if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked') {
-      const check = checksByRef.get(recommendationRef);
+    const check = checksByRef.get(recommendationRef);
+    if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked' || check?.status !== 'linked') {
+      const reason = rule?.kind === 'rule'
+        ? (rule.principleAssociation.status === 'unresolved'
+          ? rule.principleAssociation.reason
+          : (check?.reason ?? 'source_relation_invalid'))
+        : (check?.reason ?? 'source_relation_invalid');
       resolutions.push(unresolved({
         candidateId: row.candidateId, recommendationRef,
-        reason: rule?.kind === 'rule' ? (rule.principleAssociation.status === 'unresolved' ? rule.principleAssociation.reason : 'source_relation_invalid') : (check?.reason ?? 'source_relation_invalid'),
+        reason,
         nextAction: 'Keep the candidate in the Owner exception queue; no Scribe call is authorized.',
       }));
       continue;
@@ -340,6 +343,20 @@ export function resolveSourceDeclaredRelations(
       continue;
     }
     if (Value.Check(IdentitySchema, identity) && identity.candidateId === targetRow.candidateId && isCanonicalBindingPrincipleId(identity.principleId)) {
+      const eligibility = input.resolveCanonicalEligibility(identity.principleId);
+      if (!eligibility.eligible) {
+        const ledgerUnprovable = eligibility.reason === 'ledger_unavailable' || eligibility.reason === 'ledger_corrupt';
+        resolutions.push(unresolved({
+          candidateId: row.candidateId, recommendationRef,
+          reason: eligibility.reason === 'missing' ? 'target_missing'
+            : eligibility.reason === 'ineligible' ? 'target_ineligible'
+            : eligibility.reason,
+          nextAction: ledgerUnprovable
+            ? 'The Principle Ledger could not be read; repair the ledger read path and retry the read-only resolution.'
+            : 'Review the target principle in the Owner Console; it is missing or no longer in an eligible lifecycle state.',
+        }));
+        continue;
+      }
       resolutions.push({
         mode: 'shadow', candidateId: row.candidateId, recommendationRef,
         status: 'proposed', reason: 'canonical_identity_proposed', basis: 'source_declared_relation',
