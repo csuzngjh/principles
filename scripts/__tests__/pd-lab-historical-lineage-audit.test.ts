@@ -165,6 +165,23 @@ function writeFormalManifests(root: string, snapshot: string, opts: SnapshotOpti
   }));
 }
 
+function rebindSnapshotDbDigests(root: string, snapshot: string) {
+  const manifestPath = path.join(snapshot, 'snapshot-manifest.json');
+  if (existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.components.stateDb.sha256 = sha256(readFileSync(path.join(snapshot, 'state.db')));
+    manifest.components.trajectoryDb.sha256 = sha256(readFileSync(path.join(snapshot, 'trajectory.db')));
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+  }
+  const reportPath = path.join(root, 'snapshot-report.json');
+  if (existsSync(reportPath)) {
+    const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+    if (report.snapshots?.state) report.snapshots.state.sha256 = sha256(readFileSync(path.join(snapshot, 'state.db')));
+    if (report.snapshots?.trajectory) report.snapshots.trajectory.sha256 = sha256(readFileSync(path.join(snapshot, 'trajectory.db')));
+    writeFileSync(reportPath, JSON.stringify(report));
+  }
+}
+
 function makeSnapshot(root: string, opts: SnapshotOptions = {}) {
   const snapshot = path.join(root, 'snapshot');
   mkdirSync(snapshot, { recursive: true });
@@ -562,6 +579,7 @@ describe('pd-lab historical lineage audit CLI', () => {
       trajectory.prepare('INSERT INTO user_turns(session_id,turn_index,raw_text,blob_ref,raw_excerpt,correction_detected,correction_cue,references_assistant_turn_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
         .run('s-real', 2, null, null, 'excerpt', 0, null, null, '2026-11-01T09:59:10.000Z');
       trajectory.close();
+      rebindSnapshotDbDigests(root, snapshot);
       const out = path.join(root, 'out');
       parseStdout(runCli(['--snapshot', snapshot, '--out', out]));
       const audit = readAudit(out);
@@ -591,6 +609,7 @@ describe('pd-lab historical lineage audit CLI', () => {
     trajectory.prepare("UPDATE tool_calls SET host_kind = 'codex' WHERE session_id = 's-real'").run();
     trajectory.prepare("UPDATE environment_snapshots SET payload_sha256 = ? WHERE session_id = 's-real'").run('0'.repeat(64));
     trajectory.close();
+    rebindSnapshotDbDigests(root, snapshot);
     const { dataset, admission } = writeDatasetAndAdmission(root);
     const out = path.join(root, 'out');
     parseStdout(runCli(['--snapshot', snapshot, '--out', out, '--dataset', dataset, '--admission-report', admission]));
