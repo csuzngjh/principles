@@ -1073,12 +1073,18 @@ describe.runIf(process.platform === 'darwin')('real Darwin legacy worker scan', 
     let childPid: number | undefined;
     try {
       const deadline = Date.now() + 2_000;
-      while (!existsSync(pidFile) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+      // The parent creates the pid file before it writes the pid, so mere
+      // existence is not proof of content. Poll until a complete pid line is
+      // readable; otherwise an empty read flips parseInt to NaN and fails the
+      // test on a timing race rather than on scanner behaviour.
+      while (childPid === undefined && Date.now() < deadline) {
+        if (existsSync(pidFile)) {
+          const parsed = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+          if (Number.isInteger(parsed) && parsed > 1) childPid = parsed;
+        }
+        if (childPid === undefined) await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(existsSync(pidFile), 'zombie-race child pid file was not written').toBe(true);
-      childPid = Number.parseInt(readFileSync(pidFile, 'utf8'), 10);
-      expect(Number.isInteger(childPid) && childPid > 1).toBe(true);
+      expect(childPid, 'zombie-race child pid was not written').toBeDefined();
       let hookRan = false;
       const scan = scanRunningLegacyWorkerProcesses({
         platform: 'darwin',

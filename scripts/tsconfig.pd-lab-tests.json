@@ -14,7 +14,8 @@
   },
   "include": [
     "__tests__/pd-lab-t6-qualification.test.ts",
-    "__tests__/pd-lab-admission-probe.test.ts"
+    "__tests__/pd-lab-admission-probe.test.ts",
+    "__tests__/pd-lab-historical-lineage-audit.test.ts"
   ],
   "exclude": [
     "**/node_modules",
