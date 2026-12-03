@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseFeature } from './support/gherkin-loader.js';
-import { resolveFeaturePath } from './support/repo-root.js';
+import { parseFeature } from '../../../../tests/bdd/support/gherkin-loader.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 describe('RuleCode Owner Live Decision BDD production contract', () => {
   const featurePath = resolveFeaturePath('docs/specs/features/story-a/rulecode-owner-live-decision.feature');

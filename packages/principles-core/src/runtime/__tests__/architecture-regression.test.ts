@@ -292,12 +292,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'correction-anchor.ts',
   'pain-signal-adapter.ts',
   'rule-implementation-runtime.ts',
-  // Security audit run-1 (gate-failopen-allow-on-state-corruption): plugin
-  // I/O adapter — writes the durable degraded-enforcement marker under
-  // ~/.pd/enforcement-health/ when the governance store is unavailable.
-  // LOCKSTEP twin of packages/host-runtime/src/degraded-enforcement-marker.ts
-  // (the plugin cannot import @principles/host-runtime).
-  'degraded-enforcement-marker.ts',
   // detection-service.ts removed (Pain Phase 0) with the retired Semantic
   // detection execution path (its only caller was the llm.ts detect call).
   'schema/migrations/index.ts',
@@ -563,7 +557,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // P0 consent re-audit (Fix-A, 2026-11-29): Added conversation-capture-auth.ts
     // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
     // boundary (consent ledger read via host-runtime + host-config flag read).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(99);
+    // Shared host gate owns degraded-enforcement recording; retired disconnected plugin twin (99 → 98).
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(98);
   });
 });
 

@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { createPlaywrightStepRegistry, defineFeature } from './support/playwright-bdd.js';
-import { resolveFeaturePath } from './support/repo-root.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 const registry = createPlaywrightStepRegistry();
 
