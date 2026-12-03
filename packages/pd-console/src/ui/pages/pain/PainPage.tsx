@@ -158,6 +158,7 @@ export function PainPage() {
           type="button"
           size="sm"
           role="tab"
+          data-testid="pain-tab-inbox"
           aria-selected={activeTab === 'inbox'}
           variant={activeTab === 'inbox' ? 'default' : 'ghost'}
           onClick={() => setActiveTab('inbox')}
@@ -168,6 +169,7 @@ export function PainPage() {
           type="button"
           size="sm"
           role="tab"
+          data-testid="pain-tab-evidence"
           aria-selected={activeTab === 'evidence'}
           variant={activeTab === 'evidence' ? 'default' : 'ghost'}
           onClick={() => setActiveTab('evidence')}

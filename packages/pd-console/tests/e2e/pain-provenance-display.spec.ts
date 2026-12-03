@@ -82,6 +82,10 @@ async function openPainPage(page: Page, lang: 'zh-CN' | 'en'): Promise<void> {
   }, lang);
   await page.goto('/#/pain');
   await page.waitForLoadState('networkidle');
+  const evidenceTab = page.getByTestId('pain-tab-evidence');
+  if (await evidenceTab.isVisible()) {
+    await evidenceTab.click();
+  }
   await page.locator('[data-testid^="pain-provenance-"]').first().waitFor();
 }
 
