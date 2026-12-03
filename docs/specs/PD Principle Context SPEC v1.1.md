@@ -1024,7 +1024,7 @@ Gate 3：
 
 ### Batch 3 启动前置条件：WorkBuddy 宿主可靠性缺口（2026-11-18 记录）
 
-依据 `docs/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md`（基线 2026-11-04，WorkBuddy Desktop 5.9.2 / 引擎 2.165.0 / PD 插件 0.2.2）与 2026-11-18 当前源码复核：
+依据 `docs/archive/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md`（基线 2026-11-04，WorkBuddy Desktop 5.9.2 / 引擎 2.165.0 / PD 插件 0.2.2）与 2026-11-18 当前源码复核：
 
 | 项 | 证据层级 | 事实 |
 |---|---|---|
@@ -1306,7 +1306,7 @@ Principle Context 不是一个独立的 Agent 工作记忆系统。
 | `docs/audit/PD_ADAPTIVE_ACTIVATION_PHASE1_CURRENT_FOCUS_REAUDIT_20261115.md` | 现状缺陷与旧机制调用链的证据来源；其整改方案（Batch 0 等）中与本 SPEC 重叠的部分由本 SPEC §8/§10 Batch 1 接管，其余设计按 §8.6 明确不实施 |
 | 《PD Adaptive Activation SPEC v0.6》 | 治理基准；§0.2 记录范围化 supersession；安全不变量与 C01–C09 纪律继续有效 |
 | `docs/audit/PD_PRINCIPLE_CONTEXT_V1_TECHNICAL_REVIEW_20261115.md`（2026-11-15 技术审查） | 本版本全部源码级证据（基线 `23c4c477a`）与 PC-D1..D10 发现的来源；PC-D1..D10 的处置已自包含于本 SPEC §15 |
-| `docs/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md` | WorkBuddy 宿主可靠性既有事实（GAP-01/02/03 P0 与 WorkBuddy 链路时序约束）；Batch 3 集成验收须在其约束下取证 |
+| `docs/archive/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md` | WorkBuddy 宿主可靠性既有事实（GAP-01/02/03 P0 与 WorkBuddy 链路时序约束）；Batch 3 集成验收须在其约束下取证 |
 | `docs/technical-design/PD Principle Context Technical Design v0.3.md` | 本 SPEC 的实施级技术方案：完整授权传递链、Criteria v4 四类评分契约与两组实验、Reader 路径安全与有限诊断枚举、Decisions state 四层序列化、外传与隐私披露、三宿主可执行初始化命令与结果契约、旧 Focus 退出清单、验收与批次边界；不得另行解释或扩大本 SPEC。v0.2 为整改前基线，已被 v0.3 取代 |
 
 ---

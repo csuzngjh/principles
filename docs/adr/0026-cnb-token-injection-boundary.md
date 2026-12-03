@@ -2,8 +2,8 @@
 
 - 状态：Proposed（等待 Owner 决策）
 - 日期：2026-09-13
-- 关联：PRI-782、ISSUE #19、`docs/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1）、
-  `docs/audit/credential-governance-phase1-preparation.md`（Phase 1 Preparation）
+- 关联：PRI-782、ISSUE #19、`docs/archive/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1）、
+  `docs/archive/audit/credential-governance-phase1-preparation.md`（Phase 1 Preparation）
 
 ## 背景
 

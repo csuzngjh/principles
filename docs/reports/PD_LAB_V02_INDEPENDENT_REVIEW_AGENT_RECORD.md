@@ -24,8 +24,8 @@
 | 行 | 结果 | 证据（origin/main） |
 |---|---|---|
 | `experiment-manifest.v1` 存在且被 Pipeline Evolution + PLE G1 使用 | PASS | `scripts/dev/pipeline-evolution/lib/experiment-manifest.mjs:18` `export const MANIFEST_SCHEMA = 'experiment-manifest.v1'`；`run-pilot.mjs:37` `import { newManifestTemplate, parseManifest } from '../pipeline-evolution/lib/experiment-manifest.mjs'` |
-| PRR `AUTHORIZED_REAL_SAMPLE = 0` | PASS（表述间接） | `docs/specs/SPEC-PD-PRR-001-Gate-B0-AC-preregistration-20261022.md:45` "AUTHORIZED_REAL_SAMPLE…本阶段**零条**"；`docs/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md:329` "`AUTHORIZED_REAL_SAMPLE` 仍为 0"（SPEC 中无字面 `= 0`，但语义成立，见发现 F2） |
-| Pipeline Evolution S001–S006 状态 | PASS（6/6 逐字一致） | `docs/pipeline-evolution/README.md:164-169`：S001 fixture-ready / S002 defined / S003 defined / S004–S006 fixture-ready；`:83` 状态机约定与 SPEC 逐字一致 |
+| PRR `AUTHORIZED_REAL_SAMPLE = 0` | PASS（表述间接） | `docs/specs/SPEC-PD-PRR-001-Gate-B0-AC-preregistration-20261022.md:45` "AUTHORIZED_REAL_SAMPLE…本阶段**零条**"；`docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md:329` "`AUTHORIZED_REAL_SAMPLE` 仍为 0"（SPEC 中无字面 `= 0`，但语义成立，见发现 F2） |
+| Pipeline Evolution S001–S006 状态 | PASS（6/6 逐字一致） | `docs/archive/legacy-dirs/pipeline-evolution/README.md:164-169`：S001 fixture-ready / S002 defined / S003 defined / S004–S006 fixture-ready；`:83` 状态机约定与 SPEC 逐字一致 |
 | Prompt V2 报告存在性 | PASS | `experiment/prompt-v2/reports/` 含 `AB_EXPERIMENT_ACCEPTANCE_REPORT.md`、`EXPERIMENT_REPRODUCIBILITY_REPORT.md` 等 25 份报告 |
 | §2.3 其余行附带核验 | PASS | sidecar.mjs:26-27 `principle-study.v1`/`adjudication.v0.1`；dataset-manifest.json:2,8,9 三字段逐字一致；prerequisites（G2 授权：README.md:106-107 `NOT_AUTHORIZED`/`OWNER_DECISION_REQUIRED`/`NOT_RUN`）；"无 Registry/无通用 Runner/无 Trace Replay"由 PRI-1244 报告 27/43-52/176 行及 manifest.mjs 头注 "no registry until SPEC Phase 2" 双重印证 |
 

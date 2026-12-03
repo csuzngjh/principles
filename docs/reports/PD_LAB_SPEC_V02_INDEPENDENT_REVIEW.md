@@ -38,7 +38,7 @@ Owner 评审指出的表述问题已修正：初版把 §A 称为「独立反向
 结果：**推翻失败**。
 
 ### A-2：推翻「Pipeline Evolution 适合作为核心管道 Benchmark 首要基础」
-核验：`docs/pipeline-evolution/` 15 文件、S001–S006 场景文件、6 份 episode/round 报告、
+核验：`docs/archive/legacy-dirs/pipeline-evolution/` 15 文件、S001–S006 场景文件、6 份 episode/round 报告、
 `scripts/dev/pipeline-evolution/`（manifest/evidence/init/collect 四文件 + 602 行测试）、
 `scripts/dev/pipeline-closure-lab/` 6 个确定性夹具全部在位。结果：**推翻失败**——资产真实存在。
 但注意：**没有任何场景处于 `validated` 或 `behavioral-verified` 状态**

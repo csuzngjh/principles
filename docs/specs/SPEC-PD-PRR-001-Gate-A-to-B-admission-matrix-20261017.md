@@ -16,7 +16,7 @@
 | # | 准入条件 | 当前状态 | 证据位置 | 裁决归属 |
 |---|---|---|---|---|
 | P-01 | Gate A 仅读审计完成（A-01～A-04 交付 + 夹具可证） | ✅ COMPLETE（2026-10-17，基线 702d9223，30/30 夹具 PASS） | 审计报告 §A-01~A-03、§附证据索引 | 已完成，无需裁决 |
-| P-02 | 基线无漂移（审计结论对当前 main 仍有效） | ✅ **PASS（当前 `origin/main` = `2fb3b04c8`，2026-10-22 复验）**：A-01～A-04 的 3 个核心权威文件字节同一；**30/30 Gate A 夹具于新基线逐项重放 PASS**（夹具已入库可复现，PR #2113）；定向回归 43/43 用例 PASS（0 失败）；新增读取面 `readWorkspaceRuleContextRowsBefore()` 经 18 项合成探针确认只读合同成立、不改变 read-back NOT_COVERED / transcript 未采集 / Owner 审批独占三条边界——**历史记录（保留，未改写）**：⚠️ 曾于 `f2539e07e` PASS（2026-10-18 PRI-1000 复验：origin/main 已前进至 `f2539e07e`，15 提交/168 文件；A-01～A-04 的 3 个核心权威文件字节同一，30/30 夹具于新基线逐项重放 PASS，72/72 定向断言 PASS；唯一实质新增面=WorkBuddy 显式 Owner 陈述路径，已评估为不改变 read-back NOT_COVERED / transcript 未采集 / Owner 审批独占三条边界） | `docs/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md`（历史 PASS）；`docs/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md` + `packages/principles-core/tests/fixtures/gate-a-reproducibility/`（当前 PASS 证据） | 已完成 |
+| P-02 | 基线无漂移（审计结论对当前 main 仍有效） | ✅ **PASS（当前 `origin/main` = `2fb3b04c8`，2026-10-22 复验）**：A-01～A-04 的 3 个核心权威文件字节同一；**30/30 Gate A 夹具于新基线逐项重放 PASS**（夹具已入库可复现，PR #2113）；定向回归 43/43 用例 PASS（0 失败）；新增读取面 `readWorkspaceRuleContextRowsBefore()` 经 18 项合成探针确认只读合同成立、不改变 read-back NOT_COVERED / transcript 未采集 / Owner 审批独占三条边界——**历史记录（保留，未改写）**：⚠️ 曾于 `f2539e07e` PASS（2026-10-18 PRI-1000 复验：origin/main 已前进至 `f2539e07e`，15 提交/168 文件；A-01～A-04 的 3 个核心权威文件字节同一，30/30 夹具于新基线逐项重放 PASS，72/72 定向断言 PASS；唯一实质新增面=WorkBuddy 显式 Owner 陈述路径，已评估为不改变 read-back NOT_COVERED / transcript 未采集 / Owner 审批独占三条边界） | `docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md`（历史 PASS）；`docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md` + `packages/principles-core/tests/fixtures/gate-a-reproducibility/`（当前 PASS 证据） | 已完成 |
 | P-03 | SPEC 修订将 F-01～F-16 落实 | ✅ DONE（v1.3 §10.1 定案表：14 RESOLVED + F 侧待 Owner 项转决策卡） | v1.3 §10.1 | Owner 评审 PR |
 | P-04 | Recall 身份权威复用冻结（禁二套 resolver） | ✅ 冻结（v1.3 §1.1/§1.6） | v1.3 §1.6 复用矩阵 | Owner 评审 PR |
 | P-05 | SQLite 严格只读合同冻结（readonly/no-bootstrap/no-migration/no-WAL） | ✅ 冻结（v1.3 §5.2 六条 + 状态不变验收断言） | v1.3 §5.2 | Owner 评审 PR |
@@ -35,7 +35,7 @@
 - **GATE_B_EXPERIMENT_PLAN_READY** ✅（方案评审=本轮 PR 达成）；**GATE_B_EXECUTION_BLOCKED** ❌→ 待 P-06～P-10、P-12
 - 其中任一 Owner 拒绝（REJECTED）对应项 → Gate B 保持 BLOCKED，仅允许修复边界重提案
 - 本矩阵不授权任何真实数据读取；Recall 实现不在矩阵范围
-- **2026-10-18 PRI-1000 基线新鲜度复核**：Gate A 审计于 `f2539e07e` 复验成立 → **Gate A = GO（仅审计收口裁决，适用范围 = `f2539e07e`）**；GATE_B_EXECUTION 维持 BLOCKED，本行不构成 Gate B 或 Gate C 授权。证据：`docs/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md`。**2026-10-22 注**：该 GO 的适用范围限于 `f2539e07e`；当前 main `2fb3b04c8` 的复验状态见 §3.1。
+- **2026-10-18 PRI-1000 基线新鲜度复核**：Gate A 审计于 `f2539e07e` 复验成立 → **Gate A = GO（仅审计收口裁决，适用范围 = `f2539e07e`）**；GATE_B_EXECUTION 维持 BLOCKED，本行不构成 Gate B 或 Gate C 授权。证据：`docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md`。**2026-10-22 注**：该 GO 的适用范围限于 `f2539e07e`；当前 main `2fb3b04c8` 的复验状态见 §3.1。
 
 ## 3. 2026-10-22 增量基线注记（PRI-1001，v1.2）
 
@@ -48,7 +48,7 @@
 | 本轮审计基线 | `origin/main` = `2fb3b04c8fae1fc865f2297ea448dc4c531ff7cf`（`git fetch` 后 `git rev-parse` 实测） |
 | P-02 原 PASS 绑定基线 | `f2539e07ee0f4d2353c5e3897da81b6ef3b787ca`（2026-10-18） |
 | 增量区间 | `f2539e07e → 2fb3b04c8`，35 个提交 |
-| 完整报告 | `docs/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md` |
+| 完整报告 | `docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-incremental-audit-20261022.md` |
 
 ### 3.1 P-02 的分项状态（§1 P-02 单元格的当前状态前缀以此节为准）
 

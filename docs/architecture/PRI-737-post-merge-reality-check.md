@@ -91,7 +91,7 @@ packages/openclaw-plugin/src/service/workflow-watchdog.ts
 | `evolution_engine` | 仅 `docs/architecture/PRI-737-evolution-worker-reality-audit.md:1` | D | 否 ✅ 生产代码零残留 |
 | `worker-status` | `packages/host-runtime/src/index.ts:51` → `codex-worker-status.ts` | R | 否 ✅ **同名异义**：Codex CLI worker 状态码，与 Evolution Worker 无关，文件真实存在 |
 | `worker-status` | `packages/pd-cli/src/commands/errors-list.ts:151,162-209,358-369,424`；`packages/pd-cli/src/index.ts:1183`；`scripts/pipeline-health.ts:81,425` | R | ⚠️ 是 P3 — 读取路径保留，写入者已随 PR 删除 → `worker-status.json` 成为**永久空读路径**。PR 已正确把"缺失"改为预期稳态（仅解析失败才告警），但读路径本身未退役 |
-| `worker-status` | `docs/architecture/PRI-731/736/737-*-audit.md`、`docs/audit/runtime-async-lifecycle-audit-2026-09-09.md` | D | 否 — 审计快照 |
+| `worker-status` | `docs/architecture/PRI-731/736/737-*-audit.md`、`docs/archive/audit/runtime-async-lifecycle-audit-2026-09-09.md` | D | 否 — 审计快照 |
 | `workflow-debug` | `packages/openclaw-plugin/tests/index.test.ts:138` | T | 否 ✅ **正向证据**：该断言逐条验证 `/pd-workflow-debug` 已从 help 文本移除 |
 | `workflow-debug` | `docs/architecture/{CODEX_CLI_ADAPTER_SPEC,COMPONENTS,PD_SYSTEM_ARCHITECTURE}.md` | D | ⚠️ 是 P3 — 文档仍列该命令（PRI-737 审计文档除外） |
 | `workflow-debug` | pd-cli 命令注册表 | R | 否 ✅ 全仓无 `workflowDebug` 命令注册 |
