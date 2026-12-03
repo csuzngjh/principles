@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { renderShForwardingShim } from '../src/installer.js';
+import { renderLocalPdShim } from '../src/installer/plugin-and-shim-deployment.js';
 
 // PRI-898 review (CodeQL high, "Incomplete string escaping or encoding"):
 // the global `pd` forwarding shim embeds an install-directory path into an sh
@@ -12,6 +13,19 @@ import { renderShForwardingShim } from '../src/installer.js';
 // Windows path is made of backslashes. These cases pin the single-quote
 // contract on every runner — the win32 write branch is platform-gated, so a
 // Linux CI would otherwise never look at those bytes.
+
+describe('renderLocalPdShim quoting contract', () => {
+  it('single-quotes the node entry so shell expansion characters stay literal', () => {
+    const entry = '/opt/pd/$(id)`id`$HOME/`x pd/dist/index.js';
+    expect(renderLocalPdShim(entry)).toBe(`#!/usr/bin/env sh\nexec node '${entry}' "$@"\n`);
+  });
+
+  it('emits the close-escape-reopen idiom for a single quote in the node entry path', () => {
+    expect(renderLocalPdShim("/opt/pd/O'Brien/pd-cli/dist/index.js")).toBe(
+      `#!/usr/bin/env sh\nexec node '/opt/pd/O'\\''Brien/pd-cli/dist/index.js' "$@"\n`,
+    );
+  });
+});
 
 describe('renderShForwardingShim quoting contract', () => {
   it('wraps a Windows target in single quotes and leaves backslashes literal', () => {
