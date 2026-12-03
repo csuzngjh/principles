@@ -2514,8 +2514,20 @@
       "currentPlan": "Current goals and boundaries",
       "settingsAndSource": "How it is used and file details",
       "historyAndSettings": "Decision history and intent settings",
-      "start": {"outcome": "What change do you most want to see?", "boundary": "What boundaries must hold as you work toward it?", "stop": "When should the agent stop and ask you?"},
-      "review": {"title": "Revisit your intent", "prompt": "Think of a recent decision. Does the goal still matter? Did your boundaries help?", "cadence": "Revisit every 30 days. Your check-in is saved in this browser.", "mark": "Mark as reviewed", "next": "Suggested next review: {{date}}.", "due": "Your suggested review date, {{date}}, has arrived.", "saveError": "This browser could not save the review."},
+      "start": {
+        "outcome": "What change do you most want to see?",
+        "boundary": "What boundaries must hold as you work toward it?",
+        "stop": "When should the agent stop and ask you?"
+      },
+      "review": {
+        "title": "Revisit your intent",
+        "prompt": "Think of a recent decision. Does the goal still matter? Did your boundaries help?",
+        "cadence": "Revisit every 30 days. Your check-in is saved in this browser.",
+        "mark": "Mark as reviewed",
+        "next": "Suggested next review: {{date}}.",
+        "due": "Your suggested review date, {{date}}, has arrived.",
+        "saveError": "This browser could not save the review."
+      },
       "eyebrow": "Owner Intent",
       "title": "Owner intent",
       "subtitle": "Set the goals your agent should help you reach and the boundaries it should respect.",
@@ -3332,6 +3344,100 @@
         "blocked_safety": "Safety verification failed: blocked, and cannot be bypassed by retrying or skipping checks.",
         "system_fix_in_progress": "System fix in progress: automatic retries cannot change the root cause; retry after the fix."
       }
+    },
+    "painInbox": {
+      "tabTitle": "Pending Deviations",
+      "evidenceTabTitle": "All Behavior Evidence",
+      "workspaceBadge": "Workspace: {{name}}",
+      "filterByHost": "Filter by host",
+      "hosts": {
+        "all": "All Hosts",
+        "openclaw": "OpenClaw",
+        "codex": "Codex",
+        "workbuddy": "WorkBuddy"
+      },
+      "signalKinds": {
+        "mid_confidence_correction": "Possible Correction",
+        "trajectory_stall": "Repeated Failure Loop",
+        "idle_audit_deviation": "Idle Review Deviation"
+      },
+      "confidence": "Confidence {{pct}}%",
+      "batchDismiss": "Dismiss Filtered ({{count}})",
+      "shortcutsHint": "Shortcuts: j / k select card, a confirm as pain, d dismiss (5s undo)",
+      "confirmPain": "Confirm as Pain",
+      "markAcknowledged": "Mark Acknowledged Observation",
+      "dismiss": "Dismiss",
+      "undo": "Undo",
+      "dismissScheduled": "Removed from inbox. Undo within 5 seconds.",
+      "approvedSuccess": "Confirmed and admitted into the Pain diagnosis pipeline.",
+      "acknowledgedSuccess": "Recorded as an acknowledged observation without forcing an emotion label.",
+      "approvedBanner": "Admitted to the Pain diagnosis pipeline. Track progress in Behavior Evidence or Focus.",
+      "acknowledgedBanner": "Recorded as an acknowledged observation.",
+      "viewDiagnosisProgress": "View Diagnosis Progress",
+      "approveFailed": "Failed to confirm item",
+      "dismissFailed": "Failed to dismiss item",
+      "loadErrorTitle": "Unable to load Pain Inbox",
+      "emptyTitle": "No confirmable candidates yet",
+      "emptyDescription": "There are currently no pending deviation candidates in this workspace. An empty inbox does not imply hosts are error-free."
+    },
+    "painPerception": {
+      "title": "Automatic Perception & Consent Controls",
+      "settingsSectionTitle": "Automatic Pain Perception & Host Consent",
+      "separationHint": "Pause/Resume toggles switches without deleting data; granting consent requires reading the disclosure; revoking consent immediately purges pending candidates and raw observations for that host.",
+      "llmReady": "LLM Configured",
+      "llmMissing": "LLM Not Configured",
+      "pauseGlobal": "Pause Auto Perception",
+      "resumeGlobal": "Resume Auto Perception",
+      "pauseHost": "Pause Ingestion",
+      "resumeHost": "Resume Ingestion",
+      "openDisclosure": "Read Disclosure & Authorize",
+      "revokeAndPurge": "Revoke & Purge",
+      "disclosureBody": "When authorized, PD reads {{host}} conversation logs locally to detect corrections and behavioral deviations without uploading them externally. You can revoke and purge at any time.",
+      "confirmDisclosureGrant": "I Have Read Disclosure & Authorize",
+      "revokeConfirmBody": "Revoking {{host}} consent marks all pending candidates as permanently source_revoked and purges raw observations. Future re-authorization will never resurrect revoked candidates.",
+      "confirmRevoke": "Confirm Revoke & Purge",
+      "updateFailed": "Failed to update perception switch",
+      "pausedSuccess": "Perception switch paused (history preserved)",
+      "resumedSuccess": "Perception switch resumed",
+      "grantFailed": "Failed to record consent",
+      "grantSuccess": "Consent recorded for {{host}}",
+      "revokeFailed": "Failed to revoke consent",
+      "revokeSuccess": "Consent revoked and sweep triggered for {{host}}",
+      "consent": {
+        "granted": "Authorized",
+        "revoked": "Revoked",
+        "not_present": "Awaiting Consent",
+        "unreadable": "Unreadable"
+      },
+      "dim": {
+        "hostSwitch": "Host Switch",
+        "ingestionSwitch": "Ingestion Switch",
+        "consentState": "Consent State",
+        "llmStatus": "LLM Readiness",
+        "turns7d": "7d User Turns",
+        "liveKeyword": "Live Keywords",
+        "decidedAt": "Decided At"
+      },
+      "flowTitle": "7-Day Pain Perception Flow",
+      "flowActiveCount": "{{count}} pending candidate(s)",
+      "metrics": {
+        "totalUserTurns": "Deduplicated Turns",
+        "activeInbox": "Active Inbox",
+        "approved7d": "Confirmed (7d)",
+        "acknowledged7d": "Acknowledged (7d)",
+        "dismissed7d": "Dismissed (7d)",
+        "painEvents7d": "Canonical Pain (7d)"
+      },
+      "dedupNote": "Host-deduplicated count: OpenClaw {{openclaw}} (user_turns only) + Codex {{codex}} + WorkBuddy {{workbuddy}} (active governance_observations only).",
+      "welcomeAutoReady": "Automatic pain perception is enabled by default: clear corrections and suspected deviations are routed to diagnosis or your confirmation inbox.",
+      "welcomeWorkbuddyPending": "WorkBuddy has not yet received first-time conversation disclosure consent. Confirm below to enable local perception.",
+      "focusNoticeInbox": "{{count}} suspected deviation candidate(s) await your review in Pain Inbox.",
+      "focusNoticePaused": "Automatic pain perception is currently paused for this workspace.",
+      "focusNoticeWorkbuddyConsent": "WorkBuddy awaits Owner disclosure consent before conversation perception can start.",
+      "focusActionOpenInbox": "Open Pain Inbox",
+      "focusActionOpenStatus": "View Ingestion Status",
+      "stateEnabled": "Enabled",
+      "stateDisabled": "Disabled"
     }
   },
   "components": {

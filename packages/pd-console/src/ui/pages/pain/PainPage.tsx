@@ -26,6 +26,7 @@ import { formatDate } from '../../utils/format-date.js';
 import i18n from '../../i18n/index.js';
 import { buildCardLayers, buildDebugIdSummary, isLayer2EffectivelyEmpty, shouldRenderIntentTensionPanel, shouldRenderFollowUpActions, buildIntentDecisionPayload, resolveProvenanceBadge, resolveSourceDisplayLabel, type IntentDecisionContext } from './pain-card-helpers.js';
 import { enumLabel } from '../../utils/enum-labels.js';
+import { PainInboxTab } from './PainInboxTab.js';
 
 // utils/format.js was retired into the defensive single-owner formatter
 // (format-date.ts) — same datetime components, invalid dates now render the
@@ -82,6 +83,7 @@ export function PainPage() {
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [artwork] = useState(() => Math.floor(Math.random() * 4) + 1);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [activeTab, setActiveTab] = useState<'inbox' | 'evidence'>('inbox');
 
   const loadData = useCallback(async () => {
     setState({ status: 'loading' });
@@ -150,6 +152,34 @@ export function PainPage() {
         {t('pages.pain.honestyNote')}
       </div>
 
+      {/* R2-4 / R3 Tab Switcher: Default leading Pain Inbox tab */}
+      <div className="mb-4 flex items-center gap-2 border-b border-line pb-2" role="tablist">
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={activeTab === 'inbox'}
+          variant={activeTab === 'inbox' ? 'default' : 'ghost'}
+          onClick={() => setActiveTab('inbox')}
+        >
+          {t('pages.painInbox.tabTitle')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={activeTab === 'evidence'}
+          variant={activeTab === 'evidence' ? 'default' : 'ghost'}
+          onClick={() => setActiveTab('evidence')}
+        >
+          {t('pages.painInbox.evidenceTabTitle')}
+        </Button>
+      </div>
+
+      {activeTab === 'inbox' ? (
+        <PainInboxTab onViewEvidence={() => { setActiveTab('evidence'); void loadData(); }} />
+      ) : (
+      <>
       {/* Content area */}
       {state.status === 'loading' && (
         <PageLoading cardCount={4} label={t('common.loading')} />
@@ -178,6 +208,8 @@ export function PainPage() {
             t={t}
           />
         </div>
+      )}
+      </>
       )}
     </PageShell>
   );
