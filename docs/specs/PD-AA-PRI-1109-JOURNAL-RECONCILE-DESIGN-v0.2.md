@@ -254,7 +254,7 @@
 | `packages/pd-cli/src/commands/runtime-activation.ts`、`src/index.ts`（追加注册） | 本任务 | CLI 仅注册 + 委托；其他 AA 工单不得同改；冲突时由集成者串行 |
 | `packages/pd-cli/tests/commands/runtime-activation-journal.test.ts`（新） | 本任务 | 可并行 |
 | `docs/specs/PD-AA-PRI-1109-JOURNAL-RECONCILE-DESIGN-v0.2.md` | 本任务 | 本设计文件唯一写者 |
-| `docs/implementation-reports/aa-handoff/**` | 本任务追加 | 历史文件不覆盖 |
+| `docs/archive/implementation-reports/aa-handoff/**` | 本任务追加 | 历史文件不覆盖 |
 
 不触碰：`packages/openclaw-plugin/**`、core 校验器、`~/.pd/runtime/**`、安装/生产配置、数据库、冻结包与审批记录。
 

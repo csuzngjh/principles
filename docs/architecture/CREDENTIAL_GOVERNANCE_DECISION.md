@@ -5,8 +5,8 @@
 > **作者**: AI（CNB NPC `npc/CodeBuddy(deepseek-v4.1-flash)`，ISSUE #19）
 > **基线**: `main` @ `81d113fc`（CNB PR #21 未合并；ADR-0026 为 `Proposed`，见 CNB PR #21）
 > **关联**:
-> - `docs/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1 Recovery Run，P0-01 定义来源）
-> - `docs/audit/credential-governance-phase1-preparation.md`（Phase 1 Preparation）
+> - `docs/archive/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1 Recovery Run，P0-01 定义来源）
+> - `docs/archive/audit/credential-governance-phase1-preparation.md`（Phase 1 Preparation）
 > - `docs/adr/0026-cnb-token-injection-boundary.md`（P0-01 归因修正，CNB PR #21）
 > - `docs/runbooks/CNB_CLOUD_WORKER.md` §4.4（CNB → GitHub 交付桥）
 > - `docs/runbooks/CREDENTIAL_INVENTORY.md`（凭据台账 v0）
@@ -31,7 +31,7 @@
 | F1 | `CNB_TOKEN` 是平台注入的内置只读变量，`imports` **无法移除**它 | ADR-0026 §事实 1-3；官方 `build-in-env.md` |
 | F2 | T6/T7 容器同时持有 `CNB_TOKEN`（CNB 写）与 `GITHUB_SYNC_TOKEN`（GitHub Contents RW + PR RW） | `.cnb.yml:263,368`；`scripts/dev/cnb-auto-deliver.mjs:21-22` |
 | F3 | GitHub Bridge（T6/T7）已从"设计方案"转为**实际运行的工作流** | runbook §4.4；`git log` 中的 `sync/cnb-delivery/*` 合并记录 |
-| F4 | GitHub `main` 有平台级分支保护（Verify Merge Gate strict + `enforce_admins` + 禁 force） | `docs/audit/PRI-778-cnb-github-bridge-reality-report.md` §1 |
+| F4 | GitHub `main` 有平台级分支保护（Verify Merge Gate strict + `enforce_admins` + 禁 force） | `docs/archive/audit/PRI-778-cnb-github-bridge-reality-report.md` §1 |
 
 ---
 

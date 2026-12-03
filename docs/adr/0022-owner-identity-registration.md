@@ -12,7 +12,7 @@ PRI-578 的原始缺口：Owner 身份 **100% 依赖环境变量**（`PD_OWNER_I
 
 - **6 处 `process.env` 直读**分布在 3 个文件：`pd-console/src/server/index.ts:468-469`、`routes/governance.ts:43-44`、`pd-cli/src/commands/runtime-activation.ts:503-504`；另有 `routes/activations.ts:101` 消费 `authority.ownerActor`（其上游由 `index.ts:485` 的 `resolveOwnerConfigSnapshot` 装配）。
 - 判定还需 `authConfig.isEnabled()`（`--token` 或 `PD_CONSOLE_TOKEN`）：`configured = authEnabled && ownerId && credentialId`。
-- `.pd/config.yaml` schema **无 owner 键**；安装器 `create-principles-disciple` 零提及；pd-cli 无 owner 命令；Settings 页零提及；全库仅内部报告 `docs/implementation-reports/governance-experience-audit.md:72` 提到 `PD_OWNER_ID`。
+- `.pd/config.yaml` schema **无 owner 键**；安装器 `create-principles-disciple` 零提及；pd-cli 无 owner 命令；Settings 页零提及；全库仅内部报告 `docs/archive/implementation-reports/governance-experience-audit.md:72` 提到 `PD_OWNER_ID`。
 - PR-3-B（#1446）已交付**引导命令 + 文档**（Focus 页可复制命令、`docs/runbooks/ops/owner-identity-configuration.md`）——那是引导，不是登记。
 
 ## 2. Decision

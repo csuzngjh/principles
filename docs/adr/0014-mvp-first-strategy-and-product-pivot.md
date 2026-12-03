@@ -7,7 +7,7 @@
 > **Supersedes**: ADR-0013 (Attribution Pipeline) — deferred, not abandoned. See §6.
 > **Reframes**: ADR-0006 (5-channel activation) priorities. See §4.
 > **Defers**: ADR-0008 (BALM), ADR-0009 (LRAS), ADR-0010 (GAP), ADR-0011 (MissionScheduler) — see post-mvp-conditional-roadmap.md
-> **Drives**: docs/plans/2026-05-roadmap/07-mvp-first-pivot.md (execution)
+> **Drives**: docs/archive/plans/2026-05-roadmap/07-mvp-first-pivot.md (execution)
 
 ## Amendment scope — 2026-10-07 Evidence Foundation integration
 
@@ -133,7 +133,7 @@ PD 的真正治理对象是 AI agent 的 **行为品格**——跨会话、跨�
 
 ## 3. Implementation MVP Track（取代 Phase 1C/1D）
 
-按 docs/plans/2026-05-roadmap/07-mvp-first-pivot.md §5 执行：15 个 issue / docs，4-6 周。
+按 docs/archive/plans/2026-05-roadmap/07-mvp-first-pivot.md §5 执行：15 个 issue / docs，4-6 周。
 
 ```
 Week 1-2: 减法 + 三个已实现通道闭环验证
@@ -227,7 +227,7 @@ v2.0 引入的 R4 Attribution Loop / R5 Conflict Detection / PRRR 北极星指�
 
 ## 10. References
 
-- docs/plans/2026-05-roadmap/07-mvp-first-pivot.md (本 ADR 的执行文档)
+- docs/archive/plans/2026-05-roadmap/07-mvp-first-pivot.md (本 ADR 的执行文档)
 - docs/plans/post-mvp-conditional-roadmap.md (deferred 工作的重启条件表)
 - ADR-0006 (5-channel activation, 优先级被本 ADR 调整)
 - ADR-0013 (Attribution Pipeline, 被本 ADR superseded)
@@ -322,7 +322,7 @@ The maintainer (owner) is making a **scoped exception** for the dreamer runner b
 
 | # | Defect (observed) | Evidence |
 |---|-------------------|----------|
-| **L1** | Dreamer is single-turn in/out. It receives a compressed predecessor artifact and must emit the full `DreamerOutputV1` in one LLM call. It cannot actively query predecessor artifacts, the core-principle registry, or the pain→principle chain to verify its own output before committing. | `dreamer-runner.ts` `invokeRuntime` → single `runtimeAdapter.startRun`; `docs/plans/quality-dogfood-output/QUALITY-SUMMARY.md` — 6 of 7 dogfood principles detached from the original pain, root cause listed as "dreamer received null predecessor output" + missing grounding. |
+| **L1** | Dreamer is single-turn in/out. It receives a compressed predecessor artifact and must emit the full `DreamerOutputV1` in one LLM call. It cannot actively query predecessor artifacts, the core-principle registry, or the pain→principle chain to verify its own output before committing. | `dreamer-runner.ts` `invokeRuntime` → single `runtimeAdapter.startRun`; `docs/archive/plans/quality-dogfood-output/QUALITY-SUMMARY.md` — 6 of 7 dogfood principles detached from the original pain, root cause listed as "dreamer received null predecessor output" + missing grounding. |
 
 The owner has decided this single-turn forwarding is not acceptable for the dreamer: an agent that produces principle candidates must be able to read its predecessor artifact and the existing principle library before emitting a candidate, rather than hallucinate from a compressed context blob.
 
@@ -380,7 +380,7 @@ The maintainer (owner) is making a **scoped exception** because dogfooding + exi
 | # | Defect (observed, not speculative) | Evidence |
 |---|------------------------------------|----------|
 | **R1** | **No runner produces `artifactKind: 'rule'`.** The RuleHost channel is MVP-Core and the entire `canActivate` gate (`rule-host-writer.ts:77-121`) + sandbox replay + approval queue is built, but the only code paths that produce a valid rule artifact are (a) `trainer-runner.ts:420`, which is gated to the MVP-Gone `model_training` channel, and (b) **hardcoded demo fixtures** in `story-a-demo.ts:132` and `proven-channel-baseline.ts:119`, which write `implementationCode: 'function evaluate(toolName, params) { return params.path?.startsWith("/etc") ? "block" : "allow"; }'` verbatim. In production Story A' runs, the RuleHost channel is therefore **dormant by construction** — there is no automated path from a real pain event to an enforceable `evaluate()`. | `rg "artifactKind: 'rule'"` over `packages/principles-core/src` shows only trainer + two demo/baseline fixtures. No peer runner writes rule artifacts. |
-| **R2** | **Three of seven dogfood principles belong to `code_tool_hook` but none can be enforced programmatically.** `QUALITY-SUMMARY.md` records dogfood-01 / dogfood-04 / dogfood-07 as `code_tool_hook`-channel pains (deleting side-effecting code / mechanically copying error-handling / violating explicit security boundaries). Their scribed principles ("快速失败并生成诊断占位符", "处理前验证输入", "验证用户输入是否为空或未定义") are precisely the class of constraints that benefit most from programmatic interception rather than prompt-only self-policing — yet today they can only ever reach the agent via the prompt channel, because no runner emits `implementationCode`. | `docs/plans/quality-dogfood-output/QUALITY-SUMMARY.md` rows for dogfood-01/04/07 (channel column). |
+| **R2** | **Three of seven dogfood principles belong to `code_tool_hook` but none can be enforced programmatically.** `QUALITY-SUMMARY.md` records dogfood-01 / dogfood-04 / dogfood-07 as `code_tool_hook`-channel pains (deleting side-effecting code / mechanically copying error-handling / violating explicit security boundaries). Their scribed principles ("快速失败并生成诊断占位符", "处理前验证输入", "验证用户输入是否为空或未定义") are precisely the class of constraints that benefit most from programmatic interception rather than prompt-only self-policing — yet today they can only ever reach the agent via the prompt channel, because no runner emits `implementationCode`. | `docs/archive/plans/quality-dogfood-output/QUALITY-SUMMARY.md` rows for dogfood-01/04/07 (channel column). |
 | **R3** | **`EvaluatorRunner` is Quiet, so even if Artificer produced code, there is no Core-stage quality gate for it.** ADR-0014 §2.5 demoted Evaluator to Quiet on the rationale that "Dreamer + Scribe 产出粗糙但人工审批可纠正". That rationale holds for principle *text* (owner reads it before approving) but breaks for executable *code*: owner approval of an unaudited `evaluate()` function is the weakest possible gate for code that will intercept tool calls. The adversarial review + sandbox replay in this amendment is the missing programmatic gate. | ADR-0014 §2.5 Evaluator row; `evaluator-runner.ts:309-334` only validates the principle-bearing artifact, no code review today. |
 
 These are **product-boundary-internal**: PD owns owner-reviewed, reversible behavior internalization, and the RuleHost channel is one of the three MVP-Core activation paths. Letting a real pain event produce an owner-gated, sandbox-validated, shadow-mode `evaluate()` is core to Story A', not scope creep.

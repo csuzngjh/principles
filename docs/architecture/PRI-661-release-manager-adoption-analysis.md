@@ -12,7 +12,7 @@
 |---|---|---|
 | Web Console `/api/update/*` | `legacy-console-updater` — the only kind registered in the production `MutationController` singleton | `packages/pd-console/src/server/routes/update.ts:1429-1432` |
 | Installer | Installer itself — digest-verified payload preflight + transaction journal per mutation (PRI-664) + real backup/restore rollback | `packages/create-principles-disciple/src/installer.ts`, `src/update/transaction-journal.ts` |
-| ReleaseManager | Shadow mode: `inspect()`/`check()` functional; `apply()`/`rollback()` structurally refuse with `shadow_mode_read_only`. Production callers: **none** | `packages/create-principles-disciple/src/update/release-manager.ts:279-295`; `docs/audit/update-surface-contract-map.md` |
+| ReleaseManager | Shadow mode: `inspect()`/`check()` functional; `apply()`/`rollback()` structurally refuse with `shadow_mode_read_only`. Production callers: **none** | `packages/create-principles-disciple/src/update/release-manager.ts:279-295`; `docs/archive/audit/update-surface-contract-map.md` |
 | Feature flag | `release_manager_shadow` — quiet, default off, **zero readers** | `packages/principles-core/src/runtime-v2/feature-flags/feature-flag-contract.ts:227` |
 
 The routing boundary (PRI-659) already reserves the preferred slot: `PREFERRED_MUTATION_AUTHORITY = 'release-manager'` and `resolveAuthority` prefers it once registered (`packages/pd-console/src/server/update/mutation-controller.ts`). What is missing is (a) a production registration of ReleaseManager, (b) a machine-readable readiness surface, (c) explicit fallback reasons.

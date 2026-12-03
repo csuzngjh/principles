@@ -5,7 +5,7 @@
 | 文件状态 | **DRAFT_NOT_OWNER_APPROVED** — 本文件是待 Owner 审阅的预注册草案，**不是冻结版本，不产生任何授权** |
 | 阶段 | PRR / Gate B / **B0 预注册（行为侧 A/C）**；关联 Linear **PRI-1001**（B0）、PRI-1002（B1） |
 | 版本 | v0.2（20261022） |
-| 上游权威 | `docs/specs/SPEC-PD-PRR-001-principle-pain-recall-v1.3.md`（§2 Gate B、§7.2、§11.2/§11.4）；`docs/specs/SPEC-PD-PRR-001-Gate-B-experiment-plan-20261017.md`（数据侧 M1–M5/V1–V5）；`docs/specs/SPEC-PD-PRR-001-Gate-B-owner-decision-card-20261017.md`（D-01～D-05）；`docs/specs/SPEC-PD-PRR-001-Gate-A-to-B-admission-matrix-20261017.md`（P-01～P-13）；`docs/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md` |
+| 上游权威 | `docs/specs/SPEC-PD-PRR-001-principle-pain-recall-v1.3.md`（§2 Gate B、§7.2、§11.2/§11.4）；`docs/specs/SPEC-PD-PRR-001-Gate-B-experiment-plan-20261017.md`（数据侧 M1–M5/V1–V5）；`docs/specs/SPEC-PD-PRR-001-Gate-B-owner-decision-card-20261017.md`（D-01～D-05）；`docs/specs/SPEC-PD-PRR-001-Gate-A-to-B-admission-matrix-20261017.md`（P-01～P-13）；`docs/archive/implementation-reports/SPEC-PD-PRR-001-gate-a-main-freshness-delta-20261018.md` |
 | 核验基线 | `origin/main` = `a821a6fe469e297285c206a53f5175a6de679aa7`（2026-10-22 本机 `git fetch` 后 `git rev-parse`） |
 | 前置票状态 | PRI-1000 Linear = **Done**；PR #2076 = **MERGED**（2026-10-18T07:12:16Z，merge commit `24be0c90`，为 `origin/main` 祖先） |
 | 真实实验 | **NOT_RUN**（本文档交付不执行任何真实数据读取、真实历史读取、外部模型调用或生产库操作） |
@@ -393,8 +393,8 @@ Gate B 为纯观察操作，无生产写入。回滚 = 撤销授权 + 销毁本�
 | 对比报告生成 | `lib/report.mjs:90` `buildReportJson()`；`:131` `renderReportMd()` | 报告骨架 |
 | 预注册结构校验 | `lib/prereg.mjs:27` `validatePrereg()` | 防伪造 approved 状态 |
 | 真实模型 fail-closed 授权门 | `lib/actor.mjs:70` `verifyRealRunAuthorization()`；`:233` `createAuthorizedPiTransport()` | 见 §6.2（适用性待确认，G8） |
-| 因果隔离设计（Principle vs Memory） | `docs/audit/PRI-904_EXPERIMENT_DESIGN_V2.md`（C0/C1 全新 profile、F1–F6 混淆处置、G1/G2/G3 pilot 门） | 借用**隔离思路与混淆清单**，不照搬其 N 与 probe |
-| 判定规则预注册范式 | `docs/audit/PRI-904_PHASE_D_PROTOCOL.md`（窗口/口径/指标/盲评/五选一裁决、禁用事后挪门） | 借用**范式与禁令**，不照搬其 15%/30%、≥40 |
+| 因果隔离设计（Principle vs Memory） | `docs/archive/audit/PRI-904_EXPERIMENT_DESIGN_V2.md`（C0/C1 全新 profile、F1–F6 混淆处置、G1/G2/G3 pilot 门） | 借用**隔离思路与混淆清单**，不照搬其 N 与 probe |
+| 判定规则预注册范式 | `docs/archive/audit/PRI-904_PHASE_D_PROTOCOL.md`（窗口/口径/指标/盲评/五选一裁决、禁用事后挪门） | 借用**范式与禁令**，不照搬其 15%/30%、≥40 |
 | 行为机会定义 | `docs/experiments/pri-836/behavior-signature.json` | 借用"eligibleOpportunity"的思路做任务级机会定义 |
 | 只读证据端口 | `packages/host-runtime/src/workspace-behavior-evidence.ts:49` `createWorkspaceBehaviorEvidencePort()` | 数据侧 V4 复用；A/C 不直接依赖 |
 

@@ -107,5 +107,5 @@ source ~/.bashrc
 
 ## 6. 与其他文档的关系
 
-- 治理体验快照的完整解释：`docs/implementation-reports/governance-experience-audit.md`（内部报告）。
+- 治理体验快照的完整解释：`docs/archive/implementation-reports/governance-experience-audit.md`（内部报告）。
 - RuleHost 日常运维（激活、回滚、排障）：`docs/runbooks/ops/rulehost-owner-runbook.md`。

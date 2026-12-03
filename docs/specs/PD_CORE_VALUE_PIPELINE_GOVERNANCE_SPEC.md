@@ -23,7 +23,7 @@ v0.4 将 **Principle Identity** 正式收编为长期治理对象。触发证据
 2. **新增 INV-11**：Principle identity 由 Ledger 唯一铸造、生产链必须携带、激活边界 fail-closed；
 3. **新增 §4A Principle Identity Contract**：I1 Identity Minting / I2 Identity Carry / I3 Activation Fail Closed，以及 Identity Flow Model、lineage join key 义务与 §4A.6 已知边界记录（现状差距如实声明，防止把规范目标误读为已达成现状）；
 4. **§15 Lineage Model** 扩展身份链；**§16 Exact Execution Identity** 补 principle identity 字段；**§22 G1** 增加 identity checks；另对 §20/§33 做与身份收编一致的行级对齐，并更新文档头元数据；
-5. **内容边界清理**：PRI-803 冲刺契约与当前工程快照（§12 / §13 / §14 / §23 / §24 / §25 / §26 / §35）移至 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`，原编号位置保留指针、不复用、不重排。
+5. **内容边界清理**：PRI-803 冲刺契约与当前工程快照（§12 / §13 / §14 / §23 / §24 / §25 / §26 / §35）移至 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`，原编号位置保留指针、不复用、不重排。
 
 编号规则：本 SPEC 的章节编号是稳定引用 ID。新增章节使用新稳定编号（如 §4A）；移出章节的编号不复用、不重排，避免破坏外部引用。
 
@@ -1024,19 +1024,19 @@ Owner attention
 
 # 12. Core Value Pipeline — Current Engineering Map
 
-> Current Snapshot（v0.4 起移出长期 SPEC）：完整 stage 清单见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期 Pipeline 模型见 §3.3 Layer C。
+> Current Snapshot（v0.4 起移出长期 SPEC）：完整 stage 清单见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期 Pipeline 模型见 §3.3 Layer C。
 
 ---
 
 # 13. Effective Topology
 
-> Current Snapshot（v0.4 起移出长期 SPEC）：Declared DAG / Transition Authority / Bypass 模型见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
+> Current Snapshot（v0.4 起移出长期 SPEC）：Declared DAG / Transition Authority / Bypass 模型见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
 
 ---
 
 # 14. Current Five-Layer Contract Model
 
-> Current Snapshot（v0.4 起移出长期 SPEC）：五层模型细节见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。其中长期不变量保留于此：
+> Current Snapshot（v0.4 起移出长期 SPEC）：五层模型细节见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。其中长期不变量保留于此：
 >
 > **模型被要求产生的内容、系统允许的内容、系统解释的内容与系统最终判定的内容必须语义一致。**
 
@@ -1405,25 +1405,25 @@ consumer
 
 # 23. PRI-803 Current Sprint Contract
 
-> PRI-803 冲刺专属契约（v0.4 起移出长期 SPEC，PRI-803 已收官）：完整内容见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
+> PRI-803 冲刺专属契约（v0.4 起移出长期 SPEC，PRI-803 已收官）：完整内容见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
 
 ---
 
 # 24. PRI-803 Sprint Guardrails
 
-> PRI-803 冲刺专属 guardrails（v0.4 起移出长期 SPEC）：完整内容见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
+> PRI-803 冲刺专属 guardrails（v0.4 起移出长期 SPEC）：完整内容见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。
 
 ---
 
 # 25. R-19 Sprint Policy
 
-> PRI-803 冲刺专属政策（v0.4 起移出长期 SPEC）：完整内容见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。R-19 作为当前实现 finding 的长期处理原则见 §8 Trust Boundary。
+> PRI-803 冲刺专属政策（v0.4 起移出长期 SPEC）：完整内容见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。R-19 作为当前实现 finding 的长期处理原则见 §8 Trust Boundary。
 
 ---
 
 # 26. Current Host Choice for PRI-803
 
-> PRI-803 冲刺专属宿主选择（v0.4 起移出长期 SPEC）：完整内容见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期只要求 §20 Host Reality 的原则：每个 host 的 capability 必须明确、可验证、不可假设。
+> PRI-803 冲刺专属宿主选择（v0.4 起移出长期 SPEC）：完整内容见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期只要求 §20 Host Reality 的原则：每个 host 的 capability 必须明确、可验证、不可假设。
 
 ---
 
@@ -1671,7 +1671,7 @@ docs/audit/
 
 # 35. Done Definition — PRI-803
 
-> PRI-803 Done 定义（v0.4 起移出长期 SPEC，PRI-803 已收官）：完整清单见 `docs/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期治理 Done 定义见 §36。
+> PRI-803 Done 定义（v0.4 起移出长期 SPEC，PRI-803 已收官）：完整清单见 `docs/archive/audit/pd-core-value-pipeline-spec-v0.3-snapshot.md`。长期治理 Done 定义见 §36。
 
 ---
 
