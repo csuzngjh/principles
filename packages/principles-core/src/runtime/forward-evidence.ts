@@ -412,8 +412,8 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
   }
   if (input.hostKind !== undefined && input.sessionId !== undefined && input.turnId !== undefined && input.toolCallId !== undefined) {
     const siblingCount = db.prepare(`SELECT COUNT(*) AS n FROM tool_calls
-      WHERE host_kind = ? AND session_id = ? AND turn_id = ? AND tool_use_id = ? AND rowid != ?`)
-      .get(input.hostKind, input.sessionId, input.turnId, input.toolCallId, input.toolCallRowid) as { n: number };
+      WHERE host_kind = ? AND session_id = ? AND tool_use_id = ? AND (turn_id = ? OR turn_id IS NULL) AND rowid != ?`)
+      .get(input.hostKind, input.sessionId, input.toolCallId, input.turnId, input.toolCallRowid) as { n: number };
     if (siblingCount.n > 0) {
       return rejectConflict('conflicting_same_key_post', 'multiple tool_calls rows occupy the same exact native key; the affected opportunity is quarantined rather than exact-linked');
     }

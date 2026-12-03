@@ -1024,11 +1024,48 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
       outcomes: [{ toolUseId: 'call-cross-tool', hostTurnId: 'turn-9', toolName: 'read_file', params: { file_path: 'other.txt' }, exitCode: 0 }],
     });
 
-    expect(verified[0]?.status).toBe('updated');
+    expect(verified[0]?.status).toBe('inserted');
     const rows = queryRows(workspaceDir);
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows.find((row) => row.turn_id === null)).toMatchObject({ outcome: 'unknown', tool_use_id: 'call-cross-tool' });
     expect(rows.find((row) => row.turn_id === 'turn-9')).toMatchObject({ outcome: 'success', exit_code: 0 });
+  });
+
+  it('verified full-key evidence does not exact-link when a same-tool NULL-turn partial has conflicting input', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const preInput = { file_path: 'intended-partial.txt', content: 'x' };
+    await runtime.dispatch({
+      kind: 'before_tool_call',
+      context: { workspaceDir, sessionId: 'session-523', turnId: 'turn-partial-conflict', toolCallId: 'call-partial-conflict', toolName: 'write_file', toolInput: preInput },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:pre_tool_use',
+    });
+    const dbWrite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      dbWrite.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,tool_use_id,host_kind,turn_id) VALUES('session-523','write_file','unknown',?, '2026-01-01T00:00:00Z','call-partial-conflict','codex',NULL)").run(JSON.stringify({ file_path: 'other-partial.txt', content: 'y' }));
+    } finally {
+      dbWrite.close();
+    }
+
+    const verified = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-523',
+      hostKind: 'codex',
+      outcomes: [{ toolUseId: 'call-partial-conflict', hostTurnId: 'turn-partial-conflict', toolName: 'write_file', params: preInput, exitCode: 0 }],
+    });
+
+    expect(verified[0]?.status).toBe('inserted');
+    const rows = queryRows(workspaceDir);
+    expect(rows).toHaveLength(2);
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-partial-conflict') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', tool_call_rowid: null });
+      expect(opportunity.correlation_status).not.toBe('linked_exact');
+    } finally {
+      db.close();
+    }
   });
 
   it('ingestion-first partial final evidence receives the later live full-key turn without being overwritten or duplicated', async () => {

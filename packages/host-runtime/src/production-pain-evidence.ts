@@ -375,6 +375,17 @@ export function recordVerifiedToolOutcomes(args: {
           // evidence rather than borrowing incoming transcript content. Tool-name mismatch remains
           // incompatible.
           const exact = exactRow !== undefined && exactRow.tool_name === input.toolName ? exactRow : undefined;
+          const forwardOpportunityAtRisk = forwardAuthorized
+            ? database.prepare('SELECT 1 AS ok FROM observation_opportunities WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND native_tool_call_id = ? LIMIT 1').get(args.hostKind, args.sessionId, input.hostTurnId, input.toolUseId) !== undefined
+            : false;
+          const evidenceParamsCompatible = (storedParams: unknown): boolean => {
+            // Outside a forward opportunity this preserves the legacy verified-outcome
+            // reconciliation contract. Once an exact forward opportunity can consume
+            // the row, contradictory partial evidence must not be silently merged.
+            if (!forwardOpportunityAtRisk) return true;
+            if (storedParams === null || storedParams === undefined) return true;
+            return typeof storedParams === 'string' && jsonEvidenceTextEquivalent(storedParams, inputParamsJson);
+          };
           const hasDifferentKnownTurn = candidates.some((row) => row.turn_id !== null && row.turn_id !== input.hostTurnId);
           const nullTurnCandidates = candidates.filter((row) => row.turn_id === null);
           // Exact full identity wins. A SINGLE NULL-turn partial may be
@@ -382,7 +393,7 @@ export function recordVerifiedToolOutcomes(args: {
           // known turn; otherwise the partial row is ambiguous and the verified
           // full key must remain a separate write.
           const solePartial = !hasDifferentKnownTurn && nullTurnCandidates.length === 1 && candidates.length === 1 ? nullTurnCandidates[0] : undefined;
-          candidate = exact ?? (solePartial !== undefined && solePartial.tool_name === input.toolName ? solePartial : undefined);
+          candidate = exact ?? (solePartial !== undefined && solePartial.tool_name === input.toolName && evidenceParamsCompatible(solePartial.params_json) ? solePartial : undefined);
         } else {
           candidate = (args.hostKind !== undefined
             ? findByToolUseId.get(args.sessionId, input.toolUseId, args.hostKind)
