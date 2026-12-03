@@ -1024,9 +1024,9 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
       outcomes: [{ toolUseId: 'call-cross-tool', hostTurnId: 'turn-9', toolName: 'read_file', params: { file_path: 'other.txt' }, exitCode: 0 }],
     });
 
-    expect(verified[0]?.status).toBe('inserted');
+    expect(verified[0]?.status).toBe('updated');
     const rows = queryRows(workspaceDir);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     expect(rows.find((row) => row.turn_id === null)).toMatchObject({ outcome: 'unknown', tool_use_id: 'call-cross-tool' });
     expect(rows.find((row) => row.turn_id === 'turn-9')).toMatchObject({ outcome: 'success', exit_code: 0 });
   });
@@ -1077,7 +1077,7 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
   });
 
 
-  it('verified evidence matching Pre input cannot borrow a same-key live row whose input conflicts', async () => {
+  it('verified evidence cannot exact-link through a same-key live row whose input conflicts', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const runtime = createProductionHostRuntime({ hostKind: 'codex' });
     const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-borrowed', toolCallId: 'call-borrowed' };
@@ -1103,9 +1103,9 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
       outcomes: [{ toolUseId: 'call-borrowed', hostTurnId: 'turn-borrowed', toolName: 'write_file', params: preInput, exitCode: 0 }],
     });
 
-    expect(verified[0]?.status).toBe('inserted');
+    expect(verified[0]?.status).toBe('updated');
     const rows = queryRows(workspaceDir);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {
       const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-borrowed') as Record<string, unknown>;
