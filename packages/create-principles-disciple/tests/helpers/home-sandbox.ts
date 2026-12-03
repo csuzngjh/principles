@@ -60,7 +60,55 @@ export function pinHomeTo(homeDir: string): HomePin {
   };
 }
 
-function restoreKey(key: 'HOME' | 'USERPROFILE', previous: string | undefined): void {
+/**
+ * Environment overrides that can point installer/update workspace resolution
+ * back at the real host even after HOME and USERPROFILE are sandboxed. The
+ * OpenClaw update resolver consults the workspace declarations first and the
+ * host-home overrides when deriving default candidates; an ambient experiment
+ * root is likewise host state, never part of a fixture's sandbox contract.
+ */
+export const INSTALLER_SANDBOX_ENV_KEYS = [
+  'PD_WORKSPACE_DIR',
+  'OPENCLAW_WORKSPACE',
+  'OPENCLAW_STATE_DIR',
+  'OPENCLAW_HOME',
+  'CODEX_HOME',
+  'WORKBUDDY_CONFIG_DIR',
+  'CODEBUDDY_CONFIG_DIR',
+  'PD_EXPERIMENT_ROOT',
+] as const;
+
+type InstallerSandboxEnvKey = (typeof INSTALLER_SANDBOX_ENV_KEYS)[number];
+
+/**
+ * Pin the complete installer-test environment: both home authorities plus
+ * every ambient workspace/host override that can reintroduce the real machine
+ * into workspace resolution. Tests may still set one of these keys AFTER
+ * pinning when the key itself is the behavior under test.
+ */
+export function pinInstallerSandboxTo(homeDir: string): HomePin {
+  const homePin = pinHomeTo(homeDir);
+  const previous = new Map<InstallerSandboxEnvKey, string | undefined>();
+  for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
+    previous.set(key, process.env[key]);
+    delete process.env[key];
+  }
+
+  let released = false;
+  return {
+    home: homePin.home,
+    restore(): void {
+      if (released) return;
+      released = true;
+      for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
+        restoreKey(key, previous.get(key));
+      }
+      homePin.restore();
+    },
+  };
+}
+
+function restoreKey(key: 'HOME' | 'USERPROFILE' | InstallerSandboxEnvKey, previous: string | undefined): void {
   if (previous === undefined) delete process.env[key];
   else process.env[key] = previous;
 }
