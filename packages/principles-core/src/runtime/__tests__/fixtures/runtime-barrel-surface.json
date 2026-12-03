@@ -1,6 +1,6 @@
 {
   "barrel": "src/runtime/index.ts",
-  "count": 2078,
+  "count": 2073,
   "names": [
     "ADAPTIVE_DELIVERY_RECORD_ENUMS",
     "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -381,10 +381,6 @@
     "EffectiveFeatureFlag",
     "EffectiveFeatureFlags",
     "EffectivePdConfig",
-    "EmpathyEventStats",
-    "EmpathyEventStatsSchema",
-    "EmpathyRollbackEventData",
-    "EmpathyRollbackEventDataSchema",
     "EnforcementSummary",
     "EnforcementSummarySchema",
     "EnvironmentContextInput",
@@ -1819,7 +1815,6 @@
     "isDesignGateDeclaration",
     "isDesignGateFact",
     "isDiagnosticianStageKind",
-    "isEmpathyRollbackEventEntry",
     "isEvaluatorOutputV2",
     "isEvidenceStrength",
     "isEvolutionTaskEventEntry",

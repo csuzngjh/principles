@@ -184,8 +184,7 @@ product telemetry described below, which is **off by default**.
 
 PD influences future agent behavior through owner-approved context injection
 and tool-hook enforcement. Principle activation is subject to owner review;
-anything activated can be rolled back (`/pd-principle-rollback`,
-`/pd-principle-rollback`).
+anything activated can be rolled back (`/pd-principle-rollback`).
 
 ### Conversation and hook access
 

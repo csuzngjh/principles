@@ -472,7 +472,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     }
   });
 
-  it('known baseline count is self-consistent (100 files)', async () => {
+  it('known baseline count is self-consistent (99 files)', async () => {
     // Sanity check: if the baseline grows, update this number.
     // Prevents accidental baseline bloat from going unnoticed.
     // See docs/archive/reviews/plugin-core-inventory-2026-05.md §7
@@ -563,7 +563,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // P0 consent re-audit (Fix-A, 2026-11-29): Added conversation-capture-auth.ts
     // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
     // boundary (consent ledger read via host-runtime + host-config flag read).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(101);
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(99);
   });
 });
 

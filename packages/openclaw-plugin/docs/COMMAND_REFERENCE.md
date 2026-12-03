@@ -30,6 +30,5 @@
 在进入 `Phase 3 capability shadow` 之前，优先每天检查：
 
 1. `user_empathy` / `system_infer` 是否稳定进入 `events.jsonl`
-2. rollback 是否只影响 empathy slice
 3. summary 是否仍然需要 `partial` 警告才能解释当前状态
 4. EP 积累是否正常驱动等级提升

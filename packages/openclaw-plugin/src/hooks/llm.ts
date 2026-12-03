@@ -180,7 +180,6 @@ export function handleLlmOutput(
 
     const wctx = WorkspaceContext.fromHookContext(ctx);
     const {config} = wctx;
-    const {eventLog} = wctx;
 
     // Track this turn in the core session memory
     const trigger = (event as { trigger?: string }).trigger ?? undefined;
@@ -194,24 +193,6 @@ export function handleLlmOutput(
     if (!event.assistantTexts || event.assistantTexts.length === 0) return;
 
     const text = event.assistantTexts.join('\n');
-
-    // ═══ Natural Language Rollback Detection ═══
-    // F12 (2026-11-29 review): this control operation writes only an event id
-    // plus a fixed reason (no body). It runs BEFORE the capture gate so an
-    // unauthorized turn can still roll back an empathy event — the gate below
-    // returns early and must not silently swallow it.
-    const rollbackMatch = text.match(/^\s*\[EMPATHY_ROLLBACK_REQUEST\]\s*$/m);
-    if (rollbackMatch) {
-        const eventId = eventLog.getLastEmpathyEventId(ctx.sessionId);
-        if (eventId) {
-            eventLog.rollbackEmpathyEvent(
-                eventId,
-                ctx.sessionId,
-                'Natural language rollback request detected',
-                'natural_language'
-            );
-        }
-    }
 
     // PRI-532: capture agent self-report 📌 lines into the receipt ledger
     // (flag-gated inside the helper; never throws; 60s flag cache; persists a
@@ -274,8 +255,8 @@ export function handleLlmOutput(
     // Phase 0): the legacy Semantic Confusion detection path (DetectionService
     // funnel) was retired — error is not Pain. Its detection branch and Pain
     // writes are gone; GFI was removed entirely in GFI-COMPLETE-REMOVAL-001.
-    // (Natural-language rollback detection moved ABOVE the capture gate — F12:
-    // it is a control operation, writes no body, and must survive the early
-    // return.)
+    // Natural-language empathy rollback was retired with the legacy empathy
+    // event store; the tag remains sanitizer-only evidence text, never a
+    // control operation.
 
 }

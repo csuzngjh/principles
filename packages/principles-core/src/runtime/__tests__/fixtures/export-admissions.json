@@ -1048,217 +1048,283 @@
     {
       "entry": ".",
       "symbol": "matchEmpathyKeywords",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "createDefaultKeywordStore",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "applyKeywordUpdates",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "shouldTriggerOptimization",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "getKeywordStoreSummary",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EMPATHY_SEED_KEYWORDS",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "DEFAULT_EMPATHY_KEYWORD_CONFIG",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "scoreToSeverity",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "severityToPenalty",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "normalizeSeverity",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyKeywordStore",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyKeywordEntry",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyKeywordStats",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyMatchResult",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyKeywordUpdate",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyOptimizationResult",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "SeedKeywordEntry",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": ".",
       "symbol": "EmpathyKeywordConfig",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "matchEmpathyKeywords",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "createDefaultKeywordStore",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "applyKeywordUpdates",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "shouldTriggerOptimization",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "getKeywordStoreSummary",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EMPATHY_SEED_KEYWORDS",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "DEFAULT_EMPATHY_KEYWORD_CONFIG",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "scoreToSeverity",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "severityToPenalty",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "normalizeSeverity",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyKeywordStore",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyKeywordEntry",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyKeywordStats",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyMatchResult",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyKeywordUpdate",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyOptimizationResult",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "SeedKeywordEntry",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     },
     {
       "entry": "./prompt-builder",
       "symbol": "EmpathyKeywordConfig",
-      "removedIn": "PRI-1333",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EmpathyEventStats",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EmpathyEventStatsSchema",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EmpathyRollbackEventData",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EmpathyRollbackEventDataSchema",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isEmpathyRollbackEventEntry",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyEventStats",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyEventStatsSchema",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyEventStatsStatic",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyRollbackEventData",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyRollbackEventDataSchema",
+      "removedIn": "PRI-1334",
+      "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime/types/event-types",
+      "symbol": "EmpathyRollbackEventDataStatic",
+      "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
     }
   ]

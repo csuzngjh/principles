@@ -19,12 +19,6 @@ export interface CachedFile {
   loadedAt: number; // when we cached it
 }
 
-/** Per-workspace empathy session state. */
-export interface EmpathySessionState {
-  turnCounter: number;
-  keywordCache: { store: unknown; lang: string } | null;
-}
-
 /** API surface exposed to the prompt hook by the plugin runtime. */
 export interface PromptHookApi {
   pluginConfig?: Record<string, unknown>;

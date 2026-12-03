@@ -17,7 +17,6 @@ export type EventType =
   | 'gate_block'
   | 'gate_bypass'
   | 'evolution_task'
-  | 'empathy_rollback'
   | 'error'
   | 'warn'
   // C: Diagnostician heartbeat chain events
@@ -52,7 +51,6 @@ export const EventTypeSchema = Type.Union([
   Type.Literal('gate_block'),
   Type.Literal('gate_bypass'),
   Type.Literal('evolution_task'),
-  Type.Literal('empathy_rollback'),
   Type.Literal('error'),
   Type.Literal('warn'),
   Type.Literal('diagnosis_task'),
@@ -324,32 +322,6 @@ export const EvolutionTaskEventDataSchema = Type.Object({
   reason: Type.String(),
 });
 export type EvolutionTaskEventDataStatic = Static<typeof EvolutionTaskEventDataSchema>;
-
-export interface EmpathyRollbackEventData {
-  /** Event ID being rolled back */
-  eventId: string;
-  /** Original penalty score that was applied */
-  originalScore: number;
-  /** Session ID where the original event occurred */
-  originalSessionId?: string;
-  /** Reason for rollback (manual, false_positive, etc.) */
-  reason: string;
-  /** Who initiated the rollback */
-  triggeredBy: 'user_command' | 'natural_language' | 'system';
-}
-
-export const EmpathyRollbackEventDataSchema = Type.Object({
-  eventId: Type.String(),
-  originalScore: Type.Number(),
-  originalSessionId: Type.Optional(Type.String()),
-  reason: Type.String(),
-  triggeredBy: Type.Union([
-    Type.Literal('user_command'),
-    Type.Literal('natural_language'),
-    Type.Literal('system'),
-  ]),
-});
-export type EmpathyRollbackEventDataStatic = Static<typeof EmpathyRollbackEventDataSchema>;
 
 /**
  * C: New event data types for diagnostician heartbeat chain observability.
@@ -1026,99 +998,6 @@ export type ErrorStatsStatic = Static<typeof ErrorStatsSchema>;
 // Wave 1.5): the DailyStats.pain block they backed had no live reader. The
 // pain field is also removed from DailyStats below.
 
-/**
- * Empathy Engine event statistics for tracking emotional signals.
- * Used for /pd-status empathy card and effectiveness metrics.
- */
-export interface EmpathyEventStats {
-  /** Total empathy events detected (excluding deduped) */
-  totalEvents: number;
-  /** Events that were deduped (not counted in totalEvents) */
-  dedupedCount: number;
-  /** Dedupe hit rate (dedupedCount / (totalEvents + dedupedCount)) */
-  dedupeHitRate: number;
-  /** Total penalty score applied */
-  totalPenaltyScore: number;
-  /** Score rolled back via manual rollback */
-  rolledBackScore: number;
-  /** Number of rollback operations */
-  rollbackCount: number;
-  /** Events by severity level */
-  bySeverity: {
-    mild: number;
-    moderate: number;
-    severe: number;
-  };
-  /** Score by severity level */
-  scoreBySeverity: {
-    mild: number;
-    moderate: number;
-    severe: number;
-  };
-  /** Events by detection mode */
-  byDetectionMode: {
-    structured: number;
-    legacy_tag: number;
-  };
-  /** Events by origin */
-  byOrigin: {
-    assistant_self_report: number;
-    user_manual: number;
-    system_infer: number;
-  };
-  /** Confidence distribution */
-  confidenceDistribution: {
-    high: number;  // confidence >= 0.8
-    medium: number; // 0.5 <= confidence < 0.8
-    low: number;   // confidence < 0.5
-  };
-  /** Daily trend (last 7 days) */
-  dailyTrend: {
-    date: string;
-    count: number;
-    score: number;
-  }[];
-}
-
-export const EmpathyEventStatsSchema = Type.Object({
-  totalEvents: Type.Number(),
-  dedupedCount: Type.Number(),
-  dedupeHitRate: Type.Number(),
-  totalPenaltyScore: Type.Number(),
-  rolledBackScore: Type.Number(),
-  rollbackCount: Type.Number(),
-  bySeverity: Type.Object({
-    mild: Type.Number(),
-    moderate: Type.Number(),
-    severe: Type.Number(),
-  }),
-  scoreBySeverity: Type.Object({
-    mild: Type.Number(),
-    moderate: Type.Number(),
-    severe: Type.Number(),
-  }),
-  byDetectionMode: Type.Object({
-    structured: Type.Number(),
-    legacy_tag: Type.Number(),
-  }),
-  byOrigin: Type.Object({
-    assistant_self_report: Type.Number(),
-    user_manual: Type.Number(),
-    system_infer: Type.Number(),
-  }),
-  confidenceDistribution: Type.Object({
-    high: Type.Number(),
-    medium: Type.Number(),
-    low: Type.Number(),
-  }),
-  dailyTrend: Type.Array(Type.Object({
-    date: Type.String(),
-    count: Type.Number(),
-    score: Type.Number(),
-  })),
-});
-export type EmpathyEventStatsStatic = Static<typeof EmpathyEventStatsSchema>;
-
 export interface EventEvolutionStats {
   tasksEnqueued: number;
   tasksCompleted: number;
@@ -1208,8 +1087,6 @@ export interface DailyStats {
   /** Error statistics */
   errors: ErrorStats;
   // pain: PainStats field removed (PRI-451 Wave 1.5): no live reader.
-  /** Empathy Engine event statistics */
-  empathy: EmpathyEventStats;
   /** Evolution statistics */
   evolution: EvolutionStats;
   /** Hook execution statistics */
@@ -1228,7 +1105,6 @@ export const DailyStatsSchema = Type.Object({
   toolCalls: ToolCallStatsSchema,
   errors: ErrorStatsSchema,
   // pain: PainStatsSchema removed (PRI-451 Wave 1.5): no live reader.
-  empathy: EmpathyEventStatsSchema,
   evolution: EventEvolutionStatsSchema,
   hooks: HookStatsSchema,
 });
@@ -1260,39 +1136,6 @@ export function createEmptyDailyStats(date: string): DailyStats {
       byTool: {},
     },
     // pain: { ... } zero-defaults removed (PRI-451 Wave 1.5): no live reader.
-    empathy: {
-      totalEvents: 0,
-      dedupedCount: 0,
-      dedupeHitRate: 0,
-      totalPenaltyScore: 0,
-      rolledBackScore: 0,
-      rollbackCount: 0,
-      bySeverity: {
-        mild: 0,
-        moderate: 0,
-        severe: 0,
-      },
-      scoreBySeverity: {
-        mild: 0,
-        moderate: 0,
-        severe: 0,
-      },
-      byDetectionMode: {
-        structured: 0,
-        legacy_tag: 0,
-      },
-      byOrigin: {
-        assistant_self_report: 0,
-        user_manual: 0,
-        system_infer: 0,
-      },
-      confidenceDistribution: {
-        high: 0,
-        medium: 0,
-        low: 0,
-      },
-      dailyTrend: [],
-    },
     evolution: {
       tasksEnqueued: 0,
       tasksCompleted: 0,

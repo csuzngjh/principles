@@ -3,80 +3,11 @@ import { WorkspaceContext } from '../core/workspace-context.js';
 import type { PluginCommandContext, PluginCommandResult } from '../openclaw-sdk.js';
 import { normalizeCommandArgs } from '../utils/io.js';
 import { resolvePluginCommandWorkspaceDir } from '../utils/workspace-resolver.js';
-import type { EmpathyEventStats } from '../types/event-types.js';
 import type { EvolutionLoopEvent } from '../core/evolution-types.js';
 import { computeHash } from '../utils/hashing.js';
 import type { PainEvidenceEntry } from '@principles/core/runtime';
 import { createPluginPainToPrincipleService } from '../core/pain-service.js';
 import { ingressDecisionForPluginPain } from '../hooks/pain-ingress-adapter.js';
-
-/**
- * Creates a mini bar for daily trends
- */
-function createMiniBar(count: number, max: number, length = 6): string {
-    const filledLength = Math.round((count / max) * length);
-    return '█'.repeat(filledLength) + '░'.repeat(length - filledLength);
-}
-
-/**
- * Format empathy stats for display
- */
-function formatEmpathyCard(stats: EmpathyEventStats, range: string, isZh: boolean): string {
-    if (stats.totalEvents === 0 && stats.dedupedCount === 0) {
-        return isZh
-            ? `🫀 **情绪事件统计** (${range})\n   暂无数据`
-            : `🫀 **Empathy Events** (${range})\n   No data available`;
-    }
-
-    const lines: string[] = [];
-    lines.push(isZh ? `🫀 **情绪事件统计** (${range})` : `🫀 **Empathy Events** (${range})`);
-    lines.push('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-
-    // Total events
-    const totalLabel = isZh ? '📊 总事件' : '📊 Total Events';
-    lines.push(`${totalLabel}: ${stats.totalEvents} 次`);
-    lines.push(`   ├─ 😟 mild: ${stats.bySeverity.mild} 次 (${stats.scoreBySeverity.mild}分)`);
-    lines.push(`   ├─ 😠 moderate: ${stats.bySeverity.moderate} 次 (${stats.scoreBySeverity.moderate}分)`);
-    lines.push(`   └─ 😡 severe: ${stats.bySeverity.severe} 次 (${stats.scoreBySeverity.severe}分)`);
-    lines.push('');
-
-    // Dedupe hit rate
-    const dedupeRate = (stats.dedupeHitRate * 100).toFixed(0);
-    const dedupeLabel = isZh ? '🔄 去重命中率' : '🔄 Dedupe Hit Rate';
-    lines.push(`${dedupeLabel}: ${dedupeRate}% (${stats.dedupedCount}/${stats.totalEvents + stats.dedupedCount})`);
-    if (stats.dedupedCount > 0) {
-        lines.push(isZh ? '   ↳ 避免了重复惩罚' : '   ↳ Prevented duplicate penalties');
-    }
-    lines.push('');
-
-    // Rollback info
-    if (stats.rollbackCount > 0) {
-        const rollbackLabel = isZh ? '↩️ 已回滚' : '↩️ Rolled Back';
-        lines.push(`${rollbackLabel}: ${stats.rollbackCount} 次 (${stats.rolledBackScore}分)`);
-        lines.push('');
-    }
-
-    // Daily trend
-    if (stats.dailyTrend.length > 1) {
-        const trendLabel = isZh ? '📈 趋势 (按天)' : '📈 Trend (by day)';
-        lines.push(`${trendLabel}:`);
-        const maxCount = Math.max(...stats.dailyTrend.map(d => d.count), 1);
-        for (const day of stats.dailyTrend) {
-            const bar = createMiniBar(day.count, maxCount, 6);
-            const dateStr = day.date.slice(5); // MM-DD
-            lines.push(`   ${dateStr}: ${bar} ${day.count}次`);
-        }
-    }
-
-    // Detection mode distribution
-    if (stats.byDetectionMode.structured > 0 || stats.byDetectionMode.legacy_tag > 0) {
-        lines.push('');
-        const modeLabel = isZh ? '🔍 检测模式' : '🔍 Detection Mode';
-        lines.push(`${modeLabel}: 结构化 ${stats.byDetectionMode.structured} | 标签 ${stats.byDetectionMode.legacy_tag}`);
-    }
-
-    return lines.join('\n');
-}
 
 /**
  * Extended context interface that includes sessionId injected by the plugin framework.
@@ -98,13 +29,6 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
     const { sessionId } = ctx as SessionAwareCommandContext;
 
     const args = normalizeCommandArgs(ctx.args).trim();
-
-    // Handle empathy subcommand
-    if (args.startsWith('empathy')) {
-         
-         
-        return handleEmpathySubcommand(wctx, args, sessionId, isZh);
-    }
 
     if (args === 'data') {
         const stats = wctx.trajectory.getDataStats();
@@ -129,15 +53,6 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
     const evolution = daily.evolution;
     const trajectory = wctx.trajectory.getDataStats();
 
-    // Get session empathy stats for inline display
-    const sessionEmpathy = sessionId ? wctx.eventLog.getEmpathyStats('session', sessionId) : null;
-    let empathyInline = '';
-    if (sessionEmpathy && sessionEmpathy.totalEvents > 0) {
-        empathyInline = isZh
-            ? `\n🫀 **情绪事件 (当前会话)**: ${sessionEmpathy.totalEvents} 次 (${sessionEmpathy.totalPenaltyScore}分)`
-            : `\n🫀 **Empathy Events (Session)**: ${sessionEmpathy.totalEvents} (${sessionEmpathy.totalPenaltyScore}pts)`;
-    }
-
     const isEmptyWorkspace = stats.totalRules === 0 && stats.totalHits === 0;
 
     if (isZh) {
@@ -148,7 +63,6 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
         text += `   ├─ 注入原则: ${session?.injectedPrincipleIds?.length ?? 0} 条\n`;
         text += `   ├─ 自动纠正: ${session?.receiptAutoCorrects ?? 0} 次\n`;
         text += `   └─ Gate 拦截: ${session?.blockedAttempts ?? 0} 次\n`;
-        text += empathyInline;
         text += `\n📅 **今日 (${today})**\n`;
         text += `   ├─ 工具调用: ${toolCalls.total} 次 (成功 ${toolCalls.success} / 失败 ${toolCalls.failure})\n`;
         text += `   ├─ Hook 执行: ${hooks.total} 次 (成功 ${hooks.success} / 失败 ${hooks.failure})\n`;
@@ -169,8 +83,6 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
             text += `2. 或运行演示: \`pd demo first-principle\`\n`;
             text += `3. 配置 LLM runtime profile: \`pd console open --workspace "<path>"\`\n\n`;
             text += `审批通过的原则会出现在这里。`;
-        } else {
-            text += `*💡 提示: 使用 \`/pd-status empathy\` 查看详细情绪事件统计。*`;
         }
         return { text };
     } else {
@@ -181,7 +93,6 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
         text += `   ├─ Injected principles: ${session?.injectedPrincipleIds?.length ?? 0}\n`;
         text += `   ├─ Auto-corrects: ${session?.receiptAutoCorrects ?? 0}\n`;
         text += `   └─ Gate blocks: ${session?.blockedAttempts ?? 0}\n`;
-        text += empathyInline;
         text += `\n📅 **Today (${today})**\n`;
         text += `   ├─ Tool calls: ${toolCalls.total} (success ${toolCalls.success} / failure ${toolCalls.failure})\n`;
         text += `   ├─ Hook runs: ${hooks.total} (success ${hooks.success} / failure ${hooks.failure})\n`;
@@ -202,58 +113,9 @@ export function handlePainCommand(ctx: PluginCommandContext): PluginCommandResul
             text += `2. Or run the demo: \`pd demo first-principle\`\n`;
             text += `3. Configure LLM runtime profile: \`pd console open --workspace "<path>"\`\n\n`;
             text += `Approved principles will appear here once activated.`;
-        } else {
-            text += `*💡 Hint: Use \`/pd-status empathy\` to view detailed empathy event statistics.*`;
         }
         return { text };
     }
-}
-
-/**
- * Handle /pd-status empathy subcommand
- */
- 
-     
-function handleEmpathySubcommand(
-    wctx: WorkspaceContext,
-    args: string,
-    sessionId: string | undefined,
-    isZh: boolean
-): PluginCommandResult {
-    // Parse range argument
-    let range: 'today' | 'week' | 'session' = 'today';
-    if (args.includes('--week') || args.includes('-w')) {
-        range = 'week';
-    } else if (args.includes('--session') || args.includes('-s')) {
-        range = 'session';
-    } else if (args.includes('--today') || args.includes('-t')) {
-        range = 'today';
-    }
-
-    // Validate session range
-    if (range === 'session' && !sessionId) {
-        return {
-            text: isZh
-                ? `❌ 无法获取会话统计，请在聊天会话中使用此命令。`
-                : `❌ Session not found. Use this command in a chat session.`
-        };
-    }
-
-    const stats = wctx.eventLog.getEmpathyStats(range, sessionId);
-    const rangeLabel = isZh
-        ? { today: '今天', week: '最近 7 天', session: '当前会话' }[range]
-        : { today: 'Today', week: 'Last 7 Days', session: 'Current Session' }[range];
-
-    let text = formatEmpathyCard(stats, rangeLabel, isZh);
-
-    // Add usage hint
-    if (range === 'today') {
-        text += isZh
-            ? `\n\n*💡 使用 \`/pd-status empathy --week\` 查看周统计，\`--session\` 查看会话统计。*`
-            : `\n\n*💡 Use \`/pd-status empathy --week\` for weekly stats, \`--session\` for session stats.*`;
-    }
-
-    return { text };
 }
 
 export async function handlePainReportCommand(ctx: PluginCommandContext): Promise<PluginCommandResult> {
