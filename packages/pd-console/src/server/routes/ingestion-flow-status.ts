@@ -91,8 +91,8 @@ export function computeIngestionFlowStatus(
   let inboxReadError: string | undefined;
   try {
     activeInboxCount = listPainInboxItems({ workspaceDir, now }).items.length;
-  } catch (error) {
-    inboxReadError = `pain_inbox_unreadable:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`;
+  } catch {
+    inboxReadError = 'pain_inbox_unreadable';
   }
 
   let openclawTurns = 0;
@@ -221,9 +221,9 @@ export function computeIngestionFlowStatus(
           [sinceIso],
         );
       }
-    } catch (error) {
+    } catch {
       trajectoryDbReadable = false;
-      degradationReason = `trajectory_db_unreadable:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`;
+      degradationReason = 'trajectory_db_unreadable';
     } finally {
       if (db !== null) {
         try {
