@@ -31,8 +31,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, expect, it } from 'vitest';
-import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { runEntry } from './helpers/hook-runner.js';
 import {
   makeHome,

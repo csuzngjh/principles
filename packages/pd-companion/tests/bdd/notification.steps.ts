@@ -5,7 +5,7 @@
 import { expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { diffPendingApprovals, parseApprovalsResponse, parseUpdateCheckResponse, shouldNotifyUpdate } from '../../src/lib/poller.js';
-import { createStepRegistry, defineFeature } from './support/vitest-bdd.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from './support/repo-root.js';
 
 const registry = createStepRegistry();

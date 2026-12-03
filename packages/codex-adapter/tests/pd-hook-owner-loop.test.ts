@@ -15,8 +15,8 @@ import {
   quarantineGovernanceObservation,
   reconcileGovernanceContinuation,
 } from '@principles/host-runtime';
-import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { runHookExecutable, type HookRunResult } from './helpers/pd-hook-runner.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 

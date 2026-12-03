@@ -321,4 +321,34 @@ describe('PRI-697 review P1: global pd shim transaction lifecycle', () => {
     expect(infoLines.some((line) => line.includes('Skipping npm pd-cli upgrade (bundled pd-cli is authoritative'))).toBe(true);
     expect(infoLines.some((line) => line.includes('self-contained'))).toBe(false);
   });
+
+  it('passes the npm pack destination through environment instead of shell-visible argv', () => {
+    process.env.PD_ALLOW_LEGACY_NPM_INSTALL = '1';
+    delete process.env.PD_SKIP_NPM_UPGRADE;
+
+    const installedPdCliDir = realPath.join(sandboxRoot, 'upgrade pd-cli &%');
+    realFs.mkdirSync(installedPdCliDir, { recursive: true });
+    realFs.writeFileSync(realPath.join(installedPdCliDir, 'package.json'), JSON.stringify({ version: '0.0.0' }));
+
+    let packArgv: readonly string[] | undefined;
+    let packEnv: NodeJS.ProcessEnv | undefined;
+    vi.mocked(childProcess.execFileSync).mockImplementation(((_file: string, argv?: readonly string[], options?: { env?: NodeJS.ProcessEnv }) => {
+      const args = Array.isArray(argv) ? argv : [];
+      if (args.includes('view')) return '9.9.9\n';
+      if (args.includes('pack')) {
+        packArgv = args;
+        packEnv = options?.env;
+        return '';
+      }
+      return '';
+    }) as typeof childProcess.execFileSync);
+
+    tryUpgradePdCliFromNpm(installedPdCliDir);
+
+    const tmpDir = realPath.join(installedPdCliDir, '__npm_upgrade_tmp');
+    expect(packArgv).toBeDefined();
+    expect(packArgv).not.toContain('--pack-destination');
+    expect(packArgv?.some((arg) => arg.includes('__npm_upgrade_tmp'))).toBe(false);
+    expect(packEnv?.npm_config_pack_destination).toBe(tmpDir);
+  });
 });

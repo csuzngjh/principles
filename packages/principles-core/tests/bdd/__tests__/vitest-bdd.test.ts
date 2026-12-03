@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createStepRegistry, defineFeature } from '../support/vitest-bdd.js';
+import { createStepRegistry, defineFeature } from '../../../../../tests/bdd/support/vitest-bdd.js';
 
 describe('vitest-bdd step registry', () => {
   it('match 精确字符串 step', () => {

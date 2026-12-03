@@ -16,8 +16,8 @@ import * as path from 'node:path';
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { afterAll, expect } from 'vitest';
 import { Key, MetaFile, Metadata, Root, Signature, Snapshot, TargetFile, Targets, Timestamp } from '@tufjs/models';
-import { createStepRegistry, defineFeature } from '../../../pd-cli/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../../pd-cli/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 import { ReleaseManager, ReleaseManagerError } from '../../src/update/release-manager.js';
 import { evaluateReleaseAdvancement, type ReleasePolicyDecision } from '../../src/update/release-policy.js';

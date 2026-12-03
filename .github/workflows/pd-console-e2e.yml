@@ -8,6 +8,7 @@ on:
       - 'packages/host-runtime/**'
       - 'packages/openclaw-plugin/**'
       - 'packages/pd-cli/**'
+      - 'tests/bdd/support/**'
       - 'docs/specs/features/story-a/rulecode-owner-live-decision.feature'
       - '.github/workflows/pd-console-e2e.yml'
   workflow_dispatch:

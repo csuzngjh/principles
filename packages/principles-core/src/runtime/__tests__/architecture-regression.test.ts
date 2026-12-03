@@ -292,12 +292,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'correction-anchor.ts',
   'pain-signal-adapter.ts',
   'rule-implementation-runtime.ts',
-  // Security audit run-1 (gate-failopen-allow-on-state-corruption): plugin
-  // I/O adapter — writes the durable degraded-enforcement marker under
-  // ~/.pd/enforcement-health/ when the governance store is unavailable.
-  // LOCKSTEP twin of packages/host-runtime/src/degraded-enforcement-marker.ts
-  // (the plugin cannot import @principles/host-runtime).
-  'degraded-enforcement-marker.ts',
   // detection-service.ts removed (Pain Phase 0) with the retired Semantic
   // detection execution path (its only caller was the llm.ts detect call).
   'schema/migrations/index.ts',
@@ -334,7 +328,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'signal-keyword-store.ts',
   'auto-consumer-governance-wiring.ts',
   'principle-compiler/compiler.ts',
-  'pain.ts',
   'pain-context-extractor.ts',
   'config.ts',
   'code-implementation-storage.ts',
@@ -472,7 +465,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     }
   });
 
-  it('known baseline count is self-consistent (99 files)', async () => {
+  it('known baseline count is self-consistent (97 files)', async () => {
     // Sanity check: if the baseline grows, update this number.
     // Prevents accidental baseline bloat from going unnoticed.
     // See docs/archive/reviews/plugin-core-inventory-2026-05.md §7
@@ -563,7 +556,9 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // P0 consent re-audit (Fix-A, 2026-11-29): Added conversation-capture-auth.ts
     // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
     // boundary (consent ledger read via host-runtime + host-config flag read).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(99);
+    // Shared host gate owns degraded-enforcement recording; retired disconnected plugin twin (99 → 98).
+    // Retire the disconnected keyword-value tracker in core/pain.ts (98 → 97).
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(97);
   });
 });
 
