@@ -3,6 +3,8 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import {
   claimFirstWriterProvenance,
@@ -17,6 +19,7 @@ import {
   recordObservationOpportunity,
   recordOpportunityGateDecision,
 } from '../forward-evidence.js';
+import { formatForwardObservationAuthorizationFixture, formatForwardObservationAuthorizationWithCloseRules } from '../forward-observation-scope.js';
 
 function db(): Database.Database {
   const database = new Database(':memory:');
@@ -144,6 +147,85 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     expect(closed.status).toBe('indeterminate');
     expect(row(database, created.opportunityId)).toMatchObject({ close_state: 'INDETERMINATE', close_reason: 'no_owner_approved_close_rule', behavior_classification: 'UNEVALUATED' });
     database.close();
+  });
+
+
+  it('an authorization-bound approved exact close yields only NO_PAIN_SIGNAL and remains idempotent', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-rule-'));
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
+        formatForwardObservationAuthorizationWithCloseRules({
+          workspaceDir,
+          nonce: 'pri1333-e0-fixture-nonce-012345',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          closeRules: [{ ruleId: 'synthetic-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
+        }),
+      );
+      const database = db();
+      const created = opportunity(database);
+      const closed = closeObservationOpportunity(database, {
+        ...complete,
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir,
+        closeRuleId: 'synthetic-close-rule.v1',
+        closedAt: '2026-01-01T00:00:10.000Z',
+      });
+      expect(closed.status).toBe('closed');
+      expect(row(database, created.opportunityId)).toMatchObject({
+        close_state: 'CLOSED',
+        close_evidence_kind: 'host_close_exact',
+        close_reason: 'approved_close_rule:synthetic-close-rule.v1',
+        behavior_classification: 'NO_PAIN_SIGNAL',
+        closed_at: '2026-01-01T00:00:10.000Z',
+      });
+      expect(row(database, created.opportunityId).behavior_classification).not.toBe('NON_PAIN_CONFIRMED');
+      closeObservationOpportunity(database, {
+        ...complete,
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir,
+        closeRuleId: 'synthetic-close-rule.v1',
+        closedAt: '2026-01-01T00:00:11.000Z',
+      });
+      expect(row(database, created.opportunityId).closed_at).toBe('2026-01-01T00:00:10.000Z');
+
+      const candidate = opportunity(database, { toolCallId: 'call-candidate-close' });
+      expect(closeObservationOpportunity(database, {
+        ...complete,
+        toolCallId: 'call-candidate-close',
+        closeEvidenceKind: 'codex_stop_candidate',
+        workspaceDir,
+        closeRuleId: 'synthetic-close-rule.v1',
+      }).status).toBe('indeterminate');
+      expect(row(database, candidate.opportunityId)).toMatchObject({ close_state: 'INDETERMINATE', behavior_classification: 'UNEVALUATED' });
+      database.close();
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it('an unapproved or wrong-workspace close rule cannot emit NO_PAIN_SIGNAL', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-rule-negative-'));
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
+        formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'),
+      );
+      const database = db();
+      const created = opportunity(database);
+      expect(closeObservationOpportunity(database, {
+        ...complete,
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir,
+        closeRuleId: 'synthetic-close-rule.v1',
+      }).status).toBe('indeterminate');
+      expect(row(database, created.opportunityId)).toMatchObject({ close_state: 'INDETERMINATE', behavior_classification: 'UNEVALUATED' });
+      database.close();
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 
   it('unbound close or unsettled Pain channel remains INDETERMINATE', () => {

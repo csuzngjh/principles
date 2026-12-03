@@ -68,7 +68,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3'); // same resolution as the helpers fixture
-const { recordObservationOpportunity, recordOpportunityGateDecision } = require('@principles/core/runtime');
+const { recordObservationOpportunity, recordOpportunityGateDecision, forwardDigest } = require('@principles/core/runtime');
 const { recordEnvironmentSnapshot } = require('@principles/core/runtime/trajectory-schema');
 
 function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Record<string, unknown> = {}) {
@@ -4281,6 +4281,64 @@ describe('Phase 1.5 review round 2: snapshot contract hardening', () => {
     const validation = readOut(world.outDir).report.forwardValidation;
     expect(validation.dimensions.prePostCorrelation.status).toBe('BLOCKED');
     expect(validation.dimensions.painLifecycle.status).toBe('BLOCKED');
+    expect(validation.dimensions.retentionWithdrawal.status).toBe('BLOCKED');
+    expect(validation.status).toBe('BLOCKED');
+  });
+
+
+  it('PRI-1333 forward contract: deleted Pain evidence cannot leave a stale exact Pain linkage or prior PASS classification', () => {
+    const world = buildHealthyWorld('pri1333-forward-stale-pain');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      const pain = db.prepare('SELECT rowid AS rowid FROM pain_events ORDER BY rowid LIMIT 1').get() as { rowid: number };
+      db.prepare("UPDATE observation_opportunities SET pain_state='pain_linked_exact', pain_reference=?, behavior_classification='UNEVALUATED' WHERE opportunity_id=?").run(`pain_events:${pain.rowid}`, opportunityId);
+      db.prepare('DELETE FROM pain_events WHERE rowid = ?').run(pain.rowid);
+    } finally {
+      db.close();
+    }
+    world.refreshSnapshotManifest();
+    const input = { ...forwardInputFixture(opportunityId), retentionWithdrawal: { exercised: true } };
+    const forward = writeJson(world.root, 'forward.json', input);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.dimensions.painLifecycle.status).toBe('BLOCKED');
+    expect(validation.dimensions.retentionWithdrawal.status).toBe('BLOCKED');
+    expect(validation.status).toBe('BLOCKED');
+  });
+
+
+  it('PRI-1333 forward contract: deletion of provenance first evidence invalidates prior provenance and readiness', () => {
+    const world = buildHealthyWorld('pri1333-forward-dead-first-evidence');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      const tool = db.prepare('SELECT rowid AS rowid FROM tool_calls ORDER BY rowid LIMIT 1').get() as { rowid: number };
+      const provenance = db.prepare('SELECT * FROM evidence_write_provenance WHERE host_kind = ? AND session_id = ?').get('codex', 'sess-healthy') as Record<string, unknown>;
+      const digest = forwardDigest({
+        domain: 'pd-first-writer-provenance-v1',
+        hostKind: 'codex',
+        sessionId: 'sess-healthy',
+        writerKind: provenance.first_writer_kind,
+        evidenceTable: 'tool_calls',
+        evidenceRowid: String(tool.rowid),
+        sourceIdentity: provenance.source_event_identity_json,
+        writeTime: provenance.write_time,
+      });
+      db.prepare('UPDATE evidence_write_provenance SET first_evidence_table = ?, first_evidence_rowid = ?, provenance_digest = ? WHERE host_kind = ? AND session_id = ?')
+        .run('tool_calls', tool.rowid, digest, 'codex', 'sess-healthy');
+      db.prepare('DELETE FROM tool_calls WHERE rowid = ?').run(tool.rowid);
+    } finally {
+      db.close();
+    }
+    world.refreshSnapshotManifest();
+    const input = { ...forwardInputFixture(opportunityId), retentionWithdrawal: { exercised: true } };
+    const forward = writeJson(world.root, 'forward.json', input);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.dimensions.firstWriterProvenance.status).toBe('BLOCKED');
     expect(validation.dimensions.retentionWithdrawal.status).toBe('BLOCKED');
     expect(validation.status).toBe('BLOCKED');
   });

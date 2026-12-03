@@ -22,6 +22,12 @@ export function forwardObservationWorkspaceDigest(workspaceDir: string): string 
 }
 
 /** Test-fixture serialization helper. Production code must not mint authorization. */
+export interface ForwardSyntheticCloseRuleFixture {
+  ruleId: string;
+  closeEvidenceKinds: readonly string[];
+  painSettlement: 'close_boundary';
+}
+
 export function formatForwardObservationAuthorizationFixture(workspaceDir: string, nonce: string, expiresAt: string): string {
   return `${JSON.stringify({
     schema: FORWARD_AUTHORIZATION_SCHEMA,
@@ -31,6 +37,26 @@ export function formatForwardObservationAuthorizationFixture(workspaceDir: strin
     expiresAt,
     workspaceDigest: forwardObservationWorkspaceDigest(workspaceDir),
   }, null, 2)}\n`;
+}
+
+
+/** Test-fixture serialization helper for authorization-bound synthetic close rules. */
+export function formatForwardObservationAuthorizationWithCloseRules(input: {
+  workspaceDir: string;
+  nonce: string;
+  expiresAt: string;
+  closeRules: readonly ForwardSyntheticCloseRuleFixture[];
+}): string {
+  return `${JSON.stringify({
+    schema: FORWARD_AUTHORIZATION_SCHEMA,
+    synthetic: true,
+    scope: 'synthetic_fixture',
+    nonce: input.nonce,
+    expiresAt: input.expiresAt,
+    workspaceDigest: forwardObservationWorkspaceDigest(input.workspaceDir),
+    closeRules: input.closeRules,
+  }, null, 2)}
+`;
 }
 
 function regularNonLink(file: string): boolean {
@@ -83,6 +109,28 @@ export function forwardObservationScopeAuthorized(workspaceDir: string): boolean
       && parsed.workspaceDigest === forwardObservationWorkspaceDigest(workspaceDir)
       && Number.isFinite(expiresAtMs)
       && expiresAtMs > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+/** Verify that a synthetic-fixture close rule is explicitly approved by the
+ * currently valid workspace authorization. The authorization file is read again
+ * for each decision so replacement/expiry/revocation is immediate. */
+export function forwardObservationCloseRuleApproved(workspaceDir: string, ruleId: string, closeEvidenceKind: string): boolean {
+  if (!forwardObservationScopeAuthorized(workspaceDir)) return false;
+  const file = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (!Array.isArray(parsed.closeRules)) return false;
+    return parsed.closeRules.some((rule) => {
+      if (typeof rule !== 'object' || rule === null || Array.isArray(rule)) return false;
+      const record = rule as Record<string, unknown>;
+      return record.ruleId === ruleId
+        && Array.isArray(record.closeEvidenceKinds)
+        && record.closeEvidenceKinds.includes(closeEvidenceKind)
+        && record.painSettlement === 'close_boundary';
+    });
   } catch {
     return false;
   }

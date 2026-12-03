@@ -3289,9 +3289,18 @@ ${row.session_id}`, row]));
 
   const fabricatedNonPain = opportunities.filter((row) => row.behavior_classification === 'NON_PAIN_CONFIRMED');
   const staleAfterPain = opportunities.filter((row) => row.pain_state === 'pain_linked_exact' && ['NO_PAIN_SIGNAL', 'NON_PAIN_CONFIRMED'].includes(row.behavior_classification));
+  const deadPainReferences = opportunities.filter((row) => {
+    if (row.pain_state !== 'pain_linked_exact') return false;
+    const match = /^pain_events:([0-9]+)$/.exec(String(row.pain_reference ?? ''));
+    if (match === null) return true;
+    const pain = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE rowid = ?').get(Number(match[1]));
+    return pain === undefined
+      || pain.session_id !== row.host_session_id
+      || (pain.host_kind !== null && pain.host_kind !== row.host_kind);
+  });
   const staleAfterEvidenceLoss = missingLinkedEvidence;
-  if (fabricatedNonPain.length > 0 || staleAfterPain.length > 0 || staleAfterEvidenceLoss.length > 0) {
-    dimension('painLifecycle', 'BLOCKED', 'unapproved NON_PAIN_CONFIRMED, stale no-pain-after-Pain, or stale no-pain-after-evidence-loss classification found');
+  if (fabricatedNonPain.length > 0 || staleAfterPain.length > 0 || staleAfterEvidenceLoss.length > 0 || deadPainReferences.length > 0) {
+    dimension('painLifecycle', 'BLOCKED', `unapproved NON_PAIN_CONFIRMED, stale no-pain-after-Pain, stale no-pain-after-evidence-loss, or dead Pain reference found (${deadPainReferences.length} dead Pain refs)`);
   } else {
     dimension('painLifecycle', 'PASS', 'Pain linkage is exact when present; late Pain invalidates prior no-pain states; no unapproved positive adjudication is claimed');
   }
@@ -3396,8 +3405,8 @@ ${row.session_id}`, row]));
   const withdrawalRows = opportunities.filter((row) => row.correlation_status === 'evidence_withdrawn');
   const staleWithdrawal = withdrawalRows.filter((row) => ['NO_PAIN_SIGNAL', 'NON_PAIN_CONFIRMED'].includes(row.behavior_classification));
   const declaredWithdrawalExercise = isPlainObject(forwardInput.raw.retentionWithdrawal) && forwardInput.raw.retentionWithdrawal.exercised === true;
-  if (staleWithdrawal.length > 0 || missingLinkedEvidence.length > 0) {
-    dimension('retentionWithdrawal', 'BLOCKED', `${staleWithdrawal.length} withdrawn-evidence row(s) retain stale no-pain/pass classification; ${missingLinkedEvidence.length} linked-evidence deletion(s) were not invalidated`);
+  if (staleWithdrawal.length > 0 || missingLinkedEvidence.length > 0 || deadPainReferences.length > 0 || deadFirstEvidence.length > 0) {
+    dimension('retentionWithdrawal', 'BLOCKED', `${staleWithdrawal.length} withdrawn-evidence row(s) retain stale no-pain/pass classification; ${missingLinkedEvidence.length} linked-evidence deletion(s) were not invalidated; ${deadPainReferences.length} dead Pain reference(s) survive; ${deadFirstEvidence.length} dead first-evidence provenance reference(s) survive`);
   } else if (withdrawalRows.length > 0 || declaredWithdrawalExercise) {
     dimension('retentionWithdrawal', 'PASS', 'withdrawn/deleted linked evidence invalidates derived classifications');
   } else {

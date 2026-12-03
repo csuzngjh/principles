@@ -119,6 +119,34 @@ describe('pd-hook executable shared MVP paths', () => {
     }
   });
 
+
+  it('PRI-1333 Stop records only candidate close evidence, never NO_PAIN_SIGNAL, and duplicate Stop is idempotent', () => {
+    const root = workspace(); trajectory(root);
+    const pre = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'close.txt'), content: 'x' }, tool_use_id: 'call-close' });
+    expect(pre.status).toBe(0);
+    const stopPayload = { ...base(root), hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'done' };
+    const firstStop = invoke(stopPayload);
+    expect(firstStop.status).toBe(0);
+    const dbPath = path.join(root, '.state', 'trajectory.db');
+    const readClose = () => {
+      const verify = new Database(dbPath, { readonly: true });
+      try {
+        return verify.prepare('SELECT close_state, close_evidence_kind, close_reason, behavior_classification, updated_at FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-close') as Record<string, unknown>;
+      } finally {
+        verify.close();
+      }
+    };
+    const first = readClose();
+    expect(first).toMatchObject({
+      close_state: 'INDETERMINATE',
+      close_evidence_kind: 'codex_stop_candidate',
+      close_reason: 'turn_close_observed_pain_settlement_unproven',
+      behavior_classification: 'UNEVALUATED',
+    });
+    expect(invoke(stopPayload).status).toBe(0);
+    expect(readClose()).toEqual(first);
+  });
+
   it('denies a protected live RuleCode input and allows the safe control', async () => {
     const root = workspace();
     await artifact(root, { id: 'art-rule-523', kind: 'rule', principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', content: { principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', implementationCode: `function evaluate(input) { if (input.action.normalizedPath.indexOf('forbidden-523') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_RULE_DENY_523' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'codex',version:'1',ruleId:'R_CODEX_RULE_523',coversCondition:'all'};` }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_RULE_523' });

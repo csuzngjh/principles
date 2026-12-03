@@ -10,6 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { sanitizeToolParams } from './evidence-sanitizer.js';
+import { forwardObservationCloseRuleApproved } from './forward-observation-scope.js';
 
 export const OPPORTUNITY_SCHEMA_VERSION = 'pd-observation-opportunity.v1';
 export const OPPORTUNITY_CORRELATION_RULE_VERSION = 'pd-exact-native-correlation.v1';
@@ -477,23 +478,53 @@ export function linkPainToOpportunity(db: Database, input: NativeToolIdentity & 
 export function closeObservationOpportunity(db: Database, input: NativeToolIdentity & {
   closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact' | 'host_close_exact';
   closedAt?: string;
-}): { status: 'indeterminate' | 'not_closable' | 'not_found' } {
+  /** Fixture workspace whose valid synthetic authorization may approve a close rule. */
+  workspaceDir?: string;
+  /** Rule id inside that authorization; never a caller-supplied approval boolean. */
+  closeRuleId?: string;
+}): { status: 'closed' | 'indeterminate' | 'not_closable' | 'not_found' } {
   const identity = deriveOpportunityIdentity(input);
   if (identity.identityKey === null) return { status: 'not_closable' };
-  const row = db.prepare('SELECT opportunity_id FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string } | undefined;
+  const row = db.prepare('SELECT opportunity_id, pain_state, close_state FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; pain_state: string; close_state: string } | undefined;
   if (row === undefined) return { status: 'not_found' };
-  // E0 has no Owner-approved close rule and no trusted host close registry.
-  // Candidate lifecycle events may be observed, but they can never settle the
-  // Pain channel or emit NO_PAIN_SIGNAL. Caller-supplied approval/settlement
-  // booleans are deliberately not part of this contract.
-  const reason = input.closeEvidenceKind === 'host_close_exact'
-    ? 'no_owner_approved_close_rule'
-    : 'candidate_close_not_reliable';
+  const at = input.closedAt ?? new Date().toISOString();
+  const approvedExactClose = input.closeEvidenceKind !== 'codex_stop_candidate'
+    && input.workspaceDir !== undefined
+    && input.closeRuleId !== undefined
+    && forwardObservationCloseRuleApproved(input.workspaceDir, input.closeRuleId, input.closeEvidenceKind);
+  if (approvedExactClose && row.pain_state !== 'ambiguous') {
+    // The approval authority is the validated synthetic-fixture authorization,
+    // not caller flags. The approved close boundary settles the Pain channel by
+    // rule; an already linked Pain remains Pain evidence, while an unlinked
+    // window may only become NO_PAIN_SIGNAL — never NON_PAIN_CONFIRMED.
+    db.prepare(`UPDATE observation_opportunities SET
+      close_state = 'CLOSED',
+      close_evidence_kind = ?,
+      close_reason = ?,
+      closed_at = COALESCE(closed_at, ?),
+      behavior_classification = CASE
+        WHEN pain_state = 'none_observed' AND behavior_classification IN ('UNEVALUATED', 'NO_PAIN_SIGNAL') THEN 'NO_PAIN_SIGNAL'
+        ELSE behavior_classification END,
+      updated_at = ?
+      WHERE opportunity_id = ? AND close_state != 'CLOSED'`).run(
+      input.closeEvidenceKind,
+      `approved_close_rule:${input.closeRuleId}`,
+      at,
+      at,
+      row.opportunity_id,
+    );
+    return { status: 'closed' };
+  }
+  const reason = row.pain_state === 'ambiguous'
+    ? 'pain_channel_unsettled'
+    : input.closeEvidenceKind === 'codex_stop_candidate'
+      ? 'candidate_close_not_reliable'
+      : 'no_owner_approved_close_rule';
   db.prepare(`UPDATE observation_opportunities SET close_state = 'INDETERMINATE', close_evidence_kind = ?, close_reason = ?, updated_at = ?
-    WHERE opportunity_id = ? AND (close_evidence_kind IS NOT ? OR close_reason IS NOT ?)`).run(
+    WHERE opportunity_id = ? AND close_state != 'CLOSED' AND (close_evidence_kind IS NOT ? OR close_reason IS NOT ?)`).run(
     input.closeEvidenceKind,
     reason,
-    input.closedAt ?? new Date().toISOString(),
+    at,
     row.opportunity_id,
     input.closeEvidenceKind,
     reason,
