@@ -369,11 +369,17 @@ export function recordVerifiedToolOutcomes(args: {
           const exactRow = candidates.find((row) => row.turn_id === input.hostTurnId);
           // The host-native exact tuple (session+turn+call id) is the
           // identity authority. Params are evidence content and may serialize
-          // differently between live hooks and transcript replay; they are
-          // still compared by the forward linker before exact opportunity
-          // linkage, but they do not make the same host-native invocation a
-          // different tool_calls row. Tool-name mismatch remains incompatible.
-          const exact = exactRow !== undefined && exactRow.tool_name === input.toolName ? exactRow : undefined;
+          // differently between live hooks and transcript replay; canonical
+          // JSON equivalence therefore decides compatibility. When content is
+          // actually contradictory, do not overwrite or borrow the stored row:
+          // preserve the verified evidence separately so the forward linker
+          // can quarantine the same-key ambiguity. Tool-name mismatch remains
+          // incompatible.
+          const evidenceParamsCompatible = (storedParams: unknown): boolean => {
+            if (storedParams === null || storedParams === undefined) return true;
+            return typeof storedParams === 'string' && jsonEvidenceTextEquivalent(storedParams, inputParamsJson);
+          };
+          const exact = exactRow !== undefined && exactRow.tool_name === input.toolName && evidenceParamsCompatible(exactRow.params_json) ? exactRow : undefined;
           const hasDifferentKnownTurn = candidates.some((row) => row.turn_id !== null && row.turn_id !== input.hostTurnId);
           const nullTurnCandidates = candidates.filter((row) => row.turn_id === null);
           // Exact full identity wins. A SINGLE NULL-turn partial may be
@@ -381,7 +387,7 @@ export function recordVerifiedToolOutcomes(args: {
           // known turn; otherwise the partial row is ambiguous and the verified
           // full key must remain a separate write.
           const solePartial = !hasDifferentKnownTurn && nullTurnCandidates.length === 1 && candidates.length === 1 ? nullTurnCandidates[0] : undefined;
-          candidate = exact ?? (solePartial !== undefined && solePartial.tool_name === input.toolName ? solePartial : undefined);
+          candidate = exact ?? (solePartial !== undefined && solePartial.tool_name === input.toolName && evidenceParamsCompatible(solePartial.params_json) ? solePartial : undefined);
         } else {
           candidate = (args.hostKind !== undefined
             ? findByToolUseId.get(args.sessionId, input.toolUseId, args.hostKind)
