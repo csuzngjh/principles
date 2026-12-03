@@ -49,10 +49,6 @@ export const commandDescriptions: Record<string, Record<SupportedLanguage, strin
     zh: '回滚原则并加入黑名单 <principle-id> [reason]',
     en: 'Rollback principle and blacklist pattern <principle-id> [reason]'
   },
-  'pd-rollback': {
-    zh: '回滚情绪事件惩罚 <event-id>|last',
-    en: 'Rollback empathy event penalty <event-id>|last'
-  },
   'pd-export': {
     zh: '导出数据 [analytics|corrections --redacted]',
     en: 'Export data [analytics|corrections --redacted]'

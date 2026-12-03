@@ -55,20 +55,8 @@ npx create-principles-disciple --yes --provider anthropic --api-key-env ANTHROPI
 
 - `/pd-status`：查看当前疲劳/摩擦状态
 - `/pd-status reset`：清空当前会话摩擦值，让 AI 重新判断
-- `/pd-status empathy`：查看情绪事件统计
-- `/pd-status empathy --week`：查看周趋势
-- `/pd-status empathy --session`：只看当前会话
 
 如果 AI 在同一个错误上打转，优先用 `reset`。
-
-### `/pd-rollback last`
-
-当情绪系统误判了你的语气或意图时，用它撤销最近一次惩罚。
-
-- `/pd-rollback last`：回滚当前会话最近一次情绪惩罚
-- `/pd-rollback <eventId>`：回滚指定事件
-
-它只撤销指定的情绪惩罚事件，不会把整段会话状态全部清空。
 
 ## 代码实现运维流程
 
@@ -369,5 +357,4 @@ pd console open --workspace "<path>"
 ## 最后只记住这三件事
 
 1. AI 卡住了，用 `/pd-status`
-2. empathy 误判了，用 `/pd-rollback last`
 3. 只有在你要操作 code implementation 时，才去用 `/pd-promote-impl`、`/pd-disable-impl`、`/pd-rollback-impl`、`/pd-archive-impl`

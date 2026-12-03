@@ -8,27 +8,9 @@
 
 | Command | Purpose |
 |---|---|
-| `/pd-status empathy` | Inspect empathy/frustration event statistics |
-| `/pd-rollback last` | Roll back the latest empathy penalty |
 
 ---
 
-## `/pd-rollback`
-
-### Current behavior
-
-- `/pd-rollback last`
-- `/pd-rollback <event-id>`
-
-It rolls back the latest or specified `user_empathy` event.
-
-### Important notes
-
-- It subtracts only the `user_empathy` GFI slice
-- It no longer wipes the whole session GFI
-- If the event is missing or the source does not match, unrelated friction remains untouched
-
----
 
 ## EP Tier System
 

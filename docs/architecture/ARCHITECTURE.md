@@ -36,7 +36,7 @@ Principles Disciple is built as an OpenClaw plugin using an event-driven archite
     │           │          │             │        │           │
     │ prompt.ts │          │ pd-status   │        │ Evolution │
     │ gate.ts   │          │ pd-pain     │        │ Worker    │
-    │ pain.ts   │          │ pd-rollback │        │           │
+    │ pain.ts   │          │             │        │           │
     │ llm.ts    │          │ thinking-os │        │ Trajectory│
     │ lifecycle │          │ ...         │        │ Service   │
     └─────┬─────┘          └─────────────┘        └─────┬─────┘

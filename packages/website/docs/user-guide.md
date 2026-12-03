@@ -123,7 +123,6 @@ Here's a quick overview of the most-used commands:
 | `/pd-init` | `/pdi` | Interview and draft the Principle Context sections |
 | `/pd-status` | — | View session, tool/hook/RuleHost activity and trajectory stats |
 | `/pd-pain` | — | Report a pain signal from the current session |
-| `/pd-rollback` | — | Rollback a stored legacy empathy event |
 | `/pd-principle-rollback` | — | Rollback a principle and blacklist it |
 | `/pd-context` | — | Control context injection (Thinking OS) |
 | Principle Context | — | Owner-maintained read-only background for principle selection — see [Principle Context](./principle-context.md) |
@@ -219,10 +218,9 @@ The local console is your primary window into PD's activity.
 
 ### Rolling Back
 
-If an activated principle causes problems, you can rollback it directly. `/pd-rollback` only applies to empathy events stored by older releases (the empathy engine was retired in GFI-COMPLETE-REMOVAL-001):
+If an activated principle causes problems, you can rollback it directly.:
 
 ```bash
-/pd-rollback last             # Mark a stored legacy empathy event as rolled back
 /pd-principle-rollback P_003  # Rollback a principle and blacklist it
 ```
 

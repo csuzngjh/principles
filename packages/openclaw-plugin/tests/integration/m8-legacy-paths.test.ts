@@ -49,9 +49,4 @@ describe('M8: Legacy diagnostician/cron/subagent paths disabled', () => {
     expect(content).toMatch(/evolutionReducer\.emitSync/);
   });
 
-  test('empathy keyword matcher is still functional (kept capability)', () => {
-    const content = readFile('packages/openclaw-plugin/src/core/empathy-keyword-matcher.ts');
-    expect(content).toMatch(/matchEmpathyKeywords/);
-    expect(content).toMatch(/loadKeywordStore/);
-  });
 });

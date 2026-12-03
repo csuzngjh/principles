@@ -9,7 +9,6 @@ import type {
   EventType,
   EventCategory,
   DailyStats,
-  EmpathyEventStats,
   ToolCallEventData,
   PainSignalEventData,
   RulePromotionEventData,
@@ -17,7 +16,6 @@ import type {
   HookExecutionEventData,
   GateBlockEventData,
   GateBypassEventData,
-  EmpathyRollbackEventData,
   DiagnosisTaskEventData,
   HeartbeatDiagnosisEventData,
   DiagnosticianReportEventData,
@@ -163,10 +161,6 @@ export class EventLog {
   // wrappers had zero production callers. The 'evolution_task' event type
   // stays registered for historical JSONL files.
 
-  recordEmpathyRollback(sessionId: string | undefined, data: EmpathyRollbackEventData): void {
-    this.record('empathy_rollback', 'rolled_back', sessionId, data);
-  }
-  
   recordError(sessionId: string | undefined, message: string, context?: Record<string, unknown>): void {
     this.record('error', 'failure', sessionId, { message, ...context });
   }
@@ -415,40 +409,6 @@ export class EventLog {
       stats.tools.total++;
       if (entry.category === 'success') stats.tools.success++;
       else stats.tools.failure++;
-    } else if (entry.type === 'pain_signal') {
-      const data = entry.data as unknown as PainSignalEventData;
-      // stats.pain.* counters removed (PRI-451 Wave 1.5): no live reader.
-      // The user_empathy aggregation below (stats.empathy.*) is LIVE and stays.
-
-      if (data.source === 'user_empathy') {
-        if (data.deduped) {
-          stats.empathy.dedupedCount++;
-        } else {
-          stats.empathy.totalEvents++;
-          stats.empathy.totalPenaltyScore += data.score || 0;
-
-          if (data.severity) {
-            stats.empathy.bySeverity[data.severity]++;
-            stats.empathy.scoreBySeverity[data.severity] += data.score || 0;
-          }
-
-          if (data.detection_mode) {
-            stats.empathy.byDetectionMode[data.detection_mode]++;
-          }
-
-          if (data.origin) {
-            stats.empathy.byOrigin[data.origin]++;
-          }
-
-          const conf = data.confidence ?? 1;
-          if (conf >= 0.8) stats.empathy.confidenceDistribution.high++;
-          else if (conf >= 0.5) stats.empathy.confidenceDistribution.medium++;
-          else stats.empathy.confidenceDistribution.low++;
-        }
-
-        const total = stats.empathy.totalEvents + stats.empathy.dedupedCount;
-        stats.empathy.dedupeHitRate = total > 0 ? stats.empathy.dedupedCount / total : 0;
-      }
     } else if (entry.type === 'hook_execution') {
       const data = entry.data as unknown as HookExecutionEventData;
       stats.hooks.total++;
@@ -466,12 +426,7 @@ export class EventLog {
           else hookStats.failure++;
         }
       }
-    } else if (entry.type === 'empathy_rollback') {
-      const data = entry.data as unknown as EmpathyRollbackEventData;
-      stats.empathy.rollbackCount++;
-      stats.empathy.rolledBackScore += data.originalScore || 0;
-    }
-    else if (entry.type === 'rule_promotion') {
+    } else if (entry.type === 'rule_promotion') {
       // stats.pain.candidatesPromoted removed (PRI-451 Wave 1.5): dead counter.
       stats.evolution.rulesPromoted++;
     } else if (entry.type === 'evolution_task') {
@@ -621,159 +576,6 @@ export class EventLog {
       this.statsCache.set(date, stats);
     }
     return stats;
-  }
-
-  getEmpathyStats(range: 'today' | 'week' | 'session', sessionId?: string): EmpathyEventStats {
-    const now = new Date();
-    const today = this.formatDate(now);
-
-    const result: EmpathyEventStats = {
-      totalEvents: 0,
-      dedupedCount: 0,
-      dedupeHitRate: 0,
-      totalPenaltyScore: 0,
-      rolledBackScore: 0,
-      rollbackCount: 0,
-      bySeverity: { mild: 0, moderate: 0, severe: 0 },
-      scoreBySeverity: { mild: 0, moderate: 0, severe: 0 },
-      byDetectionMode: { structured: 0, legacy_tag: 0 },
-      byOrigin: { assistant_self_report: 0, user_manual: 0, system_infer: 0 },
-      confidenceDistribution: { high: 0, medium: 0, low: 0 },
-      dailyTrend: [],
-    };
-
-    if (range === 'session' && sessionId) {
-      this.aggregateSessionEmpathy(sessionId, result);
-    } else if (range === 'week') {
-      for (let i = 0; i < 7; i++) {
-        const date = new Date(now);
-        date.setDate(date.getDate() - i);
-        const dateStr = this.formatDate(date);
-        const stats = this.getDailyStats(dateStr);
-
-        result.totalEvents += stats.empathy.totalEvents;
-        result.dedupedCount += stats.empathy.dedupedCount;
-        result.totalPenaltyScore += stats.empathy.totalPenaltyScore;
-        result.rolledBackScore += stats.empathy.rolledBackScore;
-        result.rollbackCount += stats.empathy.rollbackCount;
-
-        for (const sev of ['mild', 'moderate', 'severe'] as const) {
-          result.bySeverity[sev] += stats.empathy.bySeverity[sev];
-          result.scoreBySeverity[sev] += stats.empathy.scoreBySeverity[sev];
-        }
-
-        result.byDetectionMode.structured += stats.empathy.byDetectionMode.structured;
-        result.byDetectionMode.legacy_tag += stats.empathy.byDetectionMode.legacy_tag;
-
-        for (const org of ['assistant_self_report', 'user_manual', 'system_infer'] as const) {
-          result.byOrigin[org] += stats.empathy.byOrigin[org];
-        }
-
-        result.confidenceDistribution.high += stats.empathy.confidenceDistribution.high;
-        result.confidenceDistribution.medium += stats.empathy.confidenceDistribution.medium;
-        result.confidenceDistribution.low += stats.empathy.confidenceDistribution.low;
-
-        if (stats.empathy.totalEvents > 0 || stats.empathy.dedupedCount > 0) {
-          result.dailyTrend.push({
-            date: dateStr,
-            count: stats.empathy.totalEvents,
-            score: stats.empathy.totalPenaltyScore,
-          });
-        }
-      }
-    } else {
-      const stats = this.getDailyStats(today);
-      Object.assign(result, stats.empathy);
-      if (stats.empathy.totalEvents > 0 || stats.empathy.dedupedCount > 0) {
-        result.dailyTrend = [{
-          date: today,
-          count: stats.empathy.totalEvents,
-          score: stats.empathy.totalPenaltyScore,
-        }];
-      }
-    }
-
-    const total = result.totalEvents + result.dedupedCount;
-    result.dedupeHitRate = total > 0 ? result.dedupedCount / total : 0;
-
-    return result;
-  }
-
-  private aggregateSessionEmpathy(sessionId: string, result: EmpathyEventStats): void {
-    for (const entry of this.getMergedEvents()) {
-      if (entry.sessionId === sessionId && entry.type === 'pain_signal') {
-        const data = entry.data as unknown as PainSignalEventData;
-        if (data.source === 'user_empathy') {
-          if (data.deduped) {
-            result.dedupedCount++;
-          } else {
-            result.totalEvents++;
-            result.totalPenaltyScore += data.score || 0;
-            if (data.severity) {
-              result.bySeverity[data.severity]++;
-              result.scoreBySeverity[data.severity] += data.score || 0;
-            }
-            if (data.detection_mode) result.byDetectionMode[data.detection_mode]++;
-            if (data.origin) result.byOrigin[data.origin]++;
-            const conf = data.confidence ?? 1;
-            if (conf >= 0.8) result.confidenceDistribution.high++;
-            else if (conf >= 0.5) result.confidenceDistribution.medium++;
-            else result.confidenceDistribution.low++;
-          }
-        }
-      } else if (entry.sessionId === sessionId && entry.type === 'empathy_rollback') {
-        const data = entry.data as unknown as EmpathyRollbackEventData;
-        result.rollbackCount++;
-        result.rolledBackScore += data.originalScore || 0;
-      }
-    }
-  }
-
-  rollbackEmpathyEvent(eventId: string, sessionId: string | undefined, reason: string, triggeredBy: 'user_command' | 'natural_language' | 'system'): number {
-    const allEvents = this.getMergedEvents();
-    let foundEvent: { entry: EventLogEntry; data: PainSignalEventData } | null = null;
-
-    for (const entry of allEvents) {
-      if (entry.type === 'pain_signal') {
-        const data = entry.data as unknown as PainSignalEventData;
-        if (data.eventId === eventId && data.source === 'user_empathy') {
-          foundEvent = { entry, data };
-          break;
-        }
-      }
-    }
-
-    if (!foundEvent || foundEvent.data.deduped) {
-      return 0;
-    }
-
-    const originalScore = foundEvent.data.score || 0;
-
-    this.recordEmpathyRollback(sessionId, {
-      eventId,
-      originalScore,
-      originalSessionId: foundEvent.entry.sessionId,
-      reason,
-      triggeredBy,
-    });
-
-    return originalScore;
-  }
-
-  getLastEmpathyEventId(sessionId: string): string | null {
-    const allEvents = this.getMergedEvents();
-    for (let i = allEvents.length - 1; i >= 0; i--) {
-      const entry = allEvents[i];
-      if (!entry) continue;
-      if (entry.sessionId === sessionId && entry.type === 'pain_signal') {
-        const data = entry.data as unknown as PainSignalEventData;
-        if (data.source === 'user_empathy' && !data.deduped) {
-          return data.eventId || null;
-        }
-      }
-    }
-
-    return null;
   }
 
   findLatestPainSignal(sessionId: string | undefined): PainSignalEventData | null {

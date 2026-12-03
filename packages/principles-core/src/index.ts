@@ -24,30 +24,6 @@ export {
 } from './prompt-builder/index.js';
 export type { SizeGuardOptions, CoreLogger, ModelConfigObject } from './prompt-builder/index.js';
 
-// Prompt builder — empathy keyword matching (PRI-81 Phase A)
-export {
-  matchEmpathyKeywords,
-  createDefaultKeywordStore,
-  applyKeywordUpdates,
-  shouldTriggerOptimization,
-  getKeywordStoreSummary,
-  EMPATHY_SEED_KEYWORDS,
-  DEFAULT_EMPATHY_KEYWORD_CONFIG,
-  scoreToSeverity,
-  severityToPenalty,
-  normalizeSeverity,
-} from './prompt-builder/index.js';
-export type {
-  EmpathyKeywordStore,
-  EmpathyKeywordEntry,
-  EmpathyKeywordStats,
-  EmpathyMatchResult,
-  EmpathyKeywordUpdate,
-  EmpathyOptimizationResult,
-  SeedKeywordEntry,
-  EmpathyKeywordConfig,
-} from './prompt-builder/index.js';
-
 // Prompt builder — Principle Context display helpers (SPEC v1.1 §8.3): the
 // retired working-memory/compression exports were removed with their only
 // production consumers; use '@principles/core/prompt-builder' for these two.

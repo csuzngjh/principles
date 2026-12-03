@@ -46,7 +46,6 @@ import { handleBootstrapTools, handleResearchTools } from './commands/capabiliti
 import { handlePainCommand, handlePainReportCommand } from './commands/pain.js';
 import { handleContextCommand } from './commands/context.js';
 import { handleFocusCommand } from './commands/focus.js';
-import { handleRollbackCommand } from './commands/rollback.js';
 import { handlePromoteImplCommand } from './commands/promote-impl.js';
 import { handleDisableImplCommand } from './commands/disable-impl.js';
 import { handleArchiveImplCommand } from './commands/archive-impl.js';
@@ -997,7 +996,6 @@ const plugin = {
 ## ↩️ 回滚操作
 | 命令 | 用途 |
 |------|------|
-| \`/pd-rollback\` | 回滚情绪事件惩罚 <event-id>\\|last |
 | \`/pd-principle-rollback\` | 回滚原则并加入黑名单 <principle-id> [reason] |
 
 ## 📦 数据与导出
@@ -1049,7 +1047,6 @@ const plugin = {
 ## ↩️ Rollback
 | Command | Purpose |
 |---------|---------|
-| \`/pd-rollback\` | Rollback empathy event penalty <event-id>\\|last |
 | \`/pd-principle-rollback\` | Rollback principle and blacklist pattern <principle-id> [reason] |
 
 ## 📦 Data & Export
@@ -1161,21 +1158,6 @@ const plugin = {
       }
     });
 
-    api.registerCommand({
-      name: "pd-rollback",
-      description: getCommandDescription('pd-rollback', language),
-      acceptsArgs: true,
-      handler: (ctx) => {
-        try {
-          const workspaceDir = resolveCommandWorkspaceDir(api, ctx);
-          if (ctx.config) ctx.config.workspaceDir = workspaceDir;
-          return handleRollbackCommand(ctx);
-        } catch (err) {
-          api.logger.error(`[PD] Command /pd-rollback failed: ${String(err)}`);
-          return { text: language === 'zh' ? "命令执行失败，请检查日志。" : "Command failed. Check logs." };
-        }
-      }
-    });
 
     // ── Tools ──
     api.registerCommand({

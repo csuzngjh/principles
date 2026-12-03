@@ -158,40 +158,6 @@ describe('EventLog', () => {
     });
   });
 
-  describe('session empathy aggregation', () => {
-    it('should deduplicate the same empathy event across file and buffer using eventId', () => {
-      eventLog.recordPainSignal('session-1', {
-        source: 'user_empathy',
-        score: 12,
-        reason: 'duplicate check',
-        origin: 'assistant_self_report',
-        severity: 'mild',
-        confidence: 1,
-        detection_mode: 'structured',
-        deduped: false,
-        eventId: 'evt-1',
-      });
-      eventLog.flush();
-
-      eventLog.recordPainSignal('session-1', {
-        source: 'user_empathy',
-        score: 12,
-        reason: 'duplicate check',
-        origin: 'assistant_self_report',
-        severity: 'mild',
-        confidence: 1,
-        detection_mode: 'structured',
-        deduped: false,
-        eventId: 'evt-1',
-      });
-
-      const stats = eventLog.getEmpathyStats('session', 'session-1');
-
-      expect(stats.totalEvents).toBe(1);
-      expect(stats.totalPenaltyScore).toBe(12);
-    });
-  });
-
   describe('Evolution and rule stats', () => {
     // evolution_task enqueue/complete stats tests removed (PRI-770):
     // recordEvolutionTask / recordEvolutionTaskCompleted wrappers deleted with
@@ -232,7 +198,6 @@ describe('EventLog', () => {
           updatedAt: new Date().toISOString(),
           tools: { total: 0, success: 0, failure: 0 },
           pain: { signalsDetected: 0, avgScore: 0, maxScore: 0, signalsBySource: {} },
-          empathy: { totalEvents: 0, dedupedCount: 0, dedupeHitRate: 0, rolledBackScore: 0, rollbackCount: 0, bySeverity: { mild: 0, moderate: 0, severe: 0 }, scoreBySeverity: { mild: 0, moderate: 0, severe: 0 }, byDetectionMode: { structured: 0, legacy_tag: 0 }, byOrigin: { assistant_self_report: 0, user_manual: 0, system_infer: 0 }, confidenceDistribution: { high: 0, medium: 0, low: 0 }, dailyTrend: [] },
           hooks: { total: 0, success: 0, failure: 0, byType: {} },
           evolution: {
             diagnosisTasksWritten: 0, heartbeatsInjected: 0,
