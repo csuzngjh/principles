@@ -331,7 +331,8 @@ function directExportNames(tokens: LexedToken[], exportIndex: number): Array<[st
     let braceDepth = 0;
     for (let scan = cursor + 2; scan < tokens.length; scan += 1) {
       const token = tokens[scan];
-      if (token === undefined || token.kind === K('EndOfFile') || token.kind === K('SemicolonToken')) break;
+      if (token === undefined || token.kind === K('EndOfFile')) break;
+      if (token.kind === K('SemicolonToken') && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) break;
       if (token.kind === K('OpenParenToken')) parenDepth += 1;
       else if (token.kind === K('CloseParenToken')) parenDepth = Math.max(0, parenDepth - 1);
       else if (token.kind === K('OpenBracketToken')) bracketDepth += 1;
@@ -408,6 +409,7 @@ describe('WorkBuddy installer module graph', () => {
     expect(() => publicExportsFromShell('export default class Extra {}\n')).toThrow('default exports');
     expect(() => publicExportsFromShell("export * from './workbuddy/registration-ops.js';\n")).toThrow('export *');
     expect(() => publicExportsFromShell('export const WORKBUDDY_PLUGIN_NAME = 1, EXTRA_EXPORT = 2;\n')).toThrow('multi-declarator exports');
+    expect(() => publicExportsFromShell('export const WORKBUDDY_PLUGIN_NAME = () => { cleanup(); }, EXTRA_EXPORT = 2;\n')).toThrow('multi-declarator exports');
   });
 
   it('preserves the original 30-symbol public export surface of workbuddy-host-installer.ts', () => {
