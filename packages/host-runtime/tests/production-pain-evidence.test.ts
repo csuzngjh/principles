@@ -1140,12 +1140,50 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
       outcomes: [{ toolUseId: 'call-borrowed', hostTurnId: 'turn-borrowed', toolName: 'write_file', params: preInput, exitCode: 0 }],
     });
 
-    expect(verified[0]?.status).toBe('updated');
+    expect(verified[0]?.status).toBe('inserted');
     const rows = queryRows(workspaceDir);
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {
       const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-borrowed') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', tool_call_rowid: null });
+      expect(opportunity.correlation_status).not.toBe('linked_exact');
+    } finally {
+      db.close();
+    }
+  });
+
+
+  it('verified input conflicting with a matching live row cannot reuse that row for exact linkage', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-reverse-conflict', toolCallId: 'call-reverse-conflict' };
+    const preInput = { file_path: 'intended-reverse.txt', content: 'x' };
+    await runtime.dispatch({
+      kind: 'before_tool_call',
+      context: { ...identity, toolName: 'write_file', toolInput: preInput },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:pre_tool_use',
+    });
+    await runtime.dispatch({
+      kind: 'after_tool_call',
+      context: { ...identity, toolName: 'write_file', toolInput: preInput, toolOutput: { result: 'unstructured host text' } },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:post_tool_use',
+    });
+
+    const verified = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-523',
+      hostKind: 'codex',
+      outcomes: [{ toolUseId: 'call-reverse-conflict', hostTurnId: 'turn-reverse-conflict', toolName: 'write_file', params: { file_path: 'verified-other.txt', content: 'y' }, exitCode: 0 }],
+    });
+
+    expect(verified[0]?.status).toBe('inserted');
+    expect(queryRows(workspaceDir)).toHaveLength(2);
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-reverse-conflict') as Record<string, unknown>;
       expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', tool_call_rowid: null });
       expect(opportunity.correlation_status).not.toBe('linked_exact');
     } finally {

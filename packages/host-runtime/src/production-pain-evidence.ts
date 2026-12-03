@@ -371,10 +371,10 @@ export function recordVerifiedToolOutcomes(args: {
           // identity authority. Params are evidence content and may serialize
           // differently between live hooks and transcript replay; canonical
           // JSON equivalence therefore decides compatibility. When content is
-          // actually contradictory, the forward linker validates the durable stored
-          // evidence rather than borrowing incoming transcript content. Tool-name mismatch remains
+          // actually contradictory and a forward opportunity can consume the row,
+          // verified evidence is preserved separately so the linker quarantines
+          // the ambiguity instead of borrowing either projection. Tool-name mismatch remains
           // incompatible.
-          const exact = exactRow !== undefined && exactRow.tool_name === input.toolName ? exactRow : undefined;
           const forwardOpportunityAtRisk = forwardAuthorized
             ? database.prepare('SELECT 1 AS ok FROM observation_opportunities WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND native_tool_call_id = ? LIMIT 1').get(args.hostKind, args.sessionId, input.hostTurnId, input.toolUseId) !== undefined
             : false;
@@ -386,6 +386,7 @@ export function recordVerifiedToolOutcomes(args: {
             if (storedParams === null || storedParams === undefined) return true;
             return typeof storedParams === 'string' && jsonEvidenceTextEquivalent(storedParams, inputParamsJson);
           };
+          const exact = exactRow !== undefined && exactRow.tool_name === input.toolName && evidenceParamsCompatible(exactRow.params_json) ? exactRow : undefined;
           const hasDifferentKnownTurn = candidates.some((row) => row.turn_id !== null && row.turn_id !== input.hostTurnId);
           const nullTurnCandidates = candidates.filter((row) => row.turn_id === null);
           // Exact full identity wins. A SINGLE NULL-turn partial may be
