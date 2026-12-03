@@ -1,6 +1,5 @@
 import type { PluginHookLlmOutputEvent, PluginHookAgentContext, TokenUsage } from '../openclaw-sdk.js';
 import { trackLlmOutput, getInjectedPrincipleIds } from '../core/session-tracker.js';
-import { normalizeSeverity } from '../core/empathy-types.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { sanitizeAssistantText } from './message-sanitize.js';
 import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
@@ -12,6 +11,13 @@ export interface EmpathySignal {
     confidence: number;
     reason?: string;
     mode?: 'structured' | 'legacy_tag';
+}
+
+function normalizeSeverity(input?: string): 'mild' | 'moderate' | 'severe' {
+  const normalized = (input || '').toLowerCase();
+  if (normalized === 'severe' || normalized === 'high' || normalized === 'critical') return 'severe';
+  if (normalized === 'moderate' || normalized === 'medium') return 'moderate';
+  return 'mild';
 }
 
 function clamp(value: number, min: number, max: number): number {

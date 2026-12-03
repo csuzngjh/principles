@@ -129,7 +129,6 @@ All commands support **short aliases** for easier input:
 | `/pd-context` | Control context injection [status\|thinking\|reflection\|focus\|preset] |
 | `/pd-focus` | Inspect/restore the Principle Context file CURRENT_FOCUS.md [status\|history\|rollback] |
 | `/pd-principle-rollback` | Roll back a principle and blacklist its pattern |
-| `/pd-rollback` | Roll back an empathy event penalty (`<event-id>\|last`) |
 | `/pd-export` | Export data [analytics\|corrections --redacted] |
 
 Advanced implementation lifecycle commands (`/pd-promote-impl`,
@@ -185,7 +184,7 @@ product telemetry described below, which is **off by default**.
 
 PD influences future agent behavior through owner-approved context injection
 and tool-hook enforcement. Principle activation is subject to owner review;
-anything activated can be rolled back (`/pd-rollback`,
+anything activated can be rolled back (`/pd-principle-rollback`,
 `/pd-principle-rollback`).
 
 ### Conversation and hook access

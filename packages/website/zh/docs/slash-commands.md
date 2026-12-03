@@ -25,7 +25,6 @@ PD 通过 OpenClaw 斜杠命令与你交互。本文档列出所有可用的命�
 | [`/pd-pain`](#pd-pain) | — | 监控 | 手动报告一个痛觉信号 |
 | [`/pd-context`](#pd-context) | — | 配置 | 控制上下文注入(思维模型) |
 | [`/pd-focus`](#pd-focus) | — | 配置 | 查看/恢复 Principle Context 文件 CURRENT_FOCUS.md |
-| [`/pd-rollback`](#pd-rollback) | — | 回滚 | 回滚一条已存储的历史情绪事件 |
 | [`/pd-principle-rollback`](#pd-principle-rollback) | — | 回滚 | 回滚一条原则并加黑名单 |
 | [`/pd-export`](#pd-export) | — | 数据 | 导出分析数据或纠错样本 |
 | [`/pd-samples`](#pd-samples) | — | 数据 | 查看和审核纠错样本 |
@@ -162,7 +161,6 @@ Capabilities saved to `.state/SYSTEM_CAPABILITIES.json`.
 | 子命令 | 说明 |
 |--------|------|
 | (无) | 显示会话计数、今日工具/钩子/RuleHost 活动、轨迹与词典统计 |
-| `empathy [--today\|--week\|--session]` | 查看情绪引擎退役前留下的历史情绪事件 |
 | `data` | 查看轨迹数据库统计(轮次、工具调用、痛觉事件等) |
 
 **输出示例(默认)**
@@ -328,46 +326,6 @@ Capabilities saved to `.state/SYSTEM_CAPABILITIES.json`.
 
 PD 的核心承诺是"可回滚"。以下命令让你撤销 PD 的决策。
 
-### `/pd-rollback`
-
-回滚一条仍留在事件日志里的历史情绪事件。产生这类事件的情绪引擎已在 GFI-COMPLETE-REMOVAL-001 中退役,新会话不再产生它们;该命令保留用于清理旧版本留下的记录。
-
-**用法**
-
-```
-/pd-rollback <event-id>
-/pd-rollback last
-```
-
-**参数**
-
-| 参数 | 必填 | 说明 |
-|------|------|------|
-| `event-id` | 是 | 要回滚的事件 ID(或用 `last` 回滚最近一次) |
-
-**示例**
-
-```
-/pd-rollback last
-/pd-rollback evt_20260701_001
-```
-
-**`last` vs `<event-id>`**
-
-- `last`:回滚当前会话最近一条已存储的历史情绪事件
-- `<event-id>`:回滚指定事件(从 `/pd-status empathy` 输出中获取 ID)
-
-**回滚后会发生什么**
-
-1. 该事件在事件日志中标记为"已回滚"
-2. 命令会把该事件记录的惩罚分数回显给你
-3. 原则与激活状态不受影响
-
-::: warning
-`/pd-rollback` 必须在聊天会话中使用(依赖 sessionId)。回滚的是一条已存储的历史情绪事件,不是"原则"——要回滚原则用 `/pd-principle-rollback`。
-:::
-
----
 
 ### `/pd-principle-rollback`
 
@@ -393,14 +351,6 @@ PD 的核心承诺是"可回滚"。以下命令让你撤销 PD 的决策。
 /pd-principle-rollback P_003 这条原则太严格,影响了正常开发
 ```
 
-**和 `/pd-rollback` 的区别**
-
-| 命令 | 回滚对象 | 影响 |
-|------|---------|------|
-| `/pd-rollback` | 一条历史情绪事件 | 标记为已回滚,不影响原则 |
-| `/pd-principle-rollback` | 一条原则 | 原则失效 + 模式黑名单,防止重新提议 |
-
----
 
 ## 数据类命令
 
@@ -510,14 +460,6 @@ PD 的核心承诺是"可回滚"。以下命令让你撤销 PD 的决策。
 3. (若钩子报失败,查看 ~/.openclaw/workspace/memory/logs 下的日志)
 ```
 
-### 工作流 4:回滚历史情绪事件
-
-仅在旧版本存下过情绪事件、需要撤销时使用:
-
-```
-1. /pd-status empathy --session  # 查看该会话已存储的历史情绪事件
-2. /pd-rollback last             # 把最近一条标记为已回滚
-```
 
 ### 工作流 5:审核纠错样本
 
