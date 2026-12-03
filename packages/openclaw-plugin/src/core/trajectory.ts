@@ -1235,7 +1235,7 @@ export class TrajectoryDatabase {
    * 入队一条待确认信号。幂等：UNIQUE(user_turn_rowid) 兜底，重复入队是 no-op
    * （同一轮消息只会在队列里出现一次）。id 由 (sessionId, rowid) 确定性派生。
    */
-  enqueueSignalConfirmation(input: SignalConfirmationInput): void {
+  enqueueSignalConfirmation(input: SignalConfirmationInput): string {
     const id = `sq_${crypto.createHash('sha256')
       .update(`${input.sessionId}:${input.userTurnRowid}`)
       .digest('hex')
@@ -1274,6 +1274,7 @@ export class TrajectoryDatabase {
         input.contextVersion ?? null,
       );
     });
+    return id;
   }
 
   /** 按 attempts ASC, created_at ASC 取待 Stage-2 确认的 pending 队列（排除已分流至 Pain Inbox / source_revoked / acknowledged_observation 的行）。 */
