@@ -115,7 +115,7 @@ export function initializeWorkbuddyGovernanceWorkspace(
   };
 }
 
-export function workbuddyPluginCacheMatchesPayload(ops: WorkbuddyInstallerOperationContext, version: string): boolean {
+function workbuddyPluginCacheMatchesPayload(ops: WorkbuddyInstallerOperationContext, version: string): boolean {
   const p = ops.paths();
   const registry = readHostJsonFile(p.registryPath);
   const rawEntry = registry.ok && isRecord(registry.value?.plugins)
@@ -143,7 +143,7 @@ export function workbuddyPluginCacheMatchesPayload(ops: WorkbuddyInstallerOperat
  * install is enabled (and its bundled pd-recall MCP server loads) without a
  * manual plugin-manager step.
  */
-export function resolveWorkbuddyInstalledEnabledValue(
+function resolveWorkbuddyInstalledEnabledValue(
   ops: WorkbuddyInstallerOperationContext,
   declaredDefaultEnabled: boolean,
 ):
@@ -159,7 +159,7 @@ export function resolveWorkbuddyInstalledEnabledValue(
 }
 
 /** Write enabledPlugins[OUR_KEY]=value, preserving every other key. */
-export function applyWorkbuddyInstalledEnabledValue(ops: WorkbuddyInstallerOperationContext, value: boolean): { ok: true; changed: boolean } | { ok: false; reason: string; nextAction: string } {
+function applyWorkbuddyInstalledEnabledValue(ops: WorkbuddyInstallerOperationContext, value: boolean): { ok: true; changed: boolean } | { ok: false; reason: string; nextAction: string } {
   const p = ops.paths();
   const settings = readHostJsonFile(p.settingsPath);
   if (!settings.ok) return { ok: false, reason: settings.reason, nextAction: settings.nextAction };
@@ -184,7 +184,7 @@ export function applyWorkbuddyInstalledEnabledValue(ops: WorkbuddyInstallerOpera
  * (native scope array or legacy object), and the versioned cache
  * copy under plugins/cache/<marketplace>/<plugin>/<version>/.
  */
-export function directWriteWorkbuddyRegistration(
+function directWriteWorkbuddyRegistration(
   ops: WorkbuddyInstallerOperationContext,
   version: string,
   options: { declaredDefaultEnabled: boolean; engineNote: string },
@@ -455,7 +455,7 @@ export function registerWorkbuddyPlugin(
  * the same key are host-owned: dropping the whole key would delete a
  * project/local/managed install PD never owned.
  */
-export function directWriteWorkbuddyRemoval(ops: WorkbuddyInstallerOperationContext):
+function directWriteWorkbuddyRemoval(ops: WorkbuddyInstallerOperationContext):
   | { ok: true; wroteSettings: boolean; wroteRegistry: boolean; preservedScopes: string[] }
   | { ok: false; reason: string; nextAction: string } {
   const p = ops.paths();
@@ -502,7 +502,7 @@ export function directWriteWorkbuddyRemoval(ops: WorkbuddyInstallerOperationCont
 }
 
 /** installPaths still referenced by ANY surviving scope record of our key. */
-export function referencedWorkbuddyCacheDirs(ops: WorkbuddyInstallerOperationContext):
+function referencedWorkbuddyCacheDirs(ops: WorkbuddyInstallerOperationContext):
   | { ok: true; directories: Set<string> }
   | { ok: false; reason: string; nextAction: string } {
   const p = ops.paths();

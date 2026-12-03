@@ -680,7 +680,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
 
   // ─── uninstall ────────────────────────────────────────────────────────────
 
-  async uninstall(_ctx: HostUninstallContext): Promise<HostUninstallResult> {
+  uninstall(_ctx: HostUninstallContext): Promise<HostUninstallResult> {
     return uninstallWorkbuddyHost(this.operationContext(), _ctx);
   }
 
