@@ -31,7 +31,7 @@ import { OwnerDecisionCard } from "./OwnerDecisionCard.js";
 import { RuleCandidateBindingPanel, deriveRuleBindingCardState } from './RuleCandidateBindingPanel.js';
 import { PromptCapacitySection } from "./PromptCapacitySection.js";
 
-import { fetchGovernanceExperience, fetchOwnerDecisionInbox } from "../../api.js";
+import { fetchGovernanceExperience, fetchOwnerDecisionInbox, fetchPainInbox, fetchPainPerceptionConfig } from "../../api.js";
 import type { OwnerDecisionInboxData } from "../../api.js";
 import type {
   GovernanceExperienceSnapshot,
@@ -681,6 +681,24 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
   const [promptTargetHost, setPromptTargetHost] = useState<"openclaw" | "codex" | "workbuddy" | null>(null);
   // D1: the page reads once per visit and states when; it never polls.
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [painNotice, setPainNotice] = useState<{ kind: 'inbox' | 'paused' | 'workbuddy_consent'; count?: number } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([fetchPainInbox(), fetchPainPerceptionConfig()]).then(([inboxRes, percRes]) => {
+      if (!active) return;
+      if (inboxRes.success && inboxRes.data.items.length > 0) {
+        setPainNotice({ kind: 'inbox', count: inboxRes.data.items.length });
+      } else if (percRes.success && !percRes.data.flags.automatic_pain_submission) {
+        setPainNotice({ kind: 'paused' });
+      } else if (percRes.success && percRes.data.hosts.workbuddy.consentDecision === 'not_present') {
+        setPainNotice({ kind: 'workbuddy_consent' });
+      } else {
+        setPainNotice(null);
+      }
+    });
+    return () => { active = false; };
+  }, []);
 
   const loadData = useCallback(async () => {
     const epoch = ++requestEpoch.current;
@@ -942,6 +960,29 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
           three separately-boxed messages repeating the same conclusion; they now
           read as one line with one next step. Nothing is hidden — the counts
           explanation stays in its disclosure. */}
+      {painNotice !== null && (
+        <div
+          data-testid="focus-pain-notice"
+          className="mb-3 px-4 py-2 bg-panel border border-line rounded-[var(--radius-md)] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <span className="text-ink-2">
+            {painNotice.kind === 'inbox'
+              ? t('pages.painPerception.focusNoticeInbox', { count: painNotice.count ?? 0 })
+              : painNotice.kind === 'paused'
+                ? t('pages.painPerception.focusNoticePaused')
+                : t('pages.painPerception.focusNoticeWorkbuddyConsent')}
+          </span>
+          <Link
+            to={painNotice.kind === 'inbox' ? '/pain' : '/ingestion-status'}
+            className="text-ink font-medium underline underline-offset-2"
+          >
+            {painNotice.kind === 'inbox'
+              ? t('pages.painPerception.focusActionOpenInbox')
+              : t('pages.painPerception.focusActionOpenStatus')}
+          </Link>
+        </div>
+      )}
+
       <section
         aria-label={t("pages.focus.conclusion.sectionTitle")}
         data-testid="focus-conclusion"

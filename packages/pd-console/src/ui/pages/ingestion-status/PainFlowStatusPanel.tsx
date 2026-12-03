@@ -1,0 +1,498 @@
+/**
+ * PainFlowStatusPanel — Three-host 6-dimensional honest Pain perception health,
+ * separated Pause/Resume vs. Explicit Disclosure Consent vs. Revoke & Purge
+ * controls, and collapsible 7-day deduplicated Pain Perception Flow Status
+ * (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3 / TD §2.4 & §3).
+ */
+import { useState, useEffect, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
+import {
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CircleAlert,
+  CircleDashed,
+  ShieldCheck,
+  ShieldOff,
+  Pause,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
+import { Badge } from '../../components/ui/badge.js';
+import { Button } from '../../components/ui/button.js';
+import {
+  fetchIngestionFlowStatus,
+  patchPainPerceptionFlag,
+  grantPainPerceptionConsent,
+  revokePainPerceptionConsent,
+  type IngestionFlowStatusData,
+  type PainPerceptionHostData,
+  type PainInboxHostKind,
+} from '../../api.js';
+import { formatDate } from '../../utils/format-date.js';
+
+interface PainFlowStatusPanelProps {
+  readonly showFlowSummary?: boolean;
+}
+
+const HOST_ORDER: readonly PainInboxHostKind[] = ['openclaw', 'codex', 'workbuddy'];
+
+const INGESTION_FLAG_BY_HOST: Readonly<Record<PainInboxHostKind, string | null>> = {
+  openclaw: null,
+  codex: 'codex_conversation_ingestion',
+  workbuddy: 'workbuddy_conversation_ingestion',
+};
+
+const DATE_OPTS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+};
+
+function ConsentBadge({ decision }: { readonly decision: string }) {
+  const { t } = useTranslation();
+  if (decision === 'granted') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-gov">
+        <CircleCheck size={14} aria-hidden />
+        {t('pages.painPerception.consent.granted')}
+      </span>
+    );
+  }
+  if (decision === 'revoked') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-amber">
+        <CircleAlert size={14} aria-hidden />
+        {t('pages.painPerception.consent.revoked')}
+      </span>
+    );
+  }
+  if (decision === 'not_present') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-amber">
+        <CircleDashed size={14} aria-hidden />
+        {t('pages.painPerception.consent.not_present')}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-amber">
+      <CircleAlert size={14} aria-hidden />
+      {t('pages.painPerception.consent.unreadable')}
+    </span>
+  );
+}
+
+export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPanelProps) {
+  const { t, i18n } = useTranslation();
+  const [data, setData] = useState<IngestionFlowStatusData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [flowExpanded, setFlowExpanded] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [disclosureHost, setDisclosureHost] = useState<PainInboxHostKind | null>(null);
+  const [revokeHost, setRevokeHost] = useState<PainInboxHostKind | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const res = await fetchIngestionFlowStatus();
+    if (!res.success) {
+      setError(res.error);
+      setLoading(false);
+      return;
+    }
+    setData(res.data);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleToggleFlag = async (flagId: string, nextEnabled: boolean) => {
+    setBusyKey(flagId);
+    const res = await patchPainPerceptionFlag(flagId, nextEnabled);
+    setBusyKey(null);
+    if (!res.success) {
+      toast.error(t('pages.painPerception.updateFailed'), { description: res.error });
+      return;
+    }
+    toast.success(
+      nextEnabled
+        ? t('pages.painPerception.resumedSuccess')
+        : t('pages.painPerception.pausedSuccess'),
+    );
+    await load();
+  };
+
+  const handleGrantConsent = async (host: PainInboxHostKind) => {
+    setBusyKey(`grant:${host}`);
+    const res = await grantPainPerceptionConsent(host);
+    setBusyKey(null);
+    if (!res.success) {
+      toast.error(t('pages.painPerception.grantFailed'), { description: res.error });
+      return;
+    }
+    setDisclosureHost(null);
+    toast.success(t('pages.painPerception.grantSuccess', { host: t(`pages.painInbox.hosts.${host}`) }));
+    await load();
+  };
+
+  const handleRevokeConsent = async (host: PainInboxHostKind) => {
+    setBusyKey(`revoke:${host}`);
+    const res = await revokePainPerceptionConsent(host);
+    setBusyKey(null);
+    if (!res.success) {
+      toast.error(t('pages.painPerception.revokeFailed'), { description: res.error });
+      return;
+    }
+    setRevokeHost(null);
+    toast.success(t('pages.painPerception.revokeSuccess', { host: t(`pages.painInbox.hosts.${host}`) }));
+    await load();
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="p-4 bg-panel border border-line rounded-[var(--radius-md)] text-sm text-ink-3">
+        {t('common.loading')}
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="p-4 bg-panel border border-line rounded-[var(--radius-md)] flex items-center justify-between gap-3">
+        <span className="text-sm text-amber">{error}</span>
+        <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+          {t('common.retry')}
+        </Button>
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  const { perception, counts } = data;
+  const globalAutoEnabled = perception.flags.automatic_pain_submission;
+
+  return (
+    <section className="space-y-4">
+      {/* Header & Global Automatic Pain Perception Pause/Resume */}
+      <div className="p-4 bg-panel border border-line rounded-[var(--radius-md)] flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold text-ink">
+              {t('pages.painPerception.title')}
+            </h2>
+            <Badge variant="outline">{perception.workspaceName}</Badge>
+            <Badge variant={perception.llmConfigured ? 'secondary' : 'outline'}>
+              {perception.llmConfigured
+                ? t('pages.painPerception.llmReady')
+                : t('pages.painPerception.llmMissing')}
+            </Badge>
+          </div>
+          <p className="text-xs text-ink-3">
+            {t('pages.painPerception.separationHint')}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={globalAutoEnabled ? 'outline' : 'default'}
+            disabled={busyKey === 'automatic_pain_submission'}
+            onClick={() => void handleToggleFlag('automatic_pain_submission', !globalAutoEnabled)}
+          >
+            {globalAutoEnabled ? (
+              <>
+                <Pause size={14} className="mr-1" />
+                {t('pages.painPerception.pauseGlobal')}
+              </>
+            ) : (
+              <>
+                <Play size={14} className="mr-1" />
+                {t('pages.painPerception.resumeGlobal')}
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={loading}
+            onClick={() => void load()}
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          </Button>
+        </div>
+      </div>
+
+      {/* 3-Host 6-Dimensional Honest Health Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {HOST_ORDER.map((hostKey) => {
+          const host: PainPerceptionHostData = perception.hosts[hostKey];
+          const ingestionFlag = INGESTION_FLAG_BY_HOST[hostKey];
+          const canGrant = host.consentDecision === 'not_present' || host.consentDecision === 'revoked';
+          const canRevoke = host.consentDecision === 'granted';
+
+          return (
+            <div
+              key={hostKey}
+              className="p-4 bg-panel border border-line rounded-[var(--radius-md)] flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-ink">
+                    {t(`pages.painInbox.hosts.${hostKey}`)}
+                  </h3>
+                  <ConsentBadge decision={host.consentDecision} />
+                </div>
+
+                {/* 6 dimensions */}
+                <dl className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <dt className="text-ink-3">{t('pages.painPerception.dim.hostSwitch')}</dt>
+                    <dd className="text-ink font-medium">
+                      {host.hostEnabled ? t('pages.painPerception.stateEnabled') : t('pages.painPerception.stateDisabled')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">{t('pages.painPerception.dim.ingestionSwitch')}</dt>
+                    <dd className="text-ink font-medium">
+                      {host.ingestionFlagEnabled ? t('pages.painPerception.stateEnabled') : t('pages.painPerception.stateDisabled')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">{t('pages.painPerception.dim.consentState')}</dt>
+                    <dd className="text-ink font-mono">{host.consentState}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">{t('pages.painPerception.dim.llmStatus')}</dt>
+                    <dd className="text-ink font-medium">
+                      {perception.llmConfigured
+                        ? t('pages.painPerception.llmReady')
+                        : t('pages.painPerception.llmMissing')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">{t('pages.painPerception.dim.turns7d')}</dt>
+                    <dd className="text-ink font-mono">{counts.userTurnsByHost[hostKey]}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">
+                      {hostKey === 'workbuddy'
+                        ? t('pages.painPerception.dim.liveKeyword')
+                        : t('pages.painPerception.dim.decidedAt')}
+                    </dt>
+                    <dd className="text-ink font-mono">
+                      {hostKey === 'workbuddy'
+                        ? host.liveKeywordEnabled
+                          ? t('pages.painPerception.stateEnabled')
+                          : t('pages.painPerception.stateDisabled')
+                        : host.consentDecidedAt
+                          ? formatDate(host.consentDecidedAt, i18n.language, DATE_OPTS)
+                          : '—'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              {/* Separated Controls: Pause/Resume vs. Explicit Disclosure Grant vs. Revoke & Purge */}
+              <div className="space-y-2 pt-2 border-t border-line">
+                <div className="flex flex-wrap gap-2">
+                  {ingestionFlag && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busyKey === ingestionFlag}
+                      onClick={() => void handleToggleFlag(ingestionFlag, !host.ingestionFlagEnabled)}
+                    >
+                      {host.ingestionFlagEnabled
+                        ? t('pages.painPerception.pauseHost')
+                        : t('pages.painPerception.resumeHost')}
+                    </Button>
+                  )}
+
+                  {canGrant && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busyKey === `grant:${hostKey}`}
+                      onClick={() => setDisclosureHost(disclosureHost === hostKey ? null : hostKey)}
+                    >
+                      <ShieldCheck size={14} className="mr-1" />
+                      {t('pages.painPerception.openDisclosure')}
+                    </Button>
+                  )}
+
+                  {canRevoke && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyKey === `revoke:${hostKey}`}
+                      onClick={() => setRevokeHost(revokeHost === hostKey ? null : hostKey)}
+                    >
+                      <ShieldOff size={14} className="mr-1" />
+                      {t('pages.painPerception.revokeAndPurge')}
+                    </Button>
+                  )}
+                </div>
+
+                {/* Inline Disclosure Confirmation (W1: explicit Owner approval) */}
+                {disclosureHost === hostKey && (
+                  <div className="p-3 bg-surface border border-line rounded-[var(--radius-sm)] space-y-2 text-xs">
+                    <p className="text-ink leading-relaxed whitespace-pre-line">
+                      {host.currentDisclosureText}
+                    </p>
+                    <p className="text-ink-3 font-mono">
+                      {host.currentDisclosureVersion}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={busyKey === `grant:${hostKey}`}
+                        onClick={() => void handleGrantConsent(hostKey)}
+                      >
+                        {t('pages.painPerception.confirmDisclosureGrant')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDisclosureHost(null)}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline Revoke & Purge Confirmation (W4: source_revoked terminal) */}
+                {revokeHost === hostKey && (
+                  <div className="p-3 bg-surface border border-line rounded-[var(--radius-sm)] space-y-2 text-xs">
+                    <p className="text-amber leading-relaxed">
+                      {t('pages.painPerception.revokeConfirmBody', {
+                        host: t(`pages.painInbox.hosts.${hostKey}`),
+                      })}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyKey === `revoke:${hostKey}`}
+                        onClick={() => void handleRevokeConsent(hostKey)}
+                      >
+                        {t('pages.painPerception.confirmRevoke')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setRevokeHost(null)}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Collapsible 7-Day Pain Perception Flow Status */}
+      {showFlowSummary && (
+        <div className="bg-panel border border-line rounded-[var(--radius-md)]">
+          <button
+            type="button"
+            className="w-full p-4 flex items-center justify-between text-left"
+            onClick={() => setFlowExpanded((prev) => !prev)}
+            aria-expanded={flowExpanded}
+          >
+            <div className="flex items-center gap-2">
+              {flowExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              <span className="text-sm font-semibold text-ink">
+                {t('pages.painPerception.flowTitle')}
+              </span>
+            </div>
+            <span className="text-xs text-ink-3">
+              {data.degraded
+                ? t('pages.painPerception.flowDegraded')
+                : data.hasConfirmableCandidates
+                  ? t('pages.painPerception.flowActiveCount', { count: counts.activeInboxCount })
+                  : t('pages.painInbox.emptyTitle')}
+            </span>
+          </button>
+
+          {flowExpanded && (
+            <div className="px-4 pb-4 space-y-3 border-t border-line pt-3">
+              {data.degraded && (
+                <div className="p-3 border border-amber/40 bg-amber/5 rounded-[var(--radius-sm)] text-xs text-amber leading-relaxed">
+                  {t('pages.painPerception.flowDegradedBody', {
+                    reason: data.degradationReason ?? 'unknown',
+                  })}
+                </div>
+              )}
+              <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.totalUserTurns')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.totalUserTurns}
+                  </div>
+                </div>
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.activeInbox')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.activeInboxCount}
+                  </div>
+                </div>
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.approved7d')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.approvedLast7d}
+                  </div>
+                </div>
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.acknowledged7d')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.acknowledgedLast7d}
+                  </div>
+                </div>
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.dismissed7d')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.dismissedLast7d}
+                  </div>
+                </div>
+                <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
+                  <div className="text-ink-3">{t('pages.painPerception.metrics.painEvents7d')}</div>
+                  <div className="text-base font-mono font-semibold text-ink mt-1">
+                    {counts.painEventsLast7d}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs text-ink-3">
+                {t('pages.painPerception.dedupNote', {
+                  openclaw: counts.userTurnsByHost.openclaw,
+                  codex: counts.userTurnsByHost.codex,
+                  workbuddy: counts.userTurnsByHost.workbuddy,
+                })}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

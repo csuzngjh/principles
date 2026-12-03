@@ -6,7 +6,7 @@ import { DemoResultView, type DemoResultData, type DemoStage } from '../../compo
 import { SlashCommandsCard } from '../../components/onboarding/SlashCommandsCard.js';
 import { ONBOARDING_SLASH_COMMANDS } from '../../components/onboarding/slashCommands.js';
 import { getOnboardingState, setOnboardingState, type OnboardingState } from '../../utils/onboarding-state.js';
-import { request } from '../../api.js';
+import { request, fetchPainPerceptionConfig, grantPainPerceptionConsent, type PainPerceptionData } from '../../api.js';
 
 // Polling configuration for step 4 evidence detection (spec 6.5.2).
 const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
@@ -63,6 +63,9 @@ export function WelcomePage({ workspaceId }: WelcomePageProps) {
   const [pollingActive, setPollingActive] = useState(false);
   const [pollingStatus, setPollingStatus] = useState<'idle' | 'polling' | 'timeout' | 'evidence-found' | 'error'>('idle');
   const [pollingError, setPollingError] = useState<string | null>(null);
+  const [perception, setPerception] = useState<PainPerceptionData | null>(null);
+  const [wbDisclosureOpen, setWbDisclosureOpen] = useState(false);
+  const [wbGrantBusy, setWbGrantBusy] = useState(false);
 
   // Refs for polling cleanup (spec 6.5.2 test case 3: unmount clears timers).
   const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -74,6 +77,22 @@ export function WelcomePage({ workspaceId }: WelcomePageProps) {
   // P2-3: baseline record count captured when polling starts, so we only
   // trigger evidence-found on NEW evidence (not pre-existing records).
   const baselineCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    void fetchPainPerceptionConfig().then((res) => {
+      if (res.success) setPerception(res.data);
+    });
+  }, []);
+
+  const handleGrantWorkBuddy = useCallback(async () => {
+    setWbGrantBusy(true);
+    const res = await grantPainPerceptionConsent('workbuddy');
+    setWbGrantBusy(false);
+    if (res.success) {
+      setPerception(res.data);
+      setWbDisclosureOpen(false);
+    }
+  }, []);
 
   // If onboarding was already completed for this workspace, skip the wizard.
   useEffect(() => {
@@ -226,6 +245,50 @@ export function WelcomePage({ workspaceId }: WelcomePageProps) {
           <h2 id="step1-title">{t('pages.welcome.step1.title')}</h2>
           <p>{t('pages.welcome.step1.description')}</p>
           <CircuitDiagram />
+          <div className="mt-4 p-4 bg-panel border border-line rounded-[var(--radius-md)] text-left space-y-2">
+            <p className="text-sm text-ink">
+              {t('pages.painPerception.welcomeAutoReady')}
+            </p>
+            {perception?.hosts.workbuddy.consentDecision === 'not_present' && (
+              <div className="space-y-2 pt-1">
+                <p className="text-xs text-amber">
+                  {t('pages.painPerception.welcomeWorkbuddyPending')}
+                </p>
+                {!wbDisclosureOpen ? (
+                  <button
+                    type="button"
+                    className="pd-btn pd-btn-alt"
+                    onClick={() => setWbDisclosureOpen(true)}
+                  >
+                    {t('pages.painPerception.openDisclosure')}
+                  </button>
+                ) : (
+                  <div className="p-3 bg-surface border border-line rounded-[var(--radius-sm)] space-y-2 text-xs">
+                    <p className="text-ink leading-relaxed">
+                      {t('pages.painPerception.disclosureBody', { host: t('pages.painInbox.hosts.workbuddy') })}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="pd-btn pd-btn-brand"
+                        disabled={wbGrantBusy}
+                        onClick={() => void handleGrantWorkBuddy()}
+                      >
+                        {t('pages.painPerception.confirmDisclosureGrant')}
+                      </button>
+                      <button
+                        type="button"
+                        className="pd-btn pd-btn-alt"
+                        onClick={() => setWbDisclosureOpen(false)}
+                      >
+                        {t('common.cancel')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <div className="welcome-actions">
             <button className="pd-btn pd-btn-brand" onClick={() => setStep(2)}>
               {t('pages.welcome.step1.startButton')}
