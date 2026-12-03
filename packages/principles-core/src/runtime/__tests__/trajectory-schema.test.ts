@@ -5,6 +5,7 @@ import {
   applyTrajectorySchemaBase,
   migrateTrajectorySchemaV3ToV4,
   validateTrajectoryV3BackupMatchesLive,
+  type TrajectoryMigrationResult,
 
 
   recordEnvironmentSnapshot,
@@ -301,21 +302,30 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
     return db;
   }
 
+  function migrateWithVerifiedLogicalBackup(db: Database.Database): TrajectoryMigrationResult {
+    const backupDb = new Database(db.serialize());
+    try {
+      return migrateTrajectorySchemaV3ToV4(db, { backupDb });
+    } finally {
+      backupDb.close();
+    }
+  }
+
   it('preserves every v3 row/rowid, leaves environment opportunity linkage NULL, and rerun is a no-op', () => {
     const db = v3Db();
     db.prepare("INSERT INTO environment_snapshots(session_id,capture_kind,capture_schema_version,captured_at,payload_json,payload_sha256) VALUES('legacy','after_tool_call','v1','2026-01-01T00:00:00Z','{}','x')").run();
     db.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at) VALUES('legacy','Read','success','{}','2026-01-01T00:00:00Z')").run();
-    expect(migrateTrajectorySchemaV3ToV4(db)).toEqual({ status: 'migrated', from: 3, to: 4 });
+    expect(migrateWithVerifiedLogicalBackup(db)).toEqual({ status: 'migrated', from: 3, to: 4 });
     expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 4 });
     expect(db.prepare('SELECT id, opportunity_id FROM environment_snapshots').all()).toEqual([{ id: 1, opportunity_id: null }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls').get()).toEqual({ n: 1 });
-    expect(migrateTrajectorySchemaV3ToV4(db)).toEqual({ status: 'already_current', to: 4 });
+    expect(migrateWithVerifiedLogicalBackup(db)).toEqual({ status: 'already_current', to: 4 });
     db.close();
   });
 
   it('fresh v4 and migrated v3 expose the same canonical object set', () => {
     const migrated = v3Db();
-    migrateTrajectorySchemaV3ToV4(migrated);
+    migrateWithVerifiedLogicalBackup(migrated);
     const fresh = new Database(':memory:');
     applyTrajectorySchemaBase(fresh);
     const objects = (db: Database.Database) => db.prepare("SELECT type || ':' || name AS object_key FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY object_key").all().map((row) => (row as { object_key: string }).object_key);
@@ -326,12 +336,12 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
   it('rejects duplicate schema rows and migration failure rolls back to valid v3', () => {
     const dup = v3Db();
     dup.prepare('INSERT INTO schema_version(version) VALUES (3)').run();
-    expect(() => migrateTrajectorySchemaV3ToV4(dup)).toThrow(/schema_version_incompatible/);
+    expect(() => migrateWithVerifiedLogicalBackup(dup)).toThrow(/schema_version_incompatible/);
     dup.close();
 
     const db = v3Db();
     db.exec('CREATE TABLE observation_opportunities (conflicting_shape TEXT)');
-    expect(() => migrateTrajectorySchemaV3ToV4(db)).toThrow(/schema_version_incompatible/);
+    expect(() => migrateWithVerifiedLogicalBackup(db)).toThrow(/schema_version_incompatible/);
     expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 3 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name='evidence_write_provenance'").get()).toBeUndefined();
     db.close();
@@ -341,7 +351,7 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
     const db = v3Db();
     db.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at) VALUES('legacy','Read','success','{}','2026-01-01T00:00:00Z')").run();
     db.exec("CREATE TRIGGER destructive_schema_version_trigger AFTER UPDATE ON schema_version BEGIN DELETE FROM tool_calls; END");
-    expect(() => migrateTrajectorySchemaV3ToV4(db)).toThrow(/undeclared v3 object/);
+    expect(() => migrateWithVerifiedLogicalBackup(db)).toThrow(/undeclared v3 object/);
     expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 3 });
     expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls').get()).toEqual({ n: 1 });
     expect(db.prepare("SELECT type,name FROM sqlite_master WHERE type='trigger' AND name='destructive_schema_version_trigger'").get()).toBeDefined();
@@ -351,7 +361,7 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
   it('rejects sqlite-prefixed user triggers despite SQLite LIKE wildcard semantics', () => {
     const db = v3Db();
     db.exec("CREATE TRIGGER sqliteXreview AFTER UPDATE ON schema_version BEGIN UPDATE tool_calls SET outcome='success'; END");
-    expect(() => migrateTrajectorySchemaV3ToV4(db)).toThrow(/undeclared v3 object/);
+    expect(() => migrateWithVerifiedLogicalBackup(db)).toThrow(/undeclared v3 object/);
     expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 3 });
     db.close();
   });
@@ -359,7 +369,7 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
   it('accepts the declared governance additive profile tables while preserving them', () => {
     const db = v3Db();
     db.exec('CREATE TABLE governance_observation_schema_version (version INTEGER NOT NULL); INSERT INTO governance_observation_schema_version VALUES (1)');
-    migrateTrajectorySchemaV3ToV4(db);
+    migrateWithVerifiedLogicalBackup(db);
     expect(db.prepare('SELECT version FROM governance_observation_schema_version').get()).toEqual({ version: 1 });
     expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 4 });
     db.close();
@@ -368,7 +378,7 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
   it('tolerates additive profile views/indexes and rejects surviving retired environment index after migration', () => {
     const db = v3Db();
     db.exec('CREATE INDEX idx_pain_events_created_at ON pain_events(created_at)');
-    migrateTrajectorySchemaV3ToV4(db);
+    migrateWithVerifiedLogicalBackup(db);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name='idx_pain_events_created_at'").get()).toBeDefined();
     db.exec('CREATE INDEX idx_environment_snapshots_capture_identity ON environment_snapshots(session_id, host_kind, capture_kind)');
     expect(() => convergeTrajectorySchemaVersion(db)).toThrow(/retired environment capture index/);

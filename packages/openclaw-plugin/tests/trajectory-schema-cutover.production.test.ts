@@ -102,11 +102,15 @@ describe('PRI-1333 schema v3/v4 coordinated binary cutover', () => {
       expect(() => initTrajectorySchema(workspace)).toThrow(/schema_version_incompatible/);
       expect(tableCounts(dbPath)).toEqual({ checkpoints: 1, toolCalls: 1 });
 
+      const backupPath = path.join(root, 'trajectory-v3-backup.db');
+      fs.copyFileSync(dbPath, backupPath);
+      const backupDb = new Database(backupPath, { readonly: true, fileMustExist: true });
       const migrateDb = new Database(dbPath);
       try {
-        migrateTrajectorySchemaV3ToV4(migrateDb);
+        migrateTrajectorySchemaV3ToV4(migrateDb, { backupDb });
       } finally {
         migrateDb.close();
+        backupDb.close();
       }
       expect(tableCounts(dbPath)).toEqual({ checkpoints: 1, toolCalls: 1 });
 

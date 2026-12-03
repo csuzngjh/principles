@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
   readTrajectoryRetentionStatus,
   runTrajectoryRetention,
@@ -215,6 +216,16 @@ export interface TrajectoryMigrateV4Report {
   backupPath?: string;
 }
 
+function samePhysicalFile(left: string, right: string): boolean {
+  try {
+    const leftStat = fs.statSync(left);
+    const rightStat = fs.statSync(right);
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
+  } catch {
+    return false;
+  }
+}
+
 function emitMigrateV4(report: TrajectoryMigrateV4Report, json: boolean): void {
   if (json) {
     console.log(JSON.stringify(report, null, 2));
@@ -283,8 +294,13 @@ export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options
   }
   const canonicalBackupPath = fs.realpathSync.native(backupPath).split(path.sep).join('/').toLowerCase();
   const canonicalDbPath = fs.realpathSync.native(dbPath).split(path.sep).join('/').toLowerCase();
-  if (canonicalBackupPath === canonicalDbPath) {
-    refuse('backup_same_as_database', 'The backup must be a separate physical file, never the live trajectory.db path or an alias of it.');
+  if (canonicalBackupPath === canonicalDbPath || samePhysicalFile(backupPath, dbPath)) {
+    refuse('backup_same_as_database', 'The backup must be a separate physical file, never the live trajectory.db path, an alias, or a hard link to it.');
+    return;
+  }
+
+  if (!forwardObservationScopeAuthorized(workspaceDir)) {
+    refuse('migration_scope_not_authorized', 'E0 permits schema migration only inside an explicitly authorized synthetic fixture workspace; real trajectory migration remains outside E0.');
     return;
   }
 

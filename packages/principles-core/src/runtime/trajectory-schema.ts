@@ -430,7 +430,7 @@ export function validateTrajectoryV3BackupMatchesLive(liveDb: Database, backupDb
  * one schema row, all rows/rowids preserved, legacy opportunity linkage NULL,
  * atomic rollback, and idempotent v4 rerun. Additive profile objects remain.
  */
-export function migrateTrajectorySchemaV3ToV4(db: Database, opts: { backupDb?: Database } = {}): TrajectoryMigrationResult {
+export function migrateTrajectorySchemaV3ToV4(db: Database, opts: { backupDb: Database }): TrajectoryMigrationResult {
   if (!tableExists(db, 'schema_version') || schemaVersionRowCount(db) !== 1) throw trajectorySchemaVersionError('schema_version duplicate_or_missing');
   const version = readTrajectorySchemaVersion(db);
   if (version === TRAJECTORY_SCHEMA_VERSION) {
@@ -455,10 +455,8 @@ export function migrateTrajectorySchemaV3ToV4(db: Database, opts: { backupDb?: D
     validateV3();
     const undeclaredInside = validateNoUndeclaredV3Objects(db);
     if (undeclaredInside !== null) throw trajectorySchemaVersionError(`3 (undeclared v3 object: ${undeclaredInside})`);
-    if (opts.backupDb !== undefined) {
-      const backupError = validateTrajectoryV3BackupMatchesLive(db, opts.backupDb);
-      if (backupError !== null) throw trajectorySchemaVersionError(`backup_not_recoverable_copy (${backupError})`);
-    }
+    const backupError = validateTrajectoryV3BackupMatchesLive(db, opts.backupDb);
+    if (backupError !== null) throw trajectorySchemaVersionError(`backup_not_recoverable_copy (${backupError})`);
     const beforeCounts = trajectoryV3RowCounts(db);
     const beforeFingerprints = trajectoryV3ContentFingerprints(db);
     db.exec('DROP INDEX IF EXISTS idx_environment_snapshots_capture_identity');
