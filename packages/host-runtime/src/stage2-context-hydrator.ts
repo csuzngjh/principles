@@ -23,11 +23,11 @@
 import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import type { Stage2ConversationContext } from '@principles/core/runtime';
-
-type Stage2AssistantTurnSummary = Stage2ConversationContext['recentAssistantTurns'][number];
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
+
+type Stage2AssistantTurnSummary = Stage2ConversationContext['recentAssistantTurns'][number];
 
 const DEFAULT_MAX_RECENT_ASSISTANT_TURNS = 4;
 const DEFAULT_MAX_SUMMARY_CHARS = 240;
@@ -64,8 +64,29 @@ interface PriorObservationRow {
   readonly source_order: number | null;
 }
 
-interface NullCountRow {
-  readonly n: number;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isAnchorRow(value: unknown): value is AnchorRow {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'number' &&
+    typeof value.rollout_row_id === 'number' &&
+    (value.source_order === null || typeof value.source_order === 'number') &&
+    typeof value.observed_at === 'string'
+  );
+}
+
+function isPriorObservationRow(value: unknown): value is PriorObservationRow {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'number' &&
+    typeof value.kind === 'string' &&
+    (value.visible_text === null || typeof value.visible_text === 'string') &&
+    (value.sanitized_tool_facts_json === null || typeof value.sanitized_tool_facts_json === 'string') &&
+    (value.source_order === null || typeof value.source_order === 'number')
+  );
 }
 
 function unknownContext(snapshotCapturedAt: string): Stage2ConversationContext {
@@ -86,8 +107,8 @@ function formatToolFactsSummary(rawJson: string | null, maxChars: number): strin
   if (!rawJson) return '[tool_call]';
   try {
     const parsed: unknown = JSON.parse(rawJson);
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      const obj = parsed as Record<string, unknown>;
+    if (isRecord(parsed)) {
+      const obj = isRecord(parsed.facts) ? parsed.facts : parsed;
       const toolName =
         typeof obj.toolName === 'string'
           ? obj.toolName
@@ -175,7 +196,7 @@ export function hydrateStage2ContextForCandidate(
       return unknownContext(snapshotCapturedAt);
     }
 
-    const anchor = db
+    const rawAnchor: unknown = db
       .prepare(
         `SELECT id, rollout_row_id, source_order, observed_at
          FROM governance_observations
@@ -186,23 +207,23 @@ export function hydrateStage2ContextForCandidate(
         input.candidate.hostKind,
         input.candidate.rolloutIdentity,
         input.candidate.logicalObservationKey,
-      ) as AnchorRow | undefined;
+      );
 
-    if (!anchor) {
+    if (!isAnchorRow(rawAnchor)) {
       return unknownContext(snapshotCapturedAt);
     }
 
     // Ordering safety: if the anchor lacks `source_order` (e.g., live-hook row
     // before transcript convergence), we cannot prove whether earlier backfilled
     // rows preceded it without risking a fabricated 0. Degrade honestly to null.
-    if (anchor.source_order === null || typeof anchor.source_order !== 'number') {
+    if (rawAnchor.source_order === null) {
       return unknownContext(snapshotCapturedAt);
     }
 
     // Check for mixed ordering within the same rollout: if any active
     // assistant_turn/tool_call row lacks `source_order`, total order is
     // unprovable — degrade honestly to null rather than fabricating 0.
-    const unordered = db
+    const rawUnordered: unknown = db
       .prepare(
         `SELECT COUNT(*) AS n
          FROM governance_observations
@@ -211,13 +232,14 @@ export function hydrateStage2ContextForCandidate(
            AND retention_class IN ('operational', 'promoted')
            AND source_order IS NULL`,
       )
-      .get(anchor.rollout_row_id) as NullCountRow | undefined;
+      .get(rawAnchor.rollout_row_id);
 
-    if (unordered && unordered.n > 0) {
+    const unorderedCount = isRecord(rawUnordered) && typeof rawUnordered.n === 'number' ? rawUnordered.n : 0;
+    if (unorderedCount > 0) {
       return unknownContext(snapshotCapturedAt);
     }
 
-    const priorRows = db
+    const rawPriorRows: unknown = db
       .prepare(
         `SELECT id, kind, visible_text, sanitized_tool_facts_json, source_order
          FROM governance_observations
@@ -227,7 +249,11 @@ export function hydrateStage2ContextForCandidate(
            AND (source_order < ? OR (source_order = ? AND id < ?))
          ORDER BY source_order ASC, id ASC`,
       )
-      .all(anchor.rollout_row_id, anchor.source_order, anchor.source_order, anchor.id) as PriorObservationRow[];
+      .all(rawAnchor.rollout_row_id, rawAnchor.source_order, rawAnchor.source_order, rawAnchor.id);
+
+    const priorRows: PriorObservationRow[] = Array.isArray(rawPriorRows)
+      ? rawPriorRows.filter(isPriorObservationRow)
+      : [];
 
     let priorAssistantTurnCount = 0;
     const summaries: Stage2AssistantTurnSummary[] = [];
