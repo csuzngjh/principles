@@ -1,4 +1,5 @@
 ---
+"@principles/core": minor
 "@principles/host-runtime": minor
 "principles-disciple": minor
 "@principles/codex-adapter": minor
