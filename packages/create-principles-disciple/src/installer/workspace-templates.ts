@@ -97,9 +97,8 @@ export async function generateConfigYamlConfig(
   // created concurrently), EEXIST is caught below and we preserve the
   // existing config (PRI-308).
   try {
-    // codeql[js/insecure-temporary-file] — configPath is the selected workspace's durable .pd/config.yaml, not a shared temporary file; 'wx' performs exclusive creation and EEXIST preserves the existing config.
     writeFileSync(
-      configPath, // lgtm[js/insecure-temporary-file]
+      configPath,
       generateConfigYamlContent(runtimeProfile),
       { encoding: 'utf8', flag: 'wx' },
     );

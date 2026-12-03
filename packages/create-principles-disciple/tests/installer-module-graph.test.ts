@@ -13,7 +13,7 @@
  *    before the split (109 symbols).
  */
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -159,6 +159,17 @@ function moduleFiles(): string[] {
   return readdirSync(MODULE_DIR).filter((name) => name.endsWith('.ts')).sort();
 }
 
+/** Recursively collect TypeScript implementation files under a source directory. */
+function collectTypeScriptFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
+    if (statSync(file).isDirectory()) out.push(...collectTypeScriptFiles(file));
+    else if (name.endsWith('.ts')) out.push(file);
+  }
+  return out.sort();
+}
+
 /**
  * Graph over installer.ts plus installer/*.ts. Node names are repository-
  * relative to src/ (`installer.ts`, `installer/foo.ts`); edges are only edges
@@ -226,19 +237,34 @@ function reachableFromBarrel(graph: Graph): Set<string> {
   return seen;
 }
 
-function barrelExports(): string[] {
-  const text = readFileSync(BARREL, 'utf-8');
-  const names: string[] = [];
-  if (/export\s+async\s+function\s+install\s*\(/.test(text)) names.push('install');
-  for (const match of text.matchAll(/export\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"]\.\/installer\/[a-z-]+\.js['"];?/g)) {
-    const body = match[1];
+interface BarrelExportSurface {
+  names: string[];
+  valueNames: string[];
+  typeNames: string[];
+}
+
+function parseBarrelExports(text: string): BarrelExportSurface {
+  const valueNames: string[] = [];
+  const typeNames: string[] = [];
+  if (/export\s+async\s+function\s+install\s*\(/.test(text)) valueNames.push('install');
+  for (const match of text.matchAll(/export\s+(type\s+)?\{([^}]+)\}\s+from\s+['"]\.\/installer\/[a-z-]+\.js['"];?/g)) {
+    const body = match[2];
     if (body === undefined) continue;
+    const target = match[1] === undefined ? valueNames : typeNames;
     for (const part of body.split(',')) {
       const name = part.trim();
-      if (name.length > 0) names.push(name);
+      if (name.length > 0) target.push(name);
     }
   }
-  return names.sort();
+  return {
+    names: [...valueNames, ...typeNames].sort(),
+    valueNames: valueNames.sort(),
+    typeNames: typeNames.sort(),
+  };
+}
+
+function barrelExports(text = readFileSync(BARREL, 'utf-8')): string[] {
+  return parseBarrelExports(text).names;
 }
 
 describe('installer module graph (structural split guard)', () => {
@@ -251,6 +277,15 @@ describe('installer module graph (structural split guard)', () => {
 
   it('no installer submodule imports the barrel (would close a cycle)', () => {
     expect(barrelImports).toEqual([]);
+  });
+
+  it('host installers never re-enter the installer barrel', () => {
+    const installersDir = join(SRC_DIR, 'installers');
+    const offenders = collectTypeScriptFiles(installersDir).filter((file) => {
+      const text = readFileSync(file, 'utf-8');
+      return /(?:from\s+|import\s*\(\s*)['"](?:\.\.\/)+installer\.js['"]/.test(text);
+    });
+    expect(offenders).toEqual([]);
   });
 
   it('installer module imports are acyclic', () => {
@@ -280,11 +315,15 @@ describe('installer module graph (structural split guard)', () => {
       && !line.startsWith('export type {'));
     expect(forbiddenDeclarations).toEqual([]);
     expect(text.match(/^export (?:type )?\{/gm)?.length ?? 0).toBeGreaterThan(0);
+    expect(text.match(/^export\s+\*\s+from\s+['"]\.\/installer\//gm) ?? []).toEqual([]);
   });
 
-  it('the barrel export surface is byte-for-byte the pre-split public surface', () => {
-    expect(barrelExports()).toEqual(BASELINE_EXPORTS);
-    expect(barrelExports()).toHaveLength(109);
+  it('the barrel export surface is the pre-split public surface, including export kinds', () => {
+    const parsed = parseBarrelExports(readFileSync(BARREL, 'utf-8'));
+    expect(parsed.names).toEqual(BASELINE_EXPORTS);
+    expect(parsed.names).toHaveLength(109);
+    expect(parsed.valueNames).toHaveLength(71);
+    expect(parsed.typeNames).toHaveLength(38);
   });
 
   // Negative controls: the detectors above must be able to fail.
@@ -298,5 +337,17 @@ describe('installer module graph (structural split guard)', () => {
   it('cycle detector reports a two-node cycle', () => {
     expect(findCycle({ 'a.ts': ['b.ts'], 'b.ts': ['a.ts'] })).toEqual(['a.ts', 'b.ts', 'a.ts']);
     expect(findCycle({ 'a.ts': ['b.ts'], 'b.ts': [] })).toBeNull();
+  });
+
+  it('export parser negative controls detect a missing export and a type/value kind flip', () => {
+    const text = readFileSync(BARREL, 'utf-8');
+    const missing = text.replace('verifyNativeModules, ', '');
+    expect(missing).not.toBe(text);
+    expect(barrelExports(missing)).not.toEqual(BASELINE_EXPORTS);
+    const flippedText = text.replace('export type { ProvisioningTarget,', 'export { ProvisioningTarget,');
+    expect(flippedText).not.toBe(text);
+    const flipped = parseBarrelExports(flippedText);
+    expect(flipped.valueNames).toContain('ProvisioningTarget');
+    expect(flipped.typeNames).not.toContain('ProvisioningTarget');
   });
 });

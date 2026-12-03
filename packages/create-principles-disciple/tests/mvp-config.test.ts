@@ -46,6 +46,14 @@ function readInstallerSource(): string {
   return parts.join('\n');
 }
 
+function readInstallerModuleSource(moduleName: string): string {
+  return fs.readFileSync(path.resolve(__dirname, '..', 'src', 'installer', moduleName), 'utf-8');
+}
+
+function readInstallerEntrySource(): string {
+  return fs.readFileSync(path.resolve(__dirname, '..', 'src', 'installer.ts'), 'utf-8');
+}
+
 describe('round-5 S3: isValidHttpBaseUrl — real URL parsing, not a prefix regex', () => {
   it('accepts well-formed http(s) endpoints with a hostname', () => {
     expect(isValidHttpBaseUrl('https://llm.example.com/v1')).toBe(true);
@@ -964,8 +972,10 @@ describe('Story A verification uses a parameterized subprocess, not shell (P1-1 
   });
 
   it('CLI verification uses process.execPath for localOk', () => {
-    const content = readInstallerSource();
-    const verifySection = content.substring(content.indexOf('verifyPdCliShim'), content.indexOf('interface CopyOptions'));
+    const content = readInstallerModuleSource('plugin-and-shim-deployment.ts');
+    const functionIndex = content.indexOf('export function verifyPdCliShim');
+    expect(functionIndex).toBeGreaterThanOrEqual(0);
+    const verifySection = content.slice(functionIndex);
     expect(verifySection).toContain('process.execPath');
     expect(verifySection).toContain('installedEntry');
   });
@@ -1232,9 +1242,13 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
   });
 
   it('catch block kills console child process', () => {
-    const content = readInstallerSource();
-    const catchBlock = content.substring(content.indexOf('} catch (error)'));
-    expect(catchBlock).toContain('killConsoleChild');
+    const content = readInstallerEntrySource();
+    const deploymentIndex = content.indexOf('pendingResult = await executeInstallRuntimeDeployment({');
+    expect(deploymentIndex).toBeGreaterThanOrEqual(0);
+    const catchIndex = content.indexOf('} catch (error) {', deploymentIndex);
+    expect(catchIndex).toBeGreaterThan(deploymentIndex);
+    const catchBlock = content.slice(catchIndex, catchIndex + 1200);
+    expect(catchBlock).toContain('const childJoin = await killConsoleChild();');
   });
 });
 

@@ -306,8 +306,21 @@ const GLOBAL_PD_SHIM_BASENAMES: readonly string[] = isWindows() ? ['pd.cmd', 'pd
  * win32 write branch is platform-gated while this escaping contract has to be
  * assertable on every runner.
  */
+function shSingleQuote(value: string): string {
+  return `'${value.split("'").join("'\\''")}'`;
+}
+
 export function renderShForwardingShim(targetPath: string): string {
-  return `#!/usr/bin/env sh\nexec '${targetPath.split("'").join("'\\''")}' "$@"\n`;
+  return `#!/usr/bin/env sh\nexec ${shSingleQuote(targetPath)} "$@"\n`;
+}
+
+/**
+ * Render the POSIX-sh local pd shim. The node entry path uses the same
+ * single-quote contract as the global forwarding shim: double quotes would
+ * still expand `$` and backticks.
+ */
+export function renderLocalPdShim(entryPath: string): string {
+  return `#!/usr/bin/env sh\nexec node ${shSingleQuote(entryPath)} "$@"\n`;
 }
 
 /** Resolve a whitelisted shim basename under the npm global bin dir. */
@@ -520,20 +533,20 @@ export function tryUpgradePdCliFromNpm(installedPdCliDir: string): void {
       mkdirSync(tmpDir, { recursive: true });
       // Platform dispatch (CodeRabbit review): cmd.exe does not exist on
       // POSIX, where npm is a real executable and can be spawned directly.
-      // The only registry-derived value on this command line is npmVersion,
-      // restricted to a metacharacter-free semver charset by the anchored
-      // check above; tmpDir is the local install root (profile-derived, not
-      // attacker-controlled). CodeQL's js/indirect-command-line-injection
-      // cannot model the regex sanitizer — see the evidence-based dismissal
-      // on alert 431.
-      const packArgs = ['pack', `@principles/pd-cli@${npmVersion}`, '--pack-destination', tmpDir];
+      // Keep tmpDir out of the shell-visible command line: cmd.exe reparses
+      // it, and valid Windows path characters such as `&`/`%` would alter the
+      // command. npm maps npm_config_pack_destination to --pack-destination,
+      // so the destination travels through process environment instead. The
+      // only registry-derived argv value remains the charset-restricted semver.
+      const packArgs = ['pack', `@principles/pd-cli@${npmVersion}`];
+      const packEnv = { ...process.env, npm_config_pack_destination: tmpDir };
       if (process.platform === 'win32') {
-        // npmVersion is restricted to a metacharacter-free semver charset and tmpDir is the installer-owned/profile-derived local install root rather than attacker-controlled input; cmd.exe dispatch is the pre-existing Windows npm.cmd requirement moved unchanged by the modular split.
-        execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm', ...packArgs], { // lgtm[js/shell-command-injection-from-environment] lgtm[js/indirect-command-line-injection]
+        execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm', ...packArgs], {
           encoding: 'utf-8',
           timeout: 30_000,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
+          env: packEnv,
         });
       } else {
         execFileSync('npm', packArgs, {
@@ -541,6 +554,7 @@ export function tryUpgradePdCliFromNpm(installedPdCliDir: string): void {
           timeout: 30_000,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
+          env: packEnv,
         });
       }
 
@@ -639,12 +653,7 @@ export function syncPdCli(pluginDir: string): { ok: boolean; globalShim: GlobalP
     ].join('\r\n');
     writeFileSync(path.join(installedBinDir, 'pd.ps1'), psShim, 'utf-8');
   } else {
-    const shShim = [
-      '#!/usr/bin/env sh',
-      // codeql[js/incomplete-sanitization] — the install location is a local installer-owned path rather than attacker input; the byte format is the pre-existing local shim contract moved unchanged by the modular split. The global forwarding shim uses the single-quote renderer above.
-      `exec node "${installedEntry.replace(/"/g, '\\"')}" "$@"`,
-      '',
-    ].join('\n');
+    const shShim = renderLocalPdShim(installedEntry);
     const target = path.join(installedBinDir, 'pd');
     writeFileSync(target, shShim, 'utf-8');
     chmodSync(target, 0o755);

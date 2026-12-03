@@ -28,7 +28,7 @@ import { execSync, spawnSync } from 'child_process';
 import * as path from 'path';
 import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
-import { isNpmDependencyResolutionEnabled } from '../installer.js';
+import { isNpmDependencyResolutionEnabled } from '../installer/payload-dependencies.js';
 import {
   isSameMcpBindingPath,
   validateMcpBinding,
