@@ -755,9 +755,9 @@ function deleteSelectedBatch(args: {
         // opportunity in the provenance-bound session loses the corroboration
         // behind any cached close/readiness label, even if a later tool row
         // survives. Invalidate those derived labels in the same transaction.
-        const provenanceAffected = db.prepare(`SELECT host_kind, session_id FROM evidence_write_provenance
-          WHERE first_evidence_table = ? AND first_evidence_rowid IN (${forwardPlaceholders})`)
-          .all(plan.table, ...rows.map((row) => row.id)) as { host_kind: string; session_id: string }[];
+        const provenanceAffected = rows.flatMap((evidenceRow) => db.prepare(`SELECT host_kind, session_id FROM evidence_write_provenance
+          WHERE first_evidence_table = ? AND first_evidence_rowid = ?`)
+          .all(plan.table, evidenceRow.id) as { host_kind: string; session_id: string }[]);
         for (const provenance of provenanceAffected) {
           const opportunities = db.prepare(`SELECT opportunity_id FROM observation_opportunities
             WHERE host_kind = ? AND host_session_id = ?`)
