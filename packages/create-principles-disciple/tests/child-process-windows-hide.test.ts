@@ -32,7 +32,7 @@ const SRC_ROOT = fileURLToPath(new URL('../src', import.meta.url));
 /** Call sites this package can justify. Every entry must still name a call. */
 const EXCEPTIONS = [
   {
-    file: 'installer.ts',
+    file: 'installer/console-verification.ts',
     fn: 'spawn',
     snippet: 'spawn(cmd, args',
     reason: 'opens the system browser (`cmd /c start`, open, xdg-open), which is not a console program; '
@@ -294,7 +294,7 @@ describe('the installer hides every child console window', () => {
 
   it('the scan reached the modules that carried the regression (the guard is not vacuous)', () => {
     expect(scanned.files).toEqual(expect.arrayContaining([
-      'installer.ts',
+      'installer/console-verification.ts',
       'update/apply-payload.ts',
       'utils/env.ts',
     ]));

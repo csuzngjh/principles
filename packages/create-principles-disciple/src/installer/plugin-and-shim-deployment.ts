@@ -529,6 +529,7 @@ export function tryUpgradePdCliFromNpm(installedPdCliDir: string): void {
       // on alert 431.
       const packArgs = ['pack', `@principles/pd-cli@${npmVersion}`, '--pack-destination', tmpDir];
       if (process.platform === 'win32') {
+        // codeql[js/shell-command-injection-from-environment] codeql[js/indirect-command-line-injection] — npmVersion is restricted to a metacharacter-free semver charset and tmpDir is the installer-owned/profile-derived local install root rather than attacker-controlled input; cmd.exe dispatch is the pre-existing Windows npm.cmd requirement moved unchanged by the modular split.
         execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm', ...packArgs], {
           encoding: 'utf-8',
           timeout: 30_000,
@@ -641,6 +642,7 @@ export function syncPdCli(pluginDir: string): { ok: boolean; globalShim: GlobalP
   } else {
     const shShim = [
       '#!/usr/bin/env sh',
+      // codeql[js/incomplete-sanitization] — the install location is a local installer-owned path rather than attacker input; the byte format is the pre-existing local shim contract moved unchanged by the modular split. The global forwarding shim uses the single-quote renderer above.
       `exec node "${installedEntry.replace(/"/g, '\\"')}" "$@"`,
       '',
     ].join('\n');
