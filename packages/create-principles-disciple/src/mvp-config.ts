@@ -725,7 +725,7 @@ const VALID_FEATURE_SOURCES_FOR_PROJECTION = new Set(['owner', 'system']);
 // internalization_auto_consumer=true.
 const PAIN_AUTOMATION_PROJECTION_DEFAULTS = {
   signalCollection: { id: 'signal_collector', enabled: true },
-  automaticPainSubmission: { id: 'automatic_pain_submission', enabled: false },
+  automaticPainSubmission: { id: 'automatic_pain_submission', enabled: true },
   internalizationAutoConsumer: { id: 'internalization_auto_consumer', enabled: true },
 } as const;
 

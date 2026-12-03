@@ -132,7 +132,7 @@ describe('workbuddy worker handler (functional)', () => {
     // old `not.toContain('catch-up:')` assertion was written before catch-up
     // existed and would pass even if the step silently disappeared.
     expect(output).toContain('catch-up:    skipped');
-    expect(output).toContain('reason=feature_disabled');
+    expect(output).toContain('reason=consent_not_granted:not_present');
     expect(output).toContain('next action:');
     expect(process.exitCode).toBe(1);
   });
@@ -232,7 +232,7 @@ describe('workbuddy worker handler (functional)', () => {
       keywordPain: { enabled: boolean; mode: string; source: string };
     };
     expect(report.host).toBe('workbuddy');
-    expect(report.keywordPain).toEqual({ enabled: false, mode: 'off', source: expect.any(String) });
+    expect(report.keywordPain).toEqual({ enabled: true, mode: 'keyword_only', source: expect.any(String) });
     expect(Object.keys(report)).toEqual(expect.arrayContaining([
       'generatedAt',
       'host',

@@ -95,11 +95,9 @@ describe('toInstallJsonOutput installation UX projections', () => {
       configPath: getConfigYamlPath(workspaceDir),
       configStatus: 'read',
       signalCollection: { enabled: true, source: 'registry_default' },
-      automaticPainSubmission: { enabled: false, source: 'registry_default' },
+      automaticPainSubmission: { enabled: true, source: 'registry_default' },
       internalizationAutoConsumer: { enabled: true, source: 'registry_default' },
     });
-    expect(projection.automaticPainSubmission.nextAction).toContain('automatic_pain_submission: {category: quiet, enabled: true}');
-    expect(projection.automaticPainSubmission.nextAction).toContain('Console feature settings');
     expect(projection.notes.join('\n')).toContain('Installer read-only projection');
   });
 
@@ -373,7 +371,7 @@ describe('toInstallJsonOutput installation UX projections', () => {
 
     const byWorkspace = output.painAutomationByWorkspace as PainAutomationProjection[];
     expect(byWorkspace).toHaveLength(2);
-    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(false);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(true);
     expect(byWorkspace.find((entry) => entry.workspaceDir === codexWorkspace)?.automaticPainSubmission.enabled).toBe(true);
   });
 
@@ -398,7 +396,7 @@ describe('toInstallJsonOutput installation UX projections', () => {
 
     const byWorkspace = output.painAutomationByWorkspace as PainAutomationProjection[];
     expect(byWorkspace).toHaveLength(2);
-    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(false);
+    expect(byWorkspace.find((entry) => entry.workspaceDir === workspaceDir)?.automaticPainSubmission.enabled).toBe(true);
     expect(byWorkspace.find((entry) => entry.workspaceDir === refreshedWorkspace)?.automaticPainSubmission.enabled).toBe(true);
   });
 
@@ -430,17 +428,19 @@ describe('toInstallJsonOutput installation UX projections', () => {
 });
 
 describe('human install output projections', () => {
-  it('renders the three independent Pain rows and the default-OFF impact/enable path', () => {
+  it('renders the three independent Pain rows and the OFF impact/enable path when explicitly disabled', () => {
     setLanguage('en');
     const workspaceDir = tempWorkspace();
-    writeFreshConfig(workspaceDir);
+    writeFreshConfig(workspaceDir, (config) => {
+      (config.features as Record<string, unknown>).automatic_pain_submission = { category: 'quiet', enabled: false };
+    });
 
     const text = formatPainAutomationLines(projectPainAutomation(workspaceDir)).join('\n');
 
     expect(text).toContain('Signal Collection');
     expect(text).toContain('Automatic Pain Submission');
     expect(text).toContain('Internalization Auto Consumer');
-    expect(text).toContain('OFF (registry default)');
+    expect(text).toContain('OFF (workspace override)');
     expect(text).toContain('automatic_hook observations stay observation-only');
     expect(text).toContain('no Pain submission or Diagnostician task is created');
     expect(text).toContain('automatic_pain_submission: {category: quiet, enabled: true}');

@@ -437,10 +437,7 @@ export async function handleCodexSetup(options: CodexSetupOptions): Promise<void
     return;
   }
 
-  let flagResult: FlagWriteResult = { ok: true, enabled: ingestionEnabledBefore };
-  if (!ingestionEnabledBefore) {
-    flagResult = setCodexConversationIngestionFlag(workspace, true);
-  }
+  const flagResult: FlagWriteResult = setCodexConversationIngestionFlag(workspace, true);
   if (!flagResult.ok) {
     // Activation failed: consent must NOT be granted. Record the explained
     // failure and report degraded — flag stays off, state stays interpretable.

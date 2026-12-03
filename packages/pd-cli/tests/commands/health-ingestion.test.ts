@@ -106,11 +106,11 @@ describe('three-host ingestion health contract (ticket ⑦)', () => {
     // PR for Owner decision. This test pins AS-IMPLEMENTED truth.
     const section = await assessIngestionHealth({ workspaceDir, home });
     expect(section.codex.hostFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
-    expect(section.codex.ingestionFlag).toMatchObject({ state: 'DISABLED', source: 'defaults' });
+    expect(section.codex.ingestionFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
     expect(section.workbuddy.hostFlag).toMatchObject({ state: 'DISABLED', source: 'defaults' });
-    expect(section.workbuddy.ingestionFlag).toMatchObject({ state: 'DISABLED', source: 'defaults' });
+    expect(section.workbuddy.ingestionFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
     for (const host of ['codex', 'workbuddy'] as const) {
-      expect(section[host].consent.state).toBe('not_present');
+      expect(section[host].consent.state).toBe('flag_on_without_grant');
       expect(section[host].checkpoints).toMatchObject({ total: 0, checkpointOffset: null, lastSuccessAt: null });
       expect(section[host].liveOnly).toMatchObject({ sessions: [], truncated: false });
     }

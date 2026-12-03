@@ -14,11 +14,11 @@ import { computeEffectivePdConfig } from '../../config/pd-config-effective.js';
  * `host.workbuddy` master switch and of the v3 consent record.
  */
 describe('workbuddy_conversation_ingestion flag registration', () => {
-  it('is registered quiet and default-off in the flag SSoT', () => {
+  it('is registered quiet and default-on in the flag SSoT (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6)', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find((entry) => entry.id === 'workbuddy_conversation_ingestion');
     expect(flag).toBeDefined();
-    expect(flag).toMatchObject({ category: 'quiet', enabled: false, since: '2026-11-11' });
-    expect(flag?.description).toContain('zero transcript reads');
+    expect(flag).toMatchObject({ category: 'quiet', enabled: true, since: '2026-11-11' });
+    expect(flag?.description).toContain('SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6');
   });
 
   it('has a complete KEEP_QUIET lifecycle census entry', () => {
@@ -32,16 +32,18 @@ describe('workbuddy_conversation_ingestion flag registration', () => {
     expect(entry.retirementCriteria.length).toBeGreaterThan(0);
   });
 
-  it('stays off under pure defaults (upgrade never implicitly enables it)', () => {
+  it('defaults on under pure defaults while remaining consent-gated (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6)', () => {
     const effective = computeEffectivePdConfig(null);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(isFeatureEnabled(flags, 'workbuddy_conversation_ingestion')).toBe(false);
+    expect(isFeatureEnabled(flags, 'workbuddy_conversation_ingestion')).toBe(true);
   });
 
   it('is independently switchable and never implicitly enables host.workbuddy', () => {
     const configPath = '/workspace/.pd/config.yaml';
     const base = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(base.flags.workbuddy_conversation_ingestion?.enabled).toBe(false);
+    expect(base.flags.workbuddy_conversation_ingestion?.enabled).toBe(true);
+    const disabled = computeEffectiveFlags({ workbuddy_conversation_ingestion: { enabled: false } }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(disabled.flags.workbuddy_conversation_ingestion?.enabled).toBe(false);
 
     const both = computeEffectiveFlags({
       workbuddy_conversation_ingestion: { enabled: true },
