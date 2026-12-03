@@ -229,7 +229,7 @@
 | 项 | 事实 | 处置 |
 |---|---|---|
 | WorkBuddy 自动入口代码路径仍在 | `workbuddy-adapter/src/pd-hook.ts:292-317` 在手动开启双 flag 时仍可达；但 `correctionIngressEvidence` 对 WorkBuddy 恒无持久化证据 → `observation_only` → `abandoned` marker，**不写 `pain_events`**（`governance-signal-admission.ts:1003-1018`） | 默认 OFF 且安装器强制 false；不构成产品能力。后续可单独立项决定删除死路径，本轮不改代码 |
-| 历史实施报告与当前边界相反 | `docs/implementation-reports/SPEC-PD-CROSS-HOST-KEYWORD-PAIN-001-review-fresh-install-20261019.md:9` 称安装器会写 `enabled=true` | 该报告日期早于 2026-11-05 Owner 决定，已被 Cross-host SPEC §6 取代；保留为历史记录 |
+| 历史实施报告与当前边界相反 | `docs/archive/implementation-reports/SPEC-PD-CROSS-HOST-KEYWORD-PAIN-001-review-fresh-install-20261019.md:9` 称安装器会写 `enabled=true` | 该报告日期早于 2026-11-05 Owner 决定，已被 Cross-host SPEC §6 取代；保留为历史记录 |
 | 测试注释指向已删命令 | `architecture-regression.test.ts:3246` 注释仍写 `runtime-canary.ts (GFI check)` | 纯注释、无执行语义；不改代码 |
 
 ---

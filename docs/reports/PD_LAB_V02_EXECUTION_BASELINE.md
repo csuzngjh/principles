@@ -28,7 +28,7 @@ SPEC v0.2 记录基线 `592f50b4aa0c…`。执行时 origin/main 已前移两次
 **Lab 相关路径变化：零。** `git diff --name-only 592f50b4a..23f2c17fd` 对
 `experiment/`、`scripts/dev/pipeline-evolution/`、`scripts/dev/principle-learning-lab/`、
 `scripts/dev/pipeline-closure-lab/`、`scripts/build/lab-payload.mjs`、
-`docs/pipeline-evolution/` 的 grep 过滤为空。漂移仅为 version-packages 与依赖升级。
+`docs/archive/legacy-dirs/pipeline-evolution/` 的 grep 过滤为空。漂移仅为 version-packages 与依赖升级。
 
 结论：**SPEC v0.2 对其调查范围内源码的全部判断，在 `23f2c17fd` 上仍然成立。**
 
@@ -48,7 +48,7 @@ SPEC v0.2 记录基线 `592f50b4aa0c…`。执行时 origin/main 已前移两次
 | 路径 | 状态 | 要点 |
 |---|---|---|
 | `docs/reports/PRI-1244_PD_LAB_CAPABILITY_INVENTORY.md` | 存在（1010 行） | v2 修订版；五项架构发现；数据治理风险 §9.1 |
-| `docs/pipeline-evolution/` | 存在（15 文件） | README + baseline-report + episode-playbook + 6 份报告 + S001–S006 |
+| `docs/archive/legacy-dirs/pipeline-evolution/` | 存在（15 文件） | README + baseline-report + episode-playbook + 6 份报告 + S001–S006 |
 | `scripts/dev/principle-learning-lab/` | 存在 | PLE G1/G2、Challenge/Examiner、PRR、fixtures、lib |
 | `experiment/prompt-v2/` | 存在（123 文件，全部来自 #2653） | dataset/prompts/baseline/reports/scripts/snapshots/isolation |
 | `scripts/build/lab-payload.mjs` | 存在 | `LAB_ENTRY_MODULES` 七模块白名单，逐字核实（见 §6） |

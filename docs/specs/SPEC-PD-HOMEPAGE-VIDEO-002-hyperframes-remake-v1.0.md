@@ -104,7 +104,7 @@ S6 固定产品名：Principles Disciple；类别以 `docs/product/PRODUCT_IDENT
 
 ## 6. 输出、接入和成本
 
-交付物：更新后的现有工程；新增或更新 `BRIEF.md`、`STORYBOARD.md`、README（记录预览/检查/双语渲染/配音/合成/封面命令）；双语最终 MP4、VTT、WebP；验收报告 `docs/implementation-reports/SPEC-PD-HOMEPAGE-VIDEO-002-acceptance.md`。
+交付物：更新后的现有工程；新增或更新 `BRIEF.md`、`STORYBOARD.md`、README（记录预览/检查/双语渲染/配音/合成/封面命令）；双语最终 MP4、VTT、WebP；验收报告 `docs/archive/implementation-reports/SPEC-PD-HOMEPAGE-VIDEO-002-acceptance.md`。
 
 沿用 MP4/VTT/海报现有路径。视频 H.264 + AAC、yuv420p、faststart，1920×1080/30fps，总长 30 秒（容器误差 ≤0.1 秒）；每份 MP4 ≤4MiB；海报 960×540 WebP、≤100KiB。保持用户启动、controls、playsinline、preload=metadata、语言正确的默认字幕和可访问名称。两语言全部通过才更新接入产物；临时文件不能作为最终交付。
 

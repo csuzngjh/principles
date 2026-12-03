@@ -3,7 +3,7 @@
 > **Status:** Phase A draft v0.2.0, NOT a migration authorization. 2026-10-12.  
 > **v0.1.0 → v0.2.0:** C0 gains a per-source verification protocol, a designated judge, and the no-silent-batch-import rule (review B-05); §7 gains the string-identity-match prohibition; the surviving 09-22 deactivation record is pre-classified as a worked example (≤ C2).  
 > **Scope:** documented source evidence + latest code; **did not open current live Owner `state.db`, did not copy / write production workspace**. Baseline: `main@91d75b21`.  
-> **Source:** `docs/audit/pd-core-pipeline-health-audit-20260927.md` AUD-006, AUD-010, AUD-027; `docs/audit/principle-identity-reconciliation-phase1.md` (historical snapshot); relevant TS/SQLite schema.
+> **Source:** `docs/archive/audit/pd-core-pipeline-health-audit-20260927.md` AUD-006, AUD-010, AUD-027; `docs/archive/audit/principle-identity-reconciliation-phase1.md` (historical snapshot); relevant TS/SQLite schema.
 
 ## 1. Owner question
 

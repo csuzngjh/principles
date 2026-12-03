@@ -878,7 +878,7 @@ projectFocus 旧配置只保留必要解析兼容；不得再触发 CURRENT_FOCU
 
 扩展既有 pd runtime init --confirm；OpenClaw 普通 Prompt 模板复制不再创建 CURRENT_FOCUS；完成三宿主 Adapter 集成测试和隔离验收。
 
-**启动前置条件（2026-11-18 记录，详见 SPEC v1.1 §10 Batch 3）：** WorkBuddy 宿主可靠性缺口必须先重新核实并处理——`docs/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md` 的 GAP-01（原则注入静默丢失，2026-11-04 历史运行证据）、GAP-02（Delivery Evidence 无 degraded 态）、GAP-03（wrapper.cjs 硬编码 `HOST_TIMEOUT_MS`/`SELF_TIMEOUT_MS`、不读取实际生效 hooks.json——2026-11-18 当前源码复核仍成立），以及 `workbuddy-adapter/src/pd-hook.ts` 约 5s 的 Adaptive 执行预算（扣进程启动耗时）。不得仅凭 Batch 2 的 Shared Runtime 单元测试宣布 WorkBuddy 可靠交付；历史运行日志不得直接表述为当前生产仍在发生的故障，当前状态须重新取证。
+**启动前置条件（2026-11-18 记录，详见 SPEC v1.1 §10 Batch 3）：** WorkBuddy 宿主可靠性缺口必须先重新核实并处理——`docs/archive/audit/PD_WORKBUDDY_INTEGRATION_GAP_AUDIT_v0.1.md` 的 GAP-01（原则注入静默丢失，2026-11-04 历史运行证据）、GAP-02（Delivery Evidence 无 degraded 态）、GAP-03（wrapper.cjs 硬编码 `HOST_TIMEOUT_MS`/`SELF_TIMEOUT_MS`、不读取实际生效 hooks.json——2026-11-18 当前源码复核仍成立），以及 `workbuddy-adapter/src/pd-hook.ts` 约 5s 的 Adaptive 执行预算（扣进程启动耗时）。不得仅凭 Batch 2 的 Shared Runtime 单元测试宣布 WorkBuddy 可靠交付；历史运行日志不得直接表述为当前生产仍在发生的故障，当前状态须重新取证。
 
 ### Batch 4 — 价值验证（两项独立实验，未授权）
 

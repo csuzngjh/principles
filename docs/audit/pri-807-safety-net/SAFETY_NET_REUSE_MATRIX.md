@@ -1,7 +1,7 @@
 # PRI-807 / PRI-828 — Safety Net v1.2 Reuse Matrix（Phase A 只读调查产物）
 
 - 基线：`45e115363a8ac1aed30a42f0c027ca07032af791`（= SPEC handoff SHA，无漂移）
-- 输入：`docs/audit/pri-807-phase0/`（Worker A–F + RED_TEAM + SYNTHESIS，Worker 基线 cdec05d4 + FINAL_MAIN 28e1de74 对账）+ 当前 main 三路只读核查（J1/J2/J4 资产、授权语义、CI/vitest 配置）
+- 输入：`docs/archive/audit/pri-807-phase0/`（Worker A–F + RED_TEAM + SYNTHESIS，Worker 基线 cdec05d4 + FINAL_MAIN 28e1de74 对账）+ 当前 main 三路只读核查（J1/J2/J4 资产、授权语义、CI/vitest 配置）
 - 判定口径：`REUSE`（原样接入）/ `EXTEND`（在现有测试/生产边界上补断言）/ `NEW_MINIMAL`（真正缺失，最小新增）/ `DO_NOT_BUILD`（明确不做）
 
 ---
