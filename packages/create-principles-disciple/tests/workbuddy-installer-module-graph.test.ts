@@ -86,8 +86,49 @@ const REGEX_PREFIX_KINDS = new Set<number>([
   K('CommaToken'),
   K('SemicolonToken'),
   K('ColonToken'),
+  K('QuestionToken'),
   K('EqualsToken'),
   K('EqualsGreaterThanToken'),
+  K('ExclamationToken'),
+  K('TildeToken'),
+  K('PlusToken'),
+  K('MinusToken'),
+  K('AsteriskToken'),
+  K('AsteriskAsteriskToken'),
+  K('SlashToken'),
+  K('PercentToken'),
+  K('AmpersandToken'),
+  K('AmpersandAmpersandToken'),
+  K('BarToken'),
+  K('BarBarToken'),
+  K('CaretToken'),
+  K('QuestionQuestionToken'),
+  K('EqualsEqualsToken'),
+  K('EqualsEqualsEqualsToken'),
+  K('ExclamationEqualsToken'),
+  K('ExclamationEqualsEqualsToken'),
+  K('LessThanToken'),
+  K('GreaterThanToken'),
+  K('LessThanEqualsToken'),
+  K('GreaterThanEqualsToken'),
+  K('LessThanLessThanToken'),
+  K('GreaterThanGreaterThanToken'),
+  K('GreaterThanGreaterThanGreaterThanToken'),
+  K('PlusEqualsToken'),
+  K('MinusEqualsToken'),
+  K('AsteriskEqualsToken'),
+  K('AsteriskAsteriskEqualsToken'),
+  K('SlashEqualsToken'),
+  K('PercentEqualsToken'),
+  K('AmpersandEqualsToken'),
+  K('BarEqualsToken'),
+  K('CaretEqualsToken'),
+  K('LessThanLessThanEqualsToken'),
+  K('GreaterThanGreaterThanEqualsToken'),
+  K('GreaterThanGreaterThanGreaterThanEqualsToken'),
+  K('AmpersandAmpersandEqualsToken'),
+  K('BarBarEqualsToken'),
+  K('QuestionQuestionEqualsToken'),
   K('ReturnKeyword'),
   K('ThrowKeyword'),
   K('CaseKeyword'),
@@ -96,6 +137,12 @@ const REGEX_PREFIX_KINDS = new Set<number>([
   K('YieldKeyword'),
   K('DeleteKeyword'),
   K('VoidKeyword'),
+  K('InKeyword'),
+  K('InstanceOfKeyword'),
+  K('NewKeyword'),
+  K('ElseKeyword'),
+  K('DoKeyword'),
+  K('OfKeyword'),
 ]);
 
 function canStartRegularExpression(token: LexedToken | undefined): boolean {
@@ -143,6 +190,7 @@ function moduleSpecifiersFromSource(_fileName: string, text: string): string[] {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token?.kind === K('ImportKeyword')) {
+      if (tokens[index - 1]?.kind === K('DotToken')) continue;
       if (tokens[index + 1]?.kind === K('OpenParenToken')) {
         const argument = tokens[index + 2];
         if (isStringLiteral(argument)) specifiers.push(argument.value);
@@ -278,6 +326,22 @@ function directExportNames(tokens: LexedToken[], exportIndex: number): Array<[st
   if (keyword.kind === K('ConstKeyword') || keyword.kind === K('LetKeyword') || keyword.kind === K('VarKeyword')) {
     const firstName = tokens[cursor + 1];
     if (firstName === undefined || firstName.kind !== K('Identifier')) throw new Error('Destructuring exports cannot be exactly inventoried by this guard');
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    for (let scan = cursor + 2; scan < tokens.length; scan += 1) {
+      const token = tokens[scan];
+      if (token === undefined || token.kind === K('EndOfFile') || token.kind === K('SemicolonToken')) break;
+      if (token.kind === K('OpenParenToken')) parenDepth += 1;
+      else if (token.kind === K('CloseParenToken')) parenDepth = Math.max(0, parenDepth - 1);
+      else if (token.kind === K('OpenBracketToken')) bracketDepth += 1;
+      else if (token.kind === K('CloseBracketToken')) bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (token.kind === K('OpenBraceToken')) braceDepth += 1;
+      else if (token.kind === K('CloseBraceToken')) braceDepth = Math.max(0, braceDepth - 1);
+      else if (token.kind === K('CommaToken') && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        throw new Error('multi-declarator exports cannot be exactly inventoried; use one declaration per export or an export list');
+      }
+    }
     return [[firstName.text, 'value']];
   }
   throw new Error(`Unsupported export declaration token: ${keyword.text}`);
@@ -339,8 +403,11 @@ describe('WorkBuddy installer module graph', () => {
       './reexport.js',
       './static.js',
     ]);
+    expect(moduleSpecifiersFromSource('fixture.ts', "obj.import('./not-a-module.js');\n")).toEqual([]);
+    expect(moduleSpecifiersFromSource('fixture.ts', "if (!/import('not-a-module.js')/.test(value)) {}\n")).toEqual([]);
     expect(() => publicExportsFromShell('export default class Extra {}\n')).toThrow('default exports');
     expect(() => publicExportsFromShell("export * from './workbuddy/registration-ops.js';\n")).toThrow('export *');
+    expect(() => publicExportsFromShell('export const WORKBUDDY_PLUGIN_NAME = 1, EXTRA_EXPORT = 2;\n')).toThrow('multi-declarator exports');
   });
 
   it('preserves the original 30-symbol public export surface of workbuddy-host-installer.ts', () => {
