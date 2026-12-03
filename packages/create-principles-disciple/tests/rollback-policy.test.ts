@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { decideHostCoordination, type HostObservation } from '../src/update/rollback-policy.js';
-import { evaluateDataCompatibility } from '../src/update/data-compatibility.js';
 import { buildReleaseMetadata, type ReleaseMetadata } from '../src/update/release-metadata.js';
 
 // Clock-relative positive expiry window: a hard-coded future date is a recurring
@@ -97,30 +96,3 @@ describe('host coordination and rollback policy (SPEC 9 / 18-5)', () => {
   });
 });
 
-describe('data compatibility window (SPEC 10 / 18-6)', () => {
-  it('allows an ordinary update whose data stays readable by the previous release', () => {
-    const decision = evaluateDataCompatibility({
-      candidate: release('1.223.0', '1.220.0'),
-      previous: release('1.222.0', '1.219.0'),
-    });
-    expect(decision).toMatchObject({ eligible: true, mode: 'expand_migrate_contract', oldestReadableRelease: '1.220.0' });
-  });
-
-  it('allows the first installation without a previous release', () => {
-    const decision = evaluateDataCompatibility({ candidate: release('1.223.0', '1.220.0'), previous: null });
-    expect(decision.eligible).toBe(true);
-  });
-
-  it('refuses ordinary update when the previous release falls outside the readable window', () => {
-    const decision = evaluateDataCompatibility({
-      candidate: release('2.0.0', '2.0.0'),
-      previous: release('1.222.0', '1.219.0'),
-    });
-    expect(decision).toMatchObject({ eligible: false, reason: 'destructive_migration_requires_maintenance' });
-    if (!decision.eligible) {
-      expect(decision.message).toMatch(/strand code rollback/i);
-      expect(decision.nextAction).toMatch(/back up/i);
-      expect(decision.nextAction).not.toMatch(/official maintenance workflow/i);
-    }
-  });
-});

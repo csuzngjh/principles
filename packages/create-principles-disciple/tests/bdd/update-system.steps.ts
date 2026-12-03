@@ -31,7 +31,6 @@ import {
   type JournalTransition,
 } from '../../src/update/transaction-journal.js';
 import { decideHostCoordination, type HostObservation } from '../../src/update/rollback-policy.js';
-import { classifyDirection, readHistoryEvents } from '../../src/update/update-history.js';
 import { ensurePdHomeLayout, mergeIntoInstallJson, resolvePdHomePaths } from '../../src/update/install-layout.js';
 import { pinHomeTo, type HomePin } from '../helpers/home-sandbox.js';
 import { buildReleaseMetadata, type ReleaseMetadata } from '../../src/update/release-metadata.js';
@@ -441,22 +440,6 @@ registry.then(/source 为 official-installer/, (ctx) => {
 registry.then(/短文本格式为 Principles Disciple 前缀加版本与 releaseId 前缀/, (ctx) => {
   const shortText = ctx.state['shortText'] as string;
   expect(shortText).toMatch(/^Principles Disciple 1\.222\.0 \([a-f0-9]{12}\)$/);
-});
-
-registry.when(/历史事件以 release 序列 (\d+) 对先前序列 (\d+) 分类方向/, (ctx, releaseSequence, previousSequence) => {
-  ctx.state['direction'] = classifyDirection({
-    kind: 'update',
-    releasePublicationSequence: Number(releaseSequence),
-    previousPublicationSequence: Number(previousSequence),
-  });
-});
-
-registry.then(/direction 为 forward/, (ctx) => {
-  expect(ctx.state['direction']).toBe('forward');
-});
-
-registry.then(/direction 为 backward/, (ctx) => {
-  expect(ctx.state['direction']).toBe('backward');
 });
 
 afterAll(async () => {

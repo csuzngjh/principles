@@ -69,10 +69,3 @@ Feature: 商业级版本更新系统行为契约
     Then productVersion 来自 active.json
     And source 为 official-installer
     And 短文本格式为 Principles Disciple 前缀加版本与 releaseId 前缀
-
-  @update-history
-  Scenario: 历史方向由 canonical 序列推导而非包版本猜测
-    When 历史事件以 release 序列 9 对先前序列 8 分类方向
-    Then direction 为 forward
-    When 历史事件以 release 序列 7 对先前序列 8 分类方向
-    Then direction 为 backward

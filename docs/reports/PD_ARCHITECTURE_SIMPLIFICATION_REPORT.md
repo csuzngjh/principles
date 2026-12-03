@@ -338,3 +338,49 @@ Not run: full workspace matrix, real update E2E. CI remains the independent sign
 ### 12.3 Rollback
 
 Revert this round\x27s commit; the previous behavior is a null `lastTransaction` — no data or state migration involved either way.
+
+---
+
+## 13. Round 6 — Superseded update decision modules retired (2026-12-03, this branch)
+
+Owner-approved retirement after the independent-review evidence (§11.5) and a dedicated deletion-safety investigation. `rollback-policy.ts` stays untouched pending a separate Owner decision on the coordination-protection feature.
+
+### 13.1 Retired
+
+| File | Retirement evidence |
+| --- | --- |
+| `src/update/channel-promotion.ts` + `tests/channel-promotion.test.ts` | Never wired anywhere; CI already advances signed channel pointers via `buildReleasePublication` with every release; independent promote-without-rebuild is a commercial-SPEC future feature. Recoverable from git history if ever needed. |
+| `src/update/update-history.ts` (SPEC §12 stream) | Superseded by the ADR-0024 journal-truth architecture: Console history reconciles from transaction journals (verified alive on the Owner machine), and `pd version` now derives from the same journals (§12). The stream was never written by any production path. |
+| `src/update/data-compatibility.ts` | Wired into `apply()` on 2026-09-19 (e0bc71a63) and deliberately replaced the same day (509fda79b) by the active-version inline logic — the maintainer\x27s intentional survivor. The inline implementation keeps its own production-path coverage in `release-manager-apply.test.ts` / `release-upgrade-gate.test.ts`. |
+
+### 13.2 Coupled test surgery (PRI-738 precedent: unwired-module scenarios retire with the module)
+
+- `tests/rollback-policy.test.ts`: removed the `data compatibility window` describe block (it tested the deleted module directly) and the import; the rollback-policy tests themselves are untouched.
+- `tests/bdd/update-system.steps.ts`: removed the dead `readHistoryEvents` import and the direction-classification steps exercising the deleted module.
+- `docs/specs/features/update/commercial-update-system.feature`: removed the `@update-history` scenario testing the deleted module\x27s phantom behavior (same pattern as PRI-738 removing the unwired-migrator scenarios).
+
+### 13.3 Why production cannot break
+
+- Zero production importers across the monorepo, verified by the architecture scanner AND repo-wide string search AND re-verified after deletion (no stale references).
+- `release-manager-payload.mjs` lists all three in `RELEASE_MANAGER_KNOWN_ORPHANS` — deliberate payload-trim guards from the 2026-11-02 baseline audit; the modules never shipped in the executor payload. The orphan entries stay in place deliberately: they remain cheap resurrection guards costing nothing.
+- The bootstrap executor\x27s protocol ops (ping/inspect/check/apply) never reach them — verified in the independent review.
+
+### 13.4 Verification
+
+| Check | Result |
+| --- | --- |
+| create-principles-disciple build (tsc) | PASS |
+| typecheck:tests (tsc -p tsconfig.tests.json) | PASS, clean |
+| tests/rollback-policy.test.ts (post-surgery) | 6/6 PASS |
+| tests/release-manager-payload-closure.test.ts | 6/6 PASS |
+| tests/bdd/update-system.steps.ts | 9/10 PASS — the single failure (apply refuses with update_workspace_unresolved instead of metadata_refresh_failed) is pre-existing and environment-dependent: a stash experiment reproduced the identical failure on the unmodified baseline, so it is unrelated to this round |
+| repo-wide stale-reference scan after deletion | no stale production refs |
+| create-principles-disciple broad vitest suite (test:fast) | see PR body |
+
+### 13.4a Pre-existing failure disclosure
+
+The BDD apply-refusal-ordering failure predates this branch: in this workspace the apply path refuses at workspace resolution before metadata refresh is ever reached. It was reproduced byte-identically with all of this round's changes stashed away. It is recorded here so the red test is not misattributed to the retirement; fixing the environment-dependent workspace-resolution ordering is out of scope (P3).
+
+### 13.5 Rollback
+
+`git revert` this round\x27s commit restores every file byte-identically; no state, schema, or runtime migration is involved since nothing in production ever executed these modules.
