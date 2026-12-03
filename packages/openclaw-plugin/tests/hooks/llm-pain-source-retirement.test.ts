@@ -176,10 +176,10 @@ describe('Fix-A: unauthorized capture skips the assistant body (rc-9 observable)
       expect(mockRecordTaskOutcome).not.toHaveBeenCalled();
       // rc-9: the structured denial is observable …
       expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining('[PD:LLM] assistant body capture denied: consent:consent_missing'));
-      // … and F12: the natural-language rollback CONTROL operation still ran
-      // even though the body capture was denied (it writes only an event id
-      // + fixed reason, never body text).
-      expect(mockRollbackEmpathyEvent).toHaveBeenCalledWith(4242, 'sess-retire', 'Natural language rollback request detected', 'natural_language');
+      // The retired natural-language rollback token must never become a
+      // control operation, even when body capture is denied. Negative control:
+      // the pre-retirement implementation called rollbackEmpathyEvent here.
+      expect(mockRollbackEmpathyEvent).not.toHaveBeenCalled();
     } finally {
       captureAuthState.authorized = true;
     }

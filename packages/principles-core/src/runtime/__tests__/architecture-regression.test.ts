@@ -82,9 +82,6 @@ const REQUIRED_SOURCE_FILES = [
   'internalization/rollout-reviewer-prompt-builder.ts',
   // PRI-74 (follow-up to PRI-75 Phase 3)
   '../prompt-builder/routing-guidance.ts',
-  // PRI-81 Phase A
-  '../prompt-builder/empathy-keyword-matching.ts',
-  '../prompt-builder/empathy-types.ts',
   // PRI-81 Phase B
   '../prompt-builder/focus-compression.ts',
   // GFI kernel deleted in GFI-COMPLETE-REMOVAL-001 (PRI-76/78/82 guards retired).
@@ -234,7 +231,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'pd-task-types.ts',
   'evolution-types.ts',
   'telemetry-event.ts',
-  'empathy-types.ts',
   'correction-types.ts',
   'principle-compiler/template-generator.ts',
 
@@ -368,7 +364,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'migration.ts',
   'file-store.ts',
   'pd-task-store.ts',
-  'empathy-keyword-matcher.ts',
   // SignalCollector: unified signal collection host (correction + empathy upstream merge).
   // I/O shell: reads .pd/config.yaml, constructs PiAiRuntimeAdapter, writes trajectory.
   // Pure detection logic lives in @principles/core/runtime/signal-collector/.
@@ -477,7 +472,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     }
   });
 
-  it('known baseline count is self-consistent (100 files)', async () => {
+  it('known baseline count is self-consistent (99 files)', async () => {
     // Sanity check: if the baseline grows, update this number.
     // Prevents accidental baseline bloat from going unnoticed.
     // See docs/archive/reviews/plugin-core-inventory-2026-05.md §7
@@ -568,7 +563,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // P0 consent re-audit (Fix-A, 2026-11-29): Added conversation-capture-auth.ts
     // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
     // boundary (consent ledger read via host-runtime + host-config flag read).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(101);
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(99);
   });
 });
 
@@ -597,8 +592,6 @@ const REQUIRED_TEST_FILES = [
   'rollout-reviewer-runner-vslice.test.ts',
   // PRI-74 (follow-up to PRI-75 Phase 3)
   '../../prompt-builder/__tests__/routing-guidance.test.ts',
-  // PRI-81 Phase A
-  '../../prompt-builder/__tests__/empathy-keyword-matching.test.ts',
   // PRI-81 Phase B
   '../../prompt-builder/__tests__/focus-compression.test.ts',
   // PRI-76 test file deleted in GFI-COMPLETE-REMOVAL-001.
@@ -1879,9 +1872,6 @@ describe('PRI-75/PRI-74/PRI-81 prompt-builder core boundary', () => {
     'prompt-builder/types.ts',
     // PRI-74
     'prompt-builder/routing-guidance.ts',
-    // PRI-81 Phase A
-    'prompt-builder/empathy-keyword-matching.ts',
-    'prompt-builder/empathy-types.ts',
     // PRI-81 Phase B
     'prompt-builder/focus-compression.ts',
   ];
@@ -1914,16 +1904,6 @@ describe('PRI-75/PRI-74/PRI-81 prompt-builder core boundary', () => {
     expect(src).toContain('computeCombinedText');
     expect(src).toContain('containsKeyword');
     // PRI-81 Phase A: empathy keyword matching
-    expect(src).toContain('matchEmpathyKeywords');
-    expect(src).toContain('createDefaultKeywordStore');
-    expect(src).toContain('applyKeywordUpdates');
-    expect(src).toContain('shouldTriggerOptimization');
-    expect(src).toContain('getKeywordStoreSummary');
-    expect(src).toContain('EMPATHY_SEED_KEYWORDS');
-    expect(src).toContain('DEFAULT_EMPATHY_KEYWORD_CONFIG');
-    expect(src).toContain('scoreToSeverity');
-    expect(src).toContain('severityToPenalty');
-    expect(src).toContain('normalizeSeverity');
     // Principle Context (SPEC v1.1 §8.3, PRI-1269 Batch 1): only the display
     // helpers survive the working-memory/compression retirement.
     expect(src).toContain('extractVersion');
@@ -1934,6 +1914,9 @@ describe('PRI-75/PRI-74/PRI-81 prompt-builder core boundary', () => {
     expect(src).not.toContain('workingMemoryToInjection');
     expect(src).not.toContain('compressFocusContent');
     expect(src).not.toContain('DEFAULT_FOCUS_COMPRESSION_OPTIONS');
+    // V1 empathy keyword matcher retired (clean-slate): must not be re-exported.
+    expect(src).not.toContain('matchEmpathyKeywords');
+    expect(src).not.toContain('EMPATHY_SEED_KEYWORDS');
   });
 
   it('plugin has no legacy principle-injection selection shim', async () => {
@@ -1981,27 +1964,6 @@ describe('PRI-75/PRI-74/PRI-81 prompt-builder core boundary', () => {
     );
   });
 
-  it('plugin empathy-keyword-matcher.ts is a thin adapter (re-exports from core)', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '../../../../openclaw-plugin/src/core/empathy-keyword-matcher.ts'), 'utf-8');
-    expect(src).toContain('@principles/core/prompt-builder');
-    expect(src).not.toMatch(/function matchEmpathyKeywords\s*\(/);
-    expect(src).not.toMatch(/function createDefaultKeywordStore\s*\(/);
-    expect(src).not.toMatch(/function applyKeywordUpdates\s*\(/);
-    expect(src).not.toMatch(/function shouldTriggerOptimization\s*\(/);
-    expect(src).not.toMatch(/function getKeywordStoreSummary\s*\(/);
-  });
-
-  it('plugin empathy-types.ts is a thin re-export (no inline definitions)', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '../../../../openclaw-plugin/src/core/empathy-types.ts'), 'utf-8');
-    expect(src).toContain('@principles/core/prompt-builder');
-    expect(src).not.toMatch(/interface EmpathyKeywordStore/);
-    expect(src).not.toMatch(/const EMPATHY_SEED_KEYWORDS/);
-    expect(src).not.toMatch(/function scoreToSeverity/);
-  });
 
   it('plugin focus-history.ts delegates pure functions to core', async () => {
     const { readFileSync } = await import('node:fs');

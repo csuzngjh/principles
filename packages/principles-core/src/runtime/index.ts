@@ -130,7 +130,7 @@ export { PRINCIPLE_STATUSES, PrincipleStatusSchema, PrinciplePrioritySchema, Pri
 // Hygiene types schemas
 export { PersistenceActionSchema, HygieneStatsSchema } from './types/hygiene-types.js';
 // Event types schemas
-export { EventTypeSchema, EventCategorySchema, EventLogEntrySchema, ToolCallEventDataSchema, PainSignalEventDataSchema, RulePromotionEventDataSchema, GovernanceActionEventDataSchema, HookExecutionEventDataSchema, GateBlockEventDataSchema, GateBypassEventDataSchema, EvolutionTaskEventDataSchema, EmpathyRollbackEventDataSchema, HeartbeatDiagnosisEventDataSchema, DiagnosisTaskEventDataSchema, DiagnosticianReportEventDataSchema, PrincipleCandidateEventDataSchema, RuleEnforcedEventDataSchema, RuleHostEvaluatedEventDataSchema, RuleHostBlockedEventDataSchema, RuleHostRequireApprovalEventDataSchema, RuleHostAutoCorrectProposedEventDataSchema, RuleHostAutoCorrectAppliedEventDataSchema, RuntimePromptActivationsInjectedEventDataSchema, PromptPresenceObservedEventDataSchema, RuleHostUnhealthyEventDataSchema, RuleHostSkippedEventDataSchema, TrajectoryObservabilityFailureEventDataSchema, ToolCallStatsSchema, ErrorStatsSchema, EmpathyEventStatsSchema, EventEvolutionStatsSchema, HookStatsSchema, DailyStatsSchema } from './types/event-types.js';
+export { EventTypeSchema, EventCategorySchema, EventLogEntrySchema, ToolCallEventDataSchema, PainSignalEventDataSchema, RulePromotionEventDataSchema, GovernanceActionEventDataSchema, HookExecutionEventDataSchema, GateBlockEventDataSchema, GateBypassEventDataSchema, EvolutionTaskEventDataSchema, HeartbeatDiagnosisEventDataSchema, DiagnosisTaskEventDataSchema, DiagnosticianReportEventDataSchema, PrincipleCandidateEventDataSchema, RuleEnforcedEventDataSchema, RuleHostEvaluatedEventDataSchema, RuleHostBlockedEventDataSchema, RuleHostRequireApprovalEventDataSchema, RuleHostAutoCorrectProposedEventDataSchema, RuleHostAutoCorrectAppliedEventDataSchema, RuntimePromptActivationsInjectedEventDataSchema, PromptPresenceObservedEventDataSchema, RuleHostUnhealthyEventDataSchema, RuleHostSkippedEventDataSchema, TrajectoryObservabilityFailureEventDataSchema, ToolCallStatsSchema, ErrorStatsSchema, EventEvolutionStatsSchema, HookStatsSchema, DailyStatsSchema } from './types/event-types.js';
 // Event payload discriminated union schemas
 export { DiscriminatedEventLogEntrySchema } from './types/event-payload.js';
 
@@ -2058,7 +2058,6 @@ export type {
   GateBlockEventData,
   GateBypassEventData,
   EvolutionTaskEventData,
-  EmpathyRollbackEventData,
   HeartbeatDiagnosisEventData,
   DiagnosisTaskEventData,
   DiagnosticianReportEventData,
@@ -2077,7 +2076,6 @@ export type {
   ToolCallStats,
   ErrorStats,
   // PainStats export removed (PRI-451 Wave 1.5): no live reader.
-  EmpathyEventStats,
   EventEvolutionStats,
   HookStats,
   DailyStats,
@@ -2103,7 +2101,6 @@ export {
   isGateBlockEventEntry,
   isGateBypassEventEntry,
   isEvolutionTaskEventEntry,
-  isEmpathyRollbackEventEntry,
 } from './types/event-payload.js';
 
 // ── Correction Observer (Unified SDK Migration) ──

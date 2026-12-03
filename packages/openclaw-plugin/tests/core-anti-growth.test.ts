@@ -27,7 +27,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'profile.ts',
     'pd-task-types.ts',
     'evolution-types.ts',
-    'empathy-types.ts',
     'correction-types.ts',
     'principle-compiler/template-generator.ts',
   ] as const;
@@ -99,7 +98,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'product-telemetry-trigger.ts',
     'file-store.ts',
     'pd-task-store.ts',
-    'empathy-keyword-matcher.ts',
     // SignalCollector: unified signal collection I/O host (correction + empathy merge).
     'signal-collector-host.ts',
     'session-tracker.ts',

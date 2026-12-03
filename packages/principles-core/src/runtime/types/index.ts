@@ -96,7 +96,6 @@ export type {
   GateBlockEventData,
   GateBypassEventData,
   EvolutionTaskEventData,
-  EmpathyRollbackEventData,
   HeartbeatDiagnosisEventData,
   DiagnosisTaskEventData,
   DiagnosticianReportEventData,
@@ -114,7 +113,6 @@ export type {
   ToolCallStats,
   ErrorStats,
   // PainStats re-export removed (PRI-451 Wave 1.5): no live reader.
-  EmpathyEventStats,
   EventEvolutionStats,
   HookStats,
   DailyStats,
@@ -131,7 +129,6 @@ export {
   GateBlockEventDataSchema,
   GateBypassEventDataSchema,
   EvolutionTaskEventDataSchema,
-  EmpathyRollbackEventDataSchema,
   HeartbeatDiagnosisEventDataSchema,
   DiagnosisTaskEventDataSchema,
   DiagnosticianReportEventDataSchema,
@@ -149,7 +146,6 @@ export {
   ToolCallStatsSchema,
   ErrorStatsSchema,
   // PainStatsSchema re-export removed (PRI-451 Wave 1.5): no live reader.
-  EmpathyEventStatsSchema,
   EventEvolutionStatsSchema,
   HookStatsSchema,
   DailyStatsSchema,
@@ -170,7 +166,6 @@ export {
   isGateBlockEventEntry,
   isGateBypassEventEntry,
   isEvolutionTaskEventEntry,
-  isEmpathyRollbackEventEntry,
 } from './event-payload.js';
 
 // Pain signal

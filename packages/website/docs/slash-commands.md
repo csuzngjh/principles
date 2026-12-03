@@ -25,7 +25,6 @@ All commands start with `/pd-` (short aliases start with `/pd` + a single letter
 | [`/pd-pain`](#pd-pain) | — | Monitoring | Manually report a pain signal |
 | [`/pd-context`](#pd-context) | — | Config | Control context injection (Thinking OS) |
 | [`/pd-focus`](#pd-focus) | — | Config | Inspect/restore the Principle Context file CURRENT_FOCUS.md |
-| [`/pd-rollback`](#pd-rollback) | — | Rollback | Rollback a stored legacy empathy event |
 | [`/pd-principle-rollback`](#pd-principle-rollback) | — | Rollback | Rollback a principle and blacklist it |
 | [`/pd-export`](#pd-export) | — | Data | Export analytics or correction samples |
 | [`/pd-samples`](#pd-samples) | — | Data | View and review correction samples |
@@ -162,7 +161,6 @@ View PD's real system state: session counters, today's tool/hook/RuleHost totals
 | Subcommand | Description |
 |------------|-------------|
 | (none) | Show session counters, today's activity, trajectory and dictionary stats |
-| `empathy [--today\|--week\|--session]` | View empathy events stored before the empathy engine was retired |
 | `data` | View trajectory database stats (turns, tool calls, pain events, etc.) |
 
 **Example Output (default)**
@@ -331,46 +329,6 @@ Inspect and restore the `CURRENT_FOCUS.md` file — the Owner-maintained **Princ
 
 PD's core promise is "reversibility". These commands let you undo PD's decisions.
 
-### `/pd-rollback`
-
-Rollback a legacy empathy event that is still stored in the event log. The empathy engine that used to create these events was retired in GFI-COMPLETE-REMOVAL-001, so new sessions no longer produce them; the command remains for cleaning up events recorded by older releases.
-
-**Usage**
-
-```
-/pd-rollback <event-id>
-/pd-rollback last
-```
-
-**Parameters**
-
-| Parameter | Required | Description |
-|-----------|----------|-------------|
-| `event-id` | Yes | The event ID to rollback (or use `last` for the most recent) |
-
-**Examples**
-
-```
-/pd-rollback last
-/pd-rollback evt_20260701_001
-```
-
-**`last` vs `<event-id>`**
-
-- `last`: Rollback the most recent stored empathy event in the current session
-- `<event-id>`: Rollback a specific event (get the ID from `/pd-status empathy` output)
-
-**What Happens After Rollback**
-
-1. The event is marked as "rolled back" in the event log
-2. Its recorded penalty score is reported back to you
-3. Principles and activation state are not affected
-
-::: warning
-`/pd-rollback` must be used in a chat session (depends on sessionId). It rolls back a stored empathy event, not a principle — to rollback a principle, use `/pd-principle-rollback`.
-:::
-
----
 
 ### `/pd-principle-rollback`
 
@@ -396,14 +354,6 @@ Rollback a principle and add its pattern to the blacklist (preventing it from be
 /pd-principle-rollback P_003 This principle is too strict and blocks normal development
 ```
 
-**Difference from `/pd-rollback`**
-
-| Command | Rollback Target | Effect |
-|---------|-----------------|--------|
-| `/pd-rollback` | One stored empathy event | Event marked rolled back, principles unaffected |
-| `/pd-principle-rollback` | One principle | Principle deactivated + pattern blacklisted, prevents re-proposal |
-
----
 
 ## Data Commands
 
@@ -513,14 +463,6 @@ When output looks suspicious or a rule does not seem to fire:
 3. (If hooks report failures, check the logs under ~/.openclaw/workspace/memory/logs)
 ```
 
-### Workflow 4: Rollback a Legacy Empathy Event
-
-Only needed when an older release stored an empathy event that you want to undo:
-
-```
-1. /pd-status empathy --session  # View stored empathy events for this session
-2. /pd-rollback last             # Mark the most recent event as rolled back
-```
 
 ### Workflow 5: Review Correction Samples
 

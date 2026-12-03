@@ -403,7 +403,6 @@ PD 系统有 5 类组件：
 | `/pd-reflect` | `commands/pd-reflect.ts` | ✅ |
 | `/pd-promote-impl` / `/pd-disable-impl` / `/pd-archive-impl` / `/pd-rollback-impl` | `commands/promote-impl.ts` 等 | ✅ |
 | `/pd-principle-rollback` | `commands/principle-rollback.ts` | ✅ |
-| `/pd-rollback` | `commands/rollback.ts` | ✅ |
 | `/pd-pain` | `commands/pain.ts` | ✅ |
 | `/pd-context` | `commands/context.ts` | ✅ |
 | `/pd-focus` | `commands/focus.ts` | ✅ |
