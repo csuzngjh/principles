@@ -9,6 +9,7 @@ import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import {
   claimFirstWriterProvenance,
   classifyOpportunityCompleteness,
+  invalidateSessionNoPainLabelsAfterPain,
   closeObservationOpportunity,
   deriveOpportunityIdentity,
   linkPainToOpportunity,
@@ -441,6 +442,17 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     expect(provenanceFirstEvidenceMissing(database, 'codex', 's1')).toBe(false);
     database.prepare('DELETE FROM tool_calls WHERE id = ?').run(Number(info.lastInsertRowid));
     expect(provenanceFirstEvidenceMissing(database, 'codex', 's1')).toBe(true);
+    database.close();
+  });
+
+  it('production late-Pain invalidation clears cached no-pain labels in the same host session', () => {
+    const database = db();
+    const created = opportunity(database);
+    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: exactToolCallRow(database), outcome: 'success' });
+    database.prepare("UPDATE observation_opportunities SET behavior_classification='NO_PAIN_SIGNAL', close_state='CLOSED' WHERE opportunity_id=?").run(created.opportunityId);
+    expect(invalidateSessionNoPainLabelsAfterPain(database, { hostKind: 'codex', sessionId: 's1' })).toEqual({ invalidated: 1 });
+    expect(row(database, created.opportunityId)).toMatchObject({ behavior_classification: 'INVALIDATED', invalid_reason: 'late_pain_invalidates_session_no_pain_label', close_state: 'INDETERMINATE' });
+    expect(invalidateSessionNoPainLabelsAfterPain(database, { hostKind: 'codex', sessionId: 's1' })).toEqual({ invalidated: 0 });
     database.close();
   });
 

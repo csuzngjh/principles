@@ -62,7 +62,7 @@ import {
   type Stage2GateVerdict,
   type UnifiedKeywordStore,
 } from '@principles/core/runtime';
-import { claimFirstWriterProvenance } from '@principles/core/runtime/forward-evidence';
+import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
   deriveProductionCorrectionPainIdentity,
@@ -616,6 +616,11 @@ function insertCorrectionPain({ db, candidate, workspaceDir, painId, reason, now
           canonicalPainId: painId,
         },
         writeTime: nowIso,
+      });
+      invalidateSessionNoPainLabelsAfterPain(db, {
+        hostKind: candidate.hostKind,
+        sessionId: candidate.rootSessionId,
+        observedAt: nowIso,
       });
     }
   })();

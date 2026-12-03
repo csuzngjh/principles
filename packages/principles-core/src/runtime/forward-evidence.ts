@@ -581,6 +581,35 @@ export function recomputeOpportunityAfterEvidenceLoss(db: Database, opportunityI
     updated_at = ? WHERE opportunity_id = ?`).run(reason, new Date().toISOString(), opportunityId);
 }
 
+/**
+ * Conservative late-Pain coherence for production writers. Pain rows in E0 do
+ * not carry exact tool-call identity, so a newly durable Pain cannot prove a
+ * precise exact-link window. It can, however, falsify any cached positive
+ * no-pain adjudication in the same host session. Invalidate those labels
+ * rather than leaving stale NO_PAIN_SIGNAL/NON_PAIN_CONFIRMED evidence alive.
+ */
+export function invalidateSessionNoPainLabelsAfterPain(db: Database, input: {
+  hostKind: string;
+  sessionId: string;
+  reason?: string;
+  observedAt?: string;
+}): { invalidated: number } {
+  if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities'").get() === undefined) return { invalidated: 0 };
+  const result = db.prepare(`UPDATE observation_opportunities SET
+    behavior_classification = 'INVALIDATED',
+    invalid_reason = ?,
+    close_state = CASE WHEN close_state = 'CLOSED' THEN 'INDETERMINATE' ELSE close_state END,
+    updated_at = ?
+    WHERE host_kind = ? AND host_session_id = ?
+      AND behavior_classification IN ('NO_PAIN_SIGNAL', 'NON_PAIN_CONFIRMED')`).run(
+    input.reason ?? 'late_pain_invalidates_session_no_pain_label',
+    input.observedAt ?? new Date().toISOString(),
+    input.hostKind,
+    input.sessionId,
+  );
+  return { invalidated: Number(result.changes) };
+}
+
 export function provenanceFirstEvidenceMissing(db: Database, hostKind: string, sessionId: string): boolean {
   const row = db.prepare('SELECT first_evidence_table, first_evidence_rowid FROM evidence_write_provenance WHERE host_kind = ? AND session_id = ?').get(hostKind, sessionId) as { first_evidence_table: string; first_evidence_rowid: number } | undefined;
   if (row === undefined) return true;

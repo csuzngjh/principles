@@ -9,7 +9,7 @@ import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
-import { claimFirstWriterProvenance } from '@principles/core/runtime/forward-evidence';
+import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
@@ -612,6 +612,11 @@ export class TrajectoryDatabase {
         evidenceRowid: insertedId,
         sourceEventIdentity: { sessionId: input.sessionId, canonicalPainId: input.canonicalPainId ?? null, runtimeTaskId: input.runtimeTaskId ?? null },
         writeTime: input.createdAt ?? nowIso(),
+      });
+      invalidateSessionNoPainLabelsAfterPain(this.db, {
+        hostKind: input.hostKind ?? 'openclaw',
+        sessionId: input.sessionId,
+        observedAt: input.createdAt ?? nowIso(),
       });
     } catch (insertErr: unknown) {
       if (

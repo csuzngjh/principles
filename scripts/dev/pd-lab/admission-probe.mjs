@@ -3186,17 +3186,21 @@ function validateForwardEvidence(db, forwardInput, validationContext) {
   const environmentSessionWhere = hostSessions.map(() => '(host_kind = ? AND session_id = ?)').join(' OR ');
   const provenanceSessionWhere = hostSessions.map(() => '(host_kind = ? AND session_id = ?)').join(' OR ');
   const sessionParams = hostSessions.flatMap((item) => [item.hostKind, item.sessionId]);
-  const opportunities = db.prepare(`SELECT opportunity_id, identity_key, host_kind, host_session_id, turn_id, native_tool_call_id, identity_status, tool_name, params_json, pre_received_at, gate_decision_at, execution_evidence_at, pd_action, execution_state, execution_result, tool_call_rowid, correlation_status, pain_state, pain_reference, close_state, behavior_classification, invalid_reason FROM observation_opportunities WHERE ${sessionWhere}`).all(...sessionParams);
-  const environmentRows = db.prepare(`SELECT opportunity_id, session_id, host_kind, capture_kind, capture_schema_version, captured_at, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest FROM environment_snapshots WHERE opportunity_id IS NOT NULL AND (${environmentSessionWhere})`).all(...sessionParams);
+  let opportunities = db.prepare(`SELECT opportunity_id, identity_key, host_kind, host_session_id, turn_id, native_tool_call_id, identity_status, tool_name, params_json, pre_received_at, gate_decision_at, execution_evidence_at, pd_action, execution_state, execution_result, tool_call_rowid, correlation_status, pain_state, pain_reference, close_state, behavior_classification, invalid_reason FROM observation_opportunities WHERE ${sessionWhere}`).all(...sessionParams);
+  let environmentRows = db.prepare(`SELECT opportunity_id, session_id, host_kind, capture_kind, capture_schema_version, captured_at, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, payload_json, payload_sha256 FROM environment_snapshots WHERE opportunity_id IS NOT NULL AND (${environmentSessionWhere})`).all(...sessionParams);
   const envByOpportunity = new Map(environmentRows.map((row) => [row.opportunity_id, row]));
-  const provenanceRows = db.prepare(`SELECT host_kind, session_id, first_writer_kind, first_evidence_table, first_evidence_rowid, source_event_identity_json, inception_status, identity_completeness, writer_schema_version, write_time, provenance_digest FROM evidence_write_provenance WHERE ${provenanceSessionWhere}`).all(...sessionParams);
+  const provenanceRows = db.prepare(`SELECT host_kind, session_id, first_writer_kind, first_evidence_table, first_evidence_rowid, source_event_identity_json, inception_status, earliest_observed_write, identity_completeness, identity_reason, writer_schema_version, write_time, provenance_digest FROM evidence_write_provenance WHERE ${provenanceSessionWhere}`).all(...sessionParams);
   const provenanceBySession = new Map(provenanceRows.map((row) => [`${row.host_kind}
 ${row.session_id}`, row]));
   const missingDeclaredOpportunities = population.opportunityIds.filter((id) => !opportunities.some((row) => row.opportunity_id === id));
   const undeclaredPopulationOpportunities = opportunities.filter((row) => !populationOpportunityIds.has(row.opportunity_id));
-  if (missingDeclaredOpportunities.length > 0 || undeclaredPopulationOpportunities.length > 0) {
+  const populationMismatch = missingDeclaredOpportunities.length > 0 || undeclaredPopulationOpportunities.length > 0;
+  if (populationMismatch) {
     problems.push(forwardProblem('FORWARD_POPULATION_MISMATCH', 'forward_input.evidencePopulation', [...missingDeclaredOpportunities, ...undeclaredPopulationOpportunities.map((row) => row.opportunity_id)].slice(0, 10).map((id) => `opportunity:${id}`), 'the declared authorized population and the opportunity rows inside that population do not match exactly', 'bind every synthetic opportunity id explicitly; do not scan or infer population membership'));
   }
+  dimension('populationBinding', populationMismatch ? 'BLOCKED' : 'PASS', populationMismatch ? `${missingDeclaredOpportunities.length} declared row(s) missing and ${undeclaredPopulationOpportunities.length} undeclared row(s) inside the authorized host/session population` : 'declared host/session and opportunity population matches the rows evaluated below');
+  opportunities = opportunities.filter((row) => populationOpportunityIds.has(row.opportunity_id));
+  environmentRows = environmentRows.filter((row) => populationOpportunityIds.has(row.opportunity_id));
 
   const identityBad = opportunities.filter((row) => {
     if (row.identity_status !== 'complete') return false;
@@ -3234,6 +3238,23 @@ ${row.session_id}`, row]));
       || row.host_kind !== opportunity.host_kind
       || row.capture_schema_version !== 'pd-environment-snapshot.v2'
       || isoTimeValue(row.captured_at) === null
+      || (() => {
+        try {
+          const payload = JSON.parse(row.payload_json);
+          return !isPlainObject(payload)
+            || createHash('sha256').update(row.payload_json, 'utf8').digest('hex') !== row.payload_sha256
+            || payload.hostKind !== (row.host_kind ?? null)
+            || (payload.runtimeVersion ?? null) !== (row.runtime_version ?? null)
+            || (payload.agentConfigDigest ?? null) !== (row.agent_config_digest ?? null)
+            || (payload.modelConfigDigest ?? null) !== (row.model_config_digest ?? null)
+            || (payload.repoCommit ?? null) !== (row.repo_commit ?? null)
+            || (payload.workspaceStateDigest ?? null) !== (row.workspace_state_digest ?? null)
+            || (payload.featureFlagsDigest ?? null) !== (row.feature_flags_digest ?? null)
+            || (payload.opportunityId ?? null) !== row.opportunity_id;
+        } catch {
+          return true;
+        }
+      })()
       || (row.agent_config_digest !== null && !digestPattern.test(row.agent_config_digest))
       || (row.model_config_digest !== null && !digestPattern.test(row.model_config_digest))
       || (row.feature_flags_digest !== null && !digestPattern.test(row.feature_flags_digest));
@@ -3254,13 +3275,14 @@ ${row.session_id}`, row]));
 
   const missingLinkedEvidence = opportunities.filter((row) => {
     if (row.tool_call_rowid === null || row.tool_call_rowid === undefined) return row.correlation_status === 'linked_exact';
-    const tool = db.prepare('SELECT session_id, host_kind, turn_id, tool_use_id, tool_name, params_json FROM tool_calls WHERE rowid = ?').get(row.tool_call_rowid);
+    const tool = db.prepare('SELECT session_id, host_kind, turn_id, tool_use_id, tool_name, outcome, params_json FROM tool_calls WHERE rowid = ?').get(row.tool_call_rowid);
     if (tool === undefined) return true;
     return tool.session_id !== row.host_session_id
       || tool.host_kind !== row.host_kind
       || (tool.turn_id ?? null) !== (row.turn_id ?? null)
       || (tool.tool_use_id ?? null) !== (row.native_tool_call_id ?? null)
       || tool.tool_name !== row.tool_name
+      || tool.outcome !== row.execution_result
       || (nonEmptyString(tool.params_json) && nonEmptyString(row.params_json) && !jsonEvidenceEquivalent(tool.params_json, row.params_json));
   });
   if (missingLinkedEvidence.length > 0) {
@@ -3330,6 +3352,11 @@ ${row.session_id}`, row]));
       evidenceTable: row.first_evidence_table,
       evidenceRowid: String(row.first_evidence_rowid),
       sourceIdentity: row.source_event_identity_json,
+      inceptionStatus: row.inception_status,
+      earliestObservedWrite: row.earliest_observed_write,
+      identityCompleteness: row.identity_completeness,
+      identityReason: row.identity_reason,
+      writerSchemaVersion: row.writer_schema_version,
       writeTime: row.write_time,
     });
     if (alive === undefined
@@ -4012,7 +4039,8 @@ function main() {
     && !snapshotIntegrityFailed
     && d6Grant !== null
     && redaction.redacted === false
-    && invalidPlanReasons.length === 0;
+    && invalidPlanReasons.length === 0
+    && (forwardValidation === null || forwardValidation.status !== 'BLOCKED');
 
   const report = {
     schema: REPORT_SCHEMA,
