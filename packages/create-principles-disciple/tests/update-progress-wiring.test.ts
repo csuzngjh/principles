@@ -10,7 +10,7 @@
  * fixture), so they are pinned on the source — the same characterisation
  * this package already uses for step ordering (mvp-config.test.ts).
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +58,7 @@ describe('an update starts no second console', () => {
   });
 
   it('the installer honours the switch instead of calling the launcher, and still says how to start a console', () => {
-    const installer = source('installer.ts');
+    const installer = source(path.join('installer', 'install-runtime-deployment.ts'));
     const gate = installer.indexOf('const launchResult = mode.launchConsole === false');
     expect(gate, 'the launch is gated on the run mode').toBeGreaterThan(-1);
     expect(installer.slice(gate, gate + 400)).toMatch(
@@ -68,6 +68,13 @@ describe('an update starts no second console', () => {
 
   it('there is no road to the launcher that bypasses the switch', () => {
     // One definition, one call — and that call sits behind the switch above.
-    expect(source('installer.ts').match(/autoLaunchConsole\(/g)?.length).toBe(2);
+    // After the installer modular split the pair spans the installer module
+    // boundary (definition in console-verification, call in runtime deployment),
+    // so count it across that whole implementation surface rather than one file.
+    const installerModuleFiles = readdirSync(path.join(SOURCE_ROOT, 'installer'))
+      .filter((name) => name.endsWith('.ts'))
+      .map((name) => path.join('installer', name));
+    const installerImplementation = ['installer.ts', ...installerModuleFiles].map(source).join('\n');
+    expect(installerImplementation.match(/autoLaunchConsole\(/g)?.length).toBe(2);
   });
 });

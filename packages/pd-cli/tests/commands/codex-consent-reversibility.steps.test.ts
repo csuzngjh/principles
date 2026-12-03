@@ -12,8 +12,8 @@ import {
   readCodexIngestionConsent,
   CODEX_INGESTION_DISCLOSURE_VERSION,
 } from '@principles/host-runtime';
-import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 /**
  * Codex Governance Closure Slice D (PRI-625): consent & reversibility BDD

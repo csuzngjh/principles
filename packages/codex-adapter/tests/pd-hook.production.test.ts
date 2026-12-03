@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getDefaultPdConfig, SqliteActivationStateStore, SqliteApprovalQueueStore, SqliteConnection, summarizeRuleCodeShadowEvents } from '@principles/core/runtime';
-import { createStepRegistry, defineFeature } from '../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
 const dirs: string[] = [];

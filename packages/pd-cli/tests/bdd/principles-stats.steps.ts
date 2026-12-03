@@ -15,8 +15,8 @@ import * as path from 'path';
 import Database from 'better-sqlite3';
 import { SqliteConnection } from '@principles/core';
 import { readFileSync } from 'node:fs';
-import { createStepRegistry, defineFeature } from './support/vitest-bdd.js';
-import { resolveFeaturePath } from './support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 import { handlePrinciplesStats } from '../../src/commands/principles-stats.js';
 
 const registry = createStepRegistry();

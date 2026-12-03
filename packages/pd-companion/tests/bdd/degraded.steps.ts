@@ -6,7 +6,7 @@ import { expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { describeDegraded, buildDegradedPageHtml } from '../../src/lib/degraded.js';
 import { mapLaunchFailureReason, type DegradedReasonKey } from '../../src/lib/supervisor.js';
-import { createStepRegistry, defineFeature } from './support/vitest-bdd.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from './support/repo-root.js';
 
 const registry = createStepRegistry();

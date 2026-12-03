@@ -1,5 +1,5 @@
 import { test, type Page, type APIRequestContext } from '@playwright/test';
-import { parseFeature, type ParsedStep } from './gherkin-loader.js';
+import { parseFeature, type ParsedStep } from '../../../../../tests/bdd/support/gherkin-loader.js';
 
 export interface PlaywrightStepContext {
   state: Record<string, unknown>;
