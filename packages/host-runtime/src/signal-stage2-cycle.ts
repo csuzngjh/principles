@@ -15,6 +15,7 @@
  */
 import type { SignalLlmClassifier } from './signal-classifier.js';
 import { hydrateStage2ContextForCandidate } from './stage2-context-hydrator.js';
+import { scanWorkspaceTrajectoryStalls } from './trajectory-stall-detector.js';
 import {
   claimPendingCorrectionCandidates,
   recordPendingCorrectionReview,
@@ -35,6 +36,7 @@ export interface Stage2CorrectionCycleReport {
   readonly claimed: number;
   readonly admitted: number;
   readonly inboxCandidates?: number;
+  readonly stallInboxCandidates?: number;
   readonly resolvedNone: number;
   readonly abandoned: number;
   readonly stillPending: number;
@@ -272,12 +274,26 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     }
   }
 
+  // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R4 (W5): bounded trajectory stall scan
+  // inside the existing worker cycle (zero new background services).
+  let stallInboxCandidates = 0;
+  try {
+    const stallReport = scanWorkspaceTrajectoryStalls({
+      workspaceDir: input.workspaceDir,
+      now,
+    });
+    stallInboxCandidates = stallReport.admittedInboxCandidates;
+  } catch {
+    // Non-blocking: stall detection never disrupts Stage-2 correction processing.
+  }
+
   return {
     ok: degradations.length === 0,
     classifier: classifierState,
     claimed: claimedResult.candidates.length,
     admitted,
     inboxCandidates,
+    ...(stallInboxCandidates > 0 ? { stallInboxCandidates } : {}),
     resolvedNone,
     abandoned,
     stillPending,
