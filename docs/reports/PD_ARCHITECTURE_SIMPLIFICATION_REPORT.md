@@ -260,3 +260,39 @@ If post-apply health verification is desired for the new pipeline, that is a NEW
 ### 10.4 Process note — stale dist after rebase (ERR-166 instance)
 
 The first console build after the rebase failed in `src/server/routes/config.ts` (`CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST` missing) — NOT caused by this deletion: host-runtime dist had been built before the rebase onto `0e015f674` (#2884 consent ingestion). Rebuilding core → host-runtime → console in dependency order resolved it. Recorded as a live instance of the stale-dist verification hazard.
+
+---
+
+## 11. Round 4 — Installer update decision modules: disconnected-flow finding, NOT deleted (2026-12-03, this branch)
+
+### 11.1 Scanner correction
+
+Re-running the updated scanner shows the round-2/3 "unreachable" list is now fully explained: `demo-story-a`, `samples*`, `experiment-workspace-guard` were stale-scan false positives — all are statically imported by live entries (`pd-cli/src/program.ts`, `openclaw-plugin/src/index.ts`, and seven production files respectively). The Console onboarding UI also references the demo chain. All are LIVE; no action.
+
+### 11.2 The remaining prod=0 cluster is a wiring gap, not dead code
+
+Four SPEC-designed update decision modules in `create-principles-disciple/src/update/` have zero production importers, zero `.mjs` runtime consumers, and test-only usage — yet they are still bundled into the release-manager payload as entries (`release-manager-payload.mjs` lines 47–51):
+
+| Module | Export | Production reality |
+| --- | --- | --- |
+| `update-history.ts` | appends to `<pdHome>/logs/history.jsonl` | **never invoked** — and the Console route reads a DIFFERENT store (`<workspace>/.pd/update-history.json`, JSON not JSONL) that NOTHING writes since the legacy updater retirement. Both ends disconnected: Console UpdatePage history permanently empty; `pd version` report (`version-report.ts` reads `logs/history.jsonl`) permanently empty. |
+| `data-compatibility.ts` | `evaluateDataCompatibility` (SPEC §10) | release-manager.ts implements the compatibility preflight INLINE (PRI-853 "live-run fix", `parseProductVersion`/`compareProductVersions` on `dataSchemaForwardReadableFrom`) instead of calling the SPEC module. Parallel implementations. |
+| `rollback-policy.ts` | `decideHostCoordination` | **no host-coordination rollback decision exists anywhere in production** — neither wired nor inlined. Potential protection gap. |
+| `channel-promotion.ts` | `planChannelPromotion` | no release script or production path consumes it. SPEC artifact, never wired. |
+
+Historical evidence: production wiring existed in `e26c97bdb` (transactional release system) and was removed around `4bb835813` (legacy updater retirement, which gutted 2424 lines of the Console update route).
+
+### 11.3 Why these are class-D, not deletions
+
+Two coherent but mutually exclusive resolutions exist, both with product/safety impact on the installer boundary (ERR-137 area):
+
+1. **Wire them** (P2.1 Connection-Before-Creation): connect ReleaseManager to the tested decision modules and unify the two history stores — the Console history page and `pd version` report would start working, and host-coordination rollback protection would exist for the first time.
+2. **Retire them**: if update-history visibility and host-coordination rollback are out of MVP scope, delete the modules + the Console read surface + the version-report reader + the payload bundle entries together.
+
+The choice is an Owner product decision (mvp-q-2 how-observed), not an agent judgment call. Deleting the carefully tested SPEC decision logic would destroy the design assets needed for option 1; wiring them autonomously would expand scope and change update-pipeline safety behavior. **Recorded, not touched.** The same applies to `release-metadata-publisher.ts` being LIVE (dynamically imported by `publish-release-metadata.mjs` line 239) — confirmed retained.
+
+### 11.4 Action items for the Owner/maintainer
+
+- Decide wire-vs-retire for the four modules above; either resolution should also update `release-manager-payload.mjs` bundle entries.
+- If wiring: pick ONE history store (the workspace-local JSON the Console reads, or the pdHome JSONL the CLI reads) and make writer/reader agree.
+- If retiring: the Console UpdatePage history section and the `pd version` history reading are the coupled surfaces to remove in the same change.
