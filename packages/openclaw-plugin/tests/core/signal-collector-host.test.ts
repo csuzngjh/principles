@@ -763,7 +763,8 @@ describe('PRI-788 G2: LLM 不可用时候选持久化入队', () => {
     const wctx = makeMockWctx();
     const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
     trajectory.recordUserTurn = vi.fn().mockReturnValue(withRowid ? 77 : undefined);
-    trajectory.enqueueSignalConfirmation = vi.fn();
+    trajectory.enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_test_confirm');
+    trajectory.markSignalConfirmationInboxCandidate = vi.fn().mockReturnValue(true);
     trajectory.markUserTurnCorrection = vi.fn();
     return { ...wctx, trajectory };
   }
@@ -787,6 +788,29 @@ describe('PRI-788 G2: LLM 不可用时候选持久化入队', () => {
     expect(SystemLogger.log).toHaveBeenCalledWith(
       '/tmp/test-ws', 'SIGNAL_CONFIRMATION_QUEUED', expect.stringContaining('llm_unavailable'),
     );
+  });
+
+  it('inline mid-confidence correction marks the persisted confirmation row id as inbox_candidate', async () => {
+    const wctx = makeWctxForQueue();
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      isAutoPainAuthorized: () => true,
+      llmClassifier: async () => ({
+        is_feedback: true,
+        type: 'correction',
+        confidence: 0.5,
+        reason: 'possible correction',
+      }),
+    });
+
+    host.detectSync('这个不对', 'sess-g2-inbox', 'user', { captureAuthorized: true, turnIndex: 9 });
+    await flushAsync();
+
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith('sq_test_confirm');
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
   it('zero keyword match without an LLM verdict → no enqueue, and the drop is logged (not claimed as queued)', async () => {

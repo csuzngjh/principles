@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import type { ServerResponse } from 'node:http';
-import { sendError, sendJson, sendSuccess } from '../../../src/server/utils/response.js';
+import { errorMessage, sendError, sendJson, sendSuccess } from '../../../src/server/utils/response.js';
 
 function makeRes(): ServerResponse {
   const res = {
@@ -31,6 +31,19 @@ const getEnd = (res: ServerResponse): ReturnType<typeof vi.fn> => (res as unknow
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('errorMessage', () => {
+  it('uses Error.message but never invokes a custom object toString that can carry stack text', () => {
+    expect(errorMessage(new Error('safe message'))).toBe('safe message');
+    const hostile = {
+      toString() {
+        return 'Error: synthesized\n    at secret/path/file.ts:1:1';
+      },
+    };
+    expect(errorMessage(hostile)).toBe('[object Object]');
+    expect(errorMessage(hostile)).not.toContain('secret/path');
+  });
 });
 
 describe('sendJson', () => {

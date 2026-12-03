@@ -558,9 +558,9 @@ export class SignalCollectorHost {
         if (gate.verdict === 'inbox_candidate') {
           SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_INBOX_CANDIDATE',
             `confidence=${String(gate.confidence)} routed to Pain Inbox (OpenClaw inline Stage-2)`);
-          this.queueUnconfirmedForBatch(pending, 'inbox_candidate', { allowKeywordless: true });
-          if (pending.occurrenceId) {
-            this.wctx.trajectory.markSignalConfirmationInboxCandidate(pending.occurrenceId);
+          const queued = this.queueUnconfirmedForBatch(pending, 'inbox_candidate', { allowKeywordless: true });
+          if (queued.confirmationId) {
+            this.wctx.trajectory.markSignalConfirmationInboxCandidate(queued.confirmationId);
           }
           return;
         }
@@ -657,7 +657,7 @@ export class SignalCollectorHost {
     pending: PendingSignal,
     reason: string,
     options: { allowKeywordless?: boolean } = {},
-  ): void {
+  ): { queued: boolean; confirmationId?: string } {
     const terms = pending.output.matchedTerms;
     const keywordCandidate = pending.output.matchedPrecision === 'ambiguous' && terms.length > 0;
     const keywordlessDiscovery = options.allowKeywordless === true
@@ -667,19 +667,19 @@ export class SignalCollectorHost {
     if (pending.userTurnRowid === undefined) { // 无行可回写，持久化无意义
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_user_turn_rowid');
-      return;
+      return { queued: false };
     }
     if (!keywordCandidate && !keywordlessDiscovery) {
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'keywordless_not_admitted');
-      return;
+      return { queued: false };
     }
     const trajectory = this.wctx.trajectory;
     if (typeof trajectory?.enqueueSignalConfirmation !== 'function') {
       // 没有 writer 时静默"入队"会让日志与事实不符（rc-9）。
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_confirmation_writer');
-      return;
+      return { queued: false };
     }
     // F11 (2026-11-29 review): this enqueue persists a ≤400-char body excerpt
     // — the FINAL write point of the async classification window. The
@@ -690,7 +690,7 @@ export class SignalCollectorHost {
     if (!liveAuth.authorized) {
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, `capture_not_authorized:${liveAuth.reason}`);
-      return;
+      return { queued: false };
     }
     // PRI-2053: 归因必须在 Stage1 快照仍有效的此刻完成——批量恢复时 terms_json
     // 只有词、没有当时的类别。持久化命中词，suggestedType 恒为 correction。
@@ -706,7 +706,7 @@ export class SignalCollectorHost {
     const stage2Context = pending.stage2Context;
     const capturedAt = new Date().toISOString();
     try {
-      trajectory.enqueueSignalConfirmation({
+      const confirmationId = trajectory.enqueueSignalConfirmation({
         sessionId: pending.sessionId,
         userTurnRowid: pending.userTurnRowid,
         occurrenceId: pending.occurrenceId,
@@ -724,10 +724,12 @@ export class SignalCollectorHost {
       this.countStage2Queued();
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_QUEUED',
         `${reason}; queued for batch confirmation (suggested=${suggestedType})`);
+      return { queued: true, confirmationId };
     } catch (e) {
       this.countStage2Dropped();
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_QUEUE_FAIL',
         `enqueueSignalConfirmation threw: ${String(e)}`);
+      return { queued: false };
     }
   }
 

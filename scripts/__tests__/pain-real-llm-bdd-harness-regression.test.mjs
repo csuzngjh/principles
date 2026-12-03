@@ -65,6 +65,7 @@ describe('outcome taxonomy (P1-1)', () => {
   it('never turns provider/infra failures into NONE', () => {
     expect(classifySampleOutcome({ hookFailed: false, observationPersisted: true, pendingExisted: true, classifierUnavailable: false, stage2Unfinished: false, markerDecision: 'abandoned', markerReason: 'llm_error' }).outcome).toBe('abandoned_llm_error');
     expect(classifySampleOutcome({ hookFailed: false, observationPersisted: true, pendingExisted: true, classifierUnavailable: false, stage2Unfinished: false, markerDecision: 'abandoned', markerReason: 'low_confidence' }).outcome).toBe('abandoned_low_confidence');
+    expect(classifySampleOutcome({ hookFailed: false, observationPersisted: true, pendingExisted: true, classifierUnavailable: false, stage2Unfinished: false, markerDecision: 'inbox_candidate', markerReason: 'mid_confidence' }).outcome).toBe('inbox_candidate');
     expect(classifySampleOutcome({ hookFailed: false, observationPersisted: true, pendingExisted: true, classifierUnavailable: true, stage2Unfinished: false, markerDecision: 'pending_llm_review', markerReason: null }).outcome).toBe('classifier_unavailable');
     expect(classifySampleOutcome({ hookFailed: false, observationPersisted: true, pendingExisted: true, classifierUnavailable: false, stage2Unfinished: true, markerDecision: 'pending_llm_review', markerReason: null }).outcome).toBe('pending_unresolved');
     expect(classifySampleOutcome({ hookFailed: true, observationPersisted: true, pendingExisted: false, classifierUnavailable: false, stage2Unfinished: false, markerDecision: null, markerReason: null }).outcome).toBe('execution_error');
@@ -84,8 +85,8 @@ describe('outcome taxonomy (P1-1)', () => {
     expect(anomaly.outcome).toBe('execution_error');
   });
 
-  it('exposes the eight required outcomes', () => {
-    expect(SAMPLE_OUTCOMES).toEqual(['admitted', 'resolved_none', 'stage1_not_admitted', 'abandoned_low_confidence', 'abandoned_llm_error', 'pending_unresolved', 'classifier_unavailable', 'execution_error']);
+  it('exposes the required outcomes', () => {
+    expect(SAMPLE_OUTCOMES).toEqual(['admitted', 'resolved_none', 'stage1_not_admitted', 'inbox_candidate', 'abandoned_low_confidence', 'abandoned_llm_error', 'pending_unresolved', 'classifier_unavailable', 'execution_error']);
   });
 });
 
@@ -567,19 +568,19 @@ describe('real Stage-2 cycle outcomes through the harness taxonomy (offline)', (
     }
   }, 30_000);
 
-  it('five low-confidence verdict cycles abandon with low_confidence and stay out of Stage-2 accuracy', async () => {
+  it('five mid-confidence verdict cycles route to inbox_candidate and stay out of Stage-2 accuracy', async () => {
     const s = bootstrap('不是这个意思，我要的是另一种方案。');
     try {
       await admitPending(s.env, s.ids, s.text);
       const classifierWrap = { fn: async () => ({ is_feedback: true, type: 'correction', confidence: 0.5, reason: 'low' }), calls: [] };
       await lib.runStage2UntilTerminal({ workspaceDir: s.env.workspaceDir, classifierWrap, maxCycles: 8 });
       const post = lib.readAdmissionState(s.env.workspaceDir, s.key);
-      expect(post.marker?.decision).toBe('abandoned');
-      expect(post.marker?.reason).toBe('low_confidence');
+      expect(post.marker?.decision).toBe('inbox_candidate');
+      expect(post.marker?.reason).toContain('routed to Pain Inbox');
       const m = computeDatasetMetrics([row({
         sample_id: 'F5',
         expected: { label: 'correction', stage: 'stage2_via_pending', final: 'admitted' },
-        final_outcome: 'abandoned_low_confidence',
+        final_outcome: 'inbox_candidate',
         pain_created: false,
       })], dataset);
       expect(m.stage2.decided).toBe(0);
