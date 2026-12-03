@@ -725,6 +725,32 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
     }
   });
 
+  it('authorization revoked during async enrichment fails closed before forward writes', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      painEnrichmentProvider: async () => {
+        fs.rmSync(marker);
+        return {};
+      },
+    });
+    const event = failedWrite(workspaceDir);
+    event.context.toolCallId = 'call-revoked-during-enrichment';
+
+    const result = await runtime.dispatch(event);
+
+    expect(result.metadata?.outcome).toBe('failure');
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls').get()).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM observation_coverage_diagnostics').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
 
 
   it('evidence written before authorization keeps later provenance inception UNKNOWN while preserving earliest observed write', async () => {

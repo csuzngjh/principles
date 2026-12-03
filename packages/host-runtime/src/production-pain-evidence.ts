@@ -312,7 +312,6 @@ export function recordVerifiedToolOutcomes(args: {
 }): VerifiedToolOutcomeStatus[] {
   const results: VerifiedToolOutcomeStatus[] = [];
   if (args.outcomes.length === 0) return results;
-  const forwardAuthorized = forwardObservationScopeAuthorized(args.workspaceDir);
   const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
   if (!fs.existsSync(dbPath)) {
     return args.outcomes.map(() => ({ status: 'unavailable', reason: 'trajectory_db_not_found' }));
@@ -358,6 +357,10 @@ export function recordVerifiedToolOutcomes(args: {
     const createdAt = new Date().toISOString();
     const database = db;
     database.transaction(() => {
+      // Authorization is part of the durable write boundary. Checking it only
+      // before schema convergence would leave a revocation/expiry window while
+      // the database is opened and migrated.
+      const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(args.workspaceDir);
       for (const input of args.outcomes) {
         if (typeof input.exitCode !== 'number' || !Number.isInteger(input.exitCode)) continue;
         const finalOutcome = input.exitCode === 0 ? 'success' : 'failure';
@@ -375,7 +378,7 @@ export function recordVerifiedToolOutcomes(args: {
           // verified evidence is preserved separately so the linker quarantines
           // the ambiguity instead of borrowing either projection. Tool-name mismatch remains
           // incompatible.
-          const forwardOpportunityAtRisk = forwardAuthorized
+          const forwardOpportunityAtRisk = forwardAuthorizedAtWrite
             ? database.prepare('SELECT 1 AS ok FROM observation_opportunities WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND native_tool_call_id = ? LIMIT 1').get(args.hostKind, args.sessionId, input.hostTurnId, input.toolUseId) !== undefined
             : false;
           const evidenceParamsCompatible = (storedParams: unknown): boolean => {
@@ -411,7 +414,7 @@ export function recordVerifiedToolOutcomes(args: {
         if (existing !== undefined) {
           if (existing.outcome === 'unknown') {
             upgradeUnknown.run(finalOutcome, input.exitCode, boundedPreview, input.hostTurnId ?? null, existing.id);
-            if (args.hostKind !== undefined && forwardAuthorized) {
+            if (args.hostKind !== undefined && forwardAuthorizedAtWrite) {
               linkToolCallToOpportunity(database, {
                 hostKind: args.hostKind,
                 sessionId: args.sessionId,
@@ -438,7 +441,7 @@ export function recordVerifiedToolOutcomes(args: {
         // with the 12 remaining columns.
         const info = insertVerified.run(args.sessionId, input.toolName, finalOutcome, null, input.exitCode, null, null, stable(sanitizedParams), boundedPreview, createdAt, input.toolUseId, args.hostKind ?? null, input.hostTurnId ?? null);
         const rowid = Number(info.lastInsertRowid);
-        if (args.hostKind !== undefined && forwardAuthorized) {
+        if (args.hostKind !== undefined && forwardAuthorizedAtWrite) {
           claimFirstWriterProvenance(database, {
             hostKind: args.hostKind,
             sessionId: args.sessionId,
@@ -511,7 +514,6 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
       emissionWarning = `receipt_event_write_failed:${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`;
     }
 
-    const forwardAuthorized = forwardObservationScopeAuthorized(event.context.workspaceDir);
     const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
     if (!fs.existsSync(dbPath)) {
       return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), 'trajectory_db_not_found'], metadata: { outcome: 'unavailable', duplicate: false, nextAction: 'initialize the selected PD workspace before retrying the hook' } };
@@ -584,6 +586,13 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
 
     try {
       db.transaction(() => {
+        // Re-read authorization inside the immediate write transaction. The
+        // enrichment provider is asynchronous host I/O; a marker valid before
+        // that await may have expired, been deleted, or been replaced by the
+        // time the durable write begins. Forward evidence must follow the
+        // authorization state at the write boundary, not the earlier hook
+        // entry point.
+        const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
         // CR-01: the host tool-call id is the stable join key for the
         // consent-gated transcript upgrade (recordVerifiedToolOutcomes);
         // content-shape probing stays the fallback for hosts without ids.
@@ -624,7 +633,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
           } else {
             existingRow = db.prepare('SELECT id, tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId);
           }
-          if (ambiguousIdentity && forwardAuthorized) {
+          if (ambiguousIdentity && forwardAuthorizedAtWrite) {
             recordCoverageDiagnostic(db, {
               hostKind: options.hostKind ?? null,
               sessionId: event.context.sessionId,
@@ -684,7 +693,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
               ));
             if (identityConflict) {
               warnings.push('tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved');
-            } else if (options.hostKind !== undefined && forwardAuthorized) {
+            } else if (options.hostKind !== undefined && forwardAuthorizedAtWrite) {
               linkToolCallToOpportunity(db, {
                 hostKind: options.hostKind,
                 sessionId: event.context.sessionId,
@@ -716,7 +725,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         const insertedToolCall = db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, path.resolve(options.projectDir ?? event.context.workspaceDir), options.hostKind ?? null, event.context.turnId ?? null);
         const toolCallRowid = Number(insertedToolCall.lastInsertRowid);
-        if (options.hostKind !== undefined && forwardAuthorized && event.context.sessionId !== 'openclaw:session-unavailable') {
+        if (options.hostKind !== undefined && forwardAuthorizedAtWrite && event.context.sessionId !== 'openclaw:session-unavailable') {
           claimFirstWriterProvenance(db, {
             hostKind: options.hostKind,
             sessionId: event.context.sessionId,
