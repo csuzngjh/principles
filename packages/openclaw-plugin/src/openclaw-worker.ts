@@ -32,11 +32,15 @@ import {
   loadPdConfigForPlugin,
   runInternalizationConsumerCycle,
   runPendingDiagnosticianOnce,
+  runIdleTurnAuditCycle,
+  createIdleTurnAuditorForWorkspace,
   saveHostToolDeclaration,
   createConsentLedgerSourceMaterialAuthorization,
   type ConsumerCycleLogger,
   type InternalizationConsumerCycleOutcome,
   type PendingDiagnosticianRunResult,
+  type RunIdleTurnAuditCycleReport,
+  type IdleTurnAuditor,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -79,6 +83,7 @@ export interface OpenClawWorkerCycleStepReport {
   /** PRI-1296: exact target-turn evidence reconcile before diagnosis. */
   targetEvidenceReconcile?: TargetEvidenceReconcileReport;
   diagnostician: { served: boolean; status: 'succeeded' | 'no_candidate' | 'skipped' | 'failed'; reason?: string; taskId?: string };
+  idleAudit?: RunIdleTurnAuditCycleReport;
 }
 
 export interface OpenClawWorkerCycleResult {
@@ -96,6 +101,8 @@ export interface OpenClawWorkerCycleOptions {
   readonly emitEvent?: (event: string, payloadJson: string) => void;
   /** Test seam: ownership resolution override (default: real manifest read). */
   readonly ownership?: () => WorkspaceBackgroundOwnership;
+  /** Test seam: undefined = production auditor resolution; null = unavailable. */
+  readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
 
 // ─── Liveness (worker-owned runtime state, CR-08 §9.3 pattern) ──────────────
@@ -607,6 +614,24 @@ export async function runOpenClawWorkspaceWorkerCycle(
     emitEvent('DIAGNOSTICIAN_AUTO_RUN_FAILED', JSON.stringify({ message }));
   }
 
+  // R5: one bounded idle-turn audit after diagnosis/internalization work.
+  // Auditor unavailability is observable but non-fatal to the worker cycle.
+  const idleResolution = options.idleTurnAuditor === undefined
+    ? createIdleTurnAuditorForWorkspace(workspaceDir, {
+        log: (event, detail) => emitEvent(event, detail),
+      })
+    : null;
+  const idleAuditor = options.idleTurnAuditor !== undefined
+    ? options.idleTurnAuditor
+    : (idleResolution?.ok === true ? idleResolution.auditor : null);
+  if (idleResolution !== null && !idleResolution.ok) {
+    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ reason: idleResolution.reason, readiness: idleResolution.readiness }));
+  }
+  const idleAudit = await runIdleTurnAuditCycle({
+    workspaceDir,
+    auditor: idleAuditor
+  });
+
   const downstream = outcome !== undefined
     ? {
         ran: outcome.ran,
@@ -631,6 +656,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
     downstream,
     targetEvidenceReconcile,
     diagnostician: diagnosticianReport,
+    idleAudit,
   };
 
   if (cycleError !== undefined) {

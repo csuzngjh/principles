@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureTrajectorySchema } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import {
@@ -19,13 +19,14 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-idle-audit-'));
   tempDirs.push(workspaceDir);
   const stateDir = path.join(workspaceDir, '.pd');
-  fs.mkdirSync(path.join(stateDir, 'logs'), { recursive: true });
+  fs.mkdirSync(path.join(stateDir), { recursive: true });
+  fs.mkdirSync(path.join(workspaceDir, '.state', 'logs'), { recursive: true });
 
   const trajectoryDbPath = resolveTrajectoryDbPath(workspaceDir);
   fs.mkdirSync(path.dirname(trajectoryDbPath), { recursive: true });
   const tdb = new Database(trajectoryDbPath);
   try {
-    ensureTrajectorySchema(tdb);
+    applyTrajectorySchemaBase(tdb);
     tdb.exec(`
       CREATE TABLE IF NOT EXISTS governance_observations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,7 +81,6 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
 }
 
 function writeInjectionEvent(params: {
-  stateDir: string;
   workspaceDir: string;
   hostKind: 'codex' | 'workbuddy' | 'openclaw';
   sessionId: string;
@@ -89,7 +89,7 @@ function writeInjectionEvent(params: {
   artifactIds: string[];
   eventId?: string;
 }): void {
-  const logFile = path.join(params.stateDir, 'logs', 'events_2026-12-03.jsonl');
+  const logFile = path.join(params.workspaceDir, '.state', 'logs', 'events_2026-12-03.jsonl');
   const line = JSON.stringify({
     type: 'runtime_v2_prompt_activations_injected',
     ts: '2026-12-03T10:00:00.000Z',
@@ -139,7 +139,6 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
   it('returns PROVEN when real injection event, immutable artifact version, and activation window all match', () => {
     const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
     writeInjectionEvent({
-      stateDir,
       workspaceDir,
       hostKind: 'codex',
       sessionId: 's1',
@@ -184,10 +183,86 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
     });
   });
 
+  it('does not use an injection event that occurred after the claimed deviation time', () => {
+    const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
+    writeInjectionEvent({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 's-late',
+      principleIds: ['P_LATE'],
+      activationIds: ['act-late'],
+      artifactIds: ['art-late'],
+    });
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json) VALUES (?, ?)').run(
+        'art-late',
+        JSON.stringify({ principleId: 'P_LATE', principleVersion: 'v1' }),
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-late',
+        'art-late',
+        '2026-12-03T09:00:00.000Z',
+        null,
+      );
+    } finally {
+      sdb.close();
+    }
+
+    const res = verifyPrincipleVisibilityForAudit({
+      workspaceDir,
+      stateDir,
+      hostKind: 'codex',
+      sessionId: 's-late',
+      principleId: 'P_LATE',
+      observedAt: '2026-12-03T09:59:00.000Z',
+    });
+    expect(res).toEqual({
+      verdict: 'INCONCLUSIVE',
+      reason: 'missing_injection_event',
+    });
+  });
+
+  it('does not treat schemaVersion as the immutable principleVersion', () => {
+    const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
+    writeInjectionEvent({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 's-schema',
+      principleIds: ['P_SCHEMA'],
+      activationIds: ['act-schema'],
+      artifactIds: ['art-schema'],
+    });
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json) VALUES (?, ?)').run(
+        'art-schema',
+        JSON.stringify({ principleId: 'P_SCHEMA', schemaVersion: 'v9' }),
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-schema', 'art-schema', '2026-12-03T09:00:00.000Z', null,
+      );
+    } finally {
+      sdb.close();
+    }
+
+    const res = verifyPrincipleVisibilityForAudit({
+      workspaceDir,
+      stateDir,
+      hostKind: 'codex',
+      sessionId: 's-schema',
+      principleId: 'P_SCHEMA',
+      observedAt: '2026-12-03T10:05:00.000Z',
+    });
+    expect(res).toEqual({
+      verdict: 'INCONCLUSIVE',
+      reason: 'missing_immutable_principle_version',
+    });
+  });
+
   it('returns INCONCLUSIVE when activations row was overwritten by reactivation (activated_at > observedAt)', () => {
     const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
     writeInjectionEvent({
-      stateDir,
       workspaceDir,
       hostKind: 'codex',
       sessionId: 's2',
@@ -284,7 +359,6 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
 
     // Seed injection + artifact + activation for PROVEN admission
     writeInjectionEvent({
-      stateDir,
       workspaceDir,
       hostKind: 'openclaw',
       sessionId: 'oc-idle-1',
@@ -306,6 +380,19 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       );
     } finally {
       sdb.close();
+    }
+
+    // A newly ingested turn changes lastObservationId, so the unchanged-timeout
+    // outcome does not suppress audit of the updated session state.
+    const tdb2 = new Database(trajectoryDbPath);
+    try {
+      tdb2.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run(
+        'oc-idle-1',
+        6,
+        '2026-12-03T10:09:00.000Z',
+      );
+    } finally {
+      tdb2.close();
     }
 
     // Second call uses slot 2/2 and admits to Inbox (never pain_events)
@@ -335,4 +422,115 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       checkDb.close();
     }
   });
+
+  it('does not spend another budget unit on an unchanged session after a no-finding audit', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+      decision: 'granted',
+      decidedVia: 'pd_console',
+      disclosureVersion: 'oc-v1',
+    });
+
+    const tdb = new Database(trajectoryDbPath);
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        tdb.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run(
+          'oc-idle-no-finding',
+          i,
+          `2026-12-03T10:0${i}:00.000Z`,
+        );
+      }
+    } finally {
+      tdb.close();
+    }
+    recordIdleAuditTurnCompleted({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'oc-idle-no-finding',
+      turnEndSource: 'agent_end',
+      completedAt: new Date('2026-12-03T10:10:00.000Z'),
+      hasActiveRun: false,
+    });
+
+    const auditor = async () => ({ detected: false });
+    const first = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T10:16:00.000Z'),
+      dailyLimit: 2,
+      auditor,
+    });
+    expect(first).toMatchObject({
+      auditedSessions: 1,
+      budgetReserved: true,
+      idempotencyKey: 'idle_audit:openclaw:oc-idle-no-finding:ut:5',
+    });
+
+    const second = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T10:17:00.000Z'),
+      dailyLimit: 2,
+      auditor,
+    });
+    expect(second).toMatchObject({
+      auditedSessions: 0,
+      budgetReserved: false,
+      skippedReason: 'no_eligible_idle_session',
+    });
+
+    const checkDb = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      const budget = checkDb.prepare('SELECT used_count AS usedCount FROM idle_audit_daily_budgets').get() as { usedCount: number };
+      expect(budget.usedCount).toBe(1);
+      const outcomes = checkDb.prepare('SELECT idempotency_key, outcome FROM idle_audit_outcomes').all();
+      expect(outcomes).toEqual([
+        { idempotency_key: 'idle_audit:openclaw:oc-idle-no-finding:ut:5', outcome: 'no_finding' },
+      ]);
+    } finally {
+      checkDb.close();
+    }
+  });
+
+  it('does not audit a session whose source material shows activity after the recorded turn completion', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'oc-v1' });
+    const db = new Database(trajectoryDbPath);
+    try {
+      const insert = db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)');
+      for (let i = 1; i <= 5; i += 1) insert.run('reactivated-session', i, '2026-12-03T09:0' + i + ':00.000Z');
+      insert.run('reactivated-session', 6, '2026-12-03T10:20:00.000Z');
+    } finally { db.close(); }
+    recordIdleAuditTurnCompleted({ workspaceDir, hostKind: 'openclaw', sessionId: 'reactivated-session', turnEndSource: 'agent_end', completedAt: new Date('2026-12-03T10:10:00.000Z'), hasActiveRun: false });
+    let called = false;
+    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async () => { called = true; return { detected: false }; } });
+    expect(result.skippedReason).toBe('no_eligible_idle_session');
+    expect(called).toBe(false);
+  });
+
+  it('scans past twenty already-processed idle sessions to find a later eligible candidate', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'oc-v1' });
+    const db = new Database(trajectoryDbPath);
+    try {
+      const insertTurn = db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)');
+      const maxIds = new Map();
+      for (let n = 0; n < 21; n += 1) {
+        const session = n < 20 ? 'processed-' + n : 'eligible-late';
+        for (let i = 1; i <= 5; i += 1) insertTurn.run(session, i, '2026-12-03T09:0' + i + ':00.000Z');
+        maxIds.set(session, db.prepare('SELECT MAX(id) AS id FROM user_turns WHERE session_id = ?').get(session).id);
+        recordIdleAuditTurnCompleted({ workspaceDir, hostKind: 'openclaw', sessionId: session, turnEndSource: 'agent_end', completedAt: new Date('2026-12-03T10:' + String(10 + n).padStart(2, '0') + ':00.000Z'), hasActiveRun: false });
+      }
+      const outcome = db.prepare('INSERT INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)');
+      for (let n = 0; n < 20; n += 1) {
+        const session = 'processed-' + n;
+        outcome.run('idle_audit:openclaw:' + session + ':ut:' + maxIds.get(session), 'no_finding', '2026-12-03T10:40:00.000Z');
+      }
+    } finally { db.close(); }
+    let auditedSession = '';
+    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async (candidate) => { auditedSession = candidate.sessionId; return { detected: false }; } });
+    expect(result.auditedSessions).toBe(1);
+    expect(auditedSession).toBe('eligible-late');
+  });
+
 });
