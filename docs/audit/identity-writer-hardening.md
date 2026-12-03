@@ -14,7 +14,7 @@
 - **W2 EvaluatorRunner** —— 规则装配时用一条宽容链（列 → contentJson.principleId →
   contentJson.sourcePrincipleId → principleDraft.title）"提取"身份。
 
-Phase 1 审计（`docs/audit/principle-identity-reconciliation-phase1.md`，同一 921 行基线）里的
+Phase 1 审计（`docs/archive/audit/principle-identity-reconciliation-phase1.md`，同一 921 行基线）里的
 **22 条文本污染**只能由这两条路产生；其余写入点早已对账本验证。22 条的精确构成（按
 `artifact_kind × 值类别` 逐行实测，见 §6 复现命令）：
 

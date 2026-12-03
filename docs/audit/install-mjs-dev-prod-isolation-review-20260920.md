@@ -2,7 +2,7 @@
 
 核查时间：2026-09-20 07:53（Asia/Shanghai）。仓库 HEAD：`3d363271`。
 性质：只读代码/现场核查与方案建议，不是故障修复完成报告。
-原报告：`docs/audit/install-mjs-dev-installer-analysis-20260919.md`，保留不改。
+原报告：`docs/archive/audit/install-mjs-dev-installer-analysis-20260919.md`，保留不改。
 工作区已有其他任务修改；本次仅新增本文，不运行任何安装、重启、清理或数据修复。
 
 ## 1. 结论与证据边界

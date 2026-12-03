@@ -118,7 +118,7 @@ PRI-1139 已完成 Registry 键中性化与 `current` token 语义；本版在�
 
 ## 13. 验收交付清单
 
-- Phase 0 现实审计报告（`docs/implementation-reports/PRI-1146-PHASE0-REALITY-AUDIT-20261109.md`）；
+- Phase 0 现实审计报告（`docs/archive/implementation-reports/PRI-1146-PHASE0-REALITY-AUDIT-20261109.md`）；
 - 本 SPEC + v0.5/shadow-implementation 废止标注；
 - 生产调用方逐项迁移清单与代码证据；
 - V1 退役证据（含负向测试与 dist 核验）；

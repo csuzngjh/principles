@@ -70,7 +70,7 @@
 |---|---|---|
 | Dataset | pain-dataset（16 真实 Pain，frozen 2026-11-15） | `experiment/prompt-v2/dataset/`（公开脱敏）+ 本地 full 副本（SHA `0db86954…`） |
 | Dataset | PLE-PILOT-01（全合成）、PRR A/C（合成，授权真实样本 0） | `principle-learning-lab/fixtures|prr/`（未动，盘点确认） |
-| Benchmark | Core Pipeline Evolution（S001–S006 + 3 episodes） | `docs/pipeline-evolution/` + `scripts/dev/pipeline-evolution/` |
+| Benchmark | Core Pipeline Evolution（S001–S006 + 3 episodes） | `docs/archive/legacy-dirs/pipeline-evolution/` + `scripts/dev/pipeline-evolution/` |
 | Benchmark | Prompt/Agent Quality（#2653 A/B seed） | `experiment/prompt-v2/` |
 | Benchmark | PLE G1/G2、PRR、Examiner Challenge、Adaptive Selector | 各领域目录（保留边界，未动） |
 | Experiment | PD-SPEC-001-prompt-v2-ab（grid-2 主批次 + 无效批 grid-1/smoke + 后续扩展轮 grid-3/paired-2） | 本地 `…k4wz9t/.tmp/prompt-v2-ab/runs/` + 索引 §4/§5 |
@@ -93,7 +93,7 @@
 | `docs/reports/PD_LAB_CROSS_DOMAIN_VALIDATION.md` | Stage 6 交付；**r2** 加 §0.1「本结论不证明」显式边界 | 新增 | 同上 | 无 | 否 |
 | `docs/reports/PD_LAB_PROMOTION_GATE_V0_PROPOSAL.md` | Stage 7 交付 | 新增 | 同上 | 无（生效需 Owner 批准） | 否 |
 | `docs/reports/PD_LAB_V02_END_TO_END_ACCEPTANCE_REPORT.md` | 最终汇总；**r2** 全面同步 | 本文件 | 同上 | 无 | 否 |
-| `docs/pipeline-evolution/scenarios/S001.md` | r2 按 Owner 评审意见顺手修正源文档滞后：score 70 的五维映射在 GROUND_TRUTH.md:196 已有记录，S001.md:48 原写「待统一」 | 1 行对齐修正 | 对照 GROUND_TRUTH 原文 | 无 | 否 |
+| `docs/archive/legacy-dirs/pipeline-evolution/scenarios/S001.md` | r2 按 Owner 评审意见顺手修正源文档滞后：score 70 的五维映射在 GROUND_TRUTH.md:196 已有记录，S001.md:48 原写「待统一」 | 1 行对齐修正 | 对照 GROUND_TRUTH 原文 | 无 | 否 |
 | `docs/reports/PD_LAB_V02_INDEPENDENT_REVIEW_AGENT_RECORD.md` | **r3 新增**：§B 独立复核 agent 的完整原始报告逐字归档（此前仅在会话日志，Owner 评审要求「补充评审执行记录」） | verbatim 转录 + 编者头注 | 与独立评审报告 §B 摘录逐条对照 | 无 | 否 |
 | `docs/reports/PD_LAB_SPEC_V02_INDEPENDENT_REVIEW.md`（r3） | §B 指向归档路径 + §D 第三轮独立复审诚实记录（ATTEMPTED_INCOMPLETE，两次尝试均配额截断无 verdict，不作为证据） | §B/§D 增补 | — | 无 | 否 |
 | 本文件（r3） | Linear 实态再同步（#2682 已合并 → PRI-1245 Done）、r3 头注、Stage 1/完成标准同步 | 头注/表格/清单 | — | 无 | 否 |

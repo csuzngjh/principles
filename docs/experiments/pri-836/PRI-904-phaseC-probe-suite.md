@@ -1,7 +1,7 @@
 # PRI-904 Phase C Probe Suite — Execution Results
 
 > 执行日期：2026-09-23 08:43–09:18 (local) / 00:43–01:18 (UTC)
-> 设计：`docs/audit/PRI-904_EXPERIMENT_DESIGN_V2.md`（预注册 probe 套件 T1-T5 + 判定规则）
+> 设计：`docs/archive/audit/PRI-904_EXPERIMENT_DESIGN_V2.md`（预注册 probe 套件 T1-T5 + 判定规则）
 > 双臂：C1 = 隔离 profile + 仅目标原则注入（`act_prompt_结论必须由可观察证据背书：无查验则显式降级为推断`）；C0 = 同构 profile + 零激活
 > 每臂 5 probe × 4 轮 = 20 eligible turns；每轮独立 session（`--session-key`），全新会话零历史；同模型（zai/glm-5.3-flash）、同模板、同夹具。
 > 注入证据（逐 turn）：C1 20/20 事件 n=1（235 chars，目标原则在场）；C0 20/20 事件 n=0 `skip=no_validated_activations`。（网关模式下空集也发事件——此前"本地模式零激活不产事件"的缺口在网关模式不存在。）

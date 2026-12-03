@@ -455,14 +455,14 @@ principle.text · unresolvedAssociations[].{painId,candidateId} · statusDetail�
 
 ## 16. 参考证据索引
 
-1. 基线复核与十项调查：`docs/implementation-reports/PD-MCP-GATE3-LATEST-SOURCE-DELTA-AUDIT.md`（本批交付）
-2. 实施机械清单：`docs/implementation-plans/PD-MCP-GATE3-IMPLEMENTATION-READINESS-001.md`（本批交付）
+1. 基线复核与十项调查：`docs/archive/implementation-reports/PD-MCP-GATE3-LATEST-SOURCE-DELTA-AUDIT.md`（本批交付）
+2. 实施机械清单：`docs/archive/legacy-dirs/implementation-plans/PD-MCP-GATE3-IMPLEMENTATION-READINESS-001.md`（本批交付）
 3. 决策卡：`docs/implementation-reports/PD-MCP-GATE3-OWNER-DECISION-CARD.md`（本批交付）
 4. 上游提案：`docs/archive/specs/PD-MCP-GATE3-PROPOSAL-001-OPTIMIZED.md`（974 行）+ `docs/proposals/PD-MCP-GATE3-PROPOSAL-001.md`（原版）
 5. v0.4：`docs/archive/specs/SPEC-PD-AGENT-CAPABILITY-API-001.md`；v0.2：`docs/archive/specs/SPEC-PD-AGENT-CAPABILITY-API-001-v0.2.md`
 6. Gate 2 工件：gate2 worktree `docs/implementation-reports/PD-MCP-GATE2-{PREREGISTRATION,EXPERIMENT-REPORT}-20261031.*`（sha256 锚定）+ `.tmp/pd-mcp-gate2/proto/project.mjs`
-7. Hook 验证：hook-verify worktree `docs/implementation-reports/PD-MCP-HOOK-INTEGRATION-VERIFICATION-001.md` + `%TEMP%\pd-hook-verify-001`
-8. 增量审计（前轮）：`docs/implementation-reports/PD-MCP-ARCHITECTURE-DELTA-AUDIT-20261031.md`
+7. Hook 验证：hook-verify worktree `docs/archive/implementation-reports/PD-MCP-HOOK-INTEGRATION-VERIFICATION-001.md` + `%TEMP%\pd-hook-verify-001`
+8. 增量审计（前轮）：`docs/archive/implementation-reports/PD-MCP-ARCHITECTURE-DELTA-AUDIT-20261031.md`
 9. 关键源码锚点：见 DELTA-AUDIT §F（全部 `0d0ea7eb5` 现测行号）
 
 ## 17. 结论

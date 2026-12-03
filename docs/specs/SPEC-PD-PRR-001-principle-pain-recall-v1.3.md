@@ -11,7 +11,7 @@
 | 最终产品目标 | OpenClaw、Codex、WorkBuddy 三宿主支持；**不等于三宿主同时开工** |
 | 范围外 | 首版 Raw、MCP、向量库、自动注入、后台调度、全库检索、独立 Outcome 引擎、通用 lineage 图引擎 |
 | 远端基线 | `702d922339851f54579a4f159a91c801af9810b2`（Gate A 审计基线 2026-10-17 实证；实施时重核） |
-| Gate A 审计报告 | `docs/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`（A-01～A-07） |
+| Gate A 审计报告 | `docs/archive/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`（A-01～A-07） |
 | Gate B 实验方案 | `docs/specs/SPEC-PD-PRR-001-Gate-B-experiment-plan-20261017.md` |
 | Owner 决策卡 | `docs/specs/SPEC-PD-PRR-001-Gate-B-owner-decision-card-20261017.md`（D-01～D-05，全部 PENDING） |
 | Gate A→B 准入矩阵 | `docs/specs/SPEC-PD-PRR-001-Gate-A-to-B-admission-matrix-20261017.md` |
@@ -167,7 +167,7 @@ A7. 确认实现中哪些模块已被复用、哪一项缺失最小读取方法�
 
 **Gate A 完成 ≠ B 的付费模型调用已授权。**
 
-**Gate A 完成记录（2026-10-17，基线 702d9223）**：A-01～A-04 交付完成，30/30 合成夹具断言 PASS；本机真实数据覆盖率逐项 `NOT_MEASURED`（未授权读取，分母未知）。审计结论详见 `docs/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`；A-05（Pilot 宿主建议：Codex 首选/OpenClaw 次选/WorkBuddy 暂缓）、A-06、A-07 为提案。**Gate A 审计完成与"Gate B 值得投入"是两个判断**：B 的就绪性由 §2 Gate B 准入矩阵 + Owner 决策卡裁决，当前 `GATE_B_EXECUTION_BLOCKED`（D-01～D-05 均待 Owner 裁决）。
+**Gate A 完成记录（2026-10-17，基线 702d9223）**：A-01～A-04 交付完成，30/30 合成夹具断言 PASS；本机真实数据覆盖率逐项 `NOT_MEASURED`（未授权读取，分母未知）。审计结论详见 `docs/archive/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`；A-05（Pilot 宿主建议：Codex 首选/OpenClaw 次选/WorkBuddy 暂缓）、A-06、A-07 为提案。**Gate A 审计完成与"Gate B 值得投入"是两个判断**：B 的就绪性由 §2 Gate B 准入矩阵 + Owner 决策卡裁决，当前 `GATE_B_EXECUTION_BLOCKED`（D-01～D-05 均待 Owner 裁决）。
 
 ### Gate B — 价值验证前置：A/C 对照（仅经 Owner 批准）
 
@@ -771,7 +771,7 @@ Owner review / next explicitly authorized phase:
 - `docs/archive/specs/SPEC-PD-PRR-001-principle-pain-recall-v1.1.md`：原完整架构 SPEC，**保留不覆盖，供回溯**。
 - `docs/archive/specs/SPEC-PD-PRR-001-principle-pain-recall-v1.2.md`：v1.3 的直接基线（SHA256 `4422F14F2A6CBCD20F0AC50515E92622BAB77C0ABC0C819D06988CC89CEBD465`）。
 - `docs/archive/specs/SPEC-PD-PRR-001-v1.2-reality-audit-corrections-20261017.md`：F-01～F-16 独立复核与执行校订（v1.3 §10.1 逐项定案）。
-- `docs/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`：Gate A 审计报告（A-01～A-07）。
+- `docs/archive/implementation-reports/SPEC-PD-PRR-001-v1.2-gate-a-reality-audit-20261017.md`：Gate A 审计报告（A-01～A-07）。
 - `docs/specs/SPEC-PD-PRR-001-Gate-B-experiment-plan-20261017.md`：Gate B 最小真实数据实验方案。
 - `docs/specs/SPEC-PD-PRR-001-Gate-B-owner-decision-card-20261017.md`：Gate B Owner 授权决策卡（D-01～D-05）。
 - `docs/specs/SPEC-PD-PRR-001-Gate-A-to-B-admission-matrix-20261017.md`：Gate A→B 准入矩阵。

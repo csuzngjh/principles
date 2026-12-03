@@ -20,7 +20,7 @@
 
 特别检查现有脚本预期的两份 `renders/homepage-demo-{locale}-high.mp4` 是否确实来自本轮新工程。当前 render 包装未完整表达双语输出，请给出已实际运行的双语制作命令。更新旧的 36 秒及字幕时间点测试，同时保留媒体格式/体积、双语资产、字幕、非自动播放和用户控制契约。检查最终成片，不只检查源文件或静态截图。
 
-完成后提交 `docs/implementation-reports/SPEC-PD-HOMEPAGE-VIDEO-002-acceptance.md`，附最终文件、版本/命令结果、网站实际尺寸截图、音频检查、未完成项和回滚方式。真人理解测试如果没有真实参与者，明确标记 NOT RUN，不得用 AI 自评替代，也不得声称已证实改善转化。
+完成后提交 `docs/archive/implementation-reports/SPEC-PD-HOMEPAGE-VIDEO-002-acceptance.md`，附最终文件、版本/命令结果、网站实际尺寸截图、音频检查、未完成项和回滚方式。真人理解测试如果没有真实参与者，明确标记 NOT RUN，不得用 AI 自评替代，也不得声称已证实改善转化。
 
 本次不授权合并、发布、云端上传或线上部署。先交付本地可审核成果和变更摘要；如果后续要求开 PR，按仓库 Linear/PR 规则执行。
 
