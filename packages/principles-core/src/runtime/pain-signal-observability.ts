@@ -25,7 +25,7 @@ import { boundCorrectionEvidenceText } from './pain-signal-bridge.js';
 import { sanitizeString } from './evidence-sanitizer.js';
 import { DEFAULT_PAIN_SCORE } from './pain-severity.js';
 import { applyTrajectorySchemaBase } from './trajectory-schema.js';
-import { claimFirstWriterProvenance } from './forward-evidence.js';
+import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from './forward-evidence.js';
 import { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
 
 export interface PainSignalObservabilityResult {
@@ -189,6 +189,11 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
             evidenceRowid: id,
             sourceEventIdentity: { sessionId, canonicalPainId: canonicalPainId ?? null, runtimeTaskId: runtimeTaskId ?? null },
             writeTime: timestamp,
+          });
+          invalidateSessionNoPainLabelsAfterPain(db, {
+            hostKind: data.hostKind ?? 'unknown',
+            sessionId,
+            observedAt: timestamp,
           });
         }
         return { id, warnings };

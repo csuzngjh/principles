@@ -235,33 +235,6 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
   return warnings;
 }
 
-/** Wrap the production gate without changing its decision semantics. */
-export function withPreGateOpportunity(
-  handler: (event: HostEvent) => HostEventResult | Promise<HostEventResult>,
-  options: ForwardObservationOptions,
-): (event: HostEvent) => Promise<HostEventResult> {
-  return async (event) => {
-    const capture = capturePreGateOpportunity(event, options);
-    const result = await handler(event);
-    const decisionWarnings = capture.opportunityId === null
-      ? []
-      : recordForwardGateDecision({ event, result, opportunityId: capture.opportunityId, hostKind: options.hostKind });
-    const warnings = [...capture.warnings, ...decisionWarnings];
-    if (warnings.length === 0) return result;
-    return {
-      ...result,
-      warnings: [...(result.warnings ?? []), ...warnings],
-      metadata: {
-        ...(result.metadata ?? {}),
-        forwardObservation: {
-          persisted: capture.opportunityId !== null,
-          degraded: warnings.length > 0,
-        },
-      },
-    };
-  };
-}
-
 /** Best-effort close-boundary observation for Stop/turn_complete hooks. */
 export function observeForwardTurnClose(args: {
   workspaceDir: string;
