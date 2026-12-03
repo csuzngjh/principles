@@ -113,3 +113,17 @@ Chromium 入口：在 Console package 执行 `playwright test --workers=1 --retr
 2. 对 Console 旧 update-links 追溯 installer authority 与旧部署快照，把 PRI-711 的 staged-link 回归迁到实际入口后再退役。CLI 和 Console 的 Intent bounded reader 可另查共享边界，但不要同步改两端错误表现或授权。
 3. 保持宿主 payload 独立和 host-specific envelope 检查独立；只在能证明打包自足的前提下考虑源文件生成收敛。
 4. 以 git revert 回滚，不操作安装、托管分支或工作区数据。不自动合并；发布仅走既有 Changesets 流程。
+
+## 6. Follow-up: disconnected Console UI components
+
+Baseline: `60d145f32` (includes #2883). The Console has no production imports or by-path registration for the following files under `packages/pd-console/src/ui/components`:
+
+| Files | Decision and verification |
+|---|---|
+| `language-switcher.tsx`, `theme-toggle.tsx` | Retire the old standalone controls. The live controls in `layout/app-sidebar.tsx` remain unchanged; Chromium verified language and theme switching and persistence after reload. |
+| `ui/charts.tsx` | Retire the old chart components and `tests/components/charts.test.ts`, which only imports the orphan `computeValueBuckets` helper. Existing charts, data models, and routes are unchanged. |
+| `ui/input.tsx`, `ui/markdown.tsx`, `ui/progress-bar.tsx`, `ui/select.tsx`, `ui/separator.tsx`, `ui/tooltip.tsx` | Retire the unused wrappers and renderers. Do not remove shared dependencies or equivalent live controls. The existing Markdown/progress tests are not deleted: they do not import these wrappers. |
+
+The two independent production builds emitted 3,663 and 3,645 regular files across the root build's 11 workspaces. Only the nine disconnected compiled modules and their declarations disappeared, and only `pd-console/dist/web/assets/app.css` differed among surviving files. All 3,644 other shared files, including the browser JS and Console server artifacts, were byte-identical. Tailwind scans source files independently of the JS import graph: the generated CSS dropped 67 selector/context combinations. An isolated Chromium check tested eight Console routes in English/dark and Chinese/light, finding no matching removed class in the rendered DOM. This is targeted evidence, not an exhaustive visual claim. Chromium Examiner and RuleCode suites passed 10/10 on both trees, including Freeze, Preflight, offline report, live-execution refusal and Owner break-glass. The changeset targets the installer that distributes the private Console.
+
+No public exports, dependency edges, runtime registrations, configuration, migrations, authorization, or persisted data changed. Retain the Codex background selector and Console successor (spawned by path); leave legacy update and OpenClaw modules for separate verification. Revert the cleanup commit if needed; no data recovery step is required.
