@@ -501,7 +501,7 @@ describe('Real packaged install smoke test', () => {
     const painAutomation = parsed.painAutomation as { workspaceDir?: unknown; configStatus?: unknown; automaticPainSubmission?: { enabled?: unknown } } | undefined;
     expect(path.resolve(String(painAutomation?.workspaceDir))).toBe(path.resolve(redirectedWorkspace));
     expect(painAutomation?.configStatus).toBe('read');
-    expect(painAutomation?.automaticPainSubmission?.enabled).toBe(false);
+    expect(painAutomation?.automaticPainSubmission?.enabled).toBe(true);
 
     const manifestPath = path.join(tempHomeDir, '.pd', 'install.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { workspaces?: unknown };

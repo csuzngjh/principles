@@ -34,11 +34,13 @@ import {
   recordConversationIngestionConsent,
   runSourceRevocationSweep,
   deriveConversationIngestionConsentState,
+  getOpenclawIngestionDisclosureText,
+  OPENCLAW_INGESTION_DISCLOSURE_VERSION,
   type ConversationIngestionConsentState,
 } from '@principles/host-runtime';
 import { shouldBlockOpenClawConversationReads, assertExperimentPathInsideRoot } from 'principles-disciple';
 
-export const OPENCLAW_INGESTION_DISCLOSURE_VERSION = 'oc-2026-11-29';
+export { OPENCLAW_INGESTION_DISCLOSURE_VERSION, getOpenclawIngestionDisclosureText };
 const SETUP_COMMAND = 'pd openclaw setup';
 
 export interface OpenclawSetupOptions {
@@ -68,29 +70,6 @@ export interface OpenclawSetupReport {
   warnings: string[];
   reason?: string;
   nextAction?: string;
-}
-
-export function getOpenclawIngestionDisclosureText(): string {
-  return [
-    'PD · OpenClaw 会话采集授权（' + OPENCLAW_INGESTION_DISCLOSURE_VERSION + '）',
-    '',
-    '开启后，PD 只在 OpenClaw 主动投递的 hook 事件里接收当前会话内容，',
-    '并把以下内容写入本工作区的 trajectory.db，供 Pain 诊断与原则内化使用：',
-    '  - 您本人输入的话语（user_turns）',
-    '  - 助手的可见回复（assistant_turns）',
-    '',
-    '采集受两道门约束，缺一不可（fail-closed）：',
-    '  1. 宿主配置 plugins.entries.principles-disciple.hooks.allowConversationAccess = true',
-    '  2. 本同意记录 decision=granted（pd openclaw setup --accept）',
-    '',
-    '任一门不满足时，PD 只保留会话轮次事实（不含任何正文），不写入、不读取任何对话正文。',
-    '',
-    '随时可用 `' + SETUP_COMMAND + ' --decline` 撤销；撤销会立即清退已入库正文',
-    '（trajectory 轮次、blob、治理观察、signal_confirmations 摘录与 pain 链中的宿主正文），并阻止后续采集。',
-    '',
-    '共享工作区例外：若同一 workspace 还有其他宿主（如 WorkBuddy）保持授权，',
-    '宿主不可归属的轮次/摘录表会被保留（见 sweep 报告 skipped 列表），仅清退可归属部分。',
-  ].join('\n');
 }
 
 /** Live read-side flag verdict, without ever writing the host config. */

@@ -555,6 +555,15 @@ export class SignalCollectorHost {
         const gate = evaluateStage2ConfidenceGate(llmResult, undefined, {
           priorAssistantTurnCount: stage2Context.priorAssistantTurnCount,
         });
+        if (gate.verdict === 'inbox_candidate') {
+          SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_INBOX_CANDIDATE',
+            `confidence=${String(gate.confidence)} routed to Pain Inbox (OpenClaw inline Stage-2)`);
+          this.queueUnconfirmedForBatch(pending, 'inbox_candidate', { allowKeywordless: true });
+          if (pending.occurrenceId) {
+            this.wctx.trajectory.markSignalConfirmationInboxCandidate(pending.occurrenceId);
+          }
+          return;
+        }
         if (gate.verdict === 'pending_low_confidence') {
           // Gate 3 review P1: this only records the gate verdict. "Queued" is
           // logged by the queue path itself, after the row actually lands —
@@ -885,7 +894,7 @@ export class SignalCollectorHost {
       contextSnapshot?: Stage2ConversationContext;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed'; detail: string; terminalCommitted?: boolean }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean }> {
     // B-class authorization (SPEC §9.6): batch confirmation is the same
     // automatic-submission path — no LLM call while unauthorized; the item
     // stays pending (failed ⇒ retryable) so a later authorization can still
@@ -915,6 +924,16 @@ export class SignalCollectorHost {
       ? { priorAssistantTurnCount: item.contextSnapshot.priorAssistantTurnCount }
       : undefined;
     const gate = evaluateStage2ConfidenceGate(llmResult, undefined, gateContext);
+    if (gate.verdict === 'inbox_candidate') {
+      const committed = item.id !== undefined
+        ? this.wctx.trajectory.markSignalConfirmationInboxCandidate(item.id)
+        : false;
+      return {
+        disposition: 'inbox_candidate',
+        detail: `inbox_candidate (${String(gate.confidence)}): ${gate.reason}`,
+        terminalCommitted: committed,
+      };
+    }
     if (gate.verdict === 'pending_low_confidence') {
       return { disposition: 'failed', detail: `low_confidence (${String(gate.confidence)})` };
     }

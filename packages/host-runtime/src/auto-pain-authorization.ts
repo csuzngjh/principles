@@ -21,6 +21,7 @@
  * global install cannot grant it.
  */
 
+import fs from 'node:fs';
 import { loadFeatureFlagFromConfig } from './pd-config.js';
 
 export const AUTO_PAIN_SUBMISSION_FLAG = 'automatic_pain_submission';
@@ -31,5 +32,8 @@ export const AUTO_PAIN_SUBMISSION_FLAG = 'automatic_pain_submission';
  * resolves false.
  */
 export function isAutomaticPainSubmissionAuthorized(workspaceDir: string): boolean {
-  return loadFeatureFlagFromConfig(workspaceDir, AUTO_PAIN_SUBMISSION_FLAG).enabled;
+  // Fail-closed when the workspace directory itself does not exist.
+  if (!fs.existsSync(workspaceDir)) return false;
+  const loaded = loadFeatureFlagFromConfig(workspaceDir, AUTO_PAIN_SUBMISSION_FLAG);
+  return loaded.enabled;
 }

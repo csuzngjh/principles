@@ -29,15 +29,17 @@ import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import {
   deriveConversationIngestionConsentState,
   getPdConfigPath,
+  getWorkbuddyIngestionDisclosureText,
   loadPdConfigForPlugin,
   readConversationIngestionConsent,
   recordConversationIngestionConsent,
   runSourceRevocationSweep,
+  WORKBUDDY_INGESTION_DISCLOSURE_VERSION,
   type ConversationIngestionConsentState,
 } from '@principles/host-runtime';
 import { computeEffectivePdConfig, computeFeatureFlagsFromConfig, isFeatureEnabled } from '@principles/core/runtime';
 
-export const WORKBUDDY_INGESTION_DISCLOSURE_VERSION = 'wb-2026-11-11';
+export { WORKBUDDY_INGESTION_DISCLOSURE_VERSION, getWorkbuddyIngestionDisclosureText };
 const FLAG_ID = 'workbuddy_conversation_ingestion';
 const SETUP_COMMAND = 'pd workbuddy setup';
 
@@ -63,27 +65,6 @@ export interface WorkbuddySetupReport {
   warnings: string[];
   reason?: string;
   nextAction?: string;
-}
-
-export function getWorkbuddyIngestionDisclosureText(): string {
-  return [
-    'PD · WorkBuddy 会话采集授权（' + WORKBUDDY_INGESTION_DISCLOSURE_VERSION + '）',
-    '',
-    '开启后，PD 会在每次会话结束时读取 WorkBuddy 在本机写下的会话转录',
-    '(~/.workbuddy/projects/<项目>/<会话ID>.jsonl)，并把以下内容写入本工作区的',
-    'trajectory.db（governance_observations 表），供 Pain 诊断与原则内化的数据管道使用：',
-    '  - 您本人输入的话语（仅 <user_query> 内的文本）',
-    '  - 助手的可见回复、推理记录、工具调用名称与结果状态',
-    '不会采集：宿主注入的 system-reminder 上下文（系统提示、身份文件、工具声明、',
-    '连接器状态等）。解码器只从 <user_query> 结构化边界投影 Owner 原话；',
-    '无法确认该边界时，该条记录标记为 partial 且不写入原文（fail-closed，宁缺毋滥）。',
-    '',
-    '采集受三道门约束：host.workbuddy + workbuddy_conversation_ingestion + 本同意记录',
-    '(decision=granted)。默认关闭；任一门关闭时 PD 不会打开任何转录文件（零读取）。',
-    '',
-    '随时可用 `' + SETUP_COMMAND + ' --decline` 撤销；撤销只影响后续采集，',
-    '已入库数据按既有的保留策略处理。',
-  ].join('\n');
 }
 
 /**

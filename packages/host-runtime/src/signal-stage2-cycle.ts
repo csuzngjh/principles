@@ -14,6 +14,7 @@
  * durable review result are still settled without any LLM call.
  */
 import type { SignalLlmClassifier } from './signal-classifier.js';
+import { hydrateStage2ContextForCandidate } from './stage2-context-hydrator.js';
 import {
   claimPendingCorrectionCandidates,
   recordPendingCorrectionReview,
@@ -33,6 +34,7 @@ export interface Stage2CorrectionCycleReport {
   readonly classifier: 'used' | 'unavailable' | 'disabled';
   readonly claimed: number;
   readonly admitted: number;
+  readonly inboxCandidates?: number;
   readonly resolvedNone: number;
   readonly abandoned: number;
   readonly stillPending: number;
@@ -113,6 +115,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   }
 
   let admitted = 0;
+  let inboxCandidates = 0;
   let resolvedNone = 0;
   let abandoned = 0;
   let stillPending = 0;
@@ -138,6 +141,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
 
   const tally = (outcome: PendingReviewResult): void => {
     if (outcome.disposition === 'admitted') admitted += 1;
+    else if (outcome.disposition === 'inbox_candidate') inboxCandidates += 1;
     else if (outcome.disposition === 'resolved_none') resolvedNone += 1;
     else if (outcome.disposition === 'abandoned') abandoned += 1;
     else if (outcome.disposition === 'pending') stillPending += 1;
@@ -200,7 +204,15 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
         // The remaining budget goes INTO the adapter request as well as the
         // outer race (v0.3.1 §2.2); an outer timeout does not cancel a
         // provider request that the adapter does not support cancelling.
-        const llm = await withTimeout(input.classifier(candidate.text, { timeoutMs }), timeoutMs);
+        const stage2Context = hydrateStage2ContextForCandidate({
+          workspaceDir: input.workspaceDir,
+          candidate,
+          now,
+        });
+        const llm = await withTimeout(
+          input.classifier(candidate.text, { timeoutMs, context: stage2Context }),
+          timeoutMs,
+        );
         const { claimToken } = candidate;
         if (claimToken === null) {
           // A freshly claimed candidate always carries a token; its absence
@@ -214,6 +226,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
           logicalObservationKey: candidate.logicalObservationKey,
           claimToken,
           llmResult: llm,
+          priorAssistantTurnCount: stage2Context.priorAssistantTurnCount,
           now,
         });
         if (!recorded.ok) {
@@ -264,6 +277,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     classifier: classifierState,
     claimed: claimedResult.candidates.length,
     admitted,
+    inboxCandidates,
     resolvedNone,
     abandoned,
     stillPending,
