@@ -112,14 +112,6 @@ vi.mock('../../src/hooks/message-sanitize.js', () => ({
   sanitizeForEvidence: vi.fn().mockReturnValue(''),
 }));
 
-vi.mock('../../src/core/runtime-prompt-activation-reader.js', () => ({
-  // PRI-467 review fix (P2): production code calls readActivatedPrinciples(),
-  // not readActivations(). The previous mock name mismatch silently passed
-  // because the prompt hook catch-and-continue masked the undefined method.
-  PromptActivationReader: vi.fn().mockImplementation(() => ({
-    readActivatedPrinciples: vi.fn().mockResolvedValue({ principles: [], warnings: [], source: 'runtime_v2' }),
-  })),
-}));
 
 // PRI-467 review fix (P3): partially mock intent-doc-reader so the flag-off
 // test can assert safeReadIntentDoc was never called (SPEC §5: flag off → no

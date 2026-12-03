@@ -137,8 +137,60 @@ Baseline: `64e8cc5b6` (includes #2885). This slice removes two private modules w
 | `packages/openclaw-plugin/src/core/pain.ts` | Retire the orphan keyword-based `trackPrincipleValue` implementation. No caller or export-map entry. Both the registered Pain hook and command still call `createPluginPainToPrincipleService` in `core/pain-service.ts`. Both inventory guards still reject unclassified files; only their exact legacy entry and its count are adjusted. |
 | `packages/openclaw-plugin/src/utils/retry.ts` | Retire the legacy timing, retry and adaptive-timeout helper. The only importing consumers were three colocated-in-package unit suites; retire those suites with it. No active retry call site is changed. |
 | Console `update-links.ts`, `cli-smoke.ts` | Keep. The historical Console caller was replaced when the old updater was retired (`4bb835813`), and the current Console uses the bootstrap executor. The old tests still encode PRI-711 invariants. Prove candidate-manifest linking and CLI startup with the current executor on an isolated N−1 → N fixture before retiring that coverage. |
-| `runtime-prompt-activation-reader.ts` | Keep. No cleanup of the Prompt receipt/evidence path or its integration assertions in this slice. Trace that path end to end before migrating or retiring its dedicated tests. |
+| `runtime-prompt-activation-reader.ts` | Keep **in that slice only**. Section 8 completes the required end-to-end prompt-path trace and retires the module after migrating its executable evidence to the shared host-runtime reader. |
 
 No references by path were found for the two deleted modules in hook registration, plugin manifests, build inputs, npm exports or installer scripts. Independent workspace builds passed before and after. The common 316 core architecture tests and 35 OpenClaw tests passed on each tree in an isolated HOME: inventory and public API, Pain entry and factory, hook registration, shared runtime parity, and RuleHost/legacy compatibility. These are targeted suites, not all workspace tests.
 
 Clean OpenClaw production build, declaration emission, satellite and package guards passed on both trees. The two npm tarballs had 243 and 241 regular files: all 241 retained files were byte-identical, including every runtime JavaScript entry, the manifest, worker, satellites and Skills. Only the two unexported `.d.ts` files disappeared. In a separate consumer fixture, the tarballs were extracted, connected only to their declared runtime dependencies from the lockfile install, and imported through the manifest and every public export; neither required a separately installed host-runtime and the two deep paths remained unexported. A separate registry-backed clean consumer install was blocked by DNS/cache availability; no real OpenClaw Gateway or production upgrade was started. GitHub CI remains separate. Revert the cleanup commit to restore the exact files and inventory; no migration or state repair.
+
+## 8. Follow-up: shared prompt activation authority and reachability audit
+
+Baseline: `3c9b30162` (includes #2886). This slice performs the end-to-end trace that section 7 explicitly deferred. It does not continue the broad barrel deletion experiment: the architecture-regression suite proved those barrels are intentional internal compatibility/contract surfaces, so they were restored and are classified as retained.
+
+### Evidence method
+
+The scratch scanner in `.tmp/architecture-audit/scan-architecture.mjs` enumerates git-tracked production sources, literal TypeScript import edges, package `main`/`exports`/`bin` entries and explicit dynamic entries. It is not a deletion proof by itself. Statically weak files were cross-checked against process spawning, URL-constructed module paths, OpenClaw/Codex/WorkBuddy registration, installer/update execution, Console process entry, package manifests, and architecture-regression contracts.
+
+After adding the real Console production entry (`pd-console/src/server.ts`) and removing only the retired plugin-local reader, the scan reports 13 packages, 1,148 production source files, 4,146 literal production edges, 57 entries, 1,119 reachable files, 29 unreachable candidates, and 12 multi-node source SCCs. Before this follow-up the comparable scan had 1,149 files, 56 entries, 1,118 reachable files and 31 unreachable candidates; the entry correction and the single deletion are intentionally not conflated as one dependency-improvement claim.
+
+### A/B/C/D ledger delta
+
+| Class | Item | Evidence and decision |
+|---|---|---|
+| A | `packages/openclaw-plugin/src/core/runtime-prompt-activation-reader.ts` | **Retired.** It had zero production importers and zero package/manifest/bin/build entry evidence. `hooks/prompt.ts` states that PRI-1137 retired the plugin-local activation reader and that the shared runtime is the only ordinary Runtime principle authority, with no local fallback. The live path is `openclaw-plugin/src/index.ts` → `createOpenClawHostRuntime` → `host-runtime/src/active-principle-prompt.ts` → `handleBeforePromptBuild(..., activePrinciplePrompt)`. The deleted file was therefore a second, disconnected activation-reading implementation, not a low-frequency production path. |
+| B | Prompt activation tests | **Merged onto the authoritative implementation rather than deleted.** The integration and triple-proof tests now call `readPromptActivationCandidates` from `@principles/host-runtime`; stale mocks of the removed module were removed. Owner/system-policy authority, deactivation, validation-state exclusion, malformed config warnings, restart persistence, real SQLite activation rows, real JSONL injection evidence, budget and rotation assertions remain executable. |
+| C | `packages/codex-adapter/src/background-selection.ts` | **Retained.** Statically unreachable but dynamically spawned: `ingestion/adaptive-append-state.ts` resolves `../background-selection.js` with `import.meta.url` and spawns it detached with `windowsHide`. This is a real child-process entry. |
+| C | `packages/pd-console/src/server.ts` | **Retained.** It is the packaged Console entry (`dist/server.js`) and explicitly starts the server; the scan now seeds it as a production entry. |
+| C | Core store/internalization/correction/writer barrel modules | **Retained.** They looked like shallow unreferenced barrels in the first scan, but `architecture-regression.test.ts` contains explicit contract tests pinning their presence and export boundaries. They are intentional internal compatibility/module-boundary surfaces, not safe deletions. The experimental deletion was reverted before commit. |
+| C/D | Console `update-links.ts` and `cli-smoke.ts` | **Retained pending proof.** They remain outside the current production Console path, but their tests encode PRI-711 update invariants. They must be migrated or disproved against the current bootstrap executor with an isolated N−1 → N fixture before retirement. |
+| C | Installer/update bootstrap chain | **Retained.** `bootstrap-entry.ts`, `bootstrap-executor.ts` and `bootstrap-protocol.ts` are part of the installer/update execution boundary. Static graph reachability does not model release payload invocation or update-chain execution; ERR-137/ERR-197 make this a safety-critical boundary. |
+| D | `create-principles-disciple` skill catalog/parity, channel promotion, data compatibility, release metadata publisher, rollback policy, update history | **Needs further validation.** Current incoming edges are test-only or within a statically disconnected update subgraph. Release tooling, update fixtures, payload layout and external invocation must be traced before any deletion. |
+| D | `openclaw-plugin/src/core/bootstrap-rules.ts`, `hooks/prompt-presence-measure.mts`, Core `router-context-reconstruction.ts` | **Needs further validation.** They have no demonstrated production caller in this scan, but bootstrap, measurement/evidence and post-restart router verification paths can be registration- or consumer-mediated. No deletion was attempted. |
+
+### Protected-core assessment
+
+No production activation logic, approval semantics, evidence writing, RuleCode path, preregistration/freeze/scorer chain, ownership check, installer/write boundary, host registration, MCP/Skills contract, Service Host, Worker, or workspace isolation mechanism was removed. The only production source deletion is the disconnected duplicate reader. Runtime activation behavior continues to use the shared host-runtime implementation with `includeAuthority: true`; the tests still prove owner approval identity, system-policy fallback, deactivation rollback, validation gating and restart persistence.
+
+### Verification in this slice
+
+| Check | Result | Scope |
+|---|---|---|
+| `npm run typecheck --workspace @principles/core` | PASS | Core compile-time contract after the audit edits |
+| `npm run build --workspace @principles/core` | PASS | Clean Core dist and dist hygiene |
+| `npm run build --workspace @principles/host-runtime` | PASS | Shared runtime TypeScript build |
+| `npm run build --workspace principles-disciple` | PASS | OpenClaw TypeScript build and dist hygiene; confirms the deleted module is not required for compile |
+| `npm run build:production --workspace principles-disciple` | PASS | Production esbuild bundle, satellite purity, dependency budget, manifest/templates/skills artifact verification |
+| OpenClaw `host-runtime-registration` + shared-host-runtime parity steps | PASS — 16/16 | Production hook registration and shared-runtime parity seam after removing the plugin-local reader |
+| OpenClaw `runtime-prompt-activation.test.ts` + `runtime-prompt-triple-proof.test.ts` | PASS — 87/87 | Shared activation candidate authority, validation/deactivation/restart persistence, real SQLite/event-log triple proof, prompt injection, adaptive path, budget/rotation/evidence behavior |
+| OpenClaw `prompt-intent-injection`, `prompt-golden`, `core-principles-injection`, `core-anti-growth` | PASS — 26/26 | Stale-mock removal, prompt integration fixtures, and plugin-core inventory guard |
+| Core `pitask-metadata.test.ts` | PASS as part of the targeted Core run | PI task metadata persistence/hydration; internalization barrel restored after regression evidence |
+| Core `architecture-regression.test.ts` | PASS — 316/316 | Plugin-core inventory count, retained barrel contracts, architecture guards and historical layout expectations |
+| `npx eslint src/runtime/__tests__/architecture-regression.test.ts` in Core | PASS — 0 findings | The edited architecture-guard file itself |
+| `npm run lint --workspace principles-disciple` | PASS — 0 errors, 5 pre-existing warnings | OpenClaw production-source lint after deleting the module |
+| `npm run lint --workspace @principles/core` | FAIL — pre-existing unrelated lint debt | The package-wide Core lint currently reports 24 errors/75 warnings in files outside this diff; the edited Core file is clean. This is recorded honestly and not represented as a green full-package lint. |
+
+Not run: full `verify:merge`, full workspace test matrix, real OpenClaw/Codex/WorkBuddy host processes, production install, online update, external-model paths, or browser E2E. Those are not claimed. Local Node in this environment may differ from CI; CI remains an independent signal.
+
+### Rollback
+
+Revert this follow-up commit. No schema, configuration, persisted-state, release-manifest, public-package-export, host-registration or dependency-edge migration is required. The retired reader can be restored byte-for-byte from git if review disproves the evidence; the migrated tests should still be preferred because they exercise the live shared authority.
