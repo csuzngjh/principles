@@ -34,7 +34,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createShadowFixture, disposeShadowFixtures, trackTempDir } from './helpers/shadow-release-fixture.js';
-import { pinHomeTo, type HomePin } from './helpers/home-sandbox.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 import { readTransactionJournal } from '../src/update/transaction-journal.js';
 import { mergeIntoInstallJson } from '../src/update/install-layout.js';
 import { createReleaseAssetManifest } from '../src/update/release-asset-manifest.js';
@@ -110,13 +110,13 @@ function fakeInstallResult(workspaceDir: string, overrides: Partial<InstallResul
  * An absent OpenClaw declaration resolves only through authorities that
  * PROVE an existing OpenClaw relationship — for these fixtures the
  * installer's own registry record (`install.json` `workspaces`) plus a
- * materialized PD identity marker. pinHomeTo also keeps the declaration,
+ * materialized PD identity marker. pinInstallerSandboxTo also keeps the declaration,
  * secondary-declaration, env and default-dir reads deterministic: a real
  * `~/.openclaw` or `~/clawd` on the dev box must never leak into the verdict.
  */
 function adoptCallerAsOpenClawWorkspace(fixture: { pdHome: string }, workspaceDir = fixture.pdHome): void {
   activeHomePin?.restore();
-  activeHomePin = pinHomeTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
+  activeHomePin = pinInstallerSandboxTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
   fs.mkdirSync(workspaceDir, { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, 'config.yaml'), '# fixture PD workspace identity marker\n');
   registerManifestWorkspaces(fixture, [workspaceDir]);
@@ -350,7 +350,7 @@ describe('ReleaseManager.apply — orchestration through installer + journal (PR
     });
     const manager = new ReleaseManager({ pdHome: fixture.pdHome, metadataBaseUrl: fixture.repository.baseUrl });
 
-    const homePin = pinHomeTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
+    const homePin = pinInstallerSandboxTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
     try {
       const declaredWorkspace = path.join(homePin.home, 'declared-workspace');
       const openclawDir = path.join(homePin.home, '.openclaw');
@@ -640,7 +640,7 @@ describe('fail-closed update workspace resolution', () => {
   function pinEmptyHome(): string {
     activeHomePin?.restore();
     const home = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-')));
-    activeHomePin = pinHomeTo(home);
+    activeHomePin = pinInstallerSandboxTo(home);
     return home;
   }
 

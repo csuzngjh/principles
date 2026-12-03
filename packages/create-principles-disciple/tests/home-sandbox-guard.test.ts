@@ -16,7 +16,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   assertRealHomeStateUnchanged,
+  INSTALLER_SANDBOX_ENV_KEYS,
   pinHomeTo,
+  pinInstallerSandboxTo,
   snapshotRealHomeState,
   type HomePin,
 } from './helpers/home-sandbox.js';
@@ -102,6 +104,37 @@ describe('real-home write sentinel', () => {
     const before = snapshotRealHomeState();
     fs.mkdirSync(path.join(watchedHome, '.workbuddy', 'sneaky-fixture'), { recursive: true });
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/\.workbuddy/);
+  });
+
+  it('pinInstallerSandboxTo removes ambient workspace/host overrides while pinned and restores their raw values', () => {
+    const outer = new Map<string, string | undefined>();
+    const absentKey = 'PD_EXPERIMENT_ROOT';
+    let pin: HomePin | undefined;
+    try {
+      for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
+        outer.set(key, process.env[key]);
+        if (key === absentKey) delete process.env[key];
+        else process.env[key] = path.join(watchedHome, `ambient-${key}`);
+      }
+
+      pin = pinInstallerSandboxTo(watchedHome);
+      for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
+        expect(process.env[key], `${key} must not leak into the sandbox`).toBeUndefined();
+      }
+
+      pin.restore();
+      pin = undefined;
+      for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
+        if (key === absentKey) expect(process.env[key]).toBeUndefined();
+        else expect(process.env[key]).toBe(path.join(watchedHome, `ambient-${key}`));
+      }
+    } finally {
+      pin?.restore();
+      for (const [key, value] of outer) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('fails on a write under an ambient WORKBUDDY_CONFIG_DIR outside every home', () => {
