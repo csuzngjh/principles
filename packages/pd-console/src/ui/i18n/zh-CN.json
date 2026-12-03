@@ -3437,7 +3437,9 @@
       "focusActionOpenInbox": "前往收件箱",
       "focusActionOpenStatus": "查看采集状态",
       "stateEnabled": "已开启",
-      "stateDisabled": "已暂停"
+      "stateDisabled": "已暂停",
+      "flowDegraded": "流转状态未知",
+      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}"
     }
   },
   "components": {

@@ -53,6 +53,9 @@ export interface IngestionFlowCounts {
 export interface IngestionFlowStatusView {
   readonly generatedAt: string;
   readonly trajectoryDbPresent: boolean;
+  readonly trajectoryDbReadable: boolean;
+  readonly degraded: boolean;
+  readonly degradationReason?: string;
   readonly hasConfirmableCandidates: boolean;
   readonly counts: IngestionFlowCounts;
   readonly perception: PainPerceptionView;
@@ -84,8 +87,13 @@ export function computeIngestionFlowStatus(
   const generatedAt = now.toISOString();
   const sinceIso = new Date(now.getTime() - WINDOW_DAYS * MS_PER_DAY).toISOString();
   const perception = buildPainPerceptionView(workspaceDir);
-  const inboxListing = listPainInboxItems({ workspaceDir, now });
-  const activeInboxCount = inboxListing.items.length;
+  let activeInboxCount = 0;
+  let inboxReadError: string | undefined;
+  try {
+    activeInboxCount = listPainInboxItems({ workspaceDir, now }).items.length;
+  } catch (error) {
+    inboxReadError = `pain_inbox_unreadable:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`;
+  }
 
   let openclawTurns = 0;
   let codexTurns = 0;
@@ -95,6 +103,8 @@ export function computeIngestionFlowStatus(
   let acknowledgedLast7d = 0;
   let sourceRevokedLast7d = 0;
   let painEventsLast7d = 0;
+  let trajectoryDbReadable = false;
+  let degradationReason: string | undefined = inboxReadError;
 
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const trajectoryDbPresent = fs.existsSync(dbPath);
@@ -103,6 +113,7 @@ export function computeIngestionFlowStatus(
     let db: Database.Database | null = null;
     try {
       db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      trajectoryDbReadable = true;
 
       // OpenClaw user turns: ONLY count `user_turns` (never `governance_observations`)
       if (tableExists(db, 'user_turns')) {
@@ -210,8 +221,9 @@ export function computeIngestionFlowStatus(
           [sinceIso],
         );
       }
-    } catch {
-      // Degrade gracefully to zero counts if DB is unreadable; never fabricate healthy state.
+    } catch (error) {
+      trajectoryDbReadable = false;
+      degradationReason = `trajectory_db_unreadable:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`;
     } finally {
       if (db !== null) {
         try {
@@ -226,6 +238,9 @@ export function computeIngestionFlowStatus(
   return {
     generatedAt,
     trajectoryDbPresent,
+    trajectoryDbReadable: trajectoryDbPresent ? trajectoryDbReadable : false,
+    degraded: degradationReason !== undefined,
+    ...(degradationReason !== undefined ? { degradationReason } : {}),
     hasConfirmableCandidates: activeInboxCount > 0,
     counts: {
       windowDays: WINDOW_DAYS,

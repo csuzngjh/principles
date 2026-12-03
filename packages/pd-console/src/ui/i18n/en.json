@@ -3437,7 +3437,9 @@
       "focusActionOpenInbox": "Open Pain Inbox",
       "focusActionOpenStatus": "View Ingestion Status",
       "stateEnabled": "Enabled",
-      "stateDisabled": "Disabled"
+      "stateDisabled": "Disabled",
+      "flowDegraded": "flow state unknown",
+      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}"
     }
   },
   "components": {

@@ -2315,6 +2315,8 @@ export interface PainPerceptionHostData {
   readonly consentState: string;
   readonly consentDisclosureVersion: string | null;
   readonly consentDecidedAt: string | null;
+  readonly currentDisclosureVersion: string;
+  readonly currentDisclosureText: string;
   readonly liveKeywordEnabled?: boolean;
 }
 
@@ -2355,6 +2357,9 @@ export interface IngestionFlowCountsData {
 export interface IngestionFlowStatusData {
   readonly generatedAt: string;
   readonly trajectoryDbPresent: boolean;
+  readonly trajectoryDbReadable: boolean;
+  readonly degraded: boolean;
+  readonly degradationReason?: string;
   readonly hasConfirmableCandidates: boolean;
   readonly counts: IngestionFlowCountsData;
   readonly perception: PainPerceptionData;
@@ -2405,6 +2410,7 @@ function parsePainPerceptionHost(raw: unknown): PainPerceptionHostData | null {
   const disclosureVersion = typeof raw.consentDisclosureVersion === 'string' ? raw.consentDisclosureVersion : null;
   const decidedAt = typeof raw.consentDecidedAt === 'string' ? raw.consentDecidedAt : null;
   const liveKeywordEnabled = typeof raw.liveKeywordEnabled === 'boolean' ? raw.liveKeywordEnabled : undefined;
+  if (typeof raw.currentDisclosureVersion !== 'string' || typeof raw.currentDisclosureText !== 'string') return null;
   return {
     host: raw.host,
     hostEnabled: raw.hostEnabled,
@@ -2413,6 +2419,8 @@ function parsePainPerceptionHost(raw: unknown): PainPerceptionHostData | null {
     consentState: raw.consentState,
     consentDisclosureVersion: disclosureVersion,
     consentDecidedAt: decidedAt,
+    currentDisclosureVersion: raw.currentDisclosureVersion,
+    currentDisclosureText: raw.currentDisclosureText,
     ...(liveKeywordEnabled !== undefined ? { liveKeywordEnabled } : {}),
   };
 }
@@ -2455,6 +2463,9 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
   if (
     typeof raw.generatedAt !== 'string' ||
     typeof raw.trajectoryDbPresent !== 'boolean' ||
+    typeof raw.trajectoryDbReadable !== 'boolean' ||
+    typeof raw.degraded !== 'boolean' ||
+    (raw.degradationReason !== undefined && typeof raw.degradationReason !== 'string') ||
     typeof raw.hasConfirmableCandidates !== 'boolean'
   ) {
     return null;
@@ -2482,6 +2493,9 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
   return {
     generatedAt: raw.generatedAt,
     trajectoryDbPresent: raw.trajectoryDbPresent,
+    trajectoryDbReadable: raw.trajectoryDbReadable,
+    degraded: raw.degraded,
+    ...(typeof raw.degradationReason === 'string' ? { degradationReason: raw.degradationReason } : {}),
     hasConfirmableCandidates: raw.hasConfirmableCandidates,
     counts: {
       windowDays: c.windowDays,

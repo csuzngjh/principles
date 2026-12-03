@@ -348,10 +348,11 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
                 {/* Inline Disclosure Confirmation (W1: explicit Owner approval) */}
                 {disclosureHost === hostKey && (
                   <div className="p-3 bg-surface border border-line rounded-[var(--radius-sm)] space-y-2 text-xs">
-                    <p className="text-ink leading-relaxed">
-                      {t('pages.painPerception.disclosureBody', {
-                        host: t(`pages.painInbox.hosts.${hostKey}`),
-                      })}
+                    <p className="text-ink leading-relaxed whitespace-pre-line">
+                      {host.currentDisclosureText}
+                    </p>
+                    <p className="text-ink-3 font-mono">
+                      {host.currentDisclosureVersion}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
@@ -425,14 +426,23 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
               </span>
             </div>
             <span className="text-xs text-ink-3">
-              {data.hasConfirmableCandidates
-                ? t('pages.painPerception.flowActiveCount', { count: counts.activeInboxCount })
-                : t('pages.painInbox.emptyTitle')}
+              {data.degraded
+                ? t('pages.painPerception.flowDegraded')
+                : data.hasConfirmableCandidates
+                  ? t('pages.painPerception.flowActiveCount', { count: counts.activeInboxCount })
+                  : t('pages.painInbox.emptyTitle')}
             </span>
           </button>
 
           {flowExpanded && (
             <div className="px-4 pb-4 space-y-3 border-t border-line pt-3">
+              {data.degraded && (
+                <div className="p-3 border border-amber/40 bg-amber/5 rounded-[var(--radius-sm)] text-xs text-amber leading-relaxed">
+                  {t('pages.painPerception.flowDegradedBody', {
+                    reason: data.degradationReason ?? 'unknown',
+                  })}
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.totalUserTurns')}</div>

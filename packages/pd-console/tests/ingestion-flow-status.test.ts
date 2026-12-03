@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureTrajectorySchema } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { computeIngestionFlowStatus } from '../src/server/routes/ingestion-flow-status.js';
 
@@ -42,7 +42,7 @@ describe('computeIngestionFlowStatus (R3)', () => {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     const db = new Database(dbPath);
     try {
-      ensureTrajectorySchema(db);
+      applyTrajectorySchemaBase(db);
       db.exec(`
         CREATE TABLE IF NOT EXISTS governance_observations (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -117,5 +117,19 @@ describe('computeIngestionFlowStatus (R3)', () => {
     expect(result.counts.totalUserTurns).toBe(5);
     expect(result.counts.approvedLast7d).toBe(1);
     expect(result.counts.acknowledgedLast7d).toBe(1);
+    expect(result.trajectoryDbReadable).toBe(true);
+  });
+
+  it('reports unreadable trajectory.db as degraded instead of a healthy zero-count state', () => {
+    const workspaceDir = createWorkspace();
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.writeFileSync(dbPath, 'not a sqlite database');
+
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.trajectoryDbPresent).toBe(true);
+    expect(result.trajectoryDbReadable).toBe(false);
+    expect(result.degraded).toBe(true);
+    expect(result.degradationReason).toContain('trajectory_db_unreadable');
   });
 });

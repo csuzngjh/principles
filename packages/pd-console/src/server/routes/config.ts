@@ -31,6 +31,7 @@ import {
 import {
   CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST,
   deriveConversationIngestionConsentState,
+  getConversationIngestionDisclosureText,
   loadFeatureFlagFromConfig,
   readConversationIngestionConsent,
   recordConversationIngestionConsent,
@@ -151,6 +152,8 @@ export interface PainPerceptionHostView {
   readonly consentState: string;
   readonly consentDisclosureVersion: string | null;
   readonly consentDecidedAt: string | null;
+  readonly currentDisclosureVersion: string;
+  readonly currentDisclosureText: string;
   readonly liveKeywordEnabled?: boolean;
 }
 
@@ -199,6 +202,8 @@ export function buildPainPerceptionView(dir: string): PainPerceptionView {
       consentState,
       consentDisclosureVersion: record?.disclosureVersion ?? null,
       consentDecidedAt: record?.decidedAt ?? null,
+      currentDisclosureVersion: CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[hostKind],
+      currentDisclosureText: getConversationIngestionDisclosureText(hostKind),
       ...(hostKind === 'workbuddy'
         ? { liveKeywordEnabled: flagEnabled('workbuddy_live_keyword_pain') }
         : {}),
