@@ -189,6 +189,24 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
 
 
 
+
+  it('prior same-session evidence prevents a later first-writer claim from masquerading as inception coverage', () => {
+    const database = db();
+    database.prepare("INSERT INTO sessions(session_id,started_at,updated_at) VALUES('s1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')").run();
+    const prior = database.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,host_kind) VALUES('s1','write_file','success','{}','2026-01-01T00:00:00Z','codex')").run();
+    const later = database.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,host_kind) VALUES('s1','write_file','success','{}','2026-01-01T00:01:00Z','codex')").run();
+    expect(claimFirstWriterProvenance(database, {
+      hostKind: 'codex', sessionId: 's1', writerKind: 'verified_outcome_ingestion', evidenceTable: 'tool_calls', evidenceRowid: Number(later.lastInsertRowid), inceptionStatus: 'OBSERVED_FROM_INCEPTION', writeTime: '2026-01-01T00:01:00.000Z',
+    })).toBe('claimed');
+    const provenance = database.prepare('SELECT * FROM evidence_write_provenance').get() as Record<string, unknown>;
+    expect(provenance).toMatchObject({
+      first_evidence_rowid: Number(later.lastInsertRowid),
+      inception_status: 'NOT_FROM_INCEPTION',
+    });
+    expect(Number(provenance.first_evidence_rowid)).not.toBe(Number(prior.lastInsertRowid));
+    database.close();
+  });
+
   it('two SQLite writers racing for first-writer provenance serialize to exactly one durable claim', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-race-'));
     try {

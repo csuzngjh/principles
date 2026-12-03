@@ -152,6 +152,24 @@ export function claimFirstWriterProvenance(db: Database, input: FirstWriterProve
   if (input.sessionId === 'cli' || input.sessionId === 'openclaw:session-unavailable') return 'unclaimable';
   const writeTime = input.writeTime ?? new Date().toISOString();
   const sourceIdentity = input.sourceEventIdentity === undefined ? null : canonicalJson(input.sourceEventIdentity);
+  const evidenceRowid = Number(input.evidenceRowid);
+  const evidenceSessionColumns: Record<string, { sessionColumn: string; hostColumn?: string }> = {
+    observation_opportunities: { sessionColumn: 'host_session_id', hostColumn: 'host_kind' },
+    tool_calls: { sessionColumn: 'session_id', hostColumn: 'host_kind' },
+    environment_snapshots: { sessionColumn: 'session_id', hostColumn: 'host_kind' },
+    pain_events: { sessionColumn: 'session_id', hostColumn: 'host_kind' },
+    user_turns: { sessionColumn: 'session_id' },
+    assistant_turns: { sessionColumn: 'session_id' },
+  };
+  const evidenceShape = evidenceSessionColumns[input.evidenceTable];
+  let priorEvidenceExists = false;
+  if (evidenceShape !== undefined && Number.isFinite(evidenceRowid)) {
+    const hostPredicate = evidenceShape.hostColumn === undefined ? '' : ` AND (${evidenceShape.hostColumn} = ? OR ${evidenceShape.hostColumn} IS NULL)`;
+    const params: unknown[] = [input.sessionId, evidenceRowid];
+    if (evidenceShape.hostColumn !== undefined) params.push(input.hostKind);
+    priorEvidenceExists = db.prepare(`SELECT 1 AS present FROM ${input.evidenceTable} WHERE ${evidenceShape.sessionColumn} = ? AND rowid < ?${hostPredicate} LIMIT 1`).get(...params) !== undefined;
+  }
+  const inceptionStatus = priorEvidenceExists ? 'NOT_FROM_INCEPTION' : input.inceptionStatus ?? 'UNKNOWN';
   const digest = forwardDigest({
     domain: 'pd-first-writer-provenance-v1',
     hostKind: input.hostKind,
@@ -173,7 +191,7 @@ export function claimFirstWriterProvenance(db: Database, input: FirstWriterProve
     input.evidenceTable,
     Number(input.evidenceRowid),
     sourceIdentity,
-    input.inceptionStatus ?? 'UNKNOWN',
+    inceptionStatus,
     writeTime,
     input.identityCompleteness ?? 'unknown',
     input.identityReason ?? null,

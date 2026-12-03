@@ -726,6 +726,36 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
   });
 
 
+
+  it('evidence written before authorization causes later provenance to be NOT_FROM_INCEPTION rather than false inception coverage', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const markerBytes = fs.readFileSync(marker, 'utf8');
+    fs.rmSync(marker);
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    await runtime.dispatch({
+      kind: 'after_tool_call',
+      context: { workspaceDir, sessionId: 'session-resumed', turnId: 'turn-before-auth', toolCallId: 'call-before-auth', toolName: 'write_file', toolInput: { file_path: 'before.txt' }, toolOutput: { result: { exitCode: 0 } } },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:post_tool_use',
+    });
+    fs.writeFileSync(marker, markerBytes);
+    const statuses = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-resumed',
+      hostKind: 'codex',
+      outcomes: [{ toolUseId: 'call-after-auth', toolName: 'write_file', exitCode: 0, hostTurnId: 'turn-after-auth' }],
+    });
+    expect(statuses[0]?.status).toBe('inserted');
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const provenance = db.prepare('SELECT * FROM evidence_write_provenance WHERE session_id = ?').get('session-resumed') as Record<string, unknown>;
+      expect(provenance).toMatchObject({ first_writer_kind: 'verified_outcome_ingestion', inception_status: 'NOT_FROM_INCEPTION' });
+    } finally {
+      db.close();
+    }
+  });
+
   it('copied, wrong-workspace, expired, or junctioned authorization fails closed', () => {
     const authorized = workspaceWithTrajectory();
     const copied = workspaceWithTrajectory();
