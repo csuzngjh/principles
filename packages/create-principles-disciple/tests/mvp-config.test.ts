@@ -31,6 +31,21 @@ import {
   isValidHttpBaseUrl,
 } from '../src/mvp-config.js';
 
+/**
+ * Source-scanning installer contract tests exercise the public installer
+ * module boundary. After the installer modular split that boundary is the
+ * orchestration entry plus its private installer/ modules, so scan them as
+ * one implementation surface rather than coupling every assertion to one
+ * physical file.
+ */
+function readInstallerSource(): string {
+  const installerDir = path.resolve(__dirname, '..', 'src', 'installer');
+  const moduleFiles = fs.readdirSync(installerDir).filter((name) => name.endsWith('.ts')).sort();
+  const parts = moduleFiles.map((name) => fs.readFileSync(path.join(installerDir, name), 'utf-8'));
+  parts.push(fs.readFileSync(path.resolve(__dirname, '..', 'src', 'installer.ts'), 'utf-8'));
+  return parts.join('\n');
+}
+
 describe('round-5 S3: isValidHttpBaseUrl — real URL parsing, not a prefix regex', () => {
   it('accepts well-formed http(s) endpoints with a hostname', () => {
     expect(isValidHttpBaseUrl('https://llm.example.com/v1')).toBe(true);
@@ -704,8 +719,7 @@ describe('Installer has no @principles/core runtime dependency (P1 fix)', () => 
 
 describe('CLI verification requires localOk first (P1 fix)', () => {
   it('installer.ts checks localOk before globalOk', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const localOkCheck = content.indexOf('!cliVerify.localOk');
     const globalOkCheck = content.indexOf('cliVerify.globalOk');
     expect(localOkCheck).toBeGreaterThan(0);
@@ -714,8 +728,7 @@ describe('CLI verification requires localOk first (P1 fix)', () => {
   });
 
   it('localOk failure throws, does not fall through to globalOk', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('if (!cliVerify.localOk)');
     expect(content).toContain('local shim is not executable');
   });
@@ -923,15 +936,13 @@ describe('Structured failure reason reflects actual failure (P2 fix)', () => {
 
 describe('Story A verification uses a parameterized subprocess, not shell (P1-1 fix)', () => {
   it('installer.ts uses process.execPath for story-a verification', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('process.execPath');
     expect(content).toContain("'demo', 'story-a', '--json'");
   });
 
   it('installer.ts runs story-a WITHOUT --workspace (demo isolation, P0-1 fix)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const startMarker = "updateProgress(spinner, stepIndex, 'Verifying demo...'";
     const storyASection = content.substring(content.indexOf(startMarker), content.indexOf('verification.storyA'));
     // The install target already holds PD state at verification time; the
@@ -941,8 +952,7 @@ describe('Story A verification uses a parameterized subprocess, not shell (P1-1 
   });
 
   it('installer.ts does not use shell:cmd for story-a', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const startMarker = "updateProgress(spinner, stepIndex, 'Verifying demo...'";
     const storyASection = content.substring(content.indexOf(startMarker), content.indexOf('verification.storyA'));
     expect(storyASection).not.toContain("shell: 'cmd'");
@@ -954,8 +964,7 @@ describe('Story A verification uses a parameterized subprocess, not shell (P1-1 
   });
 
   it('CLI verification uses process.execPath for localOk', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const verifySection = content.substring(content.indexOf('verifyPdCliShim'), content.indexOf('interface CopyOptions'));
     expect(verifySection).toContain('process.execPath');
     expect(verifySection).toContain('installedEntry');
@@ -964,22 +973,19 @@ describe('Story A verification uses a parameterized subprocess, not shell (P1-1 
 
 describe('Rollback failure is not swallowed (P1-4 fix)', () => {
   it('restoreBackup returns { restored: true } on success', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('restored: true');
     expect(content).toContain('restored: false');
   });
 
   it('install catch block distinguishes rollback success vs failure', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('install_failed_rollback_failed');
     expect(content).toContain('restoreResult.restored');
   });
 
   it('rollback failure reason includes manual resolution path', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const installer = fs.readFileSync(installerPath, 'utf-8');
+    const installer = readInstallerSource();
     // EP-11: the message moved to the i18n table (rollback_failed key); the
     // installer references the key. Assert both the reference and the message.
     expect(installer).toContain("t('rollback_failed')");
@@ -991,8 +997,7 @@ describe('Rollback failure is not swallowed (P1-4 fix)', () => {
 
 describe('Install timeout is configurable (P2-1 fix)', () => {
   it('default timeout is 300 seconds (5 minutes)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The default lives in resolveInstallTimeoutMs()'s fallback returns since
     // the review-2026-09-17 hardening moved the inline parseInt there (the
     // malformed-env value now falls back loud instead of becoming NaN).
@@ -1000,8 +1005,7 @@ describe('Install timeout is configurable (P2-1 fix)', () => {
   });
 
   it('timeout reads from PD_INSTALL_TIMEOUT_MS env var', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('PD_INSTALL_TIMEOUT_MS');
   });
 });
@@ -1028,15 +1032,13 @@ describe('Bundle hook activation contract (P2-2 fix)', () => {
 
 describe('Plugin manifest activation contract verified at install time (P2-3 fix)', () => {
   it('checkBuiltPlugin validates onCapabilities includes hook', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('onCapabilities');
     expect(content).toContain("includes('hook')");
   });
 
   it('checkBuiltPlugin validates openclaw.setupEntry', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('setupEntry');
     expect(content).toContain("'./dist/bundle.js'");
   });
@@ -1073,32 +1075,27 @@ describe('Console delivery in npm tarball (F.1)', () => {
 
 describe('Console install into stable location (F.3)', () => {
   it('installer.ts has installConsole function', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('function installConsole');
   });
 
   it('installer.ts has installConsoleDependencies function', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('function installConsoleDependencies');
   });
 
   it('installer.ts has verifyConsole function', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('async function verifyConsole');
   });
 
   it('console is installed to getInstalledConsoleDir', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('getInstalledConsoleDir()');
   });
 
   it('console install failure triggers rollback', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const consoleInstallSection = content.substring(content.indexOf('installConsole'));
     expect(consoleInstallSection).toContain('throw new Error');
   });
@@ -1185,16 +1182,14 @@ describe('Hook activation contract preserved after merge (F.8)', () => {
 
 describe('Atomic install: console/story-a fail triggers rollback', () => {
   it('installer.ts throws on console verify failure (not not_deliverable)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const consoleVerifySection = content.substring(content.indexOf('verifyConsole'));
     expect(consoleVerifySection).toContain('throw new Error');
     expect(consoleVerifySection).not.toContain('not_deliverable');
   });
 
   it('installer.ts throws on story-a failure (not skipped)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // Boundary must use the call site ('await runHostInstallers('), not the
     // function declaration. indexOf('runHostInstallers') matches the function
     // declaration which appears BEFORE 'story-a' in the file, so substring
@@ -1209,16 +1204,14 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
   });
 
   it('runHostInstallers runs after all verification', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const storyALastIndex = content.lastIndexOf("verification.storyA = 'passed'");
     const hostInstallersIndex = content.indexOf('await runHostInstallers(');
     expect(hostInstallersIndex).toBeGreaterThan(storyALastIndex);
   });
 
   it('retainSupersededBackup runs after runHostInstallers (PRI-853: retention replaces deletion)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const hostInstallersIndex = content.indexOf('await runHostInstallers(');
     const retainIndex = content.indexOf('retainSupersededBackup(backupDir, runtimeBackupDir)');
     expect(retainIndex).toBeGreaterThan(hostInstallersIndex);
@@ -1230,8 +1223,7 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
   // partitionHostInstallResults helper (manual actions are NOT failures and
   // must not roll back); real failures still throw before retention/pruning.
   it('rolls back before retention/pruning when a host installer fails (rc-9)', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('partitionHostInstallResults');
     const failureThrow = content.indexOf('throw new Error(`Host installation failed:');
     const retain = content.indexOf('retainSupersededBackup(backupDir, runtimeBackupDir)', failureThrow);
@@ -1240,8 +1232,7 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
   });
 
   it('catch block kills console child process', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const catchBlock = content.substring(content.indexOf('} catch (error)'));
     expect(catchBlock).toContain('killConsoleChild');
   });
@@ -1249,8 +1240,7 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
 
 describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   it('verifyConsole checks HTTP status code 200', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1259,8 +1249,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole parses response as JSON', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1269,8 +1258,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole detects malformed JSON', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1279,8 +1267,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole detects empty body', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1289,8 +1276,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole detects premature child exit', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1301,8 +1287,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole kills child on failure with SIGKILL fallback', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1311,8 +1296,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
   });
 
   it('verifyConsole returns structured reason on failure', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1323,8 +1307,7 @@ describe('Console health check contract (HTTP 200 + parseable JSON)', () => {
 
 describe('Console loopback-only binding', () => {
   it('verifyConsole spawns with --host 127.0.0.1', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1333,8 +1316,7 @@ describe('Console loopback-only binding', () => {
   });
 
   it('verifyConsole health check uses 127.0.0.1 not localhost', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     // The health classification now lives in probeConsoleHealthOnce (extracted so
     // the Ready-probe can reuse it without duplicating the rules), so these
     // contracts are asserted over the whole installer module.
@@ -1424,20 +1406,17 @@ describe('Bundled @principles/core delivery', () => {
   });
 
   it('installer.ts has installBundledCore function', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('function installBundledCore');
   });
 
   it('installer.ts has ensureCoreDependency function', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     expect(content).toContain('function ensureCoreDependency');
   });
 
   it('installer.ts calls ensureCoreDependency before npm install', () => {
-    const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-    const content = fs.readFileSync(installerPath, 'utf-8');
+    const content = readInstallerSource();
     const ensurePluginCore = content.indexOf("ensureCoreDependency(getPluginExtDir())");
     const pluginNpmInstall = content.indexOf("await installPluginDependencies()");
     expect(ensurePluginCore).toBeGreaterThan(0);
@@ -2152,8 +2131,7 @@ describe('PRI-442 P0: principles-disciple dependency rewrite in bundle-plugin.mj
 });
 
 describe('PRI-442 P0 / G3 §10.5: pd-cli sibling dependency links', () => {
-  const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-  const content = fs.readFileSync(installerPath, 'utf-8');
+  const content = readInstallerSource();
 
   it('pd-cli sibling links are materialized through the shared helper', () => {
     const start = content.indexOf('export function ensurePdCliResolution');
@@ -2186,8 +2164,7 @@ describe('PRI-442 P0 / G3 §10.5: pd-cli sibling dependency links', () => {
 });
 
 describe('PRI-566 / G3 §10.5: principles-disciple resolution in installed console', () => {
-  const installerPath = path.resolve(__dirname, '..', 'src', 'installer.ts');
-  const content = fs.readFileSync(installerPath, 'utf-8');
+  const content = readInstallerSource();
 
   it('console sibling links are materialized through the shared helper', () => {
     const start = content.indexOf('export function ensureConsoleResolution');
