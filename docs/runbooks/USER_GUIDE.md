@@ -58,20 +58,8 @@ Use this when the assistant seems stuck or confused.
 
 - `/pd-status` shows the current fatigue/friction state.
 - `/pd-status reset` clears the current session friction so the assistant can try again with a fresh state.
-- `/pd-status empathy` shows emotion-event statistics.
-- `/pd-status empathy --week` shows weekly trends.
-- `/pd-status empathy --session` limits the view to the current session.
 
 Use `reset` when the assistant is looping on the same mistake.
-
-### `/pd-rollback last`
-
-Use this when the empathy system penalized the wrong thing.
-
-- `/pd-rollback last` rolls back the most recent empathy penalty in the current session.
-- `/pd-rollback <eventId>` rolls back a specific empathy event.
-
-This affects empathy-related GFI only. It does not erase the whole session state.
 
 ## Code Implementation Workflow
 
@@ -373,5 +361,4 @@ Use the console for:
 For normal use, remember only this:
 
 1. use `/pd-status` when the assistant is stuck
-2. use `/pd-rollback last` when empathy penalized the wrong thing
 3. use `/pd-promote-impl ...` and related implementation commands only when you are operating candidate code implementations
