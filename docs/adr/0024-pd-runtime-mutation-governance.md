@@ -155,7 +155,7 @@ ADR-0023（Accepted）Decision 1 规定 `~/.pd/runtime` 是 canonical runtime，
 | --- | --- |
 | Status | **Accepted**（Owner 于 2026-09-19 批准更新链整改蓝图，PRI-847/850/851） |
 | Amends | §2.1（Updater 边界细化）、§2.3（与 repair 边界的关系澄清） |
-| 证据 | 2026-09-19 首次真实签名发布 + 更新链审计（docs/audit/update-chain-expert-brief-20260919.md）：bootstrap.json 全仓无写入方（PRI-850），apply 全程在 Console 进程内执行，Console 死亡即更新中断 |
+| 证据 | 2026-09-19 首次真实签名发布 + 更新链审计（docs/archive/audit/update-chain-expert-brief-20260919.md）：bootstrap.json 全仓无写入方（PRI-850），apply 全程在 Console 进程内执行，Console 死亡即更新中断 |
 
 ### 6.1 决议
 

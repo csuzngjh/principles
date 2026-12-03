@@ -1,6 +1,6 @@
 # PRI-1161 实施卡 v0.1：把逐块重复的样板句合并到公共位置
 
-状态：**已批准并实施（Owner 2026-11-10，附四项条件，见 §6；批准原文为本会话 Owner 指令，逐字要点已录）** · 工单：PRI-1161（关联 PRI-1105）· 测量：`docs/implementation-reports/pri-1161-boilerplate-measurement-20261110.json` · 基准：`origin/main` `e7c7e6bba` 渲染器，真实快照沙箱（归档 2026-11-09T13:21:39Z，18 条激活）
+状态：**已批准并实施（Owner 2026-11-10，附四项条件，见 §6；批准原文为本会话 Owner 指令，逐字要点已录）** · 工单：PRI-1161（关联 PRI-1105）· 测量：`docs/archive/implementation-reports/pri-1161-boilerplate-measurement-20261110.json` · 基准：`origin/main` `e7c7e6bba` 渲染器，真实快照沙箱（归档 2026-11-09T13:21:39Z，18 条激活）
 
 ## 1. 已核实的重复（真实数据）
 
