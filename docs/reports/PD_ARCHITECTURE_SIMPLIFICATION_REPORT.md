@@ -271,11 +271,11 @@ Re-running the updated scanner shows the round-2/3 "unreachable" list is now ful
 
 ### 11.2 The remaining prod=0 cluster is a wiring gap, not dead code
 
-Four SPEC-designed update decision modules in `create-principles-disciple/src/update/` have zero production importers, zero `.mjs` runtime consumers, and test-only usage — yet they are still bundled into the release-manager payload as entries (`release-manager-payload.mjs` lines 47–51):
+Four SPEC-designed update decision modules in `create-principles-disciple/src/update/` have zero production importers, zero `.mjs` runtime consumers, and test-only usage. **CORRECTED in §11.5: they are NOT payload entries — the script lists them as deliberate exclusions.** (Round 4 originally misread them as entries:)
 
 | Module | Export | Production reality |
 | --- | --- | --- |
-| `update-history.ts` | appends to `<pdHome>/logs/history.jsonl` | **never invoked** — and the Console route reads a DIFFERENT store (`<workspace>/.pd/update-history.json`, JSON not JSONL) that NOTHING writes since the legacy updater retirement. Both ends disconnected: Console UpdatePage history permanently empty; `pd version` report (`version-report.ts` reads `logs/history.jsonl`) permanently empty. |
+| `update-history.ts` | appends to `<pdHome>/logs/history.jsonl` | **never invoked** in production. **RETRACTED in §11.5**: the round-4 claims of a permanently empty Console history and disconnected stores were wrong — the Console history works via journal reconciliation. The smaller `pd version` null-reading gap stands. |
 | `data-compatibility.ts` | `evaluateDataCompatibility` (SPEC §10) | release-manager.ts implements the compatibility preflight INLINE (PRI-853 "live-run fix", `parseProductVersion`/`compareProductVersions` on `dataSchemaForwardReadableFrom`) instead of calling the SPEC module. Parallel implementations. |
 | `rollback-policy.ts` | `decideHostCoordination` | **no host-coordination rollback decision exists anywhere in production** — neither wired nor inlined. Potential protection gap. |
 | `channel-promotion.ts` | `planChannelPromotion` | no release script or production path consumes it. SPEC artifact, never wired. |
@@ -296,3 +296,20 @@ The choice is an Owner product decision (mvp-q-2 how-observed), not an agent jud
 - Decide wire-vs-retire for the four modules above; either resolution should also update `release-manager-payload.mjs` bundle entries.
 - If wiring: pick ONE history store (the workspace-local JSON the Console reads, or the pdHome JSONL the CLI reads) and make writer/reader agree.
 - If retiring: the Console UpdatePage history section and the `pd version` history reading are the coupled surfaces to remove in the same change.
+
+
+### 11.5 Independent-review corrections (2026-12-03, codex CLI cross-examination)
+
+Three independent read-only reviews (codex CLI, prompted to hunt counter-evidence) re-examined every round-4 claim. Two statements above are **wrong** and are retracted:
+
+1. **"Console UpdatePage history permanently empty" — RETRACTED.** The reviewer inspected the Owner machine's real installation and found 5 live history rows (4 reconciled from transaction journals, matching `confirmed` journals by transactionId) served with HTTP 200 by the installed handler. The chain is fully wired: `appendUpdateHistory` is called by the live update route for refusal/failure branches; `reconcileUpdateHistoryFromJournals` runs at Console startup (`server/index.ts:378`) deriving rows from the same `<pdHome>/transactions/` the ReleaseManager writes; real transaction ids pass the domain filter; the UI renders `/api/update/history`. Known limitation: a transaction terminating after the current Console start only appears at the next startup reconcile.
+2. **"modules bundled into the release-manager payload as entries" — RETRACTED.** `release-manager-payload.mjs:43-51` lists them in the EXCLUSION set — the bundler fails the build if they enter the payload closure. They are deliberately kept OUT of the executor payload, not shipped in it.
+
+Nuanced verdicts on the remaining claims:
+
+- **`pd version` lastTransaction**: confirmed no production writer of `<pdHome>/logs/history.jsonl` exists, so the field is null in practice. Impact is smaller than stated: the default text output of `pd version` does not even render lastTransaction — only `--json` exposes it. Journals can answer "last update" but with a coverage caveat: refusals/failures BEFORE the transaction opens leave no journal.
+- **`rollback-policy.ts`**: the "protection entirely absent" claim was overstated. Deployment-level rollback DOES exist in production (installer restores runtime + OpenClaw extension from backup, Gateway restart in finally, WorkBuddy plugin-cache/registry restore, console handover rejoin). What is genuinely missing is only the SPEC module's specific layer: cross-host handshake coordination, unified revert-to-last-confirmed, and at-most-once auto-rollback circuit breaking.
+- **`data-compatibility.ts`**: not a careless duplicate. Git history shows the module was wired into `apply()` (e0bc71a63) and then deliberately replaced the SAME DAY (509fda79b) by the active-version inline logic (PRI-853 live-run fix). The inline version is the intentional survivor; their input semantics diverge (module: previous release metadata, null passes; inline: active.json version, missing record refuses).
+- **`channel-promotion.ts`**: confirmed never wired, but current CI already advances signed channel pointers via `buildReleasePublication` with each full release. The independent promote-without-rebuild flow is a commercial-SPEC future feature (SPEC §13/§18.8), not required by ADR-0023/0024 — a future product decision, not a current gap.
+
+Revised assessment: the four modules are closer to *superseded or premature design assets* than *missing wiring*. Wire-vs-retire remains an Owner decision, but the evidence no longer supports treating their absence as a live defect except for the rollback-coordination layer.
