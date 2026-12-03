@@ -86,7 +86,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
     'principle-compiler/compiler.ts',
-    'pain.ts',
     'config.ts',
     'code-implementation-storage.ts',
     'dictionary.ts',
