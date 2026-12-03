@@ -34,6 +34,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  evaluatePainIngress,
+  type IngressEvidenceEntry,
+  type PainIngressDecision,
+  type PainIngressReport,
+} from '@principles/core/runtime';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { ensureGovernanceDiagnosticianTask } from './governance-signal-admission.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
@@ -135,12 +141,107 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function own(value: object, key: string): unknown {
+  return Object.hasOwn(value, key) ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return typeof value === 'string' || value === null;
+}
+
+interface GsaInboxListRow {
+  readonly logical_observation_key: string;
+  readonly host_kind: string;
+  readonly root_session_id: string;
+  readonly signal_kind: string;
+  readonly decision: string;
+  readonly reason: string | null;
+  readonly task_payload_json: string | null;
+  readonly created_at: string;
+}
+
+function isGsaInboxListRow(value: unknown): value is GsaInboxListRow {
+  if (!isRecord(value)) return false;
+  return typeof own(value, 'logical_observation_key') === 'string'
+    && typeof own(value, 'host_kind') === 'string'
+    && typeof own(value, 'root_session_id') === 'string'
+    && typeof own(value, 'signal_kind') === 'string'
+    && typeof own(value, 'decision') === 'string'
+    && isNullableString(own(value, 'reason'))
+    && isNullableString(own(value, 'task_payload_json'))
+    && typeof own(value, 'created_at') === 'string';
+}
+
+interface GsaAdmissionRow extends GsaInboxListRow {
+  readonly id: number;
+  readonly rollout_identity: string;
+  readonly canonical_pain_id: string | null;
+  readonly diagnostician_task_id: string | null;
+}
+
+function isGsaAdmissionRow(value: unknown): value is GsaAdmissionRow {
+  return isGsaInboxListRow(value)
+    && typeof own(value, 'id') === 'number'
+    && typeof own(value, 'rollout_identity') === 'string'
+    && isNullableString(own(value, 'canonical_pain_id'))
+    && isNullableString(own(value, 'diagnostician_task_id'));
+}
+
+interface OpenClawInboxRow {
+  readonly id: string;
+  readonly session_id: string;
+  readonly excerpt: string;
+  readonly resolution: string | null;
+  readonly created_at: string;
+}
+
+function isOpenClawInboxRow(value: unknown): value is OpenClawInboxRow {
+  if (!isRecord(value)) return false;
+  return typeof own(value, 'id') === 'string'
+    && typeof own(value, 'session_id') === 'string'
+    && typeof own(value, 'excerpt') === 'string'
+    && isNullableString(own(value, 'resolution'))
+    && typeof own(value, 'created_at') === 'string';
+}
+
+interface OpenClawConfirmationRow extends OpenClawInboxRow {
+  readonly status: string;
+}
+
+function isOpenClawConfirmationRow(value: unknown): value is OpenClawConfirmationRow {
+  return isOpenClawInboxRow(value) && typeof own(value, 'status') === 'string';
+}
+
+interface GsaBridgeMarkerRow {
+  readonly decision: string;
+  readonly canonical_pain_id: string | null;
+  readonly diagnostician_task_id: string | null;
+  readonly task_payload_json: string | null;
+}
+
+function isGsaBridgeMarkerRow(value: unknown): value is GsaBridgeMarkerRow {
+  if (!isRecord(value)) return false;
+  return typeof own(value, 'decision') === 'string'
+    && isNullableString(own(value, 'canonical_pain_id'))
+    && isNullableString(own(value, 'diagnostician_task_id'))
+    && isNullableString(own(value, 'task_payload_json'));
+}
+
 function tableExists(db: Database.Database, name: string): boolean {
   return (
     db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
       .get(name) !== undefined
   );
+}
+
+function readGsaBridgeMarker(db: Database.Database, logicalObservationKey: string): GsaBridgeMarkerRow | undefined {
+  const raw: unknown = db
+    .prepare('SELECT decision, canonical_pain_id, diagnostician_task_id, task_payload_json FROM governance_signal_admissions WHERE logical_observation_key = ? LIMIT 1')
+    .get(logicalObservationKey);
+  if (raw === undefined) return undefined;
+  if (!isGsaBridgeMarkerRow(raw)) throw new Error('gsa_bridge_marker_row_malformed');
+  return raw;
 }
 
 function parseJsonSafe(raw: string | null): Record<string, unknown> | null {
@@ -151,6 +252,152 @@ function parseJsonSafe(raw: string | null): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function firstEvidenceEntry(sourceRef: string, note: string): PainIngressReport['evidence'] {
+  const entry: IngressEvidenceEntry = { kind: 'behavior_trace', sourceRef, note: note.slice(0, 500) };
+  return { status: 'available', entries: [entry] };
+}
+
+function parseDeviationAnchor(value: unknown): { principleId: string; principleVersion: string } | null {
+  if (!isRecord(value)) return null;
+  return typeof value.principleId === 'string' && typeof value.principleVersion === 'string'
+    ? { principleId: value.principleId, principleVersion: value.principleVersion }
+    : null;
+}
+
+function extractInboxSignalKind(payload: Record<string, unknown>, fallback: string): string {
+  const inbox = isRecord(payload.inbox) ? payload.inbox : null;
+  if (inbox && typeof inbox.signalKind === 'string') return inbox.signalKind;
+  if (typeof payload.signalKind === 'string') return payload.signalKind;
+  return fallback;
+}
+
+function extractInboxExcerpt(payload: Record<string, unknown>): string {
+  const trigger = isRecord(payload.trigger) ? payload.trigger : null;
+  if (trigger && typeof trigger.text === 'string' && trigger.text.trim().length > 0) return trigger.text;
+  if (typeof payload.excerpt === 'string' && payload.excerpt.trim().length > 0) return payload.excerpt;
+  return '';
+}
+
+function firstNumericId(value: unknown): number | null {
+  if (!Array.isArray(value)) return null;
+  for (const item of value) if (typeof item === 'number' && Number.isFinite(item)) return item;
+  return null;
+}
+
+function syntheticObservationKey(args: { hostKind: PainInboxHostKind; rolloutIdentity: string; hostTurnId: string; suffix: string }): string {
+  return `${args.hostKind === 'workbuddy' ? 'wb' : args.hostKind}|${args.rolloutIdentity}|${args.hostTurnId}|${args.suffix}`;
+}
+
+type InboxIngressEvaluation =
+  | { ok: true; decision: Extract<PainIngressDecision, { action: 'submit' | 'degrade' }> }
+  | { ok: false; reason: string };
+
+/**
+ * Build and evaluate the ONE canonical ingress report for an inbox admission.
+ * The approve click is only the Owner gate; it must not bypass ingress
+ * semantics, evidence requirements, host binding, or pain-type mapping.
+ */
+function evaluateInboxCanonicalAdmission(args: {
+  db: Database.Database;
+  hostKind: PainInboxHostKind;
+  logicalObservationKey: string;
+  rolloutIdentity: string;
+  rootSessionId: string;
+  fallbackSignalKind: string;
+  painId: string;
+  reason: string;
+  payload: Record<string, unknown>;
+  openclawConfirmationId?: string;
+  openclawExcerpt?: string;
+}): InboxIngressEvaluation {
+  const signalKind = extractInboxSignalKind(args.payload, args.fallbackSignalKind);
+  const painType: PainIngressReport['painType'] =
+    signalKind === 'trajectory_stall'
+      ? 'tool_failure'
+      : signalKind === 'idle_audit_deviation'
+        ? 'principle_deviation'
+        : 'user_frustration';
+  const excerpt = args.openclawExcerpt && args.openclawExcerpt.trim().length > 0
+    ? args.openclawExcerpt
+    : extractInboxExcerpt(args.payload);
+  if (excerpt.trim().length === 0) return { ok: false, reason: 'ingress_evidence_missing' };
+
+  let correlation: PainIngressReport['correlation'];
+  let evidenceRef = `governance_observation:${args.logicalObservationKey}`;
+  if (args.hostKind === 'openclaw') {
+    correlation = { status: 'bound', hostKind: 'openclaw', sessionId: args.rootSessionId };
+    evidenceRef = args.openclawConfirmationId
+      ? `signal_confirmation:${args.openclawConfirmationId}`
+      : `governance_observation:${args.logicalObservationKey}`;
+  } else {
+    let hostTurnId: string | null = null;
+    let lineageKey = args.logicalObservationKey;
+    if (signalKind === 'mid_confidence_correction' || args.fallbackSignalKind === 'user_correction') {
+      const trigger = isRecord(args.payload.trigger) ? args.payload.trigger : null;
+      hostTurnId = trigger && typeof trigger.hostTurnId === 'string' ? trigger.hostTurnId : null;
+    } else if (signalKind === 'trajectory_stall') {
+      const latestToolCallId = firstNumericId(args.payload.toolCallIds);
+      if (latestToolCallId !== null && tableExists(args.db, 'tool_calls')) {
+        const row: unknown = args.db.prepare('SELECT turn_id FROM tool_calls WHERE id = ? LIMIT 1').get(latestToolCallId);
+        hostTurnId = isRecord(row) && typeof row.turn_id === 'string' ? row.turn_id : null;
+        if (hostTurnId !== null) lineageKey = syntheticObservationKey({ hostKind: args.hostKind, rolloutIdentity: args.rolloutIdentity, hostTurnId, suffix: `stall:${latestToolCallId}` });
+        evidenceRef = `tool_call:${latestToolCallId}`;
+      }
+    } else if (signalKind === 'idle_audit_deviation') {
+      const match = /go:(\d+)$/.exec(args.logicalObservationKey);
+      if (match && tableExists(args.db, 'governance_observations')) {
+        const row: unknown = args.db.prepare('SELECT logical_key, host_turn_id FROM governance_observations WHERE id = ? LIMIT 1').get(Number(match[1]));
+        if (isRecord(row) && typeof row.logical_key === 'string' && typeof row.host_turn_id === 'string') {
+          lineageKey = row.logical_key;
+          hostTurnId = row.host_turn_id;
+        }
+      }
+      evidenceRef = `idle_audit:${args.logicalObservationKey}`;
+    }
+    if (args.hostKind === 'codex') {
+      if (hostTurnId === null || !lineageKey.startsWith(`codex|${args.rolloutIdentity}|`)) {
+        return { ok: false, reason: 'ingress_lineage_unproven' };
+      }
+      correlation = {
+        status: 'bound',
+        hostKind: 'codex',
+        rootSessionId: args.rootSessionId,
+        rolloutIdentity: args.rolloutIdentity,
+        logicalObservationKey: lineageKey,
+        hostTurnId,
+      };
+    } else {
+      correlation = {
+        status: 'bound',
+        hostKind: 'workbuddy',
+        sessionId: args.rootSessionId,
+        logicalObservationKey: lineageKey,
+      };
+    }
+  }
+
+  const deviationAnchor = painType === 'principle_deviation' ? parseDeviationAnchor(args.payload.deviationAnchor) : null;
+  if (painType === 'principle_deviation' && deviationAnchor === null) {
+    return { ok: false, reason: 'deviation_anchor_unproven' };
+  }
+  const report: PainIngressReport = {
+    identity: { kind: 'host_observation', observationId: args.painId },
+    painType,
+    source: signalKind,
+    reason: args.reason,
+    score: 75,
+    origin: { kind: 'automatic_hook', source: `${args.hostKind}:pain_inbox` },
+    correlation,
+    evidence: firstEvidenceEntry(evidenceRef, excerpt),
+    ...(deviationAnchor ? { deviationAnchor } : {}),
+  };
+  const decision = evaluatePainIngress(report);
+  if (decision.action !== 'submit' && decision.action !== 'degrade') {
+    return { ok: false, reason: `ingress_${decision.action}:${decision.reasonCode}` };
+  }
+  return { ok: true, decision };
 }
 
 function openTrajectoryDb(
@@ -254,16 +501,8 @@ export function listPainInboxItems(input: {
            WHERE decision IN ('inbox_candidate', 'inbox_approving')
            ORDER BY created_at DESC`,
         )
-        .all() as {
-          logical_observation_key: string;
-          host_kind: string;
-          root_session_id: string;
-          signal_kind: string;
-          decision: string;
-          reason: string | null;
-          task_payload_json: string | null;
-          created_at: string;
-        }[];
+        .all()
+        .filter(isGsaInboxListRow);
 
       for (const row of rows) {
         const hostKind: PainInboxHostKind =
@@ -320,13 +559,8 @@ export function listPainInboxItems(input: {
              AND resolution IN ('inbox_candidate', 'inbox_approving')
            ORDER BY created_at DESC`,
         )
-        .all() as {
-          id: string;
-          session_id: string;
-          excerpt: string;
-          resolution: string;
-          created_at: string;
-        }[];
+        .all()
+        .filter(isOpenClawInboxRow);
 
       for (const row of rows) {
         if (isExpired(row.created_at, nowMs)) continue;
@@ -396,30 +630,24 @@ export async function admitOwnerApprovedInboxCandidate(
         return { ok: true, disposition: 'not_found', itemId: input.itemId };
       }
       const key = parsedId.rawKey;
-      const row = db
+      const rawRow: unknown = db
         .prepare(
-          `SELECT id, host_kind, rollout_identity, root_session_id, signal_kind,
+          `SELECT id, logical_observation_key, host_kind, rollout_identity, root_session_id, signal_kind,
                   decision, canonical_pain_id, diagnostician_task_id, reason,
                   task_payload_json, created_at
            FROM governance_signal_admissions
            WHERE logical_observation_key = ?
            LIMIT 1`,
         )
-        .get(key) as
-        | {
-            id: number;
-            host_kind: string;
-            rollout_identity: string;
-            root_session_id: string;
-            signal_kind: string;
-            decision: string;
-            canonical_pain_id: string | null;
-            diagnostician_task_id: string | null;
-            reason: string | null;
-            task_payload_json: string | null;
-            created_at: string;
-          }
-        | undefined;
+        .get(key);
+      if (rawRow !== undefined && !isGsaAdmissionRow(rawRow)) {
+        return {
+          ok: false,
+          reason: 'gsa_inbox_row_malformed',
+          nextAction: 'Inspect governance_signal_admissions for schema drift or corruption before admitting this inbox item.',
+        };
+      }
+      const row = rawRow;
 
       if (!row) return { ok: true, disposition: 'not_found', itemId: input.itemId };
       if (row.decision === 'source_revoked') {
@@ -463,13 +691,22 @@ export async function admitOwnerApprovedInboxCandidate(
           return { ok: true, disposition: 'already_in_progress', itemId: input.itemId };
         }
         if (row.canonical_pain_id) {
-          // Pain already landed before crash — resume Diagnostician task creation
+          // Pain already landed before crash — resume Diagnostician task creation.
+          // The row stays inbox_approving when task creation is not yet durable;
+          // only a successful/idempotently-recovered task may terminate the CAS.
           const ensured = await ensureGovernanceDiagnosticianTask({
             workspaceDir,
             logicalObservationKey: key,
             canonicalPainId: row.canonical_pain_id,
             ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
           });
+          if (!ensured.ok) {
+            return {
+              ok: false,
+              reason: `diagnostician_task_recovery_failed:${ensured.reason}`,
+              nextAction: ensured.nextAction,
+            };
+          }
           db.prepare(
             `UPDATE governance_signal_admissions
              SET decision = 'inbox_approved', updated_at = ?
@@ -480,7 +717,7 @@ export async function admitOwnerApprovedInboxCandidate(
             disposition: 'inbox_approved',
             itemId: input.itemId,
             canonicalPainId: row.canonical_pain_id,
-            ...(ensured.ok ? { diagnosticianTaskId: ensured.taskId } : {}),
+            diagnosticianTaskId: ensured.taskId,
           };
         }
         // Pain did not land before crash — revert cleanly to inbox_candidate
@@ -514,6 +751,31 @@ export async function admitOwnerApprovedInboxCandidate(
         return { ok: true, disposition: 'acknowledged_observation', itemId: input.itemId };
       }
 
+      const painId =
+        typeof payload.pain_id === 'string' && payload.pain_id.length > 0
+          ? payload.pain_id
+          : deriveInboxCanonicalPainId(hostKind, key);
+      const reason = `owner_approved_inbox:${(input.ownerNote ?? row.reason ?? 'mid_confidence_correction').slice(0, 180)}`;
+      const ingress = evaluateInboxCanonicalAdmission({
+        db,
+        hostKind,
+        logicalObservationKey: key,
+        rolloutIdentity: row.rollout_identity,
+        rootSessionId: row.root_session_id,
+        fallbackSignalKind: row.signal_kind,
+        painId,
+        reason,
+        payload,
+      });
+      if (!ingress.ok) {
+        return {
+          ok: false,
+          reason: `canonical_ingress_failed:${ingress.reason}`,
+          nextAction: 'Do not approve this inbox item into Pain until its host lineage, evidence, and deviation anchor are proven.',
+        };
+      }
+      const canonical = ingress.decision.legacy;
+
       // W3 Step 1: CAS claim inbox_candidate -> inbox_approving
       const approvingPayload = {
         ...payload,
@@ -530,37 +792,34 @@ export async function admitOwnerApprovedInboxCandidate(
         return { ok: true, disposition: 'already_in_progress', itemId: input.itemId };
       }
 
-      // W3 Step 2: Canonical Pain write + marker transition
-      const painId =
-        typeof payload.pain_id === 'string' && payload.pain_id.length > 0
-          ? payload.pain_id
-          : deriveInboxCanonicalPainId(hostKind, key);
+      // W3 Step 2: Canonical Pain write + marker transition. `canonical` is
+      // the evaluatePainIngress-derived legacy submission; never a parallel
+      // hand-assembled Pain shape.
       const trigger = isRecord(payload.trigger) ? payload.trigger : null;
       const excerpt = trigger && typeof trigger.text === 'string' ? trigger.text : '';
-      const reason = `owner_approved_inbox:${(input.ownerNote ?? row.reason ?? 'mid_confidence_correction').slice(0, 180)}`;
-      const originSource = `${hostKind}_pain_inbox`;
-
-      const finalTaskPayload = isRecord(payload.task_payload)
-        ? {
-            ...payload.task_payload,
-            origin: { kind: 'automatic_hook', source: originSource },
-            ownerApproval: {
-              approvedAt: nowIso,
-              ...(input.ownerNote ? { note: input.ownerNote.slice(0, 300) } : {}),
-            },
-          }
+      const baseTaskPayload = isRecord(payload.task_payload)
+        ? payload.task_payload
         : {
             canonicalPainId: painId,
             sessionId: row.root_session_id,
-            source: originSource,
-            reason,
             excerpt: excerpt.slice(0, 500),
-            origin: { kind: 'automatic_hook', source: originSource },
-            ownerApproval: {
-              approvedAt: nowIso,
-              ...(input.ownerNote ? { note: input.ownerNote.slice(0, 300) } : {}),
-            },
           };
+      const finalTaskPayload = {
+        ...baseTaskPayload,
+        painType: canonical.painType,
+        source: canonical.source,
+        reason: canonical.reason,
+        score: canonical.score ?? 75,
+        sessionId: canonical.sessionId ?? row.root_session_id,
+        hostKind,
+        evidence: canonical.evidence.map((entry) => ({ sourceRef: entry.sourceRef, note: entry.note })),
+        painIngress: canonical.painIngress,
+        origin: { kind: 'automatic_hook', source: `${hostKind}:pain_inbox` },
+        ownerApproval: {
+          approvedAt: nowIso,
+          ...(input.ownerNote ? { note: input.ownerNote.slice(0, 300) } : {}),
+        },
+      };
 
       db.transaction(() => {
         if (tableExists(db, 'pain_events')) {
@@ -574,24 +833,24 @@ export async function admitOwnerApprovedInboxCandidate(
                  canonical_pain_id, host_kind, created_at
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             ).run(
-              row.root_session_id,
-              originSource,
-              75,
-              reason,
-              'medium',
-              'automatic_hook',
+              canonical.sessionId ?? row.root_session_id,
+              canonical.source,
+              canonical.score ?? 75,
+              canonical.reason,
+              canonical.painType === 'user_frustration' ? 'severe' : 'medium',
+              canonical.provenance,
               painId,
               hostKind,
               nowIso,
             );
           }
         }
-        db.prepare(
+        const markerUpdate = db.prepare(
           `UPDATE governance_signal_admissions
-           SET decision = 'inbox_approved', canonical_pain_id = ?, reason = ?,
-               task_payload_json = ?, updated_at = ?
+           SET canonical_pain_id = ?, reason = ?, task_payload_json = ?, updated_at = ?
            WHERE logical_observation_key = ? AND decision = 'inbox_approving'`,
         ).run(painId, reason.slice(0, 200), JSON.stringify(finalTaskPayload), nowIso, key);
+        if (markerUpdate.changes !== 1) throw new Error('gsa_inbox_marker_cas_lost');
       })();
 
       const ensured = await ensureGovernanceDiagnosticianTask({
@@ -600,13 +859,28 @@ export async function admitOwnerApprovedInboxCandidate(
         canonicalPainId: painId,
         ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
       });
+      if (!ensured.ok) {
+        return {
+          ok: false,
+          reason: `diagnostician_task_creation_failed:${ensured.reason}`,
+          nextAction: ensured.nextAction,
+        };
+      }
+      const terminal = db.prepare(
+        `UPDATE governance_signal_admissions
+         SET decision = 'inbox_approved', updated_at = ?
+         WHERE logical_observation_key = ? AND decision = 'inbox_approving' AND canonical_pain_id = ?`,
+      ).run(nowIso, key, painId);
+      if (terminal.changes !== 1) {
+        return { ok: true, disposition: 'already_in_progress', itemId: input.itemId, canonicalPainId: painId };
+      }
 
       return {
         ok: true,
         disposition: 'inbox_approved',
         itemId: input.itemId,
         canonicalPainId: painId,
-        ...(ensured.ok ? { diagnosticianTaskId: ensured.taskId } : {}),
+        diagnosticianTaskId: ensured.taskId,
       };
     }
 
@@ -615,23 +889,22 @@ export async function admitOwnerApprovedInboxCandidate(
       return { ok: true, disposition: 'not_found', itemId: input.itemId };
     }
     const confirmationId = parsedId.rawKey;
-    const ocRow = db
+    const rawOcRow: unknown = db
       .prepare(
         `SELECT id, session_id, excerpt, status, resolution, created_at
          FROM signal_confirmations
          WHERE id = ?
          LIMIT 1`,
       )
-      .get(confirmationId) as
-      | {
-          id: string;
-          session_id: string;
-          excerpt: string;
-          status: string;
-          resolution: string | null;
-          created_at: string;
-        }
-      | undefined;
+      .get(confirmationId);
+    if (rawOcRow !== undefined && !isOpenClawConfirmationRow(rawOcRow)) {
+      return {
+        ok: false,
+        reason: 'openclaw_inbox_row_malformed',
+        nextAction: 'Inspect signal_confirmations for schema drift or corruption before admitting this inbox item.',
+      };
+    }
+    let ocRow = rawOcRow;
 
     if (!ocRow) return { ok: true, disposition: 'not_found', itemId: input.itemId };
     if (ocRow.resolution === 'source_revoked') {
@@ -639,15 +912,63 @@ export async function admitOwnerApprovedInboxCandidate(
     }
 
     const gsaBridgeKey = `openclaw:confirmation:${confirmationId}`;
+    const readBridgeMarker = () => tableExists(db, 'governance_signal_admissions')
+      ? readGsaBridgeMarker(db, gsaBridgeKey)
+      : undefined;
+    if (ocRow.resolution === 'inbox_approving') {
+      const marker = readBridgeMarker();
+      const markerPayload = parseJsonSafe(marker?.task_payload_json ?? null);
+      const approval = markerPayload && isRecord(markerPayload.ownerApproval) ? markerPayload.ownerApproval : null;
+      const claimedAt = approval && typeof approval.claimedAt === 'string' ? Date.parse(approval.claimedAt) : NaN;
+      const stale = Number.isFinite(claimedAt) && nowMs - claimedAt >= PAIN_INBOX_APPROVING_TTL_MS;
+      if (!stale) return { ok: true, disposition: 'already_in_progress', itemId: input.itemId };
+      if (marker?.canonical_pain_id) {
+        // Crash-after-pain-write recovery: the canonical Pain and bridge payload
+        // are durable, but the Diagnostician continuation/terminal CAS may not be.
+        const ensured = await ensureGovernanceDiagnosticianTask({
+          workspaceDir,
+          logicalObservationKey: gsaBridgeKey,
+          canonicalPainId: marker.canonical_pain_id,
+          ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+        });
+        if (!ensured.ok) {
+          return {
+            ok: false,
+            reason: `diagnostician_task_recovery_failed:${ensured.reason}`,
+            nextAction: ensured.nextAction,
+          };
+        }
+        db.transaction(() => {
+          db.prepare(
+            `UPDATE governance_signal_admissions
+             SET decision = 'inbox_approved', updated_at = ?
+             WHERE logical_observation_key = ? AND decision = 'inbox_approving'`,
+          ).run(nowIso, gsaBridgeKey);
+          db.prepare(
+            `UPDATE signal_confirmations
+             SET status = 'confirmed', resolution = 'inbox_approved', resolved_at = ?
+             WHERE id = ? AND resolution = 'inbox_approving'`,
+          ).run(nowIso, confirmationId);
+        })();
+        return {
+          ok: true,
+          disposition: 'inbox_approved',
+          itemId: input.itemId,
+          canonicalPainId: marker.canonical_pain_id,
+          diagnosticianTaskId: ensured.taskId,
+        };
+      }
+      db.transaction(() => {
+        db.prepare("UPDATE signal_confirmations SET resolution = 'inbox_candidate' WHERE id = ? AND resolution = 'inbox_approving'").run(confirmationId);
+        if (tableExists(db, 'governance_signal_admissions')) {
+          db.prepare("UPDATE governance_signal_admissions SET decision = 'inbox_candidate', updated_at = ? WHERE logical_observation_key = ? AND decision = 'inbox_approving'").run(nowIso, gsaBridgeKey);
+        }
+      })();
+      ocRow = { ...ocRow, resolution: 'inbox_candidate' };
+    }
     if (ocRow.resolution === 'inbox_approved' || ocRow.status === 'confirmed') {
       const marker = tableExists(db, 'governance_signal_admissions')
-        ? (db
-            .prepare(
-              'SELECT canonical_pain_id, diagnostician_task_id FROM governance_signal_admissions WHERE logical_observation_key = ? LIMIT 1',
-            )
-            .get(gsaBridgeKey) as
-            | { canonical_pain_id: string | null; diagnostician_task_id: string | null }
-            | undefined)
+        ? readGsaBridgeMarker(db, gsaBridgeKey)
         : undefined;
       return {
         ok: true,
@@ -685,31 +1006,85 @@ export async function admitOwnerApprovedInboxCandidate(
       return { ok: true, disposition: 'acknowledged_observation', itemId: input.itemId };
     }
 
-    // W3 Step 1: CAS claim on signal_confirmations
-    const claimed = db
-      .prepare(
-        `UPDATE signal_confirmations
-         SET resolution = 'inbox_approving'
-         WHERE id = ? AND status = 'pending' AND resolution = 'inbox_candidate'`,
-      )
-      .run(confirmationId);
-    if (claimed.changes !== 1) {
-      return { ok: true, disposition: 'already_in_progress', itemId: input.itemId };
-    }
-
     const painId = deriveInboxCanonicalPainId('openclaw', confirmationId);
     const reason = `owner_approved_inbox:${(input.ownerNote ?? 'mid_confidence_correction').slice(0, 180)}`;
-    const originSource = 'openclaw_pain_inbox';
+    const ocPayload = { signalKind: 'mid_confidence_correction', excerpt: ocRow.excerpt ?? '' };
+    const ingress = evaluateInboxCanonicalAdmission({
+      db,
+      hostKind: 'openclaw',
+      logicalObservationKey: gsaBridgeKey,
+      rolloutIdentity: ocRow.session_id,
+      rootSessionId: ocRow.session_id,
+      fallbackSignalKind: 'user_correction',
+      painId,
+      reason,
+      payload: ocPayload,
+      openclawConfirmationId: confirmationId,
+      openclawExcerpt: ocRow.excerpt ?? '',
+    });
+    if (!ingress.ok) {
+      return {
+        ok: false,
+        reason: `canonical_ingress_failed:${ingress.reason}`,
+        nextAction: 'Do not approve this inbox item into Pain until its host lineage and evidence are proven.',
+      };
+    }
+    const canonical = ingress.decision.legacy;
+    const claimPayload = {
+      signalKind: 'mid_confidence_correction',
+      excerpt: (ocRow.excerpt ?? '').slice(0, 500),
+      ownerApproval: { claimToken, claimedAt: nowIso, confirmationId },
+    };
+
+    // W3 Step 1: CAS claim on signal_confirmations AND the bridge marker. The
+    // marker owns claim metadata because signal_confirmations has no such columns.
+    // Without the marker table there is no durable crash-recovery authority, so
+    // approval must fail before the claim instead of stranding inbox_approving.
+    if (!tableExists(db, 'governance_signal_admissions')) {
+      return {
+        ok: false,
+        reason: 'gsa_bridge_unavailable',
+        nextAction: 'Initialize the governance admission schema before approving OpenClaw inbox candidates.',
+      };
+    }
+    db.transaction(() => {
+      const claimed = db
+        .prepare(
+          `UPDATE signal_confirmations
+           SET resolution = 'inbox_approving'
+           WHERE id = ? AND status = 'pending' AND resolution = 'inbox_candidate'`,
+        )
+        .run(confirmationId);
+      if (claimed.changes !== 1) throw new Error('openclaw_inbox_claim_lost');
+      if (tableExists(db, 'governance_signal_admissions')) {
+        db.prepare(
+          `INSERT INTO governance_signal_admissions (
+             logical_observation_key, host_kind, rollout_identity, root_session_id,
+             signal_kind, decision, canonical_pain_id, rule_version, reason,
+             task_payload_json, created_at, updated_at
+           ) VALUES (?, 'openclaw', ?, ?, 'user_correction', 'inbox_approving', NULL, 'pain_inbox_v1', ?, ?, ?, ?)
+           ON CONFLICT(logical_observation_key) DO UPDATE SET
+             decision = 'inbox_approving', task_payload_json = excluded.task_payload_json, updated_at = excluded.updated_at`,
+        ).run(gsaBridgeKey, ocRow.session_id, ocRow.session_id, 'inbox_claimed', JSON.stringify(claimPayload), nowIso, nowIso);
+      }
+    })();
+
     const bridgePayload = {
       canonicalPainId: painId,
-      sessionId: ocRow.session_id,
-      source: originSource,
-      reason,
+      sessionId: canonical.sessionId ?? ocRow.session_id,
+      painType: canonical.painType,
+      source: canonical.source,
+      reason: canonical.reason,
+      score: canonical.score ?? 75,
+      hostKind: 'openclaw',
       excerpt: (ocRow.excerpt ?? '').slice(0, 500),
-      origin: { kind: 'automatic_hook', source: originSource },
+      evidence: canonical.evidence.map((entry) => ({ sourceRef: entry.sourceRef, note: entry.note })),
+      painIngress: canonical.painIngress,
+      origin: { kind: 'automatic_hook', source: 'openclaw:pain_inbox' },
       ownerApproval: {
         approvedAt: nowIso,
         claimToken,
+        claimedAt: nowIso,
         confirmationId,
         ...(input.ownerNote ? { note: input.ownerNote.slice(0, 300) } : {}),
       },
@@ -727,12 +1102,12 @@ export async function admitOwnerApprovedInboxCandidate(
                canonical_pain_id, host_kind, created_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).run(
-            ocRow.session_id,
-            originSource,
-            75,
-            reason,
-            'medium',
-            'automatic_hook',
+            canonical.sessionId ?? ocRow.session_id,
+            canonical.source,
+            canonical.score ?? 75,
+            canonical.reason,
+            'severe',
+            canonical.provenance,
             painId,
             'openclaw',
             nowIso,
@@ -747,9 +1122,9 @@ export async function admitOwnerApprovedInboxCandidate(
              logical_observation_key, host_kind, rollout_identity, root_session_id,
              signal_kind, decision, canonical_pain_id, rule_version, reason,
              task_payload_json, created_at, updated_at
-           ) VALUES (?, 'openclaw', ?, ?, 'user_correction', 'inbox_approved', ?, 'pain_inbox_v1', ?, ?, ?, ?)
+           ) VALUES (?, 'openclaw', ?, ?, 'user_correction', 'inbox_approving', ?, 'pain_inbox_v1', ?, ?, ?, ?)
            ON CONFLICT(logical_observation_key) DO UPDATE SET
-             decision = 'inbox_approved',
+             decision = 'inbox_approving',
              canonical_pain_id = excluded.canonical_pain_id,
              reason = excluded.reason,
              task_payload_json = excluded.task_payload_json,
@@ -765,6 +1140,28 @@ export async function admitOwnerApprovedInboxCandidate(
           nowIso,
         );
       }
+    })();
+
+    const ensured = await ensureGovernanceDiagnosticianTask({
+      workspaceDir,
+      logicalObservationKey: gsaBridgeKey,
+      canonicalPainId: painId,
+      ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+    });
+    if (!ensured.ok) {
+      return {
+        ok: false,
+        reason: `diagnostician_task_creation_failed:${ensured.reason}`,
+        nextAction: ensured.nextAction,
+      };
+    }
+
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE governance_signal_admissions
+         SET decision = 'inbox_approved', updated_at = ?
+         WHERE logical_observation_key = ? AND decision = 'inbox_approving' AND canonical_pain_id = ?`,
+      ).run(nowIso, gsaBridgeKey, painId);
       db.prepare(
         `UPDATE signal_confirmations
          SET status = 'confirmed', resolution = 'inbox_approved', resolved_at = ?
@@ -772,21 +1169,12 @@ export async function admitOwnerApprovedInboxCandidate(
       ).run(nowIso, confirmationId);
     })();
 
-    const ensured = tableExists(db, 'governance_signal_admissions')
-      ? await ensureGovernanceDiagnosticianTask({
-          workspaceDir,
-          logicalObservationKey: gsaBridgeKey,
-          canonicalPainId: painId,
-          ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
-        })
-      : { ok: false as const };
-
     return {
       ok: true,
       disposition: 'inbox_approved',
       itemId: input.itemId,
       canonicalPainId: painId,
-      ...(ensured.ok ? { diagnosticianTaskId: ensured.taskId } : {}),
+      diagnosticianTaskId: ensured.taskId,
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
