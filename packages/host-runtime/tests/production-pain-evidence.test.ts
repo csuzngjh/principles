@@ -727,7 +727,7 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
 
 
 
-  it('evidence written before authorization causes later provenance to be NOT_FROM_INCEPTION rather than false inception coverage', async () => {
+  it('evidence written before authorization keeps later provenance inception UNKNOWN while preserving earliest observed write', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
     const markerBytes = fs.readFileSync(marker, 'utf8');
@@ -750,7 +750,8 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {
       const provenance = db.prepare('SELECT * FROM evidence_write_provenance WHERE session_id = ?').get('session-resumed') as Record<string, unknown>;
-      expect(provenance).toMatchObject({ first_writer_kind: 'verified_outcome_ingestion', inception_status: 'NOT_FROM_INCEPTION' });
+      expect(provenance).toMatchObject({ first_writer_kind: 'verified_outcome_ingestion', inception_status: 'UNKNOWN' });
+      expect(typeof provenance.earliest_observed_write).toBe('string');
     } finally {
       db.close();
     }

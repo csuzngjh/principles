@@ -78,28 +78,25 @@ function directoryInsideWorkspace(workspaceDir: string, directory: string): bool
 }
 
 /**
- * E0 fixture scope guard. The workspace file declares intent and is bound to
- * the canonical workspace path; the process environment supplies the nonce
- * capability. Copying the file to another workspace is insufficient even when
- * the nonce is present. The .state directory and existing trajectory DB must
- * resolve inside that workspace so a host-managed junction/alias cannot turn
- * fixture authorization into writes outside the fixture. The file is read on
- * every event so deletion/corruption/expiry/replacement takes effect immediately.
+ * Read and validate the E0 fixture authorization exactly once. Callers that
+ * need additional authorization claims (for example close rules) must consume
+ * this same parsed object; validating one read and then re-reading the file
+ * would create a filesystem replacement race.
  */
-export function forwardObservationScopeAuthorized(workspaceDir: string): boolean {
+function readValidForwardObservationAuthorization(workspaceDir: string): Record<string, unknown> | null {
   const stateDir = path.join(workspaceDir, '.state');
   const file = path.join(stateDir, 'forward-observation-authorization.json');
   try {
-    if (!regularNonLink(file)) return false;
-    if (!directoryInsideWorkspace(workspaceDir, stateDir)) return false;
+    if (!regularNonLink(file)) return null;
+    if (!directoryInsideWorkspace(workspaceDir, stateDir)) return null;
     const dbPath = path.join(stateDir, 'trajectory.db');
     if (fs.existsSync(dbPath)) {
-      if (fs.lstatSync(dbPath).isSymbolicLink() || !pathInside(workspaceDir, dbPath)) return false;
+      if (fs.lstatSync(dbPath).isSymbolicLink() || !pathInside(workspaceDir, dbPath)) return null;
     }
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];
     const expiresAtMs = typeof parsed.expiresAt === 'string' ? Date.parse(parsed.expiresAt) : Number.NaN;
-    return parsed.schema === FORWARD_AUTHORIZATION_SCHEMA
+    const valid = parsed.schema === FORWARD_AUTHORIZATION_SCHEMA
       && parsed.synthetic === true
       && parsed.scope === 'synthetic_fixture'
       && typeof parsed.nonce === 'string'
@@ -109,29 +106,36 @@ export function forwardObservationScopeAuthorized(workspaceDir: string): boolean
       && parsed.workspaceDigest === forwardObservationWorkspaceDigest(workspaceDir)
       && Number.isFinite(expiresAtMs)
       && expiresAtMs > Date.now();
+    return valid ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** E0 fixture scope guard. The workspace file declares intent and is bound to
+ * the canonical workspace path; the process environment supplies the nonce
+ * capability. The file is read on every event so deletion/corruption/expiry/
+ * replacement takes effect immediately. */
+export function forwardObservationScopeAuthorized(workspaceDir: string): boolean {
+  return readValidForwardObservationAuthorization(workspaceDir) !== null;
 }
 
 /** Verify that a synthetic-fixture close rule is explicitly approved by the
  * currently valid workspace authorization. The authorization file is read again
  * for each decision so replacement/expiry/revocation is immediate. */
 export function forwardObservationCloseRuleApproved(workspaceDir: string, ruleId: string, closeEvidenceKind: string): boolean {
-  if (!forwardObservationScopeAuthorized(workspaceDir)) return false;
-  const file = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
-    if (!Array.isArray(parsed.closeRules)) return false;
-    return parsed.closeRules.some((rule) => {
-      if (typeof rule !== 'object' || rule === null || Array.isArray(rule)) return false;
-      const record = rule as Record<string, unknown>;
-      return record.ruleId === ruleId
-        && Array.isArray(record.closeEvidenceKinds)
-        && record.closeEvidenceKinds.includes(closeEvidenceKind)
-        && record.painSettlement === 'close_boundary';
-    });
-  } catch {
-    return false;
-  }
+  const parsed = readValidForwardObservationAuthorization(workspaceDir);
+  if (parsed === null || !Array.isArray(parsed.closeRules)) return false;
+  return parsed.closeRules.some((rule) => {
+    if (typeof rule !== 'object' || rule === null || Array.isArray(rule)) return false;
+    const record = rule as Record<string, unknown>;
+    return typeof record.ruleId === 'string'
+      && record.ruleId.length > 0
+      && record.ruleId.length <= 200
+      && record.ruleId === ruleId
+      && Array.isArray(record.closeEvidenceKinds)
+      && record.closeEvidenceKinds.every((kind) => typeof kind === 'string')
+      && record.closeEvidenceKinds.includes(closeEvidenceKind)
+      && record.painSettlement === 'close_boundary';
+  });
 }
