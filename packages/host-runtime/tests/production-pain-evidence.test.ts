@@ -957,7 +957,12 @@ describe('PRI-1333 gate decision evidence semantics', () => {
       {
         toolCallId: 'call-auto-correct',
         result: { decision: 'allow', source: 'codex:pre_tool_use', metadata: { evaluatedLiveRules: 1, ruleDecision: 'auto_correct' } },
-        expected: 'modify',
+        expected: 'allow',
+      },
+      {
+        toolCallId: 'call-active-rule-limit',
+        result: { decision: 'allow', source: 'codex:pre_tool_use', warnings: ['active_rule_limit_exceeded: maximum 8'], metadata: { evaluatedLiveRules: 0 } },
+        expected: 'unevaluated',
       },
       {
         toolCallId: 'call-ordinary-allow',
@@ -975,7 +980,8 @@ describe('PRI-1333 gate decision evidence semantics', () => {
     try {
       const rows = db.prepare('SELECT native_tool_call_id, pd_action FROM observation_opportunities ORDER BY native_tool_call_id').all() as Record<string, unknown>[];
       expect(rows).toEqual([
-        { native_tool_call_id: 'call-auto-correct', pd_action: 'modify' },
+        { native_tool_call_id: 'call-active-rule-limit', pd_action: 'unevaluated' },
+        { native_tool_call_id: 'call-auto-correct', pd_action: 'allow' },
         { native_tool_call_id: 'call-fail-open', pd_action: 'unevaluated' },
         { native_tool_call_id: 'call-ordinary-allow', pd_action: 'allow' },
       ]);

@@ -35,8 +35,8 @@ function bounded(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 220);
 }
 
-function gateAction(result: HostEventResult): PdGateAction {
-  if (result.metadata?.evaluationStatus === 'failed') return 'unevaluated';
+function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
+  if (result.metadata?.evaluationStatus === 'failed' || result.metadata?.evaluatedLiveRules === 0) return 'unevaluated';
   const metadataDecision = result.metadata?.decision;
   const ruleDecision = result.metadata?.ruleDecision;
   const evaluations = result.metadata?.evaluations;
@@ -44,7 +44,14 @@ function gateAction(result: HostEventResult): PdGateAction {
     ? (evaluations[0] as Record<string, unknown>).decision
     : undefined;
   if (metadataDecision === 'requireApproval' || ruleDecision === 'requireApproval' || evaluationDecision === 'requireApproval') return 'requireApproval';
-  if (ruleDecision === 'auto_correct' || evaluationDecision === 'auto_correct') return 'modify';
+  if (ruleDecision === 'auto_correct' || evaluationDecision === 'auto_correct') {
+    // Codex cannot encode or apply modified tool input. An auto_correct
+    // proposal there is therefore not a modify action; the host-visible
+    // outcome is an allow and the unapplied proposal is preserved in the
+    // decision reason below.
+    if (hostKind === 'codex' && result.modifiedInput === undefined) return 'allow';
+    return 'modify';
+  }
   if (result.decision === 'deny' || result.decision === 'modify' || result.decision === 'observe') return result.decision;
   if (result.decision !== 'allow') return 'unevaluated';
   const failOpenWarning = (result.warnings ?? []).some((warning) => [
@@ -198,8 +205,10 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
       authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
       if (!authorizationAtWrite) return;
       recordOpportunityGateDecision(database, opportunityId, {
-        action: gateAction(result),
-        reason: result.reason ?? null,
+        action: gateAction(result, hostKind),
+        reason: (result.metadata?.ruleDecision === 'auto_correct' && hostKind === 'codex' && result.modifiedInput === undefined)
+          ? `correction_proposal_unapplied:${typeof result.metadata.ruleReason === 'string' ? result.metadata.ruleReason : 'codex_encoder_cannot_apply_modified_input'}`
+          : result.reason ?? null,
         ruleId: typeof liveEvaluation?.ruleId === 'string' ? liveEvaluation.ruleId : null,
         activationId: typeof liveEvaluation?.activationId === 'string' ? liveEvaluation.activationId : null,
         decidedAt: new Date().toISOString(),

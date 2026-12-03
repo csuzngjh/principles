@@ -159,6 +159,9 @@ export function claimFirstWriterProvenance(db: Database, input: FirstWriterProve
   // durable observed write is still preserved separately below; it is a fact
   // about PD observation, not proof about the host session's true inception.
   const inceptionStatus = 'UNKNOWN';
+  const identityCompleteness = input.identityCompleteness ?? 'unknown';
+  const identityReason = input.identityReason ?? null;
+  const writerSchemaVersion = input.writerSchemaVersion ?? 4;
   const digest = forwardDigest({
     domain: 'pd-first-writer-provenance-v1',
     hostKind: input.hostKind,
@@ -167,6 +170,11 @@ export function claimFirstWriterProvenance(db: Database, input: FirstWriterProve
     evidenceTable: input.evidenceTable,
     evidenceRowid: String(input.evidenceRowid),
     sourceIdentity,
+    inceptionStatus,
+    earliestObservedWrite: writeTime,
+    identityCompleteness,
+    identityReason,
+    writerSchemaVersion,
     writeTime,
   });
   const result = db.prepare(`INSERT OR IGNORE INTO evidence_write_provenance
@@ -182,9 +190,9 @@ export function claimFirstWriterProvenance(db: Database, input: FirstWriterProve
     sourceIdentity,
     inceptionStatus,
     writeTime,
-    input.identityCompleteness ?? 'unknown',
-    input.identityReason ?? null,
-    input.writerSchemaVersion ?? 4,
+    identityCompleteness,
+    identityReason,
+    writerSchemaVersion,
     writeTime,
     digest,
   );

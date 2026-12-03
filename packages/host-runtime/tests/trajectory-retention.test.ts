@@ -15,6 +15,7 @@ import {
   RETENTION_BATCH_BUDGET_MS,
   TRAJECTORY_RETENTION_DEFAULTS,
   applyTrajectorySchemaBase,
+  claimFirstWriterProvenance,
   getDefaultPdConfig,
   linkToolCallToOpportunity,
   recordObservationOpportunity,
@@ -240,7 +241,7 @@ describe('runTrajectoryRetention — successful sweep', () => {
     const createdAt = iso(NOW - 200 * DAY_MS);
     const info = db.prepare(`
       INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, host_kind, tool_use_id, turn_id)
-      VALUES ('retention-session', 'write_file', 'success', '{}', ?, 'codex', 'retention-call', 'retention-turn')
+      VALUES ('retention-session', 'write_file', 'success', '{"file_path":"retention.txt"}', ?, 'codex', 'retention-call', 'retention-turn')
     `).run(createdAt);
     const identity = {
       hostKind: 'codex',
@@ -270,6 +271,45 @@ describe('runTrajectoryRetention — successful sweep', () => {
       invalid_reason: 'retention_deleted_linked_tool_call',
       correlation_status: 'evidence_withdrawn',
       tool_call_rowid: null,
+      close_state: 'INDETERMINATE',
+    });
+    verify.close();
+  });
+
+  it('PRI-1333 P0-8: deleting a provenance anchor invalidates dependent opportunity labels even when later tool evidence survives', () => {
+    const dir = makeWorkspace();
+    const db = openDb(path.join(dir, '.state', 'trajectory.db'));
+    const expiredAt = iso(NOW - 200 * DAY_MS);
+    const recentAt = iso(NOW - 10 * DAY_MS);
+    db.prepare("INSERT INTO user_turns(session_id, turn_index, raw_excerpt, created_at) VALUES('retention-session', 1, 'expired first turn', ?)").run(expiredAt);
+    const firstTurnId = Number((db.prepare('SELECT id FROM user_turns WHERE session_id = ?').get('retention-session') as { id: number }).id);
+    claimFirstWriterProvenance(db, {
+      hostKind: 'codex',
+      sessionId: 'retention-session',
+      writerKind: 'user_turn_writer',
+      evidenceTable: 'user_turns',
+      evidenceRowid: firstTurnId,
+      writeTime: expiredAt,
+    });
+    const tool = db.prepare(`
+      INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, host_kind, tool_use_id, turn_id)
+      VALUES ('retention-session', 'write_file', 'success', '{}', ?, 'codex', 'retention-surviving-call', 'retention-turn')
+    `).run(recentAt);
+    const identity = { hostKind: 'codex', sessionId: 'retention-session', turnId: 'retention-turn', toolCallId: 'retention-surviving-call' };
+    const opportunity = recordObservationOpportunity(db, { ...identity, toolName: 'write_file', params: {}, preReceivedAt: recentAt });
+    expect(linkToolCallToOpportunity(db, { ...identity, toolCallRowid: Number(tool.lastInsertRowid), outcome: 'success', evidenceAt: recentAt }).status).toBe('linked');
+    db.prepare("UPDATE observation_opportunities SET behavior_classification='NO_PAIN_SIGNAL', close_state='CLOSED', closed_at=? WHERE opportunity_id=?").run(recentAt, opportunity.opportunityId);
+    db.close();
+
+    const report = runTrajectoryRetention({ workspaceDir: dir, trigger: 'manual', now: () => NOW });
+
+    expect(report.outcome).toBe('completed');
+    const verify = openDb(path.join(dir, '.state', 'trajectory.db'));
+    expect(verify.prepare('SELECT COUNT(*) AS c FROM user_turns').get()).toEqual({ c: 0 });
+    expect(verify.prepare('SELECT COUNT(*) AS c FROM tool_calls').get()).toEqual({ c: 1 });
+    expect(verify.prepare('SELECT behavior_classification, invalid_reason, close_state FROM observation_opportunities WHERE opportunity_id = ?').get(opportunity.opportunityId)).toEqual({
+      behavior_classification: 'INVALIDATED',
+      invalid_reason: 'retention_deleted_provenance_anchor',
       close_state: 'INDETERMINATE',
     });
     verify.close();

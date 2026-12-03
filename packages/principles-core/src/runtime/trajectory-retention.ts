@@ -739,14 +739,33 @@ function deleteSelectedBatch(args: {
     // the SAME transaction as the delete; a stale PASS/NO_PAIN label must not
     // survive even for one commit. Other swept turn tables do not carry an
     // opportunity foreign reference in v4, so only tool_calls invalidates here.
-    if (plan.table === 'tool_calls'
-      && db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities'").get() !== undefined) {
+    if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities'").get() !== undefined) {
       const forwardPlaceholders = rows.map(() => '?').join(',');
-      const forwardSql = sql.forwardOpportunitySelectPrefix + forwardPlaceholders + sql.forwardOpportunitySelectSuffix;
-      const affected = db.prepare(forwardSql)
-        .all(...rows.map((row) => row.id)) as { opportunity_id: string }[];
-      for (const item of affected) {
-        recomputeOpportunityAfterEvidenceLoss(db, item.opportunity_id, 'retention_deleted_linked_tool_call');
+      if (plan.table === 'tool_calls') {
+        const forwardSql = sql.forwardOpportunitySelectPrefix + forwardPlaceholders + sql.forwardOpportunitySelectSuffix;
+        const affected = db.prepare(forwardSql)
+          .all(...rows.map((row) => row.id)) as { opportunity_id: string }[];
+        for (const item of affected) {
+          recomputeOpportunityAfterEvidenceLoss(db, item.opportunity_id, 'retention_deleted_linked_tool_call');
+        }
+      }
+      if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'evidence_write_provenance'").get() !== undefined) {
+        // Provenance can point at turn evidence rather than the linked tool row
+        // itself. When retention deletes that first-evidence anchor, every
+        // opportunity in the provenance-bound session loses the corroboration
+        // behind any cached close/readiness label, even if a later tool row
+        // survives. Invalidate those derived labels in the same transaction.
+        const provenanceAffected = db.prepare(`SELECT host_kind, session_id FROM evidence_write_provenance
+          WHERE first_evidence_table = ? AND first_evidence_rowid IN (${forwardPlaceholders})`)
+          .all(plan.table, ...rows.map((row) => row.id)) as { host_kind: string; session_id: string }[];
+        for (const provenance of provenanceAffected) {
+          const opportunities = db.prepare(`SELECT opportunity_id FROM observation_opportunities
+            WHERE host_kind = ? AND host_session_id = ?`)
+            .all(provenance.host_kind, provenance.session_id) as { opportunity_id: string }[];
+          for (const item of opportunities) {
+            recomputeOpportunityAfterEvidenceLoss(db, item.opportunity_id, 'retention_deleted_provenance_anchor');
+          }
+        }
       }
     }
     const post = countExpired(db, plan, cutoff);
