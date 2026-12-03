@@ -102,7 +102,7 @@ docs/reports/PD_CORE_PIPELINE_BENCHMARK_PORTFOLIO_AUDIT.md（场景/episode 成�
         ├── experiment/prompt-v2/reports/PD_LAB_HISTORICAL_EXPERIMENT_INDEX.md
         │       └── 引用 dataset-manifest.json / prompt-hashes*.json / 本地 runs/grid-2/*
         │           （digest 级锚定，20/20 VERIFIED）
-        └── docs/pipeline-evolution/*（场景/episode 原文引用 + 行号）
+        └── docs/archive/legacy-dirs/pipeline-evolution/*（场景/episode 原文引用 + 行号）
                 └── 引用 experiment-manifest.v1 / evidence-package / closure-lab GROUND_TRUTH
 ```
 

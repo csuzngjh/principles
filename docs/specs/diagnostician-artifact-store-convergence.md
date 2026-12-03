@@ -2,7 +2,7 @@
 
 - Linear：PRI-678（parent：PRI-667）
 - 状态：**设计稿，待 Owner 评审后排期**——本 SPEC 不在 Episode 002 运行期间实施
-- 依据：`docs/audit/diagnostician-dual-write-audit-2026-09-09.md`（durable 证据）+
+- 依据：`docs/archive/audit/diagnostician-dual-write-audit-2026-09-09.md`（durable 证据）+
   2026-09-09 源码核对（`origin/main` @ 5071308c8）
 
 ## 1. Current topology（真实 writer/reader，file:line 见审计报告摘要表）

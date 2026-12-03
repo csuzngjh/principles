@@ -1,7 +1,7 @@
 # 重构硅基生命：基于系统动力学视角的 Principles Disciple (PD) 项目解构与建模
 
 **文档状态**: Active / 战略级思考资产（v2.0 Attribution / PRRR 概念已 deferred）
-> **执行限制（ADR-0014）**: 本文中的 Attribution、WorkspaceLearningSummary、Provenance、Probation 与 PRRR 内容是条件重启后的分析模型，不是当前派工计划。PRI-232~236 已取消；当前 MVP 只验证已实现的 `prompt`、RuleHost、`defer_archive` 三个通道。执行工作请只读取 [`07-mvp-first-pivot.md`](../plans/2026-05-roadmap/07-mvp-first-pivot.md) 与 [`03-linear-sync-plan.md`](../plans/2026-05-roadmap/03-linear-sync-plan.md)。
+> **执行限制（ADR-0014）**: 本文中的 Attribution、WorkspaceLearningSummary、Provenance、Probation 与 PRRR 内容是条件重启后的分析模型，不是当前派工计划。PRI-232~236 已取消；当前 MVP 只验证已实现的 `prompt`、RuleHost、`defer_archive` 三个通道。执行工作请只读取 [`07-mvp-first-pivot.md`](../archive/plans/2026-05-roadmap/07-mvp-first-pivot.md) 与 [`03-linear-sync-plan.md`](../archive/plans/2026-05-roadmap/03-linear-sync-plan.md)。
 **初版日期**: 2026-04-29
 **v2.0 修订日期**: 2026-05-24（v2.0 即日 deferred — 见下）
 **核心视角**: 系统动力学 (System Dynamics) & 架构工程
@@ -12,7 +12,7 @@
 
 本文 v2.0 引入的 R4 Attribution Loop / R5 Conflict Detection / PRRR 北极星指标 / 8 杠杆排序 / Anti-pattern 守护，**全部标记为 deferred concepts**：
 
-- **不在 MVP 路径上**：见 [ADR-0014](../adr/0014-mvp-first-strategy-and-product-pivot.md) 与 [07-mvp-first-pivot.md](../plans/2026-05-roadmap/07-mvp-first-pivot.md)。
+- **不在 MVP 路径上**：见 [ADR-0014](../adr/0014-mvp-first-strategy-and-product-pivot.md) 与 [07-mvp-first-pivot.md](../archive/plans/2026-05-roadmap/07-mvp-first-pivot.md)。
 - **重启条件**：见 [post-mvp-conditional-roadmap.md §1](../plans/post-mvp-conditional-roadmap.md)（Attribution）和 §2（LearningSummary）。
 - **保留理由**：v2.0 的概念分析（特别是"Decision Observability 缺失"诊断）仍然成立，是未来重启时的关键设计输入。
 
@@ -351,7 +351,7 @@ flowchart LR
 | `SD-4: Learning summary read-only` | `WorkspaceLearningSummary` 是只读视图；Diagnostician 只能读，不能反向写 |
 | `SD-5: Conflict score visible` | 任何 active principle 集合的 pair-wise conflict 数据可被 pd-cli / pd-console 查询 |
 
-详见 ADR-0013 §6 与 docs/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md §4.4。
+详见 ADR-0013 §6 与 docs/archive/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md §4.4。
 
 ---
 
@@ -359,4 +359,4 @@ flowchart LR
 
 > **v1.0 把 PD 描述为"基于痛苦学习的演化系统"。v2.0 进一步指出：没有 Attribution 的演化系统不是真正闭环——它只是不断生长的开环放大器。PRRR 是 PD 唯一应该追逐的北极星指标。所有其他度量（原则数、token、信任）都是过程指标。当某条原则不能贡献 PRRR，它就应该被 Attribution Pipeline 自动归档；当某条原则与其他原则冲突，它就应该被 Conflict Detection 仲裁。系统动力学不是描述工具，是约束工具——它告诉我们，缺哪一块，整个塔就会塌。**
 
-下一步实施路径见 `docs/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md` §5。
+下一步实施路径见 `docs/archive/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md` §5。

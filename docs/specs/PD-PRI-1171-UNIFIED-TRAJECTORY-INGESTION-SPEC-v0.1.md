@@ -210,6 +210,6 @@ New external/network capability: NO（全部本地文件读取）
 
 - 三宿主生产 trajectory.db 快照审计（2026-11-11，`.tmp/pd-trajectory-audit-20261111/`，主检出）
 - `docs/plans/2026-08-28-workbuddy-session-transcript-access.md`（WorkBuddy 转录取证，含变体基线 §8.1）
-- `docs/audit/PD_WORKBUDDY_CAPABILITY_MATRIX_v0.2.md`（hook 能力矩阵）
+- `docs/archive/audit/PD_WORKBUDDY_CAPABILITY_MATRIX_v0.2.md`（hook 能力矩阵）
 - `~/.openclaw/agents/main/agent/openclaw-agent.sqlite` 表结构（transcript_events 等，只读实测）
 - Codex 源码 `codex-rs/hooks/src/events/stop.rs`（Stop payload 含 transcript_path/last_assistant_message）

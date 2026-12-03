@@ -3,7 +3,7 @@
 > **Status**: Active
 > **Owner**: repository control plane (`AGENTS.md` §23A)
 > **Normative source**: [`AGENTS.md`](../../AGENTS.md) §23A `git-1` … `git-14`. This document explains the *why* and the operating model; where the two disagree, `AGENTS.md` wins.
-> **Phase 0 evidence**: [`../audit/PRI-796-worktree-governance-reality-audit.md`](../audit/PRI-796-worktree-governance-reality-audit.md)
+> **Phase 0 evidence**: [`../audit/PRI-796-worktree-governance-reality-audit.md`](../archive/audit/PRI-796-worktree-governance-reality-audit.md)
 > **Predecessor analysis (point-in-time, PRI-691)**: [`workspace-lifecycle-guard-analysis.md`](./workspace-lifecycle-guard-analysis.md)
 
 ## 1. The problem this solves

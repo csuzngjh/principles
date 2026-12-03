@@ -10,7 +10,7 @@
 > - `docs/runbooks/CNB_CLOUD_WORKER.md`（云端 Worker 接入与运行手册）
 > - `docs/runbooks/CREDENTIAL_INVENTORY.md`（凭据台账）
 > - `docs/architecture/CREDENTIAL_GOVERNANCE_DECISION.md`（凭据信任边界决策）
-> - `docs/audit/PRI-778-cnb-github-bridge-reality-report.md`、`docs/audit/PRI-782-integration-credential-reality-report.md`
+> - `docs/archive/audit/PRI-778-cnb-github-bridge-reality-report.md`、`docs/archive/audit/PRI-782-integration-credential-reality-report.md`
 > - `.cnb/agents/pd-developer.md`（PD Developer 章程）、`.cnb/agents/pd-auditor.md`（PD Auditor 章程）
 
 ---
@@ -71,7 +71,7 @@
 **推论（本文的核心动机）**：任何只存在于临时执行环境（容器文件系统、构建日志、聊天记录、Agent 回复）的产物，
 **在任务结束时等于不存在**。PRI-782 就是这个推论的实证：Phase 0 报告只存在于已被销毁的容器里，
 工作区文件系统、`git log --all`、全部 ref 的 `ls-tree`、`git stash list`、`git fsck --unreachable`、
-远端分支均无命中，只能整份重新取证（见 `docs/audit/PRI-782-integration-credential-reality-report.md` §0）。
+远端分支均无命中，只能整份重新取证（见 `docs/archive/audit/PRI-782-integration-credential-reality-report.md` §0）。
 
 ---
 
@@ -490,8 +490,8 @@ REC-1 走路径 A 还是路径 B，Agent 无权用假设选路。
 | 事件 | 观察到的规范行为 | 出处 |
 |---|---|---|
 | PRI-767 / PRI-768 | 任务书四问先行；基线漂移时**主动停止**并给 A/B/C 选项；修复后端到端验证 | `docs/audit/PRI-768-developer-entry-reality-report.md` |
-| PRI-778 | 桥的安全设计依据逐条落文档（令牌只存密钥仓库、只推固定前缀、永不直推 main）；双平台令牌风险**显式登记**而非沉默接受 | `docs/audit/PRI-778-cnb-github-bridge-reality-report.md`、runbook §4.4.2 / §5.1 |
-| PRI-782 | 只读重新取证；UNKNOWN 显式登记不猜测；产物生命周期缺陷（报告只存在于已销毁容器）被定为根因类别；凭据只以变量名出现 | `docs/audit/PRI-782-integration-credential-reality-report.md` |
+| PRI-778 | 桥的安全设计依据逐条落文档（令牌只存密钥仓库、只推固定前缀、永不直推 main）；双平台令牌风险**显式登记**而非沉默接受 | `docs/archive/audit/PRI-778-cnb-github-bridge-reality-report.md`、runbook §4.4.2 / §5.1 |
+| PRI-782 | 只读重新取证；UNKNOWN 显式登记不猜测；产物生命周期缺陷（报告只存在于已销毁容器）被定为根因类别；凭据只以变量名出现 | `docs/archive/audit/PRI-782-integration-credential-reality-report.md` |
 
 ---
 

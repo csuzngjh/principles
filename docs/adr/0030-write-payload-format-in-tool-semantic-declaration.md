@@ -6,7 +6,7 @@
 | Date | 2026-11-11 |
 | Supersedes | 无 |
 | Superseded by | 无 |
-| Related | `docs/plans/2026-11-10-b-series-tool-semantics-contract-plan.md`；`packages/host-runtime/src/codex-rule-context-provider.ts`；`packages/host-runtime/src/host-tool-declaration.ts`；`packages/host-runtime/src/host-tool-semantic-resolver.ts`；`scripts/check-tool-semantics-authority.mjs`；Linear PRI-673（persisted declaration 兼容契约，Backlog） |
+| Related | `docs/archive/plans/2026-11-10-b-series-tool-semantics-contract-plan.md`；`packages/host-runtime/src/codex-rule-context-provider.ts`；`packages/host-runtime/src/host-tool-declaration.ts`；`packages/host-runtime/src/host-tool-semantic-resolver.ts`；`scripts/check-tool-semantics-authority.mjs`；Linear PRI-673（persisted declaration 兼容契约，Backlog） |
 
 ---
 

@@ -59,7 +59,7 @@
 - 审计开始时 `git rev-list --count HEAD..origin/main` → `216`；结束时 HEAD 已推进到 `38ef59848`，`801bc8a43` 现为 HEAD 祖先。
 - `rg "apply_patch" packages/**/src/**/*.ts` → 17 个文件、36 处；其中 **9 个非测试源文件**（与架构报告一致），8 个测试文件。
 - `git grep handleBeforeToolCall` → 生产源码只剩 `gate.ts:356` 定义，`index.ts` 不再导入；其余命中全是测试注释。
-- 文档与代码不一致：`docs/plans/2026-11-10-b-series-tool-semantics-contract-plan.md:285` 仍称「`index.ts:507` 在 `auto_correct/requireApproval` 时回退 legacy」；该描述早于 Task 1 合并，当前 `index.ts:508` 只走共享 handler。本报告以代码为准。
+- 文档与代码不一致：`docs/archive/plans/2026-11-10-b-series-tool-semantics-contract-plan.md:285` 仍称「`index.ts:507` 在 `auto_correct/requireApproval` 时回退 legacy」；该描述早于 Task 1 合并，当前 `index.ts:508` 只走共享 handler。本报告以代码为准。
 
 ---
 

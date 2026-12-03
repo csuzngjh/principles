@@ -89,7 +89,7 @@
   （1 个 changeset + 6 个生产 prompt builder 修改 + 4 个测试/snapshot 修改 + 3 个新增测试 + 其余测试文件）。
   合并后 `git log --diff-filter=A 63e76a8bd..HEAD -- experiment/prompt-v2` 为空，
   即 `analysis/`、`snapshots/` 也属于 PR #2653 本身，而非后续提交。
-- 文档只作为线索；`docs/experiments/README.md`、`docs/pipeline-evolution/README.md`、
+- 文档只作为线索；`docs/experiments/README.md`、`docs/archive/legacy-dirs/pipeline-evolution/README.md`、
   `scripts/dev/principle-learning-lab/README.md` 均已通读，其描述已逐项回到源码核对。
 - 本报告中的所有行号均对应上述基线 SHA。
 
@@ -545,7 +545,7 @@ flowchart TD
 2. **单一真相源（AGENTS.md P4）**：`experiment-manifest.v1` 自我定位为 *metadata authority*，
    "what HAPPENED remains owned by the stores: state.db / trajectory.db / telemetry"（`:3-8`）。
    这是现有体系中最清晰的一条边界，应当保留。
-3. **事实 vs 结论分层**：`evidence-package.mjs:8-15`、`docs/pipeline-evolution/README.md:68-71`
+3. **事实 vs 结论分层**：`evidence-package.mjs:8-15`、`docs/archive/legacy-dirs/pipeline-evolution/README.md:68-71`
    明确 bucket（事实）与 status（结论）分离，未到达 = UNKNOWN，绝不判 FAIL。
 4. **生产 ↔ Lab 边界**：`lab-payload.mjs:1-9` 只打包 console 实际可达的闭包，
    避免研究/transport 模块（读用户 home 的 API key）进入用户机器。这是**有意的安全边界**。
@@ -896,7 +896,7 @@ Step 1 是硬前置（其余各步都要引用关联键）；Step 2/3/4 可并�
 ### 14.8 文档线索（仅线索，结论已回到源码）
 
 - `docs/experiments/README.md:3-4,60-61`
-- `docs/pipeline-evolution/README.md:34-71,152-159`
+- `docs/archive/legacy-dirs/pipeline-evolution/README.md:34-71,152-159`
 - `scripts/dev/principle-learning-lab/README.md:98,109,163-169`
 - `docs/specs/SPEC-PD-PL-001-principle-learning-dataset-v0.3.md`（研究指标放 sidecar 的纪律）
 - `experiment/prompt-v2/reports/EXPERIMENT_REPRODUCIBILITY_REPORT.md:16-33`
