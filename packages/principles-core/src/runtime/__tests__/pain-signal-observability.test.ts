@@ -78,6 +78,31 @@ describe('recordPainSignalObservability', () => {
     }
   });
 
+  it('missing session identity writes CLI pain evidence without first-writer provenance', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'manual_missing_session_001',
+        taskId: 'diagnosis_manual_missing_session_001',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'manual pain without host session',
+        score: 95,
+        agentId: 'pd-cli',
+      },
+    });
+    expect(result.trajectoryPainEventId).toBeGreaterThan(0);
+    const db = new Database(join(stateDir, 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events WHERE session_id = ?').get('cli')).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
   it('records manual Runtime v2 pain signals without writing legacy evolution_tasks', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
     const result = recordPainSignalObservability({

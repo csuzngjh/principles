@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, getDefaultPdConfig, SqliteActivationStateStore, SqliteConnection, guardWorkspaceLeak } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { canonicalizeDeepestExisting, getWorkbuddyWorkspaceDir, isPathWithinRoot } from '@principles/install-layout';
+import { formatForwardObservationAuthorizationFixture } from '@principles/core/runtime/forward-observation-scope';
 
 /**
  * Shared workbench builders for the entry/production suites: a FAKE home (so
@@ -98,6 +99,8 @@ function linkOnMissingTail(candidate: string): string | null {
  * TOCTOU). It closes pre-existing junction/symlink escapes and ambient-env
  * leaks; it does not defend against an active adversary racing the writer.
  */
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
+
 export function assertInsideSandbox(candidate: string, hint = ''): void {
   // Remote/device paths are refused on the STRING before linkOnMissingTail or
   // canonicalizeDeepestExisting can touch the filesystem: on Windows a stat of
@@ -334,6 +337,7 @@ export function makeTrajectory(governance: string): void {
   assertInsideSandbox(stateDir, '(makeTrajectory .state)');
   fs.mkdirSync(stateDir, { recursive: true });
   assertInsideSandbox(stateDir, '(makeTrajectory .state post-mkdir)');
+  fs.writeFileSync(path.join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(governance, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
   const dbPath = resolveTrajectoryDbPath(governance);
   assertInsideSandbox(dbPath, '(makeTrajectory trajectory.db)');
   const db = new Database(dbPath);

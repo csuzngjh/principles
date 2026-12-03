@@ -7,10 +7,11 @@ import {
   sanitizeToolParams,
   sanitizeValue,
 } from '@principles/core/runtime';
+import { claimFirstWriterProvenance, jsonEvidenceTextEquivalent, linkToolCallToOpportunity, recordCoverageDiagnostic } from '@principles/core/runtime/forward-evidence';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 // PRI-1135: the canonical column declaration lives with the DDL owner. Import
 // the subpath directly so the public runtime barrel surface stays unchanged.
 import { TRAJECTORY_REQUIRED_COLUMNS, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
-import { recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { HostEvent, HostEventEmitter, HostEventResult } from '@principles/core/host';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -278,6 +279,8 @@ function hasCanonicalSchema(db: Database.Database): boolean {
 export interface VerifiedToolOutcomeInput {
   /** Host tool-call id — the join key written by the live PostToolUse path. */
   readonly toolUseId: string;
+  /** Host turn/run identity required for exact v4 correlation; absent stays unlinked. */
+  readonly hostTurnId?: string;
   readonly toolName: string;
   readonly params?: unknown;
   /** Verified process exit code from the host's authoritative tool-fact record. */
@@ -309,6 +312,7 @@ export function recordVerifiedToolOutcomes(args: {
 }): VerifiedToolOutcomeStatus[] {
   const results: VerifiedToolOutcomeStatus[] = [];
   if (args.outcomes.length === 0) return results;
+  const forwardAuthorized = forwardObservationScopeAuthorized(args.workspaceDir);
   const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
   if (!fs.existsSync(dbPath)) {
     return args.outcomes.map(() => ({ status: 'unavailable', reason: 'trajectory_db_not_found' }));
@@ -341,25 +345,72 @@ export function recordVerifiedToolOutcomes(args: {
     // Callers without a hostKind keep the historical match-any semantics
     // (explicit compat contract, asserted by tests).
     const findByToolUseId = args.hostKind !== undefined
-      ? db.prepare('SELECT id, outcome FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ? ORDER BY id LIMIT 1')
-      : db.prepare('SELECT id, outcome FROM tool_calls WHERE session_id = ? AND tool_use_id = ? ORDER BY id LIMIT 1');
-    const upgradeUnknown = db.prepare("UPDATE tool_calls SET outcome = ?, exit_code = ?, result_preview = COALESCE(?, result_preview) WHERE id = ? AND outcome = 'unknown'");
-    const insertVerified = db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, host_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      ? db.prepare('SELECT id, outcome, turn_id, tool_name, params_json FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ? ORDER BY id LIMIT 1')
+      : db.prepare('SELECT id, outcome, turn_id, tool_name, params_json FROM tool_calls WHERE session_id = ? AND tool_use_id = ? ORDER BY id LIMIT 1');
+    const findFullKeyCandidates = args.hostKind !== undefined
+      ? db.prepare(`SELECT id, outcome, turn_id, tool_name, params_json FROM tool_calls
+        WHERE session_id = ? AND tool_use_id = ? AND host_kind = ?
+        ORDER BY CASE WHEN turn_id = ? THEN 0 WHEN turn_id IS NULL THEN 1 ELSE 2 END, id LIMIT 4`)
+      : null;
+    const upgradeUnknown = db.prepare("UPDATE tool_calls SET outcome = ?, exit_code = ?, result_preview = COALESCE(?, result_preview), turn_id = COALESCE(turn_id, ?) WHERE id = ? AND outcome = 'unknown'");
+    const insertVerified = db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     const upsertSession = db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at');
     const createdAt = new Date().toISOString();
-    db.transaction(() => {
+    const database = db;
+    database.transaction(() => {
       for (const input of args.outcomes) {
         if (typeof input.exitCode !== 'number' || !Number.isInteger(input.exitCode)) continue;
         const finalOutcome = input.exitCode === 0 ? 'success' : 'failure';
-        const existing = (args.hostKind !== undefined
-          ? findByToolUseId.get(args.sessionId, input.toolUseId, args.hostKind)
-          : findByToolUseId.get(args.sessionId, input.toolUseId)) as { id: number; outcome: string } | undefined;
+        const sanitizedParams = sanitizeToolParams(input.params ?? {}, args.workspaceDir);
+        const inputParamsJson = stable(sanitizedParams);
+        let candidate: { id: number; outcome: string; turn_id: string | null; tool_name?: unknown; params_json?: unknown } | undefined;
+        if (args.hostKind !== undefined && input.hostTurnId !== undefined && findFullKeyCandidates !== null) {
+          const candidates = findFullKeyCandidates.all(args.sessionId, input.toolUseId, args.hostKind, input.hostTurnId) as { id: number; outcome: string; turn_id: string | null; tool_name?: unknown; params_json?: unknown }[];
+          const exactRow = candidates.find((row) => row.turn_id === input.hostTurnId);
+          // The host-native exact tuple (session+turn+call id) is the
+          // identity authority. Params are evidence content and may serialize
+          // differently between live hooks and transcript replay; they are
+          // still compared by the forward linker before exact opportunity
+          // linkage, but they do not make the same host-native invocation a
+          // different tool_calls row. Tool-name mismatch remains incompatible.
+          const exact = exactRow !== undefined && exactRow.tool_name === input.toolName ? exactRow : undefined;
+          const hasDifferentKnownTurn = candidates.some((row) => row.turn_id !== null && row.turn_id !== input.hostTurnId);
+          const nullTurnCandidates = candidates.filter((row) => row.turn_id === null);
+          // Exact full identity wins. A SINGLE NULL-turn partial may be
+          // upgraded only when no same-call-id reuse evidence exists in another
+          // known turn; otherwise the partial row is ambiguous and the verified
+          // full key must remain a separate write.
+          const solePartial = !hasDifferentKnownTurn && nullTurnCandidates.length === 1 && candidates.length === 1 ? nullTurnCandidates[0] : undefined;
+          candidate = exact ?? (solePartial !== undefined && solePartial.tool_name === input.toolName ? solePartial : undefined);
+        } else {
+          candidate = (args.hostKind !== undefined
+            ? findByToolUseId.get(args.sessionId, input.toolUseId, args.hostKind)
+            : findByToolUseId.get(args.sessionId, input.toolUseId)) as { id: number; outcome: string; turn_id: string | null; tool_name?: unknown; params_json?: unknown } | undefined;
+        }
+        // A verified full key must not consume a row from a reused call id in
+        // another known turn. Such rows stay unlinked evidence.
+        const existing = input.hostTurnId !== undefined && candidate !== undefined && candidate.turn_id !== null && candidate.turn_id !== input.hostTurnId
+          ? undefined
+          : candidate;
         const boundedPreview = typeof input.outputPreview === 'string' && input.outputPreview.length > 0
           ? input.outputPreview.slice(0, MAX_PREVIEW)
           : null;
         if (existing !== undefined) {
           if (existing.outcome === 'unknown') {
-            upgradeUnknown.run(finalOutcome, input.exitCode, boundedPreview, existing.id);
+            upgradeUnknown.run(finalOutcome, input.exitCode, boundedPreview, input.hostTurnId ?? null, existing.id);
+            if (args.hostKind !== undefined && forwardAuthorized) {
+              linkToolCallToOpportunity(database, {
+                hostKind: args.hostKind,
+                sessionId: args.sessionId,
+                turnId: input.hostTurnId ?? null,
+                toolCallId: input.toolUseId,
+                toolCallRowid: existing.id,
+                outcome: finalOutcome,
+                toolName: input.toolName,
+                paramsJson: inputParamsJson,
+                evidenceAt: createdAt,
+              });
+            }
             results.push({ status: 'updated', id: existing.id });
           } else {
             results.push({ status: 'skipped_final', id: existing.id, reason: 'outcome_already_final' });
@@ -367,14 +418,38 @@ export function recordVerifiedToolOutcomes(args: {
           continue;
         }
         upsertSession.run(args.sessionId, createdAt, createdAt);
-        const sanitizedParams = sanitizeToolParams(input.params ?? {}, args.workspaceDir);
         // GFI-COMPLETE-REMOVAL-001 follow-up: commit 62e2cab15 dropped the two
         // retired GFI columns from this INSERT but left their placeholder
         // arguments behind, so every verified-outcome write threw
         // "Too many parameter values were provided". Keep the values aligned
         // with the 12 remaining columns.
-        const info = insertVerified.run(args.sessionId, input.toolName, finalOutcome, null, input.exitCode, null, null, stable(sanitizedParams), boundedPreview, createdAt, input.toolUseId, args.hostKind ?? null);
-        results.push({ status: 'inserted', id: Number(info.lastInsertRowid) });
+        const info = insertVerified.run(args.sessionId, input.toolName, finalOutcome, null, input.exitCode, null, null, stable(sanitizedParams), boundedPreview, createdAt, input.toolUseId, args.hostKind ?? null, input.hostTurnId ?? null);
+        const rowid = Number(info.lastInsertRowid);
+        if (args.hostKind !== undefined && forwardAuthorized) {
+          claimFirstWriterProvenance(database, {
+            hostKind: args.hostKind,
+            sessionId: args.sessionId,
+            writerKind: 'verified_outcome_ingestion',
+            evidenceTable: 'tool_calls',
+            evidenceRowid: rowid,
+            sourceEventIdentity: { sessionId: args.sessionId, turnId: input.hostTurnId ?? null, toolCallId: input.toolUseId },
+            inceptionStatus: 'UNKNOWN',
+            identityCompleteness: input.hostTurnId !== undefined ? 'complete' : 'incomplete',
+            writeTime: createdAt,
+          });
+          linkToolCallToOpportunity(database, {
+            hostKind: args.hostKind,
+            sessionId: args.sessionId,
+            turnId: input.hostTurnId ?? null,
+            toolCallId: input.toolUseId,
+            toolCallRowid: rowid,
+            outcome: finalOutcome,
+            toolName: input.toolName,
+            paramsJson: inputParamsJson,
+            evidenceAt: createdAt,
+          });
+        }
+        results.push({ status: 'inserted', id: rowid });
       }
     })();
   } catch (error) {
@@ -399,10 +474,7 @@ export function recordVerifiedToolOutcomes(args: {
  * this shared handler (OpenClaw / Codex adapters) — never guessed inside the
  * writer. Omitted -> NULL (unknown).
  */
-export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter; environmentProvider?: (event: HostEvent) => Pick<NonNullable<Parameters<typeof recordEnvironmentSnapshot>[1]>, 'hostVersion' | 'runtimeVersion' | 'agentConfigDigest' | 'modelConfigDigest' | 'repoCommit' | 'workspaceStateDigest' | 'featureFlagsDigest'> } = {}) {
-  // PD Phase 1.5: sessions whose environment evidence was already captured by
-  // THIS handler process — one row per session, not one per tool call.
-  const envCapturedSessions = new Set<string>();
+export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter } = {}) {
   return async (event: HostEvent): Promise<HostEventResult> => {
     // PRI-750: shared-path tool event with the host's natural turn/tool ids
     // (Codex turn_id → runId, tool_use_id → toolCallId) so receipt events
@@ -426,6 +498,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
       emissionWarning = `receipt_event_write_failed:${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`;
     }
 
+    const forwardAuthorized = forwardObservationScopeAuthorized(event.context.workspaceDir);
     const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
     if (!fs.existsSync(dbPath)) {
       return { decision: 'observe', source: event.source, warnings: [...(emissionWarning ? [emissionWarning] : []), 'trajectory_db_not_found'], metadata: { outcome: 'unavailable', duplicate: false, nextAction: 'initialize the selected PD workspace before retrying the hook' } };
@@ -506,12 +579,73 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // NOT this delivery's duplicate, so both hosts keep independent
         // records instead of the second being swallowed.
         if (event.context.toolCallId !== undefined) {
-          const existingRow: unknown = options.hostKind !== undefined
-            ? db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ?').get(event.context.sessionId, event.context.toolCallId, options.hostKind)
-            : db.prepare('SELECT tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId);
+          // Versioned exact correlation key: session + host-native turn +
+          // tool-use id when the host supplied a turn. Partial NULL-turn rows
+          // may be upgraded only when they are the SINGLE compatible candidate.
+          // Evidence that the host reused the same call id in another turn is
+          // ambiguity: never consume the partial row and never exact-link by
+          // proximity or content shape.
+          let existingRow: unknown;
+          let ambiguousIdentity = false;
+          if (options.hostKind !== undefined && event.context.turnId !== undefined) {
+            const candidates = db.prepare('SELECT id, tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ? ORDER BY CASE WHEN turn_id = ? THEN 0 WHEN turn_id IS NULL THEN 1 ELSE 2 END, id LIMIT 5')
+              .all(event.context.sessionId, event.context.toolCallId, options.hostKind, event.context.turnId);
+            const exact = candidates.find((row) => isRecord(row) && row.turn_id === event.context.turnId);
+            if (exact !== undefined) {
+              existingRow = exact;
+            } else {
+              const nullTurn = candidates.filter((row) => isRecord(row) && (row.turn_id ?? null) === null);
+              const differentTurn = candidates.filter((row) => isRecord(row) && row.turn_id !== null && row.turn_id !== event.context.turnId);
+              const solePartial = differentTurn.length === 0 && nullTurn.length === 1 && candidates.length === 1 ? nullTurn[0] : undefined;
+              if (solePartial !== undefined && isRecord(solePartial) && solePartial.tool_name === toolName && jsonEvidenceTextEquivalent(String(solePartial.params_json), paramsJson)) {
+                existingRow = solePartial;
+              } else if (candidates.length > 0) {
+                ambiguousIdentity = true;
+              }
+            }
+          } else if (options.hostKind !== undefined) {
+            const candidates = db.prepare('SELECT id, tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ? AND host_kind = ? ORDER BY id LIMIT 5')
+              .all(event.context.sessionId, event.context.toolCallId, options.hostKind);
+            existingRow = candidates.length === 1 ? candidates[0] : undefined;
+            ambiguousIdentity = candidates.length > 1;
+          } else {
+            existingRow = db.prepare('SELECT id, tool_name, outcome, duration_ms, exit_code, error_message, params_json, result_preview, turn_id FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').get(event.context.sessionId, event.context.toolCallId);
+          }
+          if (ambiguousIdentity && forwardAuthorized) {
+            recordCoverageDiagnostic(db, {
+              hostKind: options.hostKind ?? null,
+              sessionId: event.context.sessionId,
+              eventKind: 'after_tool_call',
+              diagnosticKind: 'tool_call_identity_ambiguous',
+              reason: 'multiple same-call-id candidates exist; incomplete/reused identity is not consumed or exact-linked',
+              sourceEventIdentity: { sessionId: event.context.sessionId, turnId: event.context.turnId ?? null, toolCallId: event.context.toolCallId },
+            });
+            warnings.push('tool_call_identity_ambiguous:multiple same-call-id candidates; evidence preserved without exact reuse');
+          }
           const existing = isRecord(existingRow) ? existingRow : undefined;
           if (existing !== undefined) {
             duplicate = true;
+            // partial-to-full upgrade: one compatible NULL-turn row receives
+            // the host turn key in place. Mutable outcome finalization is
+            // upgraded only while the stored outcome is still unknown; a final
+            // verified fact is never overwritten by lower-confidence live text.
+            if ((existing.turn_id ?? null) === null
+              && event.context.turnId !== undefined
+              && existing.tool_name === toolName
+              && existing.params_json === paramsJson) {
+              if (existing.outcome === 'unknown' && outcome.outcome !== 'unknown') {
+                db.prepare('UPDATE tool_calls SET turn_id = ?, outcome = ?, exit_code = ?, error_message = ?, result_preview = ? WHERE id = ?')
+                  .run(event.context.turnId, outcome.outcome, outcome.exitCode ?? null, outcome.error ?? null, resultPreview, Number(existing.id));
+                existing.outcome = outcome.outcome;
+                existing.exit_code = outcome.exitCode ?? null;
+                existing.error_message = outcome.error ?? null;
+                existing.result_preview = resultPreview;
+              } else {
+                db.prepare('UPDATE tool_calls SET turn_id = ? WHERE id = ?')
+                  .run(event.context.turnId, Number(existing.id));
+              }
+              existing.turn_id = event.context.turnId;
+            }
             // Same physical host-call identity is idempotent only when the
             // evidence content agrees. A same-id/different-content delivery is
             // a conflict: preserve the first evidence and surface the anomaly
@@ -524,11 +658,12 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
             // direction ignores mutable outcome/exit/preview finalization
             // facts while still comparing immutable call facts below.
             const verifiedUpgradeReplay = outcome.outcome === 'unknown' && existing.outcome !== 'unknown';
+            const incompleteTurnEvidence = (existing.turn_id ?? null) === null || (event.context.turnId ?? null) === null;
             identityConflict = existing.tool_name !== toolName
-              || (existing.duration_ms ?? null) !== (outcome.durationMs ?? null)
-              || existing.params_json !== paramsJson
-              || (existing.turn_id ?? null) !== (event.context.turnId ?? null)
-              || (!verifiedUpgradeReplay && (
+              || ((existing.duration_ms ?? null) !== null && (outcome.durationMs ?? null) !== null && existing.duration_ms !== outcome.durationMs)
+              || !jsonEvidenceTextEquivalent(String(existing.params_json), paramsJson)
+              || (!incompleteTurnEvidence && existing.turn_id !== event.context.turnId)
+              || (!incompleteTurnEvidence && !verifiedUpgradeReplay && (
                 existing.outcome !== outcome.outcome
                 || (existing.exit_code ?? null) !== (outcome.exitCode ?? null)
                 || (existing.error_message ?? null) !== (outcome.error ?? null)
@@ -536,6 +671,18 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
               ));
             if (identityConflict) {
               warnings.push('tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved');
+            } else if (options.hostKind !== undefined && forwardAuthorized) {
+              linkToolCallToOpportunity(db, {
+                hostKind: options.hostKind,
+                sessionId: event.context.sessionId,
+                turnId: event.context.turnId ?? null,
+                toolCallId: event.context.toolCallId ?? null,
+                toolCallRowid: Number(existing.id),
+                outcome: String(existing.outcome),
+                toolName,
+                paramsJson,
+                evidenceAt: createdAt,
+              });
             }
             return;
           }
@@ -553,37 +700,42 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
           return;
         }
         db.prepare(`INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at`).run(event.context.sessionId, createdAt, createdAt);
-        db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        const insertedToolCall = db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, path.resolve(options.projectDir ?? event.context.workspaceDir), options.hostKind ?? null, event.context.turnId ?? null);
-        // PD Phase 1.5 (SPEC §R10): forward environment evidence — captured
-        // ONCE per session per handler process, on the first tool-evidence
-        // write. Facts come from the adapter-supplied environmentProvider;
-        // fields an adapter does not know stay NULL (unknown, never guessed).
-        // Capture failure degrades to a warning and never blocks the tool
-        // evidence write (rc-9).
-        if (!envCapturedSessions.has(event.context.sessionId)) {
-          try {
-            const env = options.environmentProvider?.(event);
-            recordEnvironmentSnapshot(db, {
-              sessionId: event.context.sessionId,
-              captureKind: 'after_tool_call',
-              hostKind: options.hostKind ?? null,
-              hostVersion: env?.hostVersion ?? null,
-              runtimeVersion: env?.runtimeVersion ?? null,
-              agentConfigDigest: env?.agentConfigDigest ?? null,
-              modelConfigDigest: env?.modelConfigDigest ?? null,
-              repoCommit: env?.repoCommit ?? null,
-              workspaceStateDigest: env?.workspaceStateDigest ?? null,
-              featureFlagsDigest: env?.featureFlagsDigest ?? null,
-              captureSchemaVersion: 'pd-environment-snapshot.v1',
-              capturedAt: createdAt,
-              payload: {},
-            });
-            envCapturedSessions.add(event.context.sessionId);
-          } catch (envError) {
-            warnings.push(`environment_snapshot_failed:${envError instanceof Error ? envError.message.slice(0, 200) : String(envError).slice(0, 200)}`);
-          }
+        const toolCallRowid = Number(insertedToolCall.lastInsertRowid);
+        if (options.hostKind !== undefined && forwardAuthorized && event.context.sessionId !== 'openclaw:session-unavailable') {
+          claimFirstWriterProvenance(db, {
+            hostKind: options.hostKind,
+            sessionId: event.context.sessionId,
+            writerKind: 'live_tool_call',
+            evidenceTable: 'tool_calls',
+            evidenceRowid: toolCallRowid,
+            sourceEventIdentity: { sessionId: event.context.sessionId, turnId: event.context.turnId ?? null, toolCallId: event.context.toolCallId ?? null },
+            inceptionStatus: 'UNKNOWN',
+            identityCompleteness: event.context.turnId !== undefined && event.context.toolCallId !== undefined ? 'complete' : 'incomplete',
+            writeTime: createdAt,
+          });
+          const correlation = linkToolCallToOpportunity(db, {
+            hostKind: options.hostKind,
+            sessionId: event.context.sessionId,
+            turnId: event.context.turnId ?? null,
+            toolCallId: event.context.toolCallId ?? null,
+            toolCallRowid,
+            outcome: outcome.outcome,
+            toolName,
+            paramsJson,
+            evidenceAt: createdAt,
+          });
+          // Incomplete/orphan exact correlation is a normal coverage state for
+          // hosts whose Pre identity is unavailable and is already persisted in
+          // observation_coverage_diagnostics. Do not turn every otherwise
+          // successful Post write into a user-visible hook degradation; only a
+          // same-key evidence conflict is anomalous enough to surface here.
+          if (correlation.status === 'conflict') warnings.push('forward_post_correlation_conflict');
         }
+        // PRI-1333 P0-2 cutover: PostToolUse must not mint legacy session-first
+        // research snapshots. Event-scoped before_tool_call captures are owned
+        // by forward-observation.ts; historical NULL-linked rows remain read-only.
         // The dedupe probes above must hold the write lock before reading:
         // otherwise two processes can both observe no row and both insert the
         // same physical redelivery. `.immediate()` serializes that check-write

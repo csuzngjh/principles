@@ -200,6 +200,7 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
     if (typeof stdout === 'string' && stdout.length > 0) previewParts.push(stdout);
     outcomes.push({
       toolUseId: observation.toolUseId,
+      ...(observation.hostTurnId !== undefined ? { hostTurnId: observation.hostTurnId } : {}),
       toolName,
       params: (facts as Record<string, unknown>).command ?? undefined,
       exitCode,

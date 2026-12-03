@@ -9,6 +9,8 @@ import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { SampleNotFoundError } from '../config/index.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { claimFirstWriterProvenance } from '@principles/core/runtime/forward-evidence';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
   CorrectionSampleReviewStatus,
@@ -419,28 +421,44 @@ export class TrajectoryDatabase {
 
     return this.withWrite(() => {
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
-      const result = this.db.prepare(`
-        INSERT INTO assistant_turns (
-          session_id, run_id, provider, model, raw_text, sanitized_text, usage_json,
-          empathy_signal_json, blob_ref, raw_excerpt, stop_reason, thinking_blocks_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        input.sessionId,
-        input.runId,
-        input.provider,
-        input.model,
-        rawStorage.inlineText,
-        input.sanitizedText,
-        safeJson(input.usageJson),
-        safeJson(input.empathySignalJson),
-        rawStorage.blobRef,
-        rawStorage.excerpt,
-        input.stopReason ?? null,
-        input.thinkingBlocksCount ?? null,
-        createdAt,
-      );
-      return Number(result.lastInsertRowid);
+      return this.db.transaction(() => {
+        const result = this.db.prepare(`
+          INSERT INTO assistant_turns (
+            session_id, run_id, provider, model, raw_text, sanitized_text, usage_json,
+            empathy_signal_json, blob_ref, raw_excerpt, stop_reason, thinking_blocks_count, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.sessionId,
+          input.runId,
+          input.provider,
+          input.model,
+          rawStorage.inlineText,
+          input.sanitizedText,
+          safeJson(input.usageJson),
+          safeJson(input.empathySignalJson),
+          rawStorage.blobRef,
+          rawStorage.excerpt,
+          input.stopReason ?? null,
+          input.thinkingBlocksCount ?? null,
+          createdAt,
+        );
+        const rowid = Number(result.lastInsertRowid);
+        if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+          hostKind: 'openclaw',
+          sessionId: input.sessionId,
+          writerKind: 'assistant_turn_writer',
+          evidenceTable: 'assistant_turns',
+          evidenceRowid: rowid,
+          sourceEventIdentity: { sessionId: input.sessionId, runId: input.runId },
+          writeTime: createdAt,
+        });
+        return rowid;
+      })();
     });
+  }
+
+  private forwardEvidenceAuthorized(): boolean {
+    return forwardObservationScopeAuthorized(this.workspaceDir);
   }
 
   recordUserTurn(input: TrajectoryUserTurnInput): number {
@@ -448,23 +466,35 @@ export class TrajectoryDatabase {
     const createdAt = input.createdAt ?? nowIso();
     return this.withWrite(() => {
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
-      const result = this.db.prepare(`
-        INSERT INTO user_turns (
-          session_id, turn_index, raw_text, blob_ref, raw_excerpt,
-          correction_detected, correction_cue, references_assistant_turn_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        input.sessionId,
-        input.turnIndex,
-        rawStorage.inlineText,
-        rawStorage.blobRef,
-        rawStorage.excerpt,
-        input.correctionDetected ? 1 : 0,
-        input.correctionCue ?? null,
-        input.referencesAssistantTurnId ?? null,
-        createdAt,
-      );
-      return Number(result.lastInsertRowid);
+      return this.db.transaction(() => {
+        const result = this.db.prepare(`
+          INSERT INTO user_turns (
+            session_id, turn_index, raw_text, blob_ref, raw_excerpt,
+            correction_detected, correction_cue, references_assistant_turn_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.sessionId,
+          input.turnIndex,
+          rawStorage.inlineText,
+          rawStorage.blobRef,
+          rawStorage.excerpt,
+          input.correctionDetected ? 1 : 0,
+          input.correctionCue ?? null,
+          input.referencesAssistantTurnId ?? null,
+          createdAt,
+        );
+        const rowid = Number(result.lastInsertRowid);
+        if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+          hostKind: 'openclaw',
+          sessionId: input.sessionId,
+          writerKind: 'user_turn_writer',
+          evidenceTable: 'user_turns',
+          evidenceRowid: rowid,
+          sourceEventIdentity: { sessionId: input.sessionId, turnIndex: input.turnIndex },
+          writeTime: createdAt,
+        });
+        return rowid;
+      })();
     });
   }
 
@@ -495,7 +525,7 @@ export class TrajectoryDatabase {
     // one must not fail on the new INSERT. Same guard the raw host-runtime
     // open paths use.
     this.ensureTurnIdColumn();
-    const rowId = this.withWrite(() => {
+    const rowId = this.withWrite(() => this.db.transaction(() => {
       const result = this.db.prepare(`
         INSERT INTO tool_calls (
           session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
@@ -514,8 +544,18 @@ export class TrajectoryDatabase {
         createdAt,
         input.turnId ?? null,
       );
-      return Number(result.lastInsertRowid);
-    });
+      const insertedRowId = Number(result.lastInsertRowid);
+      if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+        hostKind: 'openclaw',
+        sessionId: input.sessionId,
+        writerKind: 'legacy_plugin_tool_call_writer',
+        evidenceTable: 'tool_calls',
+        evidenceRowid: insertedRowId,
+        sourceEventIdentity: { sessionId: input.sessionId, turnId: input.turnId ?? null, toolName: input.toolName },
+        writeTime: createdAt,
+      });
+      return insertedRowId;
+    })());
 
     if (input.outcome === 'success') {
       this.maybeCreateCorrectionSample(input.sessionId);
@@ -539,6 +579,7 @@ export class TrajectoryDatabase {
     this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
     let insertedId = -1;
     this.withWrite(() => {
+    this.db.transaction(() => {
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
     // handle the conflict manually.
@@ -563,6 +604,15 @@ export class TrajectoryDatabase {
         input.hostKind ?? null,
       );
       insertedId = Number(runResult.lastInsertRowid);
+      if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+        hostKind: input.hostKind ?? 'openclaw',
+        sessionId: input.sessionId,
+        writerKind: 'legacy_plugin_pain_writer',
+        evidenceTable: 'pain_events',
+        evidenceRowid: insertedId,
+        sourceEventIdentity: { sessionId: input.sessionId, canonicalPainId: input.canonicalPainId ?? null, runtimeTaskId: input.runtimeTaskId ?? null },
+        writeTime: input.createdAt ?? nowIso(),
+      });
     } catch (insertErr: unknown) {
       if (
         input.canonicalPainId &&
@@ -592,6 +642,7 @@ export class TrajectoryDatabase {
         throw insertErr;
       }
     }
+    })();
     });
     // FTS5 index write removed (PRI-451 Wave 1): the only reader (searchPainEvents)
     // was dead code removed in Wave 1.1. The pain event row itself is committed

@@ -25,6 +25,8 @@ import { boundCorrectionEvidenceText } from './pain-signal-bridge.js';
 import { sanitizeString } from './evidence-sanitizer.js';
 import { DEFAULT_PAIN_SCORE } from './pain-severity.js';
 import { applyTrajectorySchemaBase } from './trajectory-schema.js';
+import { claimFirstWriterProvenance } from './forward-evidence.js';
+import { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
 
 export interface PainSignalObservabilityResult {
   eventLogPath?: string;
@@ -151,32 +153,46 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
     // handle the conflict manually.
     const warnings: string[] = [];
     try {
-      const result = db.prepare(`
-        INSERT INTO pain_events (
-          session_id, source, score, reason, severity, origin, confidence, text, created_at,
-          canonical_pain_id, runtime_task_id, host_kind
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        sessionId,
-        data.source,
-        data.score ?? DEFAULT_PAIN_SCORE,
-        sanitizeString(data.reason ?? '', workspaceDir),
-        severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
-        data.source === 'manual' ? 'user_manual' : 'system_infer',
-        1,
-        // PRI-844: when the pain carries the Owner's verbatim correction, the
-        // text column stores THAT (defensively bounded) instead of a copy of
-        // the machine-generated reason — so `pain_events.text` answers
-        // "what did the Owner actually say?", not "what did the detector note?".
-        data.correctionEvidence
-          ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
-          : sanitizeString(data.reason ?? '', workspaceDir),
-        timestamp,
-        canonicalPainId ?? null,
-        runtimeTaskId ?? null,
-        data.hostKind ?? null,
-      );
-      return { id: Number(result.lastInsertRowid), warnings };
+      return db.transaction(() => {
+        const result = db.prepare(`
+          INSERT INTO pain_events (
+            session_id, source, score, reason, severity, origin, confidence, text, created_at,
+            canonical_pain_id, runtime_task_id, host_kind
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          sessionId,
+          data.source,
+          data.score ?? DEFAULT_PAIN_SCORE,
+          sanitizeString(data.reason ?? '', workspaceDir),
+          severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
+          data.source === 'manual' ? 'user_manual' : 'system_infer',
+          1,
+          // PRI-844: when the pain carries the Owner's verbatim correction, the
+          // text column stores THAT (defensively bounded) instead of a copy of
+          // the machine-generated reason — so `pain_events.text` answers
+          // "what did the Owner actually say?", not "what did the detector note?".
+          data.correctionEvidence
+            ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
+            : sanitizeString(data.reason ?? '', workspaceDir),
+          timestamp,
+          canonicalPainId ?? null,
+          runtimeTaskId ?? null,
+          data.hostKind ?? null,
+        );
+        const id = Number(result.lastInsertRowid);
+        if (typeof data.sessionId === 'string' && data.sessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+          claimFirstWriterProvenance(db, {
+            hostKind: data.hostKind ?? 'unknown',
+            sessionId,
+            writerKind: 'pain_signal_observability_writer',
+            evidenceTable: 'pain_events',
+            evidenceRowid: id,
+            sourceEventIdentity: { sessionId, canonicalPainId: canonicalPainId ?? null, runtimeTaskId: runtimeTaskId ?? null },
+            writeTime: timestamp,
+          });
+        }
+        return { id, warnings };
+      })();
     } catch (insertErr: unknown) {
       // If UNIQUE constraint violation on canonical_pain_id, upsert manually
       if (

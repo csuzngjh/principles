@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -523,6 +523,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
   const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && adaptiveTiming === 'background';
 
   if (event.kind === 'turn_complete') {
+    const closeWarnings = observeForwardTurnClose({
+      workspaceDir: resolution.workspaceDir,
+      hostKind: 'codex',
+      sessionId: event.context.sessionId,
+      ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+    }).map((warning) => diagnostic(warning, 'Inspect trajectory.db forward evidence; Stop ingestion and host output remain non-blocking.'));
     // Withdraw the live turn context: once the turn completes, the
     // agent-assisted explicit entry must fail closed (turn_context_missing)
     // instead of binding an Owner statement to a finished turn. A withdrawal
@@ -543,8 +549,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // turn on stderr — never stdout, and never on the per-tool events (that
     // would be per-event noise).
     const stderr = ingestionEnabled
-      ? [...clearDiagnostics, ...await runConversationIngestion({ rawPayload: parsed, kind: event.kind, workspaceDir: resolution.workspaceDir, env: _env })]
-      : [...clearDiagnostics, diagnostic('feature_disabled', 'Enable bounded conversation ingestion in the selected Workspace .pd/config.yaml — in the existing "features:" block set codex_conversation_ingestion: {enabled: true} (one flat key, not nested).')];
+      ? [...closeWarnings, ...clearDiagnostics, ...await runConversationIngestion({ rawPayload: parsed, kind: event.kind, workspaceDir: resolution.workspaceDir, env: _env })]
+      : [...closeWarnings, ...clearDiagnostics, diagnostic('feature_disabled', 'Enable bounded conversation ingestion in the selected Workspace .pd/config.yaml — in the existing "features:" block set codex_conversation_ingestion: {enabled: true} (one flat key, not nested).')];
     // Clean up the background turn whenever THIS turn was tracked, even if the
     // timing was switched back to `sync` mid-turn: the started marker outlives
     // the setting, and leaving it behind would strand a late result (P1-2).

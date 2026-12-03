@@ -24,6 +24,7 @@ import {
   handleTrajectoryMaintain,
   handleTrajectoryRetentionStatus,
   handleTrajectoryVacuum,
+  handleTrajectoryMigrateV4,
 } from './commands/trajectory-retention.js';
 import { handleHistoryQuery } from './commands/history.js';
 import { handleContextBuild } from './commands/context.js';
@@ -305,6 +306,17 @@ retentionCmd
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     await handleTrajectoryRetentionStatus(opts);
+  });
+
+trajectoryCmd
+  .command('migrate-v4')
+  .description('Explicit one-time trajectory schema v3→v4 migration (requires --confirm and --backup)')
+  .option('-w, --workspace <path>', 'Workspace directory')
+  .option('--confirm', 'Actually run the migration')
+  .option('--backup <file>', 'Existing verified backup file created before migration')
+  .option('--json', 'Output raw JSON')
+  .action(async (opts) => {
+    await handleTrajectoryMigrateV4(opts);
   });
 
 trajectoryCmd

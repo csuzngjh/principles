@@ -1,0 +1,267 @@
+/**
+ * Pre-decision forward observation wrapper.
+ *
+ * One narrow host-runtime seam: it runs inside the shared production
+ * before_tool_call route BEFORE gate evaluation and before the gate's
+ * tool-class scope decisions. Research-write failure is observable in result
+ * warnings/metadata and never changes the production tool decision.
+ */
+import fs from 'node:fs';
+import Database from 'better-sqlite3';
+import {
+  recordCoverageDiagnostic,
+  recordObservationOpportunity,
+  recordOpportunityGateDecision,
+  markTurnCloseObserved,
+  type PdGateAction,
+} from '@principles/core/runtime/forward-evidence';
+import { forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import type { HostEvent, HostEventResult } from '@principles/core/host';
+import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
+
+export interface ForwardObservationOptions {
+  hostKind?: string;
+  environmentProvider?: (event: HostEvent) => AfterToolCallEnvironmentFacts;
+}
+
+
+export function forwardObservationScopeAuthorized(workspaceDir: string): boolean {
+  return coreForwardObservationScopeAuthorized(workspaceDir);
+}
+
+function bounded(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 220);
+}
+
+function gateAction(result: HostEventResult): PdGateAction {
+  if (result.metadata?.evaluationStatus === 'failed') return 'unevaluated';
+  const metadataDecision = result.metadata?.decision;
+  const ruleDecision = result.metadata?.ruleDecision;
+  const evaluations = result.metadata?.evaluations;
+  const evaluationDecision = Array.isArray(evaluations) && typeof evaluations[0] === 'object' && evaluations[0] !== null
+    ? (evaluations[0] as Record<string, unknown>).decision
+    : undefined;
+  if (metadataDecision === 'requireApproval' || ruleDecision === 'requireApproval' || evaluationDecision === 'requireApproval') return 'requireApproval';
+  if (ruleDecision === 'auto_correct' || evaluationDecision === 'auto_correct') return 'modify';
+  if (result.decision === 'deny' || result.decision === 'modify' || result.decision === 'observe') return result.decision;
+  if (result.decision !== 'allow') return 'unevaluated';
+  const failOpenWarning = (result.warnings ?? []).some((warning) => [
+    'activation_db_not_found', 'gate_deadline_exceeded', 'global_rulecode_pause_active',
+    'rule_context_provider_failed', 'rule_context_invalid', 'rule_batch_result_missing',
+  ].some((prefix) => warning.startsWith(prefix) || warning.includes(`:${prefix}`)));
+  const evaluationFaults = Array.isArray(result.metadata?.evaluationFaults) ? result.metadata.evaluationFaults as Record<string, unknown>[] : [];
+  const liveEvaluationFault = evaluationFaults.some((fault) => fault.mode === 'live' || fault.mode === undefined);
+  if (failOpenWarning || liveEvaluationFault) return 'unevaluated';
+  return 'allow';
+}
+
+/**
+ * Persist the opportunity and its event-scoped pre-gate environment snapshot
+ * in one immediate transaction. Returns null when evidence is unavailable;
+ * callers must continue the production gate regardless.
+ */
+export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[] } {
+  const warnings: string[] = [];
+  if (!forwardObservationScopeAuthorized(event.context.workspaceDir)) {
+    return { opportunityId: null, warnings: [] };
+  }
+  const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
+  if (!fs.existsSync(dbPath)) {
+    return { opportunityId: null, warnings: [] };
+  }
+  let db: Database.Database | undefined;
+  let opportunityId: string | null = null;
+  try {
+    db = new Database(dbPath);
+    db.pragma('busy_timeout = 100');
+    convergeTrajectorySchemaVersion(db);
+    const capturedAt = new Date().toISOString();
+    const database = db;
+    database.transaction(() => {
+      const opportunity = recordObservationOpportunity(database, {
+        hostKind: options.hostKind ?? 'unknown',
+        sessionId: event.context.sessionId,
+        turnId: event.context.turnId ?? null,
+        toolCallId: event.context.toolCallId ?? null,
+        toolName: event.context.toolName ?? 'unknown',
+        params: event.context.toolInput ?? {},
+        preReceivedAt: capturedAt,
+      });
+      ({ opportunityId } = opportunity);
+      // Environment evidence is scoped to the opportunity but must not
+      // destroy the opportunity when an adapter supplies malformed facts.
+      // Keep both writes inside the outer pre-gate transaction; a savepoint
+      // rolls back only the snapshot attempt, then persists explicit coverage
+      // loss in the same atomic unit as the surviving opportunity.
+      database.exec('SAVEPOINT forward_environment_capture');
+      try {
+        const facts = options.environmentProvider?.(event) ?? {};
+        recordEnvironmentSnapshot(database, {
+          sessionId: event.context.sessionId,
+          opportunityId,
+          captureKind: 'before_tool_call',
+          hostKind: options.hostKind ?? null,
+          hostVersion: facts.hostVersion ?? null,
+          runtimeVersion: facts.runtimeVersion === null || facts.runtimeVersion === undefined ? null : facts.runtimeVersion.startsWith('pd-hook-node:') ? facts.runtimeVersion : 'pd-hook-node:' + facts.runtimeVersion,
+          agentConfigDigest: facts.agentConfigDigest ?? null,
+          modelConfigDigest: facts.modelConfigDigest ?? null,
+          repoCommit: facts.repoCommit ?? null,
+          workspaceStateDigest: facts.workspaceStateDigest ?? null,
+          featureFlagsDigest: facts.featureFlagsDigest ?? null,
+          captureSchemaVersion: 'pd-environment-snapshot.v2',
+          capturedAt,
+          payload: {},
+          conflictSignal(reason) {
+            recordCoverageDiagnostic(database, {
+              hostKind: options.hostKind ?? null,
+              sessionId: event.context.sessionId,
+              eventKind: event.kind,
+              diagnosticKind: 'environment_capture_conflict',
+              reason,
+              sourceEventIdentity: { opportunityId },
+            });
+          },
+        });
+        database.exec('RELEASE SAVEPOINT forward_environment_capture');
+      } catch (environmentError) {
+        database.exec('ROLLBACK TO SAVEPOINT forward_environment_capture');
+        database.exec('RELEASE SAVEPOINT forward_environment_capture');
+        const reason = bounded(environmentError);
+        recordCoverageDiagnostic(database, {
+          hostKind: options.hostKind ?? null,
+          sessionId: event.context.sessionId,
+          eventKind: event.kind,
+          diagnosticKind: 'environment_capture_failed',
+          reason,
+          sourceEventIdentity: { opportunityId },
+        });
+        warnings.push(`forward_environment_capture_failed:${reason}; nextAction=inspect_adapter_environment_facts`);
+      }
+    }).immediate();
+  } catch (error) {
+    warnings.push(`forward_opportunity_write_failed:${bounded(error)}; nextAction=inspect_trajectory_storage`);
+    opportunityId = null;
+    try {
+      if (db !== undefined) {
+        recordCoverageDiagnostic(db, {
+          hostKind: options.hostKind ?? null,
+          sessionId: event.context.sessionId,
+          eventKind: event.kind,
+          diagnosticKind: 'forward_opportunity_write_failed',
+          reason: bounded(error),
+          sourceEventIdentity: {
+            sessionId: event.context.sessionId,
+            turnId: event.context.turnId ?? null,
+            toolCallId: event.context.toolCallId ?? null,
+            toolName: event.context.toolName ?? null,
+          },
+        });
+      }
+    } catch {
+      // The primary failure is already surfaced; diagnostic persistence is best-effort.
+    }
+  } finally {
+    try { db?.close(); } catch { /* cleanup never changes the hook result */ }
+  }
+  return { opportunityId, warnings };
+}
+
+export function recordForwardGateDecision(input: { event: HostEvent; result: HostEventResult; opportunityId: string; hostKind?: string }): string[] {
+  const { event, result, opportunityId, hostKind } = input;
+  const warnings: string[] = [];
+  if (!forwardObservationScopeAuthorized(event.context.workspaceDir)) {
+    return ['forward_gate_decision_not_recorded:synthetic_scope_unavailable'];
+  }
+  const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath);
+    db.pragma('busy_timeout = 100');
+    const evaluations = Array.isArray(result.metadata?.evaluations) ? result.metadata.evaluations as Record<string, unknown>[] : [];
+    const liveEvaluation = evaluations.find((item) => item.activationMode === 'live');
+    recordOpportunityGateDecision(db, opportunityId, {
+      action: gateAction(result),
+      reason: result.reason ?? null,
+      ruleId: typeof liveEvaluation?.ruleId === 'string' ? liveEvaluation.ruleId : null,
+      activationId: typeof liveEvaluation?.activationId === 'string' ? liveEvaluation.activationId : null,
+      decidedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    warnings.push(`forward_gate_decision_write_failed:${bounded(error)}`);
+    try {
+      if (db !== undefined) {
+        recordCoverageDiagnostic(db, {
+          hostKind: hostKind ?? null,
+          sessionId: event.context.sessionId,
+          eventKind: event.kind,
+          diagnosticKind: 'forward_gate_decision_write_failed',
+          reason: bounded(error),
+          sourceEventIdentity: { opportunityId },
+        });
+      }
+    } catch { /* primary warning survives */ }
+  } finally {
+    try { db?.close(); } catch { /* best-effort cleanup */ }
+  }
+  return warnings;
+}
+
+/** Wrap the production gate without changing its decision semantics. */
+export function withPreGateOpportunity(
+  handler: (event: HostEvent) => HostEventResult | Promise<HostEventResult>,
+  options: ForwardObservationOptions,
+): (event: HostEvent) => Promise<HostEventResult> {
+  return async (event) => {
+    const capture = capturePreGateOpportunity(event, options);
+    const result = await handler(event);
+    const decisionWarnings = capture.opportunityId === null
+      ? []
+      : recordForwardGateDecision({ event, result, opportunityId: capture.opportunityId, hostKind: options.hostKind });
+    const warnings = [...capture.warnings, ...decisionWarnings];
+    if (warnings.length === 0) return result;
+    return {
+      ...result,
+      warnings: [...(result.warnings ?? []), ...warnings],
+      metadata: {
+        ...(result.metadata ?? {}),
+        forwardObservation: {
+          persisted: capture.opportunityId !== null,
+          degraded: warnings.length > 0,
+        },
+      },
+    };
+  };
+}
+
+/** Best-effort close-boundary observation for Stop/turn_complete hooks. */
+export function observeForwardTurnClose(args: {
+  workspaceDir: string;
+  hostKind: 'codex' | 'workbuddy';
+  sessionId: string;
+  turnId?: string;
+}): string[] {
+  if (!forwardObservationScopeAuthorized(args.workspaceDir)) return [];
+  if (args.turnId === undefined || args.turnId.trim().length === 0) {
+    return ['forward_close_incomplete:turn_id_missing'];
+  }
+  const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
+  if (!fs.existsSync(dbPath)) return [];
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(dbPath);
+    db.pragma('busy_timeout = 100');
+    markTurnCloseObserved(db, {
+      hostKind: args.hostKind,
+      sessionId: args.sessionId,
+      turnId: args.turnId,
+      closeEvidenceKind: args.hostKind === 'codex' ? 'codex_stop_candidate' : 'workbuddy_stop_exact',
+    });
+    return [];
+  } catch (error) {
+    return [`forward_close_write_failed:${bounded(error)}`];
+  } finally {
+    try { db?.close(); } catch { /* best-effort */ }
+  }
+}

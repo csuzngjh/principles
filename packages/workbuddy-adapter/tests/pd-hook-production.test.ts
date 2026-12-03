@@ -190,6 +190,101 @@ describe('three MVP paths through the real production runtime', () => {
     expect(result.stderr).toContain('rulehost_evaluation_persist_failed');
   });
 
+
+  it('PRI-1333 Stop close observation is captured before ingestion can return early, but never emits NO_PAIN_SIGNAL', async () => {
+    const { home, governance } = productionHome({ receiptLedger: false });
+    makeTrajectory(governance);
+    const project = makeProjectDir(home, 'forward-close');
+    const prePayload = fixturePayload('pre-tool-use-write.json', { cwd: project });
+    const pre = runEntry(home, JSON.stringify(prePayload), 'PreToolUse');
+    expect(pre.status).toBe(0);
+
+    const configPath = path.join(governance, '.pd', 'config.yaml');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    (config.features as Record<string, unknown>).workbuddy_conversation_ingestion = { category: 'quiet', enabled: true };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const stopPayload = {
+      hook_event_name: 'Stop',
+      session_id: prePayload.session_id,
+      generation_id: prePayload.generation_id,
+      transcript_path: path.join(project, 'missing-stop-transcript.jsonl'),
+      stop_hook_active: false,
+    };
+    const stop = runEntry(home, JSON.stringify(stopPayload), 'Stop');
+    expect(stop.status).toBe(0);
+    expect(stop.stdout).toBe('');
+
+    const verify = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
+    const row = verify.prepare('SELECT close_state, close_evidence_kind, close_reason, behavior_classification FROM observation_opportunities').get() as Record<string, unknown>;
+    verify.close();
+    expect(row).toEqual({
+      close_state: 'INDETERMINATE',
+      close_evidence_kind: 'workbuddy_stop_exact',
+      close_reason: 'turn_close_observed_pain_settlement_unproven',
+      behavior_classification: 'UNEVALUATED',
+    });
+  });
+
+  it('PRI-1333 real-shape PreToolUse creates one pre-gate opportunity/environment row and PostToolUseFailure links exactly', async () => {
+    const { home, governance } = productionHome({ receiptLedger: false });
+    makeTrajectory(governance);
+    const project = makeProjectDir(home, 'forward');
+    const prePayload = fixturePayload('pre-tool-use-write.json', { cwd: project });
+    const postPayload = fixturePayload('post-tool-use-failure-write-notread.json', { cwd: project });
+
+    const firstPre = runEntry(home, JSON.stringify(prePayload), 'PreToolUse');
+    expect(firstPre.status).toBe(0);
+    // Exact same-event redelivery is idempotent for the complete host tuple.
+    const redeliveredPre = runEntry(home, JSON.stringify(prePayload), 'PreToolUse');
+    expect(redeliveredPre.status).toBe(0);
+
+    const preVerify = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
+    const preRows = preVerify.prepare(`SELECT opportunity_id, host_kind, host_session_id, turn_id, native_tool_call_id, identity_status, tool_name, params_json, pre_received_at, gate_decision_at, pd_action, execution_state, correlation_status FROM observation_opportunities`).all() as Record<string, unknown>[];
+    const preEnvironment = preVerify.prepare(`SELECT opportunity_id, capture_kind, capture_schema_version, runtime_version, host_version, repo_commit, workspace_state_digest FROM environment_snapshots`).all() as Record<string, unknown>[];
+    preVerify.close();
+
+    expect(preRows).toHaveLength(1);
+    expect(preRows[0]).toMatchObject({
+      host_kind: 'workbuddy',
+      host_session_id: '01a130ba-bb25-7bd1-85a6-0e3393ea1232',
+      turn_id: '01a130babb6f71b7b8af9df5255b2038',
+      native_tool_call_id: 'toolu_p03_throw',
+      identity_status: 'complete',
+      tool_name: 'Write',
+      // This fixture has no activation database, so fail-open must be recorded
+      // as unevaluated rather than masquerading as a successfully evaluated allow.
+      pd_action: 'unevaluated',
+    });
+    expect(String(preRows[0]!.pre_received_at) <= String(preRows[0]!.gate_decision_at)).toBe(true);
+    expect(preEnvironment).toHaveLength(1);
+    expect(preEnvironment[0]).toMatchObject({
+      opportunity_id: preRows[0]!.opportunity_id,
+      capture_kind: 'before_tool_call',
+      capture_schema_version: 'pd-environment-snapshot.v2',
+      host_version: '2.161.0',
+      repo_commit: null,
+      workspace_state_digest: null,
+    });
+    expect(String(preEnvironment[0]!.runtime_version)).toMatch(/^pd-hook-node:v/);
+
+    const post = runEntry(home, JSON.stringify(postPayload), 'PostToolUseFailure');
+    expect(post.status).toBe(0);
+
+    const verify = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
+    const linked = verify.prepare(`SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE opportunity_id = ?`).get(preRows[0]!.opportunity_id) as Record<string, unknown>;
+    const toolRows = verify.prepare(`SELECT turn_id, tool_use_id, host_kind, tool_name, outcome FROM tool_calls`).all() as Record<string, unknown>[];
+    const environmentRows = verify.prepare(`SELECT capture_kind FROM environment_snapshots`).all() as Record<string, unknown>[];
+    verify.close();
+
+    expect(toolRows).toHaveLength(1);
+    expect(toolRows[0]).toMatchObject({ turn_id: '01a130babb6f71b7b8af9df5255b2038', tool_use_id: 'toolu_p03_throw', host_kind: 'workbuddy', tool_name: 'Write', outcome: 'failure' });
+    expect(linked).toMatchObject({ execution_state: 'executed', execution_result: 'failure', correlation_status: 'linked_exact' });
+    expect(typeof linked.tool_call_rowid).toBe('number');
+    // The post write must not mint a retired after-tool/session-first row.
+    expect(environmentRows).toHaveLength(1);
+    expect(environmentRows[0]).toMatchObject({ capture_kind: 'before_tool_call' });
+  });
+
   it('records real PostToolUse failures into the shared evidence chain (exitCode AND is_error shapes)', async () => {
     const { home, governance } = productionHome({ receiptLedger: false });
     makeTrajectory(governance);
@@ -216,17 +311,10 @@ describe('three MVP paths through the real production runtime', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ session_id: '01a130ba-7d8f-7e0a-9c58-a9d7aade3447', turn_id: '01a130ba7dd070e787b25d6d98ee3baf', tool_use_id: 'toolu_p03_bash', host_kind: 'workbuddy', tool_name: 'Bash', outcome: 'failure', exit_code: 7 });
     expect(rows[1]).toMatchObject({ session_id: '01a130ba-742f-703e-a8d6-2902387259ee', turn_id: '01a130ba747370ff8b9a0768139ba519', tool_use_id: 'toolu_p03_failread', host_kind: 'workbuddy', tool_name: 'Read', outcome: 'failure', exit_code: null });
-    expect(environmentRows).toHaveLength(2);
-    for (const [index, row] of environmentRows.entries()) {
-      expect(row).toMatchObject({ capture_kind: 'after_tool_call', host_kind: 'workbuddy', capture_schema_version: 'pd-environment-snapshot.v1', host_version: '2.161.0', repo_commit: null, workspace_state_digest: null });
-      expect(row.runtime_version).toBe(process.version);
-      expect(row.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(row.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(row.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(JSON.parse(String(row.payload_json))).not.toHaveProperty('apiKey');
-      expect(row.payload_sha256).toBe(createHash('sha256').update(String(row.payload_json), 'utf8').digest('hex'));
-      expect(row.captured_at).toBe(rows[index]!.created_at);
-    }
+    // PRI-1333 cutover: PostToolUse evidence is execution evidence only.
+    // These two Post-only deliveries must not mint legacy after-tool
+    // session-first environment rows.
+    expect(environmentRows).toHaveLength(0);
   });
 
   it('delivery evidence lands durably through the frozen workbuddy source kind (schema CHECK migrated for the third host)', async () => {

@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -454,13 +454,19 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     }
 
     if (event.kind === 'turn_complete') {
+      const closeDiagnostics = observeForwardTurnClose({
+        workspaceDir: resolution.workspaceDir,
+        hostKind: 'workbuddy',
+        sessionId: event.context.sessionId,
+        ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+      }).map((warning) => diagnostic('degraded', warning, 'Inspect trajectory.db forward evidence; Stop ingestion remains non-blocking.'));
       // PRI-1171 P2 ticket ⑤: the authenticated Stop hook is the ingestion
       // trigger. Neutral output is MANDATORY — WorkBuddy injects any stdout
       // into model-visible context (P04). Flag-off stays completely silent so
       // the pre-wiring behavior is unchanged; the consent gate and the
       // transcript port are both inside ingestWorkbuddyConversation.
       if (flags.workbuddy_conversation_ingestion?.enabled !== true) {
-        return neutralWithDiagnostics([]);
+        return neutralWithDiagnostics(closeDiagnostics);
       }
       const ingestion = ingestWorkbuddyConversation({
         workspaceDir: resolution.workspaceDir,
@@ -483,7 +489,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
             'Inspect the WorkBuddy transcript and the governance trajectory checkpoint; ingestion warnings are bounded and non-blocking.',
           )));
       }
-      if (ingestion.status === 'skipped') return neutralWithDiagnostics([]);
+      if (ingestion.status === 'skipped') return neutralWithDiagnostics(closeDiagnostics);
       return neutralWithDiagnostics([diagnostic('degraded', ingestion.reason, ingestion.nextAction)]);
     }
 

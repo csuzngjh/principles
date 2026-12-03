@@ -74,6 +74,14 @@
       "types": "./dist/runtime/trajectory-schema.d.ts",
       "default": "./dist/runtime/trajectory-schema.js"
     },
+    "./runtime/forward-evidence": {
+      "types": "./dist/runtime/forward-evidence.d.ts",
+      "default": "./dist/runtime/forward-evidence.js"
+    },
+    "./runtime/forward-observation-scope": {
+      "types": "./dist/runtime/forward-observation-scope.d.ts",
+      "default": "./dist/runtime/forward-observation-scope.js"
+    },
     "./runtime/storage-paths": {
       "types": "./dist/runtime/storage-paths.d.ts",
       "default": "./dist/runtime/storage-paths.js"

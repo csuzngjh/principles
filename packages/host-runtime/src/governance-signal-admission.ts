@@ -62,6 +62,8 @@ import {
   type Stage2GateVerdict,
   type UnifiedKeywordStore,
 } from '@principles/core/runtime';
+import { claimFirstWriterProvenance } from '@principles/core/runtime/forward-evidence';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
@@ -597,9 +599,26 @@ function insertCorrectionPain({ db, candidate, workspaceDir, painId, reason, now
   // is NOT used here: buildEvidence already truncated it upstream, so a token
   // straddling that cut would survive sanitization the same way.
   const excerpt = sanitizeString(candidate.text, workspaceDir);
-  db.prepare(`INSERT INTO pain_events (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(candidate.rootSessionId, 'user_correction', GOVERNANCE_STRONG_PAIN_SCORE, reason.slice(0, MAX_REASON_BOUND), 'severe', 'system_infer', null, excerpt, painId, null, candidate.hostKind, nowIso);
+  db.transaction(() => {
+    const result = db.prepare(`INSERT INTO pain_events (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(candidate.rootSessionId, 'user_correction', GOVERNANCE_STRONG_PAIN_SCORE, reason.slice(0, MAX_REASON_BOUND), 'severe', 'system_infer', null, excerpt, painId, null, candidate.hostKind, nowIso);
+    if (forwardObservationScopeAuthorized(workspaceDir)) {
+      claimFirstWriterProvenance(db, {
+        hostKind: candidate.hostKind,
+          sessionId: candidate.rootSessionId,
+        writerKind: 'correction_pain_writer',
+        evidenceTable: 'pain_events',
+        evidenceRowid: Number(result.lastInsertRowid),
+        sourceEventIdentity: {
+        sessionId: candidate.rootSessionId,
+          hostTurnId: candidate.hostTurnId,
+          canonicalPainId: painId,
+        },
+        writeTime: nowIso,
+      });
+    }
+  })();
   return reason;
 }
 

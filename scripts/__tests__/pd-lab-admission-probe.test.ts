@@ -68,6 +68,8 @@ import {
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3'); // same resolution as the helpers fixture
+const { recordObservationOpportunity, recordOpportunityGateDecision } = require('@principles/core/runtime');
+const { recordEnvironmentSnapshot } = require('@principles/core/runtime/trajectory-schema');
 
 function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Record<string, unknown> = {}) {
   const facts: Record<string, string | null> = {
@@ -97,6 +99,83 @@ function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Re
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   manifest.components.trajectoryDb.sha256 = sha256File(path.join(world.snapshotDir, 'trajectory.db'));
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+}
+
+
+function insertForwardOpportunityFixture(world: { snapshotDir: string }, options: { environment?: boolean } = {}) {
+  const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+  try {
+    const opportunity = recordObservationOpportunity(db, {
+      hostKind: 'codex',
+      sessionId: 'sess-healthy',
+      turnId: 'turn-forward-1',
+      toolCallId: 'call-forward-1',
+      toolName: 'tool-1',
+      params: { file_path: 'forward.txt' },
+      preReceivedAt: T0,
+    });
+    recordOpportunityGateDecision(db, opportunity.opportunityId, { action: 'allow', decidedAt: T1 });
+    if (options.environment !== false) {
+      recordEnvironmentSnapshot(db, {
+        sessionId: 'sess-healthy',
+        opportunityId: opportunity.opportunityId,
+        captureKind: 'before_tool_call',
+        hostKind: 'codex',
+        runtimeVersion: process.version,
+        agentConfigDigest: 'sha256:' + 'a'.repeat(64),
+        modelConfigDigest: 'sha256:' + 'b'.repeat(64),
+        featureFlagsDigest: 'sha256:' + 'c'.repeat(64),
+        captureSchemaVersion: 'pd-environment-snapshot.v2',
+        capturedAt: T0,
+        payload: {},
+      });
+    }
+    return opportunity.opportunityId;
+  } finally {
+    db.close();
+  }
+}
+
+function forwardInputFixture(opportunityId = 'missing-opportunity') {
+  return {
+    schema: 'pd-lab-forward-input.v1',
+    synthetic: true,
+    producer: { name: 'pri1333-test', schemaVersion: 'forward-evidence-test.v1' },
+    authorization: {
+      scope: 'synthetic_fixture',
+      purpose: 'pd-lab-admission-probe',
+      decisionId: 'SYNTHETIC-E0-FIXTURE',
+      effectiveAt: '2020-01-01T00:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    },
+    evidencePopulation: {
+      hostSessions: [{ hostKind: 'codex', sessionId: 'sess-healthy' }],
+      opportunityIds: [opportunityId],
+    },
+    matcherCoverage: { codex: {
+      coveredToolClasses: ['write_file'],
+      excludedPopulationDisposition: 'execution_evidence_without_pd_observed_opportunity',
+      causeClasses: {
+        matcherNotCovered: { count: 0, disposition: 'excluded_from_delivered_denominator' },
+        decodeRejected: { count: 0, disposition: 'coverage_loss_not_opportunity' },
+        unknownUnmatched: { count: 0, disposition: 'unmatched_post_not_exact_evidence' },
+      },
+    } },
+    sourceGroups: { mechanical: ['mech-1'], reviewed: ['review-1'], qualified: ['qual-1'] },
+    expectationVisibility: { cutoffClass: 'EXPLICIT_AT_TIME', evidenceRefs: ['expectation:synthetic-1'], postActionClarificationLeak: false },
+    actualExpectedDetermination: { evidenceAnchors: ['user_turns:1', 'tool_calls:1'], scope: 'synthetic single opportunity', uncertainty: 'fixture-only structural check' },
+    principleContext: { principleVersion: 'synthetic-principle.v1' },
+    evaluationStrata: {
+      denominatorObservable: true,
+      adjudicatedObservationCount: 1,
+      classCounts: {
+        controlOnly: { eligible: 0 },
+        deviationOnly: { eligible: 1 },
+        mixed: { eligible: 0 },
+        unqualified: { eligible: 0 },
+      },
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -4161,4 +4240,103 @@ describe('Phase 1.5 review round 2: snapshot contract hardening', () => {
     expect(report.pathResults.PIPELINE_REPLAY.status).not.toBe('READY'); // mixed batch
     expect(report.limitations.join('\n')).toContain('partial tool outputs');
   });
+
+  it('PRI-1333 forward contract: validates v4 opportunity/environment/provenance evidence without upgrading missing dimensions to PASS', () => {
+    const world = buildHealthyWorld('pri1333-forward-pass');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    world.refreshSnapshotManifest();
+    const forward = writeJson(world.root, 'forward.json', forwardInputFixture(opportunityId));
+    const exp = writeJson(world.root, 'exp.json', healthyExpectations());
+    const auth = writeJson(world.root, 'auth.json', healthyAuthorizations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', exp, '--authorizations', auth, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.schema).toBe('pd-lab-forward-input.v1');
+    expect(validation.opportunityCount).toBe(1);
+    expect(validation.dimensions.opportunityIdentity.status).toBe('PASS');
+    expect(validation.dimensions.environmentLinkage.status).toBe('PASS');
+    expect(validation.dimensions.preGateOrdering.status).toBe('PASS');
+    expect(validation.dimensions.trajectoryContinuity.status).toBe('INCOMPLETE');
+    expect(validation.dimensions.firstWriterProvenance.status).toBe('INCOMPLETE');
+    expect(validation.status).toBe('INCOMPLETE');
+  });
+
+  it('PRI-1333 forward contract: deleted linked tool evidence cannot leave stale PASS labels after withdrawal', () => {
+    const world = buildHealthyWorld('pri1333-forward-stale-withdrawal');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      const tool = db.prepare('SELECT rowid AS rowid FROM tool_calls ORDER BY rowid LIMIT 1').get() as { rowid: number };
+      db.prepare(`UPDATE observation_opportunities SET execution_state='executed', execution_result='success', correlation_status='linked_exact', tool_call_rowid=?,
+        close_state='CLOSED', behavior_classification='NO_PAIN_SIGNAL', pain_state='none_observed' WHERE opportunity_id=?`).run(tool.rowid, opportunityId);
+      db.prepare('DELETE FROM tool_calls WHERE rowid = ?').run(tool.rowid);
+    } finally {
+      db.close();
+    }
+    world.refreshSnapshotManifest();
+    const input = { ...forwardInputFixture(opportunityId), retentionWithdrawal: { exercised: true } };
+    const forward = writeJson(world.root, 'forward.json', input);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.dimensions.prePostCorrelation.status).toBe('BLOCKED');
+    expect(validation.dimensions.painLifecycle.status).toBe('BLOCKED');
+    expect(validation.dimensions.retentionWithdrawal.status).toBe('BLOCKED');
+    expect(validation.status).toBe('BLOCKED');
+  });
+
+  it('PRI-1333 forward contract: missing event-linked environment is BLOCKED, never defaulted into PASS', () => {
+    const world = buildHealthyWorld('pri1333-forward-blocked');
+    const opportunityId = insertForwardOpportunityFixture(world, { environment: false });
+    world.refreshSnapshotManifest();
+    const forward = writeJson(world.root, 'forward.json', forwardInputFixture(opportunityId));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.forwardValidation.dimensions.environmentLinkage.status).toBe('BLOCKED');
+    expect(report.forwardValidation.dimensions.preGateOrdering.status).toBe('BLOCKED');
+    expect(report.forwardValidation.status).toBe('BLOCKED');
+    expect(report.admissionStatus).toBe('BLOCKED');
+    expect(report.forwardValidation.problems.some((problem: { code: string }) => problem.code === 'FORWARD_ENVIRONMENT_LINKAGE_INVALID')).toBe(true);
+  });
+
+  it('PRI-1333 forward contract: population mismatch, linked_exact NULL evidence, and expired authorization fail closed', () => {
+    const world = buildHealthyWorld('pri1333-forward-population-negative');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      recordObservationOpportunity(db, {
+        hostKind: 'codex',
+        sessionId: 'sess-healthy',
+        turnId: 'turn-forward-outside',
+        toolCallId: 'call-forward-outside',
+        toolName: 'tool-1',
+        params: { file_path: 'outside.txt' },
+        preReceivedAt: T0,
+      });
+      db.prepare("UPDATE observation_opportunities SET correlation_status='linked_exact', tool_call_rowid=NULL WHERE opportunity_id=?").run(opportunityId);
+    } finally {
+      db.close();
+    }
+    world.refreshSnapshotManifest();
+    const input = forwardInputFixture(opportunityId);
+    const forward = writeJson(world.root, 'forward.json', input);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.problems.some((problem: { code: string }) => problem.code === 'FORWARD_POPULATION_MISMATCH')).toBe(true);
+    expect(validation.dimensions.prePostCorrelation.status).toBe('BLOCKED');
+    expect(validation.status).toBe('BLOCKED');
+
+    const expiredWorld = buildHealthyWorld('pri1333-forward-expired-authorization');
+    const expiredOpportunityId = insertForwardOpportunityFixture(expiredWorld);
+    expiredWorld.refreshSnapshotManifest();
+    const expiredInput = forwardInputFixture(expiredOpportunityId);
+    expiredInput.authorization.expiresAt = '2020-01-02T00:00:00.000Z';
+    const expiredForward = writeJson(expiredWorld.root, 'forward.json', expiredInput);
+    const expiredRun = runProbe(['--dataset', expiredWorld.datasetPath, '--snapshot', expiredWorld.snapshotDir, '--out', expiredWorld.outDir, '--forward-input', expiredForward, ...d6FixtureArgs(expiredWorld)]);
+    expect(expiredRun.status).toBe(0);
+    expect(readOut(expiredWorld.outDir).report.forwardValidation.dimensions.authorization.status).toBe('BLOCKED');
+  });
+
 });

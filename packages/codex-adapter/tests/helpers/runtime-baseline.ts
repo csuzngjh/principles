@@ -2,6 +2,9 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
+import { formatForwardObservationAuthorizationFixture } from '@principles/core/runtime/forward-observation-scope';
+
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
 
 /** Initialize the same canonical runtime databases an explicitly initialized PD workspace has. */
 export function initializeCodexRuntimeBaseline(workspaceDir: string): void {
@@ -13,6 +16,7 @@ export function initializeCodexRuntimeBaseline(workspaceDir: string): void {
   } finally {
     state.close();
   }
+  fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
   const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
   try {
     applyTrajectorySchemaBase(trajectory);
