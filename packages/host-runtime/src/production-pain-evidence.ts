@@ -467,7 +467,7 @@ export function recordVerifiedToolOutcomes(args: {
         }
         results.push({ status: 'inserted', id: rowid });
       }
-    })();
+    }).immediate();
   } catch (error) {
     const reason: `trajectory_write_failed:${string}` = `trajectory_write_failed:${error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)}`;
     const filled = results.length;

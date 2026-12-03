@@ -79,7 +79,13 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
     convergeTrajectorySchemaVersion(db);
     const capturedAt = new Date().toISOString();
     const database = db;
+    let authorizationAtWrite = false;
     database.transaction(() => {
+      // Authorization must survive lock acquisition, not merely the earlier
+      // hook-entry check. If it is revoked while another writer holds the DB,
+      // this transaction observes the revocation before any forward row is written.
+      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
+      if (!authorizationAtWrite) return;
       const opportunity = recordObservationOpportunity(database, {
         hostKind: options.hostKind ?? 'unknown',
         sessionId: event.context.sessionId,
@@ -140,11 +146,12 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
         warnings.push(`forward_environment_capture_failed:${reason}; nextAction=inspect_adapter_environment_facts`);
       }
     }).immediate();
+    if (!authorizationAtWrite) opportunityId = null;
   } catch (error) {
     warnings.push(`forward_opportunity_write_failed:${bounded(error)}; nextAction=inspect_trajectory_storage`);
     opportunityId = null;
     try {
-      if (db !== undefined) {
+      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir)) {
         recordCoverageDiagnostic(db, {
           hostKind: options.hostKind ?? null,
           sessionId: event.context.sessionId,
@@ -181,17 +188,27 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
     db.pragma('busy_timeout = 100');
     const evaluations = Array.isArray(result.metadata?.evaluations) ? result.metadata.evaluations as Record<string, unknown>[] : [];
     const liveEvaluation = evaluations.find((item) => item.activationMode === 'live');
-    recordOpportunityGateDecision(db, opportunityId, {
-      action: gateAction(result),
-      reason: result.reason ?? null,
-      ruleId: typeof liveEvaluation?.ruleId === 'string' ? liveEvaluation.ruleId : null,
-      activationId: typeof liveEvaluation?.activationId === 'string' ? liveEvaluation.activationId : null,
-      decidedAt: new Date().toISOString(),
-    });
+    let authorizationAtWrite = false;
+    const database = db;
+    database.transaction(() => {
+      // The gate is asynchronous host work. The decision write must revalidate
+      // after acquiring the write lock so expiry/revocation during evaluation
+      // cannot authorize a late forward row.
+      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
+      if (!authorizationAtWrite) return;
+      recordOpportunityGateDecision(database, opportunityId, {
+        action: gateAction(result),
+        reason: result.reason ?? null,
+        ruleId: typeof liveEvaluation?.ruleId === 'string' ? liveEvaluation.ruleId : null,
+        activationId: typeof liveEvaluation?.activationId === 'string' ? liveEvaluation.activationId : null,
+        decidedAt: new Date().toISOString(),
+      });
+    }).immediate();
+    if (!authorizationAtWrite) warnings.push('forward_gate_decision_not_recorded:synthetic_scope_unavailable');
   } catch (error) {
     warnings.push(`forward_gate_decision_write_failed:${bounded(error)}`);
     try {
-      if (db !== undefined) {
+      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir)) {
         recordCoverageDiagnostic(db, {
           hostKind: hostKind ?? null,
           sessionId: event.context.sessionId,
@@ -246,18 +263,24 @@ export function observeForwardTurnClose(args: {
   if (args.turnId === undefined || args.turnId.trim().length === 0) {
     return ['forward_close_incomplete:turn_id_missing'];
   }
+  const {turnId} = args;
   const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
   if (!fs.existsSync(dbPath)) return [];
   let db: Database.Database | undefined;
   try {
     db = new Database(dbPath);
     db.pragma('busy_timeout = 100');
-    markTurnCloseObserved(db, {
-      hostKind: args.hostKind,
-      sessionId: args.sessionId,
-      turnId: args.turnId,
-      closeEvidenceKind: args.hostKind === 'codex' ? 'codex_stop_candidate' : 'workbuddy_stop_exact',
-    });
+    const database = db;
+    database.transaction(() => {
+      // Close evidence is forward-only: validate inside the write-lock boundary.
+      if (!forwardObservationScopeAuthorized(args.workspaceDir)) return;
+      markTurnCloseObserved(database, {
+        hostKind: args.hostKind,
+        sessionId: args.sessionId,
+        turnId,
+        closeEvidenceKind: args.hostKind === 'codex' ? 'codex_stop_candidate' : 'workbuddy_stop_exact',
+      });
+    }).immediate();
     return [];
   } catch (error) {
     return [`forward_close_write_failed:${bounded(error)}`];

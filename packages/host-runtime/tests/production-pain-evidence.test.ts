@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -753,6 +754,50 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
 
 
 
+  it('authorization revoked while Pre waits for the database lock fails closed after lock acquisition', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const ready = path.join(workspaceDir, '.state', 'lock-ready');
+    const lockerScript = `
+      const fs=require('node:fs');
+      const Database=require('better-sqlite3');
+      const db=new Database(${JSON.stringify(dbPath)});
+      db.exec('BEGIN IMMEDIATE');
+      fs.writeFileSync(${JSON.stringify(ready)},'ready');
+      setTimeout(()=>{
+        try { fs.rmSync(${JSON.stringify(marker)}); } catch {}
+        try { db.exec('COMMIT'); } catch {}
+        try { db.close(); } catch {}
+      },70);
+    `;
+    const locker = spawn(process.execPath, ['-e', lockerScript], { stdio: 'ignore', cwd: process.cwd() });
+    const waitUntil = Date.now() + 3000;
+    while (!fs.existsSync(ready) && Date.now() < waitUntil) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    expect(fs.existsSync(ready)).toBe(true);
+
+    const capture = capturePreGateOpportunity({
+      kind: 'before_tool_call',
+      context: { workspaceDir, sessionId: 'session-lock-revocation', turnId: 'turn-lock-revocation', toolCallId: 'call-lock-revocation', toolName: 'write_file', toolInput: { file_path: 'locked.txt' } },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:pre_tool_use',
+    }, { hostKind: 'codex' });
+    const exitCode = await new Promise((resolve) => locker.once('exit', resolve));
+
+    expect(exitCode).toBe(0);
+    expect(capture.opportunityId).toBeNull();
+    expect(capture.warnings.join('\n')).not.toContain('forward_opportunity_write_failed');
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM observation_coverage_diagnostics').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  }, 10000);
+
   it('evidence written before authorization keeps later provenance inception UNKNOWN while preserving earliest observed write', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
@@ -793,6 +838,12 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
     expect(forwardObservationScopeAuthorized(copied)).toBe(false);
     expect(forwardObservationScopeAuthorized(authorized)).toBe(true);
 
+    const hardlinked = workspaceWithTrajectory();
+    const hardlinkAlias = path.join(hardlinked, '.state', 'trajectory-hardlink-alias.db');
+    fs.linkSync(path.join(hardlinked, '.state', 'trajectory.db'), hardlinkAlias);
+    expect(fs.statSync(path.join(hardlinked, '.state', 'trajectory.db')).nlink).toBe(2);
+    expect(forwardObservationScopeAuthorized(hardlinked)).toBe(false);
+
     fs.writeFileSync(
       path.join(authorized, '.state', 'forward-observation-authorization.json'),
       formatForwardObservationAuthorizationFixture(authorized, 'pri1333-e0-fixture-nonce-012345', '2000-01-01T00:00:00.000Z'),
@@ -831,6 +882,50 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
       db.close();
     }
   });
+
+  it('authorization revoked while verified ingestion waits for the database lock fails closed after lock acquisition', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const ready = path.join(workspaceDir, '.state', 'verified-lock-ready');
+    const lockerScript = `
+      const fs=require('node:fs');
+      const Database=require('better-sqlite3');
+      const db=new Database(${JSON.stringify(dbPath)});
+      db.exec('BEGIN IMMEDIATE');
+      fs.writeFileSync(${JSON.stringify(ready)},'ready');
+      setTimeout(()=>{
+        try { fs.rmSync(${JSON.stringify(marker)}); } catch {}
+        try { db.exec('COMMIT'); } catch {}
+        try { db.close(); } catch {}
+      },120);
+    `;
+    const locker = spawn(process.execPath, ['-e', lockerScript], { stdio: 'ignore', cwd: process.cwd() });
+    const waitUntil = Date.now() + 3000;
+    while (!fs.existsSync(ready) && Date.now() < waitUntil) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    expect(fs.existsSync(ready)).toBe(true);
+
+    const statuses = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-verified-lock-revocation',
+      hostKind: 'codex',
+      outcomes: [{ toolUseId: 'call-verified-lock-revocation', toolName: 'write_file', exitCode: 0, hostTurnId: 'turn-verified-lock-revocation' }],
+    });
+    const exitCode = await new Promise((resolve) => locker.once('exit', resolve));
+
+    expect(exitCode).toBe(0);
+    expect(statuses[0]?.status).toBe('inserted');
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls').get()).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM observation_coverage_diagnostics').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  }, 10000);
 });
 
 

@@ -61,7 +61,12 @@ export function formatForwardObservationAuthorizationWithCloseRules(input: {
 
 function regularNonLink(file: string): boolean {
   try {
-    return fs.statSync(file).isFile() && !fs.lstatSync(file).isSymbolicLink();
+    const stat = fs.statSync(file);
+    // realpath cannot detect a hard-linked alias: every hard link has its own
+    // canonical pathname while all names share one physical file. Synthetic
+    // authorization must never write through such an alias into a DB or marker
+    // shared with another workspace.
+    return stat.isFile() && stat.nlink <= 1 && !fs.lstatSync(file).isSymbolicLink();
   } catch {
     return false;
   }
@@ -91,7 +96,7 @@ function readValidForwardObservationAuthorization(workspaceDir: string): Record<
     if (!directoryInsideWorkspace(workspaceDir, stateDir)) return null;
     const dbPath = path.join(stateDir, 'trajectory.db');
     if (fs.existsSync(dbPath)) {
-      if (fs.lstatSync(dbPath).isSymbolicLink() || !pathInside(workspaceDir, dbPath)) return null;
+      if (fs.lstatSync(dbPath).isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) return null;
     }
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];
