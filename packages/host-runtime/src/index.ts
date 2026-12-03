@@ -78,6 +78,7 @@ export * from './adaptive-background-append.js';
 export * from './stage2-context-hydrator.js';
 export * from './signal-stage2-cycle.js';
 export * from './pain-inbox.js';
+export * from './trajectory-stall-detector.js';
 export * from './host-liveness-contract.js';
 // PRI-624 Slice C: shared internalization consumer execution (OpenClaw
 // auto-consumer + Service-Host-spawned workspace workers call the same cycle).
