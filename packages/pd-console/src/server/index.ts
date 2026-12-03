@@ -53,6 +53,7 @@ import { handleUpdateRoute } from './routes/update.js';
 import { handleUpdateHistoryRoute, handleUpdateHistoryPruneRoute, reconcileUpdateHistoryFromJournals } from './routes/update-history.js';
 import { handleUpdateTransactionRoute } from './routes/update-transaction.js';
 import { handleConfigRoute } from './routes/config.js';
+import { handlePainInboxRoute } from './routes/pain-inbox.js';
 import { sendJson, sendNotFound, sendError } from './utils/response.js';
 import { activeReleaseRecordPath, getInstallLayoutPathsFromPdHome } from '@principles/install-layout';
 import {
@@ -631,6 +632,16 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         asyncHandler(
           () => handleConfigRoute(req, res, { workspaceDir: services.workspaceDir, subPath }),
           subPath === '/connection-test' ? CONNECTION_PROBE_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+        )(req, res);
+        return;
+      }
+
+      // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: Pain Inbox routes
+      if (routePath === '/api/pain-inbox' || routePath.startsWith('/api/pain-inbox/')) {
+        const subPath = routePath.slice('/api/pain-inbox'.length);
+        asyncHandler(
+          () => handlePainInboxRoute(req, res, { workspaceDir: services.workspaceDir, subPath }),
+          REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
       }

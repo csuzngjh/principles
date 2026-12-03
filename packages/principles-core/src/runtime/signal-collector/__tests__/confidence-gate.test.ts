@@ -20,7 +20,9 @@ describe('P-3 confidence gate (SPEC v0.3 §3.3/§4.4)', () => {
 
   it('correction below θ_confirm stays pending (never admitted, never NONE)', () => {
     const gate = evaluateStage2ConfidenceGate(result({ confidence: 0.69 }));
-    expect(gate.verdict).toBe('pending_low_confidence');
+    expect(gate.verdict).toBe('inbox_candidate');
+    const lowGate = evaluateStage2ConfidenceGate(result({ confidence: 0.4 }));
+    expect(lowGate.verdict).toBe('pending_low_confidence');
     expect(gate.confidence).toBe(0.69);
   });
 
@@ -47,7 +49,7 @@ describe('P-3 confidence gate (SPEC v0.3 §3.3/§4.4)', () => {
 
   it('thresholds are instance configurable', () => {
     const strictGate = evaluateStage2ConfidenceGate(result({ confidence: 0.75 }), { confirm: 0.8, none: 0.8 });
-    expect(strictGate.verdict).toBe('pending_low_confidence');
+    expect(strictGate.verdict).toBe('inbox_candidate');
   });
 
   it('state machine constants match the SPEC', () => {
@@ -66,7 +68,7 @@ describe('Gate 3: no prior assistant behavior raises the confirmation bar', () =
 
   it('a 0.85 correction with no prior assistant turn stays pending instead of being admitted', () => {
     const gate = evaluateStage2ConfidenceGate(result({ confidence: 0.85 }), undefined, noPrior);
-    expect(gate.verdict).toBe('pending_low_confidence');
+    expect(gate.verdict).toBe('inbox_candidate');
     expect(gate.reason).toContain('no prior assistant behavior');
   });
 

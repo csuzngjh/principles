@@ -837,7 +837,7 @@ function parsePendingReviewMeta(value: unknown): PendingReviewMeta | null {
     if (!isRecord(reviewRaw)) return null;
     const verdict = own(reviewRaw, 'verdict');
     if (verdict !== 'correction' && verdict !== 'none'
-      && verdict !== 'pending_low_confidence' && verdict !== 'pending_llm_error') return null;
+      && verdict !== 'inbox_candidate' && verdict !== 'pending_low_confidence' && verdict !== 'pending_llm_error') return null;
     const confidence = own(reviewRaw, 'confidence');
     if (confidence !== null && (typeof confidence !== 'number' || !Number.isFinite(confidence))) return null;
     const normalizedConfidence: number | null = typeof confidence === 'number' ? confidence : null;
@@ -1511,7 +1511,7 @@ export function admitGovernanceSignals(input: AdmitGovernanceSignalsInput): Admi
 
 export interface PendingReviewResult {
   readonly ok: true;
-  readonly disposition: 'admitted' | 'resolved_none' | 'pending' | 'abandoned' | 'concurrent_loss' | 'not_pending';
+  readonly disposition: 'admitted' | 'inbox_candidate' | 'resolved_none' | 'pending' | 'abandoned' | 'concurrent_loss' | 'not_pending';
   readonly logicalObservationKey: string;
   readonly canonicalPainId?: string;
   readonly taskId?: string;
@@ -1944,6 +1944,42 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
         return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
       }
       return { ok: true, disposition: 'abandoned', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'ttl_expired' };
+    }
+
+    if (review.verdict === 'inbox_candidate') {
+      const capRow = db.prepare(`
+        SELECT COUNT(*) AS n
+        FROM governance_signal_admissions
+        WHERE host_kind = ?
+          AND root_session_id = ?
+          AND signal_kind = 'user_correction'
+          AND decision IN ('inbox_candidate', 'inbox_approving')
+      `).get(hostKind, rootSessionId) as { n: number } | undefined;
+      if ((capRow?.n ?? 0) >= 2) {
+        const { changes } = db.prepare(`UPDATE governance_signal_admissions SET decision = 'abandoned', reason = ?, task_payload_json = ?, updated_at = ?
+          WHERE logical_observation_key = ? AND decision = 'pending_llm_review' AND task_payload_json = ?`)
+          .run('inbox_cap_reached', pendingTerminalPayload({ decision: 'abandoned', reason: 'inbox_cap_reached', attempts: payload.review.attempts, confidence: review.confidence, nowIso }), nowIso, input.logicalObservationKey, payloadText);
+        if (changes !== 1) {
+          return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
+        }
+        return { ok: true, disposition: 'abandoned', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'inbox_cap_reached' };
+      }
+      const inboxPayload = {
+        ...payload,
+        inbox: {
+          signalKind: 'mid_confidence_correction',
+          confidence: review.confidence,
+          reason: review.reason.slice(0, MAX_REASON_BOUND),
+          routedAt: nowIso,
+        },
+      };
+      const { changes } = db.prepare(`UPDATE governance_signal_admissions SET decision = 'inbox_candidate', reason = ?, task_payload_json = ?, updated_at = ?
+        WHERE logical_observation_key = ? AND decision = 'pending_llm_review' AND task_payload_json = ?`)
+        .run(review.reason.slice(0, MAX_REASON_BOUND) || 'stage2_inbox_candidate', JSON.stringify(inboxPayload), nowIso, input.logicalObservationKey, payloadText);
+      if (changes !== 1) {
+        return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
+      }
+      return { ok: true, disposition: 'inbox_candidate', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: review.reason };
     }
 
     if (review.verdict !== 'correction' && review.verdict !== 'none') {

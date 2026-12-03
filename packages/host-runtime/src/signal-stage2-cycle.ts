@@ -34,6 +34,7 @@ export interface Stage2CorrectionCycleReport {
   readonly classifier: 'used' | 'unavailable' | 'disabled';
   readonly claimed: number;
   readonly admitted: number;
+  readonly inboxCandidates?: number;
   readonly resolvedNone: number;
   readonly abandoned: number;
   readonly stillPending: number;
@@ -114,6 +115,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   }
 
   let admitted = 0;
+  let inboxCandidates = 0;
   let resolvedNone = 0;
   let abandoned = 0;
   let stillPending = 0;
@@ -139,6 +141,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
 
   const tally = (outcome: PendingReviewResult): void => {
     if (outcome.disposition === 'admitted') admitted += 1;
+    else if (outcome.disposition === 'inbox_candidate') inboxCandidates += 1;
     else if (outcome.disposition === 'resolved_none') resolvedNone += 1;
     else if (outcome.disposition === 'abandoned') abandoned += 1;
     else if (outcome.disposition === 'pending') stillPending += 1;
@@ -274,6 +277,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     classifier: classifierState,
     claimed: claimedResult.candidates.length,
     admitted,
+    inboxCandidates,
     resolvedNone,
     abandoned,
     stillPending,
