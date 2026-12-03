@@ -16,7 +16,7 @@
 
 **Independence statement:** I did NOT read `docs/reports/PD_LAB_SPEC_V02_INDEPENDENT_REVIEW.md`, `docs/reports/PROMPT_V2_HISTORICAL_ARTIFACT_AUDIT.md`, `docs/reports/PD_LAB_V02_END_TO_END_ACCEPTANCE_REPORT.md`, nor any other file under `docs/reports/` added by the authoring session (PR #2682, commit `78d631fa4`), nor `experiment/prompt-v2/reports/PD_LAB_HISTORICAL_EXPERIMENT_INDEX.md` (also added by #2682). My only inputs were the SPEC itself and repository sources predating or independent of the authoring session. **One disclosure:** an early `grep` for "ReplayEngine" surfaced ~6 lines from `docs/reports/PRI-1244_PD_LAB_CAPABILITY_INVENTORY.md` (a #2672-committed file I had not yet excluded; Windows path separators broke my filter). I discarded those lines and independently re-verified every ReplayEngine claim from source code only. No finding below relies on any authoring-session output.
 
-**Baseline-integrity note:** `git diff --name-status 592f50b..HEAD` shows the SPEC's declared baseline (`592f50b4`) differs from my reading baseline only by: version bumps, the authoring session's own document additions (#2682), a modification to `docs/pipeline-evolution/scenarios/S001.md` (by #2682 — I avoided it, see Group 5), and PR #2686 UI files. Every source the SPEC cites is byte-identical between `592f50b4` and my reading baseline.
+**Baseline-integrity note:** `git diff --name-status 592f50b..HEAD` shows the SPEC's declared baseline (`592f50b4`) differs from my reading baseline only by: version bumps, the authoring session's own document additions (#2682), a modification to `docs/archive/legacy-dirs/pipeline-evolution/scenarios/S001.md` (by #2682 — I avoided it, see Group 5), and PR #2686 UI files. Every source the SPEC cites is byte-identical between `592f50b4` and my reading baseline.
 
 ---
 
@@ -31,7 +31,7 @@ All 14 rows' verdicts verified against source:
 5. **PLE G2 PARTIAL** — `fixtures/pilot-run-config.json:3` `"status": "NOT_AUTHORIZED"`; :4 "actor wiring itself now EXISTS and is rehearsed offline… deterministic fake transports only"; `fixtures/preregistration.json:38` `"NOT_RUN…"`, :57 `"NOT_AUTHORIZED (OD-1..OD-2 pending…)"`, :142 `"realAgentPilot": "OWNER_DECISION_REQUIRED…"`; `README.md:106-109`. Matches "接线与离线演练存在，真实 Agent Pilot 仍未运行/未授权".
 6. **PRR A/C Dataset VERIFIED** — `prr/lib/prr-dataset.mjs:29` `PRR_DATASET_SCHEMA = 'prr-ac-dataset.v0.1'`; :27/:64 canonical JSON + SHA-256 freeze.
 7. **PRR 真实样本 UNKNOWN/未授权, AUTHORIZED_REAL_SAMPLE = 0** — `docs/specs/SPEC-PD-PRR-001-Gate-B0-AC-preregistration-20261022.md:45`: "`AUTHORIZED_REAL_SAMPLE` | 经授权真实样本 | 本阶段**零条**" (= 0); also :43-44 define `FIXTURE_ONLY`/`SCHEMA_CAPABILITY`.
-8. **Pipeline Evolution Benchmark VERIFIED, S001–S006 + Episode reports + Evidence, 成熟度不一** — `docs/pipeline-evolution/` contains README.md, baseline-report.md, episode-playbook.md, reports/ (6 files incl. episode-001/002-r2/002-r3), scenarios/ (S001–S006); Evidence tooling: `scripts/dev/pipeline-evolution/collect-evidence.mjs`, `lib/evidence-package.mjs` (`evidence-index.v1`/`metrics.v1`/`pipeline-trace.v1` at :17-19, `renderOwnerReview` :436).
+8. **Pipeline Evolution Benchmark VERIFIED, S001–S006 + Episode reports + Evidence, 成熟度不一** — `docs/archive/legacy-dirs/pipeline-evolution/` contains README.md, baseline-report.md, episode-playbook.md, reports/ (6 files incl. episode-001/002-r2/002-r3), scenarios/ (S001–S006); Evidence tooling: `scripts/dev/pipeline-evolution/collect-evidence.mjs`, `lib/evidence-package.mjs` (`evidence-index.v1`/`metrics.v1`/`pipeline-trace.v1` at :17-19, `renderOwnerReview` :436).
 9. **Prompt V2 A/B VERIFIED** — `experiment/prompt-v2/reports/AB_EXPERIMENT_ACCEPTANCE_REPORT.md` and `EXPERIMENT_REPRODUCIBILITY_REPORT.md` exist; per-file `git log` shows both were committed only by #2653 (`63e76a8bd`) and never modified since — i.e., they are #2653 originals, not authoring-session products.
 10. **全局实验注册中心 不存在** — `grep -rln "experiment.registry|experimentRegistry"` across `scripts/` and `packages/` returned zero hits.
 11. **通用 Runner/Evaluator 不存在** — consistent with source: `lib/runner.mjs` vs `lib/real-runner.mjs` vs `lib/challenge-runner.mjs` vs `ab-run.mjs` are separate domain implementations; no universal runner found.
@@ -73,7 +73,7 @@ Data/reproduction limitation claims all verified: `ab-grid`/`ab-run`/`ab-lib`/`a
 ## Group 4 — §1.3 修正表: **PASS_WITH_NOTES**
 
 **Row count: exactly 7 rows** (SPEC lines 83-91), matching the 7 corrections claimed. Each row's "最新核验结果" cell has repo support:
-1. 多套 Dataset/Benchmark 已存在 — fixtures/, prr/, `experiment/prompt-v2/dataset/`, `docs/pipeline-evolution/`, `scripts/dev/pipeline-closure-lab/scenarios/` (6 scenario dirs), Examiner data — all exist.
+1. 多套 Dataset/Benchmark 已存在 — fixtures/, prr/, `experiment/prompt-v2/dataset/`, `docs/archive/legacy-dirs/pipeline-evolution/`, `scripts/dev/pipeline-closure-lab/scenarios/` (6 scenario dirs), Examiner data — all exist.
 2. #2653 已有 `PASS_WITH_LIMITATIONS` 报告 — AR:4, :51.
 3. Examiner/Challenge 白名单进 `console/lab` — Group 2 evidence.
 4. 各域 Evidence 已存在 — `evidence-package.mjs:17-19`, `sidecar.mjs:26-27`, `examiner-injection-evidence.mjs:1` ("six-level injection evidence chain"), AR tools, PRR files.
@@ -85,7 +85,7 @@ Whole-SPEC internal contradiction scan: I found none. Header SHA = §2.1 = §13 
 
 ## Group 5 — §4.2 三个 Episode: **PASS_WITH_NOTES**
 
-- **Scenario table** — `docs/pipeline-evolution/README.md:164-169` matches the SPEC exactly: S001 fixture-ready, S002 defined, S003 defined, S004/S005/S006 fixture-ready; lifecycle `defined → fixture-ready → validated → behavioral-verified` at README.md:83. (Note: `scenarios/S001.md` was modified by the authoring commit #2682 after the SPEC's baseline; I deliberately did not read it and verified statuses via the untouched README.md instead.)
+- **Scenario table** — `docs/archive/legacy-dirs/pipeline-evolution/README.md:164-169` matches the SPEC exactly: S001 fixture-ready, S002 defined, S003 defined, S004/S005/S006 fixture-ready; lifecycle `defined → fixture-ready → validated → behavioral-verified` at README.md:83. (Note: `scenarios/S001.md` was modified by the authoring commit #2682 after the SPEC's baseline; I deliberately did not read it and verified statuses via the untouched README.md instead.)
 - **Episode 001** — `reports/episode-001-report.md:16`: "判定：**PARTIAL_EPISODE**——Pain→Diagnosis→Principle→Rule→Evaluation 全部真实走通…Owner Review（生产路径）→Activation→Behavior Transfer 未达"; :42 "Behavior Transfer | **INCONCLUSIVE**"; :96 "PARTIAL_EPISODE". SPEC's paraphrase is exact.
 - **Episode 002-R2** — `reports/episode-002-r2-report.md:1,10` "（NOT_REACHED 收官）…行为结果 = `NOT_REACHED`"; :77-78 Activation/Behavior A/B NOT_REACHED. Exact.
 - **Episode 002-R3** — `reports/episode-002-r3-report.md`: Pain ✅ real (:24), Diagnosis ✅ (:25), Principle ✅ validated (:26), RuleCode ✅ three versions independently verified (:27), Evaluator ✅ with caveats (:28), Owner Decision ✅ "真实行使（模拟代投，生产应用层）… resolution **applied**" (:31) — a `reject_current` decision (:16, :45); Approval/Activation ❌ NOT_REACHED (:32); Behavior A/B 不适用 (:33). SPEC's paraphrase ("真实 Pain、Principle、RuleCode、Evaluation 和 Owner Decision 有证据；未形成 live Activation，Behavior A/B 不适用") is literally accurate on every element, but see Finding 2 on omitted qualifiers.
@@ -115,7 +115,7 @@ Additional SPEC claims spot-checked against reality, all consistent:
 
 Groups 2 and 3 have **no findings**: the seven-module whitelist is an exact match, and every §4.5 number and data-limitation claim matches the committed #2653 originals with zero discrepancies.
 
-**Environment observation (not a SPEC defect):** the authoring session's commit #2682 modified `docs/pipeline-evolution/scenarios/S001.md` and added seven files under `docs/reports/` plus `experiment/prompt-v2/reports/PD_LAB_HISTORICAL_EXPERIMENT_INDEX.md` after the SPEC's declared baseline; none of these were used as evidence, and all SPEC claims verified here rest on pre-baseline or source-code evidence.
+**Environment observation (not a SPEC defect):** the authoring session's commit #2682 modified `docs/archive/legacy-dirs/pipeline-evolution/scenarios/S001.md` and added seven files under `docs/reports/` plus `experiment/prompt-v2/reports/PD_LAB_HISTORICAL_EXPERIMENT_INDEX.md` after the SPEC's declared baseline; none of these were used as evidence, and all SPEC claims verified here rest on pre-baseline or source-code evidence.
 
 ---
 

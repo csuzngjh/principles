@@ -2,7 +2,7 @@
 
 > **状态**：Draft for Owner Review
 > **类型**：Reality Audit + Implementation SPEC（Phase 0）
-> **上游**：`docs/audit/principle-evolution-audit.md`
+> **上游**：`docs/archive/audit/principle-evolution-audit.md`
 > **日期**：2026-09-23
 > **约束遵守声明**：本 SPEC 起草期间**未修改任何源码**、**未创建 PR**、**未创建 Linear 工单**、**未执行任何 migration**、**未删除任何数据**、**未引入 embedding**、**未设计完整 Resolver**。所有生产数据读取均为只读副本 `D:/pd-probe-evo/state.db`（源 `.pd/state.db` 15,417,344 B）+ `<ws>/.state/principle_training_state.json`（124,868 B，lastUpdated 2026-09-22T16:04:09.594Z）。
 
@@ -28,7 +28,7 @@
 
 1. **去重无法可靠进行** —— 语义去重的前提是「被比较的对象同质」。把 `run npm test before commit`（规则）与 `Evidence Over Assumption`（原则）放进同一集合做相似度，得到的簇没有语义含义。
 2. **生命周期指标失真** —— `PruningReadModel` 的 watch/review、`deprecated-readiness` 的就绪度、`routing-policy` 的 skill/code/defer 路由，全部按「原则」假设读取这批数据；其中相当比例根本不是原则。
-3. **演化无法建立** —— 上游 `docs/audit/principle-evolution-audit.md` 已证明「1 Pain → 1 Principle」是既定契约。在污染未清除前，任何 Resolver 都是在脏面上作业。
+3. **演化无法建立** —— 上游 `docs/archive/audit/principle-evolution-audit.md` 已证明「1 Pain → 1 Principle」是既定契约。在污染未清除前，任何 Resolver 都是在脏面上作业。
 4. **Owner 治理面失真** —— Console 的 `PrinciplesConsoleModel` / `ApprovalsGroupedConsoleModel` 直接 `loadLedger()`；Owner 看到的「原则列表」里有 73 条不是原则。
 
 ## P3 — 本 SPEC 的定位
@@ -742,7 +742,7 @@ CANDIDATE_KIND_TO_ROUTE[kind] === 'principle-ledger'
 | # | 前提 | 本 SPEC 是否覆盖 | 证据 / 缺口 |
 |---|---|---|---|
 | **1** | **类型纯净（同质可比集合）** | ✅ **覆盖** | AC-1 + AC-2。Resolver 比较的对象必须同质 —— 这是前提而非充分条件 |
-| **2** | **可比较的语义表征** | ⚠️ **部分覆盖，需 Phase 2** | ledger 侧 `abstractedPrinciple` = **0/122 缺失**（字段在位率统计）；`coreAxiomId` = 0/122；`domain` = 0/122。⇒ **纯化后 ledger 仍是「只有 text+action 可比」的集合。** 上游 `docs/audit/principle-evolution-audit.md` 已实测：122 条中文原则 trigram-Jaccard **最高仅 0.212** ⇒ **纯词法不足以支撑语义去重**。`principle_candidates.abstracted_principle` 有 54/138（全部属 kind=principle）可用作**回填源**，这是 Phase 2 的确定性抓手 |
+| **2** | **可比较的语义表征** | ⚠️ **部分覆盖，需 Phase 2** | ledger 侧 `abstractedPrinciple` = **0/122 缺失**（字段在位率统计）；`coreAxiomId` = 0/122；`domain` = 0/122。⇒ **纯化后 ledger 仍是「只有 text+action 可比」的集合。** 上游 `docs/archive/audit/principle-evolution-audit.md` 已实测：122 条中文原则 trigram-Jaccard **最高仅 0.212** ⇒ **纯词法不足以支撑语义去重**。`principle_candidates.abstracted_principle` 有 54/138（全部属 kind=principle）可用作**回填源**，这是 Phase 2 的确定性抓手 |
 | **3** | **行为可判定（行为指纹）** | ❌ **未覆盖，需 Phase 2** | `Rule.principleId` 单值；rule id 不含行为指纹（`rule-code-validator.ts` 零去重逻辑）；`pi_artifacts.source_principle_id` 取值形态不一致（**原则正文文本 / UUID / 英文标题** 三种）⇒ 外键不可用 |
 
 **⇒ AC-4 的正确结论**：
@@ -815,7 +815,7 @@ CANDIDATE_KIND_TO_ROUTE[kind] === 'principle-ledger'
 | 只读 DB 副本 | `D:/pd-probe-evo/state.db`（源 `<ws>/.pd/state.db`，15,417,344 B） |
 | 账本快照 | `<ws>/.state/principle_training_state.json`（124,868 B） |
 | 探针脚本 | `D:/pd-probe-evo/`：`schema.cjs` / `live.cjs` / `chan.cjs` / `path.cjs` / `boundary.cjs` / `resolver.cjs` |
-| 上游审计 | `docs/audit/principle-evolution-audit.md` |
+| 上游审计 | `docs/archive/audit/principle-evolution-audit.md` |
 
 # 附录 C — 纪律声明
 

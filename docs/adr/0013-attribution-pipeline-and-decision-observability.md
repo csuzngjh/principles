@@ -341,7 +341,7 @@ PD 现在有 4 个 archive 来源，每个必须使用规范化前缀：
 
 ## 7. Implementation phases（修订版）
 
-按 docs/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md §5 执行：
+按 docs/archive/plans/2026-05-roadmap/06-ahe-informed-architecture-review.md §5 执行：
 
 1. **Phase 1C-1: Attribution Shadow MVP**（PRI-232）
    - 计算并写入 verdict

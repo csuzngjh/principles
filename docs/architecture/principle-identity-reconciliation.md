@@ -1,7 +1,7 @@
 # PD Principle Identity Reconciliation — Phase 3 Design Audit
 
 > **状态**：Design Draft for Owner Review（ADR 草稿）。**未修改任何 schema / migration / selector / injection / activation / production data。**
-> **上游**：PR **#1851**（Phase 1 写入边界，已合并）→ Phase 2 Baseline Qualification（`docs/audit/principle-baseline-qualification-phase2.md`）
+> **上游**：PR **#1851**（Phase 1 写入边界，已合并）→ Phase 2 Baseline Qualification（`docs/archive/audit/principle-baseline-qualification-phase2.md`）
 > **核心问题**：未来 PD 中，**什么东西代表"一条原则"？**
 > **证据资产**：`D:/pd-probe-baseline/`（`lineage.cjs` / `identity-final.cjs` / `linkage*.cjs` / `records-final.json`）。所有数据结论均来自 `state.db` 字节副本（integrity ok），生产库从未打开。
 

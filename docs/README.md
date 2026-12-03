@@ -1,85 +1,69 @@
-# Principles Disciple 文档索引
+# Documentation Index
 
-## PD v2 决策与实施入口（待评审）
+本文件只做导航，不复制制度正文。若文档与生产代码冲突，以生产代码、schema/migration、production wiring 与有效 ADR 为准。
 
-[架构决策索引](architecture/README.md) → [证据与投递 ADR-0027](adr/0027-principle-intervention-evidence-and-delivery-contract.md) / [资产与演进 ADR-0028](adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 SPEC §13](archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。当前实现、Phase 1 待实施概念和未来目标分层阅读；文档不是运行验收。
+## 1. 现行权威入口（先读这里）
 
-> 本文件是 docs/ 目录的导航索引。公开 docs 全部被 git 跟踪;私人 docs 在独立仓库,通过 `$PD_PRIVATE_DOCS_DIR`(环境变量,默认 `~/principles-private/docs`)直接访问。
+| 要回答的问题 | 权威入口 |
+|---|---|
+| PD 是什么、边界在哪里 | [product/PRODUCT_IDENTITY.md](product/PRODUCT_IDENTITY.md) |
+| 当前架构总览与责任边界 | [architecture/PD_ARCHITECTURE_OVERVIEW.md](architecture/PD_ARCHITECTURE_OVERVIEW.md) |
+| 架构文档怎么检索 | [architecture/README.md](architecture/README.md) |
+| 为什么做过某个架构取舍 | [adr/](adr/) |
+| MVP 之后的条件化方向 | [plans/post-mvp-conditional-roadmap.md](plans/post-mvp-conditional-roadmap.md) |
+| 现行功能级验收行为 | [specs/features/](specs/features/) |
+| 错误经验路由与复盘制度 | [process/error-management/](process/error-management/) |
 
-## 公开文档(本仓库)
+仓库级工程宪章在根目录 [`../AGENTS.md`](../AGENTS.md)；它不是本目录下的普通文档。
 
-### architecture/
-系统设计文档:PD_ARCHITECTURE_OVERVIEW、DOMAIN_MODEL、COMPONENTS、DATA_ARCHITECTURE、OBSERVABILITY_ARCHITECTURE、SECURITY_ARCHITECTURE、AGENT_SOFTWARE_CONTRACT、ACTIVATION_CHANNELS、INTERNALIZATION_PIPELINE、PRUNING_PIPELINE、ERROR_ARCHITECTURE、CODEX_CLI_ADAPTER_DESIGN、CONFIGURATION_ARCHITECTURE、GLOSSARY、PERFORMANCE_BUDGETS、VERSIONING_AND_COMPATIBILITY、pd-task-manager、PD_Owner_Reader_Companion、PD_Pain_Signal_Audit、PD_SYSTEM_ARCHITECTURE、PD_System_Dynamics_Model、README、unified-friction-observer、AGENT_VALUE_PROP、ARCHITECTURE、WEBSITE_SPEC、runtime-v2-principle-lifecycle-review
+## 2. 现行工作区（按用途进入）
 
-### adr/
-架构决策记录(ADR-0001 起,持续累积)
+这些目录仍可能包含计划、实施证据、评审或运行材料。除上方“现行权威入口”外，它们通常是**时点性工作证据**，不要单独当作现行设计依据。
 
-### brand/
-品牌设计:PD_BRAND_CONSTITUTION、PD_UX_PRINCIPLES
+| 目录 | 用途 |
+|---|---|
+| [architecture/](architecture/) | 现行架构说明、边界分析与技术设计入口 |
+| [adr/](adr/) | 架构决策记录；先核对 status / superseded-by |
+| [product/](product/) | 产品身份、叙事与价值定义 |
+| [concepts/](concepts/) | 行为偏差事件、评价语义等概念契约 |
+| [specs/](specs/) | 现行或待实施 SPEC；`specs/features/` 是 BDD 验收源 |
+| [plans/](plans/) | 仍在执行或仍有活引用的实施计划/路线材料 |
+| [process/](process/) | 工程过程、发布流程、PD-Lab 与错误管理 |
+| [runbooks/](runbooks/) | 运维与人工操作手册 |
+| [implementation-reports/](implementation-reports/) | 仍有脚本、测试或冻结证据引用的实施报告 |
+| [research/](research/) | 仍被实验脚本、授权链或冻结契约引用的研究材料 |
+| [audit/](audit/) | 仍被 CI、安装器、源码或测试引用的审计材料 |
+| [reports/](reports/) | 时点性验证/验收/盘点报告；不作为 SSoT |
+| [reviews/](reviews/) | 评审记录、golden trajectory 相关证据 |
+| [technical-design/](technical-design/) | 详细技术设计材料 |
+| [testing/](testing/) | 测试策略与测试说明 |
+| [case-studies/](case-studies/)、[experiments/](experiments/)、[proposals/](proposals/) | 专题案例、实验与提案材料 |
+| [release/](release/) | 发布相关材料 |
+| [brand/](brand/) | 品牌与表达资产 |
 
-### product/
-产品定义:PRODUCT_IDENTITY
+## 3. 历史归档（非现行依据）
 
-### plans/
-历史 plan 归档(原位保留)
+[`archive/`](archive/) 存放已完结、被取代或仅具历史证据价值的材料。总索引与本轮迁移映射见 [`archive/INDEX.md`](archive/INDEX.md)。
 
-### process/
-- `error-management/` — ERR 权威=structured records 树(`records/patterns|occurrences`,经 `npm run error:record` 写入);ERROR_PATTERN_INDEX=路由 SSoT;ERROR_EXPERIENCE_HANDBOOK、ERROR_ARCHIVE=冻结历史快照(PRI-799 Phase C)
-- `release/` — 发布流程:release-go-no-go-checklist、RELEASE_PROCESS(中英)
-- `contributing/` — 贡献规范:CONTRIBUTING(中英)
-- `DEVELOPMENT.md`、`TESTING.md`
+- [`archive/specs/INDEX.md`](archive/specs/INDEX.md) — 已交付或被取代 SPEC 的台账；
+- [`archive/implementation-reports/`](archive/implementation-reports/) — 已完结实施/验收报告；
+- [`archive/research/`](archive/research/) — 已完结研究过程与实验归档；
+- [`archive/plans/`](archive/plans/) — 已完结计划、路线图和历史 handoff；
+- [`archive/audit/`](archive/audit/) — 历史过程审计；
+- [`archive/legacy-dirs/`](archive/legacy-dirs/) — 已退役的孤立顶层语料/分析目录；
+- [`archive/superpowers/`](archive/superpowers/)、[`archive/fix/`](archive/fix/) — 更早期的专项历史材料。
 
-### runbooks/
-用户操作手册:USER_GUIDE(中英)、VALUE_PROPOSITION(中英,已归档,见文件顶部 ARCHIVED 标注)
+判断 current vs archive 的规则：
 
-### specs/
-在办 SPEC 与可执行行为规约:
-- [SPEC-PD-SERVICE-HOST-001](specs/SPEC-PD-SERVICE-HOST-001.md) — PD-owned 后台服务生命周期架构（Architecture Approved：ADR-0020 §11.6 dated amendment；Implementation Not Started）
-- [Service Host 技术设计](specs/SPEC-PD-SERVICE-HOST-001-TECHNICAL-DESIGN.md) — 包边界、平台触发、Worker 复用与迁移方案（Architecture Approved；Implementation Not Started）
-- 顶层 `.md` — 仍未实现、部分实现或仍是现行权威的 SPEC
-- `features/` — 26 个可执行 `.feature` BDD 规约(被各包 `tests/bdd/*.steps.ts` 消费,勿当文档搬走)
-- `PD_Release_Delivery_SPEC_v1.2/` — 发布交付 SPEC 族
+1. 先查本 README 的“现行权威入口”与有效 ADR；
+2. 再查生产代码、schema、测试和脚本的真实引用；
+3. `archive/` 只用于理解历史因果，不用于推导当前应当怎么实现；
+4. 如果需要复活归档设计，必须先创建新的现行 SPEC/ADR 或明确 Owner 决策。
 
-### archive/
-历史归档:
-- `specs/` — 已交付完成或已被同族新版取代的 SPEC(69 篇),台账见 [`archive/specs/INDEX.md`](archive/specs/INDEX.md)
-- `superpowers/` — 原 `docs/superpowers/` 的设计 spec 与 plan，归档说明见 [`archive/superpowers/README.md`](archive/superpowers/README.md)
-- `fix/` — 历史修复报告与迁移计划
-- `LEGACY_ENTRYPOINT_CENSUS.md`
-- `architecture-audit-2026-06.md`
-- `post-commit-bug-analysis/2026-06-28-report.md`
-- `reviews/`(3 个 2026-05 评审:plugin-core-inventory、phase-1a-rulehost-activation-retrospective、document-vs-code-drift)
-- `reports/production-e2e-low-risk-activation-2026-05-17.md`
-- `pd-runtime-v2/NOCTURNAL_MIGRATION_MAP.md`
+## 4. 私密文档
 
-## 私人文档(独立仓库)
+私密文档属于独立的 **principles-private** 仓库，不属于本公开仓库，也不会复制进来。公开仓库中没有 `docs/.private` junction；需要私密治理、产品情绪价值或 Owner 敏感材料时，直接读取独立私有仓库中的对应文件。工程宪章 §26 是唯一权威说明。
 
-私人 docs 在独立 git 仓库 `D:/Code/principles-private/`(路径由 `$PD_PRIVATE_DOCS_DIR` 覆盖),**直接读取私有仓库路径**,不再使用 `docs/.private/` junction。
+## 5. 结构校验
 
-子目录:agents/、articles/、configuration/、design/、exemplars/、memory/、okr/、operator/、pd-runtime-v2/、product/、prototypes/、quality-reports/、reports/、reviews/、runbooks/、troubleshooting/、user/
-
-常用私人 docs:
-- `$PD_PRIVATE_DOCS_DIR/agents/issue-tracker.md` — Linear 工作流
-- `$PD_PRIVATE_DOCS_DIR/agents/triage-labels.md` — 分诊标签
-- `$PD_PRIVATE_DOCS_DIR/agents/domain.md` — 领域文档工作流
-- `$PD_PRIVATE_DOCS_DIR/product/emotional-value.md` — 情绪价值设计准则
-- `$PD_PRIVATE_DOCS_DIR/exemplars/` — PR review exemplars
-
-## AI 助手访问规则
-
-- 公开 docs:直接通过 `docs/<path>` 访问
-- 私人 docs:直接读 `$PD_PRIVATE_DOCS_DIR/<path>`(环境变量,默认 `~/principles-private/docs`);**主仓库内不存在 `docs/.private/`**
-- **搜索**:私有 docs 在主仓库目录树外,`rg`/grep 搜不到——需要搜索时到私有仓库目录内执行
-- **修改**:只改私有仓库内的文件,并在私有仓库 commit + push;不得在主仓库创建私有内容副本
-- **隐私**:公开 PR/issue/commit message 不得粘贴私有 docs 正文,只能引用路径
-- **验证**:运行 `node scripts/setup-private-docs-symlink.mjs --check` 确认私有 docs 路径可解析(只打印,不创建)
-
-## 自动化校验
-
-`npm run check:docs-structure` 校验以下不变量(已集成到 `verify:merge`):
-
-1. `docs/.private/` 下无 git 跟踪文件(主仓库不跟踪任何私有内容,应为 0)
-2. 9 个关键 docs 文件存在(导航索引引用的路径,防止路径被意外改动)
-3. `docs/` 根目录无散落 `.md` 文件(除 README.md,所有文档应归入 4 层子目录)
-
-违反任何一项都会阻塞 PR 合并。
+`node scripts/check-docs-structure.cjs` 校验 docs 的最低结构约束：私有文档不得入库、关键入口必须存在、docs 根目录不得散落额外 Markdown。该脚本不判断语义真伪；语义权威仍按上方规则判断。

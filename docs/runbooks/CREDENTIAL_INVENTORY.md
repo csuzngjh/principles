@@ -2,7 +2,7 @@
 
 > **状态**: Draft（Phase 1 Preparation 产物，待 Owner Review）
 > **最后更新**: 2026-09-13
-> **来源**: `docs/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1 Recovery Run）+ `docs/audit/credential-governance-phase1-preparation.md`
+> **来源**: `docs/archive/audit/PRI-782-integration-credential-reality-report.md`（Phase 0.1 Recovery Run）+ `docs/archive/audit/credential-governance-phase1-preparation.md`
 > **适用角色**: Owner / 仓库维护者
 >
 > **注**：本文引用的 `ADR-0026` 目前为 `Proposed`，存在于 **CNB PR #21**，尚未合入 `main`（见 `docs/adr/`）。
@@ -154,4 +154,4 @@
 | 桥运行时消费 | `scripts/dev/cnb-auto-deliver.mjs:21-22` |
 | Pages Functions | `packages/website/functions/**` |
 | CNB 接入 runbook | `docs/runbooks/CNB_CLOUD_WORKER.md` §1.1、§4.4.1 |
-| Phase 0.1 审计 | `docs/audit/PRI-782-integration-credential-reality-report.md` |
+| Phase 0.1 审计 | `docs/archive/audit/PRI-782-integration-credential-reality-report.md` |

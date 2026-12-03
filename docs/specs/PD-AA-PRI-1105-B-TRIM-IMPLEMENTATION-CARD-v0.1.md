@@ -1,6 +1,6 @@
 # PRI-1105 B 线实施卡 v0.1：交付轮省略无 Owner 批准的普通指令（R-SP-1）
 
-状态：**已裁决——未获批准，KEEP_NATIVE（2026-11-09，裁决见 §10）** · 冻结案例：`PD-AA-PRI-1105-B-TRIM-FROZEN-CASES-v0.1.md`（先于候选结果写定，标注未改动）· 缺口报告：`docs/implementation-reports/pri-1105-b-step1-gap-20261109.md`（历史记录，保留）· 后续工单真源：**PRI-1160**（存量治理清单见 `docs/implementation-reports/pri-1160-legacy-four-governance-20261109.md`）
+状态：**已裁决——未获批准，KEEP_NATIVE（2026-11-09，裁决见 §10）** · 冻结案例：`PD-AA-PRI-1105-B-TRIM-FROZEN-CASES-v0.1.md`（先于候选结果写定，标注未改动）· 缺口报告：`docs/archive/implementation-reports/pri-1105-b-step1-gap-20261109.md`（历史记录，保留）· 后续工单真源：**PRI-1160**（存量治理清单见 `docs/archive/implementation-reports/pri-1160-legacy-four-governance-20261109.md`）
 
 ## 1. 已复现的缺口（真实样本）
 

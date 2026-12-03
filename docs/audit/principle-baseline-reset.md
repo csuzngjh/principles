@@ -2,7 +2,7 @@
 
 > **状态**：Draft for Owner Review
 > **类型**：Reality Audit + Cleanup Plan（Phase 0，只读）
-> **上游**：`docs/audit/principle-evolution-audit.md` → `docs/specs/principle-purification.md` → 本文
+> **上游**：`docs/archive/audit/principle-evolution-audit.md` → `docs/specs/principle-purification.md` → 本文
 > **日期**：2026-09-23
 > **配套工具（设计产物，未执行）**：`scripts/cleanup-principle-baseline.mjs`
 > **数据来源（只读）**：`<ws>/.state/principle_training_state.json`（124,868 B，sha256 `1af3e9269a9f00583fa94e4f05b9dd39116263435096f3b52f0a57bac97c9ace`）+ 只读副本 `D:/pd-probe-evo/state.db`
@@ -642,7 +642,7 @@ const isLedgerEligible = (kind: string) =>
 | 分类全量清单 | `D:/pd-probe-evo/final-classification.tsv`（122 行，含 category / live / dup / domain / text） |
 | 122 条原文 | `D:/pd-probe-evo/all122.tsv` |
 | 探针脚本 | `D:/pd-probe-evo/{inventory,inv2,classify,final,recheck,testsess}.cjs` |
-| 上游审计 | `docs/audit/principle-evolution-audit.md` |
+| 上游审计 | `docs/archive/audit/principle-evolution-audit.md` |
 | 上游 SPEC | `docs/specs/principle-purification.md` |
 
 # 附录 B — 工具调用面（`scripts/cleanup-principle-baseline.mjs`）
