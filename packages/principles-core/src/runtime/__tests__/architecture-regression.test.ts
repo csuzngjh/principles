@@ -328,7 +328,6 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   'signal-keyword-store.ts',
   'auto-consumer-governance-wiring.ts',
   'principle-compiler/compiler.ts',
-  'pain.ts',
   'pain-context-extractor.ts',
   'config.ts',
   'code-implementation-storage.ts',
@@ -466,7 +465,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     }
   });
 
-  it('known baseline count is self-consistent (99 files)', async () => {
+  it('known baseline count is self-consistent (97 files)', async () => {
     // Sanity check: if the baseline grows, update this number.
     // Prevents accidental baseline bloat from going unnoticed.
     // See docs/archive/reviews/plugin-core-inventory-2026-05.md §7
@@ -558,7 +557,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // (100 → 101) — fail-closed conversation-capture authorization plugin I/O
     // boundary (consent ledger read via host-runtime + host-config flag read).
     // Shared host gate owns degraded-enforcement recording; retired disconnected plugin twin (99 → 98).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(98);
+    // Retire the disconnected keyword-value tracker in core/pain.ts (98 → 97).
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(97);
   });
 });
 
