@@ -99,7 +99,7 @@ export async function generateConfigYamlConfig(
   try {
     // codeql[js/insecure-temporary-file] — configPath is the selected workspace's durable .pd/config.yaml, not a shared temporary file; 'wx' performs exclusive creation and EEXIST preserves the existing config.
     writeFileSync(
-      configPath,
+      configPath, // lgtm[js/insecure-temporary-file]
       generateConfigYamlContent(runtimeProfile),
       { encoding: 'utf8', flag: 'wx' },
     );
