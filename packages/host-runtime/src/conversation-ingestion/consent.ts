@@ -553,6 +553,13 @@ export function recordConversationIngestionConsent(
   hostKind: ConversationConsentHostKind,
   input: { decision: ConversationIngestionConsentDecision; decidedVia: ConversationIngestionConsentDecidedVia; decidedAt?: string; failureReason?: string; disclosureVersion?: string; evidenceRef?: string },
 ): ConversationIngestionConsentWrite {
+  if (!isHostKind(hostKind)) {
+    return {
+      ok: false,
+      reason: 'conversation_ingestion_consent_input_invalid: unsupported hostKind',
+      nextAction: 'Pass one of codex, workbuddy, or openclaw.',
+    };
+  }
   const errors: string[] = [];
   if (input.decidedAt !== undefined && !isIsoTimestamp(input.decidedAt)) errors.push('decidedAt must be a parseable ISO-8601 string when provided');
   if (input.decision === 'failed' && (input.failureReason === undefined || input.failureReason.trim().length === 0)) {
@@ -627,8 +634,11 @@ export function recordConversationIngestionConsent(
       if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
       if (migrated.record !== null) hosts = { codex: migrated.record };
     }
-    hosts[hostKind] = record;
-    const written = writeLedgerAtomically(filePath, { hosts });
+    const nextHosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = { ...hosts };
+    if (hostKind === 'codex') nextHosts.codex = record;
+    else if (hostKind === 'workbuddy') nextHosts.workbuddy = record;
+    else nextHosts.openclaw = record;
+    const written = writeLedgerAtomically(filePath, { hosts: nextHosts });
     if (!written.ok) return { ok: false, reason: written.reason, nextAction: written.nextAction };
     return { ok: true, record };
   });
@@ -657,6 +667,13 @@ export function grantConsentIfAbsent(
   hostKind: ConversationConsentHostKind,
   input: { decidedVia: ConversationIngestionConsentDecidedVia; disclosureVersion: string; decidedAt?: string; evidenceRef?: string },
 ): GrantConsentIfAbsentResult {
+  if (!isHostKind(hostKind)) {
+    return {
+      ok: false,
+      reason: 'conversation_ingestion_consent_input_invalid: unsupported hostKind',
+      nextAction: 'Pass one of codex, workbuddy, or openclaw.',
+    };
+  }
   const errors: string[] = [];
   if (input.decidedAt !== undefined && !isIsoTimestamp(input.decidedAt)) {
     errors.push('decidedAt must be a parseable ISO-8601 string when provided');
@@ -725,8 +742,11 @@ export function grantConsentIfAbsent(
       ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef.slice(0, 200) } : {}),
       schemaVersion: CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION,
     };
-    hosts[hostKind] = record;
-    const written = writeLedgerAtomically(filePath, { hosts });
+    const nextHosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = { ...hosts };
+    if (hostKind === 'codex') nextHosts.codex = record;
+    else if (hostKind === 'workbuddy') nextHosts.workbuddy = record;
+    else nextHosts.openclaw = record;
+    const written = writeLedgerAtomically(filePath, { hosts: nextHosts });
     if (!written.ok) return { ok: false, reason: written.reason, nextAction: written.nextAction };
     return { ok: true, outcome: 'granted', record };
   });

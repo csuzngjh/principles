@@ -31,5 +31,8 @@ export const AUTO_PAIN_SUBMISSION_FLAG = 'automatic_pain_submission';
  * resolves false.
  */
 export function isAutomaticPainSubmissionAuthorized(workspaceDir: string): boolean {
-  return loadFeatureFlagFromConfig(workspaceDir, AUTO_PAIN_SUBMISSION_FLAG).enabled;
+  const loaded = loadFeatureFlagFromConfig(workspaceDir, AUTO_PAIN_SUBMISSION_FLAG);
+  // Fail-closed for missing/uninitialized workspace directories (no .pd/config.yaml).
+  if (loaded.source !== 'file') return false;
+  return loaded.enabled;
 }

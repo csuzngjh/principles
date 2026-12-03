@@ -10,9 +10,12 @@ import { hydrateStage2ContextForCandidate } from '../src/stage2-context-hydrator
 
 const tempDirs: string[] = [];
 
+const FIXED_NOW = new Date('2026-12-02T10:01:00.000Z');
+
 function makeWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-stage2-hydrator-'));
   fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  new Database(resolveTrajectoryDbPath(dir)).close();
   tempDirs.push(dir);
   return dir;
 }
@@ -52,6 +55,7 @@ describe('hydrateStage2ContextForCandidate (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R
 
     const ingested = ingestGovernanceObservations({
       workspaceDir: ws,
+      now: FIXED_NOW,
       hostKind: 'workbuddy',
       rolloutIdentity: 'rollout-1',
       rootSessionId: 'sess-1',
@@ -138,6 +142,7 @@ describe('hydrateStage2ContextForCandidate (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R
 
     ingestGovernanceObservations({
       workspaceDir: ws,
+      now: FIXED_NOW,
       hostKind: 'workbuddy',
       rolloutIdentity: 'rollout-mixed',
       rootSessionId: 'sess-mixed',
