@@ -7,6 +7,7 @@ import { getPdDir, getPdRuntimeDir, getPluginExtDir, getInstalledPluginDir, getI
 import { applySkillLanguageSelection, type SkillLanguage } from '../skill-language.js';
 import { activeHostTarget, installsOpenClaw, pluginInstallDirs } from './host-target.js';
 import { execNpm, legacyNpmInstallEnabled, activePayloadMode, prepareComponentDependencies } from './payload-dependencies.js';
+import { isRecord } from './primitives.js';
 
 // 超时常量
 const PD_CLI_VERIFICATION_TIMEOUT_MS = 30_000;
@@ -20,15 +21,14 @@ export async function checkBuiltPlugin(pluginDir: string): Promise<void> {
   }
 
   const manifestRaw: unknown = JSON.parse(readFileSync(pluginJson, 'utf-8'));
-  if (typeof manifestRaw !== 'object' || manifestRaw === null || Array.isArray(manifestRaw)) {
+  if (!isRecord(manifestRaw)) {
     throw new Error('openclaw.plugin.json is not a valid object');
   }
-  const manifest = manifestRaw as Record<string, unknown>;
-  const { activation } = manifest;
-  if (typeof activation !== 'object' || activation === null || Array.isArray(activation)) {
+  const { activation } = manifestRaw;
+  if (!isRecord(activation)) {
     throw new Error('openclaw.plugin.json is missing activation object — PD hooks will not execute via gateway');
   }
-  const activationObj = activation as Record<string, unknown>;
+  const activationObj = activation;
   const { onCapabilities } = activationObj;
   if (!Array.isArray(onCapabilities) || !(onCapabilities as unknown[]).includes('hook')) {
     throw new Error('openclaw.plugin.json.activation.onCapabilities does not include "hook" — PD hooks will not execute via gateway. Re-bundle after PR #725 is merged.');
@@ -37,11 +37,10 @@ export async function checkBuiltPlugin(pluginDir: string): Promise<void> {
   const pkgJsonPath = path.join(pluginDir, 'plugin', 'package.json');
   if (existsSync(pkgJsonPath)) {
     const pkgRaw: unknown = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
-    if (typeof pkgRaw === 'object' && pkgRaw !== null && !Array.isArray(pkgRaw)) {
-      const pkg = pkgRaw as Record<string, unknown>;
-      const { openclaw } = pkg;
-      if (typeof openclaw === 'object' && openclaw !== null && !Array.isArray(openclaw)) {
-        const openclawObj = openclaw as Record<string, unknown>;
+    if (isRecord(pkgRaw)) {
+      const { openclaw } = pkgRaw;
+      if (isRecord(openclaw)) {
+        const openclawObj = openclaw;
         if (openclawObj.setupEntry !== './dist/bundle.js') {
           throw new Error(`plugin package.json openclaw.setupEntry is "${String(openclawObj.setupEntry)}" (expected "./dist/bundle.js") — gateway will not load PD hooks. Re-bundle after PR #725 is merged.`);
         }
