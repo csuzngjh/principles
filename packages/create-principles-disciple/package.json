@@ -85,8 +85,6 @@
     "undici": "^8.13.0"
   },
   "devDependencies": {
-    "@babel/parser": "7.29.8",
-    "@babel/types": "7.29.8",
     "@types/fs-extra": "^11.0.4",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.6.6",

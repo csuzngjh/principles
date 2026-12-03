@@ -2,8 +2,26 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '@babel/parser';
-import type { Node, Statement } from '@babel/types';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { createScanner, LanguageVariant, SyntaxKind } = require('typescript/unstable/ast') as {
+  createScanner(skipTrivia: boolean, languageVariant: number, text: string): {
+    scan(): number;
+    reScanSlashToken(): number;
+    reScanTemplateToken(isTaggedTemplate: boolean): number;
+    getTokenText(): string;
+    getTokenValue(): string;
+  };
+  LanguageVariant: { Standard: number };
+  SyntaxKind: Record<string, number>;
+};
+
+function K(name: string): number {
+  const kind = SyntaxKind[name];
+  if (kind === undefined) throw new Error(`typescript/unstable/ast does not expose SyntaxKind.${name}`);
+  return kind;
+}
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALLER_FILE = path.join(PACKAGE_ROOT, 'src', 'installers', 'workbuddy-host-installer.ts');
@@ -55,47 +73,102 @@ function installerModuleFiles(): string[] {
   return [INSTALLER_FILE, ...submodules].map((file) => path.normalize(file)).sort();
 }
 
-function parseTypeScriptModule(fileName: string, text: string) {
-  return parse(text, {
-    sourceType: 'module',
-    plugins: ['typescript'],
-    errorRecovery: false,
-    sourceFilename: fileName,
-  });
+interface LexedToken {
+  kind: number;
+  text: string;
+  value: string;
 }
 
-function isBabelNode(value: unknown): value is Node {
-  return typeof value === 'object' && value !== null && typeof (value as { type?: unknown }).type === 'string';
+const REGEX_PREFIX_KINDS = new Set<number>([
+  K('OpenParenToken'),
+  K('OpenBracketToken'),
+  K('OpenBraceToken'),
+  K('CommaToken'),
+  K('SemicolonToken'),
+  K('ColonToken'),
+  K('EqualsToken'),
+  K('EqualsGreaterThanToken'),
+  K('ReturnKeyword'),
+  K('ThrowKeyword'),
+  K('CaseKeyword'),
+  K('TypeOfKeyword'),
+  K('AwaitKeyword'),
+  K('YieldKeyword'),
+  K('DeleteKeyword'),
+  K('VoidKeyword'),
+]);
+
+function canStartRegularExpression(token: LexedToken | undefined): boolean {
+  return token === undefined || REGEX_PREFIX_KINDS.has(token.kind);
 }
 
-function walkBabelNode(node: Node, visit: (node: Node) => void): void {
-  visit(node);
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const child of value) if (isBabelNode(child)) walkBabelNode(child, visit);
-    } else if (isBabelNode(value)) {
-      walkBabelNode(value, visit);
+function lexTypeScriptModule(text: string): LexedToken[] {
+  const scanner = createScanner(true, LanguageVariant.Standard, text);
+  const tokens: LexedToken[] = [];
+  const templateExpressionBraceDepths: number[] = [];
+  while (true) {
+    let kind = scanner.scan();
+    const previous = tokens[tokens.length - 1];
+    if ((kind === K('SlashToken') || kind === K('SlashEqualsToken')) && canStartRegularExpression(previous)) {
+      kind = scanner.reScanSlashToken();
     }
+    if (kind === K('TemplateHead')) {
+      templateExpressionBraceDepths.push(0);
+    } else if (kind === K('OpenBraceToken') && templateExpressionBraceDepths.length > 0) {
+      const depthIndex = templateExpressionBraceDepths.length - 1;
+      templateExpressionBraceDepths[depthIndex] = (templateExpressionBraceDepths[depthIndex] ?? 0) + 1;
+    } else if (kind === K('CloseBraceToken') && templateExpressionBraceDepths.length > 0) {
+      const depthIndex = templateExpressionBraceDepths.length - 1;
+      if (templateExpressionBraceDepths[depthIndex] === 0) {
+        kind = scanner.reScanTemplateToken(false);
+        if (kind === K('TemplateTail')) templateExpressionBraceDepths.pop();
+      } else {
+        templateExpressionBraceDepths[depthIndex] = (templateExpressionBraceDepths[depthIndex] ?? 0) - 1;
+      }
+    }
+    tokens.push({ kind, text: scanner.getTokenText(), value: scanner.getTokenValue() });
+    if (kind === K('EndOfFile')) break;
+    if (tokens.length > 100_000) throw new Error('TypeScript lexer did not reach end of file');
   }
+  return tokens;
 }
 
-function moduleSpecifiersFromSource(fileName: string, text: string): string[] {
-  const ast = parseTypeScriptModule(fileName, text);
+function isStringLiteral(token: LexedToken | undefined): token is LexedToken {
+  return token?.kind === K('StringLiteral');
+}
+
+function moduleSpecifiersFromSource(_fileName: string, text: string): string[] {
+  const tokens = lexTypeScriptModule(text);
   const specifiers: string[] = [];
-  for (const statement of ast.program.body) {
-    if (
-      (statement.type === 'ImportDeclaration' || statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportAllDeclaration') &&
-      statement.source !== null &&
-      statement.source !== undefined
-    ) {
-      specifiers.push(statement.source.value);
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token?.kind === K('ImportKeyword')) {
+      if (tokens[index + 1]?.kind === K('OpenParenToken')) {
+        const argument = tokens[index + 2];
+        if (isStringLiteral(argument)) specifiers.push(argument.value);
+        continue;
+      }
+      const immediate = tokens[index + 1];
+      if (isStringLiteral(immediate)) {
+        specifiers.push(immediate.value);
+        continue;
+      }
+      for (let cursor = index + 1; cursor < tokens.length && tokens[cursor]?.kind !== K('SemicolonToken') && tokens[cursor]?.kind !== K('EndOfFile'); cursor += 1) {
+        if (tokens[cursor]?.kind === K('FromKeyword') && isStringLiteral(tokens[cursor + 1])) {
+          specifiers.push((tokens[cursor + 1] as LexedToken).value);
+          break;
+        }
+      }
+    }
+    if (token?.kind === K('ExportKeyword')) {
+      for (let cursor = index + 1; cursor < tokens.length && tokens[cursor]?.kind !== K('SemicolonToken') && tokens[cursor]?.kind !== K('EndOfFile'); cursor += 1) {
+        if (tokens[cursor]?.kind === K('FromKeyword') && isStringLiteral(tokens[cursor + 1])) {
+          specifiers.push((tokens[cursor + 1] as LexedToken).value);
+          break;
+        }
+      }
     }
   }
-  walkBabelNode(ast.program, (node) => {
-    if (node.type !== 'CallExpression' || node.callee.type !== 'Import') return;
-    const firstArgument = node.arguments[0];
-    if (firstArgument?.type === 'StringLiteral') specifiers.push(firstArgument.value);
-  });
   return specifiers;
 }
 
@@ -135,45 +208,106 @@ function findCycles(edges: Map<string, string[]>): string[][] {
   return cycles;
 }
 
-function exportedDeclarationNames(statement: Statement): Array<[string, 'type' | 'value']> {
-  if (statement.type !== 'ExportNamedDeclaration' || statement.declaration === null || statement.declaration === undefined) return [];
-  const declaration = statement.declaration;
-  if (declaration.type === 'VariableDeclaration') {
-    return declaration.declarations.map((entry) => {
-      if (entry.id.type !== 'Identifier') throw new Error('Destructuring exports cannot be exactly inventoried by this guard');
-      return [entry.id.name, 'value'] as [string, 'type' | 'value'];
-    });
+function exportedName(token: LexedToken | undefined): string {
+  if (token === undefined) throw new Error('Missing export name');
+  if (token.kind === K('Identifier') || token.kind === K('StringLiteral')) {
+    return token.kind === K('StringLiteral') ? token.value : token.text;
   }
-  if (declaration.type === 'FunctionDeclaration' || declaration.type === 'ClassDeclaration') {
-    if (declaration.id === null || declaration.id === undefined) throw new Error('Anonymous export declarations cannot be exactly inventoried');
-    return [[declaration.id.name, 'value']];
+  throw new Error(`Unsupported export name token: ${token.text}`);
+}
+
+function parseExportList(tokens: LexedToken[], openBraceIndex: number, statementIsTypeOnly: boolean): Array<[string, 'type' | 'value']> {
+  const entries: Array<[string, 'type' | 'value']> = [];
+  let entry: LexedToken[] = [];
+  const finishEntry = (): void => {
+    if (entry.length === 0) return;
+    let cursor = 0;
+    let kind: 'type' | 'value' = statementIsTypeOnly ? 'type' : 'value';
+    if (entry[cursor]?.kind === K('TypeKeyword')) {
+      kind = 'type';
+      cursor += 1;
+    }
+    let exported = entry[cursor];
+    for (let index = cursor; index < entry.length; index += 1) {
+      if (entry[index]?.kind === K('AsKeyword')) exported = entry[index + 1];
+    }
+    entries.push([exportedName(exported), kind]);
+    entry = [];
+  };
+  for (let index = openBraceIndex + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token === undefined) break;
+    if (token.kind === K('CloseBraceToken')) {
+      finishEntry();
+      return entries;
+    }
+    if (token.kind === K('CommaToken')) {
+      finishEntry();
+    } else {
+      entry.push(token);
+    }
   }
-  if (declaration.type === 'TSInterfaceDeclaration' || declaration.type === 'TSTypeAliasDeclaration' || declaration.type === 'TSEnumDeclaration') {
-    return [[declaration.id.name, 'type']];
+  throw new Error('Unterminated export list');
+}
+
+function directExportNames(tokens: LexedToken[], exportIndex: number): Array<[string, 'type' | 'value']> {
+  let cursor = exportIndex + 1;
+  while (
+    tokens[cursor]?.kind === K('DeclareKeyword') ||
+    tokens[cursor]?.kind === K('AbstractKeyword') ||
+    tokens[cursor]?.kind === K('AsyncKeyword')
+  ) {
+    cursor += 1;
   }
-  throw new Error('Unsupported export declaration kind: ' + declaration.type);
+  const keyword = tokens[cursor];
+  if (keyword === undefined) return [];
+  if (keyword.kind === K('ClassKeyword') || keyword.kind === K('FunctionKeyword')) {
+    const nameToken = tokens.slice(cursor + 1).find((token) => token.kind === K('Identifier'));
+    if (nameToken === undefined) throw new Error('Anonymous export declarations cannot be exactly inventoried');
+    return [[nameToken.text, 'value']];
+  }
+  if (
+    keyword.kind === K('InterfaceKeyword') ||
+    keyword.kind === K('EnumKeyword') ||
+    keyword.kind === K('TypeKeyword')
+  ) {
+    const nameToken = tokens[cursor + 1];
+    if (nameToken === undefined || nameToken.kind !== K('Identifier')) throw new Error('Unsupported type export declaration');
+    return [[nameToken.text, 'type']];
+  }
+  if (keyword.kind === K('ConstKeyword') || keyword.kind === K('LetKeyword') || keyword.kind === K('VarKeyword')) {
+    const firstName = tokens[cursor + 1];
+    if (firstName === undefined || firstName.kind !== K('Identifier')) throw new Error('Destructuring exports cannot be exactly inventoried by this guard');
+    return [[firstName.text, 'value']];
+  }
+  throw new Error(`Unsupported export declaration token: ${keyword.text}`);
 }
 
 function publicExportsFromShell(text: string): string[] {
-  const ast = parseTypeScriptModule(INSTALLER_FILE, text);
+  const tokens = lexTypeScriptModule(text);
   const names = new Set<string>();
-  for (const statement of ast.program.body) {
-    if (statement.type === 'ExportNamedDeclaration') {
-      for (const [name, kind] of exportedDeclarationNames(statement)) names.add(name + ':' + kind);
-      for (const specifier of statement.specifiers) {
-        if (specifier.type === 'ExportSpecifier' || specifier.type === 'ExportNamespaceSpecifier') {
-          const exported = specifier.exported;
-          const name = exported.type === 'Identifier' ? exported.name : exported.value;
-          const kind = (specifier.type === 'ExportSpecifier' && specifier.exportKind === 'type') || statement.exportKind === 'type' ? 'type' : 'value';
-          names.add(name + ':' + kind);
-        } else {
-          throw new Error('Unsupported export specifier kind: ' + specifier.type);
-        }
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index]?.kind !== K('ExportKeyword')) continue;
+    const first = tokens[index + 1];
+    if (first === undefined || first.kind === K('EndOfFile')) continue;
+    if (first.kind === K('DefaultKeyword')) throw new Error('default exports are not allowed in the pinned shell surface');
+    if (first.kind === K('AsteriskToken')) {
+      if (tokens[index + 2]?.kind === K('AsKeyword') && tokens[index + 3]?.kind === K('Identifier')) {
+        names.add(`${(tokens[index + 3] as LexedToken).text}:value`);
+      } else {
+        throw new Error('export * is not allowed in the pinned shell surface');
       }
       continue;
     }
-    if (statement.type === 'ExportAllDeclaration') throw new Error('export * is not allowed in the pinned shell surface');
-    if (statement.type === 'ExportDefaultDeclaration') throw new Error('default exports are not allowed in the pinned shell surface');
+    if (first.kind === K('OpenBraceToken')) {
+      for (const [name, kind] of parseExportList(tokens, index + 1, false)) names.add(`${name}:${kind}`);
+      continue;
+    }
+    if (first.kind === K('TypeKeyword') && tokens[index + 2]?.kind === K('OpenBraceToken')) {
+      for (const [name, kind] of parseExportList(tokens, index + 2, true)) names.add(`${name}:${kind}`);
+      continue;
+    }
+    for (const [name, kind] of directExportNames(tokens, index)) names.add(`${name}:${kind}`);
   }
   return [...names].sort();
 }
@@ -193,7 +327,7 @@ describe('WorkBuddy installer module graph', () => {
     expect(cycles, `dependency cycles: ${cycles.map((cycle) => cycle.join(' -> ')).join('; ')}`).toEqual([]);
   });
 
-  it('extracts dependency edges and export names through the TypeScript parser', () => {
+  it('extracts dependency edges and export names through the TypeScript lexer', () => {
     const edgeSource = [
       "// import './commented.js';",
       "import /* dependency */ './static.js';",
