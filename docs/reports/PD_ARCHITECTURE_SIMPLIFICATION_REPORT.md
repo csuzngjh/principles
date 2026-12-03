@@ -218,3 +218,45 @@ Baseline: `0e015f674` (includes #2884). This pass re-examined every remaining st
 | OpenClaw `prompt-presence-registry` + `prompt-presence-lite` + `core-anti-growth` | PASS — 33/33 | Presence registry/lite consumers untouched; no test referenced the deleted harness; inventory guard green |
 
 Rollback: revert the slice commit; the harness is byte-recoverable from git history in any case.
+
+---
+
+## 10. Round 3 — Console update-pipeline orphans retired after architectural proof (2026-12-03, this branch)
+
+### 10.1 Retired modules
+
+| File | Prior role | Evidence class |
+| --- | --- | --- |
+| `packages/pd-console/src/server/utils/update-links.ts` | PRI-711 data-driven `file:` link derivation for the old full-update pipeline | A — retired |
+| `packages/pd-console/src/server/utils/cli-smoke.ts` | PRI-711 post-apply CLI smoke for the old full-update pipeline | A — retired |
+| `packages/pd-console/tests/server/utils/update-links.test.ts` | orphan-only coverage of the module | retired with the module |
+| `packages/pd-console/tests/integration/update-links-codex-adapter.test.ts` | orphan-only integration coverage (1.231.2 codex-adapter signature) | retired with the module |
+| `packages/pd-console/tests/integration/cli-smoke.test.ts` | orphan-only real-subprocess coverage | retired with the module |
+
+### 10.2 Why the failure mode no longer exists
+
+The modules protected against one specific failure mode of the RETIRED update architecture: the deployed console performed full updates with update logic baked into its own dist — one generation behind — swapping component dists WITHOUT npm install, so a newly introduced internal `file:` dependency produced missing `node_modules` links and a bricked CLI (PRI-561, 2026-08-29 install-layout gap, PRI-711 / 1.231.2 codex-adapter).
+
+The current architecture (PRI-698 / ADR-0024) eliminates every element of that failure mode:
+
+1. Updates apply a TUF-signed **self-contained release asset**; `release-asset-manifest.ts` verifies the whole payload digest file-by-file and **forbids symlinks** — there are no `file:` links to derive or maintain.
+2. Deployment is performed by **installer re-run** (real install logic), orchestrated by ReleaseManager as one journaled transaction — not by generation-lagged component copying.
+3. The bootstrap executor is deployed fresh per release, so the updater is never one generation behind the payload it installs.
+4. `selectReleaseAsset` refuses platform/arch/node-ABI mismatches before any mutation.
+
+Both modules had **zero production callers** since `4bb835813` retired the console updater — the only references were the three orphan tests, which exercise the modules in isolation, not any live update path (verified by repo-wide string search for `update-links`, `cli-smoke`, `collectFileDepLinkSpecs`, `runPostUpdateCliSmoke`). Per ERR-024 an unwired validator protects nothing; keeping them produced false confidence in a protection that was never executed.
+
+If post-apply health verification is desired for the new pipeline, that is a NEW feature to wire into ReleaseManager/apply-payload — recorded as a follow-up candidate, not a reason to keep orphaned code.
+
+### 10.3 Verification for round 3
+
+| Check | Result | Note |
+| --- | --- | --- |
+| `@principles/core` build | PASS | rebuilt after rebase (see 10.4) |
+| `@principles/host-runtime` build | PASS | rebuilt after rebase |
+| `@principles/pd-console` build incl. dist hygiene | PASS | 0 errors |
+| Console `update-history` route + `tests/server/utils` suite | PASS — 50/50 (5 files) | confirms no collateral coupling |
+
+### 10.4 Process note — stale dist after rebase (ERR-166 instance)
+
+The first console build after the rebase failed in `src/server/routes/config.ts` (`CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST` missing) — NOT caused by this deletion: host-runtime dist had been built before the rebase onto `0e015f674` (#2884 consent ingestion). Rebuilding core → host-runtime → console in dependency order resolved it. Recorded as a live instance of the stale-dist verification hazard.
