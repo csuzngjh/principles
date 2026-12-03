@@ -50,11 +50,13 @@ import {
   MAX_EVIDENCE_VALUE_CHARS,
   evaluateStage2ConfidenceGate,
   evaluatePainIngress,
+  parsePainIngressV1Payload,
   STAGE2_MAX_ATTEMPTS,
   PENDING_CANDIDATE_TTL_MS,
   type GovernanceHostKind,
   type IngressEvidenceEntry,
   type PainIngressReport,
+  type PainIngressV1Payload,
   type PainProvenance,
   type LlmClassificationResult,
   type SignalCollectorConfig,
@@ -604,7 +606,7 @@ function insertCorrectionPain({ db, candidate, workspaceDir, painId, reason, now
 }
 
 interface GovernanceTaskSubmissionPayload {
-  readonly painType: 'user_frustration' | 'tool_failure';
+  readonly painType: 'user_frustration' | 'tool_failure' | 'principle_deviation';
   readonly source: string;
   readonly reason: string;
   readonly score: number;
@@ -612,6 +614,8 @@ interface GovernanceTaskSubmissionPayload {
   /** The admitting host — part of the payload so the Diagnostician sees the real origin. */
   readonly hostKind: GovernanceHostKind;
   readonly evidence: readonly { sourceRef: string; note: string }[];
+  /** Validated rev-2 ingress facts when admission came through evaluatePainIngress. */
+  readonly painIngress?: PainIngressV1Payload;
   /**
    * SPEC-CODEX-PAIN-CLOSURE-001 CR-02: the explicit Owner statement rides as
    * correction evidence (verbatim, classified) — never inside evidence[]
@@ -837,7 +841,7 @@ function parsePendingReviewMeta(value: unknown): PendingReviewMeta | null {
     if (!isRecord(reviewRaw)) return null;
     const verdict = own(reviewRaw, 'verdict');
     if (verdict !== 'correction' && verdict !== 'none'
-      && verdict !== 'pending_low_confidence' && verdict !== 'pending_llm_error') return null;
+      && verdict !== 'inbox_candidate' && verdict !== 'pending_low_confidence' && verdict !== 'pending_llm_error') return null;
     const confidence = own(reviewRaw, 'confidence');
     if (confidence !== null && (typeof confidence !== 'number' || !Number.isFinite(confidence))) return null;
     const normalizedConfidence: number | null = typeof confidence === 'number' ? confidence : null;
@@ -1511,7 +1515,7 @@ export function admitGovernanceSignals(input: AdmitGovernanceSignalsInput): Admi
 
 export interface PendingReviewResult {
   readonly ok: true;
-  readonly disposition: 'admitted' | 'resolved_none' | 'pending' | 'abandoned' | 'concurrent_loss' | 'not_pending';
+  readonly disposition: 'admitted' | 'inbox_candidate' | 'resolved_none' | 'pending' | 'abandoned' | 'concurrent_loss' | 'not_pending';
   readonly logicalObservationKey: string;
   readonly canonicalPainId?: string;
   readonly taskId?: string;
@@ -1946,6 +1950,42 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
       return { ok: true, disposition: 'abandoned', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'ttl_expired' };
     }
 
+    if (review.verdict === 'inbox_candidate') {
+      const capRow = db.prepare(`
+        SELECT COUNT(*) AS n
+        FROM governance_signal_admissions
+        WHERE host_kind = ?
+          AND root_session_id = ?
+          AND signal_kind = 'user_correction'
+          AND decision IN ('inbox_candidate', 'inbox_approving')
+      `).get(hostKind, rootSessionId) as { n: number } | undefined;
+      if ((capRow?.n ?? 0) >= 2) {
+        const { changes } = db.prepare(`UPDATE governance_signal_admissions SET decision = 'abandoned', reason = ?, task_payload_json = ?, updated_at = ?
+          WHERE logical_observation_key = ? AND decision = 'pending_llm_review' AND task_payload_json = ?`)
+          .run('inbox_cap_reached', pendingTerminalPayload({ decision: 'abandoned', reason: 'inbox_cap_reached', attempts: payload.review.attempts, confidence: review.confidence, nowIso }), nowIso, input.logicalObservationKey, payloadText);
+        if (changes !== 1) {
+          return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
+        }
+        return { ok: true, disposition: 'abandoned', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'inbox_cap_reached' };
+      }
+      const inboxPayload = {
+        ...payload,
+        inbox: {
+          signalKind: 'mid_confidence_correction',
+          confidence: review.confidence,
+          reason: review.reason.slice(0, MAX_REASON_BOUND),
+          routedAt: nowIso,
+        },
+      };
+      const { changes } = db.prepare(`UPDATE governance_signal_admissions SET decision = 'inbox_candidate', reason = ?, task_payload_json = ?, updated_at = ?
+        WHERE logical_observation_key = ? AND decision = 'pending_llm_review' AND task_payload_json = ?`)
+        .run(review.reason.slice(0, MAX_REASON_BOUND) || 'stage2_inbox_candidate', JSON.stringify(inboxPayload), nowIso, input.logicalObservationKey, payloadText);
+      if (changes !== 1) {
+        return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
+      }
+      return { ok: true, disposition: 'inbox_candidate', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: review.reason };
+    }
+
     if (review.verdict !== 'correction' && review.verdict !== 'none') {
       if (payload.review.attempts >= STAGE2_MAX_ATTEMPTS) {
         const reason = review.verdict === 'pending_llm_error' ? 'llm_error' : 'low_confidence';
@@ -2236,7 +2276,7 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
 function isGovernanceTaskPayload(value: unknown): value is GovernanceTaskSubmissionPayload {
   if (!isRecord(value)) return false;
   const painType = own(value, 'painType');
-  if (painType !== 'user_frustration' && painType !== 'tool_failure') return false;
+  if (painType !== 'user_frustration' && painType !== 'tool_failure' && painType !== 'principle_deviation') return false;
   for (const key of ['source', 'reason', 'sessionId'] as const) {
     const candidate = own(value, key);
     if (typeof candidate !== 'string' || candidate.length === 0) return false;
@@ -2296,6 +2336,8 @@ function isGovernanceTaskPayload(value: unknown): value is GovernanceTaskSubmiss
     const MAX_SANITIZED_NOTE_CHARS = MAX_EVIDENCE_VALUE_CHARS + '___TRUNCATED___'.length;
     if (typeof note !== 'string' || note.length > MAX_SANITIZED_NOTE_CHARS) return false;
   }
+  const painIngress = own(value, 'painIngress');
+  if (painIngress !== undefined && !parsePainIngressV1Payload(painIngress).ok) return false;
   return true;
 }
 
@@ -2448,10 +2490,11 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
     // from trajectory.db with the full lineage tuple. A marker that references a
     // non-existent observation (or a WorkBuddy automatic correction) evaluates
     // to observation_only and fails closed below.
-    // A tool_failure pain is its own persisted evidence (the pain row), not a
-    // correction claim about behavior — the correction re-derivation must not
-    // run for it. Only corrections are gated on a real observation.
-    const isCorrectionPayload = payloadParsed.painType !== 'tool_failure';
+    // A tool_failure or principle_deviation pain carries its own validated
+    // ingress evidence; neither is a user-correction claim about behavior.
+    // Only user-frustration corrections are gated on re-derived observation
+    // evidence.
+    const isCorrectionPayload = payloadParsed.painType === 'user_frustration';
     const ingressEvidence: IngressEvidenceEntry[] = isCorrectionPayload && (markerHostKind === 'codex' || markerHostKind === 'workbuddy')
       ? (sourceMaterialReadable
         ? correctionIngressEvidence({
@@ -2625,6 +2668,7 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
           // workbuddy markers attribute 'workbuddy').
           hostKind: payloadParsed.hostKind,
           evidence: [...ingressEvidence],
+          ...(payloadParsed.painIngress !== undefined ? { painIngress: payloadParsed.painIngress } : {}),
           // CR-02: replay the explicit Owner statement verbatim (classified,
           // channel-disclosed) so re-created tasks keep the same input basis.
           ...(payloadParsed.correctionEvidence !== undefined

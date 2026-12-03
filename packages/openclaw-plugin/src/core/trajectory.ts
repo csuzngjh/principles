@@ -1276,11 +1276,12 @@ export class TrajectoryDatabase {
     });
   }
 
-  /** 按 attempts ASC, created_at ASC 取 pending 队列（最久未确认的优先）。 */
+  /** 按 attempts ASC, created_at ASC 取待 Stage-2 确认的 pending 队列（排除已分流至 Pain Inbox / source_revoked / acknowledged_observation 的行）。 */
   listPendingSignalConfirmations(limit: number): SignalConfirmationRow[] {
     const rows = this.db.prepare(`
       SELECT * FROM signal_confirmations
       WHERE status = 'pending'
+        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
       ORDER BY attempts ASC, created_at ASC
       LIMIT ?
     `).all(limit) as Record<string, unknown>[];
@@ -1320,12 +1321,41 @@ export class TrajectoryDatabase {
     return Number(result.changes) > 0;
   }
 
-  /** 经济性：pending 总量（健康度指标 G4 用，O(1) 走索引）。 */
+  /** 经济性：待 Stage-2 确认的 pending 总量（排除 Pain Inbox 候选与已撤回行）。 */
   countPendingSignalConfirmations(): number {
-    const row = this.db.prepare(
-      "SELECT COUNT(*) AS n FROM signal_confirmations WHERE status = 'pending'",
-    ).get() as { n: number };
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS n FROM signal_confirmations
+      WHERE status = 'pending'
+        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
+    `).get() as { n: number };
     return row.n;
+  }
+
+  /** SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: Pain Inbox 待 Owner 确认总量。 */
+  countInboxSignalConfirmations(): number {
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS n FROM signal_confirmations
+      WHERE status = 'pending'
+        AND resolution IN ('inbox_candidate', 'inbox_approving')
+    `).get() as { n: number };
+    return row.n;
+  }
+
+  /**
+   * SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: CAS 分流至 Pain Inbox（保留 status='pending'
+   * 以兼容现有 CHECK 约束，通过 resolution='inbox_candidate' 隔离）。
+   */
+  markSignalConfirmationInboxCandidate(id: string): boolean {
+    const result = this.withWrite(() =>
+      this.db.prepare(`
+        UPDATE signal_confirmations
+        SET resolution = 'inbox_candidate'
+        WHERE id = ?
+          AND status = 'pending'
+          AND (resolution IS NULL OR resolution = '')
+      `).run(id),
+    );
+    return Number(result.changes) > 0;
   }
 
   /**
