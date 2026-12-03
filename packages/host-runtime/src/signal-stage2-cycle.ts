@@ -283,8 +283,11 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
       now,
     });
     stallInboxCandidates = stallReport.admittedInboxCandidates;
-  } catch {
-    // Non-blocking: stall detection never disrupts Stage-2 correction processing.
+    if (stallReport.scanError !== undefined) {
+      degradations.push(`trajectory_stall_scan:${stallReport.scanError}`);
+    }
+  } catch (error) {
+    degradations.push(`trajectory_stall_scan:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`);
   }
 
   return {

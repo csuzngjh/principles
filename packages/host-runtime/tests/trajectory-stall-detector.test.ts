@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureTrajectorySchema } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import {
@@ -23,7 +23,7 @@ function createWorkspace(): { workspaceDir: string; dbPath: string } {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   try {
-    ensureTrajectorySchema(db);
+    applyTrajectorySchemaBase(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS governance_observations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

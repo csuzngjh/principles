@@ -116,6 +116,7 @@ export interface ScanWorkspaceStallsReport {
   readonly admittedInboxCandidates: number;
   readonly skippedUnknownIncomplete: number;
   readonly skippedUnauthorized: number;
+  readonly scanError?: string;
 }
 
 interface RawToolCallRow {
@@ -260,7 +261,7 @@ export function classifyToolFailureOrigin(input: ClassifyToolFailureOriginInput)
     if (structured.hasActionableFailureSignal) {
       return 'actionable_failure';
     }
-    if (resultPreview !== null && /\b(error|failed|exception|enoent|syntaxerror|typeerror|exit code [1-9]\d*|traceback)\b/i.test(resultPreview)) {
+    if (resultPreview !== null && /\b(failed|exception|enoent|syntaxerror|typeerror|exit code [1-9]\d*|traceback)\b|\berror\s*:/i.test(resultPreview)) {
       return 'actionable_failure';
     }
     return 'unknown';
@@ -706,28 +707,32 @@ export function scanWorkspaceTrajectoryStalls(
       };
     }
 
-    const rawRows: unknown = db
-      .prepare(
-        `SELECT host_kind, session_id
-         FROM tool_calls
-         WHERE outcome = 'failure'
-           AND host_kind IN ('codex', 'workbuddy', 'openclaw')
-         GROUP BY host_kind, session_id
-         HAVING COUNT(*) >= ?
-         ORDER BY MAX(id) DESC
-         LIMIT ?`,
-      )
-      .all(DEFAULT_STALL_MIN_CONSECUTIVE, maxPerHost * 3);
-    const rows = Array.isArray(rawRows) ? rawRows.filter(isSessionKeyRow) : [];
-    candidateSessions = rows
-      .filter((r): r is SessionKeyRow & { host_kind: StallHostKind } => isStallHostKind(r.host_kind))
-      .map((r) => ({ hostKind: r.host_kind, sessionId: r.session_id }));
-  } catch {
+    candidateSessions = [];
+    for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
+      const rawRows: unknown = db
+        .prepare(
+          `SELECT host_kind, session_id
+           FROM tool_calls
+           WHERE outcome = 'failure'
+             AND host_kind = ?
+           GROUP BY host_kind, session_id
+           HAVING COUNT(*) >= ?
+           ORDER BY MAX(id) DESC
+           LIMIT ?`,
+        )
+        .all(hostKind, DEFAULT_STALL_MIN_CONSECUTIVE, maxPerHost);
+      const rows = Array.isArray(rawRows) ? rawRows.filter(isSessionKeyRow) : [];
+      candidateSessions.push(...rows
+        .filter((r): r is SessionKeyRow & { host_kind: StallHostKind } => isStallHostKind(r.host_kind))
+        .map((r) => ({ hostKind: r.host_kind, sessionId: r.session_id })));
+    }
+  } catch (error) {
     return {
       scannedSessions: 0,
       admittedInboxCandidates: 0,
       skippedUnknownIncomplete: 0,
       skippedUnauthorized: 0,
+      scanError: error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160),
     };
   } finally {
     if (db !== null) {
