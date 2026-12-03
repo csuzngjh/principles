@@ -194,3 +194,27 @@ Not run: full `verify:merge`, full workspace test matrix, real OpenClaw/Codex/Wo
 ### Rollback
 
 Revert this follow-up commit. No schema, configuration, persisted-state, release-manifest, public-package-export, host-registration or dependency-edge migration is required. The retired reader can be restored byte-for-byte from git if review disproves the evidence; the migrated tests should still be preferred because they exercise the live shared authority.
+
+## 9. Follow-up: second-pass unreachable-candidate audit
+
+Baseline: `0e015f674` (includes #2884). This pass re-examined every remaining statically unreachable candidate from the section-8 scan with string-level evidence across all git-tracked files, npm scripts, esbuild entries, release tooling and inventory guards.
+
+| Class | Item | Evidence and decision |
+|---|---|---|
+| A | `packages/openclaw-plugin/src/hooks/prompt-presence-measure.mts` | **Retired.** One-off PRI-1150 measurement harness. Its own header states the numbers are machine-dependent and were recorded in the PR that produced them. Zero importers, zero npm-script/esbuild/manifest/CI references, the only `.mts` in any production `src/`, and no inventory guard covers it. Nothing runs it, so it cannot function as regression protection; per §2A.3 ephemeral measurement evidence belongs in the PR, and git history preserves the harness if re-measurement is ever needed. |
+| C | `openclaw-plugin/src/core/bootstrap-rules.ts` | **Retained.** Real tooling entry: esbuild entry `core/bootstrap-rules` (`esbuild.config.js:89`), npm script `bootstrap-rules` → `scripts/bootstrap-rules.mjs` imports `dist/core/bootstrap-rules.js`, listed as maintainer script in `bundle-plugin.mjs`. The scanner simply could not see esbuild entries. |
+| C | Installer `channel-promotion.ts`, `data-compatibility.ts`, `release-metadata-publisher.ts`, `rollback-policy.ts`, `update-history.ts`, `bootstrap-protocol.ts` | **Retained.** All are imported by `packages/create-principles-disciple/scripts/release-manager-payload.mjs` (plus `generate-trust-root.mjs` / `publish-release-metadata.mjs` for the publisher) — the release-manager payload assembly tooling. `update-history` is additionally consumed by live Console routes (`server/routes/update-history.ts`, `update.ts`). Static src-graph reachability does not model release `.mjs` tooling. |
+| C | `skill-catalog.ts` + `skill-delivery-parity.ts` + `skill-catalog.json` | **Retained.** Although production callers are test-only, the cross-host parity test is a live guard enforcing the Owner's skill-delivery invariant (active skills must ship to every host; retired skills to none; non-retirable skills can never retire). Deleting the guard logic would weaken governance. A future relocation to test-support is a cosmetic option, not a correctness cleanup. |
+| C | Core `router-context-reconstruction.ts` | **Retained.** Single export consumed by the restart-recovery integration test that proves persisted router evidence can be reconstructed by a new process and pass full `verifyRouterContextReceipt` (SPEC-PD-RULE-ASSOCIATION-005). This is evidence-chain verification machinery inside the protected Report/Scorer evidence scope — exactly the category the Owner instructed not to delete on low-reference evidence. |
+| C | `pd-cli` demo/samples modules, `story-a-demo.ts`, `experiment-workspace-guard.ts` | **Retained, out of scope.** Names match measure/bench/demo heuristics but they are deliberate product surfaces (demo commands, sample review) or live guards; no orphan evidence. |
+
+**Result of this pass:** one deletion (`prompt-presence-measure.mts`). Everything else that survived the first two pruning rounds now has affirmative retain evidence — dynamic spawn, esbuild/script entry, release tooling, live guard logic, or protected evidence-chain scope. The unreachable-candidate list is no longer a source of high-confidence deletion candidates; further reduction would require behavioral rewrites, not retirement of dead code.
+
+### Verification in this slice
+
+| Check | Result | Scope |
+|---|---|---|
+| `npm run build --workspace principles-disciple` | PASS | OpenClaw TypeScript build + dist hygiene after deleting the only `.mts` file |
+| OpenClaw `prompt-presence-registry` + `prompt-presence-lite` + `core-anti-growth` | PASS — 33/33 | Presence registry/lite consumers untouched; no test referenced the deleted harness; inventory guard green |
+
+Rollback: revert the slice commit; the harness is byte-recoverable from git history in any case.
