@@ -349,7 +349,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
   const autoDiagnostics: string[] = [];
   if (channelEventName === 'UserPromptSubmit' &&
       event.kind === 'before_prompt_build' &&
-      flags.workbuddy_live_keyword_pain?.enabled === true) {
+      flags.workbuddy_live_keyword_pain?.enabled !== false) {
     try {
       const raw = parsed as Record<string, unknown>;
       const prompt = event.context.promptContent;

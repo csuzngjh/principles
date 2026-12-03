@@ -1798,6 +1798,11 @@ export interface CompletePendingReviewInput {
   readonly claimToken: string;
   /** `null` = the classifier produced no usable verdict (timeout/exception). */
   readonly llmResult: LlmClassificationResult | null;
+  /**
+   * SPEC-PD-PAIN-DETECTION-UPGRADE-001 R1-2 (Gate 3): host-hydrated count of
+   * prior assistant turns in this rollout (`null` = unknown, `0` = proven none).
+   */
+  readonly priorAssistantTurnCount?: number | null;
   readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }
@@ -1830,7 +1835,13 @@ export function recordPendingCorrectionReview(input: CompletePendingReviewInput)
     if (currentClaimToken === undefined || currentClaimToken !== input.claimToken) {
       return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: parsed.payload.review.attempts, reason: 'claim_not_owned' };
     }
-    const gate = evaluateStage2ConfidenceGate(input.llmResult);
+    const gate = evaluateStage2ConfidenceGate(
+      input.llmResult,
+      undefined,
+      input.priorAssistantTurnCount !== undefined
+        ? { priorAssistantTurnCount: input.priorAssistantTurnCount }
+        : undefined,
+    );
     const attempts = parsed.payload.review.attempts + 1;
     const reviewResult: Stage2ReviewRecord = { verdict: gate.verdict, confidence: gate.confidence, reason: gate.reason };
     const nextPayload: PendingReviewPayload = {

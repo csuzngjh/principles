@@ -95,11 +95,9 @@ describe('toInstallJsonOutput installation UX projections', () => {
       configPath: getConfigYamlPath(workspaceDir),
       configStatus: 'read',
       signalCollection: { enabled: true, source: 'registry_default' },
-      automaticPainSubmission: { enabled: false, source: 'registry_default' },
+      automaticPainSubmission: { enabled: true, source: 'registry_default' },
       internalizationAutoConsumer: { enabled: true, source: 'registry_default' },
     });
-    expect(projection.automaticPainSubmission.nextAction).toContain('automatic_pain_submission: {category: quiet, enabled: true}');
-    expect(projection.automaticPainSubmission.nextAction).toContain('Console feature settings');
     expect(projection.notes.join('\n')).toContain('Installer read-only projection');
   });
 

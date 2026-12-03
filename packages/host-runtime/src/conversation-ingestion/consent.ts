@@ -66,7 +66,7 @@ export type ConversationConsentHostKind = 'codex' | 'workbuddy' | 'openclaw';
  * that makes every observed flag/consent combination interpretable.
  */
 export type ConversationIngestionConsentDecision = 'pending' | 'granted' | 'revoked' | 'failed';
-export type ConversationIngestionConsentDecidedVia = 'pd_codex_setup' | 'codex_plugin_setup' | 'owner_directive';
+export type ConversationIngestionConsentDecidedVia = 'pd_codex_setup' | 'codex_plugin_setup' | 'pd_workbuddy_setup' | 'pd_console' | 'owner_directive';
 
 export interface ConversationIngestionConsentRecord {
   decision: ConversationIngestionConsentDecision;
@@ -86,6 +86,16 @@ export type ConversationIngestionConsentRead =
 
 export type ConversationIngestionConsentWrite =
   | { ok: true; record: ConversationIngestionConsentRecord }
+  | { ok: false; reason: string; nextAction: string };
+
+export type GrantConsentIfAbsentOutcome =
+  | 'granted'
+  | 'already_granted'
+  | 'preserved_revoked'
+  | 'preserved_existing';
+
+export type GrantConsentIfAbsentResult =
+  | { ok: true; outcome: GrantConsentIfAbsentOutcome; record: ConversationIngestionConsentRecord }
   | { ok: false; reason: string; nextAction: string };
 
 /** Health-surface consent state (no captured text, ever). */
@@ -110,7 +120,7 @@ function isDecision(value: unknown): value is ConversationIngestionConsentDecisi
 }
 
 function isDecidedVia(value: unknown): value is ConversationIngestionConsentDecidedVia {
-  return value === 'pd_codex_setup' || value === 'codex_plugin_setup' || value === 'owner_directive';
+  return value === 'pd_codex_setup' || value === 'codex_plugin_setup' || value === 'pd_workbuddy_setup' || value === 'pd_console' || value === 'owner_directive';
 }
 
 function isHostKind(value: unknown): value is ConversationConsentHostKind {
@@ -451,6 +461,93 @@ export function readConversationIngestionConsent(workspaceDir: string, hostKind:
  * its evidenceRef). Other hosts' slots are preserved; the flags themselves are
  * intentionally untouched.
  */
+const CONSENT_LOCK_STALE_MS = 30_000;
+const CONSENT_LOCK_RETRY_MS = 15;
+const CONSENT_LOCK_MAX_WAIT_MS = 2_000;
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+/**
+ * Shared exclusive file lock protecting ALL consent-ledger writes
+ * (`recordConversationIngestionConsent` and `grantConsentIfAbsent`, W2).
+ * Serializes concurrent grant/revoke mutations across processes so sibling
+ * host slots and revocation decisions cannot race or clobber each other.
+ */
+function withConsentLedgerLock<T>(
+  filePath: string,
+  fn: () => T,
+): { ok: true; value: T } | { ok: false; reason: string; nextAction: string } {
+  const dir = path.dirname(filePath);
+  const lockPath = `${filePath}.lock`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
+        ? String((error as Record<string, unknown>).code)
+        : String(error);
+    return {
+      ok: false,
+      reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`,
+      nextAction: `Check permissions on ${dir}`,
+    };
+  }
+
+  const deadline = Date.now() + CONSENT_LOCK_MAX_WAIT_MS;
+  let fd: number | null = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() }));
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
+          ? String((error as Record<string, unknown>).code)
+          : String(error);
+      if (code !== 'EEXIST') {
+        return {
+          ok: false,
+          reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`,
+          nextAction: `Check permissions on ${lockPath}`,
+        };
+      }
+      // Reclaim genuinely stale lock files left by crashed processes.
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > CONSENT_LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // Lock disappeared concurrently; retry immediately.
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        return {
+          ok: false,
+          reason: 'conversation_ingestion_consent_lock_timeout: concurrent writer held the consent ledger lock',
+          nextAction: `Retry the operation or inspect stale lock file ${lockPath}.`,
+        };
+      }
+      sleepSync(CONSENT_LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return { ok: true, value: fn() };
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch { /* ignore */ }
+    try {
+      fs.unlinkSync(lockPath);
+    } catch { /* ignore */ }
+  }
+}
+
 export function recordConversationIngestionConsent(
   workspaceDir: string,
   hostKind: ConversationConsentHostKind,
@@ -502,47 +599,139 @@ export function recordConversationIngestionConsent(
     schemaVersion: CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION,
   };
   const filePath = getConversationIngestionConsentPath(workspaceDir);
-  // Read-modify-write preserving sibling host slots; a malformed existing
-  // ledger fails loud rather than being clobbered (rc-3).
-  let hosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = {};
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const { ledger, errors: parseErrors } = parseLedgerFile(raw);
-    if (ledger === null) {
-      return {
-        ok: false,
-        reason: `conversation_ingestion_consent_malformed: ${parseErrors.join('; ').slice(0, 400)}`,
-        nextAction: `Fix or delete ${filePath} before recording a new decision (delete = consent returns to not_present).`,
-      };
+  const locked = withConsentLedgerLock<ConversationIngestionConsentWrite>(filePath, () => {
+    // Read-modify-write preserving sibling host slots; a malformed existing
+    // ledger fails loud rather than being clobbered (rc-3).
+    let hosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = {};
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const { ledger, errors: parseErrors } = parseLedgerFile(raw);
+      if (ledger === null) {
+        return {
+          ok: false,
+          reason: `conversation_ingestion_consent_malformed: ${parseErrors.join('; ').slice(0, 400)}`,
+          nextAction: `Fix or delete ${filePath} before recording a new decision (delete = consent returns to not_present).`,
+        };
+      }
+      hosts = { ...ledger.hosts };
+    } catch (error) {
+      const codeValue =
+        typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
+          ? (error as Record<string, unknown>).code
+          : undefined;
+      if (codeValue !== 'ENOENT') {
+        const code = typeof codeValue === 'string' ? codeValue : String(error);
+        return { ok: false, reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`, nextAction: `Check permissions on ${filePath}` };
+      }
+      const migrated = migrateLegacyCodexConsent(workspaceDir);
+      if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
+      if (migrated.record !== null) hosts = { codex: migrated.record };
     }
-    hosts = { ...ledger.hosts };
-  } catch (error) {
-    const codeValue =
-      typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
-        ? (error as Record<string, unknown>).code
-        : undefined;
-    if (codeValue !== 'ENOENT') {
-      // The caller asked to WRITE: any non-ENOENT failure on the pre-write
-      // ledger read (ENOTDIR/EACCES/…) means the authority location itself is
-      // unusable — report it with the write-failed vocabulary so the health
-      // surface and tests see one failure class on every platform (Linux
-      // surfaces ENOTDIR here where Windows reports ENOENT at the write step).
-      const code = typeof codeValue === 'string' ? codeValue : String(error);
-      return { ok: false, reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`, nextAction: `Check permissions on ${filePath}` };
-    }
-    // First ledger for this workspace — a legacy Codex file must be migrated
-    // first regardless of WHICH host is being recorded, so the new record
-    // lands in a ledger that already carries history (and the legacy file
-    // gets superseded, not orphaned). Skipping this for non-codex hosts would
-    // silently abandon a recorded Codex Owner decision (review Major).
-    const migrated = migrateLegacyCodexConsent(workspaceDir);
-    if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
-    if (migrated.record !== null) hosts = { codex: migrated.record };
+    hosts[hostKind] = record;
+    const written = writeLedgerAtomically(filePath, { hosts });
+    if (!written.ok) return { ok: false, reason: written.reason, nextAction: written.nextAction };
+    return { ok: true, record };
+  });
+  if (!locked.ok) return { ok: false, reason: locked.reason, nextAction: locked.nextAction };
+  return locked.value;
+}
+
+/**
+ * Atomic conditional consent grant (SPEC-PD-PAIN-DETECTION-UPGRADE-001 W1/W2).
+ *
+ * Uses the EXACT SAME exclusive lock as `recordConversationIngestionConsent`.
+ * Permits ONLY the `not_present → granted` transition:
+ * - If the host already has `decision === 'revoked'`, refuses to overwrite and
+ *   returns `{ ok: true, outcome: 'preserved_revoked', record }`.
+ * - If already `granted`, returns `{ ok: true, outcome: 'already_granted', record }`.
+ * - If `pending` or `failed`, preserves the existing state and returns
+ *   `{ ok: true, outcome: 'preserved_existing', record }`.
+ * - Preserves all sibling host slots.
+ *
+ * NOTE (W1): Installers must NOT call this autonomously to fabricate Owner
+ * consent; it is only called when an explicit Owner confirmation or verified
+ * Owner directive is being recorded without risking a revoke race.
+ */
+export function grantConsentIfAbsent(
+  workspaceDir: string,
+  hostKind: ConversationConsentHostKind,
+  input: { decidedVia: ConversationIngestionConsentDecidedVia; disclosureVersion: string; decidedAt?: string; evidenceRef?: string },
+): GrantConsentIfAbsentResult {
+  const errors: string[] = [];
+  if (input.decidedAt !== undefined && !isIsoTimestamp(input.decidedAt)) {
+    errors.push('decidedAt must be a parseable ISO-8601 string when provided');
   }
-  hosts[hostKind] = record;
-  const written = writeLedgerAtomically(filePath, { hosts });
-  if (!written.ok) return { ok: false, reason: written.reason, nextAction: written.nextAction };
-  return { ok: true, record };
+  if (!isNonShortString(input.disclosureVersion, 40)) {
+    errors.push('disclosureVersion must be a short non-empty string');
+  }
+  if (input.evidenceRef !== undefined && !isNonShortString(input.evidenceRef, 200)) {
+    errors.push('evidenceRef must be a non-empty string (≤200 chars) when provided');
+  }
+  if (input.decidedVia === 'owner_directive' && input.evidenceRef === undefined) {
+    errors.push('decidedVia=owner_directive requires an evidenceRef pointing at the decision record');
+  }
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      reason: 'conversation_ingestion_consent_input_invalid: ' + errors.join('; '),
+      nextAction: `Fix the grantConsentIfAbsent arguments for host '${hostKind}' at the call site.`,
+    };
+  }
+
+  const filePath = getConversationIngestionConsentPath(workspaceDir);
+  const locked = withConsentLedgerLock<GrantConsentIfAbsentResult>(filePath, () => {
+    let hosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = {};
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const { ledger, errors: parseErrors } = parseLedgerFile(raw);
+      if (ledger === null) {
+        return {
+          ok: false,
+          reason: `conversation_ingestion_consent_malformed: ${parseErrors.join('; ').slice(0, 400)}`,
+          nextAction: `Fix or delete ${filePath} before recording a new decision (delete = consent returns to not_present).`,
+        };
+      }
+      hosts = { ...ledger.hosts };
+    } catch (error) {
+      const codeValue =
+        typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
+          ? (error as Record<string, unknown>).code
+          : undefined;
+      if (codeValue !== 'ENOENT') {
+        const code = typeof codeValue === 'string' ? codeValue : String(error);
+        return { ok: false, reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`, nextAction: `Check permissions on ${filePath}` };
+      }
+      const migrated = migrateLegacyCodexConsent(workspaceDir);
+      if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
+      if (migrated.record !== null) hosts = { codex: migrated.record };
+    }
+
+    const existing = hosts[hostKind];
+    if (existing !== undefined) {
+      if (existing.decision === 'revoked') {
+        return { ok: true, outcome: 'preserved_revoked', record: existing };
+      }
+      if (existing.decision === 'granted') {
+        return { ok: true, outcome: 'already_granted', record: existing };
+      }
+      return { ok: true, outcome: 'preserved_existing', record: existing };
+    }
+
+    const record: ConversationIngestionConsentRecord = {
+      decision: 'granted',
+      disclosureVersion: input.disclosureVersion,
+      decidedAt: input.decidedAt ?? new Date().toISOString(),
+      decidedVia: input.decidedVia,
+      ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef.slice(0, 200) } : {}),
+      schemaVersion: CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION,
+    };
+    hosts[hostKind] = record;
+    const written = writeLedgerAtomically(filePath, { hosts });
+    if (!written.ok) return { ok: false, reason: written.reason, nextAction: written.nextAction };
+    return { ok: true, outcome: 'granted', record };
+  });
+  if (!locked.ok) return { ok: false, reason: locked.reason, nextAction: locked.nextAction };
+  return locked.value;
 }
 
 /**
