@@ -186,7 +186,11 @@ function classifyFromError(err: unknown): FailureCategory {
   const msg = err instanceof Error ? err.message : String(err);
   if (/api[_\s]?key|not found in env|missing required/i.test(msg)) return 'config_missing';
   if (/timeout|timed[_\s]?out/i.test(msg)) return 'runtime_timeout';
-  if (/output.*invalid|validation.*fail/i.test(msg)) return 'output_invalid';
+  const lowerMsg = msg.toLowerCase();
+  if ((lowerMsg.includes('output') && lowerMsg.includes('invalid'))
+    || (lowerMsg.includes('validation') && lowerMsg.includes('fail'))) {
+    return 'output_invalid';
+  }
   return 'runtime_unavailable';
 }
 

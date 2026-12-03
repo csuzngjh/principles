@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { PainPage } from '../../src/ui/pages/pain/PainPage.js';
 import type { EvidenceChainData, EvidenceChainRecordData } from '../../src/ui/api.js';
@@ -41,6 +41,11 @@ vi.mock('../../src/ui/api.js', () => ({
   listIntentDecisionsByPainId: vi.fn(async () => ({ success: true, data: [] })),
   listIntentDecisionsByTaskId: vi.fn(async () => ({ success: true, data: [] })),
   dispatchFollowUp: vi.fn(),
+  fetchIngestionFlowStatus: vi.fn(async () => ({ success: false, error: 'not used' })),
+  fetchPainInbox: vi.fn(async () => ({ success: false, error: 'not used' })),
+  fetchPainPerceptionConfig: vi.fn(async () => ({ success: false, error: 'not used' })),
+  approvePainInboxItem: vi.fn(async () => ({ success: false, error: 'not used' })),
+  dismissPainInboxItem: vi.fn(async () => ({ success: false, error: 'not used' })),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -73,6 +78,7 @@ function chain(records: EvidenceChainRecordData[]): EvidenceChainData {
 async function renderPage(data: EvidenceChainData) {
   mockFetchEvidenceChain.mockResolvedValue({ success: true, data });
   const view = render(createElement(MemoryRouter, null, createElement(PainPage)));
+  fireEvent.click(screen.getByTestId('pain-tab-evidence'));
   await screen.findByTestId(`pain-record-${data.records[0].id}`);
   return view;
 }

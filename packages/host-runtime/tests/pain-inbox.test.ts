@@ -1,0 +1,462 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  applyTrajectorySchemaBase,
+  evaluateStage2ConfidenceGate,
+  getDefaultPdConfig,
+  invalidatePainSignalBridge,
+  SqliteConnection,
+} from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
+import {
+  admitOwnerApprovedInboxCandidate,
+  dismissPainInboxCandidate,
+  expireStalePainInboxItems,
+  listPainInboxItems,
+} from '../src/pain-inbox.js';
+import { runSourceRevocationSweep } from '../src/source-revocation-sweep.js';
+import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
+
+const tempDirs: string[] = [];
+
+function makeWorkspace(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-inbox-'));
+  fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  const db = new Database(resolveTrajectoryDbPath(dir));
+  applyTrajectorySchemaBase(db);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS governance_signal_admissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      logical_observation_key TEXT NOT NULL UNIQUE,
+      host_kind TEXT NOT NULL,
+      rollout_identity TEXT NOT NULL,
+      root_session_id TEXT NOT NULL,
+      signal_kind TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      canonical_pain_id TEXT,
+      diagnostician_task_id TEXT,
+      rule_version INTEGER,
+      reason TEXT,
+      task_payload_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  db.close();
+
+  // Diagnostician continuation is part of canonical admission. Use the real
+  // runtime state store and a ready, explicitly authorized workspace config
+  // rather than a simplified fixture that cannot execute the production path.
+  const config = getDefaultPdConfig();
+  (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {
+    type: 'pi-ai', provider: 'inbox-prov', model: 'inbox-model',
+    apiKeyEnv: 'PAIN_INBOX_TEST_KEY', baseUrl: 'http://127.0.0.1:8080/v1',
+  };
+  config.internalAgents.defaultRuntime = 'pd.default';
+  config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
+  fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
+  const state = new SqliteConnection(dir);
+  state.getDb();
+  state.close();
+  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), JSON.stringify(config));
+  process.env.PAIN_INBOX_TEST_KEY = 'test-key';
+
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  delete process.env.PAIN_INBOX_TEST_KEY;
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      invalidatePainSignalBridge(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('R2 Pain Inbox: confidence gate, unified listing, W3 CAS & W4 source_revoked', () => {
+  it('routes mid-confidence positive corrections to inbox_candidate while preserving 0.9 Gate 3 and none semantics', () => {
+    const mid = evaluateStage2ConfidenceGate({
+      type: 'correction',
+      is_feedback: true,
+      confidence: 0.62,
+      reason: 'mild correction',
+    });
+    expect(mid.verdict).toBe('inbox_candidate');
+
+    const gate3Mid = evaluateStage2ConfidenceGate(
+      { type: 'correction', is_feedback: true, confidence: 0.85, reason: 'no prior turn' },
+      undefined,
+      { priorAssistantTurnCount: 0 },
+    );
+    expect(gate3Mid.verdict).toBe('inbox_candidate');
+
+    const low = evaluateStage2ConfidenceGate({
+      type: 'correction',
+      is_feedback: true,
+      confidence: 0.4,
+      reason: 'too weak',
+    });
+    expect(low.verdict).toBe('pending_low_confidence');
+
+    const none = evaluateStage2ConfidenceGate({
+      type: 'none',
+      is_feedback: false,
+      confidence: 0.8,
+      reason: 'normal question',
+    });
+    expect(none.verdict).toBe('none');
+  });
+
+  it('lists unified GSA + OpenClaw inbox items and bridges OpenClaw approval onto a GSA marker (W3)', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    recordConversationIngestionConsent(ws, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'g2b-2026-11-12',
+    });
+
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, reason, task_payload_json, created_at, updated_at
+      ) VALUES (?, 'codex', 'r1', 's-codex', 'user_correction', 'inbox_candidate', 'mid_conf', ?, ?, ?)
+    `).run(
+      'codex|r1|u1',
+      JSON.stringify({ trigger: { text: '别擅自改配置' }, inbox: { confidence: 0.62, signalKind: 'mid_confidence_correction' } }),
+      '2026-12-02T11:00:00.000Z',
+      '2026-12-02T11:00:00.000Z',
+    );
+    db.prepare(`
+      INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, resolution, created_at)
+      VALUES ('oc-conf-1', 's-oc', 1, 'occ-1', '这次回复太啰嗦了', '[]', 'correction', 'pending', 'inbox_candidate', '2026-12-02T11:30:00.000Z')
+    `).run();
+    db.close();
+
+    const listed = listPainInboxItems({ workspaceDir: ws, now });
+    expect(listed.total).toBe(2);
+    expect(listed.byHost).toEqual({ openclaw: 1, codex: 1, workbuddy: 0 });
+
+    // W3: Approve OpenClaw item -> creates unified GSA marker + pain_events row
+    const approved = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'oc:oc-conf-1',
+      ownerNote: 'confirmed frustration',
+      now,
+    });
+    expect(approved.ok).toBe(true);
+    if (approved.ok) {
+      expect(approved.disposition).toBe('inbox_approved');
+      expect(approved.canonicalPainId).toMatch(/^pain_openclaw_inbox_/);
+      expect(approved.diagnosticianTaskId).toBeTruthy();
+    }
+
+    // Idempotent repeat click -> already_approved with same canonicalPainId
+    const repeat = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'oc:oc-conf-1',
+      now,
+    });
+    expect(repeat.ok && repeat.disposition).toBe('already_approved');
+
+    // Verify GSA bridge marker exists
+    const verifyDb = new Database(resolveTrajectoryDbPath(ws), { readonly: true });
+    const bridge = verifyDb
+      .prepare("SELECT decision, canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key = 'openclaw:confirmation:oc-conf-1'")
+      .get() as { decision: string; canonical_pain_id: string } | undefined;
+    expect(bridge?.decision).toBe('inbox_approved');
+    expect(bridge?.canonical_pain_id).toMatch(/^pain_openclaw_inbox_/);
+    verifyDb.close();
+
+    // P2-1: Acknowledge neutral correction without escalating to Pain
+    const ack = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'gsa:codex|r1|u1',
+      acknowledgeOnly: true,
+      now,
+    });
+    expect(ack.ok && ack.disposition).toBe('acknowledged_observation');
+  });
+
+  it('admits a GSA inbox candidate through canonical ingress and creates its Diagnostician task', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    recordConversationIngestionConsent(ws, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'g2b-2026-11-12',
+    });
+    ingestGovernanceObservations({
+      workspaceDir: ws,
+      rollout: { hostKind: 'codex', rolloutIdentity: 'r1', rootSessionId: 's-codex' },
+      observations: [{
+        hostKind: 'codex',
+        rolloutIdentity: 'r1',
+        rootSessionId: 's-codex',
+        hostTurnId: 'u1',
+        kind: 'user_turn',
+        logicalObservationKey: 'codex|r1|u1',
+        visibleText: '别擅自改配置',
+        source: 'live_hook',
+        completeness: 'complete',
+        observedAt: '2026-12-02T11:00:00.000Z',
+      }],
+      now,
+    });
+
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, reason, task_payload_json, created_at, updated_at
+      ) VALUES (?, 'codex', 'r1', 's-codex', 'user_correction', 'inbox_candidate', 'mid_conf', ?, ?, ?)
+    `).run(
+      'codex|r1|u1',
+      JSON.stringify({
+        trigger: { text: '别擅自改配置', hostTurnId: 'u1' },
+        inbox: { confidence: 0.62, signalKind: 'mid_confidence_correction' },
+      }),
+      '2026-12-02T11:00:00.000Z',
+      '2026-12-02T11:00:00.000Z',
+    );
+    db.close();
+
+    const approved = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'gsa:codex|r1|u1',
+      ownerNote: 'confirmed frustration',
+      now,
+    });
+    expect(approved.ok).toBe(true);
+    if (approved.ok) {
+      expect(approved.disposition).toBe('inbox_approved');
+      expect(approved.canonicalPainId).toMatch(/^pain_codex_inbox_/);
+      expect(approved.diagnosticianTaskId).toBeTruthy();
+    }
+
+    const verifyDb = new Database(resolveTrajectoryDbPath(ws), { readonly: true });
+    const pain = verifyDb
+      .prepare("SELECT source, host_kind, canonical_pain_id FROM pain_events WHERE host_kind = 'codex'")
+      .get() as { source: string; host_kind: string; canonical_pain_id: string } | undefined;
+    const marker = verifyDb
+      .prepare("SELECT decision, diagnostician_task_id FROM governance_signal_admissions WHERE logical_observation_key = 'codex|r1|u1'")
+      .get() as { decision: string; diagnostician_task_id: string | null };
+    verifyDb.close();
+    expect(pain?.source).toBe('mid_confidence_correction');
+    expect(marker.decision).toBe('inbox_approved');
+    expect(marker.diagnostician_task_id).toBeTruthy();
+  });
+
+  it('recovers a stale OpenClaw inbox_approving claim after the canonical pain landed', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    const claimedAt = '2026-12-02T11:45:00.000Z';
+    const painId = 'pain_openclaw_inbox_crash_resume';
+    const taskPayload = {
+      canonicalPainId: painId,
+      sessionId: 's-oc-crash',
+      painType: 'user_frustration',
+      source: 'mid_confidence_correction',
+      reason: 'owner_approved_inbox:confirmed frustration',
+      score: 75,
+      hostKind: 'openclaw',
+      evidence: [{ sourceRef: 'signal_confirmation:oc-crash-1', note: '这次回复太啰嗦了' }],
+      ownerApproval: { claimToken: 'crash-token', claimedAt, confirmationId: 'oc-crash-1' },
+    };
+
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, resolution, created_at)
+      VALUES ('oc-crash-1', 's-oc-crash', 11, 'occ-crash-1', '这次回复太啰嗦了', '[]', 'correction', 'pending', 'inbox_approving', '2026-12-02T11:30:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, canonical_pain_id, reason, task_payload_json, created_at, updated_at
+      ) VALUES ('openclaw:confirmation:oc-crash-1', 'openclaw', 's-oc-crash', 's-oc-crash', 'user_correction', 'inbox_approving', ?, 'inbox_claimed', ?, ?, ?)
+    `).run(painId, JSON.stringify(taskPayload), claimedAt, claimedAt);
+    db.prepare(`
+      INSERT INTO pain_events (session_id, source, score, reason, severity, origin, canonical_pain_id, host_kind, created_at)
+      VALUES ('s-oc-crash', 'mid_confidence_correction', 75, 'owner_approved_inbox:confirmed frustration', 'severe', 'host_context_bound', ?, 'openclaw', ?)
+    `).run(painId, claimedAt);
+    db.close();
+
+    const recovered = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'oc:oc-crash-1',
+      now,
+    });
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      expect(recovered.disposition).toBe('inbox_approved');
+      expect(recovered.canonicalPainId).toBe(painId);
+      expect(recovered.diagnosticianTaskId).toBeTruthy();
+    }
+
+    const verifyDb = new Database(resolveTrajectoryDbPath(ws), { readonly: true });
+    const confirmation = verifyDb
+      .prepare("SELECT status, resolution FROM signal_confirmations WHERE id = 'oc-crash-1'")
+      .get() as { status: string; resolution: string };
+    const marker = verifyDb
+      .prepare("SELECT decision, diagnostician_task_id FROM governance_signal_admissions WHERE logical_observation_key = 'openclaw:confirmation:oc-crash-1'")
+      .get() as { decision: string; diagnostician_task_id: string | null };
+    verifyDb.close();
+    expect(confirmation).toEqual({ status: 'confirmed', resolution: 'inbox_approved' });
+    expect(marker.decision).toBe('inbox_approved');
+    expect(marker.diagnostician_task_id).toBeTruthy();
+  });
+
+  it('reverts a stale OpenClaw inbox_approving claim when no canonical pain landed, then re-admits it', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00.000Z');
+    const claimedAt = '2026-12-02T11:45:00.000Z';
+    const claimPayload = {
+      signalKind: 'mid_confidence_correction',
+      excerpt: '这次回复太啰嗦了',
+      ownerApproval: { claimToken: 'lost-token', claimedAt, confirmationId: 'oc-crash-2' },
+    };
+
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, resolution, created_at)
+      VALUES ('oc-crash-2', 's-oc-crash-2', 12, 'occ-crash-2', '这次回复太啰嗦了', '[]', 'correction', 'pending', 'inbox_approving', '2026-12-02T11:30:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, canonical_pain_id, reason, task_payload_json, created_at, updated_at
+      ) VALUES ('openclaw:confirmation:oc-crash-2', 'openclaw', 's-oc-crash-2', 's-oc-crash-2', 'user_correction', 'inbox_approving', NULL, 'inbox_claimed', ?, ?, ?)
+    `).run(JSON.stringify(claimPayload), claimedAt, claimedAt);
+    db.close();
+
+    const admitted = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'oc:oc-crash-2',
+      ownerNote: 'confirmed frustration',
+      now,
+    });
+    expect(admitted.ok).toBe(true);
+    if (admitted.ok) {
+      expect(admitted.disposition).toBe('inbox_approved');
+      expect(admitted.canonicalPainId).toMatch(/^pain_openclaw_inbox_/);
+      expect(admitted.diagnosticianTaskId).toBeTruthy();
+    }
+
+    const verifyDb = new Database(resolveTrajectoryDbPath(ws), { readonly: true });
+    const painCount = verifyDb
+      .prepare("SELECT COUNT(*) AS count FROM pain_events WHERE host_kind = 'openclaw'")
+      .get() as { count: number };
+    verifyDb.close();
+    expect(painCount.count).toBe(1);
+  });
+
+  it('fails closed instead of trusting a malformed SQLite inbox row', async () => {
+    const ws = makeWorkspace();
+    recordConversationIngestionConsent(ws, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'g2b-2026-11-12',
+    });
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, reason, task_payload_json, created_at, updated_at
+      ) VALUES (?, 'codex', 'r1', 's-codex', 'user_correction', 'inbox_candidate', ?, ?, '2026-12-02T11:00:00.000Z', '2026-12-02T11:00:00.000Z')
+    `).run('codex|r1|malformed', Buffer.from('not-a-string'), JSON.stringify({ trigger: { text: 'x' } }));
+    db.close();
+
+    const result = await admitOwnerApprovedInboxCandidate({
+      workspaceDir: ws,
+      itemId: 'gsa:codex|r1|malformed',
+      now: new Date('2026-12-02T12:00:00.000Z'),
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('gsa_inbox_row_malformed');
+      expect(result.nextAction).toContain('governance_signal_admissions');
+    }
+  });
+
+  it('terminates GSA and OpenClaw inbox items to explicit source_revoked on sweep (W4) and expires >7d items', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-10T12:00:00.000Z');
+    // Codex stays granted while OpenClaw + WorkBuddy are revoked
+    recordConversationIngestionConsent(ws, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'g2b-2026-11-12',
+    });
+    recordConversationIngestionConsent(ws, 'workbuddy', {
+      decision: 'revoked',
+      decidedVia: 'pd_console',
+      disclosureVersion: 'wb-v1-2026-12-02',
+    });
+    recordConversationIngestionConsent(ws, 'openclaw', {
+      decision: 'revoked',
+      decidedVia: 'pd_console',
+      disclosureVersion: 'oc-v1-2026-12-02',
+    });
+
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, reason, task_payload_json, created_at, updated_at
+      ) VALUES ('wb|r1|u1', 'workbuddy', 'r1', 's-wb', 'user_correction', 'inbox_candidate', 'mid', '{}', '2026-12-09T12:00:00.000Z', '2026-12-09T12:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO governance_signal_admissions (
+        logical_observation_key, host_kind, rollout_identity, root_session_id,
+        signal_kind, decision, reason, task_payload_json, created_at, updated_at
+      ) VALUES ('codex|r1|old', 'codex', 'r1', 's-c', 'user_correction', 'inbox_candidate', 'old', '{}', '2026-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, resolution, created_at)
+      VALUES ('oc-rev-1', 's-oc', 2, 'occ-2', 'revoked excerpt', '[]', 'correction', 'pending', 'inbox_candidate', '2026-12-09T12:00:00.000Z')
+    `).run();
+    db.close();
+
+    await runSourceRevocationSweep({ workspaceDir: ws, apply: true, now: () => now });
+
+    const verifyDb = new Database(resolveTrajectoryDbPath(ws), { readonly: true });
+    const wbRow = verifyDb
+      .prepare("SELECT decision FROM governance_signal_admissions WHERE logical_observation_key = 'wb|r1|u1'")
+      .get() as { decision: string };
+    const ocRow = verifyDb
+      .prepare("SELECT status, resolution, excerpt FROM signal_confirmations WHERE id = 'oc-rev-1'")
+      .get() as { status: string; resolution: string; excerpt: string };
+    verifyDb.close();
+
+    expect(wbRow.decision).toBe('source_revoked');
+    expect(ocRow.status).toBe('abandoned');
+    expect(ocRow.resolution).toBe('source_revoked');
+    expect(ocRow.excerpt).toBe('');
+
+    // Re-granting WorkBuddy must NEVER resurrect source_revoked candidates
+    recordConversationIngestionConsent(ws, 'workbuddy', {
+      decision: 'granted',
+      decidedVia: 'pd_console',
+      disclosureVersion: 'wb-v1-2026-12-02',
+    });
+    const afterRegrant = listPainInboxItems({ workspaceDir: ws, now });
+    expect(afterRegrant.items.find((i) => i.id === 'gsa:wb|r1|u1')).toBeUndefined();
+
+    // Expire >7d stale Codex inbox item
+    const expired = expireStalePainInboxItems({ workspaceDir: ws, now });
+    expect(expired.ok).toBe(true);
+    expect(expired.expiredGsa).toBe(1);
+
+    // Dismiss helper sanity
+    const dismissed = dismissPainInboxCandidate({ workspaceDir: ws, itemId: 'gsa:missing', now });
+    expect(dismissed.ok).toBe(true);
+  });
+});

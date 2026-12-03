@@ -15,6 +15,7 @@
  */
 import type { SignalLlmClassifier } from './signal-classifier.js';
 import { hydrateStage2ContextForCandidate } from './stage2-context-hydrator.js';
+import { scanWorkspaceTrajectoryStalls } from './trajectory-stall-detector.js';
 import {
   claimPendingCorrectionCandidates,
   recordPendingCorrectionReview,
@@ -34,6 +35,8 @@ export interface Stage2CorrectionCycleReport {
   readonly classifier: 'used' | 'unavailable' | 'disabled';
   readonly claimed: number;
   readonly admitted: number;
+  readonly inboxCandidates?: number;
+  readonly stallInboxCandidates?: number;
   readonly resolvedNone: number;
   readonly abandoned: number;
   readonly stillPending: number;
@@ -114,6 +117,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   }
 
   let admitted = 0;
+  let inboxCandidates = 0;
   let resolvedNone = 0;
   let abandoned = 0;
   let stillPending = 0;
@@ -139,6 +143,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
 
   const tally = (outcome: PendingReviewResult): void => {
     if (outcome.disposition === 'admitted') admitted += 1;
+    else if (outcome.disposition === 'inbox_candidate') inboxCandidates += 1;
     else if (outcome.disposition === 'resolved_none') resolvedNone += 1;
     else if (outcome.disposition === 'abandoned') abandoned += 1;
     else if (outcome.disposition === 'pending') stillPending += 1;
@@ -269,11 +274,29 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     }
   }
 
+  // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R4 (W5): bounded trajectory stall scan
+  // inside the existing worker cycle (zero new background services).
+  let stallInboxCandidates = 0;
+  try {
+    const stallReport = scanWorkspaceTrajectoryStalls({
+      workspaceDir: input.workspaceDir,
+      now,
+    });
+    stallInboxCandidates = stallReport.admittedInboxCandidates;
+    if (stallReport.scanError !== undefined) {
+      degradations.push(`trajectory_stall_scan:${stallReport.scanError}`);
+    }
+  } catch (error) {
+    degradations.push(`trajectory_stall_scan:${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)}`);
+  }
+
   return {
     ok: degradations.length === 0,
     classifier: classifierState,
     claimed: claimedResult.candidates.length,
     admitted,
+    inboxCandidates,
+    ...(stallInboxCandidates > 0 ? { stallInboxCandidates } : {}),
     resolvedNone,
     abandoned,
     stillPending,

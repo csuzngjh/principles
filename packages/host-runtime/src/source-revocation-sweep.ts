@@ -500,6 +500,29 @@ function sweepTrajectoryDb(args: {
     //  - sanitized_text uses '' (the column is NOT NULL — the previous NULL
     //    form violated the schema and rolled the whole purge back, F1);
     //  - every ref is containment-checked before it can address a path (F4).
+    // W4 (SPEC-PD-PAIN-DETECTION-UPGRADE-001): when revoking OpenClaw,
+    // ALWAYS terminate OpenClaw inbox_candidate/inbox_approving rows in
+    // signal_confirmations to explicit terminal resolution='source_revoked'
+    // even when sibling hosts hold granted consent, so re-granting can NEVER
+    // resurrect old Inbox candidates.
+    if (hostKind === 'openclaw' && tableExists('signal_confirmations') && otherGrantedHosts.length > 0) {
+      if (apply) {
+        counts.trajectorySignalConfirmationRows += db.prepare(
+          `UPDATE signal_confirmations
+           SET excerpt = '', recent_assistant_turns_json = NULL,
+               status = 'abandoned',
+               resolution = 'source_revoked',
+               resolved_at = ?
+           WHERE status = 'pending' AND resolution IN ('inbox_candidate', 'inbox_approving')`,
+        ).run(nowIso).changes;
+      } else {
+        counts.trajectorySignalConfirmationRows += (db.prepare(
+          `SELECT COUNT(*) AS c FROM signal_confirmations
+           WHERE status = 'pending' AND resolution IN ('inbox_candidate', 'inbox_approving')`,
+        ).get() as { c: number }).c;
+      }
+    }
+
     if (otherGrantedHosts.length > 0) {
       skipped.push(`trajectory_turns: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — turn purge skipped`);
       skipped.push(`signal_confirmations: shared workspace, other granted hosts present (${otherGrantedHosts.join(', ')}) — excerpt purge skipped`);
@@ -622,6 +645,24 @@ function sweepTrajectoryDb(args: {
         'SELECT id, decision, reason, task_payload_json, canonical_pain_id, host_kind FROM governance_signal_admissions WHERE host_kind = ?',
       ).all(hostKind) as { id: number; decision: string; reason: string | null; task_payload_json: string | null; canonical_pain_id: string | null; host_kind: string }[];
       for (const marker of markers) {
+        // W4 (SPEC-PD-PAIN-DETECTION-UPGRADE-001): explicitly terminate
+        // Pain Inbox candidates (inbox_candidate / inbox_approving) to terminal
+        // decision='source_revoked' with redacted payload so re-granting never
+        // resurrects revoked candidates.
+        if (marker.decision === 'inbox_candidate' || marker.decision === 'inbox_approving') {
+          if (apply) {
+            const { changes } = db.prepare(
+              `UPDATE governance_signal_admissions
+               SET decision = 'source_revoked', reason = 'source_revoked', task_payload_json = ?, updated_at = ?
+               WHERE id = ? AND decision IN ('inbox_candidate', 'inbox_approving')`,
+            ).run(JSON.stringify({ decision: 'source_revoked', revokedAt: nowIso }), nowIso, marker.id);
+            if (changes === 1) counts.pendingReviewsTerminated += 1;
+            else failures.push(`admission_${marker.id}: inbox source_revoked lost a race — skipped (rerun the sweep)`);
+          } else {
+            counts.pendingReviewsTerminated += 1;
+          }
+          continue;
+        }
         const classification = classifyAdmissionMarker(marker);
         if (classification.kind === 'owner_explicit') {
           // Directive B: an explicit Owner submission is an Owner act, not

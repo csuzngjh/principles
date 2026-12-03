@@ -7,7 +7,7 @@ Golden 数据集冻结的真实 LLM BDD 实验（Codex 主数据集 / D6 pending
 - 不伪造任何 LLM 结果；expected_* 标签只来自 `golden-dataset.json`（冻结于第一次模型调用之前，不得在看到模型输出后修改）；
 - 样本环境在 `os.tmpdir()`；SQL 全参数化；日志/证据经 `redactSecrets`，任何脚本都不打印 API key 值（只引用 env 变量名）；
 - **运行隔离**：一次完整实验共用一个 `--run-id`，所有阶段只写 `.tmp/pri-1147/runs/<run_id>/`；目标文件已存在时**拒绝运行**（须换新 run_id 或显式 `--append`），绝不静默覆盖/追加；每个阶段及 metrics 还必须持有同一 `.active-run.lock` 独占锁，禁止同一 run_id 并发写入，`--append` 不绕过锁；`run-meta.json` 记录 git commit SHA、数据集 SHA-256、provider/model（仅凭据名）与各阶段起止时间/样本数；
-- **结局分类学**（`lib/outcomes.mjs`）：每样本恰一个 `final_outcome` ∈ {admitted, resolved_none, stage1_not_admitted, abandoned_low_confidence, abandoned_llm_error, pending_unresolved, classifier_unavailable, execution_error}——hook 失败/缺 observation/分类器不可用是**执行失败**，永远不是语义 NONE；有效的 NONE 必须是真实模型调用且返回 none@conf≥阈值；低置信度/错误耗尽 5 次尝试的 abandoned 是**未决结果**（不计入 Stage-2 准确率分母）；Stage-2 准确率只统计模型裁决的样本（admitted/resolved_none）。
+- **结局分类学**（`lib/outcomes.mjs`）：每样本恰一个 `final_outcome` ∈ {admitted, resolved_none, stage1_not_admitted, inbox_candidate, abandoned_low_confidence, abandoned_llm_error, pending_unresolved, classifier_unavailable, execution_error}——hook 失败/缺 observation/分类器不可用是**执行失败**，永远不是语义 NONE；有效的 NONE 必须是真实模型调用且返回 none@conf≥阈值；inbox_candidate 是 Owner 待确认分流态；低置信度/错误耗尽 5 次尝试的 abandoned 是**未决结果**（不计入 Stage-2 准确率分母）；Stage-2 准确率只统计模型裁决的样本（admitted/resolved_none）。
 
 ## 前置条件
 

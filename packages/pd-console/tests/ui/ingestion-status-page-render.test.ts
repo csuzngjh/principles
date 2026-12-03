@@ -90,6 +90,10 @@ vi.mock('../../src/ui/api.js', async () => ({
     const { validateIngestionHealth } = await import('../../src/ui/utils/validators.js');
     return { success: true, data: validateIngestionHealth(fixture) };
   },
+  fetchIngestionFlowStatus: vi.fn(async () => ({ success: false, error: 'not exercised' })),
+  patchPainPerceptionFlag: vi.fn(async () => ({ success: false, error: 'not exercised' })),
+  grantPainPerceptionConsent: vi.fn(async () => ({ success: false, error: 'not exercised' })),
+  revokePainPerceptionConsent: vi.fn(async () => ({ success: false, error: 'not exercised' })),
 }));
 
 // Resolve the REAL English dictionary so the test also proves the copy exists.

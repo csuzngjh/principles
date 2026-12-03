@@ -31,6 +31,7 @@ import {
 import {
   CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST,
   deriveConversationIngestionConsentState,
+  getConversationIngestionDisclosureText,
   loadFeatureFlagFromConfig,
   readConversationIngestionConsent,
   recordConversationIngestionConsent,
@@ -141,6 +142,90 @@ function collectReferencedApiKeyEnvs(workspaceDir: string): Set<string> {
     }
   }
   return envs;
+}
+
+export interface PainPerceptionHostView {
+  readonly host: ConversationConsentHostKind;
+  readonly hostEnabled: boolean;
+  readonly ingestionFlagEnabled: boolean;
+  readonly consentDecision: string;
+  readonly consentState: string;
+  readonly consentDisclosureVersion: string | null;
+  readonly consentDecidedAt: string | null;
+  readonly currentDisclosureVersion: string;
+  readonly currentDisclosureText: string;
+  readonly liveKeywordEnabled?: boolean;
+}
+
+export interface PainPerceptionView {
+  readonly workspaceName: string;
+  readonly workspaceDir: string;
+  readonly llmConfigured: boolean;
+  readonly flags: {
+    readonly automatic_pain_submission: boolean;
+    readonly workbuddy_live_keyword_pain: boolean;
+    readonly codex_conversation_ingestion: boolean;
+    readonly workbuddy_conversation_ingestion: boolean;
+  };
+  readonly hosts: {
+    readonly openclaw: PainPerceptionHostView;
+    readonly codex: PainPerceptionHostView;
+    readonly workbuddy: PainPerceptionHostView;
+  };
+}
+
+export function buildPainPerceptionView(dir: string): PainPerceptionView {
+  const flagEnabled = (id: string): boolean => loadFeatureFlagFromConfig(dir, id).enabled;
+  const { summary } = getConfigSummary(dir);
+  const catalog = getConfigCatalog(dir);
+  const llmConfigured = catalog.profiles.length > 0 && Boolean(summary.defaultRuntime);
+
+  const buildHostStatus = (
+    hostKind: ConversationConsentHostKind,
+    hostFlagId: string,
+    ingestionFlagId: string | null,
+  ): PainPerceptionHostView => {
+    const consentRead = readConversationIngestionConsent(dir, hostKind);
+    const ingestionEnabled = ingestionFlagId !== null ? flagEnabled(ingestionFlagId) : true;
+    const record = consentRead.ok ? consentRead.record : null;
+    const consentDecision = consentRead.ok
+      ? (record?.decision ?? 'not_present')
+      : 'unreadable';
+    const consentState = consentRead.ok
+      ? deriveConversationIngestionConsentState(record, ingestionEnabled)
+      : 'unreadable';
+    return {
+      host: hostKind,
+      hostEnabled: flagEnabled(hostFlagId),
+      ingestionFlagEnabled: ingestionEnabled,
+      consentDecision,
+      consentState,
+      consentDisclosureVersion: record?.disclosureVersion ?? null,
+      consentDecidedAt: record?.decidedAt ?? null,
+      currentDisclosureVersion: CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[hostKind],
+      currentDisclosureText: getConversationIngestionDisclosureText(hostKind),
+      ...(hostKind === 'workbuddy'
+        ? { liveKeywordEnabled: flagEnabled('workbuddy_live_keyword_pain') }
+        : {}),
+    };
+  };
+
+  return {
+    workspaceName: path.basename(path.resolve(dir)),
+    workspaceDir: path.resolve(dir),
+    llmConfigured,
+    flags: {
+      automatic_pain_submission: flagEnabled('automatic_pain_submission'),
+      workbuddy_live_keyword_pain: flagEnabled('workbuddy_live_keyword_pain'),
+      codex_conversation_ingestion: flagEnabled('codex_conversation_ingestion'),
+      workbuddy_conversation_ingestion: flagEnabled('workbuddy_conversation_ingestion'),
+    },
+    hosts: {
+      openclaw: buildHostStatus('openclaw', 'host.openclaw', null),
+      codex: buildHostStatus('codex', 'host.codex', 'codex_conversation_ingestion'),
+      workbuddy: buildHostStatus('workbuddy', 'host.workbuddy', 'workbuddy_conversation_ingestion'),
+    },
+  };
 }
 
 export async function handleConfigRoute(
@@ -677,57 +762,7 @@ export async function handleConfigRoute(
     return value === 'codex' || value === 'workbuddy' || value === 'openclaw';
   }
 
-  function buildPainPerceptionView(dir: string) {
-    const flagEnabled = (id: string): boolean => loadFeatureFlagFromConfig(dir, id).enabled;
-    const { summary } = getConfigSummary(dir);
-    const catalog = getConfigCatalog(dir);
-    const llmConfigured = catalog.profiles.length > 0 && Boolean(summary.defaultRuntime);
-
-    const buildHostStatus = (
-      hostKind: ConversationConsentHostKind,
-      hostFlagId: string,
-      ingestionFlagId: string | null,
-    ) => {
-      const consentRead = readConversationIngestionConsent(dir, hostKind);
-      const ingestionEnabled = ingestionFlagId !== null ? flagEnabled(ingestionFlagId) : true;
-      const record = consentRead.ok ? consentRead.record : null;
-      const consentDecision = consentRead.ok
-        ? (record?.decision ?? 'not_present')
-        : 'unreadable';
-      const consentState = consentRead.ok
-        ? deriveConversationIngestionConsentState(record, ingestionEnabled)
-        : 'unreadable';
-      return {
-        host: hostKind,
-        hostEnabled: flagEnabled(hostFlagId),
-        ingestionFlagEnabled: ingestionEnabled,
-        consentDecision,
-        consentState,
-        consentDisclosureVersion: record?.disclosureVersion ?? null,
-        consentDecidedAt: record?.decidedAt ?? null,
-        ...(hostKind === 'workbuddy'
-          ? { liveKeywordEnabled: flagEnabled('workbuddy_live_keyword_pain') }
-          : {}),
-      };
-    };
-
-    return {
-      workspaceName: path.basename(path.resolve(dir)),
-      workspaceDir: path.resolve(dir),
-      llmConfigured,
-      flags: {
-        automatic_pain_submission: flagEnabled('automatic_pain_submission'),
-        workbuddy_live_keyword_pain: flagEnabled('workbuddy_live_keyword_pain'),
-        codex_conversation_ingestion: flagEnabled('codex_conversation_ingestion'),
-        workbuddy_conversation_ingestion: flagEnabled('workbuddy_conversation_ingestion'),
-      },
-      hosts: {
-        openclaw: buildHostStatus('openclaw', 'host.openclaw', null),
-        codex: buildHostStatus('codex', 'host.codex', 'codex_conversation_ingestion'),
-        workbuddy: buildHostStatus('workbuddy', 'host.workbuddy', 'workbuddy_conversation_ingestion'),
-      },
-    };
-  }
+  // buildPainPerceptionView hoisted to module scope for reuse by R3 flow-status route.
 
   // GET / PATCH /pain-perception — read health/status or pause/resume flags only
   // (never mutates consent ledger or destroys data).
@@ -883,4 +918,3 @@ export async function handleConfigRoute(
   // 404 fallback
   sendNotFound(res, `Route /api/config${subPath} not found`);
 }
-
