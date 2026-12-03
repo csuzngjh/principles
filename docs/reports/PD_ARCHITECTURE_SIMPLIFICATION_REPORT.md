@@ -79,6 +79,7 @@
 | 类型检查 | 候选 7/7 | Core、Install Layout、CLI、Console、OpenClaw、Companion、PD-Lab；宿主 adapter/MCP 的 TS 编译由根 build 覆盖 |
 | 受控离线回归 | 各 848 通过 / 各 1 个现有 skip | 12 个 package 和 Examiner Lab 的显式文件 allowlist；脚本使用空白测试 HOME，未带 provider credentials；不是全量通过 |
 | Chromium E2E | 各 10/10 | 真实浏览器 + 本地 Console + 夹具 SQLite：原则列表、Gold 门禁、配置错误恢复、冻结、Preflight、离线运行、Report、历史资产只读、真实调用拒绝、RuleCode break-glass |
+| 发布产物与 guards | 候选 PASS | OpenClaw 生产 bundle / satellites purity，workspace 和 release artifact hygiene，installer lock specs、runtime writers、naming、tool semantics 与 release intent |
 | Workspace 图与装载 | 前后同一 manifest 图；候选 13 个本地解析通过 | 无循环 package 依赖、无 manifest / lockfile 变更、无生产工作区读取；CI Impact 触发受影响主套件，Console E2E 另有共享目录触发项 |
 
 同一选择在两份 checkout 独立执行；每个包用 `vitest run --maxWorkers=1` 调用下表路径（相对各自包），Lab 从 `scripts/` 执行。未把被删四份专测计入可比较总数。
@@ -112,4 +113,3 @@ Chromium 入口：在 Console package 执行 `playwright test --workers=1 --retr
 2. 对 Console 旧 update-links 追溯 installer authority 与旧部署快照，把 PRI-711 的 staged-link 回归迁到实际入口后再退役。CLI 和 Console 的 Intent bounded reader 可另查共享边界，但不要同步改两端错误表现或授权。
 3. 保持宿主 payload 独立和 host-specific envelope 检查独立；只在能证明打包自足的前提下考虑源文件生成收敛。
 4. 以 git revert 回滚，不操作安装、托管分支或工作区数据。不自动合并；发布仅走既有 Changesets 流程。
-
