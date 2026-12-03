@@ -2301,3 +2301,320 @@ export async function startExaminerAsyncRun(studyId: string, mode: 'host-dry-run
     },
   );
 }
+
+
+// ── Pain Perception, Flow Status & Pain Inbox APIs (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R1–R3) ──
+
+export type PainInboxHostKind = 'openclaw' | 'codex' | 'workbuddy';
+
+export interface PainPerceptionHostData {
+  readonly host: PainInboxHostKind;
+  readonly hostEnabled: boolean;
+  readonly ingestionFlagEnabled: boolean;
+  readonly consentDecision: string;
+  readonly consentState: string;
+  readonly consentDisclosureVersion: string | null;
+  readonly consentDecidedAt: string | null;
+  readonly liveKeywordEnabled?: boolean;
+}
+
+export interface PainPerceptionData {
+  readonly workspaceName: string;
+  readonly workspaceDir: string;
+  readonly llmConfigured: boolean;
+  readonly flags: {
+    readonly automatic_pain_submission: boolean;
+    readonly workbuddy_live_keyword_pain: boolean;
+    readonly codex_conversation_ingestion: boolean;
+    readonly workbuddy_conversation_ingestion: boolean;
+  };
+  readonly hosts: {
+    readonly openclaw: PainPerceptionHostData;
+    readonly codex: PainPerceptionHostData;
+    readonly workbuddy: PainPerceptionHostData;
+  };
+}
+
+export interface IngestionFlowCountsData {
+  readonly windowDays: number;
+  readonly sinceIso: string;
+  readonly totalUserTurns: number;
+  readonly userTurnsByHost: {
+    readonly openclaw: number;
+    readonly codex: number;
+    readonly workbuddy: number;
+  };
+  readonly activeInboxCount: number;
+  readonly approvedLast7d: number;
+  readonly dismissedLast7d: number;
+  readonly acknowledgedLast7d: number;
+  readonly sourceRevokedLast7d: number;
+  readonly painEventsLast7d: number;
+}
+
+export interface IngestionFlowStatusData {
+  readonly generatedAt: string;
+  readonly trajectoryDbPresent: boolean;
+  readonly hasConfirmableCandidates: boolean;
+  readonly counts: IngestionFlowCountsData;
+  readonly perception: PainPerceptionData;
+}
+
+export interface PainInboxItemData {
+  readonly itemId: string;
+  readonly source: string;
+  readonly hostKind: PainInboxHostKind;
+  readonly signalKind: string;
+  readonly excerpt: string;
+  readonly reasoning: string | null;
+  readonly confidence: number | null;
+  readonly emotionTone: string | null;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+export interface PainInboxListData {
+  readonly items: PainInboxItemData[];
+}
+
+export interface PainInboxApproveResultData {
+  readonly ok: boolean;
+  readonly disposition: string;
+  readonly canonicalPainId?: string | null;
+  readonly diagnosticianTaskId?: string | null;
+}
+
+export interface PainInboxDismissResultData {
+  readonly ok: boolean;
+  readonly disposition: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isInboxHostKind(value: unknown): value is PainInboxHostKind {
+  return value === 'openclaw' || value === 'codex' || value === 'workbuddy';
+}
+
+function parsePainPerceptionHost(raw: unknown): PainPerceptionHostData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (!isInboxHostKind(raw.host)) return null;
+  if (typeof raw.hostEnabled !== 'boolean' || typeof raw.ingestionFlagEnabled !== 'boolean') return null;
+  if (typeof raw.consentDecision !== 'string' || typeof raw.consentState !== 'string') return null;
+  const disclosureVersion = typeof raw.consentDisclosureVersion === 'string' ? raw.consentDisclosureVersion : null;
+  const decidedAt = typeof raw.consentDecidedAt === 'string' ? raw.consentDecidedAt : null;
+  const liveKeywordEnabled = typeof raw.liveKeywordEnabled === 'boolean' ? raw.liveKeywordEnabled : undefined;
+  return {
+    host: raw.host,
+    hostEnabled: raw.hostEnabled,
+    ingestionFlagEnabled: raw.ingestionFlagEnabled,
+    consentDecision: raw.consentDecision,
+    consentState: raw.consentState,
+    consentDisclosureVersion: disclosureVersion,
+    consentDecidedAt: decidedAt,
+    ...(liveKeywordEnabled !== undefined ? { liveKeywordEnabled } : {}),
+  };
+}
+
+function parsePainPerception(raw: unknown): PainPerceptionData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.workspaceName !== 'string' || typeof raw.workspaceDir !== 'string' || typeof raw.llmConfigured !== 'boolean') {
+    return null;
+  }
+  if (!isPlainRecord(raw.flags) || !isPlainRecord(raw.hosts)) return null;
+  const f = raw.flags;
+  if (
+    typeof f.automatic_pain_submission !== 'boolean' ||
+    typeof f.workbuddy_live_keyword_pain !== 'boolean' ||
+    typeof f.codex_conversation_ingestion !== 'boolean' ||
+    typeof f.workbuddy_conversation_ingestion !== 'boolean'
+  ) {
+    return null;
+  }
+  const openclaw = parsePainPerceptionHost(raw.hosts.openclaw);
+  const codex = parsePainPerceptionHost(raw.hosts.codex);
+  const workbuddy = parsePainPerceptionHost(raw.hosts.workbuddy);
+  if (!openclaw || !codex || !workbuddy) return null;
+  return {
+    workspaceName: raw.workspaceName,
+    workspaceDir: raw.workspaceDir,
+    llmConfigured: raw.llmConfigured,
+    flags: {
+      automatic_pain_submission: f.automatic_pain_submission,
+      workbuddy_live_keyword_pain: f.workbuddy_live_keyword_pain,
+      codex_conversation_ingestion: f.codex_conversation_ingestion,
+      workbuddy_conversation_ingestion: f.workbuddy_conversation_ingestion,
+    },
+    hosts: { openclaw, codex, workbuddy },
+  };
+}
+
+function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (
+    typeof raw.generatedAt !== 'string' ||
+    typeof raw.trajectoryDbPresent !== 'boolean' ||
+    typeof raw.hasConfirmableCandidates !== 'boolean'
+  ) {
+    return null;
+  }
+  const perception = parsePainPerception(raw.perception);
+  if (!perception || !isPlainRecord(raw.counts)) return null;
+  const c = raw.counts;
+  if (
+    typeof c.windowDays !== 'number' ||
+    typeof c.sinceIso !== 'string' ||
+    typeof c.totalUserTurns !== 'number' ||
+    !isPlainRecord(c.userTurnsByHost) ||
+    typeof c.userTurnsByHost.openclaw !== 'number' ||
+    typeof c.userTurnsByHost.codex !== 'number' ||
+    typeof c.userTurnsByHost.workbuddy !== 'number' ||
+    typeof c.activeInboxCount !== 'number' ||
+    typeof c.approvedLast7d !== 'number' ||
+    typeof c.dismissedLast7d !== 'number' ||
+    typeof c.acknowledgedLast7d !== 'number' ||
+    typeof c.sourceRevokedLast7d !== 'number' ||
+    typeof c.painEventsLast7d !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    generatedAt: raw.generatedAt,
+    trajectoryDbPresent: raw.trajectoryDbPresent,
+    hasConfirmableCandidates: raw.hasConfirmableCandidates,
+    counts: {
+      windowDays: c.windowDays,
+      sinceIso: c.sinceIso,
+      totalUserTurns: c.totalUserTurns,
+      userTurnsByHost: {
+        openclaw: c.userTurnsByHost.openclaw,
+        codex: c.userTurnsByHost.codex,
+        workbuddy: c.userTurnsByHost.workbuddy,
+      },
+      activeInboxCount: c.activeInboxCount,
+      approvedLast7d: c.approvedLast7d,
+      dismissedLast7d: c.dismissedLast7d,
+      acknowledgedLast7d: c.acknowledgedLast7d,
+      sourceRevokedLast7d: c.sourceRevokedLast7d,
+      painEventsLast7d: c.painEventsLast7d,
+    },
+    perception,
+  };
+}
+
+function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (
+    typeof raw.itemId !== 'string' ||
+    typeof raw.source !== 'string' ||
+    !isInboxHostKind(raw.hostKind) ||
+    typeof raw.signalKind !== 'string' ||
+    typeof raw.excerpt !== 'string' ||
+    typeof raw.createdAt !== 'string' ||
+    typeof raw.expiresAt !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    itemId: raw.itemId,
+    source: raw.source,
+    hostKind: raw.hostKind,
+    signalKind: raw.signalKind,
+    excerpt: raw.excerpt,
+    reasoning: typeof raw.reasoning === 'string' ? raw.reasoning : null,
+    confidence: typeof raw.confidence === 'number' ? raw.confidence : null,
+    emotionTone: typeof raw.emotionTone === 'string' ? raw.emotionTone : null,
+    createdAt: raw.createdAt,
+    expiresAt: raw.expiresAt,
+  };
+}
+
+function parsePainInboxList(raw: unknown): PainInboxListData | null {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.items)) return null;
+  const items: PainInboxItemData[] = [];
+  for (const entry of raw.items) {
+    const parsed = parsePainInboxItem(entry);
+    if (parsed !== null) items.push(parsed);
+  }
+  return { items };
+}
+
+export async function fetchPainPerceptionConfig(): Promise<ApiResponse<PainPerceptionData>> {
+  return request<PainPerceptionData>('/api/config/pain-perception', undefined, parsePainPerception);
+}
+
+export async function patchPainPerceptionFlag(
+  flagId: string,
+  enabled: boolean,
+): Promise<ApiResponse<PainPerceptionData>> {
+  return request<PainPerceptionData>(
+    '/api/config/pain-perception',
+    { method: 'PATCH', body: JSON.stringify({ flagId, enabled }) },
+    parsePainPerception,
+  );
+}
+
+export async function grantPainPerceptionConsent(
+  host: PainInboxHostKind,
+): Promise<ApiResponse<PainPerceptionData>> {
+  return request<PainPerceptionData>(
+    '/api/config/pain-perception/grant-consent',
+    { method: 'POST', body: JSON.stringify({ host, acknowledgedDisclosure: true }) },
+    (raw) => (isPlainRecord(raw) ? parsePainPerception(raw.perception) : null),
+  );
+}
+
+export async function revokePainPerceptionConsent(
+  host: PainInboxHostKind,
+): Promise<ApiResponse<PainPerceptionData>> {
+  return request<PainPerceptionData>(
+    '/api/config/pain-perception/revoke-consent',
+    { method: 'POST', body: JSON.stringify({ host }) },
+    (raw) => (isPlainRecord(raw) ? parsePainPerception(raw.perception) : null),
+  );
+}
+
+export async function fetchIngestionFlowStatus(): Promise<ApiResponse<IngestionFlowStatusData>> {
+  return request<IngestionFlowStatusData>('/api/ingestion/flow-status', undefined, parseIngestionFlowStatus);
+}
+
+export async function fetchPainInbox(
+  host?: PainInboxHostKind,
+): Promise<ApiResponse<PainInboxListData>> {
+  const qs = host ? `?host=${encodeURIComponent(host)}` : '';
+  return request<PainInboxListData>(`/api/pain-inbox${qs}`, undefined, parsePainInboxList);
+}
+
+export async function approvePainInboxItem(
+  itemId: string,
+  opts?: { readonly ownerNote?: string; readonly acknowledgeOnly?: boolean },
+): Promise<ApiResponse<PainInboxApproveResultData>> {
+  return request<PainInboxApproveResultData>(
+    `/api/pain-inbox/${encodeURIComponent(itemId)}/approve`,
+    { method: 'POST', body: JSON.stringify(opts ?? {}) },
+    (raw) => {
+      if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
+      return {
+        ok: raw.ok,
+        disposition: raw.disposition,
+        canonicalPainId: typeof raw.canonicalPainId === 'string' ? raw.canonicalPainId : null,
+        diagnosticianTaskId: typeof raw.diagnosticianTaskId === 'string' ? raw.diagnosticianTaskId : null,
+      };
+    },
+  );
+}
+
+export async function dismissPainInboxItem(
+  itemId: string,
+  reason?: string,
+): Promise<ApiResponse<PainInboxDismissResultData>> {
+  return request<PainInboxDismissResultData>(
+    `/api/pain-inbox/${encodeURIComponent(itemId)}/dismiss`,
+    { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    (raw) => {
+      if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
+      return { ok: raw.ok, disposition: raw.disposition };
+    },
+  );
+}

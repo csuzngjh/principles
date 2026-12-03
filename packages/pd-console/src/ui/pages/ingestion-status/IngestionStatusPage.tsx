@@ -23,6 +23,7 @@ import { Button } from "../../components/ui/button.js";
 import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
 import { RefreshCw, CircleCheck, CircleAlert, CircleDashed } from "lucide-react";
 import { fetchIngestionHealth } from "../../api.js";
+import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
 import { formatDate } from "../../utils/format-date.js";
 import type {
   IngestionHealthResultData,
@@ -351,6 +352,9 @@ export function IngestionStatusPage() {
         <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading} aria-label={t('pages.ingestionStatus.refresh')}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} aria-hidden />
         </Button>
+      </div>
+      <div className="my-4">
+        <PainFlowStatusPanel showFlowSummary />
       </div>
       {loading && result === null ? (
         <PageLoading cardCount={3} label={t('common.loading')} />
