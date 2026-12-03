@@ -48,6 +48,18 @@ function row(database: Database.Database, opportunityId: string): Record<string,
   return database.prepare('SELECT * FROM observation_opportunities WHERE opportunity_id = ?').get(opportunityId) as Record<string, unknown>;
 }
 
+function exactToolCallRow(database: Database.Database, overrides: { outcome?: string; toolCallId?: string; turnId?: string; paramsJson?: string; toolName?: string } = {}): number {
+  const info = database.prepare(`INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,tool_use_id,host_kind,turn_id)
+    VALUES('s1',?, ?, ?, '2026-01-01T00:00:01Z', ?, 'codex', ?)`).run(
+    overrides.toolName ?? 'Read',
+    overrides.outcome ?? 'success',
+    overrides.paramsJson ?? '{"file_path":"a.ts"}',
+    overrides.toolCallId ?? 'call-1',
+    overrides.turnId ?? 't1',
+  );
+  return Number(info.lastInsertRowid);
+}
+
 describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   it('derives exact identity for Codex/WorkBuddy and refuses to project unproven OpenClaw Pre identity', () => {
     expect(deriveOpportunityIdentity(complete).status).toBe('complete');
@@ -123,7 +135,8 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   it.each(['success', 'failure'])('exact PostToolUse %s links without inferring behavioral correctness', (outcome) => {
     const database = db();
     const created = opportunity(database);
-    const linked = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 42, outcome });
+    const evidenceRowid = exactToolCallRow(database, { outcome });
+    const linked = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: evidenceRowid, outcome });
     expect(linked).toMatchObject({ status: 'linked', opportunityId: created.opportunityId });
     expect(row(database, created.opportunityId)).toMatchObject({ execution_state: 'executed', execution_result: outcome, correlation_status: 'linked_exact', behavior_classification: 'UNEVALUATED' });
     database.close();
@@ -133,9 +146,11 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     const database = db();
     const created = opportunity(database);
     expect(linkToolCallToOpportunity(database, { ...complete, toolCallId: 'other', toolCallRowid: 1, outcome: 'success' }).status).toBe('orphan');
-    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 2, outcome: 'success' });
-    expect(linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 3, outcome: 'success' }).status).toBe('conflict');
-    expect(row(database, created.opportunityId).tool_call_rowid).toBe(2);
+    const firstRowid = exactToolCallRow(database);
+    expect(linkToolCallToOpportunity(database, { ...complete, toolCallRowid: firstRowid, outcome: 'success' }).status).toBe('linked');
+    const secondRowid = exactToolCallRow(database);
+    expect(linkToolCallToOpportunity(database, { ...complete, toolCallRowid: secondRowid, outcome: 'success' }).status).toBe('conflict');
+    expect(row(database, created.opportunityId).tool_call_rowid).toBe(null);
     expect(database.prepare("SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE diagnostic_kind IN ('orphan_post_tool_call','conflicting_same_key_post')").get()).toEqual({ n: 2 });
     database.close();
   });
@@ -261,22 +276,26 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   it('contradictory or withdrawn Post evidence cannot become linked_exact', () => {
     const database = db();
     const created = opportunity(database);
-    const wrongTool = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 10, outcome: 'success', toolName: 'different_tool' });
+    const wrongToolRowid = exactToolCallRow(database);
+    const wrongTool = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: wrongToolRowid, outcome: 'success', toolName: 'different_tool' });
     expect(wrongTool.status).toBe('conflict');
     expect(row(database, created.opportunityId)).toMatchObject({ execution_state: 'unknown', correlation_status: 'unmatched', tool_call_rowid: null });
 
     const denied = opportunity(database, { toolCallId: 'call-denied' });
     recordOpportunityGateDecision(database, denied.opportunityId, { action: 'deny', reason: 'blocked', decidedAt: '2026-01-01T00:00:01.000Z' });
-    const deniedPost = linkToolCallToOpportunity(database, { ...complete, toolCallId: 'call-denied', toolCallRowid: 11, outcome: 'success' });
+    const deniedRowid = exactToolCallRow(database, { toolCallId: 'call-denied' });
+    const deniedPost = linkToolCallToOpportunity(database, { ...complete, toolCallId: 'call-denied', toolCallRowid: deniedRowid, outcome: 'success' });
     expect(deniedPost.status).toBe('conflict');
     expect(row(database, denied.opportunityId)).toMatchObject({ execution_state: 'not_executed_pd_blocked', correlation_status: 'unmatched', tool_call_rowid: null });
 
-    const linked = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 12, outcome: 'success' });
+    const withdrawn = opportunity(database, { toolCallId: 'call-withdrawn' });
+    const linkedRowid = exactToolCallRow(database, { toolCallId: 'call-withdrawn' });
+    const linked = linkToolCallToOpportunity(database, { ...complete, toolCallId: 'call-withdrawn', toolCallRowid: linkedRowid, outcome: 'success' });
     expect(linked.status).toBe('linked');
-    recomputeOpportunityAfterEvidenceLoss(database, created.opportunityId, 'test_withdrawal');
-    const relinked = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 12, outcome: 'success' });
+    recomputeOpportunityAfterEvidenceLoss(database, withdrawn.opportunityId, 'test_withdrawal');
+    const relinked = linkToolCallToOpportunity(database, { ...complete, toolCallId: 'call-withdrawn', toolCallRowid: linkedRowid, outcome: 'success' });
     expect(relinked.status).toBe('conflict');
-    expect(row(database, created.opportunityId)).toMatchObject({ correlation_status: 'evidence_withdrawn', invalid_reason: 'test_withdrawal', tool_call_rowid: null });
+    expect(row(database, withdrawn.opportunityId)).toMatchObject({ correlation_status: 'evidence_withdrawn', invalid_reason: 'test_withdrawal', tool_call_rowid: null });
     database.close();
   });
 
@@ -365,7 +384,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
 
   it('a later same-key sibling invalidates an already-created exact link instead of leaving stale execution evidence', () => {
     const database = db();
-    const created = opportunity(database);
+    const created = opportunity(database, { toolName: 'write_file', params: {} });
     database.prepare("INSERT INTO sessions(session_id,started_at,updated_at) VALUES('s1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')").run();
     const first = database.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,tool_use_id,host_kind,turn_id) VALUES('s1','write_file','success','{}','2026-01-01T00:00:01Z','call-1','codex','t1')").run();
     expect(linkToolCallToOpportunity(database, { ...complete, toolCallRowid: Number(first.lastInsertRowid), outcome: 'success' }).status).toBe('linked');
@@ -405,7 +424,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     const database = db();
     const created = opportunity(database);
     expect(classifyOpportunityCompleteness(row(database, created.opportunityId))).toBe('non_analyzable_event');
-    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 7, outcome: 'success' });
+    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: exactToolCallRow(database), outcome: 'success' });
     expect(classifyOpportunityCompleteness(row(database, created.opportunityId))).toBe('candidate_signal');
     closeObservationOpportunity(database, { ...complete, closeEvidenceKind: 'host_close_exact' });
     expect(classifyOpportunityCompleteness(row(database, created.opportunityId))).toBe('candidate_signal');
@@ -437,7 +456,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   it('evidence withdrawal invalidates stale no-pain labels and unlinks the opportunity shell', () => {
     const database = db();
     const created = opportunity(database);
-    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: 9, outcome: 'success' });
+    linkToolCallToOpportunity(database, { ...complete, toolCallRowid: exactToolCallRow(database), outcome: 'success' });
     database.prepare("UPDATE observation_opportunities SET behavior_classification='NO_PAIN_SIGNAL', close_state='CLOSED' WHERE opportunity_id=?").run(created.opportunityId);
     recomputeOpportunityAfterEvidenceLoss(database, created.opportunityId, 'retention_deleted_linked_tool_call');
     expect(row(database, created.opportunityId)).toMatchObject({ behavior_classification: 'INVALIDATED', invalid_reason: 'retention_deleted_linked_tool_call', correlation_status: 'evidence_withdrawn', tool_call_rowid: null, close_state: 'INDETERMINATE' });

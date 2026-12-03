@@ -195,6 +195,7 @@ export interface RecordOpportunityInput extends NativeToolIdentity {
   toolName: string;
   canonicalKind?: string | null;
   params?: unknown;
+  workspaceDir?: string;
   preReceivedAt?: string;
   approvedScope?: boolean;
 }
@@ -211,7 +212,7 @@ export interface RecordOpportunityResult {
 export function recordObservationOpportunity(db: Database, input: RecordOpportunityInput): RecordOpportunityResult {
   const now = input.preReceivedAt ?? new Date().toISOString();
   const identity = deriveOpportunityIdentity(input);
-  const paramsJson = JSON.stringify(sanitizeToolParams(input.params ?? {}));
+  const paramsJson = JSON.stringify(sanitizeToolParams(input.params ?? {}, input.workspaceDir));
   const paramsDigest = forwardDigest({ domain: 'pd-opportunity-params-v1', paramsJson });
   const sessionId = nonEmptyNativeSessionId(input.sessionId) ? input.sessionId : null;
 
@@ -315,7 +316,22 @@ export function recordOpportunityGateDecision(db: Database, opportunityId: strin
       new Date().toISOString(),
       opportunityId,
     );
-    if (result.changes === 1) return;
+    if (result.changes === 1) {
+      if (input.action === 'deny') {
+        // A deny means the tool must not be represented as executed. If a
+        // fail-open/post row exact-linked while the verdict was pending, that
+        // derived link is contradictory cache state: quarantine it rather
+        // than leaving not_executed beside executed/success evidence labels.
+        db.prepare(`UPDATE observation_opportunities SET
+          execution_result = 'unknown',
+          correlation_status = CASE WHEN tool_call_rowid IS NOT NULL THEN 'ambiguous' ELSE correlation_status END,
+          invalid_reason = CASE WHEN tool_call_rowid IS NOT NULL THEN 'post_for_pd_denied_opportunity' ELSE invalid_reason END,
+          tool_call_rowid = NULL,
+          updated_at = ?
+          WHERE opportunity_id = ?`).run(new Date().toISOString(), opportunityId);
+      }
+      return;
+    }
     const existing = db.prepare('SELECT host_kind, host_session_id, pd_action, pd_action_reason, winning_rule_id, winning_activation_id, gate_decision_at FROM observation_opportunities WHERE opportunity_id = ?').get(opportunityId) as Record<string, unknown> | undefined;
     if (existing === undefined) return;
     const same = existing.pd_action === input.action
@@ -406,8 +422,25 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
   if (row.pd_action === 'deny') {
     return rejectConflict('post_for_pd_denied_opportunity', 'a Post row claims execution for an opportunity PD denied; evidence is contradictory and remains unlinked');
   }
+  const evidence = db.prepare(`SELECT rowid, host_kind, session_id, turn_id, tool_use_id, tool_name, outcome, params_json FROM tool_calls WHERE rowid = ?`)
+    .get(input.toolCallRowid) as Record<string, unknown> | undefined;
+  if (evidence === undefined) {
+    return rejectConflict('execution_evidence_missing', 'the claimed exact execution evidence row does not exist');
+  }
+  const storedTurnId = typeof evidence.turn_id === 'string' ? evidence.turn_id : null;
+  const evidenceParamsJson = typeof evidence.params_json === 'string' ? evidence.params_json : null;
+  if (evidence.host_kind !== input.hostKind
+    || evidence.session_id !== input.sessionId
+    || evidence.tool_use_id !== input.toolCallId
+    || storedTurnId !== (input.turnId ?? null)
+    || evidence.tool_name !== row.tool_name
+    || evidence.outcome !== input.outcome
+    || (input.paramsJson !== undefined && evidenceParamsJson !== null && !jsonEvidenceTextEquivalent(input.paramsJson, evidenceParamsJson))
+    || (row.params_json !== null && evidenceParamsJson !== null && !jsonEvidenceTextEquivalent(evidenceParamsJson, row.params_json))) {
+    return rejectConflict('execution_evidence_contradiction', 'the durable tool_calls row does not corroborate the claimed exact outcome/input/turn evidence');
+  }
   if ((input.toolName !== undefined && input.toolName !== row.tool_name)
-    || (input.paramsJson !== undefined && row.params_json !== null && !jsonEvidenceTextEquivalent(input.paramsJson, row.params_json))) {
+    || (evidenceParamsJson !== null && row.params_json !== null && !jsonEvidenceTextEquivalent(evidenceParamsJson, row.params_json))) {
     return rejectConflict('conflicting_same_key_post', 'Post tool/input evidence contradicts the first Pre opportunity for the same native key');
   }
   if (input.hostKind !== undefined && input.sessionId !== undefined && input.turnId !== undefined && input.toolCallId !== undefined) {

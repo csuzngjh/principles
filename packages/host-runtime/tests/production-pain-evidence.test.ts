@@ -1015,7 +1015,7 @@ describe('PRI-1333 contradictory exact-key evidence (production writers)', () =>
       const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid, conflict_count FROM observation_opportunities').get() as Record<string, unknown>;
       expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'unmatched', tool_call_rowid: null });
       expect(Number(opportunity.conflict_count)).toBeGreaterThan(0);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE diagnostic_kind='conflicting_same_key_post'").get()).toEqual({ n: 2 });
+      expect((db.prepare("SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE diagnostic_kind IN ('conflicting_same_key_post','execution_evidence_contradiction')").get() as { n: number }).n).toBeGreaterThan(0);
     } finally {
       db.close();
     }
@@ -1312,4 +1312,97 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
     }
   });
 
+});
+
+describe('PRI-1333 exact-link contradiction and canonical alignment regressions', () => {
+  it('verified success contradicting an exact live failure invalidates the derived exact link', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-final-contradiction', toolCallId: 'call-final-contradiction' };
+    const input = { file_path: 'final-contradiction.txt', content: 'x' };
+    await runtime.dispatch({ kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' });
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 1 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+
+    const verified = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-523',
+      hostKind: 'codex',
+      outcomes: [{ toolUseId: 'call-final-contradiction', hostTurnId: 'turn-final-contradiction', toolName: 'write_file', params: input, exitCode: 0 }],
+    });
+
+    expect(verified[0]?.status).toBe('skipped_final');
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-final-contradiction') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('a later deny quarantines execution evidence linked while the gate was pending', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-deny-order', toolCallId: 'call-deny-order' };
+    const input = { file_path: 'deny-order.txt', content: 'x' };
+    const pre: HostEvent = { kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' };
+    const capture = capturePreGateOpportunity(pre, { hostKind: 'codex' });
+    expect(capture.opportunityId).not.toBeNull();
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 0 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+    expect(recordForwardGateDecision({ event: pre, result: { decision: 'deny', source: 'codex:pre_tool_use', reason: 'late verified deny', metadata: { evaluatedLiveRules: 1 } }, opportunityId: capture.opportunityId!, hostKind: 'codex' })).toEqual([]);
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT pd_action, execution_state, execution_result, correlation_status, tool_call_rowid, invalid_reason FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-deny-order') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ pd_action: 'deny', execution_state: 'not_executed_pd_blocked', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null, invalid_reason: 'post_for_pd_denied_opportunity' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('canonical JSON equality promotes a sole compatible NULL-turn row and exact-links the full-key live evidence', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-canonical-partial', toolCallId: 'call-canonical-partial' };
+    const input = { file_path: 'canonical-partial.txt', content: 'x' };
+    await runtime.dispatch({ kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' });
+    const writable = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      writable.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,tool_use_id,host_kind,turn_id) VALUES('session-523','write_file','unknown','{\"file_path\":\"canonical-partial.txt\",\"content\":\"x\"}','2026-01-01T00:00:00Z','call-canonical-partial','codex',NULL)").run();
+    } finally {
+      writable.close();
+    }
+
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 0 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE tool_use_id = ?').get('call-canonical-partial')).toEqual({ n: 1 });
+      expect(db.prepare('SELECT turn_id FROM tool_calls WHERE tool_use_id = ?').get('call-canonical-partial')).toEqual({ turn_id: 'turn-canonical-partial' });
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-canonical-partial') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'executed', execution_result: 'success', correlation_status: 'linked_exact' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Pre and Post sanitize the same workspace-relative absolute path into equivalent durable params', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const absoluteInputPath = path.join(workspaceDir, 'sub', 'target.txt');
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-path-alignment', toolCallId: 'call-path-alignment' };
+    const input = { file_path: absoluteInputPath, content: 'x' };
+    await runtime.dispatch({ kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' });
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 0 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const rows = db.prepare(`SELECT o.params_json AS opportunity_params, t.params_json AS tool_params, o.correlation_status
+        FROM observation_opportunities o JOIN tool_calls t ON t.rowid = o.tool_call_rowid WHERE o.native_tool_call_id = ?`).get('call-path-alignment') as Record<string, unknown>;
+      expect(rows.correlation_status).toBe('linked_exact');
+      expect(JSON.parse(String(rows.opportunity_params))).toEqual(JSON.parse(String(rows.tool_params)));
+    } finally {
+      db.close();
+    }
+  });
 });

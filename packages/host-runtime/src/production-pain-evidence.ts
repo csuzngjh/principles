@@ -429,6 +429,23 @@ export function recordVerifiedToolOutcomes(args: {
             }
             results.push({ status: 'updated', id: existing.id });
           } else {
+            if (args.hostKind !== undefined && forwardAuthorizedAtWrite) {
+              // A verified final outcome that contradicts an already-final
+              // same-key row must invalidate any derived exact link. Calling
+              // the linker lets it compare the durable row with the claimed
+              // verified outcome; identical redelivery remains idempotent.
+              linkToolCallToOpportunity(database, {
+                hostKind: args.hostKind,
+                sessionId: args.sessionId,
+                turnId: input.hostTurnId ?? null,
+                toolCallId: input.toolUseId,
+                toolCallRowid: existing.id,
+                outcome: finalOutcome,
+                toolName: input.toolName,
+                paramsJson: typeof existing.params_json === 'string' ? existing.params_json : inputParamsJson,
+                evidenceAt: createdAt,
+              });
+            }
             results.push({ status: 'skipped_final', id: existing.id, reason: 'outcome_already_final' });
           }
           continue;
@@ -654,7 +671,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
             if ((existing.turn_id ?? null) === null
               && event.context.turnId !== undefined
               && existing.tool_name === toolName
-              && existing.params_json === paramsJson) {
+              && jsonEvidenceTextEquivalent(String(existing.params_json), paramsJson)) {
               if (existing.outcome === 'unknown' && outcome.outcome !== 'unknown') {
                 db.prepare('UPDATE tool_calls SET turn_id = ?, outcome = ?, exit_code = ?, error_message = ?, result_preview = ? WHERE id = ?')
                   .run(event.context.turnId, outcome.outcome, outcome.exitCode ?? null, outcome.error ?? null, resultPreview, Number(existing.id));
@@ -693,6 +710,19 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
               ));
             if (identityConflict) {
               warnings.push('tool_call_identity_conflict:same host toolCallId delivered with different evidence content; original row preserved');
+              if (options.hostKind !== undefined && forwardAuthorizedAtWrite) {
+                linkToolCallToOpportunity(db, {
+                  hostKind: options.hostKind,
+                  sessionId: event.context.sessionId,
+                  turnId: event.context.turnId ?? null,
+                  toolCallId: event.context.toolCallId ?? null,
+                  toolCallRowid: Number(existing.id),
+                  outcome: String(existing.outcome),
+                  toolName,
+                  paramsJson,
+                  evidenceAt: createdAt,
+                });
+              }
             } else if (options.hostKind !== undefined && forwardAuthorizedAtWrite) {
               linkToolCallToOpportunity(db, {
                 hostKind: options.hostKind,

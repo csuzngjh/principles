@@ -93,6 +93,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
         toolCallId: event.context.toolCallId ?? null,
         toolName: event.context.toolName ?? 'unknown',
         params: event.context.toolInput ?? {},
+        workspaceDir: event.context.workspaceDir,
         preReceivedAt: capturedAt,
       });
       ({ opportunityId } = opportunity);
