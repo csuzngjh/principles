@@ -384,3 +384,34 @@ The BDD apply-refusal-ordering failure predates this branch: in this workspace t
 ### 13.5 Rollback
 
 `git revert` this round\x27s commit restores every file byte-identically; no state, schema, or runtime migration is involved since nothing in production ever executed these modules.
+
+## 14. Round 7 — rollback-policy.ts retired with explicit Owner decision (2026-12-04, this branch)
+
+The last surviving SPEC update decision module. In round 6 it was deliberately retained because deletion-vs-wiring was an open Owner product decision. The Owner has now decided: **retire it**. The basic failure recovery in production (installer restores runtime/plugin from backup, gateway restarts, WorkBuddy self-recovery — verified in the independent review) remains the active protection; the coordinated cross-host rollback layer was never wired into any production path and is recoverable from git history if the feature is ever approved as new work.
+
+### 14.1 Retired
+
+| File | Evidence |
+| --- | --- |
+| `src/update/rollback-policy.ts` | Never wired into any production path since creation; no inline equivalent exists because the coordination feature itself does not exist in production. Zero production importers re-verified after deletion. |
+| `tests/rollback-policy.test.ts` | Dedicated test file exercising only the deleted module. |
+| 3 BDD scenarios (`@update-rollback-once`, `@update-rollback-breaker`, `@update-rollback-environmental`) + their step definitions + the `hostObservation` helper | PRI-738 precedent: unwired-module scenarios retire with the module. They exercised the decision logic in isolation, never a production path. |
+
+### 14.2 Coupled adjustment — payload closure probe retargeted
+
+`tests/release-manager-payload-closure.test.ts` used `rollback-policy.js` as the example orphan in its resurrection-guard probe. The probe now uses `release-metadata-publisher.js` — an orphan that still exists in dist — so the test continues to exercise the orphan-guard mechanism itself (file resolves, closure grows, guard throws) rather than passing incidentally through the missing-module error. The `RELEASE_MANAGER_KNOWN_ORPHANS` entry for `dist/update/rollback-policy.js` stays deliberately, same as round 6: a zero-cost resurrection guard.
+
+### 14.3 Verification
+
+| Check | Result |
+| --- | --- |
+| Symbol scan for decideHostCoordination / rollback-policy across packages/ | zero references except the deliberate payload guard entry |
+| create-principles-disciple build (tsc) | PASS |
+| typecheck:tests | PASS, clean |
+| tests/bdd/update-system.steps.ts | 6/7 PASS — the single failure is the same pre-existing environment-dependent refusal-ordering scenario already twice reproduced on the unmodified baseline |
+| tests/release-manager-payload-closure.test.ts | 6/6 PASS incl. the retargeted probe |
+
+### 14.4 Rollback
+
+`git revert` this round's commit restores everything byte-identically. If the cross-host coordination protection is ever wanted, it should be specified and wired as a new feature — the retired module remains available in git history as a design reference.
+

@@ -47,22 +47,6 @@ Feature: 商业级版本更新系统行为契约
     Then 恢复结果为 explicit_refusal
     And nextAction 要求运行官方安装器
 
-  @update-rollback-once
-  Scenario: 确定性失败触发一次全体回滚
-    When 一个先前运行中的 host 出现 handshake_mismatch
-    Then 协调决策为 auto_rollback
-
-  @update-rollback-breaker
-  Scenario: 第二次确定性失败打开断路器
-    When 已用过一次自动回滚后再次出现确定性失败
-    Then 协调决策为 circuit_breaker_open
-    And nextAction 说明保留最后确认版本并要求显式 Owner 操作
-
-  @update-rollback-environmental
-  Scenario: 网络类失败不触发自动回滚
-    When 一个先前运行中的 host 出现 network_unavailable
-    Then 协调决策为 retry_handshake 而非回滚
-
   @update-version
   Scenario: pd 版本表面报告 canonical 身份而非 checkout 包版本
     When 构建 ~/.pd 安装的 canonical 版本报告
