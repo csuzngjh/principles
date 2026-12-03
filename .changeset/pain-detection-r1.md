@@ -3,7 +3,6 @@
 "@principles/host-runtime": minor
 "@principles/workbuddy-adapter": minor
 "@principles/pd-cli": minor
-"@principles/pd-console": minor
 "create-principles-disciple": minor
 ---
 
