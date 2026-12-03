@@ -15,8 +15,8 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { EventLogService } from '../../src/core/event-log.js';
 import { assembleHistoryFromRows } from '../../src/core/rule-context-assembler.js';
 import type { EvolutionLoopEvent } from '../../src/core/evolution-types.js';
-import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 // The OpenClaw host config file lives outside a workspace. Keep that host-owned

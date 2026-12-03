@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseFeature } from '../support/gherkin-loader.js';
+import { parseFeature } from '../../../../../tests/bdd/support/gherkin-loader.js';
 
 describe('gherkin-loader', () => {
   it('解析单个 scenario 含 Given/When/Then', () => {
