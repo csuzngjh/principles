@@ -307,7 +307,7 @@ describe('confidence gate + admitted transition (SPEC v0.3 §3.3/§4.4.3)', () =
     let last: PendingReviewCallResult | null = null;
     for (let i = 0; i < 5; i += 1) {
       const claimToken = claimOne(key);
-      recordPendingCorrectionReview({ workspaceDir, logicalObservationKey: key, claimToken, llmResult: classification({ confidence: 0.5 }), now: NOW });
+      recordPendingCorrectionReview({ workspaceDir, logicalObservationKey: key, claimToken, llmResult: classification({ confidence: 0.4 }), now: NOW });
       last = await settlePendingCorrection({ workspaceDir, logicalObservationKey: key, claimToken, now: NOW });
       if (!last.ok) throw new Error(last.reason);
     }

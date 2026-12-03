@@ -12,6 +12,8 @@
  *                             refusal (abandoned marker, ingress reason). For an expected
  *                             correction this is a REAL detection miss (Stage-1 coverage
  *                             boundary) — never an infrastructure failure.
+ *   inbox_candidate           mid-confidence positive correction routed to Owner review
+ *                             (unresolved for automatic admission — excluded from Stage-2 accuracy)
  *   abandoned_low_confidence  bounded-retry budget exhausted on real low-confidence verdicts
  *                             (unresolved — excluded from Stage-2 accuracy)
  *   abandoned_llm_error       bounded-retry budget exhausted on error verdicts (never NONE)
@@ -28,6 +30,7 @@ export const SAMPLE_OUTCOMES = Object.freeze([
   'admitted',
   'resolved_none',
   'stage1_not_admitted',
+  'inbox_candidate',
   'abandoned_low_confidence',
   'abandoned_llm_error',
   'pending_unresolved',
@@ -80,6 +83,7 @@ export function classifySampleOutcome({
   }
   if (markerDecision === 'admitted') return { outcome: 'admitted', reason: markerReason ?? null };
   if (markerDecision === 'resolved_none') return { outcome: 'resolved_none', reason: markerReason ?? null };
+  if (markerDecision === 'inbox_candidate') return { outcome: 'inbox_candidate', reason: markerReason ?? 'stage2_inbox_candidate' };
   if (markerDecision === 'abandoned') {
     if (markerReason === 'low_confidence') return { outcome: 'abandoned_low_confidence', reason: markerReason };
     if (markerReason === 'llm_error') return { outcome: 'abandoned_llm_error', reason: markerReason };

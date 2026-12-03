@@ -13,7 +13,12 @@ export function errorMessage(thrown: unknown): string {
   if (thrown instanceof Error) return thrown.message;
   if (thrown === null) return 'null';
   if (thrown === undefined) return 'undefined';
-  return thrown.toString();
+  if (typeof thrown === 'string') return thrown;
+  if (typeof thrown === 'number' || typeof thrown === 'boolean' || typeof thrown === 'bigint') {
+    return String(thrown);
+  }
+  if (typeof thrown === 'symbol') return thrown.description ?? 'Symbol';
+  return Object.prototype.toString.call(thrown);
 }
 
 export function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
