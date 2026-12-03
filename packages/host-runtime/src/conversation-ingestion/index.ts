@@ -10,3 +10,4 @@ export * from './source.js';
 export * from './pipeline.js';
 export * from './consent.js';
 export * from './text-policy.js';
+export * from './disclosure.js';

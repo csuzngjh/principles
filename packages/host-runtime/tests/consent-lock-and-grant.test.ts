@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   grantConsentIfAbsent,
@@ -96,6 +97,59 @@ describe('grantConsentIfAbsent and shared consent ledger lock (W1/W2)', () => {
       expect(second.outcome).toBe('already_granted');
       expect(second.record.decidedAt).toBe('2026-12-02T10:00:00.000Z');
       expect(second.record.decidedVia).toBe('pd_console');
+    }
+  });
+
+  it('serializes concurrent grant and revoke writes without corrupting sibling host slots', async () => {
+    const ws = makeWorkspace();
+    const workerSource = `
+      const { parentPort, workerData } = require('node:worker_threads');
+      (async () => {
+        const { recordConversationIngestionConsent } = await import('@principles/host-runtime');
+        parentPort.postMessage({ ready: true });
+        await new Promise((resolve) => parentPort.once('message', resolve));
+        const result = recordConversationIngestionConsent(workerData.workspaceDir, workerData.hostKind, {
+          decision: workerData.decision,
+          decidedVia: 'pd_console',
+          disclosureVersion: 'test-disclosure',
+        });
+        parentPort.postMessage({ done: true, result });
+      })().catch((error) => parentPort.postMessage({ error: error instanceof Error ? error.message : String(error) }));
+    `;
+    const makeWorker = (hostKind: string, decision: string) => new Worker(workerSource, {
+      eval: true,
+      workerData: { workspaceDir: ws, hostKind, decision },
+    });
+    const nextMessage = (worker: Worker) => new Promise<Record<string, unknown>>((resolve, reject) => {
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', (code) => { if (code !== 0) reject(new Error(`worker exited with ${code}`)); });
+    });
+
+    for (let round = 0; round < 2; round += 1) {
+      const workers = [
+        makeWorker('workbuddy', 'granted'),
+        makeWorker('workbuddy', 'revoked'),
+        makeWorker('codex', 'granted'),
+      ];
+      await Promise.all(workers.map(nextMessage));
+      workers.forEach((worker) => worker.postMessage('write'));
+      const completed = await Promise.all(workers.map(nextMessage));
+      for (const message of completed) {
+        expect(message.error).toBeUndefined();
+        expect((message.result as { ok?: boolean } | undefined)?.ok).toBe(true);
+      }
+      for (const worker of workers) await worker.terminate();
+    }
+
+    const codex = readConversationIngestionConsent(ws, 'codex');
+    const workbuddy = readConversationIngestionConsent(ws, 'workbuddy');
+    expect(codex.ok).toBe(true);
+    expect(workbuddy.ok).toBe(true);
+    if (codex.ok) expect(codex.record?.decision).toBe('granted');
+    if (workbuddy.ok) {
+      expect(workbuddy.record?.decision === 'granted' || workbuddy.record?.decision === 'revoked').toBe(true);
+      expect(workbuddy.record?.disclosureVersion).toBe('test-disclosure');
     }
   });
 });

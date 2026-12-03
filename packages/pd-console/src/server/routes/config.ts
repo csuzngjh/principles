@@ -29,7 +29,7 @@ import {
   probeProviderConnection,
 } from '@principles/core/runtime';
 import {
-  CODEX_INGESTION_DISCLOSURE_VERSION,
+  CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST,
   deriveConversationIngestionConsentState,
   loadFeatureFlagFromConfig,
   readConversationIngestionConsent,
@@ -673,12 +673,6 @@ export async function handleConfigRoute(
     'workbuddy_conversation_ingestion',
   ]);
 
-  const DEFAULT_DISCLOSURE_VERSION_BY_HOST: Record<ConversationConsentHostKind, string> = {
-    codex: CODEX_INGESTION_DISCLOSURE_VERSION,
-    workbuddy: 'wb-v1-2026-12-02',
-    openclaw: 'oc-v1-2026-12-02',
-  };
-
   function isConsentHostKind(value: unknown): value is ConversationConsentHostKind {
     return value === 'codex' || value === 'workbuddy' || value === 'openclaw';
   }
@@ -826,10 +820,7 @@ export async function handleConfigRoute(
       sendBadRequest(res, 'acknowledgedDisclosure must be true (explicit Owner confirmation required)');
       return;
     }
-    const disclosureVersion =
-      typeof body.disclosureVersion === 'string' && body.disclosureVersion.trim().length > 0
-        ? body.disclosureVersion.trim()
-        : DEFAULT_DISCLOSURE_VERSION_BY_HOST[body.host];
+    const disclosureVersion = CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[body.host];
     const written = recordConversationIngestionConsent(workspaceDir, body.host, {
       decision: 'granted',
       decidedVia: 'pd_console',
@@ -869,10 +860,7 @@ export async function handleConfigRoute(
       sendBadRequest(res, 'host must be one of codex, workbuddy, openclaw');
       return;
     }
-    const disclosureVersion =
-      typeof body.disclosureVersion === 'string' && body.disclosureVersion.trim().length > 0
-        ? body.disclosureVersion.trim()
-        : DEFAULT_DISCLOSURE_VERSION_BY_HOST[body.host];
+    const disclosureVersion = CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[body.host];
     const written = recordConversationIngestionConsent(workspaceDir, body.host, {
       decision: 'revoked',
       decidedVia: 'pd_console',
