@@ -132,7 +132,7 @@ describe('workbuddy worker handler (functional)', () => {
     // old `not.toContain('catch-up:')` assertion was written before catch-up
     // existed and would pass even if the step silently disappeared.
     expect(output).toContain('catch-up:    skipped');
-    expect(output).toContain('reason=consent_missing');
+    expect(output).toContain('reason=consent_not_granted:not_present');
     expect(output).toContain('next action:');
     expect(process.exitCode).toBe(1);
   });

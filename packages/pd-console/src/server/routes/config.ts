@@ -755,7 +755,7 @@ export async function handleConfigRoute(
         sendBadRequest(res, 'Body must be a JSON object');
         return;
       }
-      const updates: Array<{ flagId: string; enabled: boolean }> = [];
+      const updates: { flagId: string; enabled: boolean }[] = [];
       if (Object.hasOwn(body, 'flags') && isObject(body.flags)) {
         for (const [key, value] of Object.entries(body.flags)) {
           if (!ALLOWED_PAIN_PERCEPTION_FLAGS.has(key)) {
