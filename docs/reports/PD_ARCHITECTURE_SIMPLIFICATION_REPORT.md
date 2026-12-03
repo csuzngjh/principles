@@ -313,3 +313,28 @@ Nuanced verdicts on the remaining claims:
 - **`channel-promotion.ts`**: confirmed never wired, but current CI already advances signed channel pointers via `buildReleasePublication` with each full release. The independent promote-without-rebuild flow is a commercial-SPEC future feature (SPEC §13/§18.8), not required by ADR-0023/0024 — a future product decision, not a current gap.
 
 Revised assessment: the four modules are closer to *superseded or premature design assets* than *missing wiring*. Wire-vs-retire remains an Owner decision, but the evidence no longer supports treating their absence as a live defect except for the rollback-coordination layer.
+
+---
+
+## 12. Round 5 — `pd version` lastTransaction wired to the journal truth (2026-12-03, this branch)
+
+Owner decision after the §11.5 corrections: implement only the small fix — make `pd version` report the last update. The rollback-coordination layer and module retirements stay open.
+
+### 12.1 Change
+
+`packages/pd-cli/src/services/version-report.ts`: `readLastTransaction` now derives the last update transaction from the ReleaseManager transaction journals under `<pdHome>/transactions/` — the same durable fact stream the Console history reconciles from (ADR-0024, P4 one-truth) — instead of reading `logs/history.jsonl`, which no production path ever wrote. Derivation: scan update-domain journals (`^update-[0-9]+-[a-z0-9]{8}$`, mirroring the owning contract in release-manager.ts; restated locally because pd-cli must not depend on the installer graph), select latest by first-line fact time, map terminal state in the Console vocabulary (confirmed→update/succeeded, rolled_back→rollback/succeeded, failed→failure/failed, refused→refusal/refused), non-terminal→`incomplete` (honest interruption signal for a diagnostic command). Torn final lines are tolerated — a crash mid-append is a normal journal artifact, not corruption. Honest limit documented in the code: pre-transaction refusals leave no journal and stay invisible.
+
+### 12.2 Verification
+
+| Check | Result |
+| --- | --- |
+| `version.test.ts` — migrated fixtures + new derivation coverage (mapping ×3, incomplete, torn-line tolerance, domain filter, fact-time ordering) | PASS 22/22 |
+| pd-cli `tsc` typecheck + build + dist hygiene | PASS |
+| ESLint both modified files | 0 findings |
+| **Real-machine end-to-end**: repo-built `pd version --json` against the Owner\x27s live `~/.pd` | `lastTransaction = update-1795879572620-06fbd44a / update / succeeded` — cross-validated: that journal exists, is the newest of 64, first line `planned` 2026-11-28T15:26Z, terminal `confirmed` |
+
+Not run: full workspace matrix, real update E2E. CI remains the independent signal.
+
+### 12.3 Rollback
+
+Revert this round\x27s commit; the previous behavior is a null `lastTransaction` — no data or state migration involved either way.
