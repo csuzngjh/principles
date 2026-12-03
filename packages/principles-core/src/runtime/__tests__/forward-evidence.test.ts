@@ -150,6 +150,17 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   });
 
 
+
+  it('a PD requireApproval verdict is gate evidence only and never becomes approval-pending by itself', () => {
+    const database = db();
+    const created = opportunity(database);
+    recordOpportunityGateDecision(database, created.opportunityId, { action: 'requireApproval', reason: 'owner approval required', ruleId: 'r-approval', decidedAt: '2026-01-01T00:00:01.000Z' });
+    const saved = row(database, created.opportunityId);
+    expect(saved).toMatchObject({ pd_action: 'requireApproval', execution_state: 'unknown' });
+    expect(Object.keys(saved).filter((key) => key.includes('approval_pending') || key === 'approval_state')).toEqual([]);
+    database.close();
+  });
+
   it('an authorization-bound approved exact close yields only NO_PAIN_SIGNAL and remains idempotent', () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-rule-'));
     try {
@@ -283,10 +294,38 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     const provenance = database.prepare('SELECT * FROM evidence_write_provenance').get() as Record<string, unknown>;
     expect(provenance).toMatchObject({
       first_evidence_rowid: Number(later.lastInsertRowid),
-      inception_status: 'NOT_FROM_INCEPTION',
+      inception_status: 'UNKNOWN',
     });
     expect(Number(provenance.first_evidence_rowid)).not.toBe(Number(prior.lastInsertRowid));
     database.close();
+  });
+
+
+  it('resumed, mid-session, and first-write-failure-then-success cases keep inception UNKNOWN while preserving earliest observed write', () => {
+    const database = db();
+    database.prepare("INSERT INTO sessions(session_id,started_at,updated_at) VALUES('s-resumed','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')").run();
+    const first = database.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,host_kind) VALUES('s-resumed','write_file','success','{}','2026-01-01T00:00:00Z','codex')").run();
+    expect(claimFirstWriterProvenance(database, {
+      hostKind: 'codex', sessionId: 's-resumed', writerKind: 'live_tool_call', evidenceTable: 'tool_calls', evidenceRowid: Number(first.lastInsertRowid), inceptionStatus: 'OBSERVED_FROM_INCEPTION', writeTime: '2026-01-01T00:00:00.000Z',
+    })).toBe('claimed');
+    expect(database.prepare('SELECT inception_status, earliest_observed_write FROM evidence_write_provenance WHERE session_id = ?').get('s-resumed')).toEqual({
+      inception_status: 'UNKNOWN', earliest_observed_write: '2026-01-01T00:00:00.000Z',
+    });
+
+    const failing = db();
+    failing.prepare("CREATE TRIGGER fail_first_provenance BEFORE INSERT ON evidence_write_provenance BEGIN SELECT RAISE(ABORT, 'injected first write failure'); END").run();
+    expect(() => claimFirstWriterProvenance(failing, {
+      hostKind: 'codex', sessionId: 's-failure', writerKind: 'live_tool_call', evidenceTable: 'tool_calls', evidenceRowid: 1, writeTime: '2026-01-01T00:00:00.000Z',
+    })).toThrow('injected first write failure');
+    failing.prepare('DROP TRIGGER fail_first_provenance').run();
+    expect(claimFirstWriterProvenance(failing, {
+      hostKind: 'codex', sessionId: 's-failure', writerKind: 'live_tool_call', evidenceTable: 'tool_calls', evidenceRowid: 1, writeTime: '2026-01-01T00:00:02.000Z',
+    })).toBe('claimed');
+    expect(failing.prepare('SELECT inception_status, earliest_observed_write FROM evidence_write_provenance WHERE session_id = ?').get('s-failure')).toEqual({
+      inception_status: 'UNKNOWN', earliest_observed_write: '2026-01-01T00:00:02.000Z',
+    });
+    database.close();
+    failing.close();
   });
 
   it('two SQLite writers racing for first-writer provenance serialize to exactly one durable claim', () => {
