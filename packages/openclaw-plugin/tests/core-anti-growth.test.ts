@@ -39,7 +39,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // @principles/core/runtime adapter (PRI-459 consolidation completed).
     'principle-compiler/ledger-registrar.ts',
     'principle-compiler/code-validator.ts',
-    'pd-task-service.ts',
     'principle-internalization/lifecycle-read-model.ts',
     'principle-internalization/filesystem-lifecycle-datasource.ts',
     'config-service.ts',
@@ -51,7 +50,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'init.ts',
     'workspace-context.ts',
     'reflection/reflection-context.ts',
-    'bootstrap-rules.ts',
     // rule-host.ts removed (PRI-1208): the dead RuleHost path had no
     // production wiring; the shared gate in @principles/host-runtime is the
     // single decision kernel.
@@ -80,7 +78,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'evolution-reducer.ts',
     'focus-history.ts',
     'replay-engine.ts',
-    'pd-task-reconciler.ts',
     'correction-cue-learner.ts',
   // MVP core-loop closure (P0-B): live correction-cue store projection — reads
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
