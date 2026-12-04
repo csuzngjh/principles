@@ -4257,8 +4257,39 @@ describe('Phase 1.5 review round 2: snapshot contract hardening', () => {
     expect(validation.dimensions.environmentLinkage.status).toBe('PASS');
     expect(validation.dimensions.preGateOrdering.status).toBe('PASS');
     expect(validation.dimensions.trajectoryContinuity.status).toBe('INCOMPLETE');
+    expect(validation.dimensions.expectationVisibility.status).toBe('NOT_EVALUATED');
     expect(validation.dimensions.firstWriterProvenance.status).toBe('INCOMPLETE');
     expect(validation.status).toBe('INCOMPLETE');
+  });
+
+  it('PRI-1333 forward contract: complete identity must rebind opportunity id and identity key to the native tuple', () => {
+    const world = buildHealthyWorld('pri1333-forward-identity-rebind');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      db.prepare("UPDATE observation_opportunities SET native_tool_call_id='call-forward-other' WHERE opportunity_id=?").run(opportunityId);
+    } finally {
+      db.close();
+    }
+    world.refreshSnapshotManifest();
+    const forward = writeJson(world.root, 'forward.json', forwardInputFixture(opportunityId));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.dimensions.opportunityIdentity.status).toBe('BLOCKED');
+    expect(validation.status).toBe('BLOCKED');
+  });
+
+  it('PRI-1333 forward contract: retentionWithdrawal.exercised alone is not proof of withdrawal behavior', () => {
+    const world = buildHealthyWorld('pri1333-forward-withdrawal-declaration-only');
+    const opportunityId = insertForwardOpportunityFixture(world);
+    world.refreshSnapshotManifest();
+    const input = { ...forwardInputFixture(opportunityId), retentionWithdrawal: { exercised: true } };
+    const forward = writeJson(world.root, 'forward.json', input);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--forward-input', forward, ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const validation = readOut(world.outDir).report.forwardValidation;
+    expect(validation.dimensions.retentionWithdrawal.status).toBe('NOT_EVALUATED');
   });
 
   it('PRI-1333 forward contract: deleted linked tool evidence cannot leave stale PASS labels after withdrawal', () => {

@@ -395,7 +395,12 @@ describe('PRI-1333: schema v3 to v4 migration', () => {
     const unrelated = new Database(':memory:');
     unrelated.exec('CREATE TABLE unrelated (id INTEGER); PRAGMA quick_check');
     expect(validateTrajectoryV3BackupMatchesLive(live, unrelated)).toMatch(/schema_version|backup/);
-    live.close(); exact.close(); unrelated.close();
+
+    const mutatedDefault = new Database(':memory:');
+    mutatedDefault.exec(TRAJECTORY_V3_BASELINE_SCHEMA_SQL.replace("DEFAULT 'pending'", "DEFAULT '\"pending\"'"));
+    mutatedDefault.prepare('INSERT INTO schema_version(version) VALUES (3)').run();
+    expect(validateTrajectoryV3BackupMatchesLive(live, mutatedDefault)).toMatch(/drifted from baseline DDL|schema_version|backup/);
+    live.close(); exact.close(); unrelated.close(); mutatedDefault.close();
   });
 
 });

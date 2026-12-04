@@ -3220,7 +3220,15 @@ ${row.session_id}`, row]));
 
   const identityBad = opportunities.filter((row) => {
     if (row.identity_status !== 'complete') return false;
-    return !nonEmptyString(row.host_session_id) || !nonEmptyString(row.turn_id) || !nonEmptyString(row.native_tool_call_id) || !nonEmptyString(row.identity_key);
+    if (!nonEmptyString(row.host_session_id) || !nonEmptyString(row.turn_id) || !nonEmptyString(row.native_tool_call_id) || !nonEmptyString(row.identity_key)) return true;
+    const tuple = {
+      hostKind: row.host_kind,
+      sessionId: row.host_session_id,
+      turnId: row.turn_id,
+      toolCallId: row.native_tool_call_id,
+    };
+    return row.identity_key !== canonicalJson(tuple)
+      || row.opportunity_id !== `pd-opp-v1:${forwardDigest({ domain: 'pd-opp-v1', tuple })}`;
   });
   if (identityBad.length > 0) {
     problems.push(forwardProblem('FORWARD_IDENTITY_FABRICATED', 'observation_opportunities.identity_status', identityBad.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`), 'rows marked complete are missing part of the host-native session/turn/call identity tuple', 'keep the row identity-incomplete; never infer ids from params or time'));
@@ -3432,8 +3440,10 @@ ${row.session_id}`, row]));
   const expectationEvidence = forwardInput.raw.expectationVisibility;
   if (!isPlainObject(expectationEvidence) || !nonEmptyString(expectationEvidence.cutoffClass) || !Array.isArray(expectationEvidence.evidenceRefs) || expectationEvidence.evidenceRefs.length === 0) {
     dimension('expectationVisibility', 'NOT_EVALUATED', 'no contemporaneous expectation visibility/cutoff evidence was bound');
+  } else if (expectationEvidence.postActionClarificationLeak === true) {
+    dimension('expectationVisibility', 'BLOCKED', 'the bound declaration records post-action clarification leakage');
   } else {
-    dimension('expectationVisibility', expectationEvidence.postActionClarificationLeak === true ? 'BLOCKED' : 'PASS', 'expectation visibility/cutoff evidence is bound and checked for declared post-action leakage');
+    dimension('expectationVisibility', 'NOT_EVALUATED', 'the declaration is structurally bound, but this probe cannot resolve every evidenceRef or prove the evidence was visible at the decision point');
   }
   const actualExpected = forwardInput.raw.actualExpectedDetermination;
   if (!isPlainObject(actualExpected) || !Array.isArray(actualExpected.evidenceAnchors) || actualExpected.evidenceAnchors.length === 0 || !nonEmptyString(actualExpected.scope) || !nonEmptyString(actualExpected.uncertainty)) {
@@ -3452,10 +3462,12 @@ ${row.session_id}`, row]));
   const declaredWithdrawalExercise = isPlainObject(forwardInput.raw.retentionWithdrawal) && forwardInput.raw.retentionWithdrawal.exercised === true;
   if (staleWithdrawal.length > 0 || missingLinkedEvidence.length > 0 || deadPainReferences.length > 0 || deadFirstEvidence.length > 0) {
     dimension('retentionWithdrawal', 'BLOCKED', `${staleWithdrawal.length} withdrawn-evidence row(s) retain stale no-pain/pass classification; ${missingLinkedEvidence.length} linked-evidence deletion(s) were not invalidated; ${deadPainReferences.length} dead Pain reference(s) survive; ${deadFirstEvidence.length} dead first-evidence provenance reference(s) survive`);
-  } else if (withdrawalRows.length > 0 || declaredWithdrawalExercise) {
-    dimension('retentionWithdrawal', 'PASS', 'withdrawn/deleted linked evidence invalidates derived classifications');
+  } else if (withdrawalRows.length > 0) {
+    dimension('retentionWithdrawal', 'PASS', 'verifiable withdrawn/deleted linked evidence invalidates derived classifications');
   } else {
-    dimension('retentionWithdrawal', 'NOT_EVALUATED', 'no withdrawn/deleted evidence scenario is present or explicitly bound; absence of a failure is not proof of invalidation behavior');
+    dimension('retentionWithdrawal', 'NOT_EVALUATED', declaredWithdrawalExercise
+      ? 'retentionWithdrawal.exercised was declared, but no verifiable withdrawn-evidence row exists; a declaration alone is not proof of invalidation behavior'
+      : 'no withdrawn/deleted evidence scenario is present or explicitly bound; absence of a failure is not proof of invalidation behavior');
   }
 
   const forwardAuthorization = forwardInput.raw.authorization;
@@ -3913,7 +3925,18 @@ function main() {
       problems,
     });
   }
-  const forwardValidation = forwardInput !== null ? validateForwardEvidence(db, forwardInput, { evaluatedAtMs, studyPurpose, d6Grant }) : null;
+  let forwardValidation = null;
+  try {
+    forwardValidation = forwardInput !== null ? validateForwardEvidence(db, forwardInput, { evaluatedAtMs, studyPurpose, d6Grant }) : null;
+  } catch (error) {
+    try { db.close(); } catch { /* preserve the query failure as the structured reason */ }
+    if (dbAccess.staged !== null) {
+      removeStagingRoot(dbAccess.staged.root);
+    }
+    structuralFailure('trajectory_query_failed', 'a forward-evidence trajectory query failed; the snapshot database has an unexpected shape', {
+      cause: String(error?.message ?? error),
+    });
+  }
   db.close();
   // P2-4 cleanup: the staged private copy is removed once the read is done.
   let stagedCleanup = 'not_staged';

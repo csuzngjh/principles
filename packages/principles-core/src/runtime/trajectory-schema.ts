@@ -134,7 +134,39 @@ function tableExists(db: Database, name: string): boolean {
 }
 
 function normalizeSchemaSql(sql: string): string {
-  return sql.replace(/\s+/g, ' ').replace(/ IF NOT EXISTS/g, '').replace(/["'`]/g, '').trim();
+  // Normalize identifier quoting and insignificant whitespace without rewriting
+  // string literals. In particular DEFAULT 'pending' and DEFAULT '"pending"'
+  // are different SQL values and must never compare equal after normalization.
+  const literals: string[] = [];
+  let scrubbed = '';
+  for (let index = 0; index < sql.length; index += 1) {
+    const char = sql[index];
+    if (char === "'") {
+      let end = index + 1;
+      while (end < sql.length) {
+        if (sql[end] === "'") {
+          if (sql[end + 1] === "'") {
+            end += 2;
+            continue;
+          }
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      literals.push(sql.slice(index, end));
+      scrubbed += `__PD_SQL_STRING_LITERAL_${literals.length - 1}__`;
+      index = end - 1;
+      continue;
+    }
+    // SQLite treats double quotes/backticks here as identifier quoting in the
+    // canonical DDL. Drop only those identifier delimiters, never single-quoted
+    // string literal content.
+    if (char === '"' || char === '`') continue;
+    scrubbed += char;
+  }
+  const normalized = scrubbed.replace(/\s+/g, ' ').replace(/ IF NOT EXISTS/g, '').trim();
+  return normalized.replace(/__PD_SQL_STRING_LITERAL_(\d+)__/g, (_match, index) => literals[Number(index)] ?? _match);
 }
 
 let expectedTrajectoryBaselineSql: Map<string, string> | null = null;
