@@ -1,5 +1,23 @@
 # @principles/workbuddy-adapter
 
+## 0.11.0
+
+### Minor Changes
+
+- 0e015f6: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R1: flip the four existing pain perception feature flags to default-on (zero new flags), add shared exclusive file locking and `grantConsentIfAbsent` to the v3 conversation-ingestion consent ledger (preserving W1 fail-closed WorkBuddy consent), add `Stage2ContextHydrator` for Codex/WorkBuddy Gate 3 context hydration, and add Console `/api/config/pain-perception` control and consent endpoints.
+- bf11432: feat(pain-detection): implement R5 idle-turn lightweight audit (W6 OpenClaw agent_end hook, Stop turn-end tracking, real injection event + immutable artifact version + lifecycle overwrite INCONCLUSIVE degradation, and BEGIN IMMEDIATE daily budgets)
+
+### Patch Changes
+
+- Updated dependencies [d0d5fc2]
+- Updated dependencies [0e015f6]
+- Updated dependencies [94b14d8]
+- Updated dependencies [ee7602f]
+- Updated dependencies [7e61ea5]
+- Updated dependencies [bf11432]
+  - @principles/core@9.0.0
+  - @principles/host-runtime@4.11.0
+
 ## 0.10.2
 
 ### Patch Changes

@@ -1,5 +1,22 @@
 # create-principles-disciple
 
+## 1.159.0
+
+### Minor Changes
+
+- 0e015f6: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R1: flip the four existing pain perception feature flags to default-on (zero new flags), add shared exclusive file locking and `grantConsentIfAbsent` to the v3 conversation-ingestion consent ledger (preserving W1 fail-closed WorkBuddy consent), add `Stage2ContextHydrator` for Codex/WorkBuddy Gate 3 context hydration, and add Console `/api/config/pain-perception` control and consent endpoints.
+- ee7602f: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R2: add `inbox_candidate` verdict to Stage-2 confidence gate (`[0.45, required)`), route OpenClaw (`signal_confirmations`) and Codex/WorkBuddy (`governance_signal_admissions`) mid-confidence candidates into the unified Pain Inbox service with W3 CAS approval state machine and OpenClaw GSA marker bridge, enforce W4 explicit `source_revoked` terminal sweep, and expose `/api/pain-inbox` Console APIs.
+- 7e61ea5: feat(pain-detection): implement R3 host-deduplicated 7d Pain perception flow status API, Console Pain Inbox UI, 3-host health & consent controls, and i18n
+
+### Patch Changes
+
+- e10536e: Retire disconnected or superseded internals across the OpenClaw plugin, the packaged installer update seam, and pd-cli: the plugin-local prompt activation reader duplicate and one-off measurement harness, the orphaned Console update-pipeline protectors, and four never-wired SPEC update decision modules superseded by the ADR-0024 journal-truth architecture. `pd version` now derives the last update transaction from the ReleaseManager transaction journals instead of a stream no production path ever wrote. Registered host hooks, Console APIs, CLI surfaces, installer runtime behavior, and data schemas are unchanged.
+- d0d5fc2: Retire dead V1 empathy keyword matcher (`empathy-keyword-matching`, `empathy-types`, `empathy-keyword-matcher`), stop initializing unused `empathy_keywords.json`, and remove the retired `/pd-rollback` command, `/pd-status empathy` legacy inspection surface, hidden natural-language empathy rollback control path, and dead empathy event stats/types. Automatic pain/correction perception across all three hosts continues to run on the unified `SignalCollector` / `CorrectionKeywordStore` / Stage-2 classifier pipeline.
+- 0433ea2: Modularize the installer implementation into responsibility modules without changing the public installer import paths, export surface, or intended runtime behavior; review-driven hardening also corrects local POSIX shim quoting and keeps the npm pack destination out of shell-visible argv.
+- 64e8cc5: Remove unused Console UI components from the packaged Console. Active navigation, theme and language controls, and Console APIs are unchanged.
+- 60d145f: Remove disconnected OpenClaw and packaged Console internals. The registered host hooks, CLI and Console interfaces, durable enforcement diagnostics, and data schemas are unchanged.
+- 515338e: Split the WorkBuddy host installer into bounded responsibility modules behind the existing installer entry point. No runtime behavior change: the public import path and export surface are unchanged.
+
 ## 1.158.0
 
 ### Minor Changes
