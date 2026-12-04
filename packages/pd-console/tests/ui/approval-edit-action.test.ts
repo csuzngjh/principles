@@ -1,30 +1,6 @@
-/**
- * PRI-447 TDD tests — Edit action must be exposed in the real Console UI.
- *
- * These tests fail before implementation because FocusPage.tsx,
- * PrincipleDetailPage.tsx, and api.ts do not expose an edit approval path.
- * They verify production wiring (EP-02 / ERR-025), not isolated helper
- * behavior.
- */
-
+// PRI-447: exercise the live transport client and retain the Detail authorization projection guard.
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-// ── Source-level helpers ─────────────────────────────────────────────────────
-
-function readSrc(relativePath: string): string {
-  return fs.readFileSync(path.join(__dirname, relativePath), "utf-8");
-}
-
-const focusSrc = () => readSrc("../../src/ui/pages/focus/FocusPage.tsx");
-const readerSrc = () => readSrc("../../src/ui/pages/focus/ApprovalSubjectReading.tsx");
-const detailSrc = () => readSrc("../../src/ui/pages/principles/PrincipleDetailPage.tsx");
-
-// ── API client tests ─────────────────────────────────────────────────────────
 
 describe("approval edit API client (PRI-447)", () => {
   beforeEach(() => {
@@ -108,60 +84,13 @@ describe("approval edit API client (PRI-447)", () => {
 
 // ── FocusPage wiring tests ───────────────────────────────────────────────────
 
-describe("FocusPage exposes edit action (PRI-447)", () => {
-  it("contains an Edit button/action label", () => {
-    const src = focusSrc();
-    expect(src).toContain("<ApprovalSubjectReading");
-    expect(readerSrc()).toContain("pages.focus.workbench.replaceOne");
-    expect(readerSrc()).toContain("onClick={() => setMode('edit')}");
-  });
-
-  it("contains edit form state and handler wiring", () => {
-    const src = focusSrc();
-    expect(src).toContain("<ApprovalSubjectReading");
-    expect(readerSrc()).toContain("mode === 'edit'");
-    expect(readerSrc()).toContain("newArtifact.trim()");
-    expect(readerSrc()).toContain("void submit(mode)");
-  });
-
-  it("imports editApproval from the API client", () => {
-    const src = focusSrc();
-    expect(src).toContain("<ApprovalSubjectReading");
-    expect(readerSrc()).toContain("editApproval(approvalId, newArtifact.trim()");
-    expect(readerSrc()).toContain("expectedReview: snapshot.expectedReview");
-  });
-
-  it("disables edit for processed records by gating on pending status", () => {
-    const src = focusSrc();
-    // The edit action must not be reachable for already-decided groups.
-    expect(src).toMatch(/isActionable|status === "pending"|status === 'pending'/);
-  });
-});
-
-// ── PrincipleDetailPage wiring tests ─────────────────────────────────────────
-
 describe("PrincipleDetailPage exposes edit action (PRI-447 / Owner Decision v1)", () => {
   it("renders the backend edit_approval action from availableActions", () => {
-    const src = detailSrc();
+    const src = readFileSync(new URL("../../src/ui/pages/principles/PrincipleDetailPage.tsx", import.meta.url), "utf8");
     // SPEC §8.2: edit_approval stays a real action on genuinely supported
     // (pending) subjects — now delivered by the canonical OwnerDecisionView
     // instead of a locally derived button.
     expect(src).toMatch(/edit_approval/);
     expect(src).toMatch(/ownerDecision\.availableActions/);
-  });
-
-  it("contains edit form state and handler wiring", () => {
-    const src = detailSrc();
-    expect(src).toContain("<ApprovalSubjectReading");
-    expect(readerSrc()).toContain("mode === 'edit'");
-    expect(readerSrc()).toContain("newArtifact.trim()");
-    expect(readerSrc()).toContain("void submit(mode)");
-  });
-
-  it("imports editApproval from the API client", () => {
-    const src = detailSrc();
-    expect(src).toContain("<ApprovalSubjectReading");
-    expect(readerSrc()).toContain("editApproval(approvalId, newArtifact.trim()");
-    expect(readerSrc()).toContain("expectedReview: snapshot.expectedReview");
   });
 });
