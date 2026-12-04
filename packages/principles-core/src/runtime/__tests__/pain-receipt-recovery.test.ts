@@ -518,25 +518,6 @@ describe('recoverTaskIdentityFromReceipt — T2 happy path (real SQLite)', () =>
     expect((recovery.receiptRef as Record<string, unknown>).toolCallId).toBe('toolu_call_1');
   });
 
-  it('PRI-1296: a legacy boolean true is never sufficient evidence for ready', async () => {
-    const painId = 'mcp_1700000000018_0a000018';
-    const taskId = await persistUnboundPain(painId);
-    const validated = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
-    if (!validated.ok) throw new Error('fixture receipt invalid');
-    const outcome = await recoverTaskIdentityFromReceipt({
-      workspaceDir: tmpDir, hostKind: 'codex', receipt: validated.receipt,
-      identity: identity(), authorization: authorize(true),
-      targetTurnTextAvailable: () => true,
-    });
-    expect(outcome.status).toBe('recovered');
-    if (outcome.status !== 'recovered') return;
-    expect(outcome.disposition.state).toBe('waiting_for_target_evidence');
-    expect(outcome.disposition.reasonCode).toBe('target_turn_evidence_reader_unavailable');
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual([]);
-    expect((diagnostic.recovery as Record<string, unknown>).state).toBe('waiting_for_target_evidence');
-  });
-
   it('a task that already carries evidence resolves to ready_for_diagnosis', async () => {
     const painId = 'mcp_1700000000002_bb000002';
     const taskId = await persistUnboundPain(painId, [{ sourceRef: 'governance_observation:k1', note: 'turn text' }]);
@@ -703,7 +684,7 @@ describe('recoverTaskIdentityFromReceipt — idempotence and ambiguity (T4/T7)',
     expect(recovery.attemptCount).toBe(1);
   });
 
-  it('PRI-1296 review: an already-bound replay backfills target evidence onto a legacy boolean-flipped empty task', async () => {
+  it('an already-bound replay backfills target evidence onto a waiting task', async () => {
     const painId = 'mcp_1700000001296_rb000296';
     const taskId = await persistUnboundPain(painId);
     const validated = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
@@ -714,18 +695,6 @@ describe('recoverTaskIdentityFromReceipt — idempotence and ambiguity (T4/T7)',
     };
     const first = await recoverTaskIdentityFromReceipt(base);
     expect(first.status).toBe('recovered');
-
-    const waiting = await readDiagnostic(taskId);
-    const legacyReady = {
-      ...waiting,
-      recovery: {
-        ...(waiting.recovery as Record<string, unknown>),
-        state: 'ready_for_diagnosis',
-        reasonCode: 'target_evidence_arrived',
-        resolvedAt: new Date().toISOString(),
-      },
-    };
-    await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, JSON.stringify(waiting), { diagnosticJson: JSON.stringify(legacyReady) });
 
     const replay = await recoverTaskIdentityFromReceipt({
       ...base,
@@ -739,46 +708,11 @@ describe('recoverTaskIdentityFromReceipt — idempotence and ambiguity (T4/T7)',
     expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
   });
 
-  it('PRI-1296 review: an already-bound replay returns a legacy invalid READY task to waiting when evidence is absent', async () => {
-    const painId = 'mcp_1700000001296_rb000297';
-    const taskId = await persistUnboundPain(painId);
-    const validated = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
-    if (!validated.ok) throw new Error('fixture receipt invalid');
-    const base = {
-      workspaceDir: tmpDir, hostKind: 'codex' as const, receipt: validated.receipt,
-      identity: identity(), authorization: authorize(true),
-    };
-    expect((await recoverTaskIdentityFromReceipt(base)).status).toBe('recovered');
-
-    const waiting = await readDiagnostic(taskId);
-    const legacyReady = {
-      ...waiting,
-      recovery: {
-        ...(waiting.recovery as Record<string, unknown>),
-        state: 'ready_for_diagnosis',
-        reasonCode: 'target_evidence_arrived',
-        resolvedAt: new Date().toISOString(),
-      },
-    };
-    await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, JSON.stringify(waiting), { diagnosticJson: JSON.stringify(legacyReady) });
-
-    const replay = await recoverTaskIdentityFromReceipt({
-      ...base,
-      readTargetTurnEvidence: () => ({ status: 'not_found' as const }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
-    });
-    expect(replay.status).toBe('already_bound');
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual([]);
-    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_target_evidence', reasonCode: 'target_turn_text_pending' });
-    expect((diagnostic.recovery as Record<string, unknown>).resolvedAt).toBeUndefined();
-  });
-
-  it('PRI-1296 review: malformed persisted evidence is not admissible and is replaced only by validated target entries', async () => {
+  it('malformed persisted evidence is not admissible and is replaced only by validated target entries', async () => {
     const painId = 'mcp_1700000001296_ev000301';
     const taskId = await persistUnboundPain(painId);
     const before = await readDiagnostic(taskId);
-    const malformed = { ...before, evidence: [{ sourceRef: '', note: 'malformed legacy evidence' }] };
+    const malformed = { ...before, evidence: [{ sourceRef: '', note: 'malformed persisted evidence' }] };
     const seeded = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
       taskId,
       JSON.stringify(before),

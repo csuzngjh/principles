@@ -297,12 +297,6 @@ export interface RecoverTaskIdentityFromReceiptOptions {
    * Missing correlation leaves the original task unbound; it must not silently
    * degrade to session-only READY admission. */
   readonly requireTargetTurnIdentity?: boolean;
-  /**
-   * Legacy boolean probe retained only for published-caller compatibility.
-   * It is deliberately NOT evidence of completeness: a boolean can never by
-   * itself move a task to `ready_for_diagnosis` under PRI-1296.
-   */
-  readonly targetTurnTextAvailable?: (sessionId: string, targetTurnId: string) => boolean;
   readonly now?: () => Date;
   /** Test seam; production uses the real manager. */
   readonly managerFactory?: (workspaceDir: string) => Promise<RuntimeStateManager>;
@@ -395,8 +389,8 @@ type TargetEvidenceAdmission =
   | { readonly status: 'blocked'; readonly reason: SourceMaterialDenialReason };
 
 /**
- * PRI-1296: decide target-turn admission from the structured evidence read,
- * never from a boolean probe. The reader's entries are validated with the
+ * Decide target-turn admission from the structured evidence read. The
+ * reader's entries are validated with the
  * same helper the worker reconcile uses, and the PRI-1283 authorization port
  * is consulted after validation and immediately before the caller attempts
  * the CAS. Only valid, still-authorized entries may become ready evidence.
@@ -447,12 +441,11 @@ function resolveTargetEvidenceAdmission(input: {
 }
 
 /**
- * Re-evaluate target evidence on an already-bound replay. Before PRI-1296 a
- * boolean probe could leave such a task `ready_for_diagnosis` with an empty
- * evidence array; folding the replay into `already_bound` without looking at
- * evidence made that state permanent. The replay is not an identity write —
- * it only repairs the recovery disposition and, when the structured reader
- * can prove the exact turn, backfills the entries in the same CAS.
+ * Re-evaluate target evidence on an already-bound replay. The target turn's
+ * text may arrive after identity binding but before the worker reconcile sees
+ * the waiting row. The replay is not an identity write — it only updates the
+ * recovery disposition and, when the structured reader can prove the exact
+ * turn, backfills the entries in the same CAS.
  */
 function evaluateAlreadyBoundTargetEvidence(input: {
   readonly diagnostic: ParsedDiagnosticJson;
@@ -480,8 +473,7 @@ function evaluateAlreadyBoundTargetEvidence(input: {
     ? existingRecovery.state
     : undefined;
   const reconcilableState = existingState === undefined
-    || existingState === 'waiting_for_target_evidence'
-    || existingState === 'ready_for_diagnosis';
+    || existingState === 'waiting_for_target_evidence';
   if (!reconcilableState) return { action: 'report', outcome };
 
   const {anchor} = diagnostic.record;
@@ -681,8 +673,8 @@ function evaluateRecoveryPass(input: {
     }
     // Same physical call replayed (or a prebound task whose _meta already
     // bound this session): identity remains idempotent, but evidence admission
-    // is re-evaluated because pre-PRI-1296 boolean flips could have left an
-    // empty-evidence task ready. A no-change replay still writes nothing.
+    // is re-evaluated because target evidence may have arrived since binding.
+    // A no-change replay still writes nothing.
     if (requireTargetTurnIdentity && targetTurnId === undefined && evidenceCount === 0 && !hasOwnerStatement) {
       return { action: 'report', outcome: { status: 'rejected', reasonCode: 'target_turn_identity_unavailable', painId: receipt.painId, taskId: receipt.taskId } };
     }
