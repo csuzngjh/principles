@@ -118,6 +118,20 @@ it('three host signals meet in one Inbox; a single approved diagnosis reaches th
     const toExpire = before.items.find((item) => item.hostKind === 'openclaw')!;
 
     const approve = () => admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: toApprove.id, now });
+    // A paused workspace must not claim or materialize an automatically
+    // sourced candidate, even when the Owner clicks Approve.
+    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+    const config = fs.readFileSync(configPath, 'utf8');
+    const flagsOff = JSON.parse(config) as { features: { automatic_pain_submission: { enabled: boolean } } };
+    flagsOff.features.automatic_pain_submission.enabled = false;
+    const pause = () => fs.writeFileSync(configPath, JSON.stringify(flagsOff));
+    const resume = () => fs.writeFileSync(configPath, config);
+    pause();
+    expect(await approve()).toMatchObject({ ok: false, reason: 'auto_pain_unauthorized' });
+    expect(inbox()).toEqual(before);
+    expect(withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([]);
+    resume();
+
     const race = await Promise.all([approve(), approve()]);
     expect(race.filter((outcome) => outcome.ok && outcome.disposition === 'inbox_approved')).toHaveLength(1);
     expect(race.filter((outcome) => outcome.ok && ['already_in_progress', 'already_approved'].includes(outcome.disposition))).toHaveLength(1);
@@ -139,16 +153,12 @@ it('three host signals meet in one Inbox; a single approved diagnosis reaches th
       "SELECT id FROM tool_calls WHERE host_kind = 'codex' ORDER BY id DESC LIMIT 1",
     ).get() as { id: number });
     const requests = scriptDiagnostician(`tool_call:${source.id}`);
-    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
-    const config = fs.readFileSync(configPath, 'utf8');
-    const flagsOff = JSON.parse(config) as { features: { automatic_pain_submission: { enabled: boolean } } };
-    flagsOff.features.automatic_pain_submission.enabled = false;
-    fs.writeFileSync(configPath, JSON.stringify(flagsOff));
+    pause();
     expect(await runPendingDiagnosticianOnce({ workspaceDir, serviceStarted: true })).toMatchObject({
       served: false, reason: 'auto_pain_unauthorized', taskId: approved.diagnosticianTaskId,
     });
     expect(requests.size).toBe(0);
-    fs.writeFileSync(configPath, config);
+    resume();
     const diagnostic = await runPendingDiagnosticianOnce({ workspaceDir, serviceStarted: true });
     expect(diagnostic, JSON.stringify(diagnostic)).toMatchObject({
       served: true, taskId: approved.diagnosticianTaskId,
@@ -268,6 +278,34 @@ it('an idle audit reaches the same Inbox only with persisted activation and inje
     expect(listPainInboxItems({ workspaceDir, now })).toMatchObject({
       total: 1, items: [expect.objectContaining({ hostKind: 'openclaw', signalKind: 'idle_audit_deviation' })],
     });
+    expect(withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([]);
+  } finally { await world.close(); }
+});
+
+
+it('a paused automatic ingress does not claim a native OpenClaw confirmation or write a bridge marker', async () => {
+  const world = createGoldenPainWorkspace();
+  const { workspaceDir, withTrajectory } = world;
+  try {
+    withTrajectory((db) => db.prepare(`
+      INSERT INTO signal_confirmations
+        (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json,
+         suggested_type, status, resolution, created_at)
+      VALUES ('oc-gold', 'gold-oc-session', 1, 'gold-occurrence', 'Needs review',
+              '[]', 'correction', 'pending', 'inbox_candidate', ?)
+    `).run(observed));
+    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { features: { automatic_pain_submission: { enabled: boolean } } };
+    config.features.automatic_pain_submission.enabled = false;
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    expect(await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: 'oc:oc-gold', now })).toMatchObject({
+      ok: false, reason: 'auto_pain_unauthorized',
+    });
+    expect(withTrajectory((db) => db.prepare("SELECT status, resolution FROM signal_confirmations WHERE id = 'oc-gold'").get())).toEqual({
+      status: 'pending', resolution: 'inbox_candidate',
+    });
+    expect(withTrajectory((db) => db.prepare('SELECT logical_observation_key FROM governance_signal_admissions').all())).toEqual([]);
     expect(withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([]);
   } finally { await world.close(); }
 });

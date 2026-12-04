@@ -40,6 +40,7 @@ import {
   type PainIngressDecision,
   type PainIngressReport,
 } from '@principles/core/runtime';
+import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { ensureGovernanceDiagnosticianTask } from './governance-signal-admission.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
@@ -398,6 +399,15 @@ function evaluateInboxCanonicalAdmission(args: {
     return { ok: false, reason: `ingress_${decision.action}:${decision.reasonCode}` };
   }
   return { ok: true, decision };
+}
+
+function automaticInboxSubmissionRefusal(workspaceDir: string, provenance: string): Extract<AdmitInboxCandidateResult, { ok: false }> | null {
+  if (provenance !== 'automatic_hook' || isAutomaticPainSubmissionAuthorized(workspaceDir)) return null;
+  return {
+    ok: false,
+    reason: 'auto_pain_unauthorized',
+    nextAction: 'Enable automatic Pain submission in this workspace before approving this item, or dismiss it. No Pain was submitted.',
+  };
 }
 
 function openTrajectoryDb(
@@ -776,6 +786,9 @@ export async function admitOwnerApprovedInboxCandidate(
       }
       const canonical = ingress.decision.legacy;
 
+      const refusal = automaticInboxSubmissionRefusal(workspaceDir, canonical.provenance);
+      if (refusal) return refusal;
+
       // W3 Step 1: CAS claim inbox_candidate -> inbox_approving
       const approvingPayload = {
         ...payload,
@@ -1030,6 +1043,9 @@ export async function admitOwnerApprovedInboxCandidate(
       };
     }
     const canonical = ingress.decision.legacy;
+    const refusal = automaticInboxSubmissionRefusal(workspaceDir, canonical.provenance);
+    if (refusal) return refusal;
+
     const claimPayload = {
       signalKind: 'mid_confidence_correction',
       excerpt: (ocRow.excerpt ?? '').slice(0, 500),
