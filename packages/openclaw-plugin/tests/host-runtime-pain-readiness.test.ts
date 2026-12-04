@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenClawHostRuntime } from '../src/host-runtime/openclaw-host-runtime.js';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
-process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 
 const workspaces: string[] = [];
 
@@ -71,7 +72,7 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-turn-'));
     workspaces.push(workspaceDir);
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     applyTrajectorySchemaBase(db);
     // The assistant turn for run-42 already exists (llm.ts writes it with
@@ -154,7 +155,7 @@ describe('PRI-1333 OpenClaw forward Pre identity contract', () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-forward-pre-'));
     workspaces.push(workspaceDir);
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
     const setup = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     applyTrajectorySchemaBase(setup);
     setup.close();

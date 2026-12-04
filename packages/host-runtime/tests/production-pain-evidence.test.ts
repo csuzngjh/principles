@@ -11,7 +11,8 @@ import { capturePreGateOpportunity, createProductionHostRuntime, recordForwardGa
 import { recordVerifiedToolOutcomes, type PainDatabaseFactory } from '../src/production-pain-evidence.js';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
-process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 
 const workspaces: string[] = [];
 
@@ -20,7 +21,7 @@ function workspaceWithTrajectory(): string {
   workspaces.push(workspaceDir);
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
+  fs.writeFileSync(path.join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
   const db = new Database(path.join(stateDir, 'trajectory.db'));
   applyTrajectorySchemaBase(db);
   db.close();
@@ -870,7 +871,7 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
 
     fs.writeFileSync(
       path.join(authorized, '.state', 'forward-observation-authorization.json'),
-      formatForwardObservationAuthorizationFixture(authorized, 'pri1333-e0-fixture-nonce-012345', '2000-01-01T00:00:00.000Z'),
+      formatForwardObservationAuthorizationFixture(authorized, forwardFixtureNonce, '2000-01-01T00:00:00.000Z'),
     );
     expect(forwardObservationScopeAuthorized(authorized)).toBe(false);
 

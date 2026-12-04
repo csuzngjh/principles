@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import {
   claimFirstWriterProvenance,
@@ -186,7 +187,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
         path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
         formatForwardObservationAuthorizationWithCloseRules({
           workspaceDir,
-          nonce: 'pri1333-e0-fixture-nonce-012345',
+          nonce: forwardFixtureNonce,
           expiresAt: '2099-01-01T00:00:00.000Z',
           closeRules: [{ ruleId: 'synthetic-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
         }),
@@ -239,7 +240,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
       fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
       fs.writeFileSync(
         path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
-        formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'),
+        formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'),
       );
       const database = db();
       const created = opportunity(database);
@@ -253,6 +254,47 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
       database.close();
     } finally {
       fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a close-rule authorization valid in its bound workspace is rejected when copied to another workspace', () => {
+    const boundWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-bound-'));
+    const copiedWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-copied-'));
+    try {
+      fs.mkdirSync(path.join(boundWorkspace, '.state'), { recursive: true });
+      fs.mkdirSync(path.join(copiedWorkspace, '.state'), { recursive: true });
+      const authorization = formatForwardObservationAuthorizationWithCloseRules({
+        workspaceDir: boundWorkspace,
+        nonce: forwardFixtureNonce,
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        closeRules: [{ ruleId: 'synthetic-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
+      });
+      fs.writeFileSync(path.join(boundWorkspace, '.state', 'forward-observation-authorization.json'), authorization);
+      fs.writeFileSync(path.join(copiedWorkspace, '.state', 'forward-observation-authorization.json'), authorization);
+
+      const database = db();
+      const bound = opportunity(database);
+      expect(closeObservationOpportunity(database, {
+        ...complete,
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir: boundWorkspace,
+        closeRuleId: 'synthetic-close-rule.v1',
+      }).status).toBe('closed');
+      expect(row(database, bound.opportunityId)).toMatchObject({ close_state: 'CLOSED', behavior_classification: 'NO_PAIN_SIGNAL' });
+
+      const copied = opportunity(database, { toolCallId: 'call-copied-authorization' });
+      expect(closeObservationOpportunity(database, {
+        ...complete,
+        toolCallId: 'call-copied-authorization',
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir: copiedWorkspace,
+        closeRuleId: 'synthetic-close-rule.v1',
+      }).status).toBe('indeterminate');
+      expect(row(database, copied.opportunityId)).toMatchObject({ close_state: 'INDETERMINATE', behavior_classification: 'UNEVALUATED' });
+      database.close();
+    } finally {
+      fs.rmSync(boundWorkspace, { recursive: true, force: true });
+      fs.rmSync(copiedWorkspace, { recursive: true, force: true });
     }
   });
 
@@ -512,7 +554,7 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
         path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
         formatForwardObservationAuthorizationWithCloseRules({
           workspaceDir,
-          nonce: 'pri1333-e0-fixture-nonce-012345',
+          nonce: forwardFixtureNonce,
           expiresAt: '2099-01-01T00:00:00.000Z',
           closeRules: [{ ruleId: 'synthetic-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
         }),
