@@ -17,7 +17,7 @@ import type { UpgradeHostPlan } from './manifest-and-hosts.js';
 import { activeHostTarget, installsOpenClaw } from './host-target.js';
 import { STORY_A_VERIFICATION_TIMEOUT_MS } from './primitives.js';
 import { resolveBootstrapExecutorSourceDir, deliverBootstrapExecutor } from './bootstrap-and-repair.js';
-import { installBundledLayoutPackage } from './payload-dependencies.js';
+import { installBundledLayoutPackage, installLayoutDependencies } from './payload-dependencies.js';
 import { updateProgress } from './progress.js';
 import type { ProgressSurface } from './progress.js';
 import { retainSupersededBackup } from './backup-and-rollback.js';
@@ -110,6 +110,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   stepIndex++;
 
   installBundledLayoutPackage(pluginDir);
+  await installLayoutDependencies();
   // PRI-1145: host-runtime declares file:../core + file:../install-layout.
   // Both siblings are deployed above, so its physical nested copies are
   // corrected here — same contract as the adapters below.
