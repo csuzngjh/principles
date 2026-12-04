@@ -2509,7 +2509,7 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
 function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   if (!isPlainRecord(raw)) return null;
   if (
-    typeof raw.itemId !== 'string' ||
+    typeof raw.id !== 'string' ||
     typeof raw.source !== 'string' ||
     !isInboxHostKind(raw.hostKind) ||
     typeof raw.signalKind !== 'string' ||
@@ -2520,7 +2520,8 @@ function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
     return null;
   }
   return {
-    itemId: raw.itemId,
+    // The API exposes the runtime's composite id; action routes consume it.
+    itemId: raw.id,
     source: raw.source,
     hostKind: raw.hostKind,
     signalKind: raw.signalKind,

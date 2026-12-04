@@ -15,6 +15,7 @@ import Database from 'better-sqlite3';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
+import { seedPainFlow } from './e2e-seed-pain-flow.js';
 
 const workspaceDir = process.argv[2];
 const ownerIdentityEnabled = process.env.PD_CONSOLE_E2E_OWNER_IDENTITY === '1';
@@ -26,6 +27,12 @@ const intentFixturesEnabled = process.env.PD_CONSOLE_E2E_INTENT_FIXTURES === '1'
 if (!workspaceDir || !fs.existsSync(workspaceDir)) {
   console.error('[e2e-seed] usage: tsx e2e-seed.ts <workspaceDir>');
   process.exit(1);
+}
+
+// A separate opt-in fixture profile leaves shared Focus and RuleCode data untouched.
+if (process.argv[3] === '--pain-flow' || process.argv[3] === '--pain-flow-degraded') {
+  seedPainFlow(workspaceDir, process.argv[3] === '--pain-flow-degraded');
+  process.exit(0);
 }
 
 const now = new Date().toISOString();
