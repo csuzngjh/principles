@@ -104,12 +104,6 @@ vi.mock('../../src/core/workspace-context.js', () => {
       recordRuntimeActivationsInjected: vi.fn(),
       recordHeartbeatDiagnosis: vi.fn(),
     },
-    // KEY: reducer returns EMPTY — simulates a fresh install where
-    // memory/evolution.jsonl has no principle events (the PRI-606 scene).
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   };
   return {
     WorkspaceContext: {
@@ -268,29 +262,16 @@ describe('PRI-606: core principles injection (production path, empty reducer)', 
     expect(append).toContain('<core_principles>');
   });
 
-  it('legacy reducer principles reach no prompt block and never pollute <core_principles>', async () => {
-    const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
-    (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce({
-      workspaceDir: '/fake/workspace',
-      stateDir: '/fake/state',
-      resolve: (key: string) => `/fake/${key}`,
-      trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn(), listAssistantTurns: vi.fn().mockReturnValue([]), recordPainEvent: vi.fn() },
-      config: { get: vi.fn() },
-      eventLog: {
-        recordPainSignal: vi.fn(),
-        recordRuntimeActivationsInjected: vi.fn(),
-        recordHeartbeatDiagnosis: vi.fn(),
-      },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'P-9001', text: 'Owner learned principle X', priority: 'P1' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
-    });
-    const append = await runHook();
-    // Runtime activations are the single injection authority: reducer-backed
-    // legacy principles are not rendered anywhere in the prompt.
+  it('historical principles never pollute the core axioms block', async () => {
+    const ws = makeConfigWorkspace('principles:\n  outputLanguage: en\n');
+    const stream = path.join(ws, 'memory', 'evolution.jsonl');
+    fs.mkdirSync(path.dirname(stream), { recursive: true });
+    fs.writeFileSync(stream, JSON.stringify({
+      ts: new Date().toISOString(), type: 'candidate_created',
+      data: { principleId: 'P-9001', trigger: 'historical', action: 'Owner learned principle X' },
+    }) + '\n');
+    const append = await runHook(ws);
+    fs.rmSync(ws, { recursive: true, force: true });
     expect(append).not.toContain('<evolution_principles>');
     expect(append).not.toContain('Owner learned principle X');
     const block = coreBlock(append);

@@ -20,7 +20,6 @@ vi.mock('../../src/core/pd-config-loader.js', () => ({
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'test' })),
 }));
 
-const mockEmitSync = vi.fn();
 const mockUpdatePrincipleValueMetrics = vi.fn();
 const mockRecordGateBlock = vi.fn();
 const mockRecordPainEvent = vi.fn();
@@ -42,10 +41,6 @@ function makeTestWctx() {
     principleTreeLedger: {
       updatePrincipleValueMetrics: mockUpdatePrincipleValueMetrics,
     },
-    evolutionReducer: {
-      emitSync: mockEmitSync,
-      getPrincipleById: vi.fn(),
-    },
     resolve: vi.fn().mockImplementation((key: string) => {
       if (key === 'PROFILE') return '/mock/workspace/PROFILE.json';
       return '';
@@ -58,7 +53,6 @@ describe('Gate Block Helper — Phase A (block fact, never automatic Pain)', () 
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEmitSync.mockReset();
     mockUpdatePrincipleValueMetrics.mockReset();
     mockRecordGateBlock.mockReset();
     mockRecordPainEvent.mockReset();
@@ -87,7 +81,6 @@ describe('Gate Block Helper — Phase A (block fact, never automatic Pain)', () 
     expect(mockRecordGateBlock).toHaveBeenCalledWith(expect.objectContaining({ sessionId, toolName: 'write', filePath: 'src/danger.ts', reason: 'RuleHost denied write' }));
     expect(mockRecordPainEvent).not.toHaveBeenCalled();
     expect(wctx.eventLog.recordPainSignal).not.toHaveBeenCalled();
-    expect(mockEmitSync).not.toHaveBeenCalled();
   });
 
   it('never admits Pain even for a risky path (PROFILE is no longer consulted)', async () => {
@@ -102,7 +95,6 @@ describe('Gate Block Helper — Phase A (block fact, never automatic Pain)', () 
 
     expect(result.block).toBe(true);
     expect(mockRecordPainEvent).not.toHaveBeenCalled();
-    expect(mockEmitSync).not.toHaveBeenCalled();
     expect(mockUpdatePrincipleValueMetrics).not.toHaveBeenCalled();
   });
 
@@ -122,7 +114,6 @@ describe('Gate Block Helper — Phase A (block fact, never automatic Pain)', () 
     );
 
     expect(result.block).toBe(true);
-    expect(mockEmitSync).not.toHaveBeenCalled();
     expect(mockRecordPainEvent).not.toHaveBeenCalled();
   });
 

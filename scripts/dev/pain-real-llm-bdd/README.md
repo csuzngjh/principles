@@ -101,7 +101,7 @@ node scripts/dev/pain-real-llm-bdd/compute-metrics.mjs --run-id $RUN_ID
 
 ### run-openclaw-host.mjs
 
-真实 `SignalCollectorHost` + 真实 `TrajectoryDatabase` + 真实 `EvolutionReducerImpl` + 生产配置解析的共享分类器；10 样本路由观测 + 单 session 6×STRONG rate-limit 抑制检查（第 6 次必须 `SIGNAL_STRONG_RATE_LIMITED`）。
+真实 `SignalCollectorHost`、`TrajectoryDatabase`、`PainToPrincipleService` 和生产配置解析的共享分类器；SQLite 中的诊断任务仍是入站证据，Core writer 的流事件仅作独立观测；10 样本路由观测 + 单 session 6×STRONG rate-limit 抑制检查（第 6 次必须 `SIGNAL_STRONG_RATE_LIMITED`）。
 
 ### Harness 回归（离线，`npx vitest run scripts/__tests__/pain-real-llm-bdd-harness-regression.test.mjs scripts/__tests__/compute-metrics-cli.test.mjs`）
 

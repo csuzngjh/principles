@@ -20,7 +20,7 @@ Hook handlers and helper modules for intercepting agent behavior at key moments:
 
 - All hooks receive `HookContext` → use `WorkspaceContext.fromHookContext(ctx)` for services
 - Gate hook is the most security-critical — handles trust stages 1-4, risk paths, bash security
-- Pain hook feeds into EvolutionReducer event sourcing
+- Pain hook routes through PainToPrincipleService. The Owner-manual path keeps its own event log and trajectory write; the shared observer handles other admitted signals.
 - Prompt hook is the main injection point for agent context
 
 ## ANTI-PATTERNS

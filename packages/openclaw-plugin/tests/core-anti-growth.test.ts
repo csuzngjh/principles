@@ -28,7 +28,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'pd-task-types.ts',
     'evolution-types.ts',
     'correction-types.ts',
-    'principle-compiler/template-generator.ts',
   ] as const;
 
   // Categories 3-5: Plugin I/O adapters, Do Not Move, I/O boundary
@@ -36,16 +35,12 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // Thin adapter candidates
     // principle-tree-ledger-adapter.ts removed — orphan duplicate of the canonical
     // @principles/core/runtime adapter (PRI-459 consolidation completed).
-    'principle-compiler/ledger-registrar.ts',
-    'principle-compiler/code-validator.ts',
     'config-service.ts',
-    'principle-compiler/index.ts',
     // Do Not Move
     'event-log.ts',
     'path-resolver.ts',
     'init.ts',
     'workspace-context.ts',
-    'reflection/reflection-context.ts',
     // rule-host.ts removed (PRI-1208): the dead RuleHost path had no
     // production wiring; the shared gate in @principles/host-runtime is the
     // single decision kernel.
@@ -70,14 +65,12 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // Artificer by reading pain lineage + trajectory from TrajectoryDatabase.
     // Pure logic (type + validator) lives in @principles/core.
     'behavior-example-pack-assembler.ts',
-    'evolution-reducer.ts',
     'focus-history.ts',
     'replay-engine.ts',
     'correction-cue-learner.ts',
   // MVP core-loop closure (P0-B): live correction-cue store projection — reads
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
-    'principle-compiler/compiler.ts',
     'config.ts',
     'code-implementation-storage.ts',
     'dictionary.ts',
@@ -173,7 +166,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // Category 6: Test files
   const KNOWN_TEST_FILES = [
     '__tests__/focus-history.test.ts',
-    'principle-compiler/__tests__/compiler-replay-gate.test.ts',
   ] as const;
 
   const ALL_KNOWN = [

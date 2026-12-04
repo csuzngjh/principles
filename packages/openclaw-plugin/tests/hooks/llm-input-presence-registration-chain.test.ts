@@ -46,7 +46,6 @@ vi.mock('../../src/core/workspace-context.js', async () => {
     resolve: (key: string) => path.join(tempWorkspaceDir, '.principles', key),
     config: { get: vi.fn(() => undefined) },
     eventLog: EventLogService.get(pdPath(tempWorkspaceDir, 'STATE_DIR')),
-    evolutionReducer: { getActivePrinciples: vi.fn(() => []), getProbationPrinciples: vi.fn(() => []) },
     trajectory: new Proxy({}, {
       get: (_target, prop) => {
         const db = Registry.get(tempWorkspaceDir);

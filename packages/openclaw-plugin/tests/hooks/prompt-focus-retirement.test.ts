@@ -55,10 +55,6 @@ vi.mock('../../src/core/workspace-context.js', () => {
       recordRuntimeActivationsInjected: vi.fn(),
       recordHeartbeatDiagnosis: vi.fn(),
     },
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   };
   return {
     WorkspaceContext: {
@@ -136,10 +132,6 @@ async function bindWorkspace(workspaceDir: string, focusPath: string | undefined
     trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn(), listAssistantTurns: vi.fn().mockReturnValue([]) },
     config: { get: vi.fn() },
     eventLog: { recordPainSignal: vi.fn(), recordRuntimeActivationsInjected: vi.fn() },
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   }));
 }
 

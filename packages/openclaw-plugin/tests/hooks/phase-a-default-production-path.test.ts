@@ -439,6 +439,10 @@ describe('Phase A default production path (unified shared runtime)', () => {
       db.close();
     }
 
+    // Manual Pain has its own durable trajectory + event-log writers. It
+    // must not switch on the shared observer and write a second projection.
+    expect(fs.existsSync(path.join(workspaceDir, 'memory', 'evolution.jsonl'))).toBe(false);
+
     // Positive control: Owner-submitted Pain is admitted through the same
     // hook route that no longer admits tool failures. Downstream Diagnostician
     // execution requires an Owner-configured LLM runtime, exercised by the

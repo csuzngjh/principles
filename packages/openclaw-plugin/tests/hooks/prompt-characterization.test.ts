@@ -105,10 +105,6 @@ vi.mock('../../src/core/workspace-context.js', () => {
       recordHeartbeatDiagnosis: vi.fn(),
       recordTrajectoryObservabilityFailure: vi.fn(),
     },
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   };
   return {
     WorkspaceContext: {
@@ -302,12 +298,6 @@ describe('Attitude/personality directive — removed from prompt (PRI-291)', () 
       resolve: (key: string) => `/fake/${key}`,
       trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
       config: { get: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'P0', text: 'Test principle for attitude tests' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
   });
 
@@ -402,10 +392,6 @@ describe('Minimal trigger skips project context', () => {
       trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
       config: { get: vi.fn() },
       eventLog: { recordRuntimeActivationsInjected: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
 
     // Principle Context retirement (SPEC v1.1 §9.2): a real CURRENT_FOCUS.md
@@ -491,10 +477,6 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
       trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
       config: { get: vi.fn() },
       eventLog: { recordRuntimeActivationsInjected: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
 
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
@@ -547,10 +529,6 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
       trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
       config: { get: vi.fn() },
       eventLog: { recordRuntimeActivationsInjected: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
 
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
@@ -585,10 +563,6 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
         recordTrajectoryObservabilityFailure,
       },
       config: { get: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
 
     const result = await handleBeforePromptBuild(
@@ -631,10 +605,6 @@ describe('R3 correction anchoring — re-correction after an apology', () => {
         recordTrajectoryObservabilityFailure: vi.fn(),
       },
       config: { get: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
   }
 

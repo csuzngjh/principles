@@ -8,7 +8,6 @@ import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
 import { DictionaryService } from './dictionary-service.js';
 import type { PainDictionary } from './dictionary.js';
-import { EvolutionReducerImpl } from './evolution-reducer.js';
 import type { TrajectoryDatabase, TrajectoryDatabaseOptions } from './trajectory.js';
 import { TrajectoryRegistry } from './trajectory.js';
 import {
@@ -73,7 +72,6 @@ export class WorkspaceContext {
     private _config?: PainConfig;
     private _eventLog?: EventLog;
     private _dictionary?: PainDictionary;
-    private _evolutionReducer?: EvolutionReducerImpl;
     private _trajectory?: TrajectoryDatabase;
     private _principleTreeLedger?: PrincipleTreeLedgerAccessor;
 
@@ -110,16 +108,6 @@ export class WorkspaceContext {
             this._dictionary = DictionaryService.get(this.stateDir);
         }
         return this._dictionary;
-    }
-
-    /**
-     * Evolution reducer singleton for this workspace.
-     */
-    get evolutionReducer(): EvolutionReducerImpl {
-        if (!this._evolutionReducer) {
-            this._evolutionReducer = new EvolutionReducerImpl({ workspaceDir: this.workspaceDir, stateDir: this.stateDir });
-        }
-        return this._evolutionReducer;
     }
 
     /**
@@ -278,7 +266,6 @@ export class WorkspaceContext {
         this._config = undefined;
         this._eventLog = undefined;
         this._dictionary = undefined;
-        this._evolutionReducer = undefined;
         this._trajectory = undefined;
         this._principleTreeLedger = undefined;
     }

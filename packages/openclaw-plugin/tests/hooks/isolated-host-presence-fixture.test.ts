@@ -58,7 +58,6 @@ vi.mock('../../src/core/workspace-context.js', async () => {
     trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn().mockReturnValue(1) },
     config: { get: vi.fn() },
     eventLog: mockEventLog,
-    evolutionReducer: { getActivePrinciples: vi.fn(() => []), getProbationPrinciples: vi.fn(() => []) },
   });
   return {
     WorkspaceContext: {

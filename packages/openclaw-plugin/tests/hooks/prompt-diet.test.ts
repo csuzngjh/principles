@@ -54,10 +54,6 @@ vi.mock('../../src/core/workspace-context.js', () => {
     eventLog: {
       recordRuntimeActivationsInjected: vi.fn(),
     },
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   };
   return {
     WorkspaceContext: {
@@ -198,12 +194,6 @@ describe('PRI-291 Prompt Diet: MVP sections preserved', () => {
       trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
       config: { get: vi.fn() },
       eventLog: { recordRuntimeActivationsInjected: vi.fn() },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'P1', text: 'Evolution principle still works' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     });
 
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
