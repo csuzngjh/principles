@@ -198,11 +198,20 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
     const previewParts: string[] = [];
     if (typeof stderr === 'string' && stderr.length > 0) previewParts.push(stderr);
     if (typeof stdout === 'string' && stdout.length > 0) previewParts.push(stdout);
+    const factRecord = facts as Record<string, unknown>;
+    const rawCommand = factRecord.command;
+    // The transcript stores the physical process argv (often a shell wrapper),
+    // while the live Bash hook receives the semantic command string. Project the
+    // transcript fact to the live shape; for wrapper argv the semantic command is
+    // the final argument in the Codex fixture contract.
+    const liveShapeCommand = Array.isArray(rawCommand) && rawCommand.every((part) => typeof part === 'string')
+      ? rawCommand[rawCommand.length - 1]
+      : rawCommand;
     outcomes.push({
       toolUseId: observation.toolUseId,
       ...(observation.hostTurnId !== undefined ? { hostTurnId: observation.hostTurnId } : {}),
       toolName,
-      params: (facts as Record<string, unknown>).command ?? undefined,
+      params: liveShapeCommand !== undefined ? { command: liveShapeCommand } : undefined,
       exitCode,
       ...(previewParts.length > 0 ? { outputPreview: previewParts.join('\n') } : {}),
     });

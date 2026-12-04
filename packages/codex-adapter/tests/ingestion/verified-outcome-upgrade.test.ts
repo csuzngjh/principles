@@ -67,7 +67,7 @@ afterEach(() => {
 function toolCallsRows(): Array<Record<string, unknown>> {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
   try {
-    return db.prepare('SELECT tool_name, outcome, exit_code, tool_use_id FROM tool_calls ORDER BY id').all() as Array<Record<string, unknown>>;
+    return db.prepare('SELECT tool_name, outcome, exit_code, tool_use_id, params_json FROM tool_calls ORDER BY id').all() as Array<Record<string, unknown>>;
   } finally {
     db.close();
   }
@@ -80,7 +80,8 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     expect(result.status).toBe('ok');
     const rows = toolCallsRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ tool_name: 'Bash', outcome: 'success', exit_code: 0, tool_use_id: TOOL_USE_ID });
+    expect(rows[0]).toMatchObject({ tool_name: 'Bash', outcome: 'success', exit_code: 0, tool_use_id: TOOL_USE_ID });
+    expect(JSON.parse(String(rows[0]!.params_json))).toEqual({ command: 'echo fixture-tool-a' });
   });
 
   it('inserts a verified failure row (exit 1) for a failed fixture command', () => {
@@ -89,7 +90,7 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     expect(result.status).toBe('ok');
     const rows = toolCallsRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ tool_name: 'Bash', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID });
+    expect(rows[0]).toMatchObject({ tool_name: 'Bash', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID });
   });
 
   it('upgrades a pre-existing SAME-HOST unknown live row instead of duplicating it', () => {
@@ -105,7 +106,7 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     expect(result.status).toBe('ok');
     const rows = toolCallsRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ tool_name: 'Bash', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID });
+    expect(rows[0]).toMatchObject({ tool_name: 'Bash', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID });
   });
 
   it('R4/P2: a WorkBuddy-stamped row with the same identity is NOT matched by the Codex upgrade — both records stay independent', () => {
