@@ -334,11 +334,11 @@ export function createProductionHostRuntime(
     /** Host project cwd, distinct from the workspace owning shared PD state. */
     projectDir?: string;
     /**
-     * PD Phase 1.5 (SPEC R10): adapter-known environment facts captured ONCE
-     * per session into trajectory.db::environment_snapshots. Only these
-     * allow-listed fields exist — an adapter that does not know a fact omits
-     * it and the row records NULL (unknown), never a guess and never a
-     * secret-bearing value.
+     * Adapter-known environment facts for the event-scoped pre-gate opportunity
+     * capture used by authorized E0 synthetic fixtures. PostToolUse no longer
+     * writes environment snapshots. Only these allow-listed fields exist — an
+     * adapter that does not know a fact omits it and the row records NULL
+     * (unknown), never a guess and never a secret-bearing value.
      */
     afterToolCallEnvironment?: AfterToolCallEnvironmentFacts | ((event: HostEvent) => AfterToolCallEnvironmentFacts);
     /** PRI-634-F: host-declared tool semantics supplied by the constructing host adapter. */

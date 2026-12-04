@@ -8,7 +8,8 @@ import { recordPainSignalObservability } from '../pain-signal-observability.js';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { formatForwardObservationAuthorizationFixture } from '../forward-observation-scope.js';
 
-process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 
 const tempDirs: string[] = [];
 
@@ -83,7 +84,7 @@ describe('recordPainSignalObservability', () => {
 
   it('CLI pain writer invalidates cached same-session no-pain forward labels', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
-    writeFileSync(join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z'));
+    writeFileSync(join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
     const setup = new Database(join(stateDir, 'trajectory.db'));
     try {
       setup.prepare(`INSERT INTO observation_opportunities (

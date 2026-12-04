@@ -1243,6 +1243,43 @@ describe('PRI-1333 forward identity correlation edge matrix (production writers)
     expect(rows[0]).toMatchObject({ turn_id: 'turn-live', tool_use_id: 'call-ingestion-partial', outcome: 'failure', exit_code: 1 });
   });
 
+  it('a turn-less conflicting Post quarantines an already linked exact association in the same transaction', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-exact-before-null', toolCallId: 'call-null-after-exact' };
+    const input = { file_path: 'exact-before-null.txt', content: 'x' };
+    await runtime.dispatch({ kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' });
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 0 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+
+    const dbWrite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      dbWrite.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,tool_use_id,host_kind,turn_id) VALUES('session-523','write_file','success',?, '2026-01-01T00:00:02Z','call-null-after-exact','codex','turn-other-reuse')").run(JSON.stringify(input));
+    } finally {
+      dbWrite.close();
+    }
+    const before = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(before.prepare('SELECT correlation_status FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-null-after-exact')).toEqual({ correlation_status: 'linked_exact' });
+    } finally {
+      before.close();
+    }
+
+    const turnless = forwardEvent(workspaceDir, { turnId: undefined, toolCallId: 'call-null-after-exact', outcome: 'failure' });
+    delete turnless.context.turnId;
+    turnless.context.toolInput = { file_path: 'turnless-conflict.txt', content: 'y' };
+    await runtime.dispatch(turnless);
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid, invalid_reason FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-null-after-exact') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null });
+      expect(opportunity.invalid_reason).toBe('conflicting_same_key_post');
+      expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE tool_use_id = ?').get('call-null-after-exact')).toEqual({ n: 3 });
+    } finally {
+      db.close();
+    }
+  });
+
   it('live full-key evidence does not consume a partial row when call-id reuse is already visible', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const runtime = createProductionHostRuntime({ hostKind: 'codex' });

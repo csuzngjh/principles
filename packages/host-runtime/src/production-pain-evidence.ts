@@ -781,12 +781,42 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
             paramsJson,
             evidenceAt: createdAt,
           });
+          let quarantinedExactAssociation = false;
+          if (event.context.turnId === undefined && event.context.toolCallId !== undefined) {
+            // A newly inserted turn-less row cannot be attributed to a host
+            // turn. If an exact association for the same host/session/call id
+            // already exists, that durable ambiguity affects the old exact
+            // link too. Re-run the exact linker inside this same transaction
+            // instead of leaving a stale linked_exact cache alive merely
+            // because the turn-less evidence arrived after the exact row.
+            const exactAssociations = db.prepare(`SELECT opportunity_id, turn_id, tool_call_rowid FROM observation_opportunities
+              WHERE host_kind = ? AND host_session_id = ? AND native_tool_call_id = ?
+                AND turn_id IS NOT NULL AND tool_call_rowid IS NOT NULL AND correlation_status = 'linked_exact'`)
+              .all(options.hostKind, event.context.sessionId, event.context.toolCallId);
+            for (const associationRow of exactAssociations) {
+              if (!isRecord(associationRow) || typeof associationRow.turn_id !== 'string' || typeof associationRow.tool_call_rowid !== 'number') continue;
+              const evidenceRow: unknown = db.prepare('SELECT outcome, tool_name, params_json FROM tool_calls WHERE rowid = ?').get(associationRow.tool_call_rowid);
+              if (!isRecord(evidenceRow) || typeof evidenceRow.outcome !== 'string' || typeof evidenceRow.tool_name !== 'string') continue;
+              const relink = linkToolCallToOpportunity(db, {
+                hostKind: options.hostKind,
+                sessionId: event.context.sessionId,
+                turnId: associationRow.turn_id,
+                toolCallId: event.context.toolCallId,
+                toolCallRowid: associationRow.tool_call_rowid,
+                outcome: evidenceRow.outcome,
+                toolName: evidenceRow.tool_name,
+                ...(typeof evidenceRow.params_json === 'string' ? { paramsJson: evidenceRow.params_json } : {}),
+                evidenceAt: createdAt,
+              });
+              quarantinedExactAssociation ||= relink.status === 'conflict';
+            }
+          }
           // Incomplete/orphan exact correlation is a normal coverage state for
           // hosts whose Pre identity is unavailable and is already persisted in
           // observation_coverage_diagnostics. Do not turn every otherwise
           // successful Post write into a user-visible hook degradation; only a
           // same-key evidence conflict is anomalous enough to surface here.
-          if (correlation.status === 'conflict') warnings.push('forward_post_correlation_conflict');
+          if (correlation.status === 'conflict' || quarantinedExactAssociation) warnings.push('forward_post_correlation_conflict');
         }
         // PRI-1333 P0-2 cutover: PostToolUse must not mint legacy session-first
         // research snapshots. Event-scoped before_tool_call captures are owned
