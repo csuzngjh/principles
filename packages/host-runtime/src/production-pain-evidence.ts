@@ -487,8 +487,11 @@ export function recordVerifiedToolOutcomes(args: {
     }).immediate();
   } catch (error) {
     const reason: `trajectory_write_failed:${string}` = `trajectory_write_failed:${error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)}`;
-    const filled = results.length;
-    for (let i = filled; i < args.outcomes.length; i += 1) results.push({ status: 'unavailable', reason });
+    // The transaction is all-or-nothing. Entries pushed inside the transaction
+    // are not durable once it throws, so retaining them would report rolled-back
+    // writes as verified successes.
+    results.length = 0;
+    for (let i = 0; i < args.outcomes.length; i += 1) results.push({ status: 'unavailable', reason });
   } finally {
     try { db?.close(); } catch { /* write result already determined; cleanup is best-effort */ }
   }
@@ -717,7 +720,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
                   turnId: event.context.turnId ?? null,
                   toolCallId: event.context.toolCallId ?? null,
                   toolCallRowid: Number(existing.id),
-                  outcome: String(existing.outcome),
+                  outcome: outcome.outcome,
                   toolName,
                   paramsJson,
                   evidenceAt: createdAt,

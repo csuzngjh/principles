@@ -537,6 +537,29 @@ describe('Clean-Slate baseline — legacy trajectory databases fail closed', () 
     expect(hashWorkspaceDb(workspaceDir)).toBe(before);
   });
 
+  it('recordVerifiedToolOutcomes does not report rolled-back writes as inserted when a later outcome fails', () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const statuses = recordVerifiedToolOutcomes({
+      workspaceDir,
+      sessionId: 'session-523',
+      hostKind: 'codex',
+      painDatabaseFactory: (databasePath) => {
+        const database = new Database(databasePath);
+        database.exec(`CREATE TRIGGER fail_second_verified_insert BEFORE INSERT ON tool_calls
+          WHEN (SELECT COUNT(*) FROM tool_calls) >= 1
+          BEGIN SELECT RAISE(ABORT, 'injected second verified write failure'); END`);
+        return database;
+      },
+      outcomes: [
+        { toolUseId: 'call-atomic-1', hostTurnId: 'turn-atomic-1', toolName: 'write_file', params: {}, exitCode: 0 },
+        { toolUseId: 'call-atomic-2', hostTurnId: 'turn-atomic-2', toolName: 'write_file', params: {}, exitCode: 0 },
+      ],
+    });
+    expect(statuses).toHaveLength(2);
+    expect(statuses.every((status) => status.status === 'unavailable')).toBe(true);
+    expect(counts(workspaceDir, 'tool_calls')).toBe(0);
+  });
+
   it('a current baseline database is accepted and duplicate behavior stays idempotent', async () => {
     const workspaceDir = workspaceWithCanonicalTrajectory();
     const first = await createProductionHostRuntime().dispatch(failedWrite(workspaceDir));
@@ -1362,6 +1385,24 @@ describe('PRI-1333 exact-link contradiction and canonical alignment regressions'
     try {
       const opportunity = db.prepare('SELECT pd_action, execution_state, execution_result, correlation_status, tool_call_rowid, invalid_reason FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-deny-order') as Record<string, unknown>;
       expect(opportunity).toMatchObject({ pd_action: 'deny', execution_state: 'not_executed_pd_blocked', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null, invalid_reason: 'post_for_pd_denied_opportunity' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('a contradictory replayed Post outcome is quarantined instead of validated with the old outcome', async () => {
+    const workspaceDir = workspaceWithTrajectory();
+    const runtime = createProductionHostRuntime({ hostKind: 'codex' });
+    const identity = { workspaceDir, sessionId: 'session-523', turnId: 'turn-outcome-replay', toolCallId: 'call-outcome-replay' };
+    const input = { file_path: 'outcome-replay.txt', content: 'x' };
+    await runtime.dispatch({ kind: 'before_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input }, rawPayload: { host: 'fixture' }, source: 'codex:pre_tool_use' });
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 1 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+    await runtime.dispatch({ kind: 'after_tool_call', context: { ...identity, toolName: 'write_file', toolInput: input, toolOutput: { result: { exitCode: 0 }, durationMs: 12 } }, rawPayload: { host: 'fixture' }, source: 'codex:post_tool_use' });
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-outcome-replay') as Record<string, unknown>;
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null });
     } finally {
       db.close();
     }
