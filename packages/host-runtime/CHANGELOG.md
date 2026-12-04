@@ -1,5 +1,22 @@
 # @principles/host-runtime
 
+## 5.0.0
+
+### Major Changes
+
+- a9e77ec: Retire the complete retired-RuleCode compatibility-scan chain under the Clean-Slate contract. RuleCode validation keeps its executable-text masking internally, but the legacy contract scanner, activation compatibility read model, hidden `pd runtime compatibility-scan` command, Console scan endpoint/display, host-runtime retired-symbol backstop, and installer upgrade preflight/visibility plumbing are removed as one current-path cleanup. Normal RuleHost admission evidence gates, live gate evaluation, and circuit behavior are unchanged.
+
+### Patch Changes
+
+- 95edc68: Preserve the evaluated Pain Inbox provenance when creating diagnosis tasks. The worker can process approved stall and idle-audit signals without weakening consent or the automatic submission gate.
+  
+  Background workers recover matching queued Inbox tasks from the old writer using a fenced update. Repaired tasks retain their original IDs, evidence, and authorization requirements.
+- Updated dependencies [7652549]
+- Updated dependencies [48d9593]
+- Updated dependencies [a9e77ec]
+- Updated dependencies [a8d4d29]
+  - @principles/core@10.0.0
+
 ## 4.12.0
 
 ### Minor Changes

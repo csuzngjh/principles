@@ -1,5 +1,14 @@
 # Changelog
 
+## 10.0.0
+
+### Major Changes
+
+- 7652549: Require a durable effective verdict for evaluator and rollout reviewer transitions. TransitionDecisionInput no longer accepts legacyRunnerDecision; transitionInputFromTask now takes replay options as its second argument. Malformed evaluator replay evidence no longer interprets sandbox errors as RuleHost decisions or infers an error classification from a decision. Existing task and artifact writers require no change. CLI promotion commands now describe the durable-verdict requirement rather than advertising a removed fallback.
+- 48d9593: Use persisted human-review context as the sole source of Evaluator and Rollout Owner verdict authority. Context-free tasks remain recoverable without inferring a verdict from repair history. Remove the unused legacy reason codes and review projection marker, and use only the persisted Dreamer seed candidate for Scribe identity. No task-state migration, stage or topology change.
+- a9e77ec: Retire the complete retired-RuleCode compatibility-scan chain under the Clean-Slate contract. RuleCode validation keeps its executable-text masking internally, but the legacy contract scanner, activation compatibility read model, hidden `pd runtime compatibility-scan` command, Console scan endpoint/display, host-runtime retired-symbol backstop, and installer upgrade preflight/visibility plumbing are removed as one current-path cleanup. Normal RuleHost admission evidence gates, live gate evaluation, and circuit behavior are unchanged.
+- a8d4d29: Retire the legacy target-evidence boolean-probe compatibility path under the Clean-Slate contract. Waiting target-evidence reconciliation now requires the structured exact-turn reader, the invalid-ready legacy sweep/cursor and picker guard are removed, and receipt replay re-admission is limited to current waiting/unset recovery states. Codex, OpenClaw, and WorkBuddy workers already wire their structured host evidence readers and source-material authorization ports.
+
 ## 9.1.0
 
 ### Minor Changes

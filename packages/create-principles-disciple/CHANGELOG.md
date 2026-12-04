@@ -1,5 +1,20 @@
 # create-principles-disciple
 
+## 1.159.2
+
+### Patch Changes
+
+- 48bdb38: Retire the install-layout compatibility twin and the WorkBuddy legacy user-level MCP migration path. The installer now consumes `mcpServerDir` / `getMcpServerEntry` directly from `@principles/install-layout`, and the plugin-bundled MCP binding is the single current WorkBuddy MCP source.
+- 48d9593: Use persisted human-review context as the sole source of Evaluator and Rollout Owner verdict authority. Context-free tasks remain recoverable without inferring a verdict from repair history. Remove the unused legacy reason codes and review projection marker, and use only the persisted Dreamer seed candidate for Scribe identity. No task-state migration, stage or topology change.
+- a9e77ec: Retire the complete retired-RuleCode compatibility-scan chain under the Clean-Slate contract. RuleCode validation keeps its executable-text masking internally, but the legacy contract scanner, activation compatibility read model, hidden `pd runtime compatibility-scan` command, Console scan endpoint/display, host-runtime retired-symbol backstop, and installer upgrade preflight/visibility plumbing are removed as one current-path cleanup. Normal RuleHost admission evidence gates, live gate evaluation, and circuit behavior are unchanged.
+- a8d4d29: Retire the legacy target-evidence boolean-probe compatibility path under the Clean-Slate contract. Waiting target-evidence reconciliation now requires the structured exact-turn reader, the invalid-ready legacy sweep/cursor and picker guard are removed, and receipt replay re-admission is limited to current waiting/unset recovery states. Codex, OpenClaw, and WorkBuddy workers already wire their structured host evidence readers and source-material authorization ports.
+- 3a813b7: Show pending Pain Inbox candidates in Console and use their canonical Inbox IDs for Owner actions. The server API and stored records have not changed.
+  
+  Show the actual outcome when stale approvals expire, lose source consent, or are already in progress; only a confirmed, queued diagnosis offers a progress link.
+- ef68686: Prepare the canonical install-layout's runtime dependencies during npm-distributed installation before the ReleaseManager authority import probe, preventing fresh-install rollback when `better-sqlite3` is missing.
+- 3e3e03c: Make the Windows legacy-worker process scan tolerant of short-lived node processes that exit during enumeration. The scan now distinguishes proven-exited empty-command rows from live processes whose command line is genuinely unreadable; the latter remain fail-closed, preserving the Service Host ownership safety gate.
+- a2c9a29: Remove eleven legacy OpenClaw slash commands. Use `pd health --json` for health checks, `pd console open` for governance and evidence review, and the session-bound `pd_submit_pain` MCP tool (with explicit Owner authorization) to record a correction. OpenClaw's init, bootstrap, research and help commands and their aliases remain available. Refresh the OpenClaw operator skills bundled by the installer.
+
 ## 1.159.1
 
 ### Patch Changes
