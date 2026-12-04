@@ -35,16 +35,10 @@
  * new Task, no queue, no scheduler, no transcript scanning — the only input
  * beyond the task rows is the caller-injected `readTargetTurnEvidence`
  * probe (the host adapter reads its own authorized governance store).
- *
- * PRI-1296 legacy repair: pre-upgrade boolean-probe builds could already
- * have persisted `ready_for_diagnosis` on an empty-evidence target task.
- * Those rows are swept through the same structured admission rule: proven
- * evidence is backfilled atomically; unproven rows return to waiting (or the
- * consent-blocked state), so the old boolean flip is never treated as proof.
  */
 import type { RuntimeStateManager } from './store/runtime-state-manager.js';
 import type { TaskRecord } from './task-status.js';
-import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, targetEvidenceWaitRequired, type PainRecoveryDisposition } from './pain-admission-disposition.js';
+import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, type PainRecoveryDisposition } from './pain-admission-disposition.js';
 import type {
   SourceMaterialAuthorizationPort,
   SourceMaterialDenialReason,
@@ -80,18 +74,12 @@ export type TargetTurnEvidenceRead =
  */
 export const TARGET_EVIDENCE_RECONCILE_SCOPE = 'target-evidence-reconcile';
 
-/** Rotation cursor for the bounded legacy-invalid-ready repair sweep. It is
- * deliberately separate from the ordinary waiting cursor: valid ready tasks
- * may occupy the oldest page, and the sweep must still reach malformed legacy
- * rows behind them instead of starving permanently. */
-export const TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE = 'target-evidence-legacy-ready-reconcile';
-
 function hostScopedReconcileCursorScope(baseScope: string, hostKind: SourceMaterialHostKind | undefined): string {
   return hostKind === undefined ? baseScope : `${baseScope}:${hostKind}`;
 }
 
 export interface TargetEvidenceReconcileReport {
-  /** Waiting or legacy-invalid-ready tasks examined this run (bounded by `limit` per scan). */
+  /** Waiting tasks examined this run (bounded by `limit`). */
   readonly checked: number;
   /** Dispositions flipped to `ready_for_diagnosis`. */
   readonly flipped: number;
@@ -112,24 +100,8 @@ export interface ReconcileWaitingTargetEvidenceInput {
    * (session, target turn). Owns host/workspace semantics AND the
    * source-material consent gate: a denied read returns `blocked_by_consent`,
    * never a fake not-found. The backfill persists exactly what this returns.
-   *
-   * Optional at the TYPE level for one reason: published-package mixing
-   * (devin BUG_0001). An older adapter compiled against the PRI-1274
-   * contract still passes only `targetTurnTextAvailable`; against this newer
-   * Core that call must not throw at the first waiting task. PRI-1296 then
-   * tightens the admission rule: a legacy boolean can keep the task waiting,
-   * but it can never by itself prove evidence completeness or flip it ready.
    */
-  readonly readTargetTurnEvidence?: (sessionId: string, targetTurnId: string) => TargetTurnEvidenceRead;
-  /**
-   * PRI-1274 boolean probe (LEGACY compatibility only). Used only when
-   * `readTargetTurnEvidence` is absent. Since PRI-1296 its `true` result is
-   * NOT evidence completeness: a task with no persisted evidence stays
-   * waiting; only a task that already carries evidence may flip without a
-   * backfill write. Consent denials cannot be classified through a boolean
-   * and stay waiting under this mode.
-   */
-  readonly targetTurnTextAvailable?: (sessionId: string, targetTurnId: string) => boolean;
+  readonly readTargetTurnEvidence: (sessionId: string, targetTurnId: string) => TargetTurnEvidenceRead;
   /**
    * SPEC-PD-FEEDBACK-RESILIENCE-001 TD §2.2 ruling 4 (devin SEC_0001): the
    * LAST source-material authorization check, taken immediately before the
@@ -158,10 +130,6 @@ interface WaitingTaskFacts {
    * host whose consent governs the evidence this task may receive. */
   readonly hostKind: unknown;
   readonly existingDisposition: PainRecoveryDisposition;
-  /** PRI-1296 legacy repair: a pre-upgrade boolean probe already marked this
-   * empty-evidence task ready. It must be re-admitted (or returned to
-   * waiting), never trusted because its state already says ready. */
-  readonly invalidReady: boolean;
 }
 
 type ParsedTargetEvidenceTask =
@@ -236,55 +204,10 @@ export function validateTargetTurnEvidenceEntries(entries: readonly unknown[]): 
   return validated;
 }
 
-/** Count only entries that satisfy the evidence contract. A malformed legacy
- * array is not partial evidence: it proves nothing and must not make a target
- * task independently ready. */
-function persistedValidEvidenceCount(diagnostic: Record<string, unknown>): number {
-  if (!Array.isArray(diagnostic.evidence)) return 0;
-  return validateTargetTurnEvidenceEntries(diagnostic.evidence)?.length ?? 0;
-}
-
-function targetEvidenceStillRequired(diagnostic: Record<string, unknown>, targetTurnId: string): boolean {
-  const {anchor} = diagnostic;
-  return targetEvidenceWaitRequired({
-    hasVerifiedSession: true,
-    targetTurnId,
-    submittedEvidenceCount: persistedValidEvidenceCount(diagnostic),
-    hasOwnerStatement: isRecord(anchor) && anchor.type === 'owner_expectation',
-  });
-}
-
-/**
- * True for the unsafe legacy shape the worker sweep repairs: a task already
- * says `ready_for_diagnosis`, but its verified target turn still requires
- * evidence that the persisted task does not validly carry. The diagnostician
- * candidate picker uses the same predicate as a fail-closed guard so a row
- * cannot be executed merely because the bounded repair sweep has not reached
- * its page yet.
- */
-export function diagnosticJsonIsUnprovenReadyTargetEvidence(diagnosticJson: string | null | undefined): boolean {
-  if (diagnosticJson === null || diagnosticJson === undefined) return false;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(diagnosticJson);
-  } catch {
-    return false;
-  }
-  if (!isRecord(parsed)) return false;
-  const {recovery, painIngress} = parsed;
-  if (!isRecord(recovery) || recovery.state !== 'ready_for_diagnosis') return false;
-  const verified = isRecord(painIngress) ? painIngress.verifiedHostSession : undefined;
-  if (!isRecord(verified) || verified.status !== 'verified') return false;
-  const {targetTurnId} = verified;
-  return typeof targetTurnId === 'string' && targetTurnId.length > 0
-    && targetEvidenceStillRequired(parsed, targetTurnId);
-}
-
-/** Parse a reconcilable task's persisted facts. Waiting tasks are ordinary
- * candidates; a ready task is a candidate ONLY when the current admission
- * rule says its target evidence is still required — the exact shape left
- * behind by the pre-PRI-1296 boolean-probe flip. Other ready tasks are not
- * applicable and must not be reclassified. */
+/** Parse a waiting task's persisted facts. Other recovery states are outside
+ * this reconcile; a waiting row without the verified session + target its
+ * state promises is malformed and must be surfaced rather than silently
+ * dropped (rc-9). */
 function parseWaitingTaskFacts(task: TaskRecord): ParsedTargetEvidenceTask {
   if (task.diagnosticJson === null || task.diagnosticJson === undefined) return { status: 'malformed' };
   let parsed: unknown;
@@ -295,25 +218,14 @@ function parseWaitingTaskFacts(task: TaskRecord): ParsedTargetEvidenceTask {
   }
   if (!isRecord(parsed)) return { status: 'malformed' };
   const {recovery} = parsed;
-  if (!isRecord(recovery)) return { status: 'not_applicable' };
-  const recoveryState = recovery.state === 'waiting_for_target_evidence'
-    ? 'waiting_for_target_evidence' as const
-    : recovery.state === 'ready_for_diagnosis'
-      ? 'ready_for_diagnosis' as const
-      : undefined;
-  if (recoveryState === undefined) return { status: 'not_applicable' };
+  if (!isRecord(recovery) || recovery.state !== 'waiting_for_target_evidence') return { status: 'not_applicable' };
   const {painIngress} = parsed;
   const verified = isRecord(painIngress) ? painIngress.verifiedHostSession : undefined;
-  const promisedFactsMissing = (): ParsedTargetEvidenceTask =>
-    // A WAITING row without the verified session + target its state promises
-    // is malformed (the historical contract this scanner must surface). A
-    // READY row without them is simply outside the legacy-repair shape.
-    recoveryState === 'waiting_for_target_evidence' ? { status: 'malformed' } : { status: 'not_applicable' };
-  if (!isRecord(verified) || verified.status !== 'verified') return promisedFactsMissing();
+  if (!isRecord(verified) || verified.status !== 'verified') return { status: 'malformed' };
   const {sessionId} = verified;
   const {targetTurnId} = verified;
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return promisedFactsMissing();
-  if (typeof targetTurnId !== 'string' || targetTurnId.length === 0) return promisedFactsMissing();
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return { status: 'malformed' };
+  if (typeof targetTurnId !== 'string' || targetTurnId.length === 0) return { status: 'malformed' };
   const attemptCount = typeof recovery.attemptCount === 'number' && Number.isInteger(recovery.attemptCount) && recovery.attemptCount >= 1
     ? recovery.attemptCount
     : 1;
@@ -334,9 +246,6 @@ function parseWaitingTaskFacts(task: TaskRecord): ParsedTargetEvidenceTask {
       receivedAt: rawRef.receivedAt,
     }
     : undefined;
-  const evidenceRequired = targetEvidenceStillRequired(parsed, targetTurnId);
-  const invalidReady = recoveryState === 'ready_for_diagnosis' && evidenceRequired;
-  if (recoveryState === 'ready_for_diagnosis' && !invalidReady) return { status: 'not_applicable' };
   return {
     status: 'candidate',
     facts: {
@@ -345,10 +254,9 @@ function parseWaitingTaskFacts(task: TaskRecord): ParsedTargetEvidenceTask {
       sessionId,
       targetTurnId,
       hostKind: parsed.hostKind,
-      invalidReady,
       existingDisposition: {
         schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
-        state: recoveryState,
+        state: 'waiting_for_target_evidence',
         reasonCode: typeof recovery.reasonCode === 'string' ? recovery.reasonCode : 'target_turn_text_pending',
         attemptCount,
         lastCheckedAt: typeof recovery.lastCheckedAt === 'string' ? recovery.lastCheckedAt : new Date(0).toISOString(),
@@ -405,46 +313,6 @@ function buildBackfillPatch(input: {
 }
 
 /**
- * Return a legacy invalid-ready task to the waiting admission state in one
- * CAS. The persisted ready disposition is not evidence of completeness; once
- * the structured read cannot prove the target turn, the task must become
- * invisible to the diagnostician picker again instead of remaining diagnosable
- * with an empty evidence array.
- */
-async function writeInvalidReadyWaiting(input: {
-  readonly stateManager: ReconcileWaitingTargetEvidenceInput['stateManager'];
-  readonly facts: WaitingTaskFacts;
-  readonly diagnostic: Record<string, unknown>;
-  readonly reasonCode: string;
-  readonly nowIso: string;
-}): Promise<boolean> {
-  const {stateManager, facts, diagnostic, reasonCode, nowIso} = input;
-  const {task} = facts;
-  const disposition: PainRecoveryDisposition = {
-    schemaVersion: facts.existingDisposition.schemaVersion,
-    state: 'waiting_for_target_evidence',
-    reasonCode,
-    attemptCount: facts.existingDisposition.attemptCount + 1,
-    lastCheckedAt: nowIso,
-    ...(facts.existingDisposition.nextCheckAt !== undefined ? { nextCheckAt: facts.existingDisposition.nextCheckAt } : {}),
-    ...(facts.existingDisposition.receiptRef !== undefined ? { receiptRef: facts.existingDisposition.receiptRef } : {}),
-  };
-  const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
-    task.taskId,
-    facts.diagnosticText,
-    { diagnosticJson: JSON.stringify({ ...diagnostic, recovery: disposition }) },
-    {
-      expectedStatus: task.status,
-      expectedLeaseOwner: task.leaseOwner ?? null,
-      expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
-      expectedLeaseGeneration: task.leaseGeneration ?? 0,
-      expectedAttemptCount: task.attemptCount,
-    },
-  );
-  return updated !== null;
-}
-
-/**
  * One bounded reconcile pass. Never throws: every failure lands in the
  * report's `errors` (bounded, ids + codes only).
  */
@@ -458,19 +326,6 @@ export async function reconcileWaitingTargetEvidenceTasks(
   let blocked = 0;
   let stillWaiting = 0;
   const errors: string[] = [];
-
-  // Mode resolution (devin BUG_0001): the structured reader is the PRI-1273
-  // contract; the legacy boolean probe keeps old published adapters working
-  // at their old flip-only semantics. A caller wiring NEITHER gets a loud
-  // per-task error, never a throw that would degrade the whole worker cycle.
-  type ResolvedRead = TargetTurnEvidenceRead | { readonly status: 'legacy_available' } | { readonly status: 'misconfigured' };
-  const structuredRead = input.readTargetTurnEvidence;
-  const legacyProbe = input.targetTurnTextAvailable;
-  const resolveRead = (sessionId: string, targetTurnId: string): ResolvedRead => {
-    if (structuredRead !== undefined) return structuredRead(sessionId, targetTurnId);
-    if (legacyProbe !== undefined) return legacyProbe(sessionId, targetTurnId) ? { status: 'legacy_available' } : { status: 'not_found' };
-    return { status: 'misconfigured' };
-  };
 
   // r2b (devin finding 0002): rotate through the waiting set — resume after
   // the last examined task of the previous FULL page; a short page means the
@@ -522,47 +377,7 @@ export async function reconcileWaitingTargetEvidenceTasks(
     await input.stateManager.setDiagnosticianServiceCursor(waitingCursorScope, { lastUpdatedAt: '', lastTaskId: '' });
   }
 
-  // PRI-1296 legacy repair: pre-upgrade boolean-probe builds could already
-  // have written `ready_for_diagnosis` onto an empty-evidence task. Those
-  // rows are outside the waiting-state query above, so sweep ready rows with
-  // the same bounded rotation contract. This second cursor matters: valid
-  // ready tasks parse as not-applicable but can occupy the oldest page, and
-  // without rotation they would permanently hide legacy rows behind them.
-  const legacyReadyCursorScope = hostScopedReconcileCursorScope(TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE, input.hostKind);
-  const legacyReadyCursor = await input.stateManager.getDiagnosticianServiceCursor(legacyReadyCursorScope);
-  const legacyResumeAfter = legacyReadyCursor !== null && legacyReadyCursor.lastUpdatedAt.length > 0
-    ? { updatedAt: legacyReadyCursor.lastUpdatedAt, taskId: legacyReadyCursor.lastTaskId }
-    : undefined;
-  let readyCandidates = await input.stateManager.listTasks({
-    taskKind: 'diagnostician',
-    statuses: ['pending', 'retry_wait'],
-    recoveryState: 'ready_for_diagnosis',
-    ...(input.hostKind !== undefined ? { diagnosticHostKind: input.hostKind } : {}),
-    orderBy: 'updated_at_asc',
-    ...(legacyResumeAfter !== undefined ? { afterCursor: legacyResumeAfter } : {}),
-    limit,
-  });
-  if (legacyResumeAfter !== undefined && readyCandidates.length === 0) {
-    readyCandidates = await input.stateManager.listTasks({
-      taskKind: 'diagnostician',
-      statuses: ['pending', 'retry_wait'],
-      recoveryState: 'ready_for_diagnosis',
-      ...(input.hostKind !== undefined ? { diagnosticHostKind: input.hostKind } : {}),
-      orderBy: 'updated_at_asc',
-      limit,
-    });
-  }
-  if (readyCandidates.length > 0) {
-    const last = readyCandidates[readyCandidates.length - 1];
-    if (last === undefined) throw new Error('unreachable: non-empty ready page has a last element');
-    await input.stateManager.setDiagnosticianServiceCursor(legacyReadyCursorScope, readyCandidates.length === limit
-      ? { lastUpdatedAt: last.updatedAt, lastTaskId: last.taskId }
-      : { lastUpdatedAt: '', lastTaskId: '' });
-  } else if (legacyResumeAfter !== undefined) {
-    await input.stateManager.setDiagnosticianServiceCursor(legacyReadyCursorScope, { lastUpdatedAt: '', lastTaskId: '' });
-  }
-
-  for (const task of [...waiting, ...readyCandidates]) {
+  for (const task of waiting) {
     const parsedFacts = parseWaitingTaskFacts(task);
     if (parsedFacts.status === 'not_applicable') continue;
     if (parsedFacts.status === 'malformed') {
@@ -579,7 +394,7 @@ export async function reconcileWaitingTargetEvidenceTasks(
       continue;
     }
     checked += 1;
-    let read = resolveRead(facts.sessionId, facts.targetTurnId);
+    const read = input.readTargetTurnEvidence(facts.sessionId, facts.targetTurnId);
     let parsedRecord: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(facts.diagnosticText);
@@ -588,14 +403,6 @@ export async function reconcileWaitingTargetEvidenceTasks(
       errors.push(`target_evidence_reconcile_payload_invalid:taskId=${task.taskId}`);
       continue;
     }
-    const repairInvalidReady = async (reasonCode: string): Promise<void> => {
-      if (!facts.invalidReady) return;
-      try {
-        await writeInvalidReadyWaiting({ stateManager: input.stateManager, facts, diagnostic: parsedRecord, reasonCode, nowIso: input.nowIso });
-      } catch (error: unknown) {
-        errors.push(`target_evidence_reconcile_failed:taskId=${task.taskId}:${error instanceof Error ? Array.from(error.message).slice(0, 80).join('') : 'unknown'}`);
-      }
-    };
     const writeBlocked = async (reason: SourceMaterialDenialReason): Promise<void> => {
       // PRI-1273 / PRI-1283: a source-material denial is a DIFFERENT state
       // from waiting — persist the block with its reason code so the read
@@ -630,13 +437,6 @@ export async function reconcileWaitingTargetEvidenceTasks(
       }
     };
     if (read.status === 'not_found') {
-      await repairInvalidReady('target_turn_text_pending');
-      stillWaiting += 1;
-      continue;
-    }
-    if (read.status === 'misconfigured') {
-      errors.push(`target_evidence_reconcile_unconfigured:taskId=${task.taskId}`);
-      await repairInvalidReady('target_turn_evidence_reader_unavailable');
       stillWaiting += 1;
       continue;
     }
@@ -644,7 +444,6 @@ export async function reconcileWaitingTargetEvidenceTasks(
       // Observable degradation, bounded code + reason (rc-9): the task keeps
       // waiting and is re-examined on a later cycle.
       errors.push(`target_evidence_read_failed:taskId=${task.taskId}:${read.reason.slice(0, 80)}`);
-      await repairInvalidReady('target_turn_read_failed');
       stillWaiting += 1;
       continue;
     }
@@ -653,60 +452,31 @@ export async function reconcileWaitingTargetEvidenceTasks(
       continue;
     }
     try {
-      // `legacy_available` (old adapter probe) is not evidence. PRI-1296:
-      // it may flip ONLY a task that already carries persisted evidence; an
-      // empty-evidence task stays waiting until a structured reader can
-      // backfill real entries in the same CAS.
-      let patch: { readonly newRecord: Record<string, unknown>; readonly backfilled: boolean };
-      if (read.status === 'legacy_available') {
-        if (persistedValidEvidenceCount(parsedRecord) === 0) {
-          await repairInvalidReady('target_turn_evidence_unproven');
-          stillWaiting += 1;
-          continue;
-        }
-        const disposition: PainRecoveryDisposition = {
-          ...facts.existingDisposition,
-          state: 'ready_for_diagnosis',
-          reasonCode: 'target_evidence_arrived',
-          attemptCount: facts.existingDisposition.attemptCount + 1,
-          lastCheckedAt: input.nowIso,
-          resolvedAt: input.nowIso,
-        };
-        patch = { newRecord: { ...parsedRecord, recovery: disposition }, backfilled: false };
-      } else {
-        const entries = validateTargetTurnEvidenceEntries(read.entries);
-        if (entries === null || entries.length === 0) {
-          errors.push(`target_evidence_read_invalid_entries:taskId=${task.taskId}`);
-          await repairInvalidReady('target_turn_evidence_invalid');
-          stillWaiting += 1;
-          continue;
-        }
-        patch = buildBackfillPatch({ diagnostic: parsedRecord, facts, entries, nowIso: input.nowIso });
+      const entries = validateTargetTurnEvidenceEntries(read.entries);
+      if (entries === null || entries.length === 0) {
+        errors.push(`target_evidence_read_invalid_entries:taskId=${task.taskId}`);
+        stillWaiting += 1;
+        continue;
       }
+      const patch = buildBackfillPatch({ diagnostic: parsedRecord, facts, entries, nowIso: input.nowIso });
       // TD §2.2 ruling 4 (devin SEC_0001): entries are validated and the full
       // patch is built BEFORE the final live authorization read. After this
       // gate there is no intervening async work other than the conditional CAS
-      // itself; only `available` reaches a write of source material — the
-      // legacy flip-only mode persists nothing from the source, so it is not
-      // gated here.
-      if (read.status === 'available') {
-        if (input.sourceMaterialAuthorization === undefined) {
-          errors.push(`target_evidence_reconcile_authorization_unavailable:taskId=${task.taskId}`);
-          await repairInvalidReady('target_turn_source_material_authorization_unavailable');
-          stillWaiting += 1;
-          continue;
-        }
-        const gate = preWriteAuthorizationGate(facts.hostKind, input.sourceMaterialAuthorization);
-        if (gate.outcome === 'host_invalid') {
-          errors.push(`target_evidence_reconcile_host_kind_invalid:taskId=${task.taskId}`);
-          await repairInvalidReady('target_turn_host_kind_invalid');
-          stillWaiting += 1;
-          continue;
-        }
-        if (gate.outcome === 'denied') {
-          await writeBlocked(gate.reason);
-          continue;
-        }
+      // itself.
+      if (input.sourceMaterialAuthorization === undefined) {
+        errors.push(`target_evidence_reconcile_authorization_unavailable:taskId=${task.taskId}`);
+        stillWaiting += 1;
+        continue;
+      }
+      const gate = preWriteAuthorizationGate(facts.hostKind, input.sourceMaterialAuthorization);
+      if (gate.outcome === 'host_invalid') {
+        errors.push(`target_evidence_reconcile_host_kind_invalid:taskId=${task.taskId}`);
+        stillWaiting += 1;
+        continue;
+      }
+      if (gate.outcome === 'denied') {
+        await writeBlocked(gate.reason);
+        continue;
       }
       // Status/lease preconditions (P1-4 parity): a worker that leased or
       // finished the task in the read→write window defeats the flip in the
