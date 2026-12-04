@@ -163,6 +163,7 @@ describe('impact resolver — package semantics', () => {
       ].sort()
     );
     expect(out.scopes.core).toBe(true);
+    expect(out.scopes.lab).toBe(false);
     expect(out.scopes.hostRuntime).toBe(true);
     expect(out.scopes.workbuddyAdapter).toBe(true);
     expect(out.scopes.mcpServer).toBe(true);
@@ -496,4 +497,27 @@ describe('impact resolver — skill delivery surface (AC-8)', () => {
     expect(out.scopes.workbuddyAdapter).toBe(true);
     expect(out.reasons.installer ?? '').not.toContain('skill delivery surface');
   }, 60_000);
+});
+
+describe('Lab scope', () => {
+  it.each([
+    'experiment/prompt-v2/scripts/__tests__/fixture.test.ts',
+    'scripts/__tests__/pd-lab-fixture.test.ts',
+    'scripts/__tests__/principle-learning-lab-fixture.test.ts',
+    'scripts/__tests__/prr-real-fixture.test.ts',
+    'scripts/__tests__/aa-fixture.test.mjs',
+    'scripts/dev/pd-lab/fixture.mjs',
+  ])('runs on %s', async (file) => {
+    const head = await commit({ [file]: 'export {};\n' }, 'lab fixture');
+    const out = await impact('HEAD~1', head);
+    expect(out.scopes.lab).toBe(true);
+    expect(out.reasons.lab).toContain(file);
+  });
+
+  it('fails open for an unclassified root input', async () => {
+    const head = await commit({ 'unknown-root-input.json': '{}\n' }, 'unknown input');
+    const out = await impact('HEAD~1', head);
+    expect(out.scopes.repo).toBe(true);
+    expect(out.scopes.lab).toBe(true);
+  });
 });
