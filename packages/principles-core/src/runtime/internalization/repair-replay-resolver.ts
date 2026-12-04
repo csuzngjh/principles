@@ -14,7 +14,6 @@
  *     → PiArtifactStore.getArtifactById (fallback: listBySourceTaskId when
  *       the intent is absent — exactly-one rule, otherwise fail loud)
  *     → runtime-validate contentJson.adversarialResult (rc-1/rc-4)
- *     → normalize legacy actualDecision=<errorType> representation (SPEC §21)
  *     → partition trace failures / system failures / global violations
  *     → bounded deterministic stratified selection (SPEC §30)
  *
@@ -29,23 +28,7 @@ import { hydratePITaskRecord } from './pitask-metadata.js';
 import type { PIArtifactStore } from './pi-artifact.js';
 import { MAX_FAILED_CASE_INPUT_LENGTH } from './evaluator-output.js';
 
-/** Sandbox error enums that legacy artifacts stored inside actualDecision. */
-const LEGACY_SANDBOX_ERROR_TYPES: ReadonlySet<string> = new Set([
-  'forbidden_pattern',
-  'syntax_error',
-  'runtime_error',
-  'timeout',
-  'validation_failed',
-  'unknown',
-]);
-
-/** Real decisions a rule can return — never valid errorType values. */
-const RULEHOST_DECISIONS: ReadonlySet<string> = new Set([
-  'allow',
-  'block',
-  'requireApproval',
-  'auto_correct',
-]);
+import { isRuleHostDecision } from './rule-host-validator.js';
 
 /** System sentinel prefix/suffix convention (SPEC §17): `__name__`. */
 function isSystemSentinelCaseId(caseId: string): boolean {
@@ -125,18 +108,6 @@ function optionalNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
-/**
- * Normalize one durable failed-case entry (rc-4: element-level validation).
- *
- * Legacy representation (pre PR-A): `actualDecision` carries a sandbox error
- * enum and no `errorType` exists → errorType moves over, actualDecision is
- * dropped (SPEC §21 — readers normalize, no migration).
- *
- * Current representation: `errorType` is authoritative; `actualDecision`
- * appears only when a real decision mismatched and must not be an error enum.
- * Entries that fail structural validation are invalid — the caller fails
- * loud rather than silently dropping evidence (rc-3).
- */
 /** Repair-prompt budget cap for a single failure message (SPEC §23). */
 const MAX_EVIDENCE_MESSAGE_LENGTH = 300;
 
@@ -152,34 +123,15 @@ function boundCaseInput(caseInput: string): string {
     : caseInput;
 }
 
-function normalizeFailedCaseEntry(entry: unknown): ReplayFailureEvidence | null {
+/** Malformed entries invalidate the evidence rather than silently dropping it. */
+function parseFailedCaseEntry(entry: unknown): ReplayFailureEvidence | null {
   if (!isRecord(entry)) return null;
   const caseId = optionalNonEmptyString(entry.caseId);
   if (caseId === undefined) return null;
 
-  const rawErrorType = optionalNonEmptyString(entry.errorType);
-  const rawActual = optionalNonEmptyString(entry.actualDecision);
-
-  let errorType = rawErrorType;
-  let actualDecision = rawActual;
-  if (errorType === undefined && rawActual !== undefined) {
-    if (LEGACY_SANDBOX_ERROR_TYPES.has(rawActual)) {
-      // Legacy drift: actualDecision held the error classification.
-      errorType = rawActual;
-      actualDecision = undefined;
-    } else if (RULEHOST_DECISIONS.has(rawActual)) {
-      // Legacy decision-mismatch entry: the mismatch was a validation failure.
-      errorType = 'validation_failed';
-    } else {
-      errorType = 'unknown';
-    }
-  }
-  if (errorType === undefined) errorType = 'unknown';
-  // Defense-in-depth on current-shape entries: an errorType value inside
-  // actualDecision is always reclassification drift, never a real decision.
-  if (actualDecision !== undefined && LEGACY_SANDBOX_ERROR_TYPES.has(actualDecision)) {
-    actualDecision = undefined;
-  }
+  const {actualDecision} = entry;
+  const errorType = optionalNonEmptyString(entry.errorType);
+  if (actualDecision !== undefined && (!isRuleHostDecision(actualDecision) || errorType === undefined)) return null;
 
   const rationale = optionalNonEmptyString(entry.rationale);
   const message = optionalNonEmptyString(entry.message) ?? rationale;
@@ -189,7 +141,7 @@ function normalizeFailedCaseEntry(entry: unknown): ReplayFailureEvidence | null 
     attackType: optionalNonEmptyString(entry.attackType),
     expectedDecision: optionalNonEmptyString(entry.expectedDecision),
     ...(actualDecision !== undefined ? { actualDecision } : {}),
-    errorType,
+    errorType: errorType ?? 'unknown',
     ...(message !== undefined ? { message: boundMessage(message) } : {}),
     // Review round (2026-10-11): caseInput uses the SAME shared bound as the
     // producer (MAX_FAILED_CASE_INPUT_LENGTH) — the old second 300-char cut
@@ -403,7 +355,7 @@ export async function resolveRepairReplayContext(params: {
   // dropping evidence silently would re-create the blind-retry hole.
   const normalized: ReplayFailureEvidence[] = [];
   for (const [index, entry] of adversarialResult.failedCases.entries()) {
-    const normalizedEntry = normalizeFailedCaseEntry(entry);
+    const normalizedEntry = parseFailedCaseEntry(entry);
     if (normalizedEntry === null) {
       return {
         ok: false,

@@ -272,12 +272,16 @@ describe('enqueue-successors real sqlite successor integrity integration', () =>
     expect(after.rows).toEqual(before.rows);
   });
 
-  it('needs_revision evaluator blocks before lineage in both dry-run and confirm', async () => {
+  it.each([
+    { runnerDecision: 'needs_revision' as const, blocker: 'blocked_by_revision' },
+    { runnerDecision: undefined, blocker: 'blocked_missing_verdict' },
+  ])('evaluator with $runnerDecision reports $blocker before lineage in both modes', async ({ runnerDecision, blocker }) => {
+    const taskId = 'evaluator-unprovable-verdict';
     const writer = new RuntimeStateManager({ workspaceDir });
     await writer.initialize();
     try {
-      await createTask(writer, 'evaluator-unprovable-needs-revision', 'evaluator', 'succeeded', {
-        runnerDecision: 'needs_revision',
+      await createTask(writer, taskId, 'evaluator', 'succeeded', {
+        ...(runnerDecision === undefined ? {} : { runnerDecision }),
       });
     } finally {
       await writer.close();
@@ -285,15 +289,19 @@ describe('enqueue-successors real sqlite successor integrity integration', () =>
     const before = await snapshotTasks();
 
     await handleRuntimeInternalizationEnqueueSuccessors({ workspace: workspaceDir, dryRun: true, json: true });
-    const dryAction = actionFor(readOutput(0), 'evaluator-unprovable-needs-revision');
+    const dryAction = actionFor(readOutput(0), taskId);
     expect(dryAction.decision).toBe('skipped');
-    expect(String(dryAction.reason)).toContain('blocked_by_revision');
+    expect(String(dryAction.reason)).toContain(blocker);
+    if (runnerDecision === undefined) {
+      expect(dryAction.reason).toContain('a valid durable verdict is required');
+      expect(dryAction.reason).not.toContain('legacy');
+    }
     expect(String(dryAction.reason)).not.toContain('lineage_refused');
     expect(await snapshotTasks()).toEqual(before);
 
     consoleLogSpy.mockClear();
     await handleRuntimeInternalizationEnqueueSuccessors({ workspace: workspaceDir, confirm: true, json: true });
-    const confirmAction = actionFor(readOutput(0), 'evaluator-unprovable-needs-revision');
+    const confirmAction = actionFor(readOutput(0), taskId);
     expect(confirmAction.decision).toBe(dryAction.decision);
     expect(confirmAction.reason).toBe(dryAction.reason);
     expect(await snapshotTasks()).toEqual(before);

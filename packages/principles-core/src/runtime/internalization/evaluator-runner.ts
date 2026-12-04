@@ -1227,7 +1227,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // executeDeterministicReplay writes it back. This prevents an LLM-forged
     // passed=true from being treated as a hard-gate authority by
     // buildOwnerDecisionReview (deterministicStatus reads the durable artifact).
-    if (isEvaluatorOutputV2(output) && Object.hasOwn(output, 'adversarialResult')) {
+    if (Object.hasOwn(output, 'adversarialResult')) {
+      if (!isEvaluatorOutputV2(output)) {
+        throw new PDRuntimeError('output_invalid', 'Malformed adversarialResult cannot be persisted');
+      }
       const { adversarialResult: _stripped, ...authoritativeOutput } = output;
       output = authoritativeOutput;
     }
@@ -2046,11 +2049,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     return { kind: 'ok', iteration: Math.max(depPrior, durableMax) };
   }
 
-  /**
-   * 把 runner verdict 持久化进任务 diagnosticJson(commit 门控的输入)。
-   * 失败不静默 (rc-9): emitEvent 后吞掉 — verdict 已在 events/runs 中可观测,
-   * 且 commit 门对缺失 verdict 走 legacy 推进,不会因记录失败而卡链。
-   */
   // ── P0 (verdict drift): completion intent — record / applied / resume ──
 
   /**
@@ -2561,6 +2559,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
     if (typeof parsed !== 'object' || parsed === null) {
       throw new PDRuntimeError('storage_unavailable', `completion intent output unrecoverable: run ${sourceRunId} of task ${taskId} payload is not an object`);
+    }
+    if (Object.hasOwn(parsed, 'adversarialResult') && !isEvaluatorOutputV2(parsed)) {
+      throw new PDRuntimeError('storage_unavailable', `completion intent output unrecoverable: run ${sourceRunId} of task ${taskId} has malformed adversarial replay evidence`);
     }
     // runtime-contract-exempt: ERR-001 field access on object-guarded unknown; the decision value is typeof-checked immediately below and must equal the durable intent's decision
     const {evaluation} = (parsed as Record<string, unknown>);

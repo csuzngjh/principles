@@ -226,6 +226,20 @@ describe('DefaultEvaluatorValidator — V2 (RuleHost MVP Activation)', () => {
     expect(result.valid).toBe(false);
   });
 
+  it.each([
+    { actualDecision: 'timeout' },
+    { actualDecision: 'runtime_error', errorType: 'runtime_error' },
+    { actualDecision: 'allow' },
+  ])('rejects retired or malformed replay decision evidence: %j', async (entry) => {
+    const output = mutable(makeV2Output());
+    output.adversarialResult = {
+      passed: false,
+      failedCases: [{ caseId: 'f1', attackType: 'boundary', expectedDecision: 'block', rationale: 'mismatch', ...entry }],
+    };
+    expect((await validator.validate(output, EVALUATOR_TASK_ID)).valid).toBe(false);
+    expect(isEvaluatorOutputV2(output)).toBe(false);
+  });
+
   // ── detectV2 helper ───────────────────────────────────────────────────────
 
   it('exposes isEvaluatorOutputV2() that distinguishes V1 from V2', async () => {

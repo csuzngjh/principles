@@ -174,7 +174,7 @@ export type CommitNextTaskResult =
   | { decision: 'source_correction_reopen_conflict'; sourceTaskId: string; reopenedTaskId: string; reason: string }
   /** SPEC-PRI-1047: 定点续接失败（目标缺失等）— 可观测，receipt outcome 记 task_missing */
   | { decision: 'source_correction_reopen_failed'; sourceTaskId: string; reopenedTaskId: string; reason: string }
-  /** P0-3: 决策型任务缺少 durable + legacy verdict — fail-closed, 不 seed 任何后继 */
+  /** P0-3: 决策型任务缺少 durable verdict — fail-closed, 不 seed 任何后继 */
   | { decision: 'blocked_missing_verdict'; taskId: string; reason: string }
   /** PRI-1293 Phase 3: PeerRunnerKind 血缘校验拒绝 — 结构化 reason, 零后继零写入 */
   | { decision: 'lineage_refused'; sourceTaskId: string; reason: string; detail: string }
@@ -638,11 +638,10 @@ export class InternalizationOrchestrator {
     if (!rawTask) return { decision: 'task_not_found', taskId };
     const piTask = hydratePITaskRecord(rawTask);
     if (!piTask) return { decision: 'invalid_task_metadata', taskId, reason: 'Failed to hydrate PITaskRecord from diagnosticJson' };
-    const legacyVerdict = await this.resolveLegacyRunnerVerdict(taskId, rawTask.taskKind);
     const adversarialReplayFailed = rawTask.taskKind === 'evaluator'
       ? await this.resolveAdversarialReplayFailed(taskId)
       : false;
-    const transition = decideInternalizationTransition(transitionInputFromTask(piTask, legacyVerdict, { adversarialReplayFailed }));
+    const transition = decideInternalizationTransition(transitionInputFromTask(piTask, { adversarialReplayFailed }));
     if (transition.kind === 'HUMAN_REVIEW_REQUIRED' || transition.kind === 'NOT_ADVANCEABLE') {
       return { decision: 'source_not_succeeded', taskId, status: piTask.status };
     }
@@ -925,18 +924,14 @@ export class InternalizationOrchestrator {
     // ── 单一迁移决策 (P0-D/P0-3, INV-02) ──
     // runner 的 verdict 与状态迁移在此仲裁: needs_revision/rejected 不 seed
     // 正常后继; artificer repair 完成 reopen 来源 evaluator。
-    // P0-3: durable runnerDecision 缺失时,用 runs.output_payload 的**显式可解析**
-    // verdict 作 legacy 判据; 两者皆无 → BLOCKED_MISSING_VERDICT (fail-closed,
-    // 禁止 missing=ADVANCE 复活审计的错误旁路)。
-    const legacyVerdict = await this.resolveLegacyRunnerVerdict(taskId, rawTask.taskKind);
     // PRI-758: an `approved` evaluator verdict whose deterministic adversarial
     // replay FAILED must not ADVANCE (no rollout successor while the rule
-    // artifact is absent and repair is pending/required). Derived from the
-    // same durable runs the legacy verdict reads — fresh/resume-stable.
+    // artifact is absent and repair is pending/required). Derived from
+    // the persisted replay evidence — fresh/resume-stable.
     const adversarialReplayFailed = rawTask.taskKind === 'evaluator'
       ? await this.resolveAdversarialReplayFailed(taskId)
       : false;
-    const transition = decideInternalizationTransition(transitionInputFromTask(piTask, legacyVerdict, { adversarialReplayFailed }));
+    const transition = decideInternalizationTransition(transitionInputFromTask(piTask, { adversarialReplayFailed }));
     if (transition.kind === 'HUMAN_REVIEW_REQUIRED') {
       return { decision: 'source_not_succeeded', taskId, status: piTask.status };
     }
@@ -1532,13 +1527,6 @@ export class InternalizationOrchestrator {
   }
 
   /**
-   * P0-3 legacy 判据: 从该任务最近 succeeded run 的 output_payload **显式解析**
-   * verdict (evaluation.decision / review.decision / rolloutDecision)。
-   * 这是修复前唯一持久 verdict 载体 — 对历史数据是真实证据而非猜测;
-   * 新数据由 runner 的 durable runnerDecision 承载。解析失败/缺失 → undefined。
-   * rc-1/rc-2: output_payload 按不可信 JSON 处理,逐字段类型守卫。
-   */
-  /**
    * PRI-758: true when the evaluator's latest succeeded run carries a
    * deterministic adversarial replay that RAN and FAILED (passed===false).
    * This is the durable signal that the approved rule artifact was never
@@ -1568,41 +1556,6 @@ export class InternalizationOrchestrator {
       }
     }
     return false;
-  }
-
-  private async resolveLegacyRunnerVerdict(taskId: string, taskKind: string): Promise<string | undefined> {
-    if (taskKind !== 'evaluator' && taskKind !== 'rollout_reviewer') return undefined;
-    let runs: { outputPayload?: string }[];
-    try {
-      runs = await this.stateManager.getRunsByTask(taskId);
-    } catch {
-      return undefined;
-    }
-    for (const run of [...runs].reverse()) {
-      // RunRecord.outputPayload 已是类型化 string|undefined (store 层映射);
-      // JSON.parse 结果仍按 rc-1 逐字段守卫 (下方 evaluation/review 检查)
-      const raw = run.outputPayload;
-      if (typeof raw !== 'string' || raw.length === 0) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-      if (typeof parsed !== 'object' || parsed === null) continue;
-      const obj = parsed as Record<string, unknown>;
-      const verdictHolders: unknown[] = [obj.evaluation, obj.review];
-      for (const holder of verdictHolders) {
-        if (typeof holder === 'object' && holder !== null) {
-          const d = (holder as Record<string, unknown>).decision;
-          if (typeof d === 'string' && d.length > 0) return d;
-        }
-      }
-      if (typeof obj.rolloutDecision === 'string' && obj.rolloutDecision.length > 0) {
-        return obj.rolloutDecision;
-      }
-    }
-    return undefined;
   }
 
   // ── A: succeeded-transition reconciliation (crash window 修复) ─────────────

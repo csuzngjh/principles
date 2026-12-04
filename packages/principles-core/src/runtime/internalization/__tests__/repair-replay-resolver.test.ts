@@ -2,7 +2,7 @@
  * PRI-634 PR-A — repair-replay-resolver unit regressions (SPEC §21/§26/§27/§30).
  *
  * Covers:
- *   - legacy actualDecision=<errorType> normalization (readers normalize, no migration)
+ *   - rejection of malformed actualDecision in stored evidence
  *   - current-shape entries keep real actualDecision only when a decision existed
  *   - deterministic artifact authority selection: completionIntent.sourceRunId
  *     → pi-art-<taskId>-<runId>; fallback exactly-one; zero/many fail loud
@@ -208,48 +208,22 @@ describe('PRI-634 PR-A: adversarialResult validation (SPEC §27 — no blind ret
   });
 });
 
-describe('PRI-634 PR-A: legacy normalization + partitioning (SPEC §17/§18/§21)', () => {
-  it('legacy actualDecision=<sandbox error enum> normalizes into errorType with actualDecision dropped', async () => {
+describe('PRI-634 PR-A: replay evidence validation and partitioning', () => {
+  it.each([
+    { actualDecision: 'runtime_error' },
+    { actualDecision: 'timeout', errorType: 'runtime_error' },
+    { actualDecision: 'forged', errorType: 'validation_failed' },
+    { actualDecision: 'allow' },
+  ])('rejects malformed decision evidence: %j', async (entry) => {
     const artifact = evaluatorArtifactWith({
       passed: false,
-      failedCases: [
-        // pre-PR-A representation: actualDecision carried the errorType
-        { caseId: 'v2-unavailable', attackType: 'boundary', actualDecision: 'runtime_error', expectedDecision: 'allow', rationale: 'runtime_error: paramsSummary.includes is not a function' },
-        { caseId: 'v2-truncated', attackType: 'omission', actualDecision: 'timeout', expectedDecision: 'allow', rationale: 'timeout: Evaluation timed out' },
-      ],
+      failedCases: [{ caseId: 'v2-path-boundary', expectedDecision: 'block', ...entry }],
     });
     const resolution = await resolveRepairReplayContext({
       sourceEvaluatorTaskId: 'eval-t1',
       deps: depsWith({ artifacts: [artifact], byId: { [artifact.artifactId]: artifact } }),
     });
-    expect(resolution.ok).toBe(true);
-    if (!resolution.ok) return;
-    expect(resolution.context.traceFailures).toHaveLength(2);
-    const [first, second] = resolution.context.traceFailures;
-    expect(first?.errorType).toBe('runtime_error');
-    expect(first?.actualDecision).toBeUndefined();
-    expect(first?.message).toBe('runtime_error: paramsSummary.includes is not a function');
-    expect(second?.errorType).toBe('timeout');
-    expect(second?.actualDecision).toBeUndefined();
-  });
-
-  it('legacy actualDecision=<real decision> is kept as a real decision and errorType inferred as validation_failed', async () => {
-    const artifact = evaluatorArtifactWith({
-      passed: false,
-      failedCases: [
-        { caseId: 'v2-path-boundary', attackType: 'boundary', actualDecision: 'allow', expectedDecision: 'block', rationale: 'validation_failed: Expected block but got allow' },
-      ],
-    });
-    const resolution = await resolveRepairReplayContext({
-      sourceEvaluatorTaskId: 'eval-t1',
-      deps: depsWith({ artifacts: [artifact], byId: { [artifact.artifactId]: artifact } }),
-    });
-    expect(resolution.ok).toBe(true);
-    if (!resolution.ok) return;
-    const [failure] = resolution.context.traceFailures;
-    expect(failure?.errorType).toBe('validation_failed');
-    expect(failure?.actualDecision).toBe('allow');
-    expect(failure?.expectedDecision).toBe('block');
+    expect(resolution).toMatchObject({ ok: false, reason: 'adversarial_result_invalid' });
   });
 
   it('current-shape entries: real decision mismatch keeps actualDecision; sentinels and forbidden patterns partition disjointly', async () => {

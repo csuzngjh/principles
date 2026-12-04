@@ -151,8 +151,8 @@ function mapCommitDecisionToAction(
         taskId: commitResult.taskId,
         taskKind: '',
         decision: 'skipped',
-        reason: `blocked_missing_verdict: ${commitResult.reason}; durable runnerDecision and legacy runs verdict both absent (fail-closed)`,
-        nextAction: 'Re-run the stage runner (writes durable verdict) or reconcile via the pending-artifacts report',
+        reason: `blocked_missing_verdict: ${commitResult.reason}; a valid durable verdict is required (fail-closed)`,
+        nextAction: 'Inspect the persisted task and reconcile the missing durable verdict before retrying',
       };
     case 'lineage_refused':
       // PRI-1293 Phase 3: 血缘校验拒绝 — 结构化 reason 透出, 零后继零写入;

@@ -22,6 +22,7 @@ import { RolloutReviewerRunner } from '../rollout-reviewer-runner.js';
 import { EvaluatorRunner } from '../evaluator-runner.js';
 import { DefaultRolloutReviewerValidator } from '../rollout-reviewer-output.js';
 import { DefaultEvaluatorValidator } from '../evaluator-output.js';
+import type { EvaluatorOutputV1 } from '../evaluator-output.js';
 import type { RolloutReviewerOutputV1 } from '../rollout-reviewer-output.js';
 import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
@@ -131,7 +132,7 @@ function rolloutOutput(decision: 'needs_revision' | 'approve_rollout' | 'reject'
   };
 }
 
-function evaluatorOutput(decision: 'approved' | 'needs_revision'): unknown {
+function evaluatorOutput(decision: 'approved' | 'needs_revision'): EvaluatorOutputV1 {
   return {
     taskId: EVAL_ID, sourceArtificerArtifactId: ARTIFICER_ART,
     evaluation: { decision, summary: 'd1', score: 0.9, strengths: [], concerns: [], requiredChanges: decision === 'needs_revision' ? ['必须改 X'] : [] },
@@ -344,6 +345,36 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
     // approved 不得正常推进: commit 门 fail-closed (无 rollout 后继)
     const commit = await orchestrator.commitNextTaskProposal(EVAL_ID);
     expect(commit.decision).toBe('blocked_by_revision');
+  });
+
+  it('does not resume a pending evaluator intent from retired replay evidence', async () => {
+    await seedLineage();
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
+      lineageArtifactIds: [], validationStatus: 'validated', contentJson: JSON.stringify({ plan: 'p' }),
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    await craftEvaluatorCrashState('approved', {
+      ...evaluatorOutput('approved'),
+      adversarialResult: {
+        passed: false,
+        failedCases: [{ caseId: 'legacy-case', attackType: 'boundary', expectedDecision: 'block',
+          actualDecision: 'runtime_error', rationale: 'sandbox failed' }],
+      },
+    });
+
+    const spy = { llmCalls: 0 };
+    const evaluator = new EvaluatorRunner({
+      stateManager, runtimeAdapter: driftAdapter(evaluatorOutput('approved'), spy),
+      eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore,
+      validator: new DefaultEvaluatorValidator(),
+    }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+
+    const result = await evaluator.run(EVAL_ID);
+    expect(result.status).not.toBe('succeeded');
+    expect(result).toMatchObject({ failureReason: expect.stringContaining('malformed adversarial replay evidence') });
+    expect(spy.llmCalls).toBe(0);
+    expect((await readMeta(EVAL_ID))?.completionIntent?.status).toBe('pending');
   });
 
   it('T4 evaluator validation drift: bearer 已 validated 后 LLM 返回 needs_revision 也不得漂移', async () => {

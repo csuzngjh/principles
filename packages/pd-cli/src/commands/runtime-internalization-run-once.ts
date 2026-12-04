@@ -935,8 +935,8 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
           output.enqueueReason = `blocked_by_rejection: ${commitResult.reason} (runnerDecision=${commitResult.runnerDecision}); terminal reject — no successor, no approval`;
           output.nextAction = 'Inspect the reviewer output or re-run the stage if the verdict was spurious.';
         } else if (commitResult.decision === 'blocked_missing_verdict') {
-          output.enqueueReason = `blocked_missing_verdict: ${commitResult.reason}; durable runnerDecision absent (fail-closed)`;
-          output.nextAction = 'Re-run the stage runner (writes durable verdict) or reconcile via the pending-artifacts report.';
+          output.enqueueReason = `blocked_missing_verdict: ${commitResult.reason}; a valid durable verdict is required (fail-closed)`;
+          output.nextAction = 'Inspect the persisted task and reconcile the missing durable verdict before retrying.';
         } else if (commitResult.decision === 'revision_reopened' || commitResult.decision === 'successor_reopened') {
           // 级联/修订重开 = 真实写动作 — 计入后继物化, 透出 reopened id。
           output.successorKind = commitResult.decision === 'successor_reopened' ? commitResult.successorKind : 'evaluator';

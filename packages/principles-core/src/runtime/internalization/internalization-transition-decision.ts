@@ -9,13 +9,8 @@
  * 语义: runner 输出内容(evaluation/review 的 verdict)与状态迁移必须经同一个
  * 纯决策函数仲裁。非终态必须满足 INV-07: 有自动 successor 或有 Owner action。
  *
- * P0-3 (外部复核): 决策型 runner 的 verdict **fail-closed** —
- *   - durable runnerDecision (任务元数据) 是第一判据;
- *   - 缺失时,只有 runs.output_payload 里**显式可解析**的历史 verdict 才可作为
- *     legacy 判据 (评估器/评审器的真实产物,不是猜测);
- *   - 两者皆无 → NOT_ADVANCEABLE (blocked, 需人工/reconciliation),
- *     禁止 "missing decision = legacy ADVANCE" —— 那会复活审计要消灭的
- *     needs_revision 错误旁路。
+ * P0-3: 决策型 runner 只采用任务元数据中的 durable verdict（含已应用 Owner 裁决）。
+ * 缺少合法 verdict 时 fail-closed，禁止从 run output 推断可推进性。
  */
 
 import type { PITaskRecord } from './peer-runner-contracts.js';
@@ -34,19 +29,13 @@ export type InternalizationTransitionDecisionKind =
   | 'HUMAN_REVIEW_REQUIRED'
   /** 状态不可推进 (非 succeeded 等), 由既有 retry/fail 机制处理 */
   | 'NOT_ADVANCEABLE'
-  /** P0-3: 决策型任务缺少 durable verdict 且 legacy 解析失败 — fail-closed 阻断 */
+  /** P0-3: 决策型任务缺少合法 durable verdict — fail-closed 阻断 */
   | 'BLOCKED_MISSING_VERDICT';
 
 export interface TransitionDecisionInput {
   taskKind: string;
   taskStatus: string;
   runnerDecision?: string;
-  /**
-   * P0-3 legacy 判据: 从该任务最近 succeeded run 的 output_payload 显式解析出的
-   * verdict (evaluation.decision / review.decision)。调用方负责解析与校验;
-   * undefined = 无可解析历史 verdict。
-   */
-  legacyRunnerDecision?: string;
   /** artificer 任务携带 repairPayload (PRI-509 repair 任务) */
   isRepairTask: boolean;
   revisionCount: number;
@@ -75,7 +64,7 @@ const ROLLOUT_VERDICTS = new Set(['approve_rollout', 'needs_revision', 'reject']
  */
 export function decideInternalizationTransition(input: TransitionDecisionInput): TransitionDecision {
   const {
-    taskKind, taskStatus, runnerDecision, legacyRunnerDecision, isRepairTask,
+    taskKind, taskStatus, runnerDecision: verdict, isRepairTask,
     revisionCount, adversarialReplayFailed, ownerGoldenTraceProvenanceRecoveryRequired,
   } = input;
 
@@ -93,15 +82,13 @@ export function decideInternalizationTransition(input: TransitionDecisionInput):
     return { kind: 'REOPEN_SOURCE_EVALUATOR', reason: `repair_round_complete_revision_${revisionCount}` };
   }
 
-  // 3. 决策型 runner: durable verdict 第一,显式 legacy verdict 第二,皆无 → 阻断 (P0-3)
+  // 3. 决策型 runner: 缺少合法 durable verdict → 阻断 (P0-3)
   if (taskKind === 'evaluator') {
+    if (verdict === undefined || !EVALUATOR_VERDICTS.has(verdict)) {
+      return { kind: 'BLOCKED_MISSING_VERDICT', reason: 'evaluator_verdict_missing_durable' };
+    }
     if (ownerGoldenTraceProvenanceRecoveryRequired === true) {
       return { kind: 'REVISION_REQUIRED', reason: 'evaluator_owner_golden_trace_provenance_recovery_required' };
-    }
-    const verdict = runnerDecision
-      ?? (legacyRunnerDecision !== undefined && EVALUATOR_VERDICTS.has(legacyRunnerDecision) ? legacyRunnerDecision : undefined);
-    if (verdict === undefined) {
-      return { kind: 'BLOCKED_MISSING_VERDICT', reason: 'evaluator_verdict_missing_durable_and_legacy' };
     }
     // PRI-758: approved 但确定性重放失败 → 修复环必须先行,阻断 rollout 后继
     if (verdict === 'approved' && adversarialReplayFailed === true) {
@@ -117,10 +104,8 @@ export function decideInternalizationTransition(input: TransitionDecisionInput):
   }
 
   if (taskKind === 'rollout_reviewer') {
-    const verdict = runnerDecision
-      ?? (legacyRunnerDecision !== undefined && ROLLOUT_VERDICTS.has(legacyRunnerDecision) ? legacyRunnerDecision : undefined);
-    if (verdict === undefined) {
-      return { kind: 'BLOCKED_MISSING_VERDICT', reason: 'rollout_verdict_missing_durable_and_legacy' };
+    if (verdict === undefined || !ROLLOUT_VERDICTS.has(verdict)) {
+      return { kind: 'BLOCKED_MISSING_VERDICT', reason: 'rollout_verdict_missing_durable' };
     }
     if (verdict === 'approve_rollout') {
       // job-graph 终节点: ADVANCE 语义 = activation dispatch (runner 侧已内联执行)
@@ -137,7 +122,7 @@ export function decideInternalizationTransition(input: TransitionDecisionInput):
 }
 
 /**
- * 从 PITaskRecord 提取决策输入的便利投影 (legacy 判据由调用方解析后传入)。
+ * 从 PITaskRecord 提取决策输入的便利投影。
  *
  * PRI-629: runnerDecision 一律取 effective decision (resolveEffectiveRunnerDecision
  * 的唯一解析点) — Owner applied override (accept_current/reject_current) 后,
@@ -145,14 +130,12 @@ export function decideInternalizationTransition(input: TransitionDecisionInput):
  */
 export function transitionInputFromTask(
   piTask: PITaskRecord,
-  legacyRunnerDecision?: string,
   extras?: { adversarialReplayFailed?: boolean },
 ): TransitionDecisionInput {
   return {
     taskKind: piTask.taskKind,
     taskStatus: piTask.status,
     runnerDecision: resolveEffectiveRunnerDecision(piTask),
-    legacyRunnerDecision,
     isRepairTask: piTask.repairPayload !== undefined || piTask.repairTaskRole !== undefined,
     revisionCount: piTask.revisionCount ?? 0,
     ...(extras?.adversarialReplayFailed ? { adversarialReplayFailed: true } : {}),
