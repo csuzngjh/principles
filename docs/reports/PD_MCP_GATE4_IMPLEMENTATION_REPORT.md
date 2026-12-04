@@ -158,7 +158,7 @@ YES 项论证：public 包是 SPEC G4-01 的直接交付物（零实现替代不
 5. ~~多 agent 单 binding 限制（OpenClaw 以 `main` 解析 workspace）~~——第三轮已改为显式工作区 + fail-closed（§1.1a P0-1）。
 6. `deadline.ts` 同步组装跨截止的复检、launcher schema 脱敏、pd-status mcpServer pin 早前整改已包含；CodeRabbit 仍显示未解决的历史线程以代码/测试复核为准。
 7. OpenClaw declared-surface consent 文案的产品化润色（现走宿主通用 consent 流）。
-8. install-layout 兼容孪生退役：`packages/create-principles-disciple/src/mcp-server-layout-compat.ts` 仅为规避"已安装版本尚无 `getMcpServerEntry`/`mcpServerDir`"的 PRI-669 缺陷类；待下一个含 `.changeset/mcp-install-layout-entry.md` 的 install-layout 版本发布并进入 runtime pin 后，删除孪生并直接使用发布的导出。
+8. ~~install-layout 兼容孪生退役~~——已完成：安装器直接消费 `@principles/install-layout` 的 `mcpServerDir` / `getMcpServerEntry`，`mcp-server-layout-compat.ts` 已删除。
 
 ## 7. 第四轮 — Final MCP Safety Closure（2026-11-03）
 

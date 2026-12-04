@@ -4,7 +4,6 @@ import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { getPdRuntimeDir, getInstalledPdCliDir, getInstalledConsoleDir, getHomeDir, isWindows } from '../mvp-config.js';
 import { getInstallLayoutPaths } from '@principles/install-layout';
-import { resolveMcpServerDir } from '../mcp-server-layout-compat.js';
 import { digestDirectory } from '../update/install-layout.js';
 import { pluginInstallDirs } from './host-target.js';
 import { isRecord } from './primitives.js';
@@ -128,7 +127,7 @@ function getInstalledWorkbuddyAdapterDir(): string {
  * entry (~/.pd/runtime/pd-mcp-server/dist/index.js).
  */
 export function getInstalledMcpServerDir(): string {
-  return resolveMcpServerDir(getInstallLayoutPaths(getHomeDir()));
+  return getInstallLayoutPaths(getHomeDir()).mcpServerDir;
 }
 
 /**
