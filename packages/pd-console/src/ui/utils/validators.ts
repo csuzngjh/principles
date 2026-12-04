@@ -152,7 +152,6 @@ export {
   validateApplyUpdateResult,
   validateUpdateRecovery,
   validateUpdateTransaction,
-  validateCompatibilityScanView,
 } from './validators/update.js';
 export type {
   UpdateStatusData,

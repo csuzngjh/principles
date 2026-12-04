@@ -15,7 +15,6 @@ import {
   disableActivation,
   fetchLifecycleMetrics,
   fetchReceiptCounts,
-  fetchCompatibilityScan,
   fetchRuleCodeOwnerReview,
   fetchApprovedRuleRevisionPreview,
   reviseApprovedRuleOnce,
@@ -34,7 +33,6 @@ import type {
   ReceiptEvidenceCoverageData,
   RuleCodeOwnerReviewData,
 } from "../../api.js";
-import type { CompatibilityScanViewData } from "../../../shared/compatibility-scan-contract.js";
 import { ReceiptCoverageDisclosure, getReceiptSourceStatusLabelKey } from "../../components/receipts/ReceiptCoverageDisclosure.js";
 import {
   validateLifecycleMetricsData,
@@ -800,10 +798,6 @@ export function ActivationPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [disablingIds, setDisablingIds] = useState<Set<string>>(new Set());
   const [degradedNote, setDegradedNote] = useState<string | null>(null);
-  // 5B-F: read-only compatibility scan (reason-granular). Supplementary: a
-  // failed scan never blocks the page, but it is never silently omitted.
-  const [compatScan, setCompatScan] = useState<CompatibilityScanViewData | null>(null);
-  const [compatScanError, setCompatScanError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoadingState("loading");
@@ -814,8 +808,6 @@ export function ActivationPage() {
     setReceiptCounts(null);
     setReceiptDegraded(null);
     setReceiptCoverage(null);
-    setCompatScan(null);
-    setCompatScanError(null);
 
     const result = await fetchAllActivations();
 
@@ -869,18 +861,6 @@ export function ActivationPage() {
       setReceiptDegraded({ reason: err instanceof Error ? err.message : String(err) });
     }
 
-    // 5B-F: rule compatibility scan (read-only). Supplementary like the receipt
-    // counts: a failure degrades with a reason, it never blocks the page.
-    try {
-      const scanResult = await fetchCompatibilityScan();
-      if (scanResult.success) {
-        setCompatScan(scanResult.data);
-      } else {
-        setCompatScanError(scanResult.error);
-      }
-    } catch (err) {
-      setCompatScanError(err instanceof Error ? err.message : String(err));
-    }
 
     // Pre-fetch lifecycle metrics for active principles with rules
     // (only for principles that are active, to populate the expandable section)
@@ -1066,53 +1046,6 @@ export function ActivationPage() {
         </div>
       )}
 
-      {/* 5B-F: rule compatibility scan — the same scan the installer preflight
-          and `pd runtime compatibility-scan` use. Reason-granular by design:
-          counts + bounded activation-id samples, never a per-row dump. */}
-      {compatScanError !== null && (
-        <div
-          className="mt-4 text-ink-4 text-body bg-surface/60 border-l-2 border-amber px-3 py-2"
-          data-testid="compatibility-scan-degraded"
-        >
-          {t("pages.activation.compatibilityScanUnavailable", { reason: compatScanError })}
-        </div>
-      )}
-      {compatScan !== null && compatScan.status !== "clean" && (
-        <p className="mt-4 text-body text-amber">{t("pages.activation.compatibilityNeedsAttention")}</p>
-      )}
-
-      {/* PRI-1326: evidence-semantics classification over validated rule
-          artifacts (active AND historical). Supplementary like the scan above:
-          the activation gate enforces; this line only makes the classification
-          visible. Incomplete is shown — never worded as clean.
-          PRI-1326-R2: each clause derives from its own witness field (ERR-182)
-          — the unverified count renders whenever it is positive, including the
-          mixed evidence_incompatible + unverified scan, so the unverified
-          population can never hide behind a findings headline. */}
-      {compatScan !== null && compatScan.evidence !== undefined && (compatScan.evidence.status !== "clean" || compatScan.evidence.unverifiedCount > 0) && (
-        <div className="mt-4 text-body text-amber" data-testid="evidence-compat-attention">
-          <p>
-            {compatScan.evidence.status === "evidence_incompatible"
-              ? t("pages.activation.evidenceCompatNeedsAttention")
-              : t("pages.activation.evidenceCompatIncomplete")}
-          </p>
-          {compatScan.evidence.status === "evidence_incompatible" && (
-            <p className="mt-1 font-mono text-[12px] text-ink-3">
-              {Object.keys(compatScan.evidence.byClass).length > 0
-                ? Object.keys(compatScan.evidence.byClass).sort().map((defectClass) => `${defectClass}=${compatScan.evidence?.byClass[defectClass] ?? 0}`).join(", ")
-                : null}
-            </p>
-          )}
-          {compatScan.evidence.unverifiedCount > 0 && (
-            <p className="mt-1" data-testid="evidence-compat-unverified">
-              {t("pages.activation.evidenceCompatUnverified", { count: compatScan.evidence.unverifiedCount })}
-            </p>
-          )}
-          {compatScan.evidence.nextAction && (
-            <p className="mt-1 font-mono text-[12px]">{compatScan.evidence.nextAction}</p>
-          )}
-        </div>
-      )}
 
       {/* PRI-590 page-level receipt evidence coverage disclosure (ok counts only —
           the degraded note above already covers the unavailable/disabled states).
@@ -1278,37 +1211,6 @@ export function ActivationPage() {
           return null;
         })()}
 
-        {compatScan !== null && (
-          <div
-            className="mt-4 bg-surface/60 border-l-2 border-line px-3 py-2 text-body text-ink-4"
-            data-testid="compatibility-scan"
-          >
-            <p className="font-medium text-ink-3">{t("pages.activation.compatibilityScanTitle")}</p>
-            <p className="mt-1" data-testid="compatibility-scan-status">
-              {t("pages.activation.compatibilityScanStatus", {
-                status: t(`pages.activation.compatibilityScanState.${compatScan.status}`, { defaultValue: compatScan.status }),
-                scanned: compatScan.scannedActivations,
-              })}
-            </p>
-            {compatScan.unscannable.length > 0 ? (
-              <details className="mt-2">
-                <summary className="cursor-pointer text-gov">{t("pages.activation.compatibilityScanUnscannableTitle")}</summary>
-                <ul className="mt-1 space-y-0.5 font-mono text-[12px]">
-                  {compatScan.unscannable.map((entry) => (
-                    <li key={entry.reason} data-testid={`compatibility-scan-unscannable-${entry.reason}`}>
-                      {entry.reason}={entry.count}
-                      {entry.sampleActivationIds.length > 0 ? ` ${t("pages.activation.compatibilityScanSample", { ids: entry.sampleActivationIds.join(", ") })}` : ""}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : (
-              <p className="mt-1" data-testid="compatibility-scan-empty">
-                {t("pages.activation.compatibilityScanEmpty")}
-              </p>
-            )}
-          </div>
-        )}
       </details>
       </div>
     </PageShell>

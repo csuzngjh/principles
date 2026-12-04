@@ -1420,7 +1420,7 @@ describe('first-run $pd-control setup (real user flow)', () => {
 
     // PRI-810 regression guard: the freshly installed runtime must satisfy the
     // Owner emergency-control capability contract (global pause / safety
-    // isolation / retired-contract backstop). Runs IN-PROCESS against the real
+    // isolation). Runs IN-PROCESS against the real
     // installed bytes $pd-control setup just produced — a pin that regresses to a
     // guard-less version fails HERE. pathToFileURL (not a bare path) keeps the
     // dynamic import valid on Windows drive-letter paths.

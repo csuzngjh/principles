@@ -786,18 +786,6 @@
       "alternativeConsidered": "Keeping the types core-internal was rejected because the host boundary consumes the contract; widening the runtime barrel was rejected in favor of this narrow subpath."
     },
     {
-      "entry": "./runtime",
-      "symbol": "EvidenceCompatibilityReport",
-      "kind": "type",
-      "addedIn": "PRI-1326",
-      "expiresAt": "2027-12-01",
-      "consumers": [
-        "packages/pd-cli/src/commands/runtime-compatibility-scan.ts"
-      ],
-      "whyNotInternal": "The pd-cli operator command (pd runtime compatibility-scan, the installer upgrade preflight entry) renders the evidence section from the scan result and types its formatter parameter with this exported section type instead of re-declaring a local structural twin that would drift from the core read model.",
-      "alternativeConsidered": "A local duplicated interface in pd-cli was rejected (two shapes drift); keeping the section type unexported was rejected (handlers consuming the published ActivationCompatibilityScanResult could not name the type of its public evidenceCompatibility field)."
-    },
-    {
       "entry": "./runtime/forward-evidence",
       "symbol": "./runtime/forward-evidence",
       "kind": "subpath",
@@ -1494,6 +1482,54 @@
       "symbol": "EmpathyRollbackEventDataStatic",
       "removedIn": "PRI-1334",
       "changeset": ".changeset/clean-slate-empathy-v1-removals.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ActivationCompatibilityReadModel",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ActivationCompatibilityScanResult",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EvidenceCompatibilityReport",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LegacyRuleContractFinding",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LegacyRuleContractRuleSource",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LegacyRuleContractSymbol",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "formatLegacyRuleContractRemediation",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "scanLegacyRuleContractDependencies",
+      "removedIn": "Clean-Slate PR2",
+      "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     }
   ]
 }
