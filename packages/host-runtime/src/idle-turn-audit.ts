@@ -1,0 +1,989 @@
+/**
+ * Idle Turn Lightweight Audit — SPEC-PD-PAIN-DETECTION-UPGRADE-001 R5 (W6).
+ *
+ * Performs a bounded, budget-protected post-turn review of idle sessions
+ * (`>= 5` turns and idle `>= 5` minutes after true turn completion) and routes
+ * verified principle deviations strictly to Pain Inbox
+ * (`governance_signal_admissions`, `signal_kind = 'idle_audit_deviation'`,
+ * `decision = 'inbox_candidate'`). Never writes directly to `pain_events`.
+ *
+ * Architectural invariants (TD-PD-PAIN-DETECTION-UPGRADE-001 §2.6 / W6):
+ * 1. Accurate turn-end trigger (zero new background services):
+ *    - Codex / WorkBuddy update `idle_audit_session_activity` on `Stop`.
+ *    - OpenClaw registers native `agent_end` (never relying solely on
+ *      `llm_output`). Legacy hosts without `agent_end` require `has_active_run = 0`.
+ * 2. Real prompt injection evidence + immutable artifact version + lifecycle:
+ *    - Visibility is proved ONLY from `runtime_v2_prompt_activations_injected`
+ *      events (`principleIds`, `activationIds`, `artifactIds`, `runId`,
+ *      `hostKind`, `eventId`) — never from `environment_snapshots`.
+ *    - `principleVersion` is resolved strictly from immutable `pi_artifacts`
+ *      via `artifactIds`.
+ *    - Because `activations` uses `INSERT OR REPLACE` and `PRI-932`
+ *      (`activation_lifecycle_events`) is still DRAFT, if `activations` shows
+ *      reactivation overwrite (`activated_at > observedAt`), missing lifecycle
+ *      bounds, or missing immutable `principleVersion`, MUST return
+ *      `verdict: 'INCONCLUSIVE'` — never infer historical state from current
+ *      state and never fabricate a `deviationAnchor`.
+ * 3. Atomic daily budget persistence (`idle_audit_daily_budgets`):
+ *    - Stored inside existing `trajectory.db`.
+ *    - Reserved via `BEGIN IMMEDIATE` transaction BEFORE calling the LLM
+ *      (default 10 calls / workspace / UTC day). Timeouts (`<= 25s`) keep the
+ *      1 consumed unit (never refunded or double-charged).
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { readSourceMaterialAuthorization } from './source-material-authorization.js';
+import type { ObservationDatabaseFactory } from './governance-observation-store.js';
+
+export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
+export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
+export const DEFAULT_IDLE_AUDIT_DAILY_LIMIT = 10;
+export const DEFAULT_IDLE_AUDIT_TIMEOUT_MS = 25_000;
+
+export type IdleAuditHostKind = 'codex' | 'workbuddy' | 'openclaw';
+export type IdleTurnEndSource = 'agent_end' | 'stop_hook' | 'legacy_idle_check';
+
+export interface RecordTurnCompletedInput {
+  readonly workspaceDir: string;
+  readonly hostKind: IdleAuditHostKind;
+  readonly sessionId: string;
+  readonly turnEndSource: IdleTurnEndSource;
+  readonly completedAt?: Date;
+  readonly hasActiveRun?: boolean;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}
+
+export interface ReserveDailyBudgetInput {
+  readonly workspaceDir: string;
+  readonly dailyLimit?: number;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}
+
+export interface ReserveDailyBudgetResult {
+  readonly reserved: boolean;
+  readonly workspaceKey: string;
+  readonly utcDay: string;
+  readonly usedCount: number;
+  readonly dailyLimit: number;
+  readonly reason?: 'daily_budget_exhausted' | 'db_error';
+}
+
+export interface VerifiedDeviationAnchor {
+  readonly principleId: string;
+  readonly principleVersion: string;
+  readonly activationId: string;
+  readonly artifactId: string;
+  readonly eventId: string | null;
+}
+
+export type PrincipleVisibilityVerdict =
+  | {
+      readonly verdict: 'PROVEN';
+      readonly deviationAnchor: VerifiedDeviationAnchor;
+    }
+  | {
+      readonly verdict: 'INCONCLUSIVE';
+      readonly reason:
+        | 'no_logs'
+        | 'missing_injection_event'
+        | 'missing_state_db'
+        | 'missing_immutable_principle_version'
+        | 'activation_lifecycle_overwritten_or_out_of_window'
+        | 'verification_error';
+    };
+
+export interface VerifyPrincipleVisibilityInput {
+  readonly workspaceDir: string;
+  readonly stateDir?: string;
+  readonly eventLogStateDir?: string;
+  readonly hostKind: IdleAuditHostKind;
+  readonly sessionId: string;
+  readonly principleId: string;
+  readonly observedAt: string;
+  readonly runId?: string;
+  readonly stateDbFactory?: ObservationDatabaseFactory;
+}
+
+export interface IdleAuditSessionCandidate {
+  readonly hostKind: IdleAuditHostKind;
+  readonly sessionId: string;
+  readonly rolloutIdentity: string;
+  readonly turnCount: number;
+  readonly lastObservationId: string;
+  readonly lastTurnCompletedAt: string;
+  readonly turnEndSource: string;
+}
+
+export interface IdleAuditLlmFinding {
+  readonly detected: boolean;
+  readonly principleId?: string;
+  readonly observedAt?: string;
+  readonly runId?: string;
+  readonly excerpt?: string;
+  readonly confidence?: number;
+  readonly reasoning?: string;
+}
+
+export type IdleTurnAuditor = (
+  candidate: IdleAuditSessionCandidate,
+) => Promise<IdleAuditLlmFinding | null>;
+
+export interface RunIdleTurnAuditCycleInput {
+  readonly workspaceDir: string;
+  readonly stateDir?: string;
+  readonly eventLogStateDir?: string;
+  readonly auditor: IdleTurnAuditor | null;
+  readonly minTurns?: number;
+  readonly idleThresholdMs?: number;
+  readonly dailyLimit?: number;
+  readonly auditTimeoutMs?: number;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+  readonly stateDbFactory?: ObservationDatabaseFactory;
+}
+
+export interface RunIdleTurnAuditCycleReport {
+  readonly ok: boolean;
+  readonly auditedSessions: number;
+  readonly admittedInboxCandidates: number;
+  readonly inconclusiveCount: number;
+  readonly timedOutCount: number;
+  readonly budgetReserved: boolean;
+  readonly skippedReason?: string;
+  readonly idempotencyKey?: string;
+}
+
+const IDLE_AUDIT_SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS idle_audit_daily_budgets (
+    workspace_key TEXT NOT NULL,
+    utc_day TEXT NOT NULL,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_key, utc_day)
+  )`,
+  `CREATE TABLE IF NOT EXISTS idle_audit_session_activity (
+    host_kind TEXT NOT NULL,
+    root_session_id TEXT NOT NULL,
+    last_turn_completed_at TEXT NOT NULL,
+    turn_end_source TEXT NOT NULL,
+    has_active_run INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (host_kind, root_session_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS idle_audit_outcomes (
+    idempotency_key TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    audited_at TEXT NOT NULL
+  )`,
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function tableExists(db: Database.Database, name: string): boolean {
+  return (
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .get(name) !== undefined
+  );
+}
+
+export function ensureIdleAuditSchema(db: Database.Database): void {
+  for (const stmt of IDLE_AUDIT_SCHEMA_STATEMENTS) {
+    db.exec(stmt);
+  }
+}
+
+function recordIdleAuditOutcome(args: { db: Database.Database; key: string; outcome: string; now: Date }): void {
+  ensureIdleAuditSchema(args.db);
+  args.db.prepare('INSERT OR IGNORE INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)').run(args.key, args.outcome, args.now.toISOString());
+}
+
+/**
+ * Record an accurate turn-end timestamp (`agent_end` for OpenClaw, `stop_hook`
+ * for Codex/WorkBuddy) into `idle_audit_session_activity`.
+ */
+export function recordIdleAuditTurnCompleted(input: RecordTurnCompletedInput): { ok: boolean; reason?: string } {
+  const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
+  const nowIso = (input.completedAt ?? new Date()).toISOString();
+  let db: Database.Database | null = null;
+  try {
+    if (!input.databaseFactory) {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    db = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
+    db.pragma('busy_timeout = 5000');
+    ensureIdleAuditSchema(db);
+    db.prepare(
+      `INSERT INTO idle_audit_session_activity (
+         host_kind, root_session_id, last_turn_completed_at, turn_end_source, has_active_run, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(host_kind, root_session_id) DO UPDATE SET
+         last_turn_completed_at = excluded.last_turn_completed_at,
+         turn_end_source = excluded.turn_end_source,
+         has_active_run = excluded.has_active_run,
+         updated_at = excluded.updated_at`,
+    ).run(
+      input.hostKind,
+      input.sessionId,
+      nowIso,
+      input.turnEndSource,
+      input.hasActiveRun === true ? 1 : 0,
+      nowIso,
+    );
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+/**
+ * Atomically reserve 1 daily LLM audit slot for `(workspace_key, utc_day)`
+ * using a SQLite `BEGIN IMMEDIATE` transaction (W6).
+ */
+export function reserveIdleAuditDailyBudget(input: ReserveDailyBudgetInput): ReserveDailyBudgetResult {
+  const now = input.now ?? new Date();
+  const utcDay = now.toISOString().slice(0, 10);
+  const updatedAt = now.toISOString();
+  const workspaceKey = path.resolve(input.workspaceDir);
+  const dailyLimit = Math.max(1, input.dailyLimit ?? DEFAULT_IDLE_AUDIT_DAILY_LIMIT);
+  const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
+
+  let db: Database.Database | null = null;
+  try {
+    if (!input.databaseFactory) {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    const conn = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
+    db = conn;
+    conn.pragma('busy_timeout = 5000');
+    ensureIdleAuditSchema(conn);
+
+    const tx = conn.transaction((): ReserveDailyBudgetResult => {
+      const row: unknown = conn
+        .prepare(
+          'SELECT used_count FROM idle_audit_daily_budgets WHERE workspace_key = ? AND utc_day = ? LIMIT 1',
+        )
+        .get(workspaceKey, utcDay);
+      const current = isRecord(row) && typeof row.used_count === 'number' ? row.used_count : 0;
+      if (current >= dailyLimit) {
+        return {
+          reserved: false,
+          workspaceKey,
+          utcDay,
+          usedCount: current,
+          dailyLimit,
+          reason: 'daily_budget_exhausted',
+        };
+      }
+      const nextCount = current + 1;
+      conn
+        .prepare(
+          `INSERT INTO idle_audit_daily_budgets (workspace_key, utc_day, used_count, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(workspace_key, utc_day) DO UPDATE SET
+             used_count = excluded.used_count,
+             updated_at = excluded.updated_at`,
+        )
+        .run(workspaceKey, utcDay, nextCount, updatedAt);
+      return {
+        reserved: true,
+        workspaceKey,
+        utcDay,
+        usedCount: nextCount,
+        dailyLimit,
+      };
+    });
+
+    return tx.immediate();
+  } catch {
+    return {
+      reserved: false,
+      workspaceKey,
+      utcDay,
+      usedCount: 0,
+      dailyLimit,
+      reason: 'db_error',
+    };
+  } finally {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+interface MatchedInjectionEvent {
+  readonly principleIds: readonly string[];
+  readonly activationIds: readonly string[];
+  readonly artifactIds: readonly string[];
+  readonly eventId: string | null;
+  readonly runId: string | null;
+  readonly ts: string | null;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((x): x is string => typeof x === 'string');
+}
+
+function findMatchingInjectionEvent(params: {
+  readonly stateDir: string;
+  readonly workspaceDir: string;
+  readonly hostKind: IdleAuditHostKind;
+  readonly sessionId: string;
+  readonly principleId: string;
+  readonly observedAt: string;
+  readonly runId?: string;
+}): { readonly found: MatchedInjectionEvent | null; readonly hasLogs: boolean } {
+  const logsRoot = path.resolve(params.stateDir, 'logs');
+  if (!fs.existsSync(logsRoot)) {
+    return { found: null, hasLogs: false };
+  }
+  const files = fs
+    .readdirSync(logsRoot)
+    .filter((name) => name.startsWith('events_') && name.endsWith('.jsonl'))
+    .sort()
+    .reverse();
+
+  const resolvedWs = path.resolve(params.workspaceDir);
+
+  for (const name of files) {
+    const filePath = path.resolve(logsRoot, name);
+    if (!filePath.startsWith(logsRoot + path.sep) || path.basename(name) !== name) continue;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const lines = raw.split('\n').reverse();
+    for (const line of lines) {
+      if (line.trim().length === 0) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(parsed) || parsed.type !== 'runtime_v2_prompt_activations_injected') continue;
+      const { data } = parsed;
+      if (!isRecord(data)) continue;
+
+      const evWorkspace = nonEmptyString(data.workspaceDir);
+      const evSession = nonEmptyString(data.sessionId) ?? nonEmptyString(parsed.sessionId);
+      const evHost = nonEmptyString(data.hostKind);
+      const evRunId = nonEmptyString(data.runId);
+      const evId = nonEmptyString(data.eventId);
+
+      if (evWorkspace === null || path.resolve(evWorkspace) !== resolvedWs) continue;
+      if (evSession !== params.sessionId) continue;
+      if (evHost !== null && evHost !== params.hostKind) continue;
+      if (params.runId !== undefined && evRunId !== null && evRunId !== params.runId) continue;
+
+      if (
+        !isStringArray(data.principleIds) ||
+        !isStringArray(data.activationIds) ||
+        !isStringArray(data.artifactIds)
+      ) {
+        continue;
+      }
+      const eventTs = nonEmptyString(parsed.ts);
+      const eventMs = eventTs === null ? Number.NaN : Date.parse(eventTs);
+      const observedMs = Date.parse(params.observedAt);
+      if (!Number.isFinite(eventMs) || !Number.isFinite(observedMs) || eventMs > observedMs) continue;
+      if (!data.principleIds.includes(params.principleId)) continue;
+
+      return {
+        hasLogs: true,
+        found: {
+          principleIds: data.principleIds,
+          activationIds: data.activationIds,
+          artifactIds: data.artifactIds,
+          eventId: evId,
+          runId: evRunId,
+          ts: nonEmptyString(parsed.ts),
+        },
+      };
+    }
+  }
+  return { found: null, hasLogs: true };
+}
+
+function extractPrincipleVersionFromArtifactContent(contentJson: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(contentJson);
+    if (!isRecord(parsed)) return null;
+    for (const key of ['principleVersion', 'version', 'revision']) {
+      const val = parsed[key];
+      if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Verify that `principleId` was genuinely injected into the turn, resolve its
+ * immutable `principleVersion` via `artifactIds`, and verify `activations`
+ * lifecycle contains `observedAt` without overwrite (W6).
+ */
+export function verifyPrincipleVisibilityForAudit(
+  input: VerifyPrincipleVisibilityInput,
+): PrincipleVisibilityVerdict {
+  const stateDir = input.stateDir ?? path.join(path.resolve(input.workspaceDir), '.pd');
+  const eventLogStateDir = input.eventLogStateDir ?? path.join(path.resolve(input.workspaceDir), '.state');
+  const injection = findMatchingInjectionEvent({
+    stateDir: eventLogStateDir,
+    workspaceDir: input.workspaceDir,
+    hostKind: input.hostKind,
+    sessionId: input.sessionId,
+    principleId: input.principleId,
+    observedAt: input.observedAt,
+    ...(input.runId !== undefined ? { runId: input.runId } : {}),
+  });
+  if (!injection.hasLogs) {
+    return { verdict: 'INCONCLUSIVE', reason: 'no_logs' };
+  }
+  if (injection.found === null) {
+    return { verdict: 'INCONCLUSIVE', reason: 'missing_injection_event' };
+  }
+
+  const idx = injection.found.principleIds.indexOf(input.principleId);
+  const activationId = idx >= 0 ? injection.found.activationIds[idx] : undefined;
+  const artifactId = idx >= 0 ? injection.found.artifactIds[idx] : undefined;
+  if (!activationId || !artifactId) {
+    return { verdict: 'INCONCLUSIVE', reason: 'missing_immutable_principle_version' };
+  }
+
+  const stateDbPath = path.join(stateDir, 'state.db');
+  if (!input.stateDbFactory && !fs.existsSync(stateDbPath)) {
+    return { verdict: 'INCONCLUSIVE', reason: 'missing_state_db' };
+  }
+
+  let db: Database.Database | null = null;
+  try {
+    db = input.stateDbFactory
+      ? input.stateDbFactory(stateDbPath)
+      : new Database(stateDbPath, { readonly: true, fileMustExist: true });
+
+    // 1. Resolve immutable `principleVersion` via `artifactIds` from `pi_artifacts`
+    let principleVersion: string | null = null;
+    if (tableExists(db, 'pi_artifacts')) {
+      const artRow: unknown = db
+        .prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ? LIMIT 1')
+        .get(artifactId);
+      if (isRecord(artRow) && typeof artRow.content_json === 'string') {
+        principleVersion = extractPrincipleVersionFromArtifactContent(artRow.content_json);
+      }
+    }
+    if (principleVersion === null) {
+      return { verdict: 'INCONCLUSIVE', reason: 'missing_immutable_principle_version' };
+    }
+
+    // 2. Verify `activations` lifecycle covers `observedAt` without reactivation overwrite
+    if (!tableExists(db, 'activations')) {
+      return { verdict: 'INCONCLUSIVE', reason: 'activation_lifecycle_overwritten_or_out_of_window' };
+    }
+    const actRow: unknown = db
+      .prepare(
+        'SELECT artifact_id, activated_at, deactivated_at FROM activations WHERE activation_id = ? LIMIT 1',
+      )
+      .get(activationId);
+    if (!isRecord(actRow) || typeof actRow.activated_at !== 'string') {
+      return { verdict: 'INCONCLUSIVE', reason: 'activation_lifecycle_overwritten_or_out_of_window' };
+    }
+    // If `activations` was overwritten by a later reactivation for a different artifact
+    // or with activated_at > observedAt, historical lifecycle cannot be proven (PRI-932 is DRAFT).
+    if (typeof actRow.artifact_id === 'string' && actRow.artifact_id !== artifactId) {
+      return { verdict: 'INCONCLUSIVE', reason: 'activation_lifecycle_overwritten_or_out_of_window' };
+    }
+    const observedMs = Date.parse(input.observedAt);
+    const activatedMs = Date.parse(actRow.activated_at);
+    if (!Number.isFinite(observedMs) || !Number.isFinite(activatedMs) || activatedMs > observedMs) {
+      return { verdict: 'INCONCLUSIVE', reason: 'activation_lifecycle_overwritten_or_out_of_window' };
+    }
+    if (typeof actRow.deactivated_at === 'string') {
+      const deactivatedMs = Date.parse(actRow.deactivated_at);
+      if (!Number.isFinite(deactivatedMs) || observedMs > deactivatedMs) {
+        return { verdict: 'INCONCLUSIVE', reason: 'activation_lifecycle_overwritten_or_out_of_window' };
+      }
+    }
+
+    return {
+      verdict: 'PROVEN',
+      deviationAnchor: {
+        principleId: input.principleId,
+        principleVersion,
+        activationId,
+        artifactId,
+        eventId: injection.found.eventId,
+      },
+    };
+  } catch {
+    return { verdict: 'INCONCLUSIVE', reason: 'verification_error' };
+  } finally {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+interface ActivityRow {
+  readonly host_kind: string;
+  readonly root_session_id: string;
+  readonly last_turn_completed_at: string;
+  readonly turn_end_source: string;
+  readonly has_active_run: number;
+}
+
+function isActivityRow(value: unknown): value is ActivityRow {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.host_kind === 'string' &&
+    typeof value.root_session_id === 'string' &&
+    typeof value.last_turn_completed_at === 'string' &&
+    typeof value.turn_end_source === 'string' &&
+    typeof value.has_active_run === 'number'
+  );
+}
+
+function isIdleHostKind(value: string): value is IdleAuditHostKind {
+  return value === 'codex' || value === 'workbuddy' || value === 'openclaw';
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve({ timedOut: false, value });
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function findNextEligibleIdleSession(params: {
+  readonly db: Database.Database;
+  readonly workspaceDir: string;
+  readonly minTurns: number;
+  readonly idleCutoffIso: string;
+}): IdleAuditSessionCandidate | null {
+  if (!tableExists(params.db, 'idle_audit_session_activity')) return null;
+
+  const eligibleRows: {
+    host_kind: string;
+    root_session_id: string;
+    last_turn_completed_at: string;
+    turn_end_source: string;
+    has_active_run: number;
+  }[] = [];
+  const batchSize = 20;
+  const maxScannedRows = 200;
+  let offset = 0;
+  while (offset < maxScannedRows) {
+    const rawRows: unknown = params.db
+      .prepare(
+        `SELECT host_kind, root_session_id, last_turn_completed_at, turn_end_source, has_active_run
+         FROM idle_audit_session_activity
+         WHERE has_active_run = 0
+           AND last_turn_completed_at <= ?
+         ORDER BY last_turn_completed_at DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(params.idleCutoffIso, batchSize, offset);
+    const batch = Array.isArray(rawRows) ? rawRows.filter(isActivityRow) : [];
+    eligibleRows.push(...batch);
+    if (batch.length < batchSize) break;
+    offset += batchSize;
+  }
+
+  for (const row of eligibleRows) {
+    if (!isIdleHostKind(row.host_kind)) continue;
+    const authz = readSourceMaterialAuthorization({
+      workspaceDir: params.workspaceDir,
+      hostKind: row.host_kind,
+    });
+    if (authz.status !== 'authorized') continue;
+
+    // Count total turns & latest observation id for this (host_kind, session_id)
+    let turnCount = 0;
+    let lastObservationId = '';
+    let rolloutIdentity = `${row.host_kind}:${row.root_session_id}`;
+    let latestObservedAt = '';
+
+    if (row.host_kind === 'openclaw' && tableExists(params.db, 'user_turns')) {
+      const stat: unknown = params.db
+        .prepare('SELECT COUNT(*) AS n, MAX(id) AS max_id, MAX(created_at) AS latest_at FROM user_turns WHERE session_id = ?')
+        .get(row.root_session_id);
+      if (isRecord(stat) && typeof stat.n === 'number') {
+        turnCount = stat.n;
+        lastObservationId = typeof stat.max_id === 'number' ? `ut:${stat.max_id}` : '';
+        latestObservedAt = typeof stat.latest_at === 'string' ? stat.latest_at : '';
+      }
+    } else if (tableExists(params.db, 'governance_observations')) {
+      const stat: unknown = params.db
+        .prepare(
+          `SELECT COUNT(*) AS n, MAX(id) AS max_id, MAX(rollout_identity) AS rollout_id, MAX(observed_at) AS latest_at
+           FROM governance_observations
+           WHERE host_kind = ?
+             AND root_session_id = ?
+             AND kind IN ('user_turn', 'assistant_turn')
+             AND retention_class IN ('operational', 'promoted')`,
+        )
+        .get(row.host_kind, row.root_session_id);
+      if (isRecord(stat) && typeof stat.n === 'number') {
+        turnCount = stat.n;
+        lastObservationId = typeof stat.max_id === 'number' ? `go:${stat.max_id}` : '';
+        latestObservedAt = typeof stat.latest_at === 'string' ? stat.latest_at : '';
+        if (typeof stat.rollout_id === 'string' && stat.rollout_id.length > 0) {
+          rolloutIdentity = stat.rollout_id;
+        }
+      }
+    }
+
+    if (turnCount < params.minTurns || lastObservationId.length === 0) continue;
+    // A newer source-material observation after the recorded turn completion
+    // means the session became active again; the stale agent_end/stop fact must
+    // not make it audit-eligible.
+    if (latestObservedAt.length > 0 && latestObservedAt > row.last_turn_completed_at) continue;
+
+    const idempotencyKey = `idle_audit:${row.host_kind}:${row.root_session_id}:${lastObservationId}`;
+    if (tableExists(params.db, 'governance_signal_admissions')) {
+      const exists: unknown = params.db
+        .prepare('SELECT 1 FROM governance_signal_admissions WHERE logical_observation_key = ? LIMIT 1')
+        .get(idempotencyKey);
+      if (exists !== undefined) continue;
+    }
+    if (tableExists(params.db, 'idle_audit_outcomes')) {
+      const audited: unknown = params.db.prepare('SELECT 1 FROM idle_audit_outcomes WHERE idempotency_key = ? LIMIT 1').get(idempotencyKey);
+      if (audited !== undefined) continue;
+    }
+
+    return {
+      hostKind: row.host_kind,
+      sessionId: row.root_session_id,
+      rolloutIdentity,
+      turnCount,
+      lastObservationId,
+      lastTurnCompletedAt: row.last_turn_completed_at,
+      turnEndSource: row.turn_end_source,
+    };
+  }
+  return null;
+}
+
+/**
+ * Run one bounded Idle Turn Audit cycle (at most 1 eligible idle session per
+ * worker tick, zero new background daemons).
+ */
+export async function runIdleTurnAuditCycle(
+  input: RunIdleTurnAuditCycleInput,
+): Promise<RunIdleTurnAuditCycleReport> {
+  if (input.auditor === null) {
+    return {
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: 'llm_not_configured',
+    };
+  }
+
+  const now = input.now ?? new Date();
+  const minTurns = Math.max(1, input.minTurns ?? DEFAULT_IDLE_AUDIT_MIN_TURNS);
+  const idleThresholdMs = Math.max(0, input.idleThresholdMs ?? DEFAULT_IDLE_AUDIT_IDLE_MS);
+  const idleCutoffIso = new Date(now.getTime() - idleThresholdMs).toISOString();
+  const timeoutMs = Math.max(100, input.auditTimeoutMs ?? DEFAULT_IDLE_AUDIT_TIMEOUT_MS);
+  const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
+
+  if (!input.databaseFactory && !fs.existsSync(dbPath)) {
+    return {
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: 'trajectory_db_absent',
+    };
+  }
+
+  let candidate: IdleAuditSessionCandidate | null;
+  let readDb: Database.Database | null = null;
+  try {
+    readDb = input.databaseFactory
+      ? input.databaseFactory(dbPath)
+      : new Database(dbPath, { readonly: true, fileMustExist: true });
+    candidate = findNextEligibleIdleSession({
+      db: readDb,
+      workspaceDir: input.workspaceDir,
+      minTurns,
+      idleCutoffIso,
+    });
+  } catch {
+    return {
+      ok: false,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: 'trajectory_read_error',
+    };
+  } finally {
+    if (readDb !== null) {
+      try {
+        readDb.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  if (candidate === null) {
+    return {
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: 'no_eligible_idle_session',
+    };
+  }
+
+  // Reserve 1 atomic daily budget slot BEFORE calling the LLM (W6: timeouts still bill 1 unit)
+  const reservation = reserveIdleAuditDailyBudget({
+    workspaceDir: input.workspaceDir,
+    ...(input.dailyLimit !== undefined ? { dailyLimit: input.dailyLimit } : {}),
+    now,
+    ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+  });
+  if (!reservation.reserved) {
+    return {
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: reservation.reason ?? 'daily_budget_exhausted',
+    };
+  }
+
+  const idempotencyKey = `idle_audit:${candidate.hostKind}:${candidate.sessionId}:${candidate.lastObservationId}`;
+  const persistOutcome = (outcome: string): void => {
+    let outcomeDb: Database.Database | null = null;
+    try {
+      outcomeDb = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
+      outcomeDb.pragma('busy_timeout = 5000');
+      recordIdleAuditOutcome({ db: outcomeDb, key: idempotencyKey, outcome, now });
+    } catch {
+      // Best-effort outcome persistence; the hard budget row is already durable.
+    } finally {
+      if (outcomeDb !== null) {
+        try { outcomeDb.close(); } catch { /* ignore close errors */ }
+      }
+    }
+  };
+
+  let finding: IdleAuditLlmFinding | null;
+  try {
+    const raced = await withTimeout(input.auditor(candidate), timeoutMs);
+    if (raced.timedOut) {
+      // Budget unit remains consumed (timeout billing invariant)
+      persistOutcome('timeout');
+      return {
+        ok: true,
+        auditedSessions: 1,
+        admittedInboxCandidates: 0,
+        inconclusiveCount: 0,
+        timedOutCount: 1,
+        budgetReserved: true,
+        skippedReason: 'audit_timeout',
+        idempotencyKey,
+      };
+    }
+    finding = raced.value;
+  } catch {
+    persistOutcome('auditor_error');
+    return {
+      ok: false,
+      auditedSessions: 1,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: true,
+      skippedReason: 'auditor_error',
+      idempotencyKey,
+    };
+  }
+
+  if (!finding || !finding.detected || !finding.principleId || !finding.observedAt) {
+    persistOutcome('no_finding');
+    return {
+      ok: true,
+      auditedSessions: 1,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: true,
+      idempotencyKey,
+    };
+  }
+
+  // W6: Verify real prompt injection + immutable principleVersion + activation lifecycle
+  const visibility = verifyPrincipleVisibilityForAudit({
+    workspaceDir: input.workspaceDir,
+    ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
+    ...(input.eventLogStateDir !== undefined ? { eventLogStateDir: input.eventLogStateDir } : {}),
+    hostKind: candidate.hostKind,
+    sessionId: candidate.sessionId,
+    principleId: finding.principleId,
+    observedAt: finding.observedAt,
+    ...(finding.runId !== undefined ? { runId: finding.runId } : {}),
+    ...(input.stateDbFactory ? { stateDbFactory: input.stateDbFactory } : {}),
+  });
+
+  if (visibility.verdict !== 'PROVEN') {
+    persistOutcome(`inconclusive:${visibility.reason ?? 'unknown'}`);
+    return {
+      ok: true,
+      auditedSessions: 1,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 1,
+      timedOutCount: 0,
+      budgetReserved: true,
+      skippedReason: `inconclusive:${visibility.reason}`,
+      idempotencyKey,
+    };
+  }
+
+  // Re-check source-material authorization immediately before persisting the
+  // audit result. Consent may have been revoked while the LLM audit was in
+  // flight; the last pre-audit check is not a write-time authorization proof.
+  const authorizationAtWrite = readSourceMaterialAuthorization({
+    workspaceDir: input.workspaceDir,
+    hostKind: candidate.hostKind,
+  });
+  if (authorizationAtWrite.status !== 'authorized') {
+    persistOutcome(`authorization_blocked:${authorizationAtWrite.reason}`);
+    return {
+      ok: true,
+      auditedSessions: 1,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: true,
+      skippedReason: `authorization_blocked:${authorizationAtWrite.reason}`,
+      idempotencyKey,
+    };
+  }
+
+  // Write Inbox-only candidate into governance_signal_admissions (never pain_events)
+  let writeDb: Database.Database | null = null;
+  try {
+    writeDb = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
+    writeDb.pragma('busy_timeout = 5000');
+    if (!tableExists(writeDb, 'governance_signal_admissions')) {
+      return {
+        ok: false,
+        auditedSessions: 1,
+        admittedInboxCandidates: 0,
+        inconclusiveCount: 0,
+        timedOutCount: 0,
+        budgetReserved: true,
+        skippedReason: 'gsa_table_absent',
+        idempotencyKey,
+      };
+    }
+
+    const nowIso = now.toISOString();
+    const payload = {
+      signalKind: 'idle_audit_deviation',
+      excerpt: finding.excerpt ?? `Suspected deviation from principle ${finding.principleId}`,
+      confidence: typeof finding.confidence === 'number' ? finding.confidence : 0.65,
+      reasoning: finding.reasoning ?? null,
+      deviationAnchor: visibility.deviationAnchor,
+      observedAt: finding.observedAt,
+      auditedAt: nowIso,
+    };
+
+    writeDb
+      .prepare(
+        `INSERT OR IGNORE INTO governance_signal_admissions (
+           host_kind,
+           logical_observation_key,
+           rollout_identity,
+           root_session_id,
+           signal_kind,
+           decision,
+           canonical_pain_id,
+           diagnostician_task_id,
+           rule_version,
+           reason,
+           task_payload_json,
+           created_at,
+           updated_at
+         ) VALUES (?, ?, ?, ?, 'idle_audit_deviation', 'inbox_candidate', NULL, NULL, NULL, 'idle_turn_audit_deviation', ?, ?, ?)`,
+      )
+      .run(
+        candidate.hostKind,
+        idempotencyKey,
+        candidate.rolloutIdentity,
+        candidate.sessionId,
+        JSON.stringify(payload),
+        nowIso,
+        nowIso,
+      );
+
+    persistOutcome('inbox_candidate');
+    return {
+      ok: true,
+      auditedSessions: 1,
+      admittedInboxCandidates: 1,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: true,
+      idempotencyKey,
+    };
+  } finally {
+    if (writeDb !== null) {
+      try {
+        writeDb.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
