@@ -68,7 +68,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3'); // same resolution as the helpers fixture
-const { recordObservationOpportunity, recordOpportunityGateDecision, forwardDigest } = require('@principles/core/runtime');
+const { recordObservationOpportunity, recordOpportunityGateDecision, forwardDigest } = require('@principles/core/runtime/forward-evidence');
 const { recordEnvironmentSnapshot } = require('@principles/core/runtime/trajectory-schema');
 
 function insertEnvironmentSnapshot(world: { snapshotDir: string }, overrides: Record<string, unknown> = {}) {

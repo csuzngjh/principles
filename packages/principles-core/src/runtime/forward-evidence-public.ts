@@ -7,6 +7,7 @@
  */
 export {
   claimFirstWriterProvenance,
+  forwardDigest,
   invalidateSessionNoPainLabelsAfterPain,
   jsonEvidenceTextEquivalent,
   linkToolCallToOpportunity,

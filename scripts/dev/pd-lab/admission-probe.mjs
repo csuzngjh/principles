@@ -70,6 +70,7 @@ import {
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
+import { forwardDigest } from '@principles/core/runtime/forward-evidence';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -3361,7 +3362,7 @@ ${row.session_id}`, row]));
       continue;
     }
     const alive = db.prepare(lookupSql).get(row.first_evidence_rowid);
-    const expectedDigest = sha256HexCanonical({
+    const expectedDigest = forwardDigest({
       domain: 'pd-first-writer-provenance-v1',
       hostKind: row.host_kind,
       sessionId: row.session_id,

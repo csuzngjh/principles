@@ -952,6 +952,18 @@
       ],
       "whyNotInternal": "pd-cli owns the operator migration command and must invoke the one schema authority that proves backup recoverability, row preservation, and atomic v3-to-v4 cutover; keeping migration internal would force CLI duplication of safety invariants.",
       "alternativeConsidered": "Embedding migration SQL in pd-cli or exporting it through the wide runtime barrel was rejected; the narrow schema subpath is the existing authority boundary."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "forwardDigest",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "scripts/dev/pd-lab/admission-probe.mjs"
+      ],
+      "whyNotInternal": "The PD-Lab admission probe must recompute the exact first-writer provenance digest written by core; keeping the canonical digest internal would force the operator probe to maintain a second hash implementation that can drift silently.",
+      "alternativeConsidered": "Leaving the probe-local canonical hash implementation was rejected because provenance verification must consume the same digest authority as the evidence writer."
     }
   ],
   "removals": [

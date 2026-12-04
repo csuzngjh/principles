@@ -2561,10 +2561,11 @@
     {
       "entry": "./runtime/forward-evidence",
       "source": "src/runtime/forward-evidence-public.ts",
-      "count": 9,
+      "count": 10,
       "symbols": [
         "PdGateAction",
         "claimFirstWriterProvenance",
+        "forwardDigest",
         "invalidateSessionNoPainLabelsAfterPain",
         "jsonEvidenceTextEquivalent",
         "linkToolCallToOpportunity",
