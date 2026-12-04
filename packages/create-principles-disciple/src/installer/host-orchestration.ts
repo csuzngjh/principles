@@ -90,13 +90,6 @@ export interface InstallResult {
    * parity). */
   gatewayNotice?: string;
   /**
-   * 5B: ACTIVE rules the upgrade compatibility check could not read. Present
-   * ONLY when non-empty. `success` is NOT affected — the install completed,
-   * but those rules' compatibility is unverified (see the printed block).
-   * Carried here so `--json`/quiet mode is not the only blind path.
-   */
-  compatibilityWarnings?: string[];
-  /**
    * §8.5 (Devin review Round 3): legacy backup-migration entries that were
    * NOT migrated (locked entries, relative-symlink entries that would change
    * meaning). One structured record each — name, source path, reason, and the

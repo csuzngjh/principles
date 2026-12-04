@@ -3,8 +3,9 @@ import fse from 'fs-extra';
 import * as path from 'path';
 import { type ChildProcess } from 'child_process';
 import ora from 'ora';
+import { select } from '@inquirer/prompts';
 import { logger } from './utils/logger.js';
-import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway } from './utils/env.js';
+import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway, type OpenClawGatewayStatus } from './utils/env.js';
 import { t } from './i18n.js';
 import { type InstallOptions } from './prompts.js';
 import { getConfigYamlPath, getInstallManifestPath, getPluginExtDir, getPdBackupsDir, type ComponentStatus, type VerificationResult } from './mvp-config.js';
@@ -19,8 +20,6 @@ import { terminalProgressSurface, narratedProgress, updateProgress } from './ins
 import type { ProgressSurface } from './installer/progress.js';
 import { migrateLegacyPdBackups, reportLegacyBackupMigration, BackupIntegrityError, backupExistingInstall, restoreBackup, cleanUnactivatedFreshInstall, rollbackGlobalPdShim } from './installer/backup-and-rollback.js';
 import type { RestoreBackupResult } from './installer/backup-and-rollback.js';
-import { resolveGatewayAction, buildGatewayRefusalResult, summarizeCompatibilityVisibility, runLegacyRuleContractPreflight, buildCompatibilityRefusalResult } from './installer/compatibility-preflight.js';
-import type { CompatibilityVisibility } from './installer/compatibility-preflight.js';
 import { checkBuiltPlugin, describeRestoredStateGaps } from './installer/plugin-and-shim-deployment.js';
 import { CONSOLE_CHILD_GRACEFUL_EXIT_TIMEOUT_MS, CONSOLE_CHILD_KILL_EXIT_TIMEOUT_MS, terminateAndJoinChild, ConsoleVerifyError } from './installer/console-verification.js';
 import type { ChildJoinResult } from './installer/console-verification.js';
@@ -31,6 +30,50 @@ import { resolveInstallerPayloadIdentity, beginInstallerJournal, journalInstalle
 import type { InstallerJournal, InstallerPayloadIdentity } from './installer/journal.js';
 import { executeInstallRuntimeDeployment } from './installer/install-runtime-deployment.js';
 import type { InstallDeploymentRunState } from './installer/install-runtime-deployment.js';
+
+type GatewayAction = 'stop' | 'proceed' | 'abort';
+
+/** Decide how to handle a running gateway before any install mutation. */
+async function resolveGatewayAction(
+  status: OpenClawGatewayStatus,
+  opts: { stopGateway: boolean; interactive: boolean; allowProceed?: boolean },
+): Promise<GatewayAction> {
+  if (opts.stopGateway) return 'stop';
+  if (!opts.interactive) return 'abort';
+  const allowProceed = opts.allowProceed !== false;
+  const portInfo = status.port ? ` (port ${status.port})` : '';
+  const pidInfo = status.pid ? `, PID ${status.pid}` : '';
+  logger.warn(`${t('gateway_running')}${portInfo}${pidInfo}.`);
+  logger.warn(t('gateway_lock_warning'));
+  const choice = await select<GatewayAction>({
+    message: t('gateway_prompt_title'),
+    choices: [
+      { value: 'stop', name: t('gateway_choice_stop') },
+      ...(allowProceed ? [{ value: 'proceed' as const, name: t('gateway_choice_proceed') }] : []),
+      { value: 'abort', name: t('gateway_choice_abort') },
+    ],
+  });
+  return choice === 'proceed' && !allowProceed ? 'abort' : choice;
+}
+
+/** Structured failure result for a gateway pre-flight refusal before mutation. */
+function buildGatewayRefusalResult(
+  options: InstallOptions,
+  detail: { reason: string; nextAction: string; error?: string },
+): InstallResult {
+  return {
+    success: false,
+    workspaceDir: options.workspaceDir,
+    configYamlPath: getConfigYamlPath(options.workspaceDir),
+    templatesCount: 0,
+    components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
+    verification: { features: 'skipped', storyA: 'skipped' },
+    enabledChannels: options.channels,
+    nextAction: detail.nextAction,
+    reason: detail.reason,
+    ...(detail.error !== undefined ? { error: detail.error } : {}),
+  };
+}
 
 // eslint-disable-next-line @typescript-eslint/max-params -- (options, payloadDir, runMode, adoptedTransaction) mirrors the four independent concerns of an install run; the 4th is optional and only supplied by the PRI-698 orchestrator
 export async function install(
@@ -351,29 +394,6 @@ export async function install(
     verification.manifestActivation = 'verified';
     stepIndex++;
 
-    // Legacy rule contract preflight — run BEFORE the backup/rename step so
-    // a refusal leaves the existing installation completely untouched. Only
-    // meaningful when the target workspace already has PD state; fresh
-    // workspaces scan clean (no state.db → nothing persisted to conflict).
-    //
-    // 5B: rows the scan could not read are surfaced as warnings, never as a
-    // refusal — see summarizeCompatibilityVisibility for why, and for the
-    // condition under which that choice should be revisited.
-    let compatibilityVisibility: CompatibilityVisibility = { level: 'none', lines: [] };
-    if (existsSync(path.join(path.resolve(options.workspaceDir), '.pd', 'state.db'))) {
-      if (spinner) updateProgress(spinner, stepIndex, 'Checking workspace rule compatibility...');
-      const compat = await runLegacyRuleContractPreflight(pluginDir, options.workspaceDir);
-      if (!compat.ok) {
-        if (!quiet) logger.error(compat.reason ?? 'legacy_rule_contract_dependency');
-        return buildCompatibilityRefusalResult(options, compat);
-      }
-      compatibilityVisibility = summarizeCompatibilityVisibility(compat, options.workspaceDir);
-      if (!quiet) {
-        for (const line of compatibilityVisibility.lines) logger.warn(line);
-      }
-    }
-    stepIndex++;
-
     if (spinner) updateProgress(spinner, stepIndex, 'Backing up existing install...');
     // ADR-0024 D-2 (PRI-664): journal-first — record 'planned' BEFORE the
     // first runtime mutation (the backup rename). Tier-1 policy: if the
@@ -464,7 +484,6 @@ export async function install(
       installManifestHosts,
       hostPlan,
       freshInstallRun,
-      compatibilityVisibility,
       legacyBackupMigrationFailures,
       quiet,
       mode,
@@ -712,8 +731,6 @@ export { verifyNativeModules, SelfContainedDependencyError, decideInstallPayload
 export { validateWorkspacePath } from './installer/workspace-paths.js';
 export { migrateLegacyPdBackups, reportLegacyBackupMigration, BackupIntegrityError, backupExistingInstall, restoreBackup } from './installer/backup-and-rollback.js';
 export type { LegacyBackupMigrationResult, TreeRestoreResult, RestoreBackupResult } from './installer/backup-and-rollback.js';
-export { parseCompatibilityScanStdout, summarizeCompatibilityVisibility, ensureBundledPdCliResolution, runLegacyRuleContractPreflight } from './installer/compatibility-preflight.js';
-export type { CompatibilityStatus, CompatibilitySkippedBucket, LegacyRulePreflightOutcome, LegacyRulePreflightRunner, CompatibilityVisibility } from './installer/compatibility-preflight.js';
 export { checkBuiltPlugin, preparePluginInstallTarget, describeRestoredStateGaps, installPluginToStaging, renderShForwardingShim, installGlobalPdShim, tryUpgradePdCliFromNpm } from './installer/plugin-and-shim-deployment.js';
 export type { GlobalPdShimResult } from './installer/plugin-and-shim-deployment.js';
 export { ensurePdCliResolution, ensureConsoleResolution, ensureCodexAdapterResolution, ensureHostRuntimeResolution, ensureReleaseManagerResolution, installBundledWorkbuddyAdapter, ensureWorkbuddyAdapterResolution, reconcilePluginCoreCanonicalJunction } from './installer/bundled-components.js';

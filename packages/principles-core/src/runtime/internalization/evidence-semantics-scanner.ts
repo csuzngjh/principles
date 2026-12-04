@@ -1,7 +1,7 @@
 /**
  * Evidence Semantics Compatibility Scanner (PRI-1326, 2026-12-01).
  *
- * The retired-contract scanner (legacy-rule-contract-scanner.ts) detects
+ * The retired-contract scan chain has been removed; this scanner detects
  * RuleCode that references contract symbols this runtime removed. PRI-1326
  * showed a second incompatibility class that no machine gate covered: RuleCode
  * whose target/call-identity logic contradicts the PRI-1324 evidence
@@ -13,7 +13,6 @@
  *
  * Consumers:
  *   - `RuleHostWriter.canActivate` — activation admission gate;
- *   - `ActivationCompatibilityReadModel` — Owner/operator audit classification.
  *
  * PRI-1326-R2: this scanner parses RuleCode with acorn and analyzes the AST.
  * It deliberately implements a bounded rule-code analysis rather than a full

@@ -21,7 +21,6 @@ import { installBundledLayoutPackage } from './payload-dependencies.js';
 import { updateProgress } from './progress.js';
 import type { ProgressSurface } from './progress.js';
 import { retainSupersededBackup } from './backup-and-rollback.js';
-import type { CompatibilityVisibility } from './compatibility-preflight.js';
 import { installPluginToStaging, installPluginDependencies, syncPdCli, verifyPdCliShim } from './plugin-and-shim-deployment.js';
 import type { GlobalPdShimResult } from './plugin-and-shim-deployment.js';
 import { installBundledReleaseManagerPackage, installReleaseManagerDependencies, verifyReleaseManagerAuthorityImports, installConsole, getInstalledMcpServerDir, installBundledMcpServer, installBundledCore, installBundledHostRuntime, installBundledCodexAdapter, ensureComponentFileDependencyLinks, ensurePdCliResolution, ensureConsoleResolution, ensureCodexAdapterResolution, ensureHostRuntimeResolution, ensureReleaseManagerResolution, installBundledWorkbuddyAdapter, ensureWorkbuddyAdapterResolution, reconcilePluginCoreCanonicalJunction, ensureCoreDependency, installCoreDependencies, installHostRuntimeDependencies, installPdCliDependencies, installConsoleDependencies, installMcpServerDependencies } from './bundled-components.js';
@@ -53,7 +52,6 @@ export interface InstallRuntimeDeploymentContext {
   installManifestHosts: string[];
   hostPlan: UpgradeHostPlan;
   freshInstallRun: boolean;
-  compatibilityVisibility: CompatibilityVisibility;
   legacyBackupMigrationFailures: LegacyBackupMigrationFailure[] | undefined;
   quiet: boolean;
   mode: InstallRunMode;
@@ -75,9 +73,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     installManifestHosts,
     hostPlan,
     freshInstallRun,
-    compatibilityVisibility,
     legacyBackupMigrationFailures,
-    quiet,
     mode,
     openClawGatewayQuiesce,
     components,
@@ -770,13 +766,6 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     }
   }
 
-  // 5B: the preflight warning scrolls away during a multi-minute install, so
-  // the end summary repeats the zero-visibility block verbatim. This is
-  // still a warning: the install completed and success is unchanged.
-  if (!quiet && compatibilityVisibility.level === 'critical') {
-    for (const line of compatibilityVisibility.lines) logger.warn(line);
-  }
-
   // P0-2: terminate + join the verified child before any later step that
   // may touch the runtime tree (here: none destructive, but a wedged child
   // must not leak past the install either).
@@ -852,7 +841,6 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     ...(refreshedResults.length > 0 ? { hostRefreshResults: refreshedResults } : {}),
     ...(hostWarnings.length > 0 ? { hostWarnings } : {}),
     hostSummary,
-    ...(compatibilityVisibility.lines.length > 0 ? { compatibilityWarnings: compatibilityVisibility.lines } : {}),
     ...(legacyBackupMigrationFailures !== undefined ? { legacyBackupMigrationFailures } : {}),
     ...(manualActionReason !== undefined ? { reason: manualActionReason, manualActions: hostManualActions } : {}),
     journal: installerJournalRecord(journal),

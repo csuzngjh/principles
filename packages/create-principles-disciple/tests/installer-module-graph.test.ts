@@ -29,9 +29,6 @@ const BASELINE_EXPORTS = [
   "BootstrapDeliveryResult",
   "CONVERSATION_ACCESS_CONFIG_KEY",
   "ChildJoinResult",
-  "CompatibilitySkippedBucket",
-  "CompatibilityStatus",
-  "CompatibilityVisibility",
   "ConsoleReadyProbePolicy",
   "ConsoleVerifyAttempt",
   "ConsoleVerifyError",
@@ -51,8 +48,6 @@ const BASELINE_EXPORTS = [
   "InstallerProductVersionSource",
   "LegacyBackupMigrationFailure",
   "LegacyBackupMigrationResult",
-  "LegacyRulePreflightOutcome",
-  "LegacyRulePreflightRunner",
   "OpenClawWorkspaceDeclarationInspection",
   "OpenClawWorkspaceDeclarationWriteResult",
   "ProvisioningTarget",
@@ -76,7 +71,6 @@ const BASELINE_EXPORTS = [
   "decideInstallPayloadMode",
   "deliverBootstrapExecutor",
   "describeRestoredStateGaps",
-  "ensureBundledPdCliResolution",
   "ensureCodexAdapterResolution",
   "ensureConsoleResolution",
   "ensureConversationAccess",
@@ -100,7 +94,6 @@ const BASELINE_EXPORTS = [
   "migrateLegacyPdBackups",
   "openClawGatewayQuiesceFromObservedStatus",
   "openClawMigrationRequiresGatewayCheck",
-  "parseCompatibilityScanStdout",
   "partitionHostInstallResults",
   "persistReleaseMetadataSource",
   "planUpgradeHosts",
@@ -124,9 +117,7 @@ const BASELINE_EXPORTS = [
   "resolveUpdateWorkspaceDir",
   "restoreBackup",
   "runHostInstallers",
-  "runLegacyRuleContractPreflight",
   "shouldProvisionOnInstall",
-  "summarizeCompatibilityVisibility",
   "summarizeTouchedHosts",
   "terminateAndJoinChild",
   "tryUpgradePdCliFromNpm",
@@ -312,7 +303,13 @@ describe('installer module graph (structural split guard)', () => {
     const forbiddenDeclarations = text.split('\n').filter((line) =>
       /^(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var|interface|type|enum)\b/.test(line)
       && !line.startsWith('export async function install(')
-      && !line.startsWith('export type {'));
+      && !line.startsWith('export type {')
+      // The retired compatibility-preflight module also carried the still-active
+      // OpenClaw gateway interaction helpers. They remain in the entry because
+      // install() owns that pre-mutation orchestration decision.
+      && !line.startsWith('type GatewayAction')
+      && !line.startsWith('async function resolveGatewayAction(')
+      && !line.startsWith('function buildGatewayRefusalResult('));
     expect(forbiddenDeclarations).toEqual([]);
     expect(text.match(/^export (?:type )?\{/gm)?.length ?? 0).toBeGreaterThan(0);
     expect(text.match(/^export\s+\*\s+from\s+['"]\.\/installer\//gm) ?? []).toEqual([]);
@@ -321,9 +318,9 @@ describe('installer module graph (structural split guard)', () => {
   it('the barrel export surface is the pre-split public surface, including export kinds', () => {
     const parsed = parseBarrelExports(readFileSync(BARREL, 'utf-8'));
     expect(parsed.names).toEqual(BASELINE_EXPORTS);
-    expect(parsed.names).toHaveLength(109);
-    expect(parsed.valueNames).toHaveLength(71);
-    expect(parsed.typeNames).toHaveLength(38);
+    expect(parsed.names).toHaveLength(100);
+    expect(parsed.valueNames).toHaveLength(67);
+    expect(parsed.typeNames).toHaveLength(33);
   });
 
   // Negative controls: the detectors above must be able to fail.
