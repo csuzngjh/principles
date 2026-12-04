@@ -267,6 +267,15 @@ function normalizeSqliteValue(value: unknown): unknown {
   return value;
 }
 
+function isRecordRow(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function recordRows(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value) || !value.every(isRecordRow)) throw new Error('trajectory schema row shape violation');
+  return value;
+}
+
 function fingerprintRows(rows: Record<string, unknown>[], omitEnvironmentOpportunityId: boolean): string {
   const normalized = rows.map((row) => Object.fromEntries(Object.entries(row)
     .filter(([key]) => !(omitEnvironmentOpportunityId && key === 'opportunity_id'))
@@ -278,7 +287,7 @@ function trajectoryV3ContentFingerprints(db: Database): Map<string, string> {
   const fingerprints = new Map<string, string>();
   for (const table of TRAJECTORY_V3_BASELINE_TABLES) {
     if (table === 'schema_version') continue;
-    const rows = db.prepare(TRAJECTORY_V3_SELECT_SQL[table]).all() as Record<string, unknown>[];
+    const rows = recordRows(db.prepare(TRAJECTORY_V3_SELECT_SQL[table]).all());
     fingerprints.set(table, fingerprintRows(rows, table === 'environment_snapshots'));
   }
   return fingerprints;
@@ -418,8 +427,8 @@ export function validateTrajectoryV3BackupMatchesLive(liveDb: Database, backupDb
     const backupExists = tableExists(backupDb, table);
     if (liveExists !== backupExists) return `backup additive table presence mismatch: ${table}`;
     if (!liveExists) continue;
-    const liveRows = liveDb.prepare(selectSql).all() as Record<string, unknown>[];
-    const backupRows = backupDb.prepare(selectSql).all() as Record<string, unknown>[];
+    const liveRows = recordRows(liveDb.prepare(selectSql).all());
+    const backupRows = recordRows(backupDb.prepare(selectSql).all());
     if (fingerprintRows(backupRows, false) !== fingerprintRows(liveRows, false)) return `backup content mismatch: ${table}`;
   }
   return null;

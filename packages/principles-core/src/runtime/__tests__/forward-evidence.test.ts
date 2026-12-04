@@ -497,7 +497,8 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     const database = db();
     const created = opportunity(database);
     database.prepare("INSERT INTO pain_events(session_id,source,score,host_kind,created_at) VALUES('s2','test',1,'codex','2026-01-01T00:00:01Z')").run();
-    const painId = Number(database.prepare('SELECT id FROM pain_events').get()?.id);
+    const painRow: unknown = database.prepare('SELECT id FROM pain_events').get();
+    const painId = Number(typeof painRow === 'object' && painRow !== null ? Object.getOwnPropertyDescriptor(painRow, 'id')?.value : undefined);
     expect(linkPainToOpportunity(database, { ...complete, painReference: `pain_events:${painId}` }).status).toBe('not_linkable');
     expect(row(database, created.opportunityId).pain_state).toBe('none_observed');
     database.close();

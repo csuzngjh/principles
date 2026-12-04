@@ -215,7 +215,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
           `).run(runtimeTaskId ?? null, data.hostKind ?? null, canonicalPainId);
           const rawRow = db.prepare('SELECT id, host_kind, session_id FROM pain_events WHERE canonical_pain_id = ?').get(canonicalPainId);
           // Runtime Contract #1/#2: validate DB row instead of `as` cast
-          if (rawRow && typeof rawRow === 'object' && Object.hasOwn(rawRow, 'id') && typeof (rawRow as Record<string, unknown>).id === 'number') {
+          if (rawRow && typeof rawRow === 'object' && typeof Object.getOwnPropertyDescriptor(rawRow, 'id')?.value === 'number') {
             // PRI-640 §16: keep the first durable host attribution; never overwrite.
             // A differing re-attempt is surfaced as a bounded warning (rc-9-no-silent-fallback).
             const durableHostKind = Object.getOwnPropertyDescriptor(rawRow, 'host_kind')?.value;

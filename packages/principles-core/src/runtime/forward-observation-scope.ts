@@ -60,6 +60,10 @@ export function formatForwardObservationAuthorizationWithCloseRules(input: {
 `;
 }
 
+function isRecordRow(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function regularNonLink(file: string): boolean {
   try {
     const stat = fs.statSync(file);
@@ -102,7 +106,9 @@ function readValidForwardObservationAuthorization(workspaceDir: string): Record<
     } catch (error) {
       if ((error as { code?: unknown }).code !== 'ENOENT') return null;
     }
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const parsedRow: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!isRecordRow(parsedRow)) return null;
+    const parsed = parsedRow;
     const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];
     const expiresAtMs = typeof parsed.expiresAt === 'string' ? Date.parse(parsed.expiresAt) : Number.NaN;
     const valid = parsed.schema === FORWARD_AUTHORIZATION_SCHEMA

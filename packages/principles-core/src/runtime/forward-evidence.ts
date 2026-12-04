@@ -36,6 +36,10 @@ export interface DerivedOpportunityIdentity {
   completeness: 'complete' | 'incomplete';
 }
 
+function isRecordRow(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function nonEmpty(value: string | null | undefined): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -271,7 +275,8 @@ function recordObservationOpportunityInner(db: Database, input: RecordOpportunit
     return { opportunityId: identity.opportunityId, inserted: true, duplicate: false, conflict: false, identityStatus: identity.status, identityReason: identity.reason };
   }
 
-  const existing = db.prepare('SELECT * FROM observation_opportunities WHERE opportunity_id = ?').get(identity.opportunityId) as Record<string, unknown> | undefined;
+  const existingRow: unknown = db.prepare('SELECT * FROM observation_opportunities WHERE opportunity_id = ?').get(identity.opportunityId);
+  const existing = isRecordRow(existingRow) ? existingRow : undefined;
   if (existing === undefined) throw new Error('observation opportunity insert conflict but no existing row');
   const same = existing.params_digest === paramsDigest
     && existing.tool_name === input.toolName
@@ -346,7 +351,8 @@ export function recordOpportunityGateDecision(db: Database, opportunityId: strin
       }
       return;
     }
-    const existing = db.prepare('SELECT host_kind, host_session_id, pd_action, pd_action_reason, winning_rule_id, winning_activation_id, gate_decision_at FROM observation_opportunities WHERE opportunity_id = ?').get(opportunityId) as Record<string, unknown> | undefined;
+    const existingRow: unknown = db.prepare('SELECT host_kind, host_session_id, pd_action, pd_action_reason, winning_rule_id, winning_activation_id, gate_decision_at FROM observation_opportunities WHERE opportunity_id = ?').get(opportunityId);
+    const existing = isRecordRow(existingRow) ? existingRow : undefined;
     if (existing === undefined) return;
     const same = existing.pd_action === input.action
       && (existing.pd_action_reason ?? null) === (input.reason ?? null)
@@ -445,8 +451,9 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
   if (row.pd_action === 'deny') {
     return rejectConflict('post_for_pd_denied_opportunity', 'a Post row claims execution for an opportunity PD denied; evidence is contradictory and remains unlinked');
   }
-  const evidence = db.prepare(`SELECT rowid, host_kind, session_id, turn_id, tool_use_id, tool_name, outcome, params_json FROM tool_calls WHERE rowid = ?`)
-    .get(input.toolCallRowid) as Record<string, unknown> | undefined;
+  const evidenceRow: unknown = db.prepare(`SELECT rowid, host_kind, session_id, turn_id, tool_use_id, tool_name, outcome, params_json FROM tool_calls WHERE rowid = ?`)
+    .get(input.toolCallRowid);
+  const evidence = isRecordRow(evidenceRow) ? evidenceRow : undefined;
   if (evidence === undefined) {
     return rejectConflict('execution_evidence_missing', 'the claimed exact execution evidence row does not exist');
   }
