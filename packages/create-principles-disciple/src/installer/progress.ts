@@ -8,7 +8,6 @@ interface InstallStep {
 
 const INSTALL_STEPS: InstallStep[] = [
   { name: 'Checking built plugin', weight: 3 },
-  { name: 'Checking workspace rule compatibility', weight: 1 },
   { name: 'Backing up existing install', weight: 3 },
   { name: 'Installing bundled @principles/core', weight: 8 },
   { name: 'Validating bundled core dependencies', weight: 5 },

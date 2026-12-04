@@ -24,7 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { pickDiagnosticianCandidate } from '../diagnostician-candidate.js';
-import { reconcileWaitingTargetEvidenceTasks, TARGET_EVIDENCE_RECONCILE_SCOPE, TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE, validateTargetTurnEvidenceEntries, type TargetTurnEvidenceRead } from '../pain-target-evidence-reconcile.js';
+import { reconcileWaitingTargetEvidenceTasks, TARGET_EVIDENCE_RECONCILE_SCOPE, validateTargetTurnEvidenceEntries, type TargetTurnEvidenceRead } from '../pain-target-evidence-reconcile.js';
 import { submitPainCapability } from '../pain-submit-capability.js';
 import { createDiagnosticianTaskId } from '../pain-signal-bridge.js';
 import { PainSignalBridge } from '../pain-signal-bridge.js';
@@ -986,63 +986,20 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     expect(((after.painIngress as Record<string, unknown>).evidenceClass as Record<string, unknown>).entryCount).toBe(1);
   });
 
-  it('PRI-1296: the LEGACY boolean probe never flips an empty-evidence task ready — compatibility without weakening evidence admission', async () => {
-    const painId = 'mcp_1700000001273_a0000011';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId);
-
-    // Legacy probe false: still waiting, no write.
-    const before = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      targetTurnTextAvailable: () => false,
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(before).toMatchObject({ checked: 1, flipped: 0, stillWaiting: 1 });
-
-    // Legacy probe true is still not evidence: no ready flip, no fabricated
-    // entries or availability class. The old adapter keeps running (no throw),
-    // but admission now waits for the structured reader.
-    const after = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      targetTurnTextAvailable: () => true,
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(after).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1 });
-    const diagnostic = await readDiagnostic(taskId);
-    expect((diagnostic.recovery as Record<string, unknown>).state).toBe('waiting_for_target_evidence');
-    expect(diagnostic.evidence).toEqual([]);
-    expect((diagnostic.painIngress as Record<string, unknown>).evidenceClass).toEqual({ status: 'unavailable', reason: 'not_applicable_unbound' });
-  });
-
-  it('PRI-1296 review: legacy boolean availability cannot promote malformed persisted evidence', async () => {
+  it('malformed persisted evidence is not admissible and is replaced only by validated target entries', async () => {
     const painId = 'mcp_1700000001296_lg000302';
     await submitTargetingTurn10(painId);
     const taskId = createDiagnosticianTaskId(painId);
     const before = await readDiagnostic(taskId);
-    const malformed = { ...before, evidence: [{ sourceRef: '', note: 'malformed legacy evidence' }] };
+    const malformed = { ...before, evidence: [{ sourceRef: '', note: 'malformed persisted evidence' }] };
     const seeded = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
       taskId,
       JSON.stringify(before),
       { diagnosticJson: JSON.stringify(malformed) },
     );
     expect(seeded).not.toBeNull();
-
-    const report = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      targetTurnTextAvailable: () => true,
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(report).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1 });
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual([{ sourceRef: '', note: 'malformed legacy evidence' }]);
-    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_target_evidence' });
     expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
 
-    // A structured exact-target read may replace the malformed legacy array;
-    // only its validated entries can restore READY admission.
     const repaired = await reconcileWaitingTargetEvidenceTasks({
       stateManager,
       readTargetTurnEvidence: () => ({ status: 'available', entries: TURN10_ENTRIES }),
@@ -1057,143 +1014,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     expect(repairedDiagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis' });
   });
 
-  it('PRI-1296 review: a pre-upgrade boolean-flipped empty-evidence READY task is re-admitted and backfilled', async () => {
-    const painId = 'mcp_1700000001296_lg000296';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId);
-    const waiting = await readDiagnostic(taskId);
-    const legacyReady = {
-      ...waiting,
-      recovery: {
-        ...(waiting.recovery as Record<string, unknown>),
-        state: 'ready_for_diagnosis',
-        reasonCode: 'target_evidence_arrived',
-        resolvedAt: new Date().toISOString(),
-      },
-    };
-    const seeded = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
-      taskId,
-      JSON.stringify(waiting),
-      { diagnosticJson: JSON.stringify(legacyReady) },
-    );
-    expect(seeded).not.toBeNull();
-
-    const report = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      readTargetTurnEvidence: () => ({ status: 'available', entries: TURN10_ENTRIES }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(report).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0 });
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual(TURN10_ENTRIES);
-    expect((diagnostic.painIngress as Record<string, unknown>).evidenceClass).toEqual({ status: 'available', entryCount: TURN10_ENTRIES.length });
-    expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
-  });
-
-  it('PRI-1296 review: a legacy invalid READY task returns to waiting when the exact target text is still absent', async () => {
-    const painId = 'mcp_1700000001296_lg000297';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId);
-    const waiting = await readDiagnostic(taskId);
-    const legacyReady = {
-      ...waiting,
-      recovery: {
-        ...(waiting.recovery as Record<string, unknown>),
-        state: 'ready_for_diagnosis',
-        reasonCode: 'target_evidence_arrived',
-        resolvedAt: new Date().toISOString(),
-      },
-    };
-    await stateManager.updateTaskIfDiagnosticJsonUnchanged(
-      taskId,
-      JSON.stringify(waiting),
-      { diagnosticJson: JSON.stringify(legacyReady) },
-    );
-
-    const report = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      readTargetTurnEvidence: () => ({ status: 'not_found' }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(report).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1 });
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual([]);
-    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_target_evidence', reasonCode: 'target_turn_text_pending' });
-    expect((diagnostic.recovery as Record<string, unknown>).resolvedAt).toBeUndefined();
-  });
-
-  it('PRI-1296 review: a legacy invalid ready task already in retry_wait is repaired and can retry after backfill', async () => {
-    const painId = 'mcp_1700000001296_lg000299';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId);
-    const waiting = await readDiagnostic(taskId);
-    const legacyReady = {
-      ...waiting,
-      recovery: {
-        ...(waiting.recovery as Record<string, unknown>),
-        state: 'ready_for_diagnosis',
-        reasonCode: 'target_evidence_arrived',
-        resolvedAt: new Date().toISOString(),
-      },
-    };
-    await stateManager.updateTaskIfDiagnosticJsonUnchanged(
-      taskId,
-      JSON.stringify(waiting),
-      { diagnosticJson: JSON.stringify(legacyReady) },
-    );
-    await stateManager.updateTask(taskId, {
-      status: 'retry_wait',
-      leaseExpiresAt: new Date(Date.now() - 1_000).toISOString(),
-    });
-
-    const stillAbsent = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      readTargetTurnEvidence: () => ({ status: 'not_found' }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(stillAbsent).toMatchObject({ checked: 1, flipped: 0, stillWaiting: 1 });
-    expect((await readDiagnostic(taskId)).recovery as Record<string, unknown>).toMatchObject({ state: 'waiting_for_target_evidence' });
-    expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
-
-    const repaired = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      readTargetTurnEvidence: () => ({ status: 'available', entries: TURN10_ENTRIES }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(repaired).toMatchObject({ checked: 1, flipped: 1, backfilled: 1 });
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual(TURN10_ENTRIES);
-    expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis' });
-    const task = await stateManager.getTask(taskId);
-    expect(task?.status).toBe('retry_wait');
-    expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toMatchObject({ taskId });
-  });
-
-  it('PRI-1296 review: a valid ready owner-statement task is not reclassified by the legacy repair scan', async () => {
-    const painId = 'mcp_1700000001296_lg000298';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId, 'owner_expectation');
-    const before = await readDiagnostic(taskId);
-    // Owner statements are already valid on submission: no recovery wait is
-    // persisted. The legacy repair scan must leave this ordinary ready shape
-    // byte-for-byte alone.
-    expect(before.recovery).toBeUndefined();
-
-    const report = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      readTargetTurnEvidence: () => ({ status: 'not_found' }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(report.checked).toBe(0);
-    expect(await readDiagnostic(taskId)).toEqual(before);
-  });
-
-  it("PRI-1296 review: a host-scoped worker reconcile never reclassifies another host's waiting task", async () => {
+  it("a host-scoped worker reconcile never reclassifies another host's waiting task", async () => {
     const codexPainId = 'mcp_1700000001296_hx000296';
     const workbuddyPainId = 'mcp_1700000001296_hx000297';
     const codexTaskId = createDiagnosticianTaskId(codexPainId);
@@ -1217,7 +1038,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     expect(foreign.recovery as Record<string, unknown>).toMatchObject({ state: 'waiting_for_target_evidence' });
   });
 
-  it('PRI-1296 R2: interleaved Codex/WorkBuddy/OpenClaw waiting tasks use database host filtering and independent cursors', async () => {
+  it('interleaved Codex/WorkBuddy/OpenClaw waiting tasks use database host filtering and independent cursors', async () => {
     const hosts = ['codex', 'workbuddy', 'openclaw'] as const;
     for (let round = 0; round < 5; round += 1) {
       for (const [hostIndex, hostKind] of hosts.entries()) {
@@ -1252,44 +1073,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
       expect(await stateManager.getDiagnosticianServiceCursor(`${TARGET_EVIDENCE_RECONCILE_SCOPE}:${hostKind}`)).not.toBeNull();
     }
 
-    // Legacy-ready repair uses the same host filtering/cursor isolation: one
-    // pre-upgrade invalid ready row per host is repaired by its own worker scope.
-    for (const [hostIndex, hostKind] of hosts.entries()) {
-      const taskId = createDiagnosticianTaskId(`mcp_1700000001296_x${String(hostIndex).padStart(5, '0')}`);
-      const waiting = await readDiagnostic(taskId);
-      const legacyReady = {
-        ...waiting,
-        recovery: { ...(waiting.recovery as Record<string, unknown>), state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' },
-      };
-      await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, JSON.stringify(waiting), { diagnosticJson: JSON.stringify(legacyReady) });
-      const report = await reconcileWaitingTargetEvidenceTasks({
-        stateManager,
-        hostKind,
-        readTargetTurnEvidence: () => ({ status: 'not_found' }),
-        sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-        nowIso: new Date().toISOString(),
-        limit: 1,
-      });
-      expect(report.errors).toEqual([]);
-      expect((await readDiagnostic(taskId)).recovery).toMatchObject({ state: 'waiting_for_target_evidence', reasonCode: 'target_turn_text_pending' });
-      expect(await stateManager.getDiagnosticianServiceCursor(`${TARGET_EVIDENCE_LEGACY_READY_RECONCILE_SCOPE}:${hostKind}`)).not.toBeNull();
-    }
-  });
 
-  it('devin BUG_0001: a caller wiring NEITHER probe gets a loud per-task error, never a throw that degrades the whole cycle', async () => {
-    const painId = 'mcp_1700000001273_a0000012';
-    const taskId = createDiagnosticianTaskId(painId);
-    await submitTargetingTurn10(painId);
-    const report = await reconcileWaitingTargetEvidenceTasks({
-      stateManager,
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
-      nowIso: new Date().toISOString(),
-    });
-    expect(report.checked).toBe(1);
-    expect(report.flipped + report.blocked).toBe(0);
-    expect(report.errors.some((line) => line.includes('target_evidence_reconcile_unconfigured') && line.includes(taskId))).toBe(true);
-    const task = await stateManager.getTask(taskId);
-    expect(task?.status).toBe('pending');
   });
 
   describe('devin SEC_0001 (SPEC TD §2.2 ruling 4) — the LAST authorization check sits right before the evidence write', () => {

@@ -54,7 +54,6 @@ import { handleRuntimeInternalizationEnqueueSuccessors } from './commands/runtim
 import { handleRuntimeDiagnosticsExport } from './commands/runtime-diagnostics-export.js';
 import { handleMcpLogsExport } from './commands/mcp-logs-export.js';
 import { handleMcpProbe } from './commands/mcp-probe.js';
-import { registerRuntimeCompatibilityScanCommand } from './commands/runtime-compatibility-scan.js';
 import { handleRuntimeRecoverySweep } from './commands/runtime-recovery.js';
 import { handleRuntimeRecoveryFailedTasks } from './commands/runtime-recovery-failed-tasks.js';
 import { registerRuntimeRecoveryFailedTaskCommand } from './commands/runtime-recovery-failed-task.js';
@@ -441,8 +440,6 @@ runtimeCmd
       json: opts.json === true,
     });
   });
-
-registerRuntimeCompatibilityScanCommand(runtimeCmd);
 
 const synthCmd = runtimeCmd
   .command('synthetic', { hidden: true })

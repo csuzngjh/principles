@@ -300,8 +300,7 @@ export class RuleHostWriter implements ChannelWriter {
     // choke point covers every activation entry.
     //
     // EP002-R4-style evidence refs are unaffected; the scan is static and
-    // cheap. Rollback = revert this commit; no flag, matching the
-    // retired-contract backstop precedent.
+    // cheap. Rollback = revert this commit; no flag.
     // Unparseable RuleCode needs no explicit parse-failure branch here: the
     // sandbox compile below rejects it with a syntax_error failed case either
     // way, so admission stays fail-closed through the gate it already had.

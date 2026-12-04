@@ -12,7 +12,6 @@
  *   S1 baseline            live eligible RuleCode enforces (deny)
  *   S2 global pause        global_rulecode_pauses.status='paused' → allow + structured reason
  *   S3 safety isolation    activation_control_states.enforcement='safety_isolated' → allow + reason
- *   S4 retired contract    RuleCode referencing removed symbols → skipped, never executed
  *   S5 control released    enforcement resumes (deny)
  *   S6 Codex V2            unavailable context suspends a V2 rule
  *   S7 DesignGate fact     valid fact accepted; mismatched task binding rejected
@@ -225,10 +224,6 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   }
   return { decision: 'allow', matched: false, reason: 'safe path' };
 }`;
-  const RULE_RETIRED = `function evaluate(input, helpers) {
-  var t = input.recentThinking;
-  return { decision: 'block', matched: true, reason: 'retired:' + String(t) };
-}`;
   const RULE_V2_BLOCK = `function evaluate(input, helpers) {
   return { decision: 'block', matched: true, reason: 'V2_CONTEXT_REQUIRED' };
 }`;
@@ -269,12 +264,6 @@ async function verifyPinnedRuntimeCapability(options = {}) {
       setup: () => { activate(RULE_BLOCK); setEnforcement('safety_isolated'); },
       expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('activation_safety_isolated')),
       nextAction: 'the installed host-runtime ignores activation_control_states — select a published package version that passes this behavior probe',
-    },
-    {
-      name: 'S4 retired-contract RuleCode is skipped',
-      setup: () => activate(RULE_RETIRED),
-      expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('legacy_rule_contract_dependency')),
-      nextAction: 'the installed host-runtime executes retired-contract RuleCode — select a published package version that passes this behavior probe',
     },
     {
       name: 'S5 enforcement resumes after control release',
