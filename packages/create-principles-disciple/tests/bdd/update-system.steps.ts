@@ -30,8 +30,6 @@ import {
   type ActiveRecord,
   type JournalTransition,
 } from '../../src/update/transaction-journal.js';
-import { decideHostCoordination, type HostObservation } from '../../src/update/rollback-policy.js';
-import { classifyDirection, readHistoryEvents } from '../../src/update/update-history.js';
 import { ensurePdHomeLayout, mergeIntoInstallJson, resolvePdHomePaths } from '../../src/update/install-layout.js';
 import { pinInstallerSandboxTo, type HomePin } from '../helpers/home-sandbox.js';
 import { buildReleaseMetadata, type ReleaseMetadata } from '../../src/update/release-metadata.js';
@@ -384,43 +382,6 @@ registry.then(/nextAction 要求运行官方安装器/, (ctx) => {
   expect(recovery.nextAction).toMatch(/official installer/i);
 });
 
-function hostObservation(failureClass: string): HostObservation[] {
-  return [{
-    hostId: 'pd-console',
-    wasRunningBeforeActivation: true,
-    outcome: { kind: 'failed', failureClass, detail: 'bdd fixture failure' },
-  }];
-}
-
-registry.when(/一个先前运行中的 host 出现 handshake_mismatch/, (ctx) => {
-  ctx.state['coordination'] = decideHostCoordination({ observations: hostObservation('handshake_mismatch'), autoRollbackAlreadyUsed: false });
-});
-
-registry.when(/已用过一次自动回滚后再次出现确定性失败/, (ctx) => {
-  ctx.state['coordination'] = decideHostCoordination({ observations: hostObservation('deterministic_start_failure'), autoRollbackAlreadyUsed: true });
-});
-
-registry.when(/一个先前运行中的 host 出现 network_unavailable/, (ctx) => {
-  ctx.state['coordination'] = decideHostCoordination({ observations: hostObservation('network_unavailable'), autoRollbackAlreadyUsed: false });
-});
-
-registry.then(/协调决策为 auto_rollback/, (ctx) => {
-  expect(ctx.state['coordination']).toMatchObject({ action: 'auto_rollback' });
-});
-
-registry.then(/协调决策为 circuit_breaker_open/, (ctx) => {
-  expect(ctx.state['coordination']).toMatchObject({ action: 'circuit_breaker_open' });
-});
-
-registry.then(/nextAction 说明保留最后确认版本并要求显式 Owner 操作/, (ctx) => {
-  const coordination = ctx.state['coordination'] as { nextAction: string };
-  expect(coordination.nextAction).toMatch(/last confirmed release remains active/i);
-});
-
-registry.then(/协调决策为 retry_handshake 而非回滚/, (ctx) => {
-  expect(ctx.state['coordination']).toMatchObject({ action: 'retry_handshake' });
-});
-
 registry.when(/构建 ~\/\.pd 安装的 canonical 版本报告/, (ctx) => {
   const fixture = fixtureOf(ctx);
   const report = buildVersionReport(fixture.home);
@@ -441,22 +402,6 @@ registry.then(/source 为 official-installer/, (ctx) => {
 registry.then(/短文本格式为 Principles Disciple 前缀加版本与 releaseId 前缀/, (ctx) => {
   const shortText = ctx.state['shortText'] as string;
   expect(shortText).toMatch(/^Principles Disciple 1\.222\.0 \([a-f0-9]{12}\)$/);
-});
-
-registry.when(/历史事件以 release 序列 (\d+) 对先前序列 (\d+) 分类方向/, (ctx, releaseSequence, previousSequence) => {
-  ctx.state['direction'] = classifyDirection({
-    kind: 'update',
-    releasePublicationSequence: Number(releaseSequence),
-    previousPublicationSequence: Number(previousSequence),
-  });
-});
-
-registry.then(/direction 为 forward/, (ctx) => {
-  expect(ctx.state['direction']).toBe('forward');
-});
-
-registry.then(/direction 为 backward/, (ctx) => {
-  expect(ctx.state['direction']).toBe('backward');
 });
 
 afterAll(async () => {

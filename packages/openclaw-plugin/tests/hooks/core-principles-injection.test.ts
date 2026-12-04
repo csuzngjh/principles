@@ -137,14 +137,6 @@ vi.mock('../../src/hooks/message-sanitize.js', () => ({
   sanitizeForEvidence: vi.fn().mockReturnValue(''),
 }));
 
-vi.mock('../../src/core/runtime-prompt-activation-reader.js', () => ({
-  PromptActivationReader: vi.fn().mockImplementation(() => ({
-    readActivatedPrinciples: vi.fn().mockResolvedValue({
-      principles: [],
-      warnings: [],
-    }),
-  })),
-}));
 
 // ─── Registry-derived expectations (single source of truth, no hardcoded 6) ──
 

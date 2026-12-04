@@ -103,7 +103,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'principle-tree-ledger.ts',
     // evolution-logger.ts / evolution-engine.ts removed (PRI-737 legacy
     // evolution worker retirement; trace-id util moved to src/utils/trace-id.ts).
-    'runtime-prompt-activation-reader.ts',
+    // runtime-prompt-activation-reader.ts removed: PRI-1137 made the shared
+    // host-runtime candidate read the only production prompt authority.
     'pd-config-loader.ts',
     'config-health.ts',  // PRI-346: conversation access check extracted to avoid circular imports
     // PRI-467: Plugin I/O boundary — reads .principles/INTENT.md with TTL+mtime
