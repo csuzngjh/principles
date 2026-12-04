@@ -10,7 +10,7 @@ import {
   serializeBootstrapResponse,
 } from '../src/update/bootstrap-protocol.js';
 import { ensurePdHomeLayout, mergeIntoInstallJson, resolvePdHomePaths } from '../src/update/install-layout.js';
-import { pinHomeTo } from './helpers/home-sandbox.js';
+import { pinInstallerSandboxTo } from './helpers/home-sandbox.js';
 import { readTransactionJournal, writeActiveRecord } from '../src/update/transaction-journal.js';
 import { createShadowFixture, disposeShadowFixtures, trackTempDir } from './helpers/shadow-release-fixture.js';
 
@@ -156,7 +156,7 @@ describe('ReleaseManager shadow mode', () => {
     // transaction. An installed system carries that proof in its manifest
     // record + a materialized workspace identity; pin the OS home so a real
     // ~/.openclaw can never leak into the verdict.
-    const homePin = pinHomeTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
+    const homePin = pinInstallerSandboxTo(trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-home-'))));
     fs.writeFileSync(path.join(fixture.pdHome, 'config.yaml'), '# fixture PD workspace identity\n');
     mergeIntoInstallJson(path.join(fixture.pdHome, 'install.json'), {
       layoutVersion: 1,

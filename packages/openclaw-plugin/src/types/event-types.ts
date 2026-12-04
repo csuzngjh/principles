@@ -10,7 +10,6 @@ export type {
   GateBlockEventData,
   GateBypassEventData,
   EvolutionTaskEventData,
-  EmpathyRollbackEventData,
   HeartbeatDiagnosisEventData,
   DiagnosisTaskEventData,
   DiagnosticianReportEventData,
@@ -32,7 +31,6 @@ export type {
   // EvolutionStats-as-EventEvolutionStats re-export removed (PRI-770): the
   // Evolution Points stats type died with its subsystem; the live event-log
   // stats type is EventEvolutionStats from core's event types.
-  EmpathyEventStats,
   HookStats,
   DailyStats,
 } from '@principles/core/runtime';

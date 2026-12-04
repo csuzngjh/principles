@@ -24,7 +24,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isValidIntentContractV1 } from '../src/runtime/internalization/intent-contract.js';
-import { resolveRepoRoot } from './bdd/support/repo-root.js';
+import { resolveRepoRoot } from '../../../tests/bdd/support/repo-root.js';
 
 // ── Shape rule ─────────────────────────────────────────────────────────────
 

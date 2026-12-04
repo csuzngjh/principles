@@ -19,12 +19,6 @@ export interface CachedFile {
   loadedAt: number; // when we cached it
 }
 
-/** Per-workspace empathy session state. */
-export interface EmpathySessionState {
-  turnCounter: number;
-  keywordCache: { store: unknown; lang: string } | null;
-}
-
 /** API surface exposed to the prompt hook by the plugin runtime. */
 export interface PromptHookApi {
   pluginConfig?: Record<string, unknown>;
@@ -37,13 +31,7 @@ export interface PromptHookApi {
    * (fail-closed).
    */
   pluginEntry?: unknown;
-  config?: {
-    // Retired with the empathy engine (GFI-COMPLETE-REMOVAL-001); accepted so
-    // legacy settings still parse, but no behavior depends on it.
-    empathy_engine?: {
-      enabled?: boolean;
-    };
-  };
+  config?: Record<string, unknown>;
   runtime: OpenClawPluginApi['runtime'];
   logger: PluginLogger;
   /** Host-declared plugin artifact root (PRI-1110 identity cross-check only). */

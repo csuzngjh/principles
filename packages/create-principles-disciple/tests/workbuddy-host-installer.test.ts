@@ -1333,6 +1333,27 @@ describe('WorkBuddyHostInstaller.uninstall', () => {
     const result = await created.installer.uninstall({ language: 'en', force: true });
     expect(result.success).toBe(true);
   });
+
+  it('preserves the original async rejection ordering of uninstall', async () => {
+    const created = lab({
+      installerDeps: {
+        homeDir: () => {
+          throw new Error('home unavailable');
+        },
+      },
+    });
+    const order: string[] = [];
+    const outcome = created.installer.uninstall({ language: 'en', force: true });
+    void outcome.catch(() => {
+      order.push('rejection');
+    });
+    queueMicrotask(() => {
+      order.push('queued');
+    });
+    await expect(outcome).rejects.toThrow('home unavailable');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual(['rejection', 'queued']);
+  });
 });
 
 // ─── payload contract + wiring ───────────────────────────────────────────────

@@ -197,6 +197,11 @@ describe('install() — gateway restart failure rides the success result (PRI-72
       // reads/never overwrites: answer from the throwaway HOME, not `true`.
       if (s.endsWith('principles-disciple.json')) return realFs.existsSync(s);
       if (s.startsWith(payloadDir)) return realFs.existsSync(s);
+      // Windows scheduler detection probes a real registration file under the
+      // throwaway HOME. Answering `true` here makes the service-host bridge
+      // spawn the never-closing fake child and wait out its 120s budget; the
+      // file must therefore answer from the real fixture filesystem.
+      if (s.endsWith(path.join('.pd', 'service', 'scheduler-registration-win.xml'))) return realFs.existsSync(s);
       return true;
     });
     vi.mocked(fs.readFileSync).mockImplementation((value) => {

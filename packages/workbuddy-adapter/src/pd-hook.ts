@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -349,7 +349,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
   const autoDiagnostics: string[] = [];
   if (channelEventName === 'UserPromptSubmit' &&
       event.kind === 'before_prompt_build' &&
-      flags.workbuddy_live_keyword_pain?.enabled === true) {
+      flags.workbuddy_live_keyword_pain?.enabled !== false) {
     try {
       const raw = parsed as Record<string, unknown>;
       const prompt = event.context.promptContent;
@@ -468,6 +468,13 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       if (flags.workbuddy_conversation_ingestion?.enabled !== true) {
         return neutralWithDiagnostics(closeDiagnostics);
       }
+      recordIdleAuditTurnCompleted({
+        workspaceDir: resolution.workspaceDir,
+        hostKind: 'workbuddy',
+        sessionId: event.context.sessionId,
+        turnEndSource: 'stop_hook',
+        hasActiveRun: false,
+      });
       const ingestion = ingestWorkbuddyConversation({
         workspaceDir: resolution.workspaceDir,
         rawPayload: event.rawPayload,

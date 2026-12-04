@@ -27,8 +27,8 @@ describe('isAutomaticPainSubmissionAuthorized', () => {
     return dir;
   }
 
-  it('is BLOCKED when no config flag exists at all', () => {
-    expect(isAutomaticPainSubmissionAuthorized(makeWorkspace())).toBe(false);
+  it('is AUTHORIZED by registry default when config exists without explicit override (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6)', () => {
+    expect(isAutomaticPainSubmissionAuthorized(makeWorkspace())).toBe(true);
   });
 
   it('is BLOCKED when the flag is explicitly false', () => {
@@ -41,20 +41,26 @@ describe('isAutomaticPainSubmissionAuthorized', () => {
     expect(isAutomaticPainSubmissionAuthorized(dir)).toBe(true);
   });
 
-  it('is per-Workspace: enabling A does not authorize B', () => {
+  it('is per-Workspace: enabling A does not override explicit false on B', () => {
     const a = makeWorkspace({ [AUTO_PAIN_SUBMISSION_FLAG]: { category: 'quiet', enabled: true } });
-    const b = makeWorkspace();
+    const b = makeWorkspace({ [AUTO_PAIN_SUBMISSION_FLAG]: { category: 'quiet', enabled: false } });
     expect(isAutomaticPainSubmissionAuthorized(a)).toBe(true);
     expect(isAutomaticPainSubmissionAuthorized(b)).toBe(false);
   });
 
-  it('signal_collector=true alone is NOT an authorization', () => {
-    const dir = makeWorkspace({ signal_collector: { category: 'quiet', enabled: true } });
+  it('signal_collector=true does not override explicit automatic_pain_submission=false', () => {
+    const dir = makeWorkspace({
+      signal_collector: { category: 'quiet', enabled: true },
+      [AUTO_PAIN_SUBMISSION_FLAG]: { category: 'quiet', enabled: false },
+    });
     expect(isAutomaticPainSubmissionAuthorized(dir)).toBe(false);
   });
 
-  it('internalization_auto_consumer=true alone is NOT an authorization', () => {
-    const dir = makeWorkspace({ internalization_auto_consumer: { category: 'quiet', enabled: true } });
+  it('internalization_auto_consumer=true does not override explicit automatic_pain_submission=false', () => {
+    const dir = makeWorkspace({
+      internalization_auto_consumer: { category: 'quiet', enabled: true },
+      [AUTO_PAIN_SUBMISSION_FLAG]: { category: 'quiet', enabled: false },
+    });
     expect(isAutomaticPainSubmissionAuthorized(dir)).toBe(false);
   });
 

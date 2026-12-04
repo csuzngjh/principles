@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -562,6 +562,15 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         turnId: event.context.turnId,
       };
       if (hasAdaptiveAppendTurn(backgroundKey)) finalizeBackgroundTurn(backgroundKey);
+    }
+    if (ingestionEnabled) {
+      recordIdleAuditTurnCompleted({
+        workspaceDir: resolution.workspaceDir,
+        hostKind: 'codex',
+        sessionId: event.context.sessionId,
+        turnEndSource: 'stop_hook',
+        hasActiveRun: false,
+      });
     }
     return { stdout: {}, exitCode: 0, stderr };
   }

@@ -250,7 +250,7 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     let calls = 0;
     const low = async (): Promise<LlmClassificationResult | null> => {
       calls += 1;
-      return classification({ confidence: 0.5 });
+      return classification({ confidence: 0.4 });
     };
     let last: Awaited<ReturnType<typeof runStage2CorrectionCycle>> | null = null;
     for (let i = 0; i < 5; i += 1) {
@@ -283,7 +283,7 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
   it('P1-1: low confidence then high-confidence CORRECTION admits on the second cycle', async () => {
     admit(1);
     let calls = 0;
-    const verdicts = [classification({ confidence: 0.5 }), classification()];
+    const verdicts = [classification({ confidence: 0.4 }), classification()];
     const alternating = async (): Promise<LlmClassificationResult | null> => {
       const verdict = verdicts[Math.min(calls, verdicts.length - 1)] ?? classification();
       calls += 1;
@@ -301,7 +301,7 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     admit(1);
     let calls = 0;
     const verdicts = [
-      classification({ confidence: 0.5 }),
+      classification({ confidence: 0.4 }),
       classification({ is_feedback: false, type: 'none', confidence: 0.9 }),
     ];
     const alternating = async (): Promise<LlmClassificationResult | null> => {
@@ -394,7 +394,7 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
       workspaceDir,
       logicalObservationKey: 'codex|rollout-s2|turn-1|user',
       claimToken,
-      llmResult: classification({ confidence: 0.5 }),
+      llmResult: classification({ confidence: 0.4 }),
       now: NOW,
     });
     const released = releasePendingCorrectionClaim({

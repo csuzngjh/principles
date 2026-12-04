@@ -158,6 +158,15 @@ export async function batchConfirmPendingSignals(
                 recordFailedAttempt(item.id, result.detail);
                 continue;
             }
+            if (result.disposition === 'inbox_candidate') {
+                if (result.terminalCommitted !== true) {
+                    trajectory.markSignalConfirmationInboxCandidate(item.id);
+                }
+                resolved++;
+                SystemLogger.log(wctx.workspaceDir, 'SIGNAL_CONFIRMATION_INBOX_CANDIDATE',
+                    `${item.id} -> inbox_candidate (${result.detail.slice(0, 80)})`);
+                continue;
+            }
             // Review round 4: when the host committed the terminal state
             // inside its own pending-guarded transaction (queue-row id was
             // passed), this duplicate write would be a guaranteed no-op that

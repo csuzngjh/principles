@@ -50,6 +50,8 @@ import {
   reconcileGovernanceContinuation,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
+  runIdleTurnAuditCycle,
+  createIdleTurnAuditorForWorkspace,
   createSignalClassifierForWorkspace,
   resolveWorkspacePipelineHostDeps,
   saveHostToolDeclaration,
@@ -59,6 +61,8 @@ import {
   type ReconcileGovernanceContinuationResult,
   type SignalLlmClassifier,
   type Stage2CorrectionCycleReport,
+  type RunIdleTurnAuditCycleReport,
+  type IdleTurnAuditor,
 } from '@principles/host-runtime';
 import { WORKBUDDY_TOOL_SEMANTICS, WORKBUDDY_TOOL_SEMANTIC_MAPPINGS } from '../tool-semantics.js';
 import { catchUpWorkbuddyIngestion, type WorkbuddyCatchUpResult } from '../ingestion/catch-up.js';
@@ -83,6 +87,7 @@ export interface WorkbuddyWorkerCycleStepReport {
   readonly targetEvidenceReconcile?: TargetEvidenceReconcileReport;
   /** Phase B Stage-2 review step (always last, ≤2 candidates / ≤60s aggregate). */
   readonly stage2?: Stage2CorrectionCycleReport;
+  readonly idleAudit?: RunIdleTurnAuditCycleReport;
 }
 
 export interface WorkbuddyWorkerCycleResult {
@@ -109,6 +114,8 @@ export interface WorkbuddyWorkerCycleOptions {
   /** Stage-2 classifier injection (tests); undefined = resolve from config. */
   readonly stage2Classifier?: SignalLlmClassifier | null;
   readonly stage2AggregateBudgetMs?: number;
+  /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
+  readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
 
 // Lease/consumer owner label written by the Service-Host-spawned worker.
@@ -542,6 +549,25 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     onEvent: emitEvent,
   });
 
+  // R5: one bounded idle-turn audit per worker cycle, after every
+  // higher-priority diagnosis/internalization step. Auditor unavailability is
+  // observable but does not degrade the whole worker cycle.
+  const idleResolution = options.idleTurnAuditor === undefined
+    ? createIdleTurnAuditorForWorkspace(workspaceDir, {
+        log: (event, detail) => emitEvent(event, detail),
+      })
+    : null;
+  const idleAuditor = options.idleTurnAuditor !== undefined
+    ? options.idleTurnAuditor
+    : (idleResolution?.ok === true ? idleResolution.auditor : null);
+  if (idleResolution !== null && !idleResolution.ok) {
+    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ reason: idleResolution.reason, readiness: idleResolution.readiness }));
+  }
+  const idleAudit = await runIdleTurnAuditCycle({
+    workspaceDir,
+    auditor: idleAuditor,
+  });
+
   const degradedReason: string | undefined
     = !reconcile.ok ? `reconcile:${reconcile.reason ?? 'failed'}`
     : catchUp.status === 'degraded' ? `catch_up:${catchUp.reason ?? 'degraded'}`
@@ -564,6 +590,6 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
     ...(degradedReason !== undefined ? { reason: degradedReason, nextAction: 'Inspect the governance workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
-    report: { catchUp, reconcile, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2 },
+    report: { catchUp, reconcile, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
   };
 }

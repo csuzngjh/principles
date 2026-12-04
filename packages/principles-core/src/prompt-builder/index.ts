@@ -8,14 +8,12 @@
  *        PRI-75 Prompt Injection SDK Migration Phase 2 (principle selection)
  *        PRI-75 Prompt Injection SDK Migration Phase 3 (routing guidance)
  *        PRI-74 Routing Guidance Migration (follow-up to PRI-75 Phase 3)
- *        PRI-81 Empathy Keyword Matching Migration (Phase A)
  *        PRI-81 Focus Compression Migration (Phase B)
  */
 
 // Types
 export type { SizeGuardOptions, TruncateResult } from './types.js';
 export type { RoutingInput, RoutingClassification } from './routing-guidance.js';
-export type { EmpathyKeywordStore, EmpathyKeywordEntry, EmpathyKeywordStats, EmpathyMatchResult, EmpathyKeywordUpdate, EmpathyOptimizationResult, SeedKeywordEntry, EmpathyKeywordConfig } from './empathy-types.js';
 export type { CoreLogger, ModelConfigObject } from './model-config.js';
 
 // Functions
@@ -27,9 +25,6 @@ export { truncateInjectionToBudget } from './size-guard.js';
 export { containsKeyword, computeCombinedText, classifyTaskKind, buildReason, buildBlockers, READER_KEYWORDS, EDITOR_KEYWORDS, HIGH_ENTROPY_KEYWORDS } from './routing-guidance.js';
 export { isValidModelFormat, resolveModelFromConfig } from './model-config.js';
 
-// PRI-81 Phase A: Empathy keyword matching
-export { matchEmpathyKeywords, createDefaultKeywordStore, applyKeywordUpdates, shouldTriggerOptimization, getKeywordStoreSummary } from './empathy-keyword-matching.js';
-export { EMPATHY_SEED_KEYWORDS, DEFAULT_EMPATHY_KEYWORD_CONFIG, scoreToSeverity, severityToPenalty, normalizeSeverity } from './empathy-types.js';
 
 // Principle Context (SPEC v1.1 §8.3): only the display helpers used by the
 // surviving status/history/rollback commands remain on the focus source file.

@@ -1,0 +1,144 @@
+# PD Architecture Simplification & Legacy Code Retirement
+
+2026-12-03 · 基线 `d0d5fc27144c1ba9b2934771e9145d0ae60afbb1` · Dot Cloud Computer
+
+## Owner Review Card
+
+1. **问题：** 五个私有生产源码模块没有活动入口，但仍进入源码树、开发编译或独立专测；BDD 基础设施有多份同源实现，测试包还会跨进 Core 或 CLI 的私有测试目录。
+2. **改前：** OpenClaw 存在一份无调用者的 enforcement marker writer；旧 Phase 3 输入分类、会话键解析和旧 Console read-model 辅助代码只剩定义或孤立测试。BDD parser、Vitest 注册和通用 repo-root 定位分别有 4、3、3 份实现。
+3. **改后：** 移除这五个实现及四套只测试孤立实现的专测；通用 BDD 三项各一份，使用者统一依赖仓库级 test-only 支撑。Companion 的独立受限路径策略和 Console 的 Playwright runner 保留。
+4. **复用：** Host Runtime 仍独占活动的 durable enforcement writer；Console 仍通过原路由及 read model 读证据；BDD 沿用原 Core 实现和现有 Cucumber/Vitest 依赖。
+5. **复杂度：** 不增加事实源、持久化状态、服务、公开接口、运行时开关、package 依赖、宿主行为或网络能力。
+6. **范围：** 只删有运行入口反证的实现，不借清理改写行为原则、安装器、授权检查或宿主路由。
+7. **验收：** 以文末区分的离线、浏览器和未执行证据为准，不能把这次验收解读为真实宿主或全量测试全部通过。
+8. **回滚：** 以逆序 revert 报告提交、BDD 收敛提交、源码清理提交。无 DB 迁移、配置回填或生产状态需要恢复。
+9. **后续：** 优先验证真正的运行时循环与 installer payload 依赖；不按相似代码行数合并不同宿主契约。
+
+## 1. 基线与历史清理
+
+在 Dot 云端 Linux 使用 Bash、Git 2.56.1 和 Node 24.22.3；单独克隆公开仓库，从远程 main 开独立 worktree 和有写租约的分支。依赖由该工作树自己的 `npm ci` 安装，不共享 `node_modules`；基线、候选均完成了根 build。没有使用用户电脑、Codex 任务或 ChatGPT Work。
+
+[历史 PR #1360](https://github.com/csuzngjh/principles/pull/1360) 已于 2026-08-20 合并（`ccceca96e5bf`）。当次检查 `git ls-remote` 无 `refs/heads/chore/legacy-retirement`；本轮未复用。旧 2026-09 审计中的 RuntimeSelector、常驻 workspace guidance migration、旧 evolution worker、OpenClaw workflow-funnel 副本也不可按旧报告原样重做；当前源码和架构守卫已记录相应退役。最新基线自身刚合入 [#2877](https://github.com/csuzngjh/principles/pull/2877) 的 V1 empathy 路径清理。本轮无二次删除或重建。
+
+## 2. 架构与依赖图
+
+箭头指向依赖方所消费的 package。表由 13 份 workspace manifest 生成，包含 dev/optional/peer 边；旁注来自 import、打包入口和运行注册核对。
+
+| Package | Workspace 依赖 | 架构职责及非显式生产边 |
+|---|---|---|
+| `principles-core` | 无 | 价值对齐、原则生命周期、行为证据、RuleCode、核心存储/契约；不是 Skills 商品层 |
+| `install-layout` | 无 | PD Home、安装布局、绑定和执行过渡契约 |
+| `host-runtime` | core、install-layout | 跨宿主 hook 分派、RuleHost、证据摄取、activation、共享 pipeline/worker 协作 |
+| `openclaw-plugin` | dev: core、host-runtime、install-layout | production esbuild 将共享依赖打入宿主插件；OpenClaw manifest 指向 `dist/bundle.js`，显式注册 hooks/commands |
+| `codex-adapter` | core、host-runtime、install-layout | Codex envelope/CLI hook/worker；`plugins/principles-disciple` manifest、hooks JSON、launcher/Skills payload |
+| `workbuddy-adapter` | core、host-runtime、install-layout | WorkBuddy envelope/CLI hook/worker；自身 plug-in manifest、hooks JSON、launcher/Skills payload |
+| `pd-mcp-server` | core、host-runtime；dev: install-layout | MCP STDIO/transport、结构化工具、admission 和现有 binding |
+| `pd-cli` | core、host-runtime、install-layout、两 adapter、OpenClaw plugin | 公开命令注册在 `src/program.ts`；Service Host 调度/worker 选择/进程边界 |
+| `create-principles-disciple` | install-layout | installer/update authority、宿主专属 install/uninstall、打包交付。Core Host 类型引用编译擦除；release 产物仍包含多个 workspace 组件 |
+| `pd-console` | core、host-runtime、install-layout、installer、OpenClaw plugin | HTTP 路由/Read models/UI、Owner 决策、Examiner；动态加载经校验的 study 文件与执行模块 |
+| `pd-companion` | install-layout | Electron/系统托盘、启动/观察服务状态 |
+| `pd-skills` | 无 | canonical Skills 及生成/交付检查；渲染到各宿主 payload 的边不在 npm 图中 |
+| `website` | dev: core | 公开站点、构建和遥测契约；不是生产 PD 主链 |
+
+**前后差别：** 13 个 package 的 manifest 与锁文件字节不变，四类依赖边均无环；工作区 symlink 全部落在候选 checkout。生产 `src` TypeScript/JavaScript 列举由 1,139 到 1,134；相对字面引用边由 3,456 到 3,455；OpenClaw → host-runtime 源码 import 由 34 到 33，移除的是不可达模块的引用。测试依赖由“进入另一个产品 package 的测试实现”转为“依赖仓库级 test-only 实现”。这并不是一个 npm 依赖删减 PR。
+
+源模块扫描用 TypeScript `preProcessFile` 枚举 git-tracked `packages/**/src`，排除专测，解析已知相对 specifier 后用 Tarjan 求强连通分量。13 个源码强连通分量前后不变，最大分量 31 个模块。此数包含类型引用，不是 13 个已证实的运行时故障。例如 Console feedback 的一条反向边是 `import type`；而 install-layout 的 background transition→index→re-export，以及 Host Runtime 的 activation read↔revalidate 有值引用，值得做窄范围初始化/打包验证。Core 最大分量涉及 activation、store 和证据类型，先拆分运行时/类型边再定方向，不把其作为本轮重写目标。另列举 7 个非字面加载候选，核对了 installer/uninstaller 的执行器和 Codex wrapper、Console Examiner 的 fixture/ledger/gate 加载；Core normalizer 的扫描命中不是新注册入口。manifest 级 DAG 不用于替代源码图、打包图或宿主运行图。
+
+### 真实装载链路
+
+- **OpenClaw：** `openclaw.plugin.json`、package 的 `setupEntry/extensions` 与 `esbuild.config.js` 对齐；`src/index.ts` 注册 `before_tool_call`，`src/host-runtime/openclaw-host-runtime.ts` 适配后 dispatch shared runtime；活动 marker 在 `host-runtime/src/production-rulehost-gate.ts` 写入，由 CLI health 和 Console 读取。
+- **Codex / WorkBuddy：** 分别由宿主清单、`hooks/hooks.json`、`.mcp.json` 和安装解析绑定调用既有入口；查看 standalone bundle、launcher、worker 和 Installer 的 payload 清单，而不是假设 package import 覆盖宿主可达性。内容协议虽有相同工具名，但授权/事件身份取值不相同。
+- **MCP / Skills：** host launcher 副本是自足的交付入口；MCP 工具、binding、legacy/Modern MCP 兼容和 canonical Skills 渲染未改变。默认不能把独立 payload 换成指向仓库相对路径的共享 import。
+- **安装/发布：** `packages/create-principles-disciple/scripts/bundle-plugin.mjs` 及各 package `files`、`exports`、`prepack` 与发布工作流决定实际交付范围。OpenClaw 的 npm 入口/专用 satellites 不包含已删路径；Console 是 private package，删除文件均无导出或路由注册。保留 release intent，以 plugin/installer patch 声明将来进入正常发布链，本轮不发布。
+- **保护：** Examiner Preregistration、Ledger/Freeze、Report/Scorer、`RUNTIME_LOADED`、锁内 Preflight 和 RuleCode 证据逻辑没有源码变更。Workspace containment、ownership marker、授权、Installer/Service Host/Worker 未改行为或读写路径。
+
+## 3. 候选分类与证据
+
+| 类 | 模块 | 旧职责 / 引用、运行面与处置 |
+|---|---|---|
+| A | `openclaw-plugin/src/core/degraded-enforcement-marker.ts` | 旧 marker writer；`recordDegradedEnforcement` 与 `markerPathFor` 在插件内只命中定义，文件路径另外只在两份库存守卫。注册 hook 走 shared host gate，活动 writer/reader 和 marker 格式保持；保留并跑 shared marker/gate 及 OpenClaw parity 专测。 |
+| A | `openclaw-plugin/src/service/phase3-input-filter.ts` | 旧 evolution Phase 3 分类；唯一 importer 为 `tests/service/phase3-input-filter.test.ts`，无 manifest、已注册 service 或 bundle 入口。仅删旧分类和针对它的专测，不删 active auto-consumer 或实验资产。 |
+| A | `openclaw-plugin/src/utils/session-key.ts` | 旧的 agent ID 字符串解析；只由 `tests/utils/session-key.test.ts` 调用；当前宿主身份与 session resolution 不走此文件。保留 host context/身份生产路径。 |
+| A | `pd-console/src/server/utils/diagnostic-parser.ts` | 旧诊断展示兼容解析与缺省填充；五个导出仅在本文件及 `tests/utils/diagnostic-parser.test.ts`。当前诊断与证据通过显式路由及对应 model，未替换其 validator。 |
+| A | `pd-console/src/ui/pages/pain/PainEvidenceValidators.ts` | 从旧 principles list 推导行为证据的前端旁路；仅 `tests/ui/pain-evidence-validators.test.ts` importing，路由加载的是 `PainPage.tsx` 并消费已脱敏 EvidenceChain read model。删旧推导不删 Pain UI/API 或 guard。 |
+| B | 各包 `tests/bdd/support` 同源实现 | 迁移三份已有实现至 `tests/bdd/support/`，删除 7 份通用副本。调整 Vitest/Playwright 和多个跨包测试 import，保留任何 `.feature`、步骤逻辑、断言、skip 规则与 Companion repo-root 严格规则。Console E2E 的独立 path filter 加上共享支撑路径。 |
+| C | Public CLI `runtime flow show` / Core `WorkflowFunnelLoader` | workflow policy 生产面已统一为 `.pd/config.yaml`，但显式旧文件 inspection 命令与 Core 出口仍在；保留。 |
+| C | 三份 `mcp/launcher.cjs`；三宿主 Pain receipt handlers | launcher 文件内容一样，但各宿主独立安装/发现；receipt 文本/namespace 及身份来源不同，不抽象为同一授权通道。 |
+| C | RuleCode legacy compatibility scanner；ownership；prereg/freeze/scorer；installer/service host | 低频不等于废弃。持久化升级、失效模式、运行版本和 Owner 权限仍实际消费这些接口。 |
+| D | `pd-console/src/server/utils/update-links.ts` | 现仅发现专测，但维护者需要追溯阶段化更新 authority、外部调用和 pack/release 布局，并先把版本兼容回归迁到活动替代入口；本轮不删。 |
+| D | 内部循环、CLI/Console bounded Intent 重复、广泛 barrel 公开面、实验 runners | 值/类型耦合、文件边界或兼容面需要专项证明；不因重复、体量或低引用直接处理。 |
+
+出处复查命令：在基线执行 `git grep -nE 'phase3-input-filter|PainEvidenceValidators|diagnostic-parser|session-key\.ts|degraded-enforcement-marker' -- ':!*.md' ':!docs/**' ':!package-lock.json'`，再以各模块所有导出符号搜索全树（例如 `evaluatePhase3Inputs|extractAgentIdFromSessionKey|derivePainEvidenceFromPrinciplesList|recordDegradedEnforcement`）；需要区分同名的 shared marker。对候选子路径再检查 `packages/*/package.json`、插件 manifest、`scripts/`、`.github/`、`plugins/`、esbuild entry map 及带计算式的 import 入口。SCC 只用作风险排序，不用作删除证明。逆向复核：没有删除生产路径上的 caller、公开 export、注册项、现场配置或 workspace 数据；库存守卫仍比较实际与预期清单，不以扩大豁免使测试过绿。
+
+## 4. 验证报告
+
+| 验证 | 基线 / 候选 | 关键行为 |
+|---|---|---|
+| 根 `npm run build` | 通过 / 通过 | 11 个按根脚本顺序构建的 runtime/payload workspace；从独立安装生成，不以他处 dist 作为测试输入 |
+| package lint | 候选 13/13；有既有警告，无错误 | `node scripts/lint-by-package.mjs`；改动文件还经过提交时 lint |
+| 类型检查 | 候选 7/7 | Core、Install Layout、CLI、Console、OpenClaw、Companion、PD-Lab；宿主 adapter/MCP 的 TS 编译由根 build 覆盖 |
+| 受控离线回归 | 各 848 通过 / 各 1 个现有 skip | 12 个 package 和 Examiner Lab 的显式文件 allowlist；脚本使用空白测试 HOME，未带 provider credentials；不是全量通过 |
+| Chromium E2E | 各 10/10 | 真实浏览器 + 本地 Console + 夹具 SQLite：原则列表、Gold 门禁、配置错误恢复、冻结、Preflight、离线运行、Report、历史资产只读、真实调用拒绝、RuleCode break-glass |
+| 发布产物与 guards | 候选 PASS | OpenClaw 生产 bundle / satellites purity，workspace 和 release artifact hygiene，installer lock specs、runtime writers、naming、tool semantics 与 release intent |
+| Workspace 图与装载 | 前后同一 manifest 图；候选 13 个本地解析通过 | 无循环 package 依赖、无 manifest / lockfile 变更、无生产工作区读取；CI Impact 触发受影响主套件，Console E2E 另有共享目录触发项 |
+
+同一选择在两份 checkout 独立执行；每个包用 `vitest run --maxWorkers=1` 调用下表路径（相对各自包），Lab 从 `scripts/` 执行。未把被删四份专测计入可比较总数。
+
+| 检查组 | 两边各自通过 | 测试选择 |
+|---|---:|---|
+| Core | 335 | `tests/bdd/__tests__`；`src/runtime/__tests__/architecture-regression.test.ts`；涵盖双语 parser、步骤、repo-root、真实架构清单 |
+| Host Runtime | 36 | `tests/degraded-enforcement-marker.test.ts`、`tests/production-rulehost-gate-marker.test.ts`、`tests/semantics/rulehost-differential.test.ts`；活动 marker 读写、治理状态退化和冻结语义 |
+| OpenClaw | 25 | `tests/core-anti-growth.test.ts`、`tests/host-runtime-registration.test.ts`、`tests/hooks/gate-legacy-contract-compatibility.test.ts`、`tests/bdd/openclaw-shared-host-runtime-parity.steps.test.ts` |
+| Codex adapter | 18 | `tests/pd-hook.production.test.ts`；调用编译后的 PD hook，不启动 Codex 代理 |
+| WorkBuddy adapter | 5 | `tests/tool-semantics.test.ts`；工具路由/语义，未运行外部模型 learning 流程 |
+| CLI | 62 | `tests/bdd`、`tests/services/service-host/worker-env.test.ts`、`tests/services/service-host/service-run-lock.test.ts`；命令外部契约、环境与锁 |
+| Console | 26 + 1 skip | `tests/bdd/examiner-journey.steps.test.ts`、`tests/bdd/rulecode-owner-live-decision.steps.test.ts`、`tests/server/routes/examiner-path-boundary.test.ts` |
+| MCP | 56 | `src/__tests__/mcp-binding-contract-parity.test.ts`；绑定和传输约束 |
+| Installer | 82 | `tests/release-target-matrix.test.ts`、`tests/host-workspace-ownership.test.ts`、`tests/cross-host-skill-parity.test.ts` |
+| Companion | 31 | `tests/bdd`；启动结果、退化、通知、监督/版本语义 |
+| Install Layout / Skills | 74 / 12 | `tests/mcp-binding-contract.test.ts`；`tests/render.test.ts`、`tests/host-config.test.ts` |
+| Examiner Lab | 86 | `__tests__/principle-learning-lab-examiner-v09.test.ts`；Preregistration/Freeze、离线注入证据、包含资格判定、Report V2、ITT 和 fidelity |
+
+Chromium 入口：在 Console package 执行 `playwright test --workers=1 --retries=0 e2e/examiner-journey.spec.ts e2e/rulecode-owner-live-decision.spec.ts`。云沙箱禁止 tsx CLI 的 Unix IPC；只在测试进程环境将 runner 的 `npx tsx` 调用等价切到 `node --import tsx`，使用相同 seed、server、spec 与 loopback，不改仓库，不绕过任何外发限制。下载 Playwright 期望版本的 Chromium headless shell / FFmpeg 后，两边均通过。Console 全套发现 115 项，10 项真实执行，其余不宣称通过。
+
+**未通过或未执行：**
+
+- `npm run verify:merge` 到达网站相关步骤后失败：当前工作树媒体仍是 LFS 指针，且缺少 `pwsh`；在未改 main 上按同样的三个网站契约复跑得到同类失败。网站不在本轮源码变更范围；根 build、lint、类型检查等独立执行。不得宣称 merge gate 全绿。
+- 未筛选的测试矩阵已停止：自动审查识别到有测试可能向外部生成式 AI API 发送测试输入，当前授权不覆盖此类调用。不重试这条外部模型路径，也没有可验证的全量结果。真实宿主进程、真实模型、生产安装与在线更新未执行；本地 hook、规则评估、ownership 和打包契约测试不能替代它们。
+- 云环境 Node 24 与 GitHub 主门禁使用的 Node 22 不相同。实际 CI 状态保留为独立信号；未以测试子集替代仓库分支保护。
+
+## 5. Follow-ups / 回滚边界
+
+1. 优先验证真正需要打破的值循环：install-layout 回引 barrel、Host Runtime activation 的读取/复验边。用冷启动、直接子路径导入、打包后的真实 consumer 验证，再决定是否拆分；大型 Core SCC 先剥除 type-only 边。
+2. 对 Console 旧 update-links 追溯 installer authority 与旧部署快照，把 PRI-711 的 staged-link 回归迁到实际入口后再退役。CLI 和 Console 的 Intent bounded reader 可另查共享边界，但不要同步改两端错误表现或授权。
+3. 保持宿主 payload 独立和 host-specific envelope 检查独立；只在能证明打包自足的前提下考虑源文件生成收敛。
+4. 以 git revert 回滚，不操作安装、托管分支或工作区数据。不自动合并；发布仅走既有 Changesets 流程。
+
+## 6. Follow-up: disconnected Console UI components
+
+Baseline: `60d145f32` (includes #2883). The Console has no production imports or by-path registration for the following files under `packages/pd-console/src/ui/components`:
+
+| Files | Decision and verification |
+|---|---|
+| `language-switcher.tsx`, `theme-toggle.tsx` | Retire the old standalone controls. The live controls in `layout/app-sidebar.tsx` remain unchanged; Chromium verified language and theme switching and persistence after reload. |
+| `ui/charts.tsx` | Retire the old chart components and `tests/components/charts.test.ts`, which only imports the orphan `computeValueBuckets` helper. Existing charts, data models, and routes are unchanged. |
+| `ui/input.tsx`, `ui/markdown.tsx`, `ui/progress-bar.tsx`, `ui/select.tsx`, `ui/separator.tsx`, `ui/tooltip.tsx` | Retire the unused wrappers and renderers. Do not remove shared dependencies or equivalent live controls. The existing Markdown/progress tests are not deleted: they do not import these wrappers. |
+
+The two independent production builds emitted 3,663 and 3,645 regular files across the root build's 11 workspaces. Only the nine disconnected compiled modules and their declarations disappeared, and only `pd-console/dist/web/assets/app.css` differed among surviving files. All 3,644 other shared files, including the browser JS and Console server artifacts, were byte-identical. Tailwind scans source files independently of the JS import graph: the generated CSS dropped 67 selector/context combinations. An isolated Chromium check tested eight Console routes in English/dark and Chinese/light, finding no matching removed class in the rendered DOM. This is targeted evidence, not an exhaustive visual claim. Chromium Examiner and RuleCode suites passed 10/10 on both trees, including Freeze, Preflight, offline report, live-execution refusal and Owner break-glass. The changeset targets the installer that distributes the private Console.
+
+No public exports, dependency edges, runtime registrations, configuration, migrations, authorization, or persisted data changed. Retain the Codex background selector and Console successor (spawned by path); leave legacy update and OpenClaw modules for separate verification. Revert the cleanup commit if needed; no data recovery step is required.
+
+## 7. Follow-up: disconnected OpenClaw internals
+
+Baseline: `64e8cc5b6` (includes #2885). This slice removes two private modules with no production consumers, preserving the actual Pain hook/command and all active retry policies.
+
+| Item | Decision and verification |
+|---|---|
+| `packages/openclaw-plugin/src/core/pain.ts` | Retire the orphan keyword-based `trackPrincipleValue` implementation. No caller or export-map entry. Both the registered Pain hook and command still call `createPluginPainToPrincipleService` in `core/pain-service.ts`. Both inventory guards still reject unclassified files; only their exact legacy entry and its count are adjusted. |
+| `packages/openclaw-plugin/src/utils/retry.ts` | Retire the legacy timing, retry and adaptive-timeout helper. The only importing consumers were three colocated-in-package unit suites; retire those suites with it. No active retry call site is changed. |
+| Console `update-links.ts`, `cli-smoke.ts` | Keep. The historical Console caller was replaced when the old updater was retired (`4bb835813`), and the current Console uses the bootstrap executor. The old tests still encode PRI-711 invariants. Prove candidate-manifest linking and CLI startup with the current executor on an isolated N−1 → N fixture before retiring that coverage. |
+| `runtime-prompt-activation-reader.ts` | Keep. No cleanup of the Prompt receipt/evidence path or its integration assertions in this slice. Trace that path end to end before migrating or retiring its dedicated tests. |
+
+No references by path were found for the two deleted modules in hook registration, plugin manifests, build inputs, npm exports or installer scripts. Independent workspace builds passed before and after. The common 316 core architecture tests and 35 OpenClaw tests passed on each tree in an isolated HOME: inventory and public API, Pain entry and factory, hook registration, shared runtime parity, and RuleHost/legacy compatibility. These are targeted suites, not all workspace tests.
+
+Clean OpenClaw production build, declaration emission, satellite and package guards passed on both trees. The two npm tarballs had 243 and 241 regular files: all 241 retained files were byte-identical, including every runtime JavaScript entry, the manifest, worker, satellites and Skills. Only the two unexported `.d.ts` files disappeared. In a separate consumer fixture, the tarballs were extracted, connected only to their declared runtime dependencies from the lockfile install, and imported through the manifest and every public export; neither required a separately installed host-runtime and the two deep paths remained unexported. A separate registry-backed clean consumer install was blocked by DNS/cache availability; no real OpenClaw Gateway or production upgrade was started. GitHub CI remains separate. Revert the cleanup commit to restore the exact files and inventory; no migration or state repair.

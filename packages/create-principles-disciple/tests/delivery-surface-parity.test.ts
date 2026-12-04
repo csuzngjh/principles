@@ -32,7 +32,15 @@ describe('delivery-surface parity for @principles/* runtime dependencies (PRI-56
   };
 
   const bundleScript = read(path.join(INSTALLER_PKG_ROOT, 'scripts', 'bundle-plugin.mjs'));
-  const installerSource = read(path.join(INSTALLER_PKG_ROOT, 'src', 'installer.ts'));
+  const installerSrcRoot = path.join(INSTALLER_PKG_ROOT, 'src');
+  const installerModuleDir = path.join(installerSrcRoot, 'installer');
+  const installerSource = [
+    read(path.join(installerSrcRoot, 'installer.ts')),
+    ...fs.readdirSync(installerModuleDir)
+      .filter((name) => name.endsWith('.ts'))
+      .sort()
+      .map((name) => read(path.join(installerModuleDir, name))),
+  ].join('\n');
 
   // Package directories whose dist/ the installer delivers. Must mirror
   // bundle-plugin.mjs's DEST constants (PLUGIN/PD_CLI/CONSOLE/CORE/

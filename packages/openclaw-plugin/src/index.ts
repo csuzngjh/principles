@@ -32,7 +32,8 @@ export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guar
 import { getCommandDescription } from './i18n/commands.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
-import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
+} from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from './hooks/pain.js';
@@ -46,7 +47,6 @@ import { handleBootstrapTools, handleResearchTools } from './commands/capabiliti
 import { handlePainCommand, handlePainReportCommand } from './commands/pain.js';
 import { handleContextCommand } from './commands/context.js';
 import { handleFocusCommand } from './commands/focus.js';
-import { handleRollbackCommand } from './commands/rollback.js';
 import { handlePromoteImplCommand } from './commands/promote-impl.js';
 import { handleDisableImplCommand } from './commands/disable-impl.js';
 import { handleArchiveImplCommand } from './commands/archive-impl.js';
@@ -812,6 +812,26 @@ const plugin = {
       { timeoutMs: 10_000 },
     );
 
+    // ── Hook: agent_end (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R5 / W6) ──
+    // Upstream native agent turn completion hook for idle-turn audit timing
+    // (never relies solely on llm_output, which fires per model attempt).
+    hookRegistrations.register(
+      'hook:agent_end',
+      'agent_end',
+      guardHook('hook:agent_end', api.logger, (_event: unknown, ctx: PluginHookAgentContext): void => {
+        const wsResult = resolveHookWorkspaceDir(ctx, api, 'agent_end');
+        if (!wsResult.ok || !ctx.sessionId) return;
+        recordIdleAuditTurnCompleted({
+          workspaceDir: wsResult.workspaceDir,
+          hostKind: 'openclaw',
+          sessionId: ctx.sessionId,
+          turnEndSource: 'agent_end',
+          hasActiveRun: false,
+        });
+      }),
+      { timeoutMs: 5_000 },
+    );
+
     // ── Hook: llm_input presence observation (PRI-1150, PD-self Path A) ──
     // Fact-only post-assembly observation on the official llm_input hook.
     // Never blocks the caller; body text stays in memory; the emitted event
@@ -997,7 +1017,6 @@ const plugin = {
 ## ↩️ 回滚操作
 | 命令 | 用途 |
 |------|------|
-| \`/pd-rollback\` | 回滚情绪事件惩罚 <event-id>\\|last |
 | \`/pd-principle-rollback\` | 回滚原则并加入黑名单 <principle-id> [reason] |
 
 ## 📦 数据与导出
@@ -1049,7 +1068,6 @@ const plugin = {
 ## ↩️ Rollback
 | Command | Purpose |
 |---------|---------|
-| \`/pd-rollback\` | Rollback empathy event penalty <event-id>\\|last |
 | \`/pd-principle-rollback\` | Rollback principle and blacklist pattern <principle-id> [reason] |
 
 ## 📦 Data & Export
@@ -1161,21 +1179,6 @@ const plugin = {
       }
     });
 
-    api.registerCommand({
-      name: "pd-rollback",
-      description: getCommandDescription('pd-rollback', language),
-      acceptsArgs: true,
-      handler: (ctx) => {
-        try {
-          const workspaceDir = resolveCommandWorkspaceDir(api, ctx);
-          if (ctx.config) ctx.config.workspaceDir = workspaceDir;
-          return handleRollbackCommand(ctx);
-        } catch (err) {
-          api.logger.error(`[PD] Command /pd-rollback failed: ${String(err)}`);
-          return { text: language === 'zh' ? "命令执行失败，请检查日志。" : "Command failed. Check logs." };
-        }
-      }
-    });
 
     // ── Tools ──
     api.registerCommand({

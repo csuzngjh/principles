@@ -112,19 +112,6 @@ vi.mock('../../src/core/path-resolver.js', () => ({
 }));
 
 
-vi.mock('../../src/core/empathy-keyword-matcher.js', () => ({
-  matchEmpathyKeywords: vi.fn().mockReturnValue({ score: 0, matched: null, severity: 'none', matchedTerms: [] }),
-  loadKeywordStore: vi.fn().mockReturnValue({ terms: {}, stats: { totalHits: 0 } }),
-  saveKeywordStore: vi.fn(),
-  shouldTriggerOptimization: vi.fn().mockReturnValue(false),
-  getKeywordStoreSummary: vi.fn().mockReturnValue({ totalTerms: 0, highFalsePositiveTerms: [], termCount: 0 }),
-}));
-
-vi.mock('../../src/core/empathy-types.js', () => ({
-  severityToPenalty: vi.fn().mockReturnValue(5),
-  DEFAULT_EMPATHY_KEYWORD_CONFIG: {},
-}));
-
 vi.mock('../../src/core/correction-cue-learner.js', () => ({
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({

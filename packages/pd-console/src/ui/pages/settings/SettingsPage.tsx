@@ -21,6 +21,7 @@ import {
 import type { WorkspaceEntry, OwnerIdentityViewData } from "../../api.js";
 import { resetOnboardingState } from "../../utils/onboarding-state.js";
 import { AdaptiveActivationSection } from "./AdaptiveActivationSection.js";
+import { PainPerceptionSection } from "./PainPerceptionSection.js";
 
 // ── Runtime validators (H section / ERR-001/005/009/013) ─────────────────────
 
@@ -461,6 +462,7 @@ export function SettingsPage() {
 
       {/* Adaptive Activation: workspace state FIRST, before any other setting
           (the Owner needs to know whether this workspace can even append). */}
+      <PainPerceptionSection />
       <AdaptiveActivationSection />
 
       <h2 className="mt-2 mb-4 text-subtitle font-semibold tracking-tight text-ink">

@@ -27,7 +27,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'profile.ts',
     'pd-task-types.ts',
     'evolution-types.ts',
-    'empathy-types.ts',
     'correction-types.ts',
     'principle-compiler/template-generator.ts',
   ] as const;
@@ -87,7 +86,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
     'principle-compiler/compiler.ts',
-    'pain.ts',
     'config.ts',
     'code-implementation-storage.ts',
     'dictionary.ts',
@@ -99,7 +97,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'product-telemetry-trigger.ts',
     'file-store.ts',
     'pd-task-store.ts',
-    'empathy-keyword-matcher.ts',
     // SignalCollector: unified signal collection I/O host (correction + empathy merge).
     'signal-collector-host.ts',
     'session-tracker.ts',
@@ -109,11 +106,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'runtime-prompt-activation-reader.ts',
     'pd-config-loader.ts',
     'config-health.ts',  // PRI-346: conversation access check extracted to avoid circular imports
-    // Security audit run-1 (gate-failopen-allow-on-state-corruption): plugin
-    // I/O boundary — writes the durable degraded-enforcement marker under
-    // ~/.pd/enforcement-health/ when the governance store is unavailable.
-    // LOCKSTEP twin of packages/host-runtime/src/degraded-enforcement-marker.ts.
-    'degraded-enforcement-marker.ts',
     // PRI-467: Plugin I/O boundary — reads .principles/INTENT.md with TTL+mtime
     // cache, delegates parsing/validation/hashing to @principles/core. Never throws.
     'intent-doc-reader.ts',

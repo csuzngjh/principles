@@ -21,12 +21,23 @@
  * - ERR-045: ANY-segment redaction for sensitive keys
  */
 
+import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   pdProviderCatalog,
   pdProviderCredentials,
   probeProviderConnection,
 } from '@principles/core/runtime';
+import {
+  CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST,
+  deriveConversationIngestionConsentState,
+  getConversationIngestionDisclosureText,
+  loadFeatureFlagFromConfig,
+  readConversationIngestionConsent,
+  recordConversationIngestionConsent,
+  runSourceRevocationSweep,
+  type ConversationConsentHostKind,
+} from '@principles/host-runtime';
 import { sendSuccess, sendError, sendNotFound, sendMethodNotAllowed, sendBadRequest, sendJson } from '../utils/response.js';
 import {
   getConfigSummary,
@@ -131,6 +142,90 @@ function collectReferencedApiKeyEnvs(workspaceDir: string): Set<string> {
     }
   }
   return envs;
+}
+
+export interface PainPerceptionHostView {
+  readonly host: ConversationConsentHostKind;
+  readonly hostEnabled: boolean;
+  readonly ingestionFlagEnabled: boolean;
+  readonly consentDecision: string;
+  readonly consentState: string;
+  readonly consentDisclosureVersion: string | null;
+  readonly consentDecidedAt: string | null;
+  readonly currentDisclosureVersion: string;
+  readonly currentDisclosureText: string;
+  readonly liveKeywordEnabled?: boolean;
+}
+
+export interface PainPerceptionView {
+  readonly workspaceName: string;
+  readonly workspaceDir: string;
+  readonly llmConfigured: boolean;
+  readonly flags: {
+    readonly automatic_pain_submission: boolean;
+    readonly workbuddy_live_keyword_pain: boolean;
+    readonly codex_conversation_ingestion: boolean;
+    readonly workbuddy_conversation_ingestion: boolean;
+  };
+  readonly hosts: {
+    readonly openclaw: PainPerceptionHostView;
+    readonly codex: PainPerceptionHostView;
+    readonly workbuddy: PainPerceptionHostView;
+  };
+}
+
+export function buildPainPerceptionView(dir: string): PainPerceptionView {
+  const flagEnabled = (id: string): boolean => loadFeatureFlagFromConfig(dir, id).enabled;
+  const { summary } = getConfigSummary(dir);
+  const catalog = getConfigCatalog(dir);
+  const llmConfigured = catalog.profiles.length > 0 && Boolean(summary.defaultRuntime);
+
+  const buildHostStatus = (
+    hostKind: ConversationConsentHostKind,
+    hostFlagId: string,
+    ingestionFlagId: string | null,
+  ): PainPerceptionHostView => {
+    const consentRead = readConversationIngestionConsent(dir, hostKind);
+    const ingestionEnabled = ingestionFlagId !== null ? flagEnabled(ingestionFlagId) : true;
+    const record = consentRead.ok ? consentRead.record : null;
+    const consentDecision = consentRead.ok
+      ? (record?.decision ?? 'not_present')
+      : 'unreadable';
+    const consentState = consentRead.ok
+      ? deriveConversationIngestionConsentState(record, ingestionEnabled)
+      : 'unreadable';
+    return {
+      host: hostKind,
+      hostEnabled: flagEnabled(hostFlagId),
+      ingestionFlagEnabled: ingestionEnabled,
+      consentDecision,
+      consentState,
+      consentDisclosureVersion: record?.disclosureVersion ?? null,
+      consentDecidedAt: record?.decidedAt ?? null,
+      currentDisclosureVersion: CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[hostKind],
+      currentDisclosureText: getConversationIngestionDisclosureText(hostKind),
+      ...(hostKind === 'workbuddy'
+        ? { liveKeywordEnabled: flagEnabled('workbuddy_live_keyword_pain') }
+        : {}),
+    };
+  };
+
+  return {
+    workspaceName: path.basename(path.resolve(dir)),
+    workspaceDir: path.resolve(dir),
+    llmConfigured,
+    flags: {
+      automatic_pain_submission: flagEnabled('automatic_pain_submission'),
+      workbuddy_live_keyword_pain: flagEnabled('workbuddy_live_keyword_pain'),
+      codex_conversation_ingestion: flagEnabled('codex_conversation_ingestion'),
+      workbuddy_conversation_ingestion: flagEnabled('workbuddy_conversation_ingestion'),
+    },
+    hosts: {
+      openclaw: buildHostStatus('openclaw', 'host.openclaw', null),
+      codex: buildHostStatus('codex', 'host.codex', 'codex_conversation_ingestion'),
+      workbuddy: buildHostStatus('workbuddy', 'host.workbuddy', 'workbuddy_conversation_ingestion'),
+    },
+  };
 }
 
 export async function handleConfigRoute(
@@ -655,7 +750,171 @@ export async function handleConfigRoute(
     return;
   }
 
+  // ── Pain Perception Controls (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R1-1) ────
+  const ALLOWED_PAIN_PERCEPTION_FLAGS = new Set<string>([
+    'automatic_pain_submission',
+    'workbuddy_live_keyword_pain',
+    'codex_conversation_ingestion',
+    'workbuddy_conversation_ingestion',
+  ]);
+
+  function isConsentHostKind(value: unknown): value is ConversationConsentHostKind {
+    return value === 'codex' || value === 'workbuddy' || value === 'openclaw';
+  }
+
+  // buildPainPerceptionView hoisted to module scope for reuse by R3 flow-status route.
+
+  // GET / PATCH /pain-perception — read health/status or pause/resume flags only
+  // (never mutates consent ledger or destroys data).
+  if (subPath === '/pain-perception') {
+    if (method === 'GET') {
+      sendSuccess(res, buildPainPerceptionView(workspaceDir));
+      return;
+    }
+    if (method === 'PATCH') {
+      let bodyText: string;
+      try {
+        bodyText = await readBody(req);
+      } catch {
+        sendBadRequest(res, 'Request body exceeds maximum allowed size');
+        return;
+      }
+      const body = safeParseBody(bodyText);
+      if (body === null || !isObject(body)) {
+        sendBadRequest(res, 'Body must be a JSON object');
+        return;
+      }
+      const updates: { flagId: string; enabled: boolean }[] = [];
+      if (Object.hasOwn(body, 'flags') && isObject(body.flags)) {
+        for (const [key, value] of Object.entries(body.flags)) {
+          if (!ALLOWED_PAIN_PERCEPTION_FLAGS.has(key)) {
+            sendBadRequest(res, `Unsupported pain perception flag: ${key}`);
+            return;
+          }
+          if (typeof value !== 'boolean') {
+            sendBadRequest(res, `Flag ${key} must be a boolean`);
+            return;
+          }
+          updates.push({ flagId: key, enabled: value });
+        }
+      } else if (Object.hasOwn(body, 'flagId') && Object.hasOwn(body, 'enabled')) {
+        if (typeof body.flagId !== 'string' || !ALLOWED_PAIN_PERCEPTION_FLAGS.has(body.flagId)) {
+          sendBadRequest(res, 'flagId must be an allowed pain perception feature flag');
+          return;
+        }
+        if (typeof body.enabled !== 'boolean') {
+          sendBadRequest(res, 'enabled must be a boolean');
+          return;
+        }
+        updates.push({ flagId: body.flagId, enabled: body.enabled });
+      } else {
+        sendBadRequest(res, 'Body must provide { flags: { ... } } or { flagId, enabled }');
+        return;
+      }
+      if (updates.length === 0) {
+        sendBadRequest(res, 'At least one pain perception flag update is required');
+        return;
+      }
+      for (const update of updates) {
+        const result = updateFeatureFlag(workspaceDir, update.flagId, update.enabled);
+        if (!result.ok) {
+          sendError(res, result.statusCode, result.error, result.message);
+          return;
+        }
+      }
+      sendSuccess(res, buildPainPerceptionView(workspaceDir));
+      return;
+    }
+    sendMethodNotAllowed(res);
+    return;
+  }
+
+  // POST /pain-perception/grant-consent — explicit Owner confirmation after disclosure (W1)
+  if (subPath === '/pain-perception/grant-consent') {
+    if (method !== 'POST') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    let bodyText: string;
+    try {
+      bodyText = await readBody(req);
+    } catch {
+      sendBadRequest(res, 'Request body exceeds maximum allowed size');
+      return;
+    }
+    const body = safeParseBody(bodyText);
+    if (body === null || !isObject(body)) {
+      sendBadRequest(res, 'Body must be a JSON object');
+      return;
+    }
+    if (!isConsentHostKind(body.host)) {
+      sendBadRequest(res, 'host must be one of codex, workbuddy, openclaw');
+      return;
+    }
+    if (body.acknowledgedDisclosure !== true) {
+      sendBadRequest(res, 'acknowledgedDisclosure must be true (explicit Owner confirmation required)');
+      return;
+    }
+    const disclosureVersion = CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[body.host];
+    const written = recordConversationIngestionConsent(workspaceDir, body.host, {
+      decision: 'granted',
+      decidedVia: 'pd_console',
+      disclosureVersion,
+    });
+    if (!written.ok) {
+      sendError(res, 500, 'consent_write_failed', written.reason, { nextAction: written.nextAction });
+      return;
+    }
+    sendSuccess(res, {
+      host: body.host,
+      consent: written.record,
+      perception: buildPainPerceptionView(workspaceDir),
+    });
+    return;
+  }
+
+  // POST /pain-perception/revoke-consent — record revoked decision + trigger Source Revocation Sweep
+  if (subPath === '/pain-perception/revoke-consent') {
+    if (method !== 'POST') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    let bodyText: string;
+    try {
+      bodyText = await readBody(req);
+    } catch {
+      sendBadRequest(res, 'Request body exceeds maximum allowed size');
+      return;
+    }
+    const body = safeParseBody(bodyText);
+    if (body === null || !isObject(body)) {
+      sendBadRequest(res, 'Body must be a JSON object');
+      return;
+    }
+    if (!isConsentHostKind(body.host)) {
+      sendBadRequest(res, 'host must be one of codex, workbuddy, openclaw');
+      return;
+    }
+    const disclosureVersion = CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[body.host];
+    const written = recordConversationIngestionConsent(workspaceDir, body.host, {
+      decision: 'revoked',
+      decidedVia: 'pd_console',
+      disclosureVersion,
+    });
+    if (!written.ok) {
+      sendError(res, 500, 'consent_write_failed', written.reason, { nextAction: written.nextAction });
+      return;
+    }
+    const sweep = await runSourceRevocationSweep({ workspaceDir, apply: true });
+    sendSuccess(res, {
+      host: body.host,
+      consent: written.record,
+      sweep,
+      perception: buildPainPerceptionView(workspaceDir),
+    });
+    return;
+  }
+
   // 404 fallback
   sendNotFound(res, `Route /api/config${subPath} not found`);
 }
-

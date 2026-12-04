@@ -10,6 +10,7 @@ import type { LlmClassificationResult } from './types.js';
  * - LLM 超时/异常/无结果 → pending_llm_error（绝不记为 NONE）。
  */
 export const STAGE2_CONFIRM_THRESHOLD = 0.7;
+const STAGE2_INBOX_THRESHOLD = 0.45;
 export const STAGE2_NONE_THRESHOLD = 0.7;
 export const STAGE2_MAX_ATTEMPTS = 5;
 export const PENDING_CANDIDATE_TTL_MS = 72 * 60 * 60 * 1000;
@@ -33,6 +34,7 @@ export interface Stage2GateContext {
 
 export type Stage2GateVerdict =
   | 'correction'
+  | 'inbox_candidate'
   | 'none'
   | 'pending_low_confidence'
   | 'pending_llm_error';
@@ -78,6 +80,15 @@ export function evaluateStage2ConfidenceGate(
       : thresholds.confirm;
     if (confidence >= required) {
       return { verdict: 'correction', reason: result.reason, confidence };
+    }
+    if (confidence >= STAGE2_INBOX_THRESHOLD) {
+      return {
+        verdict: 'inbox_candidate',
+        reason: noPriorBehavior
+          ? `${result.reason} (routed to Pain Inbox: no prior assistant behavior; auto-confirm requires confidence >= ${required})`
+          : `${result.reason} (routed to Pain Inbox: confidence ${confidence} in [${STAGE2_INBOX_THRESHOLD}, ${required}))`,
+        confidence,
+      };
     }
     return {
       verdict: 'pending_low_confidence',

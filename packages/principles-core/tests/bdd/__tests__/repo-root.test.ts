@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveRepoRoot, resolveFeaturePath } from '../support/repo-root.js';
+import { resolveRepoRoot, resolveFeaturePath } from '../../../../../tests/bdd/support/repo-root.js';
 
 describe('repo-root resolver', () => {
   it('resolveRepoRoot 返回包含 principles-disciple-monorepo 的目录', () => {

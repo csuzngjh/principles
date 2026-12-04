@@ -16,8 +16,8 @@ import * as path from 'node:path';
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { afterAll, expect } from 'vitest';
 import { Key, MetaFile, Metadata, Root, Signature, Snapshot, TargetFile, Targets, Timestamp } from '@tufjs/models';
-import { createStepRegistry, defineFeature } from '../../../pd-cli/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../../pd-cli/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 import { ReleaseManager, ReleaseManagerError } from '../../src/update/release-manager.js';
 import { evaluateReleaseAdvancement, type ReleasePolicyDecision } from '../../src/update/release-policy.js';
@@ -33,7 +33,7 @@ import {
 import { decideHostCoordination, type HostObservation } from '../../src/update/rollback-policy.js';
 import { classifyDirection, readHistoryEvents } from '../../src/update/update-history.js';
 import { ensurePdHomeLayout, mergeIntoInstallJson, resolvePdHomePaths } from '../../src/update/install-layout.js';
-import { pinHomeTo, type HomePin } from '../helpers/home-sandbox.js';
+import { pinInstallerSandboxTo, type HomePin } from '../helpers/home-sandbox.js';
 import { buildReleaseMetadata, type ReleaseMetadata } from '../../src/update/release-metadata.js';
 import { buildVersionReport, formatShortVersion } from '../../../pd-cli/src/services/version-report.js';
 
@@ -122,9 +122,9 @@ async function createFixture(ctx: { state: Record<string, unknown> }): Promise<F
     workspaces: [pdHome],
   });
   fs.writeFileSync(withinHome(home, path.join(pdHome, 'config.yaml')), '# BDD fixture PD workspace identity\n');
-  // The OpenClaw declaration/secondary-declaration/default-dir reads must see
-  // THIS scenario's temp home, never the real OS home.
-  homePins.push(pinHomeTo(home));
+  // The OpenClaw declaration/secondary-declaration/env/default-dir reads must
+  // see THIS scenario's temp home, never the real OS home or host workspace.
+  homePins.push(pinInstallerSandboxTo(home));
 
   const candidate = buildRelease('1.223.0', 9, {
     platform: process.platform,

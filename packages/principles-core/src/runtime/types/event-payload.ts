@@ -13,7 +13,6 @@ import type {
   GateBlockEventData,
   GateBypassEventData,
   EvolutionTaskEventData,
-  EmpathyRollbackEventData,
   EventCategory,
 } from './event-types.js';
 import { EventCategorySchema, GovernanceActionEventDataSchema } from './event-types.js';
@@ -27,7 +26,6 @@ export type EventLogEntry =
   | { ts: string; date: string; type: 'gate_block'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: GateBlockEventData }
   | { ts: string; date: string; type: 'gate_bypass'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: GateBypassEventData }
   | { ts: string; date: string; type: 'evolution_task'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: EvolutionTaskEventData }
-  | { ts: string; date: string; type: 'empathy_rollback'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: EmpathyRollbackEventData }
   | { ts: string; date: string; type: 'error'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: Record<string, unknown> }
   | { ts: string; date: string; type: 'warn'; category: EventCategory; sessionId?: string; workspaceDir?: string; data: Record<string, unknown> };
 
@@ -63,10 +61,6 @@ export function isGateBypassEventEntry(entry: EventLogEntry): entry is Extract<E
 
 export function isEvolutionTaskEventEntry(entry: EventLogEntry): entry is Extract<EventLogEntry, { type: 'evolution_task' }> {
   return entry.type === 'evolution_task';
-}
-
-export function isEmpathyRollbackEventEntry(entry: EventLogEntry): entry is Extract<EventLogEntry, { type: 'empathy_rollback' }> {
-  return entry.type === 'empathy_rollback';
 }
 
 // TypeBox schema definitions
@@ -138,15 +132,6 @@ export const DiscriminatedEventLogEntrySchema = Type.Union([
     ts: Type.String(),
     date: Type.String(),
     type: Type.Literal('evolution_task'),
-    category: EventCategorySchema,
-    sessionId: Type.Optional(Type.String()),
-    workspaceDir: Type.Optional(Type.String()),
-    data: Type.Record(Type.String(), Type.Any()),
-  }),
-  Type.Object({
-    ts: Type.String(),
-    date: Type.String(),
-    type: Type.Literal('empathy_rollback'),
     category: EventCategorySchema,
     sessionId: Type.Optional(Type.String()),
     workspaceDir: Type.Optional(Type.String()),

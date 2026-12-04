@@ -12,8 +12,8 @@ import {
   trackReceiptAutoCorrect,
   trackBlock,
 } from '../../src/core/session-tracker.js';
-import { createStepRegistry, defineFeature } from '../../../principles-core/tests/bdd/support/vitest-bdd.js';
-import { resolveFeaturePath } from '../../../principles-core/tests/bdd/support/repo-root.js';
+import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
+import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 
 const registry = createStepRegistry();
 

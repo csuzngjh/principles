@@ -484,9 +484,11 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
       initializeCodexRuntimeBaseline(flagOffWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
+      // codex_conversation_ingestion is default-on in the registry (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6);
+      // explicitly set enabled=false to verify zero transcript I/O when disabled.
+      expect(config.features['codex_conversation_ingestion']).toMatchObject({ enabled: true });
+      config.features['codex_conversation_ingestion'].enabled = false;
       fs.writeFileSync(path.join(flagOffWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
-      // codex_conversation_ingestion is default-off in the registry — no key written.
-      expect(config.features['codex_conversation_ingestion']).toMatchObject({ enabled: false });
 
       const calls: string[] = [];
       setCodexTranscriptPortForTest({

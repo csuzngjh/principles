@@ -272,6 +272,14 @@ describe('computeEffectiveFlags', () => {
       // silent semantic-detection gap — see QUIET_FLAG_LIFECYCLE GRADUATE
       // row; rollback = config override.
       if (flag.id === 'signal_collector') continue;
+      // SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6 (Owner directive 2026-12-02):
+      // the 4 pain perception flags default on (rollback = explicit config override).
+      if (
+        flag.id === 'automatic_pain_submission' ||
+        flag.id === 'workbuddy_live_keyword_pain' ||
+        flag.id === 'codex_conversation_ingestion' ||
+        flag.id === 'workbuddy_conversation_ingestion'
+      ) continue;
       expect(flag.enabled, `quiet flag ${flag.id} should default off`).toBe(false);
     }
   });
