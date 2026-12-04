@@ -9,6 +9,7 @@ import {
   disposeFailedTasksModels,
 } from '../../../src/server/routes/failed-tasks.js';
 import {
+  HUMAN_REVIEW_REASON,
   RuntimeStateManager,
   SqliteConnection,
   createPITaskDiagnosticJson,
@@ -1155,8 +1156,8 @@ describe('handleFailedTasksRoute', () => {
     });
 
     it('PRI-629: decision-capable NHR recover → 409 owner_decision_required, task untouched (SPEC §17)', async () => {
-      // decision-capable: evaluator + dep artificer repairPayload.repairIteration=2
-      // + needs_revision + intent + 决策 artifact. The dep row carries the
+      // Decision-capable: recorded review context + durable verdict and artifact.
+      // The dep row carries the
       // explicit birth-time repair role required by the modern fail-closed
       // identity contract (seedTask supplies the shared correlationId).
       await seedTask({
@@ -1192,6 +1193,13 @@ describe('handleFailedTasksRoute', () => {
           parentTaskId: 'dreamer-recover-route',
           runnerDecision: 'needs_revision',
           completionIntent: { decision: 'needs_revision', sourceRunId: 'run-d1', revisionEpoch: 0, status: 'pending' },
+          humanReviewContext: {
+            reasonCode: HUMAN_REVIEW_REASON.evaluatorRepairBudgetExhausted,
+            sourceRunId: 'run-d1',
+            sourceArtifactId: 'pi-art-decision-task-1-run-d1',
+            revisionEpoch: 0,
+            createdAt: '2026-08-30T00:00:00.000Z',
+          },
         },
       });
       await stateManager.piArtifactStore.upsertArtifact({
