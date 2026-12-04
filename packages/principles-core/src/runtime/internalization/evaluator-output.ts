@@ -5,6 +5,7 @@ import type { GoldenTraceDecision } from '../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX } from '../golden-trace.js';
 import type { RuleContextV2 } from './rule-context-v2.js';
 import { validateRuleContextV2 } from './rule-context-v2.js';
+import { isRuleHostDecision } from './rule-host-validator.js';
 
 /**
  * Attack type for adversarial cases (PRD Decision 4).
@@ -46,9 +47,8 @@ export interface AdversarialFailedCase {
   readonly attackType: AdversarialAttackType;
   /**
    * PRI-634 PR-A (SPEC §14): present ONLY when the rule produced a real
-   * decision that mismatched the expected one. Never carries an errorType
-   * value — legacy artifacts that stored e.g. actualDecision='runtime_error'
-   * are normalized by readers (repair-replay-resolver), not migrated.
+   * decision that mismatched the expected one. Sandbox errors belong in
+   * errorType, never in actualDecision.
    */
   readonly actualDecision?: string;
   readonly expectedDecision: string;
@@ -458,10 +458,15 @@ function validateAdversarialResult(raw: unknown): string[] {
       }
       // PRI-634 PR-A (SPEC §14/§21): actualDecision is optional — present only
       // when a real decision mismatched. errorType carries the sandbox error
-      // classification. Legacy artifacts (actualDecision=<error enum>) stay
-      // valid; readers normalize. Both fields are string-when-present.
-      if (Object.hasOwn(entry, 'actualDecision') && entry.actualDecision !== undefined && typeof entry.actualDecision !== 'string') {
-        errors.push(`${prefix}.actualDecision must be a string when present`);
+      // classification. A present decision must be a real RuleHost verdict
+      // backed by the structured error field.
+      if (Object.hasOwn(entry, 'actualDecision') && entry.actualDecision !== undefined) {
+        if (!isRuleHostDecision(entry.actualDecision)) {
+          errors.push(`${prefix}.actualDecision must be a RuleHost decision when present`);
+        }
+        if (typeof entry.errorType !== 'string' || entry.errorType.trim() === '') {
+          errors.push(`${prefix}.errorType must be non-empty when actualDecision is present`);
+        }
       }
       if (Object.hasOwn(entry, 'errorType') && entry.errorType !== undefined && typeof entry.errorType !== 'string') {
         errors.push(`${prefix}.errorType must be a string when present`);

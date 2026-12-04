@@ -72,7 +72,7 @@ describe('decideInternalizationTransition (pure)', () => {
     }
   });
 
-  it('P0-3: 无 durable verdict 且无 legacy verdict → BLOCKED_MISSING_VERDICT (fail-closed)', () => {
+  it('P0-3: 无 durable verdict → BLOCKED_MISSING_VERDICT (fail-closed)', () => {
     expect(decideInternalizationTransition({
       taskKind: 'evaluator', taskStatus: 'succeeded', isRepairTask: false, revisionCount: 0,
     })).toMatchObject({ kind: 'BLOCKED_MISSING_VERDICT' });
@@ -81,16 +81,10 @@ describe('decideInternalizationTransition (pure)', () => {
     })).toMatchObject({ kind: 'BLOCKED_MISSING_VERDICT' });
   });
 
-  it('P0-3: 显式 legacy verdict (runs.output_payload) 是唯一回退判据', () => {
+  it('P0-3: a verdict for a different decision stage cannot advance', () => {
     expect(decideInternalizationTransition({
-      taskKind: 'evaluator', taskStatus: 'succeeded', legacyRunnerDecision: 'needs_revision', isRepairTask: false, revisionCount: 0,
-    })).toMatchObject({ kind: 'REVISION_REQUIRED' });
-    expect(decideInternalizationTransition({
-      taskKind: 'evaluator', taskStatus: 'succeeded', legacyRunnerDecision: 'approved', isRepairTask: false, revisionCount: 0,
-    })).toMatchObject({ kind: 'ADVANCE' });
-    // 非法 legacy 值不作为判据 → 阻断
-    expect(decideInternalizationTransition({
-      taskKind: 'evaluator', taskStatus: 'succeeded', legacyRunnerDecision: 'yolo', isRepairTask: false, revisionCount: 0,
+      taskKind: 'evaluator', taskStatus: 'succeeded', runnerDecision: 'approve_rollout', isRepairTask: false, revisionCount: 0,
+      ownerGoldenTraceProvenanceRecoveryRequired: true,
     })).toMatchObject({ kind: 'BLOCKED_MISSING_VERDICT' });
   });
 });
