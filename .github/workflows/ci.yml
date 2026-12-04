@@ -743,16 +743,26 @@ jobs:
   # this equivalent: every release-reachable component directory must stay
   # covered by the Tier-1 path filter.
 
-  # Consolidated 2026-10-27 (CI slimming): scripts, host-runtime, host
-  # runtime parity, codex-adapter and pd-companion were five separate jobs —
-  # five npm ci installs plus five dependency builds for ~4 min of combined
-  # test time, queued as a second wave behind `lint`. They now share one
-  # runner; every suite and command is unchanged.
+  # Keep the old status context stable for branch protection/merge queues.
+  # An out-of-scope job can skip, but a failed or cancelled suite never passes.
   test-shared-runtime:
     name: Test shared runtime & adapters
+    needs: [test-scripts-core, test-scripts-lab, test-host-runtime, test-codex-adapter]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all selected shared suites to pass
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          WORKFLOW_CANCELLED: ${{ cancelled() }}
+        run: |
+          node -e 'if (process.env.WORKFLOW_CANCELLED === "true") process.exitCode = 1; const jobs = JSON.parse(process.env.JOB_RESULTS); for (const [id, {result}] of Object.entries(jobs)) { console.log(id + ": " + result); if (!["success", "skipped"].includes(result)) process.exitCode = 1; }'
+
+  # Keep all previous scheduling triggers for product scripts and root guards.
+  test-scripts-core:
+    name: Test core scripts & guard contracts
     needs: impact
-    # Any of the consolidated suites' scopes (parity needs plugin; the
-    # scripts suite is covered by broad — root scripts/ changes broaden).
     if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.hostRuntime || fromJSON(needs.impact.outputs.impact).scopes.installLayout || fromJSON(needs.impact.outputs.impact).scopes.codexAdapter || fromJSON(needs.impact.outputs.impact).scopes.plugin || fromJSON(needs.impact.outputs.impact).scopes.companion) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -760,9 +770,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
-          # The RuleHost differential corpus verifies its baseline provenance
-          # with `git cat-file 68401244bf:<path>`; a depth-1 clone cannot read
-          # that blob and the test fails closed by design.
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -780,66 +787,140 @@ jobs:
         run: npm rebuild better-sqlite3
 
       - name: Build dependencies
-        # Dependency order, not the root `build` script's publish order: each
-        # workspace is linked into node_modules and resolved through its
-        # exports map, so a sibling must have a dist/ before anything that
-        # imports it is compiled.
-        #   core         → install-layout, host-runtime, everything else
-        #   install-layout → host-runtime
-        #   host-runtime → pd-mcp-server (submit-assembly.ts imports
-        #                  @principles/host-runtime/pd-config — the single
-        #                  config authority; see PRI-393)
-        # The codex delivery contract launches the REAL built pd-mcp-server
-        # bytes, so that package is built here too.
         run: |
           npm run build --workspace=@principles/core
           npm run build --workspace=@principles/install-layout
           npm run build --workspace=@principles/host-runtime
           npm run build --workspace=@principles/pd-mcp-server
           npm run build --workspace=principles-disciple
-          # PRI-1150 review P2-D: the PRI-1147 harness regression tests moved
-          # into scripts/__tests__ import @principles/codex-adapter (via
-          # chain-harness) — its dist must be built for the scripts job.
           npm run build --workspace=@principles/codex-adapter
-          # PRI-1254 r2: the T3b runtime-safety regression suite drives the
-          # REAL pd-cli pain-record entry (isolated workspaces, no model) —
-          # its dist must be built for the scripts job (pd-cli imports
-          # @principles/workbuddy-adapter, so that dist must exist first —
-          # same dependency order as the root build script).
           npm run build --workspace=@principles/workbuddy-adapter
           npm run build --workspace=@principles/pd-cli
 
-      # PRI-819: the telemetry smoke config regression test validates the
-      # generated YAML through the real @principles/core/runtime
-      # validatePdConfig (production parser path), which resolves the built
-      # package exports — core is already built above.
-      - name: Test scripts
-        run: npm run test:scripts
+      - name: Test core scripts
+        run: npm run test:scripts:core
 
-      # PRI-868: the legacy-installer deactivation contract lives in the root
-      # tests/ directory, which no other CI job collects. Run it from the repo
-      # root here so a future guard deletion fails CI instead of staying green.
       - name: Test root guard contracts
         run: npm run test:guard-contracts
 
+  test-scripts-lab:
+    name: Test Lab scripts
+    needs: impact
+    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.lab) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Restore node_modules
+        uses: ./.github/actions/restore-node-modules
+        with:
+          node-version: '22'
+
+      - name: Rebuild native modules (better-sqlite3)
+        run: npm rebuild better-sqlite3
+
+      - name: Build dependencies
+        run: |
+          npm run build --workspace=@principles/core
+          npm run build --workspace=@principles/install-layout
+          npm run build --workspace=@principles/host-runtime
+          npm run build --workspace=@principles/pd-mcp-server
+          npm run build --workspace=principles-disciple
+          npm run build --workspace=@principles/codex-adapter
+          npm run build --workspace=@principles/workbuddy-adapter
+          npm run build --workspace=@principles/pd-cli
+
+      - name: Test experimental scripts
+        run: npm run test:scripts:lab
+
+  # RuleHost corpus provenance requires the checked-in history (fetch-depth: 0).
+  test-host-runtime:
+    name: Test host runtime & OpenClaw parity
+    needs: impact
+    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.hostRuntime || fromJSON(needs.impact.outputs.impact).scopes.installLayout || fromJSON(needs.impact.outputs.impact).scopes.plugin) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Restore node_modules
+        uses: ./.github/actions/restore-node-modules
+        with:
+          node-version: '22'
+
+      - name: Rebuild native modules (better-sqlite3)
+        run: npm rebuild better-sqlite3
+
+      - name: Build dependencies
+        run: |
+          npm run build --workspace=@principles/core
+          npm run build --workspace=@principles/install-layout
+          npm run build --workspace=@principles/host-runtime
+          npm run build --workspace=principles-disciple
+
       - name: Test host-runtime
-        run: npm run build --workspace=@principles/host-runtime && npm test --workspace=@principles/host-runtime
+        run: npm test --workspace=@principles/host-runtime
 
       - name: Verify real OpenClaw host parity and published bundle
-        # The published-bundle suite decides its own skip during the changesets
-        # pending-publish window (see
-        # tests/package/published-host-runtime-bundle.test.ts), so this step
-        # runs the full parity command unconditionally on every branch.
-        working-directory: packages/openclaw-plugin
         run: npm run test:host-runtime-parity --workspace=principles-disciple
 
-      - name: Test codex-adapter
+  test-codex-adapter:
+    name: Test Codex adapter & Companion
+    needs: impact
+    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.codexAdapter || fromJSON(needs.impact.outputs.impact).scopes.companion) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Restore node_modules
+        uses: ./.github/actions/restore-node-modules
+        with:
+          node-version: '22'
+
+      - name: Rebuild native modules (better-sqlite3)
+        run: npm rebuild better-sqlite3
+
+      - name: Build dependencies
+        run: |
+          npm run build --workspace=@principles/core
+          npm run build --workspace=@principles/install-layout
+          npm run build --workspace=@principles/host-runtime
+
+      - name: Test Codex adapter
         run: npm test --workspace=@principles/codex-adapter
 
-      # Companion unit tests exercise the pure lib layer only — the electron
-      # binary is not needed on Linux.
       - name: Build and test pd-companion
         run: npm run build --workspace=@principles/pd-companion && npm test --workspace=@principles/pd-companion
+
 
   # PRI-1066: workbuddy-adapter had a scope in the impact resolver but no job
   # consumed it, so a v2 contract-test regression there could not fail CI.

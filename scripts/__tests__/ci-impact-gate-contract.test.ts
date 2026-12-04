@@ -9,6 +9,7 @@
 // (`!cancelled() &&`) and keep the fail-open disjunction inside it.
 
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -95,6 +96,38 @@ describe('ci.yml impact scope-gate contract', () => {
     ).toBe(true);
   });
 
+  it('preserves the shared required context and waits for each parallel suite', () => {
+    const gate = jobs['test-shared-runtime'];
+    expect(gate.name).toBe('Test shared runtime & adapters');
+    expect(gate.if).toBe('${{ always() }}');
+    expect(gate.needs).toEqual(['test-scripts-core', 'test-scripts-lab', 'test-host-runtime', 'test-codex-adapter']);
+    expect(gate['continue-on-error']).toBeUndefined();
+    expect(jobs['test-scripts-lab'].if).toBe(
+      "${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.lab) }}",
+    );
+  });
+
+  it.each([
+    ['success', false, 0],
+    ['skipped', false, 0],
+    ['failure', false, 1],
+    ['cancelled', false, 1],
+    ['skipped', true, 1],
+  ])('the shared context reports suite result %s (workflow cancelled: %s)', (result, cancelled, expected) => {
+    const command = jobs['test-shared-runtime'].steps?.[0]?.run;
+    expect(command).toBeTruthy();
+    const env = {
+      ...process.env,
+      JOB_RESULTS: JSON.stringify({ core: { result: 'success' }, lab: { result } }),
+      WORKFLOW_CANCELLED: String(cancelled),
+    };
+    // Execute the actual workflow step on the same POSIX shell family as CI.
+    const child = spawnSync('bash', ['-c', command!], { env, encoding: 'utf8' });
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(expected);
+    expect(child.stdout).toContain('lab: ' + result);
+  });
+
   it('every job gated on impact keeps the fail-open condition shape', () => {
     const gated = Object.entries(jobs).filter(([, j]) => [].concat(j.needs ?? []).includes('impact'));
     // The design currently gates 11 jobs (test-principles-core was removed from
@@ -115,7 +148,7 @@ describe('ci.yml impact scope-gate contract', () => {
     // 2026-11-21 (PRI-1279 round 5): 10 -> 11. `test-pd-cli-windows` runs the
     // real better-sqlite3 Service Host lock protocol on windows-latest under
     // the same `scopes.cli` gate — same fail-open shape, no new scope.
-    expect(gated.length).toBe(13);
+    expect(gated.length).toBe(16); // one grouped gate replaced by four fail-open suite gates
     for (const [id, job] of gated) {
       const expr = job.if ?? '';
       // The ${{ }} wrapper matters as much as the status function: a bare
