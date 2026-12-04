@@ -107,16 +107,11 @@ describe('PRI-1278 service-host-only anti-reintroduction guard', () => {
     const ids = registeredServices.map((s) => s.id);
     // The legacy consumer can never come back as a registered service…
     expect(ids).not.toContain('principles-internalization-auto-consumer');
-    // …and no NEW consuming service may appear either: registration is a
-    // subset of the known non-consuming services. (guardService drops
-    // surfaces disabled by default — e.g. pd-task — so the runtime set is a
-    // subset, pinned to the allowlist either way.)
-    const nonConsumingAllowlist = new Set([
+    // Both live services must remain registered, and no new service may appear.
+    expect(ids.toSorted()).toEqual([
       'principles-correction-observer',
       'principles-disciple-trajectory',
-      'principles-disciple-task-manager',
     ]);
-    expect(ids.every((id) => id !== undefined && nonConsumingAllowlist.has(id))).toBe(true);
     expect(ids.some((id) => typeof id === 'string' && id.includes('consumer'))).toBe(false);
   });
 
