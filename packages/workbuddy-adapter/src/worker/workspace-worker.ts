@@ -48,6 +48,7 @@ import {
   loadPdConfigForPlugin,
   loadFeatureFlagFromConfig,
   reconcileGovernanceContinuation,
+  executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
   runIdleTurnAuditCycle,
@@ -461,7 +462,10 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
               // automatic_hook tasks at the bridge's execution boundary.
               isAutoPainSubmissionAuthorized: hostDeps.isAutoPainSubmissionAuthorized,
             }, (release) => { releaseBridge = release; });
-            const executed = await bridge.executePendingDiagnosis({ taskId: candidate.taskId });
+            const executed = await executeQueuedDiagnosisWithInboxRecovery({
+              workspaceDir, task: candidate, stateManager: handle.stateManager,
+              execute: () => bridge.executePendingDiagnosis({ taskId: candidate.taskId }),
+            });
             diagnostician = {
               taskId: candidate.taskId,
               status: executed.status,

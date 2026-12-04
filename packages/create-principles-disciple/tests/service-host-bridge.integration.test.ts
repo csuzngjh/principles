@@ -6,7 +6,7 @@
  *
  * Two layers:
  *
- *  1. REAL pd-cli: `<pdHome>/runtime/pd-cli` is a symlink to the built
+ *  1. REAL pd-cli: `<pdHome>/runtime/pd-cli` is a directory link to the built
  *     monorepo package, so `pd service status/install/uninstall --json`
  *     run the shipping implementation end-to-end (unit files, systemctl
  *     failure semantics included).
@@ -55,7 +55,11 @@ const realCliAvailable = existsSync(REAL_CLI_ENTRY);
 function realInstalledCli(home: string): string {
   const pdHome = path.join(home, '.pd');
   mkdirSync(path.join(pdHome, 'runtime'), { recursive: true });
-  symlinkSync(REAL_PD_CLI_PACKAGE, path.join(pdHome, 'runtime', 'pd-cli'), 'dir');
+  // Windows directory junctions do NOT require SeCreateSymbolicLinkPrivilege
+  // or Developer Mode (unlike true symlinks). The target is absolute, as
+  // junction creation requires; POSIX keeps an ordinary directory symlink.
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  symlinkSync(REAL_PD_CLI_PACKAGE, path.join(pdHome, 'runtime', 'pd-cli'), linkType);
   return pdHome;
 }
 
