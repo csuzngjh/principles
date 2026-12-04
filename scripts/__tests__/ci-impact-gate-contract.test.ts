@@ -9,6 +9,7 @@
 // (`!cancelled() &&`) and keep the fail-open disjunction inside it.
 
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ const CI_YML = path.resolve(HERE, '..', '..', '.github', 'workflows', 'ci.yml');
 
 interface StepDef {
   name?: string;
+  if?: string;
   run?: string;
   'continue-on-error'?: boolean;
 }
@@ -95,6 +97,45 @@ describe('ci.yml impact scope-gate contract', () => {
     ).toBe(true);
   });
 
+  it('preserves the shared required context and waits for each parallel suite', () => {
+    const gate = jobs['test-shared-runtime'];
+    expect(gate.name).toBe('Test shared runtime & adapters');
+    expect(gate.if).toBe('${{ always() }}');
+    expect(gate.needs).toEqual(['test-scripts-core', 'test-scripts-lab', 'test-host-runtime', 'test-codex-adapter']);
+    expect(gate['continue-on-error']).toBeUndefined();
+    expect(gate.steps?.[1]).toMatchObject({ if: '${{ cancelled() }}', run: 'exit 1' });
+    expect(jobs['test-scripts-lab'].if).toBe(
+      "${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.lab) }}",
+    );
+  });
+
+  it.each([
+    ['success', 0],
+    ['skipped', 0],
+    ['failure', 1],
+    ['cancelled', 1],
+  ])('the shared context reports suite result %s', (result, expected) => {
+    const command = jobs['test-shared-runtime'].steps?.[0]?.run;
+    expect(command).toBeTruthy();
+    const env = {
+      ...process.env,
+      JOB_RESULTS: JSON.stringify({ core: { result: 'success' }, lab: { result } }),
+    };
+    // Execute the actual workflow step on the same POSIX shell family as CI.
+    const child = spawnSync('bash', ['-c', command!], { env, encoding: 'utf8' });
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(expected);
+    expect(child.stdout).toContain('lab: ' + result);
+  });
+
+  it('builds the MCP server before the Codex first-run package fixture runs', () => {
+    const steps = jobs['test-codex-adapter'].steps ?? [];
+    const mcpBuild = steps.findIndex((step) => step.run?.includes('npm run build --workspace=@principles/pd-mcp-server'));
+    const codexTests = steps.findIndex((step) => step.run?.includes('npm test --workspace=@principles/codex-adapter'));
+    expect(mcpBuild).toBeGreaterThanOrEqual(0);
+    expect(codexTests).toBeGreaterThan(mcpBuild);
+  });
+
   it('every job gated on impact keeps the fail-open condition shape', () => {
     const gated = Object.entries(jobs).filter(([, j]) => [].concat(j.needs ?? []).includes('impact'));
     // The design currently gates 11 jobs (test-principles-core was removed from
@@ -115,7 +156,7 @@ describe('ci.yml impact scope-gate contract', () => {
     // 2026-11-21 (PRI-1279 round 5): 10 -> 11. `test-pd-cli-windows` runs the
     // real better-sqlite3 Service Host lock protocol on windows-latest under
     // the same `scopes.cli` gate — same fail-open shape, no new scope.
-    expect(gated.length).toBe(13);
+    expect(gated.length).toBe(16); // one grouped gate replaced by four fail-open suite gates
     for (const [id, job] of gated) {
       const expr = job.if ?? '';
       // The ${{ }} wrapper matters as much as the status function: a bare
