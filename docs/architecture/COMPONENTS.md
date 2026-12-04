@@ -366,7 +366,7 @@ PD 系统有 5 类组件：
 |------|-----|----|----|----|------|
 | `IdleTrigger` | 🔵 Service | core | `runtime-v2/idle-trigger/`（历史策略） | 空闲检测策略 + wakeOnce 决策 | ⚠️ 退役目标；不再建设 plugin 宿主适配 |
 | `TrajectoryService` | 🔵 Service | plugin | `service/trajectory-service.ts` | 轨迹存储 | ✅ |
-| `PDTaskService` | 🔵 Service | plugin | `core/pd-task-service.ts` | 后台任务调度 | ⚠️ 部分实现 |
+| 历史 Cron 对账（`PDTaskService`） | 🔵 Service | plugin | 历史实现 | 默认不注册、无内置任务；不属于当前后台运行路径 | 退役 |
 | `KeywordOptimizationService` | 🔵 Service | plugin | `service/keyword-optimization-service.ts` | empathy 关键词优化 | ✅ |
 | `MonitoringQueryService` | 🔵 Service | plugin | `service/monitoring-query-service.ts` | 监控查询 | ✅ |
 | `RuntimeSummaryService` | 🔵 Service | plugin | `service/runtime-summary-service.ts` | 运行时摘要 | ✅ |
@@ -392,25 +392,18 @@ PD 系统有 5 类组件：
 | `nocturnal-executability` | plugin | `core/nocturnal-executability.ts` | 部分迁入 core |
 | `nocturnal-trajectory-extractor` | plugin | `core/nocturnal-trajectory-extractor.ts` | 部分迁入 core 的 ContextAssembler |
 
-### 4.4 Plugin Commands（命令实现）
+### 4.4 Plugin Commands（现行 OpenClaw 聊天入口）
 
-| 命令 | 文件 | 状态 |
-|------|----|------|
-| `/pd-init` | `commands/strategy.ts` | ✅ |
-| `/pd-bootstrap` | `commands/capabilities.ts` | ✅ |
-| `/pd-research` | `commands/capabilities.ts` | ✅ |
-| `/pd-status` | `commands/pain.ts` | ✅ |
-| `/pd-reflect` | `commands/pd-reflect.ts` | ✅ |
-| `/pd-promote-impl` / `/pd-disable-impl` / `/pd-archive-impl` / `/pd-rollback-impl` | `commands/promote-impl.ts` 等 | ✅ |
-| `/pd-principle-rollback` | `commands/principle-rollback.ts` | ✅ |
-| `/pd-pain` | `commands/pain.ts` | ✅ |
-| `/pd-context` | `commands/context.ts` | ✅ |
-| `/pd-focus` | `commands/focus.ts` | ✅ |
-| `/pd-export` | `commands/export.ts` | ✅ |
-| `/pd-samples` | `commands/samples.ts` | ✅ |
-| `/pd-thinking-os` | `commands/thinking-os.ts` | ❌ 已退役 (2026-08-20, write-only orphan, no reader/promoter) |
-| `/pd-workflow-debug` | `commands/workflow-debug.ts` | ✅ |
-| `/pd-nocturnal-*` | `commands/nocturnal-*.ts` | ⚠️ 待重命名为 `/pd-internalization-*` |
+注册以 `packages/openclaw-plugin/src/index.ts` 为准。
+
+| 命令 | 短别名 | 实现 |
+| --- | --- | --- |
+| `/pd-init` | `/pdi` | `commands/strategy.ts`（仅起草，不写文件） |
+| `/pd-bootstrap` | `/pdb` | `commands/capabilities.ts`（环境工具扫描，不是历史规则冷启动） |
+| `/pd-research` | `/pdr` | `commands/capabilities.ts` |
+| `/pd-help` | `/pdh` | `src/index.ts` |
+
+健康检查、证据审查和手动 Pain 不再依赖历史聊天命令；现行入口见[用户操作手册](../runbooks/USER_GUIDE_ZH.md)。
 
 ---
 

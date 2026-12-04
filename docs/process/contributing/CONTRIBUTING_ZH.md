@@ -20,7 +20,7 @@
 
 ### 如何提交新模型
 
-1. 在你的项目里开启 Thinking OS 指引（`/pd-context thinking on`），观察该模型是否成功防范 AI 犯错。
+1. 在隔离的测试工作区，对照比较有无该模型指引时的等价任务，观察能否避免目标错误并保留证据。
 2. 收集它成功防范 AI 犯错的截图或日志。
 3. Fork 本仓库。
 4. 将你的提议添加到 Thinking OS 模板：`packages/openclaw-plugin/templates/langs/<lang>/principles/THINKING_OS.md`；工作区副本 `templates/workspace/.principles/THINKING_OS.md` 必须与之保持一致（有漂移测试把守）。

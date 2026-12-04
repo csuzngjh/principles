@@ -20,7 +20,7 @@ Any mental model promoted to `THINKING_OS.md` MUST meet these strict conditions:
 
 ### How to Submit a New Model
 
-1. Test your model in your project by enabling Thinking OS guidance (`/pd-context thinking on`) and observing whether it prevents AI mistakes.
+1. In an isolated test workspace, compare equivalent runs with and without the proposed guidance. Check whether it prevents the target mistake and keep evidence of the result.
 2. Collect screenshots or logs demonstrating how it successfully prevented an AI mistake.
 3. Fork this repository.
 4. Add your proposal to the Thinking OS template — `packages/openclaw-plugin/templates/langs/<lang>/principles/THINKING_OS.md`. The workspace copy `templates/workspace/.principles/THINKING_OS.md` must stay aligned with it; a drift test enforces this.

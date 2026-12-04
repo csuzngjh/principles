@@ -50,115 +50,27 @@ Or set them in the console: `pd console open --workspace "<path>"` → Control C
 principle is proposed. `pd config doctor --workspace "<path>"` reports `needs_setup` and names the
 missing field; Control Center marks the section `Needs Config`.
 
-## Daily Commands
+## Everyday Entry Points
 
-### `/pd-status`
+Use the terminal for workspace health and to open the Console. Substitute the confirmed absolute workspace path:
 
-Use this when the assistant seems stuck or confused.
-
-- `/pd-status` shows the current fatigue/friction state.
-- `/pd-status reset` clears the current session friction so the assistant can try again with a fresh state.
-
-Use `reset` when the assistant is looping on the same mistake.
-
-## Code Implementation Workflow
-
-This workflow is for operators reviewing code implementations generated or maintained by the system.
-
-### When To Use It
-
-Use these commands when:
-
-- a new candidate implementation appears
-- you want to evaluate a candidate against replay data
-- a promoted implementation regressed and needs to be disabled or rolled back
-- an old implementation should be archived
-
-### Step 1: List Candidates
-
-```text
-/pd-promote-impl list
+```bash
+pd health --workspace "<path>" --json
+pd console open --workspace "<path>"
 ```
 
-This lists candidate implementations and tells you whether each one already has a passing replay report.
+For an explicitly Owner-authorized correction in the current OpenClaw session, use the `pd-pain-signal` skill and the configured, session-bound MCP tool `pd_submit_pain`. If that tool is unavailable, report the limitation; do not guess the session or retry through another write path. The operator-only CLI recovery flow for a completed, verified session is documented in the skill and is not an anchored MCP submission.
 
-> ⚠️ **Note**: The legacy replay generation path was retired in PRI-230. There is currently no CLI entry point to generate new replay reports. Promotion only works for implementations that already have a pre-existing passing replay report. The `eval` subcommand referenced in older documentation no longer exists.
+### Migrating from legacy OpenClaw commands
 
-### Step 2: Inspect The Replay Report
+| Previous workflow | Supported route |
+| --- | --- |
+| Status or friction reset | Check health with `pd health`. There is no replacement for the old friction-reset operation. |
+| Reporting Pain in chat | Use the session-bound MCP tool described above. Review the result in PD Console. |
+| Context and focus | Use `/pd-init` to draft Principle Context; only the Owner edits the confirmed `CURRENT_FOCUS.md`. The draft does not change settings or restore a prior file version. |
+| Samples, exports, principle and implementation actions | Inspect evidence, review a pending Owner decision and manage existing activations where controls are available in PD Console. The historical OpenClaw commands do not have one-to-one replacements; do not assume old implementation or replay behavior still exists. |
 
-```text
-/pd-promote-impl show <implId>
-```
-
-This prints the latest replay report for the implementation.
-
-Check:
-
-- total sample count
-- pass/fail decision
-- which classifications were exercised
-- whether the report is empty because no replay samples were available
-
-### Step 3: Promote The Candidate
-
-```text
-/pd-promote-impl <implId>
-```
-
-Promotion rules:
-
-- the implementation must be in `candidate` or `disabled`
-- it must have a passing replay report
-- if the same rule already has an active implementation, the old one is disabled automatically
-
-This is the normal path from candidate to active.
-
-### Step 4: Disable A Bad Implementation
-
-```text
-/pd-disable-impl list
-/pd-disable-impl <implId> --reason "reason"
-```
-
-Use this when an implementation is causing bad runtime behavior and should stop applying immediately.
-
-Disabling keeps the implementation in the ledger but removes it from active use.
-
-### Step 5: Roll Back To The Previous Active Implementation
-
-```text
-/pd-rollback-impl list
-/pd-rollback-impl <implId> --reason "reason"
-```
-
-Use this when the current active implementation should be reverted and the previous active version restored.
-
-If there is no previous active implementation, the rule simply falls back to the hard host boundaries such as GFI and Progressive Gate.
-
-### Step 6: Archive An Implementation
-
-```text
-/pd-archive-impl list
-/pd-archive-impl <implId>
-```
-
-Use this for permanent cleanup when an implementation is no longer relevant.
-
-Archiving is stronger than disabling. It is intended for old or obsolete implementations that should not be promoted again.
-
-## Recommended Operator Sequence
-
-When the system has produced a new code candidate, use this order:
-
-1. `/pd-promote-impl list`
-2. `/pd-promote-impl show <implId>`
-3. `/pd-promote-impl <implId>`
-
-If the promoted implementation regresses:
-
-1. `/pd-disable-impl <implId> --reason "reason"`
-2. `/pd-rollback-impl <implId> --reason "reason"` if you want to restore the previous active version
-3. `/pd-archive-impl <implId>` only when the implementation is obsolete and should be retired
+OpenClaw still offers `/pd-init`, `/pd-bootstrap`, `/pd-research`, and `/pd-help` with their short aliases. See the [OpenClaw command reference](../../packages/website/docs/slash-commands.md).
 
 ## How To Read Internalization Routes
 
@@ -178,50 +90,13 @@ These are recommendations, not automatic actions.
 
 ## Troubleshooting
 
-### "Promotion rejected: no passing replay report"
+### The deployment or workspace seems unhealthy
 
-The legacy replay generation path was retired in PRI-230. There is currently no CLI entry point to generate new replay reports. Promotion only succeeds for implementations that already have a pre-existing passing replay report.
+Start with `pd health --workspace "<path>" --json`. For configuration prerequisites run `pd config doctor --workspace "<path>"`; for a particular task or decision, inspect the workspace's Console.
 
-You can inspect the existing report with:
+### A governed change is still waiting for review
 
-```text
-/pd-promote-impl show <implId>
-```
-
-If no report exists, the implementation cannot be promoted through the CLI until the replay generation path is restored.
-
-### “Replay report is empty”
-
-This means the system did not find classified replay samples for that implementation yet.
-
-Check:
-
-- whether nocturnal/replay data exists for the workspace
-- whether the implementation is attached to the expected rule
-- whether recent sessions produced usable samples
-
-### “The implementation was disabled but behavior still feels restricted”
-
-That can be normal. Disabling a code implementation does not remove the host hard boundaries:
-
-- Thinking checkpoint
-- GFI
-- Progressive Gate
-- Edit verification
-
-### “I only want to know whether the system is healthy”
-
-Use:
-
-```text
-/pd-status
-```
-
-That is enough for most day-to-day use.
-
-### “Some features seem disabled or missing”
-
-Some subsystems (such as `correction_observer`) are **default OFF** by design (MVP-Quiet, ADR-0014). This is intentional — they are not broken. They will be enabled in a future release once seed-customer evidence justifies broader activation. You can verify which subsystems are enabled in your workspace's `.pd/config.yaml`.
+Open the corresponding item in Console and review the evidence, verdict and available Owner actions. Missing evidence or an unavailable action is not authorization to change activation state directly.
 
 ### "It captures pain but never proposes a principle"
 
@@ -358,7 +233,6 @@ Use the console for:
 
 ## Bottom Line
 
-For normal use, remember only this:
-
-1. use `/pd-status` when the assistant is stuck
-3. use `/pd-promote-impl ...` and related implementation commands only when you are operating candidate code implementations
+1. Use `pd health` for workspace status.
+2. Use the authorized, session-bound MCP tool for current-session corrections.
+3. Use PD Console for evidence and available Owner review or activation controls.

@@ -47,119 +47,27 @@ npx create-principles-disciple --yes --provider anthropic --api-key-env ANTHROPI
 
 **跳过这一步会怎样**：痛苦信号照样捕捉、照样留存，但诊断不会运行，也不会提出任何原则。`pd config doctor --workspace "<路径>"` 会报 `needs_setup` 并点名将缺的字段；控制中心会把这一节标成「需配置」。
 
-## 日常命令
+## 日常入口
 
-### `/pd-status`
+在终端检查工作区健康或打开 Console。将占位符换成已核实的绝对工作区路径：
 
-当 AI 明显卡住、误解你、或者一直重复同样错误时，用这个命令先看状态。
-
-- `/pd-status`：查看当前疲劳/摩擦状态
-- `/pd-status reset`：清空当前会话摩擦值，让 AI 重新判断
-
-如果 AI 在同一个错误上打转，优先用 `reset`。
-
-## 代码实现运维流程
-
-这部分是给需要操作 code implementation 的人看的，不是每次都要用。
-
-### 什么时候需要用
-
-在下面这些场景里使用：
-
-- 系统产生了新的 candidate implementation
-- 你想先跑 replay，再决定要不要 promote
-- 当前 active implementation 出现回归，要禁用或回滚
-- 老实现已经废弃，需要归档
-
-### 第一步：列出候选实现
-
-```text
-/pd-promote-impl list
+```bash
+pd health --workspace "<path>" --json
+pd console open --workspace "<path>"
 ```
 
-它会列出当前 candidate implementation，并标记哪些已经有通过的 replay report。
+需要在当前 OpenClaw 会话登记修正时，先取得 Owner 明确授权，再使用 `pd-pain-signal` Skill 和已配置、绑定当前会话的 MCP 工具 `pd_submit_pain`。工具不可用就如实说明，不要猜测会话、不改用其他写入路径冒充成功。对已经结束的会话，只有操作员可以按 Skill 文档处理已核实的会话；该 CLI 恢复流程不是锚点式 MCP 提交。
 
-> ⚠️ **注意**：Legacy replay 生成路径已在 PRI-230 退役，当前没有 CLI 入口可以生成新的 replay 报告。只有已经存在通过 replay 报告的实现才能被 promote。旧文档中提到的 `eval` 子命令已不存在。
+### 从旧 OpenClaw 命令迁移
 
-### 第二步：查看 replay 报告
+| 过去要做的事 | 现行入口 |
+| --- | --- |
+| 查看状态或重置摩擦值 | 用 `pd health` 检查健康；旧的摩擦值重置没有替代操作。 |
+| 在聊天里报告 Pain | 使用上面的会话绑定 MCP 工具；在 PD Console 查结果。 |
+| 管理上下文和焦点 | 用 `/pd-init` 起草 Principle Context；由 Owner 手工编辑已核实的 `CURRENT_FOCUS.md`。起草不会更改设置或恢复历史文件。 |
+| 样本、导出、原则和实现操作 | 在 PD Console 查看证据、处理待审的 Owner 决定，或通过可用控件管理现有激活。旧命令并无一一对应替代，不应假定旧实现或回放流程仍存在。 |
 
-```text
-/pd-promote-impl show <implId>
-```
-
-重点看：
-
-- 样本总数
-- pass / fail 结论
-- 覆盖了哪些 classification
-- 是否因为没有 replay 样本导致报告为空
-
-### 第三步：正式 promote
-
-```text
-/pd-promote-impl <implId>
-```
-
-promote 的前提：
-
-- implementation 当前必须是 `candidate` 或 `disabled`
-- 必须已经有通过的 replay report
-- 如果同一个 rule 已经有 active implementation，旧的 active 会自动变成 disabled
-
-这是 candidate 进入 active 的标准路径。
-
-### 第四步：禁用异常实现
-
-```text
-/pd-disable-impl list
-/pd-disable-impl <implId> --reason "原因"
-```
-
-当某个实现在线上表现不好、需要立刻停用时，用这个命令。
-
-disable 会保留账本记录，但停止它继续参与运行。
-
-### 第五步：回滚到上一个 active 实现
-
-```text
-/pd-rollback-impl list
-/pd-rollback-impl <implId> --reason "原因"
-```
-
-当当前 active implementation 需要撤回，并恢复到上一个 active 版本时，用这个命令。
-
-如果没有 previous active implementation，系统会退回到仍然存在的宿主硬约束继续保护：
-
-- RuleHost 原则拦截
-- Edit verification
-- 其他已有硬约束
-
-> 注：GFI 与 Progressive Gate 已退役，不再作为回退边界。
-
-### 第六步：归档实现
-
-```text
-/pd-archive-impl list
-/pd-archive-impl <implId>
-```
-
-当某个 implementation 已经过时、不应该再参与后续 promote 时，用归档。
-
-archive 比 disable 更彻底，适合做永久清理。
-
-## 推荐操作顺序
-
-当系统出现新的 code candidate 时，推荐按这个顺序操作：
-
-1. `/pd-promote-impl list`
-2. `/pd-promote-impl show <implId>`
-3. `/pd-promote-impl <implId>`
-
-如果 promote 后发现它有回归：
-
-1. `/pd-disable-impl <implId> --reason "原因"`
-2. 如果要恢复旧版本，再执行 `/pd-rollback-impl <implId> --reason "原因"`
-3. 如果这个实现已经彻底废弃，再执行 `/pd-archive-impl <implId>`
+`/pd-init`、`/pd-bootstrap`、`/pd-research`、`/pd-help` 和对应短别名仍可使用，见 [OpenClaw 命令参考](../../packages/website/zh/docs/slash-commands.md)。
 
 ## 如何理解内化路线建议
 
@@ -179,51 +87,13 @@ archive 比 disable 更彻底，适合做永久清理。
 
 ## 常见问题
 
-### "Promotion rejected: no passing replay report"
+### 安装或工作区看起来不健康
 
-Legacy replay 生成路径已在 PRI-230 退役，当前没有 CLI 入口可以生成新的 replay 报告。只有已经存在通过 replay 报告的实现才能被 promote。
+先运行 `pd health --workspace "<path>" --json`。用 `pd config doctor --workspace "<path>"` 检查配置前置条件；具体任务或决定到该工作区的 Console 核查。
 
-可以查看已有报告：
+### 治理变更还在等待评审
 
-```text
-/pd-promote-impl show <implId>
-```
-
-如果没有报告，在 replay 生成路径恢复之前，该实现无法通过 CLI 进行 promote。
-
-### “Replay report 是空的”
-
-说明当前没有找到已分类的 replay 样本。
-
-检查：
-
-- 工作区里是否已经产生 nocturnal / replay 数据
-- implementation 是否挂到了正确的 rule 上
-- 最近会话里是否产出了可用样本
-
-### “明明 disable 了，实现为什么还像被限制住？”
-
-这是正常现象。disable code implementation 以后，系统的宿主硬约束仍然存在，例如：
-
-- RuleHost 原则拦截
-- Edit verification
-- 其他已有硬约束
-
-> 注：Thinking checkpoint、GFI 与 Progressive Gate 已退役，不再属于当前硬边界。
-
-### “我只是想知道系统健不健康”
-
-直接用：
-
-```text
-/pd-status
-```
-
-这对大多数日常使用已经够了。
-
-### "有些功能看起来被禁用了或者缺失"
-
-部分子系统（如 `correction_observer`）**默认关闭**，这是 MVP-Quiet 设计（ADR-0014），不是故障。在种子客户证据支持更大范围激活之前，它们会保持关闭。你可以在工作区的 `.pd/config.yaml` 中查看哪些子系统已启用。
+在 Console 打开相应项目，核对证据、判定和可用的 Owner 操作。缺少证据或没有相应操作时，不直接修改激活状态。
 
 ### 「痛苦信号一直在收，却从不提出原则」
 
@@ -356,5 +226,6 @@ pd console open --workspace "<path>"
 
 ## 最后只记住这三件事
 
-1. AI 卡住了，用 `/pd-status`
-3. 只有在你要操作 code implementation 时，才去用 `/pd-promote-impl`、`/pd-disable-impl`、`/pd-rollback-impl`、`/pd-archive-impl`
+1. 用 `pd health` 检查工作区状态。
+2. 用已授权、绑定当前会话的 MCP 工具登记修正。
+3. 用 PD Console 审查证据及可用的 Owner 评审或激活操作。
