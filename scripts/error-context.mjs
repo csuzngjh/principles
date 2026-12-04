@@ -37,7 +37,7 @@ import { resolveBaseRef, parseDiffHunks } from './runtime-contract-diff.js';
 const TAG = '[error:context]';
 const ROUTING_MARKER = 'error-pattern-routing';
 const RECURRENCE_MARKER = 'recurrence-meta';
-const MAX_GIT_BUFFER = 10 * 1024 * 1024;
+const MAX_GIT_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_HITS_PER_PATTERN = 50;
 
 /** path signal hit weight — location is stronger evidence than text. */

@@ -656,4 +656,4 @@ The following work remains subject to external evidence and is not authorized by
 
 ### 24.5 关联
 
-ADR-0020 §11；`docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`；`docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md`；SPEC §20（delivery slices）；SPEC §3（gates）
+ADR-0020 §11；`docs/architecture/CODEX_G1_CONTRACT_PROBE_REPORT.md`；`packages/host-runtime/tests/fixtures/codex-governance-closure-g0-g2a-decision.md`；SPEC §20（delivery slices）；SPEC §3（gates）

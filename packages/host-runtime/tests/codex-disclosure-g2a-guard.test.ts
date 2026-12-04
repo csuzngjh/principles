@@ -17,7 +17,7 @@ import { resolveTextPolicy } from '../src/conversation-ingestion/text-policy.js'
  * document itself and asserts the shipped constant matches byte-for-byte, so
  * any editing of the disclosure constant (or doc drift) fails CI.
  */
-const DECISION_PACKAGE_RELATIVE = '../../../docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md';
+const DECISION_PACKAGE_RELATIVE = './fixtures/codex-governance-closure-g0-g2a-decision.md';
 const FROZEN_HEADING = '## Frozen consent disclosure text (setup will show this verbatim)';
 const FROZEN_SECTION_END_MARKER = '*(English rendering';
 
