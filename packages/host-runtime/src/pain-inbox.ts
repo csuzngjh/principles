@@ -32,13 +32,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
+  checkIngressTopLevelConsistency,
+  createDiagnosticianTaskId,
   evaluatePainIngress,
+  parsePainIngressV1Payload,
+  type RuntimeStateManager,
+  type TaskRecord,
   type IngressEvidenceEntry,
   type PainIngressDecision,
   type PainIngressReport,
+  type PainSignalBridgeResult,
 } from '@principles/core/runtime';
 import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
@@ -439,6 +446,109 @@ function deriveInboxCanonicalPainId(hostKind: PainInboxHostKind, key: string): s
     .digest('hex')
     .slice(0, 16);
   return `pain_${hostKind}_inbox_${digest}`;
+}
+
+/**
+ * Repair only the historical Inbox writer's contradictory mirror. The
+ * independent, Owner-approved marker must match the queued task; this is not
+ * a fallback in the general re-entry validator. It neither replays an
+ * approval nor reconstructs evidence from conversation material.
+ */
+async function repairQueuedLegacyInboxProvenance(input: {
+  workspaceDir: string;
+  task: TaskRecord;
+  stateManager: Pick<RuntimeStateManager, 'updateTaskIfDiagnosticJsonUnchanged'>;
+}): Promise<'not_applicable' | 'repaired' | 'conflict' | 'auto_pain_unauthorized' | 'source_authorization_blocked'> {
+  const { workspaceDir, task, stateManager } = input;
+  const painId = task.inputRef;
+  if (task.taskKind !== 'diagnostician' || (task.status !== 'pending' && task.status !== 'retry_wait')
+    || task.leaseOwner !== undefined
+    || painId === undefined || !/^pain_(codex|workbuddy|openclaw)_inbox_[0-9a-f]{16}$/.test(painId)
+    || task.taskId !== createDiagnosticianTaskId(painId) || task.diagnosticJson === undefined) {
+    return 'not_applicable';
+  }
+  const record = parseJsonSafe(task.diagnosticJson);
+  if (record?.provenance !== 'host_context_bound' || record.sourcePainId !== painId
+    || !Array.isArray(record.evidence)) return 'not_applicable';
+
+  const ingress = parsePainIngressV1Payload(record.painIngress);
+  if (!ingress.ok) return 'not_applicable';
+  const { correlation, origin } = ingress.payload;
+  if (correlation.status !== 'bound' || origin.kind !== 'automatic_hook') return 'not_applicable';
+  const host = correlation.hostKind;
+  const sessionId = host === 'codex' ? correlation.rootSessionId : correlation.sessionId;
+  if (origin.source !== `${host}:pain_inbox` || record.hostKind !== host || record.sessionIdHint !== sessionId
+    || checkIngressTopLevelConsistency({
+      payload: ingress.payload, topLevelProvenance: 'automatic_hook',
+      topLevelSessionIdHint: sessionId, topLevelEvidenceCount: record.evidence.length,
+    }) !== null) return 'not_applicable';
+
+  const trajectory = openTrajectoryDb(workspaceDir, true);
+  if (trajectory === null) return 'not_applicable';
+  try {
+    if (!tableExists(trajectory.db, 'governance_signal_admissions')) return 'not_applicable';
+    const marker: unknown = trajectory.db.prepare(
+      `SELECT * FROM governance_signal_admissions
+       WHERE canonical_pain_id = ? AND diagnostician_task_id = ? AND decision = 'inbox_approved'`,
+    ).get(painId, task.taskId);
+    if (!isGsaAdmissionRow(marker) || marker.host_kind !== host || marker.root_session_id !== sessionId) return 'not_applicable';
+    const payload = parseJsonSafe(marker.task_payload_json);
+    if (payload === null || payload.source !== record.source || payload.sessionId !== sessionId || payload.hostKind !== host
+      || payload.reason !== record.reasonSummary
+      || !isRecord(payload.ownerApproval) || typeof payload.ownerApproval.approvedAt !== 'string'
+      || !isDeepStrictEqual(payload.painIngress, record.painIngress)
+      || !Array.isArray(payload.evidence)
+      || !isDeepStrictEqual(payload.evidence.map((entry: unknown) => (
+        isRecord(entry) ? { kind: 'behavior_trace', sourceRef: entry.sourceRef, note: entry.note } : null
+      )), record.evidence)) return 'not_applicable';
+
+    let inboxKey = marker.logical_observation_key;
+    if (host === 'openclaw' && inboxKey.startsWith('openclaw:confirmation:')) {
+      inboxKey = inboxKey.slice('openclaw:confirmation:'.length);
+      if (payload.source !== 'mid_confidence_correction' || payload.ownerApproval.confirmationId !== inboxKey) return 'not_applicable';
+    } else if (payload.source !== 'trajectory_stall' && payload.source !== 'idle_audit_deviation') {
+      // Governed-host correction tasks were written by another branch.
+      return 'not_applicable';
+    }
+    if (deriveInboxCanonicalPainId(host, inboxKey) !== painId) return 'not_applicable';
+
+    const consent = readSourceMaterialAuthorization({ workspaceDir, hostKind: host });
+    if (consent.status !== 'authorized' && !(host === 'openclaw' && consent.reason === 'consent_missing')) {
+      return 'source_authorization_blocked';
+    }
+    if (!isAutomaticPainSubmissionAuthorized(workspaceDir)) return 'auto_pain_unauthorized';
+
+    const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(task.taskId, task.diagnosticJson, {
+      diagnosticJson: JSON.stringify({
+        ...record, provenance: 'automatic_hook', provenanceReason: 'Pain detected by automatic hook (after_tool_call)',
+      }),
+    }, {
+      expectedStatus: task.status, expectedAttemptCount: task.attemptCount,
+      expectedLeaseOwner: null, expectedLeaseExpiresAt: task.leaseExpiresAt ?? null, expectedLeaseGeneration: task.leaseGeneration ?? 0,
+    });
+    return updated === null ? 'conflict' : 'repaired';
+  } finally {
+    trajectory.close();
+  }
+}
+
+/** All background diagnosis workers share this same narrow recovery boundary. */
+export async function executeQueuedDiagnosisWithInboxRecovery(input: {
+  workspaceDir: string;
+  task: TaskRecord;
+  stateManager: Pick<RuntimeStateManager, 'updateTaskIfDiagnosticJsonUnchanged'>;
+  execute: () => Promise<PainSignalBridgeResult>;
+}): Promise<PainSignalBridgeResult> {
+  const repair = await repairQueuedLegacyInboxProvenance(input);
+  if (repair === 'not_applicable' || repair === 'repaired') return input.execute();
+  return {
+    status: 'skipped',
+    taskId: input.task.taskId,
+    painId: input.task.inputRef ?? input.task.taskId,
+    candidateIds: [],
+    ledgerEntryIds: [],
+    message: repair === 'conflict' ? 'candidate_changed' : repair,
+  };
 }
 
 function parseItemId(

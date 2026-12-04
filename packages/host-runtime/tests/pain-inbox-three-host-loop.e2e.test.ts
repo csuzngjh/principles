@@ -11,7 +11,8 @@ import { ingestGovernanceObservations } from '../src/governance-observation-stor
 import { detectAndAdmitTrajectoryStall } from '../src/trajectory-stall-detector.js';
 import { recordIdleAuditTurnCompleted, runIdleTurnAuditCycle } from '../src/idle-turn-audit.js';
 import {
-  admitOwnerApprovedInboxCandidate, dismissPainInboxCandidate, expireStalePainInboxItems, listPainInboxItems,
+  admitOwnerApprovedInboxCandidate, dismissPainInboxCandidate, executeQueuedDiagnosisWithInboxRecovery,
+  expireStalePainInboxItems, listPainInboxItems,
 } from '../src/pain-inbox.js';
 import { runPendingDiagnosticianOnce } from '../src/diagnostician-auto-run.js';
 import { dispatchRolloutActivation } from '../src/internalization-consumer-governance.js';
@@ -308,4 +309,109 @@ it('a paused automatic ingress does not claim a native OpenClaw confirmation or 
     expect(withTrajectory((db) => db.prepare('SELECT logical_observation_key FROM governance_signal_admissions').all())).toEqual([]);
     expect(withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([]);
   } finally { await world.close(); }
+});
+
+it.each(['openclaw', 'native-openclaw', 'codex', 'workbuddy'] as const)('recovers a queued legacy %s Inbox diagnosis without bypassing host and workspace gates', async (source) => {
+  const host = source === 'native-openclaw' ? 'openclaw' : source;
+  vi.stubEnv('PD_GOLDEN_TEST_KEY', 'fixture-only');
+  const world = createGoldenPainWorkspace();
+  const { workspaceDir, withTrajectory } = world;
+  const sm = new RuntimeStateManager({ workspaceDir });
+  try {
+    if (source === 'native-openclaw') {
+      withTrajectory((db) => db.prepare(`
+        INSERT INTO signal_confirmations
+          (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json,
+           suggested_type, status, resolution, created_at)
+        VALUES ('legacy-oc', 'legacy-oc-session', 1, 'legacy-occurrence', 'Needs review',
+                '[]', 'correction', 'pending', 'inbox_candidate', ?)
+      `).run(observed));
+    } else {
+      seedToolStreak(world, host);
+    }
+    const inbox = listPainInboxItems({ workspaceDir, now });
+    if (!inbox.ok || !inbox.items[0]) throw Error('Missing legacy Inbox fixture');
+    const approved = await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: inbox.items[0].id, now });
+    if (!approved.ok || !approved.diagnosticianTaskId) throw Error('Missing legacy diagnosis task');
+    const taskId = approved.diagnosticianTaskId;
+    await sm.initialize();
+    const before = await sm.getTask(taskId);
+    if (!before?.diagnosticJson) throw Error('Missing persisted diagnosis');
+    const corrected = JSON.parse(before.diagnosticJson) as {
+      provenance: string;
+      evidence: { sourceRef: string }[];
+    };
+    expect(corrected.provenance).toBe('automatic_hook');
+    const legacy = {
+      ...corrected,
+      provenance: 'host_context_bound',
+      provenanceReason: 'Pain reported from an authenticated host session with a bound host context',
+    };
+    const tick = () => runPendingDiagnosticianOnce({ workspaceDir });
+    const [evidence] = corrected.evidence;
+    if (!evidence) throw Error('Missing original Inbox evidence');
+    const requests = scriptDiagnostician(evidence.sourceRef);
+
+    // Same provenance contradiction, wrong session: still fails before the model.
+    const foreign = JSON.stringify({ ...legacy, sessionIdHint: 'other-workspace-session' });
+    await sm.updateTask(taskId, { diagnosticJson: foreign });
+    expect(await tick()).toMatchObject({
+      served: false, reason: 'execution_failed', message: 'ingress_payload_mismatch:provenance',
+    });
+    expect(await sm.getTask(taskId)).toMatchObject({ diagnosticJson: foreign, attemptCount: before.attemptCount });
+    expect(requests.size).toBe(0);
+
+    // Exact legacy payload with opt-in removed: no mutation or model call.
+    const legacyJson = JSON.stringify(legacy);
+    await sm.updateTask(taskId, { diagnosticJson: legacyJson });
+    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+    const config = fs.readFileSync(configPath, 'utf8');
+    const flagsOff = JSON.parse(config) as { features: { automatic_pain_submission: { enabled: boolean } } };
+    flagsOff.features.automatic_pain_submission.enabled = false;
+    fs.writeFileSync(configPath, JSON.stringify(flagsOff));
+    expect(await tick()).toMatchObject({ served: false, reason: 'auto_pain_unauthorized', taskId });
+    expect(await sm.getTask(taskId)).toMatchObject({ diagnosticJson: legacyJson, attemptCount: before.attemptCount });
+    expect(requests.size).toBe(0);
+    fs.writeFileSync(configPath, config);
+
+    const decide = (decision: 'revoked' | 'granted') => recordConversationIngestionConsent(workspaceDir, host, {
+      decision, decidedVia: 'pd_console', disclosureVersion: CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[host],
+    });
+    expect(decide('revoked')).toMatchObject({ ok: true });
+    expect(await tick()).toMatchObject({ served: false, reason: 'source_authorization_blocked', taskId });
+    expect(await sm.getTask(taskId)).toMatchObject({ diagnosticJson: legacyJson, attemptCount: before.attemptCount });
+    expect(requests.size).toBe(0);
+    expect(decide('granted')).toMatchObject({ ok: true });
+
+    // Retry the original task with its original evidence; no new Pain/task.
+    if (host === 'openclaw') {
+      // These fixture rows prove the Inbox/confirmation boundary, not an actual
+      // OpenClaw diagnosis transcript. Inspect the bytes at the runner handoff.
+      const task = await sm.getTask(taskId);
+      if (!task) throw Error('No task before repair');
+      const execute = vi.fn(async () => {
+        expect(await sm.getTask(taskId)).toMatchObject({ diagnosticJson: before.diagnosticJson, status: 'pending' });
+        return { status: 'skipped' as const, taskId, painId: task.inputRef ?? '', candidateIds: [], ledgerEntryIds: [] };
+      });
+      const attempt = () => executeQueuedDiagnosisWithInboxRecovery({ workspaceDir, task, stateManager: sm, execute });
+      expect((await Promise.all([attempt(), attempt()])).map((outcome) => outcome.message))
+        .toEqual([undefined, 'candidate_changed']);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(requests.size).toBe(0);
+    } else {
+      expect(await tick()).toMatchObject({ served: true, taskId });
+      expect(await sm.getTask(taskId)).toMatchObject({ status: 'succeeded' });
+      expect(requests.size).toBe(3);
+    }
+    expect(JSON.parse((await sm.getTask(taskId))?.diagnosticJson ?? '{}')).toEqual(corrected);
+    expect((await sm.listTasks()).filter((task) => task.taskKind === 'diagnostician').map((task) => task.taskId)).toEqual([taskId]);
+    expect(withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([
+      { canonical_pain_id: approved.canonicalPainId },
+    ]);
+  } finally {
+    await sm.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await world.close();
+  }
 });
