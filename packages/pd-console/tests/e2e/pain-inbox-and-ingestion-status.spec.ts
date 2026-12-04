@@ -122,6 +122,8 @@ test('opens Inbox by default and persists confirm, dismiss and acknowledgement i
   const acknowledgement = waitForPost(page, inboxAction('acknowledge', 'approve'));
   await acknowledge.getByRole('button', { name: 'Mark Acknowledged Observation' }).click();
   expect(await data(await acknowledgement)).toMatchObject({ disposition: 'acknowledged_observation' });
+  await expect(page.getByText('Recorded as an acknowledged observation.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View Diagnosis Progress' })).toHaveCount(0);
 
   await page.reload();
   await expect(inboxTab).toHaveAttribute('aria-selected', 'true');
@@ -212,4 +214,71 @@ test('WorkBuddy disclosure is not consent until the user explicitly confirms', a
   await expect(host.getByText('Authorized', { exact: true })).toBeVisible();
   await expect(host.getByRole('button', { name: 'Revoke & Purge' })).toBeVisible();
   expect(await consent()).toMatchObject({ hosts: { workbuddy: { consentDecision: 'granted' } } });
+});
+
+test.describe('approval on a stale Inbox card', () => {
+  const outcomes = [
+    ['expired', 'This item expired before approval.', false],
+    ['source_revoked', 'Source consent was revoked. No diagnosis was queued.', false],
+    ['already_in_progress', 'Approval is already in progress. Refresh to check the result.', true],
+  ] as const;
+
+  for (const [outcome, notice, stillVisible] of outcomes) {
+    test(`reports ${outcome} without claiming a diagnosis was queued`, async ({ page, consoleFixture }) => {
+      const { url, workspace } = consoleFixture;
+      await page.goto(`${url}/#/pain`);
+      const card = page.getByRole('article').filter({ hasText: 'E2E: confirm this correction' });
+      await expect(card).toBeVisible();
+
+      const trajectory = new Database(join(workspace, '.state', 'trajectory.db'), { fileMustExist: true });
+      try {
+        if (outcome === 'expired') {
+          const expired = new Date(Date.now() - 8 * 86_400_000).toISOString();
+          expect(trajectory.prepare("UPDATE signal_confirmations SET created_at = ? WHERE id = 'e2e-flow-approve'")
+            .run(expired).changes).toBe(1);
+        } else if (outcome === 'source_revoked') {
+          expect(await data(await page.request.post(url + perceptionUrl + '/revoke-consent', {
+            data: { host: 'openclaw' },
+          }))).toMatchObject({ consent: { decision: 'revoked' } });
+        } else {
+          // Arrange the durable state immediately after another approval has
+          // won the CAS and before it has queued any task. The second click
+          // still traverses the real browser, route and state machine.
+          const now = new Date().toISOString();
+          trajectory.transaction(() => {
+            expect(trajectory.prepare("UPDATE signal_confirmations SET resolution = 'inbox_approving' WHERE id = 'e2e-flow-approve'")
+              .run().changes).toBe(1);
+            trajectory.prepare(`
+              INSERT INTO governance_signal_admissions
+                (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind,
+                 decision, task_payload_json, created_at, updated_at)
+              VALUES ('openclaw', 'openclaw:confirmation:e2e-flow-approve', 'e2e-flow-session-approve',
+                      'e2e-flow-session-approve', 'user_correction', 'inbox_approving', ?, ?, ?)
+            `).run(JSON.stringify({ ownerApproval: { claimToken: 'other-click', claimedAt: now } }), now, now);
+          })();
+        }
+
+        const pending = waitForPost(page, inboxAction('approve', 'approve'));
+        await card.getByRole('button', { name: 'Confirm as Pain' }).click();
+        expect(await data(await pending)).toMatchObject({ disposition: outcome });
+        expect(trajectory.prepare('SELECT canonical_pain_id FROM pain_events').all()).toEqual([]);
+        const state = new SqliteConnection({ workspaceDir: workspace, readonly: true });
+        try {
+          expect(state.getDb().prepare("SELECT task_id FROM tasks WHERE task_kind = 'diagnostician'").all()).toEqual([]);
+        } finally {
+          state.close();
+        }
+
+        await expect(page.getByRole('button', { name: 'View Diagnosis Progress' })).toHaveCount(0);
+        await expect(page.getByText(notice, { exact: true })).toBeVisible();
+        await expect(card).toHaveCount(stillVisible ? 1 : 0);
+        if (outcome === 'source_revoked') {
+          await page.reload();
+          await expect(page.getByRole('heading', { name: 'No confirmable candidates yet' })).toBeVisible();
+        }
+      } finally {
+        trajectory.close();
+      }
+    });
+  }
 });

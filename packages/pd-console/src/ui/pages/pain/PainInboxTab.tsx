@@ -44,11 +44,7 @@ interface PainInboxTabProps {
 
 type HostFilter = 'all' | PainInboxHostKind;
 
-interface ApprovedBanner {
-  readonly itemId: string;
-  readonly canonicalPainId: string | null;
-  readonly acknowledgedOnly: boolean;
-}
+type ApprovedBanner = 'diagnosis_queued' | 'acknowledged_observation';
 
 export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const { t, i18n } = useTranslation();
@@ -103,6 +99,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const visibleItems = items.filter((item) => !pendingDismissIds.has(item.itemId));
 
   const handleApprove = useCallback(async (item: PainInboxItemData, acknowledgeOnly: boolean) => {
+    setApprovedBanner(null);
     setBusyIds((prev) => new Set(prev).add(item.itemId));
     const res = await approvePainInboxItem(item.itemId, { acknowledgeOnly });
     setBusyIds((prev) => {
@@ -114,17 +111,45 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       toast.error(t('pages.painInbox.approveFailed'), { description: res.error });
       return;
     }
-    setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
-    setApprovedBanner({
-      itemId: item.itemId,
-      canonicalPainId: res.data.canonicalPainId ?? null,
-      acknowledgedOnly: acknowledgeOnly,
-    });
-    toast.success(
-      acknowledgeOnly
-        ? t('pages.painInbox.acknowledgedSuccess')
-        : t('pages.painInbox.approvedSuccess'),
-    );
+    const result = res.data;
+    if (!result.ok) {
+      toast.error(t('pages.painInbox.approveFailed'));
+      return;
+    }
+    const removeItem = () => setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
+    switch (result.disposition) {
+      case 'inbox_approved':
+      case 'already_approved':
+        // Even a previously approved item must name a persisted Pain and
+        // task before the UI can safely advertise diagnosis progress.
+        if (!result.canonicalPainId || !result.diagnosticianTaskId) {
+          toast.error(t('pages.painInbox.approvalOutcomeUnknown'));
+          return;
+        }
+        removeItem();
+        setApprovedBanner('diagnosis_queued');
+        toast.success(t(result.disposition === 'already_approved'
+          ? 'pages.painInbox.alreadyApproved'
+          : 'pages.painInbox.approvedSuccess'));
+        return;
+      case 'acknowledged_observation':
+        removeItem();
+        setApprovedBanner('acknowledged_observation');
+        toast.success(t('pages.painInbox.acknowledgedSuccess'));
+        return;
+      case 'expired':
+      case 'source_revoked':
+        removeItem();
+        toast.info(t(result.disposition === 'expired'
+          ? 'pages.painInbox.approvalExpired'
+          : 'pages.painInbox.approvalSourceRevoked'));
+        return;
+      case 'already_in_progress':
+        toast.info(t('pages.painInbox.approvalInProgress'));
+        return;
+      default:
+        toast.error(t('pages.painInbox.approvalOutcomeUnknown'));
+    }
   }, [t]);
 
   const scheduleDismiss = useCallback((item: PainInboxItemData) => {
@@ -273,11 +298,11 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       {approvedBanner && (
         <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-panel border border-line rounded-[var(--radius-md)]">
           <div className="text-sm text-ink">
-            {approvedBanner.acknowledgedOnly
+            {approvedBanner === 'acknowledged_observation'
               ? t('pages.painInbox.acknowledgedBanner')
               : t('pages.painInbox.approvedBanner')}
           </div>
-          {!approvedBanner.acknowledgedOnly && (
+          {approvedBanner === 'diagnosis_queued' && (
             <Button
               type="button"
               size="sm"
