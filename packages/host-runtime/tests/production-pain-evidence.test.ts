@@ -9,7 +9,8 @@ import type { HostEvent } from '@principles/core/host';
 import { applyTrajectorySchemaBase, extractFilePathFromParams, TRAJECTORY_SCHEMA_VERSION } from '@principles/core/runtime';
 import { capturePreGateOpportunity, createProductionHostRuntime, recordForwardGateDecision } from '../src/index.js';
 import { recordVerifiedToolOutcomes, type PainDatabaseFactory } from '../src/production-pain-evidence.js';
-import { formatForwardObservationAuthorizationFixture, forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
 
 const workspaces: string[] = [];

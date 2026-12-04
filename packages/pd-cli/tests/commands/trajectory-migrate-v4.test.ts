@@ -7,7 +7,7 @@ import { handleTrajectoryMigrateV4 } from '../../src/commands/trajectory-retenti
 import {
   FORWARD_SYNTHETIC_NONCE_ENV,
   formatForwardObservationAuthorizationFixture,
-} from '@principles/core/runtime/forward-observation-scope';
+} from '../../../../tests/helpers/forward-authorization-fixture.js';
 import { TRAJECTORY_V3_BASELINE_SCHEMA_SQL } from '../../../principles-core/src/runtime/trajectory-schema-v3-baseline.js';
 
 const tempDirs: string[] = [];

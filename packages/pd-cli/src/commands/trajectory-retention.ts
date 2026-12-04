@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime';
+import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime/trajectory-schema';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
   readTrajectoryRetentionStatus,
@@ -260,15 +260,19 @@ export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options
     return;
   }
   const backupPath = path.resolve(opts.backup);
-  if (!fs.existsSync(backupPath) || !fs.statSync(backupPath).isFile() || fs.statSync(backupPath).size === 0) {
-    refuse('backup_not_verified', 'The backup path must be an existing non-empty regular file created before migration.');
-    return;
-  }
   let backupDb: Database.Database | undefined;
   try {
     const header = Buffer.alloc(16);
+    // Validate through one open descriptor. A separate exists/stat probe followed
+    // by open would be a filesystem check/use race and could validate a different
+    // backup image than the byte header actually read.
     const fd = fs.openSync(backupPath, 'r');
     try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size === 0) {
+        refuse('backup_not_verified', 'The backup path must be an existing non-empty regular file created before migration.');
+        return;
+      }
       if (fs.readSync(fd, header, 0, 16, 0) !== 16 || header.toString('utf8', 0, 15) !== 'SQLite format 3') {
         refuse('backup_not_verified', 'The backup file is not a SQLite database image; create a real consistent trajectory.db backup before migration.');
         return;

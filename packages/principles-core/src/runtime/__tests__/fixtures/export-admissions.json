@@ -731,7 +731,7 @@
       "addedIn": "PRI-1323",
       "expiresAt": "2027-11-29",
       "consumers": [
-        "packages/host-runtime/src/production-pain-evidence.ts"
+        "packages/host-runtime/src/forward-observation.ts"
       ],
       "whyNotInternal": "PD Phase 1.5 forward environment evidence (SPEC R10) is written by the shared host-runtime production after-tool-call handler, which owns the raw trajectory.db open paths for all three hosts. Keeping the allow-listed writer core-internal would force host-runtime to duplicate the payload allow-list, the sha256 binding, and the rc-3 validation — exactly the second-writer divergence the single schema authority exists to prevent.",
       "alternativeConsidered": "Exporting from the runtime barrel was rejected (the export-surface gate preference for narrow subpaths; the barrel has no consumer for this symbol). A host-local reimplementation was rejected because the payload allow-list is the secret-exclusion contract itself and must live with the DDL owner."
@@ -796,6 +796,162 @@
       ],
       "whyNotInternal": "The pd-cli operator command (pd runtime compatibility-scan, the installer upgrade preflight entry) renders the evidence section from the scan result and types its formatter parameter with this exported section type instead of re-declaring a local structural twin that would drift from the core read model.",
       "alternativeConsidered": "A local duplicated interface in pd-cli was rejected (two shapes drift); keeping the section type unexported was rejected (handlers consuming the published ActivationCompatibilityScanResult could not name the type of its public evidenceCompatibility field)."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "./runtime/forward-evidence",
+      "kind": "subpath",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "Host-runtime and the OpenClaw production writers must share the one forward-evidence write authority across package boundaries; keeping it internal would duplicate opportunity identity, provenance, and invalidation semantics in three hosts.",
+      "alternativeConsidered": "Re-exporting these writer operations from the wide ./runtime barrel was rejected because the barrel is frozen and less reviewable than this narrow seam."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "claimFirstWriterProvenance",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/production-pain-evidence.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "invalidateSessionNoPainLabelsAfterPain",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/governance-signal-admission.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "jsonEvidenceTextEquivalent",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/production-pain-evidence.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "linkToolCallToOpportunity",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/production-pain-evidence.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "markTurnCloseObserved",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "recordCoverageDiagnostic",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "recordObservationOpportunity",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "recordOpportunityGateDecision",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "E0 forward evidence is written by host-runtime/OpenClaw production entry points outside principles-core; keeping this operation internal would force each host to duplicate the same durable correlation and invalidation rule.",
+      "alternativeConsidered": "A host-local SQL implementation was rejected because correlation identity, canonical evidence comparison, and write provenance must remain one authoritative core contract."
+    },
+    {
+      "entry": "./runtime/forward-evidence",
+      "symbol": "PdGateAction",
+      "kind": "type",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "Host-runtime must type the exact gate actions it forwards into the shared evidence writer; re-declaring the union locally would allow host and core decision vocabularies to drift.",
+      "alternativeConsidered": "A host-local string union was rejected because it is a second copy of the core evidence contract rather than a narrower stable type import."
+    },
+    {
+      "entry": "./runtime/forward-observation-scope",
+      "symbol": "./runtime/forward-observation-scope",
+      "kind": "subpath",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "All three host writer paths need the same synthetic-fixture authorization predicate before writing E0 evidence; without a public narrow seam each host would reimplement the workspace/nonce/path binding differently.",
+      "alternativeConsidered": "Exporting the authorization predicate through the wide runtime barrel or duplicating it per host was rejected because fail-closed authorization semantics must have one owner."
+    },
+    {
+      "entry": "./runtime/forward-observation-scope",
+      "symbol": "forwardObservationScopeAuthorized",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/host-runtime/src/forward-observation.ts"
+      ],
+      "whyNotInternal": "Production host writers outside core must ask the same fail-closed authorization question before any synthetic E0 write; keeping the predicate internal would make each package reimplement filesystem, nonce, expiry, and physical-path checks.",
+      "alternativeConsidered": "A duplicated host-local predicate was rejected because authorization drift is a security boundary failure, not a convenience abstraction."
+    },
+    {
+      "entry": "./runtime/trajectory-schema",
+      "symbol": "migrateTrajectorySchemaV3ToV4",
+      "kind": "value",
+      "addedIn": "PRI-1333",
+      "expiresAt": "2027-12-04",
+      "consumers": [
+        "packages/pd-cli/src/commands/trajectory-retention.ts"
+      ],
+      "whyNotInternal": "pd-cli owns the operator migration command and must invoke the one schema authority that proves backup recoverability, row preservation, and atomic v3-to-v4 cutover; keeping migration internal would force CLI duplication of safety invariants.",
+      "alternativeConsidered": "Embedding migration SQL in pd-cli or exporting it through the wide runtime barrel was rejected; the narrow schema subpath is the existing authority boundary."
     }
   ],
   "removals": [

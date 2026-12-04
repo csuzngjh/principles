@@ -918,6 +918,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
+          # The schema-cutover production test materializes the exact v3
+          # artifact with `git show <pre-cutover-commit>:...`; a shallow PR
+          # checkout cannot prove that binary boundary.
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6

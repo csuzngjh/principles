@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenClawHostRuntime } from '../src/host-runtime/openclaw-host-runtime.js';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
-import { formatForwardObservationAuthorizationFixture } from '@principles/core/runtime/forward-observation-scope';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ??= 'pri1333-e0-fixture-nonce-012345';
 
 const workspaces: string[] = [];

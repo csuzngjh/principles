@@ -10,7 +10,7 @@ import { getDefaultPdConfig, SqliteActivationStateStore, SqliteApprovalQueueStor
 import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
-import { formatForwardObservationAuthorizationFixture } from '@principles/core/runtime/forward-observation-scope';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 
 const dirs: string[] = [];
 function workspace(enabled = true): string {

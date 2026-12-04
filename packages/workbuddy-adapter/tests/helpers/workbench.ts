@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, getDefaultPdConfig, SqliteActivationStateStore, SqliteConnection, guardWorkspaceLeak } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { canonicalizeDeepestExisting, getWorkbuddyWorkspaceDir, isPathWithinRoot } from '@principles/install-layout';
-import { formatForwardObservationAuthorizationFixture } from '@principles/core/runtime/forward-observation-scope';
+import { formatForwardObservationAuthorizationFixture } from '../../../../tests/helpers/forward-authorization-fixture.js';
 
 /**
  * Shared workbench builders for the entry/production suites: a FAKE home (so

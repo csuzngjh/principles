@@ -1882,7 +1882,6 @@ export type {
 
 export {
   applyTrajectorySchemaBase,
-  migrateTrajectorySchemaV3ToV4,
   TRAJECTORY_SCHEMA_VERSION,
   TRAJECTORY_TABLES,
 } from './trajectory-schema.js';
@@ -1891,35 +1890,6 @@ export type {
   TrajectorySchemaApplyOptions,
   TrajectorySchemaApplyResult,
 } from './trajectory-schema.js';
-
-export {
-  OPPORTUNITY_SCHEMA_VERSION,
-  OPPORTUNITY_CORRELATION_RULE_VERSION,
-  deriveOpportunityIdentity,
-  forwardDigest,
-  recordCoverageDiagnostic,
-  claimFirstWriterProvenance,
-  recordObservationOpportunity,
-  recordOpportunityGateDecision,
-  linkToolCallToOpportunity,
-  linkPainToOpportunity,
-  closeObservationOpportunity,
-  markTurnCloseObserved,
-  classifyOpportunityCompleteness,
-  recomputeOpportunityAfterEvidenceLoss,
-  provenanceFirstEvidenceMissing,
-} from './forward-evidence.js';
-
-export type {
-  NativeToolIdentity,
-  DerivedOpportunityIdentity,
-  CoverageDiagnosticInput,
-  FirstWriterProvenanceInput,
-  RecordOpportunityInput,
-  RecordOpportunityResult,
-  PdGateAction,
-  OpportunityCompleteness,
-} from './forward-evidence.js';
 
 // ── Trajectory Retention (SPEC-PD-TR-001) ──────────────────────────────────
 

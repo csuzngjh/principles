@@ -11,6 +11,8 @@
     "./runtime/adaptive-delivery-record",
     "./runtime/feedback",
     "./runtime/feedback/redact-sensitive",
+    "./runtime/forward-evidence",
+    "./runtime/forward-observation-scope",
     "./runtime/intent-browser",
     "./runtime/internalization/bash-risk",
     "./runtime/internalization/behavior-example-pack",
@@ -2557,6 +2559,30 @@
       ]
     },
     {
+      "entry": "./runtime/forward-evidence",
+      "source": "src/runtime/forward-evidence-public.ts",
+      "count": 9,
+      "symbols": [
+        "PdGateAction",
+        "claimFirstWriterProvenance",
+        "invalidateSessionNoPainLabelsAfterPain",
+        "jsonEvidenceTextEquivalent",
+        "linkToolCallToOpportunity",
+        "markTurnCloseObserved",
+        "recordCoverageDiagnostic",
+        "recordObservationOpportunity",
+        "recordOpportunityGateDecision"
+      ]
+    },
+    {
+      "entry": "./runtime/forward-observation-scope",
+      "source": "src/runtime/forward-observation-scope-public.ts",
+      "count": 1,
+      "symbols": [
+        "forwardObservationScopeAuthorized"
+      ]
+    },
+    {
       "entry": "./runtime/intent-browser",
       "source": "src/runtime/intent/intent-browser.ts",
       "count": 19,
@@ -2818,8 +2844,8 @@
     },
     {
       "entry": "./runtime/trajectory-schema",
-      "source": "src/runtime/trajectory-schema.ts",
-      "count": 8,
+      "source": "src/runtime/trajectory-schema-public.ts",
+      "count": 9,
       "symbols": [
         "TRAJECTORY_REQUIRED_COLUMNS",
         "TRAJECTORY_SCHEMA_VERSION",
@@ -2828,6 +2854,7 @@
         "TrajectorySchemaApplyResult",
         "applyTrajectorySchemaBase",
         "convergeTrajectorySchemaVersion",
+        "migrateTrajectorySchemaV3ToV4",
         "recordEnvironmentSnapshot"
       ]
     },
