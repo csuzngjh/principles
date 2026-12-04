@@ -77,11 +77,7 @@ You'll see the proposal in the console. Choose one of three actions:
 
 ### 5. Roll Back If Needed
 
-Changed your mind? Undo anytime:
-
-```
-/pd-rollback-impl <id>
-```
+Run `pd console open` from the workspace and use **Activations** to review and deactivate an implementation.
 
 ### Manual CLI Flow (Advanced)
 

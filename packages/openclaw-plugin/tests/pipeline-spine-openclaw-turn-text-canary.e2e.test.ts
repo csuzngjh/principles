@@ -2,10 +2,9 @@
  * CANARY_TURN_TEXT through the REAL OpenClaw plugin entry —
  * SPEC-PD-PIPELINE-SPINE-001 v0.9 §4.5 Layer C / review round 2 (PRI-1291).
  *
- * Entry under test: the plugin `/pd-pain` report command (`handlePainReportCommand`)
- * over a REAL WorkspaceContext whose `trajectory` is the plugin's own
- * TrajectoryDatabase (the ordinary OpenClaw session store: `assistant_turns`
- * + `user_turns`). The command builds the REAL synchronous
+ * Entry under test: the live Pain hook's emitter over a REAL WorkspaceContext
+ * whose trajectory is the plugin's own TrajectoryDatabase (the ordinary
+ * OpenClaw session store: assistant_turns + user_turns). The hook builds the REAL synchronous
  * PainToPrincipleService with the D1 collaborator set — the in-process reader
  * over `WorkspaceContext.trajectory` and the consent-ledger authorization —
  * and the real pipeline runs. Only PiAiRuntimeAdapter's network methods are
@@ -38,7 +37,7 @@ import {
   MOCK_DISTILLER_OUTPUTS,
   MOCK_ROUTER_OUTPUTS,
 } from '../../principles-core/src/runtime/adapter/split-pipeline-fixtures.js';
-import { handlePainReportCommand } from '../src/commands/pain.js';
+import { emitPainDetectedEvent } from '../src/hooks/pain.js';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../src/core/workspace-context.js';
 import { TrajectoryRegistry } from '../src/core/trajectory.js';
@@ -134,7 +133,7 @@ function stageAConversationTexts(): string[] {
 
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-turn-text-canary-'));
-  // pin the PD explicit workspace so command-side resolution cannot divert
+  // pin the PD explicit workspace so resolution cannot divert
   // to a real host workspace on a dev machine
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   const openclawConfigPath = path.join(workspaceDir, 'openclaw-test-config.json');
@@ -208,15 +207,18 @@ afterEach(async () => {
 
 describe('CANARY_TURN_TEXT through the real OpenClaw plugin entry (ordinary session)', () => {
   it('the Owner turn of the ordinary OpenClaw session reaches the Stage A request body through the plugin reader', async () => {
-    const result = await handlePainReportCommand({
-      args: CANARY_REASON,
-      config: { workspaceDir, language: 'en' },
-      sessionId: SESSION,
-    } as never);
-
-    // the command reported a recorded, context-bound pain (the run succeeded)
-    expect(result.text).toContain('Pain recorded (context-bound)');
-    expect(result.text).toContain(`**Session**: ${SESSION}`);
+    await emitPainDetectedEvent(WorkspaceContext.fromHookContext({ workspaceDir, language: 'en' }), {
+      ts: new Date().toISOString(),
+      type: 'pain_detected',
+      data: {
+        painId: 'pain-openclaw-turn-text-canary',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: CANARY_REASON,
+        score: 90,
+        sessionId: SESSION,
+      },
+    });
 
     // the Owner turn of the ordinary session is IN the conversation window of
     // the Stage A request body — read through the plugin's own reader
@@ -231,6 +233,7 @@ describe('CANARY_TURN_TEXT through the real OpenClaw plugin entry (ordinary sess
     try {
       const tasks = await state.listTasks();
       const parent = tasks.find((task) => task.taskKind === 'diagnostician');
+      expect(parent?.status).toBe('succeeded');
       const persisted = JSON.parse(parent?.diagnosticJson ?? '{}') as { sessionIdHint?: string; hostKind?: string };
       expect(persisted.sessionIdHint).toBe(SESSION);
       expect(persisted.hostKind).toBe('openclaw');

@@ -172,18 +172,7 @@ OpenClaw 使用统一的状态目录 `~/.openclaw/`:
 
 重复失败可以变成原则候选或规则实现候选。
 
-操作者可以通过以下命令查看、晋升、禁用、归档或回滚这些实现：
-
-```text
-/pd-promote-impl list
-/pd-promote-impl show <id>
-/pd-promote-impl <id>
-/pd-disable-impl <id>
-/pd-rollback-impl <id>
-/pd-archive-impl <id>
-```
-
-> ⚠️ 注意：Legacy replay 生成路径（`/pd-promote-impl eval`）已在 PRI-230 退役。只有已经存在通过 replay 报告的实现才能被 promote。
+在工作区执行 `pd console open`，通过 PD Console 审查候选并管理激活项。
 
 一个原则不应该因为“听起来正确”就被激活。
 
@@ -300,7 +289,7 @@ PD 当前采用 [Apache License 2.0](LICENSE)。历史 MIT 授权继续有效，
 
 ### 常见问题
 * **Q: 为什么 AI 拒绝修改文件？**
-  * A: 阅读拦截消息——它会指出是哪条 Owner 审批过的原则拦截了该操作。用 `/pd-status` 或控制台的激活视图审查或回滚生效规则。
+  * A: 阅读拦截消息——它会指出是哪条 Owner 审批过的原则拦截了该操作。在 PD Console 的激活视图中审查规则或停用实现。
 * **Q: AI 好像变笨了，不听我的指挥？**
   * A: 检查 `docs/USER_CONTEXT.md`。可能系统把你标记为了"新手"。运行 `/profile "Domain: Expert"` 来修正。
 

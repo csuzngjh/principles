@@ -121,10 +121,6 @@ Here's a quick overview of the most-used commands:
 | Command | Short | Purpose |
 |---------|-------|---------|
 | `/pd-init` | `/pdi` | Interview and draft the Principle Context sections |
-| `/pd-status` | — | View session, tool/hook/RuleHost activity and trajectory stats |
-| `/pd-pain` | — | Report a pain signal from the current session |
-| `/pd-principle-rollback` | — | Rollback a principle and blacklist it |
-| `/pd-context` | — | Control context injection (Thinking OS) |
 | Principle Context | — | Owner-maintained read-only background for principle selection — see [Principle Context](./principle-context.md) |
 | `/pd-help` | `/pdh` | Show command reference in-session |
 
@@ -132,9 +128,7 @@ Here's a quick overview of the most-used commands:
 For the complete list of commands with detailed parameters, examples, and common workflows, see the [Slash Commands Reference](./slash-commands).
 :::
 
-::: warning About Implementation Lifecycle Commands
-`/pd-promote-impl`, `/pd-disable-impl`, `/pd-archive-impl`, and `/pd-rollback-impl` have their replay-generation path retired in PRI-230 and are now in a semi-deprecated state. For the new implementation promotion workflow, use the `pd candidate internalize` and `pd runtime activation promote` CLI commands instead.
-:::
+For health, run `pd health --json` from the workspace. For a correction in chat, use the `pd-pain-signal` skill and its session-bound `pd_submit_pain` MCP tool with explicit Owner authorization.
 
 ### Principle Management (CLI)
 
@@ -216,15 +210,9 @@ The local console is your primary window into PD's activity.
    - **RuleHost** — Hard enforcement, use when soft guidance isn't enough
    - **Defer / Archive** — Skip this candidate for now
 
-### Rolling Back
+### Deactivating an implementation
 
-If an activated principle causes problems, you can rollback it directly.:
-
-```bash
-/pd-principle-rollback P_003  # Rollback a principle and blacklist it
-```
-
-For implementation lifecycle rollback (`/pd-rollback-impl`), note that the replay-generation path was retired in PRI-230. Use the `pd candidate internalize` CLI workflow for new implementations. See [Slash Commands Reference](./slash-commands) for details.
+Run `pd console open` from the workspace, open **Activations**, and deactivate the implementation after checking its evidence and approval history.
 
 ### Reporting a Problem
 

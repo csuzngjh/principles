@@ -1,22 +1,6 @@
 /**
- * PRI-642 Scope A — published pd-pain-signal skill contract (SPEC §7.1, §12.1.1).
- *
- * G0 (session transport) proof chain:
- *  - OpenClaw 2026.8.1 injects no session env var into agent exec children and
- *    exposes no session ID in the model prompt, so an agent-invoked skill
- *    CANNOT obtain a trusted session ID by itself;
- *  - the `/pd-pain` plugin command DOES receive the trusted
- *    PluginCommandContext.sessionId from the host command dispatch.
- *
- * Therefore the published skill MUST direct in-session Owners to `/pd-pain`
- * (or an explicit `pd pain record --session <id>`), MUST NOT teach an
- * unbound `pd pain record` as the default, and MUST teach admission-aware
- * verification. The templates directory IS the published artifact (shipped
- * via package.json "files"), so this test pins the shipped content.
- *
- * The dist/ copies (bundle pipeline output) must stay in sync with the
- * source templates — a drifted dist copy is a stale published artifact
- * (ERR-040 family).
+ * Verify published OpenClaw Pain skill transport, authorization, receipt and
+ * explicit-session operator recovery; bundle output must match the template.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
@@ -54,9 +38,10 @@ function readDistSkill(lang: 'en' | 'zh'): string | null {
 describe('pd-pain-signal published skill contract (PRI-642 Scope A)', () => {
   for (const lang of LANGS) {
     describe(`lang=${lang}`, () => {
-      it('directs in-session Owners to the /pd-pain command (proven session transport)', () => {
+      it('directs current-session registration to MCP, not retired slash commands', () => {
         const content = readSkill(lang);
-        expect(content).toContain('/pd-pain');
+        expect(content).toContain('pd_submit_pain');
+        expect(content).not.toMatch(/\/pd-(?:pain|status)\b/);
       });
 
       it('teaches pd pain record WITH --session (no unbound default invocation)', () => {

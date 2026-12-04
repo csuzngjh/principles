@@ -15,8 +15,7 @@
  *      NO Pain and NO Diagnostician task;
  *   B. a real successful tool call is recorded as success evidence with no
  *      extra Pain;
- *   C. the Owner manual routes still work: the `pain` tool path and the
- *      `/pd-pain` command each persist an admit-able Pain for this host
+ *   C. the Owner manual `pain` tool path persists an admit-able Pain for this host
  *      (canonical identity + host kind + Owner's own words) and create the
  *      Diagnostician work — the positive control proving Phase A did not turn
  *      all Pain off.
@@ -33,8 +32,6 @@ import plugin from '../../src/index';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import type {
   OpenClawPluginApi,
-  PluginCommandDefinition,
-  PluginCommandContext,
   PluginHookAfterToolCallEvent,
   PluginHookToolContext,
 } from '../../src/openclaw-sdk.js';
@@ -47,7 +44,6 @@ type AfterToolCallHandler = (
 interface Harness {
   readonly workspaceDir: string;
   readonly afterToolCall: AfterToolCallHandler;
-  readonly commands: Map<string, PluginCommandDefinition>;
   readonly warnings: string[];
 }
 
@@ -73,7 +69,6 @@ function createWorkspace(options: { initializeTrajectory?: boolean } = {}): stri
 
 function registerPlugin(workspaceDir: string): Harness {
   let afterToolCall: AfterToolCallHandler | undefined;
-  const commands = new Map<string, PluginCommandDefinition>();
   const warnings: string[] = [];
   const api: OpenClawPluginApi = {
     id: 'principles-disciple',
@@ -81,7 +76,7 @@ function registerPlugin(workspaceDir: string): Harness {
     pluginConfig: { language: 'en', workspaceDir },
     logger: { debug: () => {}, info: () => {}, warn: (message) => { warnings.push(String(message)); }, error: () => {} },
     config: {},
-    registerCommand: (command) => { commands.set(command.name, command); },
+    registerCommand: () => {},
     registerService: () => {},
     registerTool: () => {},
     registerHttpRoute: () => {},
@@ -94,7 +89,7 @@ function registerPlugin(workspaceDir: string): Harness {
   // fixture workspace so a machine-level config can never redirect the test.
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   if (!afterToolCall) throw new Error('after_tool_call handler was not registered');
-  return { workspaceDir, afterToolCall, commands, warnings };
+  return { workspaceDir, afterToolCall, warnings };
 }
 
 function toolContext(workspaceDir: string, sessionId: string): PluginHookToolContext {
@@ -412,39 +407,6 @@ describe('Phase A default production path (unified shared runtime)', () => {
     // Positive control: Owner-submitted Pain is admitted through the same
     // hook route that no longer admits tool failures. Downstream Diagnostician
     // execution requires an Owner-configured LLM runtime, exercised by the
-    // command/service suites instead of this hook-path suite.
-  });
-
-  it('C2: the `/pd-pain` command is still wired and defers only on runtime config', async () => {
-    const workspaceDir = createWorkspace();
-    const { commands } = registerPlugin(workspaceDir);
-    const pdPain = commands.get('pd-pain');
-    if (!pdPain) throw new Error('/pd-pain command was not registered');
-
-    const ctx = {
-      sessionId: 'phase-a-owner-command',
-      sessionKey: 'phase-a-owner-command-key',
-      args: 'OWNER_MANUAL_PAIN_PHASE_A_COMMAND',
-      config: { workspaceDir, language: 'en' },
-    } satisfies PluginCommandContext;
-
-    const response = await pdPain.handler(ctx);
-
-    // An unconfigured workspace must stop at runtime config resolution — that
-    // is the pre-existing Owner-facing guidance, NOT a Phase A rejection. The
-    // end-to-end Diagnostician path for an admitted Owner Pain is covered by
-    // C1 through the same ingress plus the real task service.
-    expect(response.text).toMatch(/pd console open --workspace|runtime profile|config/i);
-    expect(response.text).not.toMatch(/Evidence Triage|repeated failure|tool failure/i);
-
-    const trajectoryPath = path.join(workspaceDir, '.state', 'trajectory.db');
-    if (fs.existsSync(trajectoryPath)) {
-      const db = openDb(workspaceDir);
-      try {
-        expect(countRows(db, 'pain_events')).toBe(0);
-      } finally {
-        db.close();
-      }
-    }
+    // hook canary and service suites instead of this hook-path suite.
   });
 });

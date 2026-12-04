@@ -1,19 +1,4 @@
-/**
- * D1 collaborator wiring for BOTH plugin entries —
- * SPEC-PD-PIPELINE-SPINE-001 v0.9 §3.1.1 #2/#3 + §4.5 Layer C
- * (PRI-1291 Phase 1A red-first).
- *
- * Pre-fix reality (origin/main):
- *   - `src/hooks/pain.ts` passes an in-process trajectory reader (delegating
- *     to WorkspaceContext.trajectory) but NO sourceMaterialAuthorization and
- *     no telemetrySink;
- *   - `src/commands/pain.ts` (always synchronous — no asyncMode) passes
- *     NEITHER the reader NOR the authorization.
- *
- * Post-fix contract: both entries construct the service with the same
- * workspace-scoped authorization and the WorkspaceContext.trajectory-backed
- * reader.
- */
+/** D1: the live OpenClaw Pain hook keeps both authorization and trajectory collaborators. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -47,12 +32,6 @@ vi.mock('@principles/core/runtime', async () => {
   };
 });
 
-vi.mock('../src/core/session-tracker.js', () => ({
-  getSession: vi.fn().mockReturnValue(undefined),
-}));
-
-vi.mock('../src/core/workspace-context.js');
-
 vi.mock('../src/core/pd-config-loader.js', () => ({
   loadPdConfigForPlugin: vi.fn().mockReturnValue({ ok: true, effective: {}, source: 'defaults', warnings: [], errors: [] }),
 }));
@@ -63,8 +42,6 @@ vi.mock('../src/core/intent-doc-reader-adapter.js', () => ({
 }));
 
 import { emitPainDetectedEvent } from '../src/hooks/pain.js';
-import { handlePainReportCommand } from '../src/commands/pain.js';
-import { WorkspaceContext } from '../src/core/workspace-context.js';
 import { SqliteConnection } from '@principles/core/runtime';
 import { SystemLogger, disposeAllSystemLoggers } from '../src/core/system-logger.js';
 import type { EvolutionLoopEvent } from '../src/core/evolution-types.js';
@@ -139,46 +116,6 @@ describe('Layer C — plugin hook entry wires authorization + trajectory reader'
     reader!.listUserTurnsForSession('sess-d1-001');
     expect(listUserTurns).toHaveBeenCalledWith('sess-d1-001');
 
-    const authz = lastPainServiceOptions!.sourceMaterialAuthorization as
-      | { isHostSourceMaterialAuthorized?: unknown }
-      | undefined;
-    expect(authz).toBeTruthy();
-    expect(typeof authz!.isHostSourceMaterialAuthorized).toBe('function');
-  });
-
-  it('commands/pain.ts (always synchronous) passes BOTH collaborators', async () => {
-    const mockWctx = {
-      workspaceDir,
-      stateDir: path.join(workspaceDir, '.state'),
-      dictionary: { getStats: vi.fn().mockReturnValue({ totalRules: 0, totalHits: 0 }) },
-      eventLog: {
-        getDailyStats: vi.fn().mockReturnValue({
-          tools: { total: 0, success: 0, failure: 0 },
-          hooks: { total: 0, success: 0, failure: 0, byType: {} },
-          evolution: { rulehostEvaluated: 0, rulehostBlocked: 0, rulehostAutoCorrectApplied: 0 },
-        }),
-      },
-      config: { get: vi.fn().mockImplementation((key: string) => (key === 'language' ? 'en' : undefined)) },
-      trajectory: {
-        getDataStats: vi.fn().mockReturnValue({
-          dbPath: '', dbSizeBytes: 0, assistantTurns: 0, userTurns: 0, toolCalls: 0,
-          painEvents: 0, pendingSamples: 0, approvedSamples: 0, blobBytes: 0, lastIngestAt: null,
-        }),
-        listUserTurnsForSession: listUserTurns,
-        listAssistantTurns: listAssistantTurns,
-      },
-    };
-    vi.mocked(WorkspaceContext.fromHookContext).mockReturnValue(mockWctx as never);
-
-    const cmdResult = await handlePainReportCommand({
-      args: 'D1 wiring probe from command entry',
-      config: { workspaceDir, language: 'en' },
-      sessionId: 'sess-d1-001',
-    } as never);
-    expect(lastPainServiceOptions).toBeTruthy();
-    const reader = lastPainServiceOptions!.trajectoryTurnReader as Record<string, unknown> | undefined;
-    expect(reader).toBeTruthy();
-    expect(typeof reader!.listUserTurnsForSession).toBe('function');
     const authz = lastPainServiceOptions!.sourceMaterialAuthorization as
       | { isHostSourceMaterialAuthorized?: unknown }
       | undefined;

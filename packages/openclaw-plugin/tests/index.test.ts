@@ -11,7 +11,7 @@ import { isolatePdCanonicalConfig } from './utils/isolate-pd-canonical.js';
 isolatePdCanonicalConfig();
 import plugin from '../src/index';
 import { checkConversationAccessConfig } from '../src/index';
-import type { PluginCommandDefinition, OpenClawPluginApi, PluginCommandContext } from '../src/openclaw-sdk.js';
+import type { PluginCommandDefinition, OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 function createMockApi(): { registeredCommands: PluginCommandDefinition[]; api: OpenClawPluginApi } {
   const registeredCommands: PluginCommandDefinition[] = [];
@@ -43,120 +43,17 @@ describe('OpenClaw Plugin Scaffolding', () => {
   });
 });
 
-describe('Command Registration', () => {
-  it('registers /pd-pain with acceptsArgs: true', () => {
+describe('live OpenClaw registration after slash-command retirement', () => {
+  it('retains the four unrelated commands and aliases, not the eleven retired commands', () => {
     const { registeredCommands, api } = createMockApi();
     plugin.register(api);
-
-    const pdPain = registeredCommands.find((c) => c.name === 'pd-pain');
-    expect(pdPain).toBeDefined();
-    expect(pdPain!.acceptsArgs).toBe(true);
-  });
-
-  it('registers /pd-pain handler as async (always returns Promise)', async () => {
-    const { registeredCommands, api } = createMockApi();
-    plugin.register(api);
-
-    const pdPain = registeredCommands.find((c) => c.name === 'pd-pain');
-    expect(pdPain).toBeDefined();
-
-    const ctx: PluginCommandContext = {
-      sessionId: 'session-123',
-      sessionKey: 'sk-123',
-      args: 'test pain reason',
-      config: { workspaceDir: '/mock', language: 'en' },
-    };
-
-    const result = pdPain!.handler(ctx);
-    expect(result).toBeInstanceOf(Promise);
-    await result;
-  });
-
-  it('returns error result when workspace resolution fails', async () => {
-    const { registeredCommands, api } = createMockApi();
-    plugin.register(api);
-
-    const pdPain = registeredCommands.find((c) => c.name === 'pd-pain');
-    expect(pdPain).toBeDefined();
-
-    const ctx: PluginCommandContext = {
-      sessionId: '',
-      sessionKey: '',
-      args: 'test pain reason',
-      config: { language: 'en' },
-    };
-
-    const result = await pdPain!.handler(ctx);
-    expect(result).toBeDefined();
-    expect(result.text).toBeDefined();
-  });
-
-  it('passes workspaceDir to handler even when ctx.config is undefined', async () => {
-    const { registeredCommands, api } = createMockApi();
-    plugin.register(api);
-
-    const pdPain = registeredCommands.find((c) => c.name === 'pd-pain');
-    expect(pdPain).toBeDefined();
-
-    const ctx: PluginCommandContext = {
-      sessionId: '',
-      sessionKey: 'sk-123',
-      workspaceDir: '/mock/workspace',
-      args: 'test pain reason',
-    };
-
-    const result = await pdPain!.handler(ctx);
-    expect(result).toBeDefined();
-    expect(result.text).toBeDefined();
-    expect(ctx.workspaceDir).toBe('/mock/workspace');
-  });
-});
-
-describe('/pd-help command', () => {
-  it('returns Chinese command reference when language is zh', () => {
-    const api: OpenClawPluginApi = {
-      rootDir: '/mock',
-      pluginConfig: { language: 'zh' },
-      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-      config: {},
-      registerCommand: () => {},
-      registerService: () => {},
-      registerTool: () => {},
-      registerHttpRoute: () => {},
-      on: () => {},
-    };
-    const registeredCommands: PluginCommandDefinition[] = [];
-    api.registerCommand = (cmd: PluginCommandDefinition) => { registeredCommands.push(cmd); };
-
-    plugin.register(api);
-
-    const pdHelp = registeredCommands.find((c) => c.name === 'pd-help');
-    expect(pdHelp).toBeDefined();
-
-    const result = pdHelp!.handler({} as PluginCommandContext);
-    expect(result.text).toContain('Principles Disciple 命令大全');
-    expect(result.text).toContain('🚀 快速开始');
-    expect(result.text).toContain('🔧 实现生命周期（半废弃）');
-    // All previously-missing commands must appear (PRI-736: /pd-evolution-status removed,
-    // PRI-737: /pd-workflow-debug removed)
-    expect(result.text).toContain('/pd-pain');
-    expect(result.text).toContain('/pd-promote-impl');
-    expect(result.text).toContain('/pd-disable-impl');
-    expect(result.text).toContain('/pd-archive-impl');
-    expect(result.text).toContain('/pd-rollback-impl');
-  });
-
-  it('returns English command reference when language is en', () => {
-    const { registeredCommands, api } = createMockApi();
-    plugin.register(api);
-
-    const pdHelp = registeredCommands.find((c) => c.name === 'pd-help');
-    expect(pdHelp).toBeDefined();
-
-    const result = pdHelp!.handler({} as PluginCommandContext);
-    expect(result.text).toContain('Principles Disciple Command Reference');
-    expect(result.text).toContain('🚀 Quick Start');
-    expect(result.text).toContain('🔧 Implementation Lifecycle (Semi-deprecated)');
+    expect(registeredCommands.map((c) => c.name).sort()).toEqual([
+      'pd-bootstrap', 'pd-help', 'pd-init', 'pd-research', 'pdb', 'pdh', 'pdi', 'pdr',
+    ]);
+    const help = registeredCommands.find((command) => command.name === 'pd-help');
+    expect(help?.handler({ args: '', sessionId: '', sessionKey: '' })).toMatchObject({
+      text: expect.stringContaining('pd_submit_pain'),
+    });
   });
 });
 

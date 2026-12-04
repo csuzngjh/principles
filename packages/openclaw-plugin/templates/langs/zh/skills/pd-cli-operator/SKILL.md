@@ -24,7 +24,7 @@ disable-model-invocation: false
 
 ## 宿主接入自检
 
-OpenClaw 的 `/pd-status` 主要展示 GFI/Pain 词典等宿主状态，不应代替 Runtime 健康检查或具体任务追踪。
+用 `pd health --workspace "<已核实的绝对路径>" --json` 检查 Runtime；在 PD Console 中追踪具体任务。
 
 ## 常用只读命令
 

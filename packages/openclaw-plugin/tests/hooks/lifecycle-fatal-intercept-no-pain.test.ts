@@ -98,6 +98,10 @@ describe('Pain Phase 0: Fatal Intercept produces no Pain but keeps its failure r
     expect(content).toContain('Session Operational Signals (Pre-Compaction)');
     expect(content).toContain('Operational Signals extracted from session transcript');
     expect(content).toContain('not Pain admission evidence');
+    expect(content).toContain('pd console open --workspace');
+    expect(content).toContain('If the Owner explicitly asks to record a separately anchored deviation');
+    expect(content).toContain('pd_submit_pain');
+    expect(content).not.toContain('/pd-pain');
     expect(content).not.toContain('Consolidated Pain');
     expect(content).not.toContain('Pain Signals');
     // 4. The review text no longer claims the signal entered the pain chain.

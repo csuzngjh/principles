@@ -1621,7 +1621,6 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2A: pipeline-spine assembly wiring', 
     // Migrated production assembly points.
     'pd-cli/src/commands/pain-record.ts',
     'openclaw-plugin/src/hooks/pain.ts',
-    'openclaw-plugin/src/commands/pain.ts',
     'openclaw-plugin/src/core/pain-service.ts',
     'host-runtime/src/diagnostician-auto-run.ts',
     'codex-adapter/src/worker/workspace-worker.ts',
@@ -1717,10 +1716,9 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2A: pipeline-spine assembly wiring', 
     expect(forbidden.filter((name) => Object.hasOwn(allDeps, name))).toEqual([]);
   });
 
-  it('OpenClaw hook/command entries do not assemble diagnostician runners', () => {
+  it('OpenClaw hook entry does not assemble diagnostician runners', () => {
     for (const rel of [
       'openclaw-plugin/src/hooks/pain.ts',
-      'openclaw-plugin/src/commands/pain.ts',
     ] as const) {
       const src = readProductionSource(rel);
       expect(src.includes('createDiagnosticianRunnerBundle'), `${rel} must not assemble a runner locally`).toBe(false);
