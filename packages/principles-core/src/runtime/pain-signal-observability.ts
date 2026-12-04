@@ -25,6 +25,8 @@ import { boundCorrectionEvidenceText } from './pain-signal-bridge.js';
 import { sanitizeString } from './evidence-sanitizer.js';
 import { DEFAULT_PAIN_SCORE } from './pain-severity.js';
 import { applyTrajectorySchemaBase } from './trajectory-schema.js';
+import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from './forward-evidence.js';
+import { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
 
 export interface PainSignalObservabilityResult {
   eventLogPath?: string;
@@ -151,32 +153,51 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
     // handle the conflict manually.
     const warnings: string[] = [];
     try {
-      const result = db.prepare(`
-        INSERT INTO pain_events (
-          session_id, source, score, reason, severity, origin, confidence, text, created_at,
-          canonical_pain_id, runtime_task_id, host_kind
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        sessionId,
-        data.source,
-        data.score ?? DEFAULT_PAIN_SCORE,
-        sanitizeString(data.reason ?? '', workspaceDir),
-        severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
-        data.source === 'manual' ? 'user_manual' : 'system_infer',
-        1,
-        // PRI-844: when the pain carries the Owner's verbatim correction, the
-        // text column stores THAT (defensively bounded) instead of a copy of
-        // the machine-generated reason — so `pain_events.text` answers
-        // "what did the Owner actually say?", not "what did the detector note?".
-        data.correctionEvidence
-          ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
-          : sanitizeString(data.reason ?? '', workspaceDir),
-        timestamp,
-        canonicalPainId ?? null,
-        runtimeTaskId ?? null,
-        data.hostKind ?? null,
-      );
-      return { id: Number(result.lastInsertRowid), warnings };
+      return db.transaction(() => {
+        const result = db.prepare(`
+          INSERT INTO pain_events (
+            session_id, source, score, reason, severity, origin, confidence, text, created_at,
+            canonical_pain_id, runtime_task_id, host_kind
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          sessionId,
+          data.source,
+          data.score ?? DEFAULT_PAIN_SCORE,
+          sanitizeString(data.reason ?? '', workspaceDir),
+          severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
+          data.source === 'manual' ? 'user_manual' : 'system_infer',
+          1,
+          // PRI-844: when the pain carries the Owner's verbatim correction, the
+          // text column stores THAT (defensively bounded) instead of a copy of
+          // the machine-generated reason — so `pain_events.text` answers
+          // "what did the Owner actually say?", not "what did the detector note?".
+          data.correctionEvidence
+            ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
+            : sanitizeString(data.reason ?? '', workspaceDir),
+          timestamp,
+          canonicalPainId ?? null,
+          runtimeTaskId ?? null,
+          data.hostKind ?? null,
+        );
+        const id = Number(result.lastInsertRowid);
+        if (typeof data.sessionId === 'string' && data.sessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+          claimFirstWriterProvenance(db, {
+            hostKind: data.hostKind ?? 'unknown',
+            sessionId,
+            writerKind: 'pain_signal_observability_writer',
+            evidenceTable: 'pain_events',
+            evidenceRowid: id,
+            sourceEventIdentity: { sessionId, canonicalPainId: canonicalPainId ?? null, runtimeTaskId: runtimeTaskId ?? null },
+            writeTime: timestamp,
+          });
+          invalidateSessionNoPainLabelsAfterPain(db, {
+            hostKind: data.hostKind ?? 'unknown',
+            sessionId,
+            observedAt: timestamp,
+          });
+        }
+        return { id, warnings };
+      })();
     } catch (insertErr: unknown) {
       // If UNIQUE constraint violation on canonical_pain_id, upsert manually
       if (
@@ -185,24 +206,34 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
         insertErr.message.includes('UNIQUE constraint failed') &&
         insertErr.message.includes('canonical_pain_id')
       ) {
-        db.prepare(`
-          UPDATE pain_events
-          SET runtime_task_id = COALESCE(?, runtime_task_id),
-              host_kind = COALESCE(host_kind, ?)
-          WHERE canonical_pain_id = ?
-        `).run(runtimeTaskId ?? null, data.hostKind ?? null, canonicalPainId);
-        const rawRow = db.prepare('SELECT id, host_kind FROM pain_events WHERE canonical_pain_id = ?').get(canonicalPainId);
-        // Runtime Contract #1/#2: validate DB row instead of `as` cast
-        if (rawRow && typeof rawRow === 'object' && Object.hasOwn(rawRow, 'id') && typeof (rawRow as Record<string, unknown>).id === 'number') {
-          // PRI-640 §16: keep the first durable host attribution; never overwrite.
-          // A differing re-attempt is surfaced as a bounded warning (rc-9-no-silent-fallback).
-          const durableHostKind = Object.getOwnPropertyDescriptor(rawRow, 'host_kind')?.value;
-          if (data.hostKind && typeof durableHostKind === 'string' && durableHostKind !== data.hostKind) {
-            warnings.push(`host_kind_conflict:kept=${durableHostKind},rejected=${data.hostKind}`);
+        return db.transaction(() => {
+          db.prepare(`
+            UPDATE pain_events
+            SET runtime_task_id = COALESCE(?, runtime_task_id),
+                host_kind = COALESCE(host_kind, ?)
+            WHERE canonical_pain_id = ?
+          `).run(runtimeTaskId ?? null, data.hostKind ?? null, canonicalPainId);
+          const rawRow = db.prepare('SELECT id, host_kind, session_id FROM pain_events WHERE canonical_pain_id = ?').get(canonicalPainId);
+          // Runtime Contract #1/#2: validate DB row instead of `as` cast
+          if (rawRow && typeof rawRow === 'object' && typeof Object.getOwnPropertyDescriptor(rawRow, 'id')?.value === 'number') {
+            // PRI-640 §16: keep the first durable host attribution; never overwrite.
+            // A differing re-attempt is surfaced as a bounded warning (rc-9-no-silent-fallback).
+            const durableHostKind = Object.getOwnPropertyDescriptor(rawRow, 'host_kind')?.value;
+            const durableSessionId = Object.getOwnPropertyDescriptor(rawRow, 'session_id')?.value;
+            if (data.hostKind && typeof durableHostKind === 'string' && durableHostKind !== data.hostKind) {
+              warnings.push(`host_kind_conflict:kept=${durableHostKind},rejected=${data.hostKind}`);
+            }
+            if (typeof durableSessionId === 'string' && durableSessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+              invalidateSessionNoPainLabelsAfterPain(db, {
+                hostKind: typeof durableHostKind === 'string' ? durableHostKind : data.hostKind ?? 'unknown',
+                sessionId: durableSessionId,
+                observedAt: timestamp,
+              });
+            }
+            return { id: (rawRow as { id: number }).id, warnings };
           }
-          return { id: (rawRow as { id: number }).id, warnings };
-        }
-        return { id: undefined, warnings };
+          return { id: undefined, warnings };
+        }).immediate();
       }
       throw insertErr;
     }

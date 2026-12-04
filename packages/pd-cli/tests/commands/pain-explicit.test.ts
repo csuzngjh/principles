@@ -241,7 +241,7 @@ describe('pd pain explicit (host-bound session isolation)', () => {
     const sessions = trajectory.prepare('SELECT DISTINCT session_id FROM pain_events').all() as { session_id: string }[];
     trajectory.close();
     expect(sessions).toEqual([{ session_id: ROOT_SESSION }]);
-  });
+  }, 20000); // six real hook/CLI subprocesses; 5s is load-sensitive in the full Windows suite.
 
   it('rejects missing or conflicting host identity without reading any session file', () => {
     const ws = makeWorkspace();

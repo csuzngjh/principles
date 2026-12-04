@@ -114,7 +114,12 @@ function packLocalRuntimePackage(packRoot: string, key: string, dir: string): { 
   const tarball = packTarballPath(packDir, packed[0].filename);
   const extractDir = path.join(packRoot, `${key}-src`);
   fs.mkdirSync(extractDir);
-  const extracted = spawnSync('tar', ['-xzf', tarball, '-C', extractDir], { encoding: 'utf8' });
+  // Windows GNU tar treats any absolute drive-letter operand as a remote
+  // host. Pass cwd-relative, forward-slash archive and extraction paths so
+  // the harness exercises the same artifact on Windows and POSIX alike.
+  const relativeTarball = path.relative(packRoot, tarball).split(path.sep).join('/');
+  const relativeExtractDir = path.relative(packRoot, extractDir).split(path.sep).join('/');
+  const extracted = spawnSync('tar', ['-xzf', relativeTarball, '-C', relativeExtractDir], { encoding: 'utf8', cwd: packRoot });
   if (extracted.status !== 0) {
     throw new Error(`failed to extract ${tarball}: ${String(extracted.stderr).slice(0, 400)}`);
   }

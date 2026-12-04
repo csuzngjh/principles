@@ -7,6 +7,11 @@
  *   without mutating anything (cli-5, cli-6);
  * - `vacuum` is dry-run unless `--yes` (cli-4).
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime/trajectory-schema';
+import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
   readTrajectoryRetentionStatus,
   runTrajectoryRetention,
@@ -191,5 +196,140 @@ export async function handleTrajectoryVacuum(opts: TrajectoryVacuumOptions): Pro
 
   if (report.refusedReason !== null) {
     process.exitCode = 1;
+  }
+}
+
+export interface TrajectoryMigrateV4Options {
+  workspace?: string;
+  json?: boolean;
+  confirm?: boolean;
+  backup?: string;
+}
+
+export interface TrajectoryMigrateV4Report {
+  ok: boolean;
+  status: 'migrated' | 'already_current' | 'refused' | 'failed';
+  workspaceDir: string;
+  dbPath: string;
+  reason?: string;
+  nextAction?: string;
+  backupPath?: string;
+}
+
+function samePhysicalFile(left: string, right: string): boolean {
+  try {
+    const leftStat = fs.statSync(left);
+    const rightStat = fs.statSync(right);
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+function emitMigrateV4(report: TrajectoryMigrateV4Report, json: boolean): void {
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  if (report.ok) {
+    console.log(`Trajectory schema migration: ${report.status}`);
+    return;
+  }
+  console.error(`Trajectory schema migration ${report.status}: ${report.reason ?? 'unknown'}`);
+  if (report.nextAction !== undefined) console.error(`Next: ${report.nextAction}`);
+}
+
+/**
+ * Explicit one-time v3→v4 operator entry. This command never runs implicitly
+ * from a hook. It requires --confirm and an already-created backup file so the
+ * migration cannot be triggered as a casual maintenance side effect.
+ */
+export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options): Promise<void> {
+  const workspaceDir = resolveWorkspaceDir(opts.workspace);
+  const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+  const refuse = (reason: string, nextAction: string): void => {
+    emitMigrateV4({ ok: false, status: 'refused', workspaceDir, dbPath, reason, nextAction }, opts.json === true);
+    process.exitCode = 1;
+  };
+  if (opts.confirm !== true) {
+    refuse('confirmation_required', 'Re-run with --confirm and --backup <verified-backup-file>; this is the explicit one-time schema migration entry.');
+    return;
+  }
+  if (typeof opts.backup !== 'string' || opts.backup.trim().length === 0) {
+    refuse('backup_required', 'Create and verify a consistent backup first, then pass --backup <file>.');
+    return;
+  }
+  const backupPath = path.resolve(opts.backup);
+  let backupDb: Database.Database | undefined;
+  try {
+    const header = Buffer.alloc(16);
+    // Validate through one open descriptor. A separate exists/stat probe followed
+    // by open would be a filesystem check/use race and could validate a different
+    // backup image than the byte header actually read.
+    const fd = fs.openSync(backupPath, 'r');
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size === 0) {
+        refuse('backup_not_verified', 'The backup path must be an existing non-empty regular file created before migration.');
+        return;
+      }
+      if (fs.readSync(fd, header, 0, 16, 0) !== 16 || header.toString('utf8', 0, 15) !== 'SQLite format 3') {
+        refuse('backup_not_verified', 'The backup file is not a SQLite database image; create a real consistent trajectory.db backup before migration.');
+        return;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    backupDb = new Database(backupPath, { readonly: true, fileMustExist: true });
+    const quickCheck = backupDb.prepare('PRAGMA quick_check').get() as { quick_check?: unknown } | undefined;
+    if (quickCheck?.quick_check !== 'ok') {
+      refuse('backup_not_verified', 'The backup SQLite image failed quick_check; do not use it as the migration backup.');
+      return;
+    }
+  } catch {
+    refuse('backup_not_verified', 'The backup file could not be opened as a valid SQLite database image.');
+    return;
+  } finally {
+    try { backupDb?.close(); } catch { /* validation cleanup only */ }
+  }
+  if (!fs.existsSync(dbPath)) {
+    refuse('trajectory_db_not_found', 'Initialize or restore the workspace trajectory database before migration.');
+    return;
+  }
+  const canonicalBackupPath = fs.realpathSync.native(backupPath).split(path.sep).join('/');
+  const canonicalDbPath = fs.realpathSync.native(dbPath).split(path.sep).join('/');
+  if (canonicalBackupPath === canonicalDbPath || samePhysicalFile(backupPath, dbPath)) {
+    refuse('backup_same_as_database', 'The backup must be a separate physical file, never the live trajectory.db path, an alias, or a hard link to it.');
+    return;
+  }
+
+  if (!forwardObservationScopeAuthorized(workspaceDir)) {
+    refuse('migration_scope_not_authorized', 'E0 permits schema migration only inside an explicitly authorized synthetic fixture workspace; real trajectory migration remains outside E0.');
+    return;
+  }
+
+  let db: Database.Database | undefined;
+  let migrationBackupDb: Database.Database | undefined;
+  try {
+    db = new Database(dbPath);
+    db.pragma('busy_timeout = 5000');
+    migrationBackupDb = new Database(backupPath, { readonly: true, fileMustExist: true });
+    const result = migrateTrajectorySchemaV3ToV4(db, { backupDb: migrationBackupDb });
+    emitMigrateV4({ ok: true, status: result.status, workspaceDir, dbPath, backupPath }, opts.json === true);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240);
+    emitMigrateV4({
+      ok: false,
+      status: 'failed',
+      workspaceDir,
+      dbPath,
+      backupPath,
+      reason,
+      nextAction: 'Stop host writers, restore/verify the backup if needed, and inspect the migration preconditions; the migration is transactional and must not be partially applied.',
+    }, opts.json === true);
+    process.exitCode = 1;
+  } finally {
+    try { db?.close(); } catch { /* report already determined */ }
+    try { migrationBackupDb?.close(); } catch { /* report already determined */ }
   }
 }

@@ -13,6 +13,7 @@ import { buildActivePrinciplePromptContext } from './active-principle-prompt.js'
 import { createProductionRuleHostGate, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import type { RuleImplementationRuntime } from './rule-implementation-runtime.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
+import { capturePreGateOpportunity, recordForwardGateDecision } from './forward-observation.js';
 import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
 
@@ -43,6 +44,7 @@ export * from './production-rulehost-gate.js';
 export * from './rule-implementation-runtime.js';
 export * from './production-pain-evidence.js';
 export * from './environment-facts.js';
+export * from './forward-observation.js';
 export * from './governance-observation-store.js';
 // PRI-1265: the governance-observation-backed TrajectoryTurnReader injected by
 // pd-cli diagnose/pain retry and the Codex/WorkBuddy workers.
@@ -332,11 +334,11 @@ export function createProductionHostRuntime(
     /** Host project cwd, distinct from the workspace owning shared PD state. */
     projectDir?: string;
     /**
-     * PD Phase 1.5 (SPEC R10): adapter-known environment facts captured ONCE
-     * per session into trajectory.db::environment_snapshots. Only these
-     * allow-listed fields exist — an adapter that does not know a fact omits
-     * it and the row records NULL (unknown), never a guess and never a
-     * secret-bearing value.
+     * Adapter-known environment facts for the event-scoped pre-gate opportunity
+     * capture used by authorized E0 synthetic fixtures. PostToolUse no longer
+     * writes environment snapshots. Only these allow-listed fields exist — an
+     * adapter that does not know a fact omits it and the row records NULL
+     * (unknown), never a guess and never a secret-bearing value.
      */
     afterToolCallEnvironment?: AfterToolCallEnvironmentFacts | ((event: HostEvent) => AfterToolCallEnvironmentFacts);
     /** PRI-634-F: host-declared tool semantics supplied by the constructing host adapter. */
@@ -404,15 +406,37 @@ export function createProductionHostRuntime(
       ...(options.hostKind ? { hostKind: options.hostKind } : {}),
       ...(options.projectDir ? { projectDir: options.projectDir } : {}),
       ...(options.events ? { events: options.events } : {}),
-      // PD Phase 1.5 (SPEC R10): adapter-supplied environment facts for the
-      // forward evidence capture; fields the adapter omits stay NULL.
-      ...(afterToolCallEnvironment ? {
-        environmentProvider: typeof afterToolCallEnvironment === 'function'
-          ? afterToolCallEnvironment
-          : () => afterToolCallEnvironment,
-      } : {}),
     }),
-    beforeToolCall: options.beforeToolCall ?? productionGate,
+    beforeToolCall: (() => {
+      const gate = options.beforeToolCall ?? productionGate;
+      const environmentProvider = typeof afterToolCallEnvironment === 'function'
+        ? afterToolCallEnvironment
+        : afterToolCallEnvironment !== undefined
+          ? () => afterToolCallEnvironment
+          : undefined;
+      return async (event: HostEvent): Promise<HostEventResult> => {
+        const capture = capturePreGateOpportunity(event, {
+          ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
+          ...(environmentProvider !== undefined ? { environmentProvider } : {}),
+        });
+        const result = await gate(event);
+        const decisionWarnings = capture.opportunityId === null
+          ? []
+          : recordForwardGateDecision({ event, result, opportunityId: capture.opportunityId, hostKind: options.hostKind });
+        const warnings = [...capture.warnings, ...decisionWarnings];
+        if (warnings.length === 0) return result;
+        return {
+          ...result,
+          warnings: [...(result.warnings ?? []).slice(0, 15), ...warnings].slice(0, 16),
+          metadata: {
+            ...(result.metadata ?? {}),
+            forwardOpportunity: capture.opportunityId === null
+              ? { status: 'write_degraded' }
+              : { status: 'persisted', opportunityId: capture.opportunityId },
+          },
+        };
+      };
+    })(),
     async beforePromptBuild(event) {
       // PRI-904 Phase-1 (Option 3): Codex never writes
       // trajectory.db::user_turns — its ingestion writes governance_* rows

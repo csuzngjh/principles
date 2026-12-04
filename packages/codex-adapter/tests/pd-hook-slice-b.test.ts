@@ -80,7 +80,7 @@ function postToolUsePayload(args: SliceBWorkspace): Record<string, unknown> {
   return {
     ...basePayload(args),
     hook_event_name: 'PostToolUse',
-    tool_name: 'write_file',
+    tool_name: 'Bash',
     tool_use_id: TOOL_USE_ID,
     tool_input: { file_path: path.join(path.parse(args.root).root, 'etc', 'slice-b-risky.conf'), content: 'x' },
     tool_response: { exitCode: 1, error: 'EACCES: permission denied' },

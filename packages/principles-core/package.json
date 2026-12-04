@@ -71,8 +71,16 @@
       "default": "./dist/runtime/types/event-types.js"
     },
     "./runtime/trajectory-schema": {
-      "types": "./dist/runtime/trajectory-schema.d.ts",
-      "default": "./dist/runtime/trajectory-schema.js"
+      "types": "./dist/runtime/trajectory-schema-public.d.ts",
+      "default": "./dist/runtime/trajectory-schema-public.js"
+    },
+    "./runtime/forward-evidence": {
+      "types": "./dist/runtime/forward-evidence-public.d.ts",
+      "default": "./dist/runtime/forward-evidence-public.js"
+    },
+    "./runtime/forward-observation-scope": {
+      "types": "./dist/runtime/forward-observation-scope-public.d.ts",
+      "default": "./dist/runtime/forward-observation-scope-public.js"
     },
     "./runtime/storage-paths": {
       "types": "./dist/runtime/storage-paths.d.ts",

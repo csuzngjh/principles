@@ -10,6 +10,7 @@ import { getDefaultPdConfig, SqliteActivationStateStore, SqliteApprovalQueueStor
 import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 
 const dirs: string[] = [];
 function workspace(enabled = true): string {
@@ -19,7 +20,7 @@ function workspace(enabled = true): string {
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   return root;
 }
-function invoke(payload: unknown) {
+function invoke(payload: unknown, options: { stripForwardNonce?: boolean } = {}) {
   // fileURLToPath instead of import.meta.dirname: dirname needs Node >=20.11
   // while ADR-0020 declares Node >=20 for the host runtime.
   const hookEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'pd-hook.js');
@@ -36,6 +37,7 @@ function invoke(payload: unknown) {
   const env = { ...process.env };
   delete env.CODEX_HOME;
   delete env.PD_EXPERIMENT_ROOT;
+  if (options.stripForwardNonce === true) delete env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;
   env.HOME = sandboxHome;
   env.USERPROFILE = sandboxHome;
   return spawnSync(process.execPath, [hookEntry], { input: JSON.stringify(payload), encoding: 'utf8', env });
@@ -81,6 +83,70 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('UNIQUE_CODEX_PROMPT_DIRECTIVE_523') } });
   });
 
+  it('E0 scope gate: an ordinary production-shaped workspace without synthetic fixture authorization writes no forward rows', () => {
+    const root = workspace(); trajectory(root);
+    const scopeFile = path.join(root, '.state', 'forward-observation-authorization.json');
+    fs.rmSync(scopeFile);
+    const payload = { ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'unauthorized-forward.txt'), content: 'x' }, tool_use_id: 'call-unauthorized' };
+    expect(invoke(payload).status).toBe(0);
+    const validFixture = formatForwardObservationAuthorizationFixture(root, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z');
+    fs.writeFileSync(scopeFile, validFixture.replace('pri1333-e0-fixture-nonce-012345', 'wrong-nonce-0123456789'));
+    expect(invoke({ ...payload, tool_use_id: 'call-unauthorized-2' }).status).toBe(0);
+    // Copied valid-looking fixture bytes are still insufficient without the
+    // process-held nonce capability. This is the confused-deputy case.
+    fs.writeFileSync(scopeFile, validFixture);
+    expect(invoke({ ...payload, tool_use_id: 'call-unauthorized-3' }, { stripForwardNonce: true }).status).toBe(0);
+    const expiredFixture = validFixture.replace('2099-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z');
+    fs.writeFileSync(scopeFile, expiredFixture);
+    expect(invoke({ ...payload, tool_use_id: 'call-unauthorized-4' }).status).toBe(0);
+    // Even with the process nonce, bytes bound to ROOT cannot authorize a
+    // different workspace: workspaceDigest is part of the capability check.
+    const copiedWorkspace = workspace(); trajectory(copiedWorkspace);
+    fs.writeFileSync(path.join(copiedWorkspace, '.state', 'forward-observation-authorization.json'), validFixture);
+    expect(invoke({ ...base(copiedWorkspace), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(copiedWorkspace, 'copied-marker.txt'), content: 'x' }, tool_use_id: 'call-unauthorized-5' }).status).toBe(0);
+    const verify = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(verify.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 0 });
+      expect(verify.prepare('SELECT COUNT(*) AS n FROM environment_snapshots WHERE opportunity_id IS NOT NULL').get()).toEqual({ n: 0 });
+    } finally {
+      verify.close();
+    }
+    const copiedVerify = new Database(path.join(copiedWorkspace, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(copiedVerify.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 0 });
+    } finally {
+      copiedVerify.close();
+    }
+  });
+
+
+  it('PRI-1333 Stop records only candidate close evidence, never NO_PAIN_SIGNAL, and duplicate Stop is idempotent', () => {
+    const root = workspace(); trajectory(root);
+    const pre = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'close.txt'), content: 'x' }, tool_use_id: 'call-close' });
+    expect(pre.status).toBe(0);
+    const stopPayload = { ...base(root), hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'done' };
+    const firstStop = invoke(stopPayload);
+    expect(firstStop.status).toBe(0);
+    const dbPath = path.join(root, '.state', 'trajectory.db');
+    const readClose = () => {
+      const verify = new Database(dbPath, { readonly: true });
+      try {
+        return verify.prepare('SELECT close_state, close_evidence_kind, close_reason, behavior_classification, updated_at FROM observation_opportunities WHERE native_tool_call_id = ?').get('call-close') as Record<string, unknown>;
+      } finally {
+        verify.close();
+      }
+    };
+    const first = readClose();
+    expect(first).toMatchObject({
+      close_state: 'INDETERMINATE',
+      close_evidence_kind: 'codex_stop_candidate',
+      close_reason: 'turn_close_observed_pain_settlement_unproven',
+      behavior_classification: 'UNEVALUATED',
+    });
+    expect(invoke(stopPayload).status).toBe(0);
+    expect(readClose()).toEqual(first);
+  });
+
   it('denies a protected live RuleCode input and allows the safe control', async () => {
     const root = workspace();
     await artifact(root, { id: 'art-rule-523', kind: 'rule', principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', content: { principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', implementationCode: `function evaluate(input) { if (input.action.normalizedPath.indexOf('forbidden-523') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_RULE_DENY_523' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'codex',version:'1',ruleId:'R_CODEX_RULE_523',coversCondition:'all'};` }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_RULE_523' });
@@ -88,6 +154,52 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(JSON.parse(denied.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CODEX_RULE_DENY_523' } });
     const allowed = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'safe.txt'), content: 'x' }, tool_use_id: 'call-safe' });
     expect(JSON.parse(allowed.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
+
+    // PRI-1333 production-path proof: the executable PreToolUse hook persists
+    // each opportunity BEFORE the gate verdict, keeps a denied opportunity, and
+    // gives each same-session event its own environment snapshot.
+    const verify = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
+    const opportunities = verify.prepare(`SELECT opportunity_id, native_tool_call_id, turn_id, pd_action, execution_state, pre_received_at, gate_decision_at FROM observation_opportunities ORDER BY native_tool_call_id`).all() as Record<string, unknown>[];
+    const eventEnvironment = verify.prepare(`SELECT opportunity_id, capture_kind, capture_schema_version, runtime_version, repo_commit, workspace_state_digest, agent_config_digest, model_config_digest, feature_flags_digest FROM environment_snapshots ORDER BY opportunity_id`).all() as Record<string, unknown>[];
+    verify.close();
+    expect(opportunities).toHaveLength(2);
+    expect(opportunities.map((row) => row.native_tool_call_id).sort()).toEqual(['call-deny', 'call-safe']);
+    for (const opportunity of opportunities) {
+      expect(String(opportunity.pre_received_at) <= String(opportunity.gate_decision_at)).toBe(true);
+    }
+    expect(opportunities.find((row) => row.native_tool_call_id === 'call-deny')).toMatchObject({ pd_action: 'deny', execution_state: 'not_executed_pd_blocked' });
+    expect(opportunities.find((row) => row.native_tool_call_id === 'call-safe')).toMatchObject({ pd_action: 'allow' });
+    expect(eventEnvironment).toHaveLength(2);
+    expect(new Set(eventEnvironment.map((row) => row.opportunity_id)).size).toBe(2);
+    for (const snapshot of eventEnvironment) {
+      expect(snapshot).toMatchObject({ capture_kind: 'before_tool_call', capture_schema_version: 'pd-environment-snapshot.v2', repo_commit: null, workspace_state_digest: null });
+      expect(String((snapshot as Record<string, unknown>).runtime_version)).toMatch(/^pd-hook-node:v/);
+      expect(snapshot.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+      expect(snapshot.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+      expect(snapshot.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+    }
+  });
+
+  it('PRI-1333 links executable PreToolUse opportunities to exact PostToolUse success/failure evidence', () => {
+    const root = workspace(); trajectory(root);
+    const failurePayload = { ...base(root), hook_event_name: 'PostToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'forward-failure.txt'), content: 'x' }, tool_response: { exitCode: 1, error: 'EACCES' }, tool_use_id: 'forward-call-failure' };
+    const successPayload = { ...base(root), hook_event_name: 'PostToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'forward-success.txt'), content: 'x' }, tool_response: { exitCode: 0 }, tool_use_id: 'forward-call-success' };
+    for (const [payload, outcome] of [[failurePayload, 'failure'], [successPayload, 'success']] as const) {
+      const pre = invoke({ ...payload, hook_event_name: 'PreToolUse', tool_response: undefined });
+      expect(pre.status).toBe(0);
+      const post = invoke(payload);
+      expect(post.status).toBe(0);
+    }
+
+    const verify = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
+    const opportunities = verify.prepare(`SELECT native_tool_call_id, execution_state, execution_result, correlation_status, tool_call_rowid FROM observation_opportunities ORDER BY native_tool_call_id`).all() as Record<string, unknown>[];
+    const diagnostics = verify.prepare(`SELECT COUNT(*) AS count FROM observation_coverage_diagnostics WHERE diagnostic_kind = 'orphan_post_tool_call'`).get() as { count: number };
+    verify.close();
+    expect(opportunities).toHaveLength(2);
+    expect(opportunities.find((row) => row.native_tool_call_id === 'forward-call-failure')).toMatchObject({ execution_state: 'executed', execution_result: 'failure', correlation_status: 'linked_exact' });
+    expect(opportunities.find((row) => row.native_tool_call_id === 'forward-call-success')).toMatchObject({ execution_state: 'executed', execution_result: 'success', correlation_status: 'linked_exact' });
+    expect(opportunities.every((row) => typeof row.tool_call_rowid === 'number')).toBe(true);
+    expect(diagnostics.count).toBe(0);
   });
 
   it('persists exact PostToolUse evidence once in the selected Workspace', () => {
@@ -101,23 +213,17 @@ describe('pd-hook executable shared MVP paths', () => {
     const schemaVersion = db.prepare('SELECT version FROM schema_version').all();
     const environmentRows = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256 FROM environment_snapshots').all() as Record<string, unknown>[];
     db.close();
-    expect(schemaVersion).toEqual([{ version: 3 }]);
+    expect(schemaVersion).toEqual([{ version: 4 }]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ session_id: 'codex-session-523', turn_id: 'codex-turn-523', tool_use_id: 'call-post', host_kind: 'codex', tool_name: 'write_file', outcome: 'failure', exit_code: 1 });
-    expect(environmentRows).toHaveLength(1);
-    expect(environmentRows[0]).toMatchObject({ session_id: 'codex-session-523', capture_kind: 'after_tool_call', host_kind: 'codex', capture_schema_version: 'pd-environment-snapshot.v1', host_version: null, repo_commit: null, workspace_state_digest: null });
-    expect(environmentRows[0]!.runtime_version).toBe(process.version);
-    expect(environmentRows[0]!.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-    expect(environmentRows[0]!.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-    expect(environmentRows[0]!.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-    expect(JSON.parse(String(environmentRows[0]!.payload_json))).not.toHaveProperty('apiKey');
-    expect(environmentRows[0]!.payload_sha256).toBe(createHash('sha256').update(String(environmentRows[0]!.payload_json), 'utf8').digest('hex'));
-    expect(environmentRows[0]!.captured_at).toBe(rows[0]!.created_at);
+    // PRI-1333 cutover: PostToolUse evidence is execution evidence only. It
+    // must not mint legacy session-first/after-tool research snapshots.
+    expect(environmentRows).toHaveLength(0);
     const second = invoke(payload);
     expect(second.status).toBe(0);
     const verify = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
-    expect(verify.prepare('SELECT version FROM schema_version').all()).toEqual([{ version: 3 }]);
-    expect(verify.prepare('SELECT COUNT(*) AS count FROM environment_snapshots').get()).toEqual({ count: 1 });
+    expect(verify.prepare('SELECT version FROM schema_version').all()).toEqual([{ version: 4 }]);
+    expect(verify.prepare('SELECT COUNT(*) AS count FROM environment_snapshots').get()).toEqual({ count: 0 });
     verify.close();
     expect(realCodexConfigFingerprint()).toBe(realConfigBefore);
   });

@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenClawHostRuntime } from '../src/host-runtime/openclaw-host-runtime.js';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 
 const workspaces: string[] = [];
 
@@ -69,6 +72,7 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-turn-'));
     workspaces.push(workspaceDir);
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     applyTrajectorySchemaBase(db);
     // The assistant turn for run-42 already exists (llm.ts writes it with
@@ -97,16 +101,30 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
       expect(row.host_kind).toBe('openclaw');
       const joined = db.prepare('SELECT COUNT(*) AS n FROM tool_calls tc JOIN assistant_turns aturn ON aturn.run_id = tc.turn_id').get() as { n: number };
       expect(joined.n).toBe(1); // exact association, not a timestamp window
-      const environment = db.prepare('SELECT session_id, capture_kind, host_kind, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, capture_schema_version, captured_at, payload_json, payload_sha256 FROM environment_snapshots').all() as Record<string, unknown>[];
-      expect(environment).toHaveLength(1);
-      expect(environment[0]).toMatchObject({ session_id: 'session-turn', capture_kind: 'after_tool_call', host_kind: 'openclaw', capture_schema_version: 'pd-environment-snapshot.v1', host_version: null, repo_commit: null, workspace_state_digest: null });
-      expect(environment[0]!.runtime_version).toBe(process.version);
-      expect(environment[0]!.agent_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(environment[0]!.model_config_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(environment[0]!.feature_flags_digest).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
-      expect(JSON.parse(String(environment[0]!.payload_json))).not.toHaveProperty('apiKey');
-      expect(environment[0]!.payload_sha256).toBe(createHash('sha256').update(String(environment[0]!.payload_json), 'utf8').digest('hex'));
-      expect(environment[0]!.captured_at).toBe(row.created_at);
+      // PRI-1333 cutover: OpenClaw after-tool evidence no longer mints the
+      // retired session-first/after-tool environment row. Event-scoped rows
+      // are proven separately on the PreToolUse production path below.
+      const environment = db.prepare('SELECT capture_kind FROM environment_snapshots').all() as Record<string, unknown>[];
+      expect(environment).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('a formal dispatch without a host session writes evidence but never claims placeholder first-writer provenance', async () => {
+    const workspaceDir = workspaceWithCanonicalTrajectory();
+    const runtime = createOpenClawHostRuntime({
+      beforePromptBuild: async () => undefined,
+      painEnrichmentProvider: () => ({ event: 'tool_failure', confidence: 0.9, reason: 'denied' }),
+    });
+    await runtime.dispatchAfterToolCall(
+      { toolName: 'write_file', params: { file_path: 'src/no-session.ts' }, error: 'denied', runId: 'run-no-session', toolCallId: 'tool-no-session' },
+      { workspaceDir },
+    );
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE session_id = ?').get('openclaw:session-unavailable')).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
     } finally {
       db.close();
     }
@@ -131,4 +149,47 @@ describe('Phase 1.5: formal-hook forwards host runId as turn_id', () => {
       db.close();
     }
   });
+
+describe('PRI-1333 OpenClaw forward Pre identity contract', () => {
+  it('persists an identity-incomplete pre-gate opportunity without fabricating native ids or close evidence', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-forward-pre-'));
+    workspaces.push(workspaceDir);
+    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
+    const setup = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    applyTrajectorySchemaBase(setup);
+    setup.close();
+    const runtime = createOpenClawHostRuntime({
+      beforePromptBuild: async () => undefined,
+    });
+
+    await runtime.dispatchBeforeToolCall(
+      { toolName: 'write_file', params: { file_path: 'forward-openclaw.txt' }, toolUseId: 'uncontracted-dynamic-id', runId: 'uncontracted-run' },
+      { workspaceDir, sessionId: 'session-openclaw-forward' },
+    );
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const rows = db.prepare('SELECT host_kind, host_session_id, turn_id, native_tool_call_id, identity_status, identity_reason, close_state, behavior_classification, params_json FROM observation_opportunities').all() as Record<string, unknown>[];
+      expect(rows).toHaveLength(1);
+      expect(String(rows[0]!.params_json)).toContain('forward-openclaw.txt');
+      expect(rows[0]).toMatchObject({
+        host_kind: 'openclaw',
+        host_session_id: 'session-openclaw-forward',
+        turn_id: null,
+        native_tool_call_id: null,
+        identity_status: 'incomplete',
+        close_state: 'OPEN',
+        behavior_classification: 'UNEVALUATED',
+      });
+      expect(String(rows[0].identity_reason)).toContain('host_pre_identity_unproven');
+      const eventEnvironment = db.prepare('SELECT opportunity_id, capture_kind, capture_schema_version FROM environment_snapshots').all() as Record<string, unknown>[];
+      expect(eventEnvironment).toHaveLength(1);
+      expect(eventEnvironment[0]).toMatchObject({ capture_kind: 'before_tool_call', capture_schema_version: 'pd-environment-snapshot.v2' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
 });

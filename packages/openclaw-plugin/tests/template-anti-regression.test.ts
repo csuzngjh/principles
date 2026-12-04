@@ -248,10 +248,12 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
     tarballPath = path.join(tarballDir, entry.filename);
     expect(fs.existsSync(tarballPath)).toBe(true);
 
-    extractedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-tpl-extract-'));
-    // Extract with cwd=tarballDir + a relative tarball name: a C:\… absolute
-    // path makes GNU tar treat "C:" as a remote host on Windows.
-    execFileSync('tar', ['-xzf', path.basename(tarballPath), '-C', extractedDir], {
+    // Keep every tar operand relative to cwd. Windows GNU tar interprets an
+    // absolute drive-letter operand as a remote host, whether it names the
+    // archive or the extraction directory.
+    extractedDir = path.join(tarballDir, 'extract');
+    fs.mkdirSync(extractedDir);
+    execFileSync('tar', ['-xzf', path.basename(tarballPath), '-C', 'extract'], {
       encoding: 'utf8',
       cwd: tarballDir,
     });

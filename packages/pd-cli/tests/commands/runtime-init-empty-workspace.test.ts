@@ -75,6 +75,11 @@ const EXPECTED_TRAJECTORY_TABLES = [
   'signal_confirmations',
   // PD Phase 1.5 (PRI-1323): forward environment evidence (SPEC R10).
   'environment_snapshots',
+  // PRI-1333 schema v4: forward observation, exact writer provenance and
+  // explicit coverage-loss diagnostics are canonical trajectory tables.
+  'observation_opportunities',
+  'evidence_write_provenance',
+  'observation_coverage_diagnostics',
   'exports_audit',
 ];
 
@@ -270,7 +275,7 @@ describe('pd runtime init — clean-slate baseline contract', () => {
     const trajectoryDb = new Database(path.join(tmpDir, '.state', 'trajectory.db'), { readonly: true });
     try {
       expect((stateDb.prepare('SELECT version FROM schema_version').get() as { version: string }).version).toBe('004');
-      expect((trajectoryDb.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(3);
+      expect((trajectoryDb.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(4);
       expect(stateDb.pragma('integrity_check', { simple: true })).toBe('ok');
       expect(trajectoryDb.pragma('integrity_check', { simple: true })).toBe('ok');
       expect(stateDb.pragma('foreign_key_check')).toEqual([]);

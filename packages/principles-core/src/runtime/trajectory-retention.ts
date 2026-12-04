@@ -19,6 +19,7 @@
  * registry unchanged.
  */
 import type { Database } from 'better-sqlite3';
+import { invalidateOpportunityAfterProvenanceAnchorLoss, recomputeOpportunityAfterEvidenceLoss } from './forward-evidence.js';
 
 // ── Bounds (SPEC §3.1) ───────────────────────────────────────────────────────
 
@@ -633,6 +634,8 @@ interface RetentionTableSql {
   readonly select: string;
   readonly deletePrefix: string;
   readonly deleteSuffix: string;
+  readonly forwardOpportunitySelectPrefix: string;
+  readonly forwardOpportunitySelectSuffix: string;
 }
 
 /**
@@ -655,6 +658,8 @@ function retentionTableSql(plan: TrajectoryRetentionTablePlan): RetentionTableSq
       + ' WHERE ' + predicate + ' ORDER BY id LIMIT ?',
     deletePrefix: 'DELETE FROM ' + plan.table + ' WHERE id IN (',
     deleteSuffix: ') AND ' + predicate,
+    forwardOpportunitySelectPrefix: 'SELECT opportunity_id FROM observation_opportunities WHERE tool_call_rowid IN (',
+    forwardOpportunitySelectSuffix: ')',
   };
 }
 
@@ -729,6 +734,40 @@ function deleteSelectedBatch(args: {
     const sql = retentionTableSql(plan);
     const deleteSql = sql.deletePrefix + placeholders + sql.deleteSuffix;
     const info = db.prepare(deleteSql).run(...rows.map((row) => row.id), cutoff);
+    // PRI-1333 P0-8: a deleted tool outcome is evidence withdrawal, not merely
+    // storage cleanup. Invalidate dependent forward-opportunity readiness in
+    // the SAME transaction as the delete; a stale PASS/NO_PAIN label must not
+    // survive even for one commit. Other swept turn tables do not carry an
+    // opportunity foreign reference in v4, so only tool_calls invalidates here.
+    if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities'").get() !== undefined) {
+      const forwardPlaceholders = rows.map(() => '?').join(',');
+      if (plan.table === 'tool_calls') {
+        const forwardSql = sql.forwardOpportunitySelectPrefix + forwardPlaceholders + sql.forwardOpportunitySelectSuffix;
+        const affected = db.prepare(forwardSql)
+          .all(...rows.map((row) => row.id)) as { opportunity_id: string }[];
+        for (const item of affected) {
+          recomputeOpportunityAfterEvidenceLoss(db, item.opportunity_id, 'retention_deleted_linked_tool_call');
+        }
+      }
+      if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'evidence_write_provenance'").get() !== undefined) {
+        // Provenance can point at turn evidence rather than the linked tool row
+        // itself. When retention deletes that first-evidence anchor, every
+        // opportunity in the provenance-bound session loses the corroboration
+        // behind any cached close/readiness label, even if a later tool row
+        // survives. Invalidate those derived labels in the same transaction.
+        const provenanceAffected = rows.flatMap((evidenceRow) => db.prepare(`SELECT host_kind, session_id FROM evidence_write_provenance
+          WHERE first_evidence_table = ? AND first_evidence_rowid = ?`)
+          .all(plan.table, evidenceRow.id) as { host_kind: string; session_id: string }[]);
+        for (const provenance of provenanceAffected) {
+          const opportunities = db.prepare(`SELECT opportunity_id FROM observation_opportunities
+            WHERE host_kind = ? AND host_session_id = ?`)
+            .all(provenance.host_kind, provenance.session_id) as { opportunity_id: string }[];
+          for (const item of opportunities) {
+            invalidateOpportunityAfterProvenanceAnchorLoss(db, item.opportunity_id, 'retention_deleted_provenance_anchor');
+          }
+        }
+      }
+    }
     const post = countExpired(db, plan, cutoff);
     if (pre - post !== info.changes) {
       db.exec('ROLLBACK');

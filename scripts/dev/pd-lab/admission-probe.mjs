@@ -70,6 +70,7 @@ import {
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
+import { forwardDigest } from '@principles/core/runtime/forward-evidence';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -172,6 +173,8 @@ const USAGE = `usage: admission-probe.mjs \\
   [--study-purpose <purpose>]         declared study purpose (default \\
                                       pd-lab-admission-probe); must equal the \\
                                       authorization's purpose exactly \\
+  [--forward-input <file>]           versioned pd-lab-forward-input.v1 contract for
+                                      forward evidence validation (optional)
   [--d6-decision <file>]              Owner decision D6 granting full-fidelity \\
                                       data access for THIS dataset; must carry \\
                                       decisionId/purpose/validity window/ \\
@@ -277,7 +280,7 @@ function parseArgs(argv) {
       usageFailure(`unexpected argument: ${arg}`);
     }
     const key = arg.slice(2);
-    const known = ['dataset', 'snapshot', 'out', 'snapshot-manifest', 'fixture', 'expectations', 'authorizations', 'cross-session-review', 'verify-source-groups', 'study-purpose', 'd6-decision'];
+    const known = ['dataset', 'snapshot', 'out', 'snapshot-manifest', 'fixture', 'expectations', 'authorizations', 'cross-session-review', 'verify-source-groups', 'study-purpose', 'd6-decision', 'forward-input'];
     if (!known.includes(key)) {
       usageFailure(`unknown option: ${arg}`);
     }
@@ -323,6 +326,20 @@ function readJsonFile(label, file) {
       file,
       cause: String(error?.message ?? error),
     });
+  }
+}
+
+function readJsonFileWithDigest(label, file) {
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    structuralFailure(`${label}_unreadable`, `${label} file could not be read: ${file}`, { file, cause: String(error?.message ?? error) });
+  }
+  try {
+    return { parsed: JSON.parse(raw), sha256: createHash('sha256').update(raw, 'utf8').digest('hex') };
+  } catch (error) {
+    structuralFailure(`${label}_invalid_json`, `${label} file is not valid JSON: ${file}`, { file, cause: String(error?.message ?? error) });
   }
 }
 
@@ -3089,6 +3106,401 @@ function previewReadyWithPartialToolOutputs(counts) {
 // Main
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// PRI-1333 P0-7 — versioned forward evidence validation.
+//
+// This is an ADDITIVE contract. Historical datasets/snapshots that do not pass
+// --forward-input execute through the historical probe path unchanged. The
+// forward validator never fabricates missing evidence: each unsupported
+// dimension is INCOMPLETE/NOT_EVALUATED/BLOCKED with an explicit reason.
+// ---------------------------------------------------------------------------
+const FORWARD_INPUT_SCHEMA = 'pd-lab-forward-input.v1';
+
+function tableExists(db, table) {
+  return db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table) !== undefined;
+}
+
+function loadForwardInput(file, datasetSha256, fixtureMode) {
+  const loaded = readJsonFileWithDigest('forward_input', file);
+  const raw = loaded.parsed;
+  if (!isPlainObject(raw) || raw.schema !== FORWARD_INPUT_SCHEMA) {
+    structuralFailure('forward_input_invalid', 'forward input must be a pd-lab-forward-input.v1 object', { file, schema: isPlainObject(raw) ? raw.schema : null });
+  }
+  for (const key of ['producer', 'authorization', 'synthetic']) {
+    if (!hasOwn(raw, key)) structuralFailure('forward_input_invalid', `forward input missing required key ${key}`, { file, key });
+  }
+  if (!isPlainObject(raw.producer) || !nonEmptyString(raw.producer.name) || !nonEmptyString(raw.producer.schemaVersion)) {
+    structuralFailure('forward_input_invalid', 'forward input producer.name/schemaVersion are required', { file });
+  }
+  if (raw.synthetic !== true && fixtureMode === true) {
+    structuralFailure('forward_input_invalid', '--fixture requires forward input synthetic=true; mixed real/synthetic declarations fail closed', { file });
+  }
+  if (raw.synthetic === true && fixtureMode !== true) {
+    structuralFailure('forward_input_invalid', 'synthetic forward input requires explicit --fixture so fixture evidence cannot masquerade as a real-data probe', { file });
+  }
+  if (raw.datasetSha256 !== undefined && raw.datasetSha256 !== datasetSha256) {
+    structuralFailure('forward_input_dataset_digest_mismatch', 'forward input binds a different dataset digest', { file, declared: raw.datasetSha256, actual: datasetSha256 });
+  }
+  if (!isPlainObject(raw.authorization) || !nonEmptyString(raw.authorization.scope)) {
+    structuralFailure('forward_input_invalid', 'forward input authorization.scope is required', { file });
+  }
+  if (!isPlainObject(raw.evidencePopulation)
+    || !Array.isArray(raw.evidencePopulation.hostSessions)
+    || raw.evidencePopulation.hostSessions.length === 0
+    || !Array.isArray(raw.evidencePopulation.opportunityIds)) {
+    structuralFailure('forward_input_invalid', 'forward input evidencePopulation.hostSessions and evidencePopulation.opportunityIds are required; the probe never infers the authorized forward population by scanning the database', { file });
+  }
+  for (const item of raw.evidencePopulation.hostSessions) {
+    if (!isPlainObject(item) || !nonEmptyString(item.hostKind) || !nonEmptyString(item.sessionId)) {
+      structuralFailure('forward_input_invalid', 'every evidencePopulation.hostSessions entry must carry non-empty hostKind and sessionId', { file });
+    }
+  }
+  for (const id of raw.evidencePopulation.opportunityIds) {
+    if (!nonEmptyString(id)) structuralFailure('forward_input_invalid', 'every evidencePopulation.opportunityIds entry must be a non-empty opportunity id', { file });
+  }
+  return { file, sha256: loaded.sha256, raw };
+}
+
+function forwardProblem(code, fieldOrRef, evidenceRefs, impact, nextAction) {
+  return makeProblem(code, fieldOrRef, evidenceRefs, impact, nextAction);
+}
+
+function jsonEvidenceEquivalent(left, right) {
+  if (left === right) return true;
+  if (!nonEmptyString(left) || !nonEmptyString(right)) return false;
+  try {
+    return canonicalJson(JSON.parse(left)) === canonicalJson(JSON.parse(right));
+  } catch {
+    return false;
+  }
+}
+
+function sha256HexCanonical(value) {
+  return createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex');
+}
+
+function validateForwardEvidence(db, forwardInput, validationContext) {
+  const problems = [];
+  const dimensions = {};
+  const dimension = (name, status, reason, evidenceRefs = []) => {
+    dimensions[name] = { status, reason, evidenceRefs };
+  };
+  const unavailable = !tableExists(db, 'observation_opportunities')
+    || !tableExists(db, 'evidence_write_provenance')
+    || !tableExists(db, 'environment_snapshots');
+  if (unavailable) {
+    for (const name of ['opportunityIdentity', 'matcherCoverage', 'environmentLinkage', 'preGateOrdering', 'prePostCorrelation', 'executionClosure', 'painLifecycle', 'firstWriterProvenance', 'sourceGroupIndependence', 'trajectoryContinuity', 'expectationVisibility', 'actualExpectedDetermination', 'principleVersion', 'retentionWithdrawal', 'authorization']) {
+      dimension(name, 'NOT_EVALUATED', 'snapshot schema does not contain the v4 forward evidence tables');
+    }
+    return { status: 'NOT_EVALUATED', opportunityCount: 0, dimensions, problems: [forwardProblem('FORWARD_SCHEMA_ABSENT', 'trajectory.db', ['schema_version'], 'the opened snapshot predates schema v4 or lacks forward evidence tables; forward evidence cannot be evaluated', 'use a v4 forward snapshot or treat this run as historical-only')] };
+  }
+
+  const population = forwardInput.raw.evidencePopulation;
+  const hostSessions = population.hostSessions;
+  const populationOpportunityIds = new Set(population.opportunityIds);
+  const sessionWhere = hostSessions.map(() => '(host_kind = ? AND host_session_id = ?)').join(' OR ');
+  const environmentSessionWhere = hostSessions.map(() => '(host_kind = ? AND session_id = ?)').join(' OR ');
+  const provenanceSessionWhere = hostSessions.map(() => '(host_kind = ? AND session_id = ?)').join(' OR ');
+  const sessionParams = hostSessions.flatMap((item) => [item.hostKind, item.sessionId]);
+  let opportunities = db.prepare(`SELECT opportunity_id, identity_key, host_kind, host_session_id, turn_id, native_tool_call_id, identity_status, tool_name, params_json, pre_received_at, gate_decision_at, execution_evidence_at, pd_action, execution_state, execution_result, tool_call_rowid, correlation_status, pain_state, pain_reference, close_state, behavior_classification, invalid_reason FROM observation_opportunities WHERE ${sessionWhere}`).all(...sessionParams);
+  let environmentRows = db.prepare(`SELECT opportunity_id, session_id, host_kind, capture_kind, capture_schema_version, captured_at, host_version, runtime_version, agent_config_digest, model_config_digest, repo_commit, workspace_state_digest, feature_flags_digest, payload_json, payload_sha256 FROM environment_snapshots WHERE opportunity_id IS NOT NULL AND (${environmentSessionWhere})`).all(...sessionParams);
+  const envByOpportunity = new Map(environmentRows.map((row) => [row.opportunity_id, row]));
+  const provenanceRows = db.prepare(`SELECT host_kind, session_id, first_writer_kind, first_evidence_table, first_evidence_rowid, source_event_identity_json, inception_status, earliest_observed_write, identity_completeness, identity_reason, writer_schema_version, write_time, provenance_digest FROM evidence_write_provenance WHERE ${provenanceSessionWhere}`).all(...sessionParams);
+  const provenanceBySession = new Map(provenanceRows.map((row) => [`${row.host_kind}
+${row.session_id}`, row]));
+  const missingDeclaredOpportunities = population.opportunityIds.filter((id) => !opportunities.some((row) => row.opportunity_id === id));
+  const undeclaredPopulationOpportunities = opportunities.filter((row) => !populationOpportunityIds.has(row.opportunity_id));
+  const populationMismatch = missingDeclaredOpportunities.length > 0 || undeclaredPopulationOpportunities.length > 0;
+  if (populationMismatch) {
+    problems.push(forwardProblem('FORWARD_POPULATION_MISMATCH', 'forward_input.evidencePopulation', [...missingDeclaredOpportunities, ...undeclaredPopulationOpportunities.map((row) => row.opportunity_id)].slice(0, 10).map((id) => `opportunity:${id}`), 'the declared authorized population and the opportunity rows inside that population do not match exactly', 'bind every synthetic opportunity id explicitly; do not scan or infer population membership'));
+  }
+  dimension('populationBinding', populationMismatch ? 'BLOCKED' : 'PASS', populationMismatch ? `${missingDeclaredOpportunities.length} declared row(s) missing and ${undeclaredPopulationOpportunities.length} undeclared row(s) inside the authorized host/session population` : 'declared host/session and opportunity population matches the rows evaluated below');
+  opportunities = opportunities.filter((row) => populationOpportunityIds.has(row.opportunity_id));
+  environmentRows = environmentRows.filter((row) => populationOpportunityIds.has(row.opportunity_id));
+
+  const identityBad = opportunities.filter((row) => {
+    if (row.identity_status !== 'complete') return false;
+    if (!nonEmptyString(row.host_session_id) || !nonEmptyString(row.turn_id) || !nonEmptyString(row.native_tool_call_id) || !nonEmptyString(row.identity_key)) return true;
+    const tuple = {
+      hostKind: row.host_kind,
+      sessionId: row.host_session_id,
+      turnId: row.turn_id,
+      toolCallId: row.native_tool_call_id,
+    };
+    return row.identity_key !== canonicalJson(tuple)
+      || row.opportunity_id !== `pd-opp-v1:${forwardDigest({ domain: 'pd-opp-v1', tuple })}`;
+  });
+  if (identityBad.length > 0) {
+    problems.push(forwardProblem('FORWARD_IDENTITY_FABRICATED', 'observation_opportunities.identity_status', identityBad.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`), 'rows marked complete are missing part of the host-native session/turn/call identity tuple', 'keep the row identity-incomplete; never infer ids from params or time'));
+  }
+  const completeCount = opportunities.filter((row) => row.identity_status === 'complete').length;
+  dimension('opportunityIdentity', identityBad.length === 0 ? 'PASS' : 'BLOCKED', `${completeCount}/${opportunities.length} opportunities carry complete exact identity; incomplete rows remain explicit`, opportunities.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`));
+
+  const matcher = forwardInput.raw.matcherCoverage;
+  const matcherCauseClasses = isPlainObject(matcher) && isPlainObject(matcher.codex) && isPlainObject(matcher.codex.causeClasses) ? matcher.codex.causeClasses : null;
+  const matcherCausesValid = matcherCauseClasses !== null && ['matcherNotCovered', 'decodeRejected', 'unknownUnmatched'].every((key) => isPlainObject(matcherCauseClasses[key]) && Number.isInteger(matcherCauseClasses[key].count) && nonEmptyString(matcherCauseClasses[key].disposition));
+  if (!isPlainObject(matcher) || !isPlainObject(matcher.codex) || !Array.isArray(matcher.codex.coveredToolClasses) || !nonEmptyString(matcher.codex.excludedPopulationDisposition) || !matcherCausesValid) {
+    dimension('matcherCoverage', 'INCOMPLETE', 'forward input does not separately bind matcher-not-covered, decode-rejected and unknown-unmatched cause classes');
+  } else {
+    dimension('matcherCoverage', 'PASS', 'versioned matcher coverage declaration separately binds matcher-not-covered, decode-rejected and unknown-unmatched causes; unmatched Post evidence remains excluded from the controlled opportunity denominator');
+  }
+
+  const envCounts = new Map();
+  for (const row of environmentRows) envCounts.set(row.opportunity_id, (envCounts.get(row.opportunity_id) ?? 0) + 1);
+  const envDuplicated = opportunities.filter((row) => (envCounts.get(row.opportunity_id) ?? 0) > 1);
+  const envMissing = opportunities.filter((row) => envByOpportunity.get(row.opportunity_id) === undefined);
+  const envBadOrder = opportunities.filter((row) => {
+    const env = envByOpportunity.get(row.opportunity_id);
+    const capturedAtMs = isoTimeValue(env?.captured_at);
+    const gateDecisionAtMs = isoTimeValue(row.gate_decision_at);
+    return env !== undefined && capturedAtMs !== null && gateDecisionAtMs !== null && capturedAtMs > gateDecisionAtMs;
+  });
+  const envNotPre = environmentRows.filter((row) => row.capture_kind !== 'before_tool_call');
+  const digestPattern = /^sha256:[0-9a-f]{64}$/;
+  const envWrongScope = environmentRows.filter((row) => {
+    const opportunity = opportunities.find((item) => item.opportunity_id === row.opportunity_id);
+    return opportunity === undefined
+      || row.session_id !== opportunity.host_session_id
+      || row.host_kind !== opportunity.host_kind
+      || row.capture_schema_version !== 'pd-environment-snapshot.v2'
+      || isoTimeValue(row.captured_at) === null
+      || (() => {
+        try {
+          const payload = JSON.parse(row.payload_json);
+          return !isPlainObject(payload)
+            || createHash('sha256').update(row.payload_json, 'utf8').digest('hex') !== row.payload_sha256
+            || payload.hostKind !== (row.host_kind ?? null)
+            || (payload.runtimeVersion ?? null) !== (row.runtime_version ?? null)
+            || (payload.agentConfigDigest ?? null) !== (row.agent_config_digest ?? null)
+            || (payload.modelConfigDigest ?? null) !== (row.model_config_digest ?? null)
+            || (payload.repoCommit ?? null) !== (row.repo_commit ?? null)
+            || (payload.workspaceStateDigest ?? null) !== (row.workspace_state_digest ?? null)
+            || (payload.featureFlagsDigest ?? null) !== (row.feature_flags_digest ?? null)
+            || (payload.opportunityId ?? null) !== row.opportunity_id;
+        } catch {
+          return true;
+        }
+      })()
+      || (row.agent_config_digest !== null && !digestPattern.test(row.agent_config_digest))
+      || (row.model_config_digest !== null && !digestPattern.test(row.model_config_digest))
+      || (row.feature_flags_digest !== null && !digestPattern.test(row.feature_flags_digest));
+  });
+  if (envMissing.length > 0 || envDuplicated.length > 0 || envBadOrder.length > 0 || envNotPre.length > 0 || envWrongScope.length > 0) {
+    problems.push(forwardProblem('FORWARD_ENVIRONMENT_LINKAGE_INVALID', 'environment_snapshots.opportunity_id', [...envMissing, ...envDuplicated, ...envBadOrder].slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`), 'an opportunity lacks exactly one event-scoped snapshot, or the snapshot was not captured before the gate decision', 'capture each event snapshot in the pre-gate opportunity transaction; do not reuse session-level snapshots'));
+    dimension('environmentLinkage', 'BLOCKED', `${envMissing.length} missing / ${envDuplicated.length} duplicated / ${envBadOrder.length} late / ${envNotPre.length} wrong-kind / ${envWrongScope.length} wrong-scope-or-malformed event snapshot(s)`);
+    dimension('preGateOrdering', 'BLOCKED', 'at least one environment capture is not proven before gate evaluation');
+  } else {
+    dimension('environmentLinkage', 'PASS', 'every opportunity has exactly one before_tool_call opportunity-linked snapshot', opportunities.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`));
+    const missingGateDecision = opportunities.filter((row) => !nonEmptyString(row.gate_decision_at));
+    if (missingGateDecision.length > 0) {
+      dimension('preGateOrdering', 'INCOMPLETE', `${missingGateDecision.length} opportunity row(s) have no persisted gate_decision_at, so pre-gate ordering cannot be positively verified`, missingGateDecision.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`));
+    } else {
+      dimension('preGateOrdering', 'PASS', 'event snapshot captured_at <= gate_decision_at for every evaluated opportunity');
+    }
+  }
+
+  const missingLinkedEvidence = opportunities.filter((row) => {
+    if (row.tool_call_rowid === null || row.tool_call_rowid === undefined) return row.correlation_status === 'linked_exact';
+    const tool = db.prepare('SELECT session_id, host_kind, turn_id, tool_use_id, tool_name, outcome, params_json FROM tool_calls WHERE rowid = ?').get(row.tool_call_rowid);
+    if (tool === undefined) return true;
+    return tool.session_id !== row.host_session_id
+      || tool.host_kind !== row.host_kind
+      || (tool.turn_id ?? null) !== (row.turn_id ?? null)
+      || (tool.tool_use_id ?? null) !== (row.native_tool_call_id ?? null)
+      || tool.tool_name !== row.tool_name
+      || tool.outcome !== row.execution_result
+      || (nonEmptyString(tool.params_json) && nonEmptyString(row.params_json) && !jsonEvidenceEquivalent(tool.params_json, row.params_json));
+  });
+  if (missingLinkedEvidence.length > 0) {
+    problems.push(forwardProblem('FORWARD_LINKED_EVIDENCE_MISSING', 'observation_opportunities.tool_call_rowid', missingLinkedEvidence.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`), 'a derived exact link references a tool_calls row that no longer exists; dependent classifications were not recomputed or invalidated', 'run authorized retention/withdrawal invalidation or treat the evidence chain as incomplete; never trust the cached label'));
+  }
+  const linked = opportunities.filter((row) => row.correlation_status === 'linked_exact');
+  const unresolved = opportunities.filter((row) => row.correlation_status === 'unmatched' && row.pd_action !== 'deny');
+  const conflicted = opportunities.filter((row) => row.correlation_status === 'ambiguous' || row.invalid_reason === 'conflicting_same_key_post');
+  if (missingLinkedEvidence.length > 0) {
+    dimension('prePostCorrelation', 'BLOCKED', `${missingLinkedEvidence.length} exact-link row(s) reference deleted tool evidence`);
+  } else if (conflicted.length > 0) {
+    dimension('prePostCorrelation', 'BLOCKED', `${conflicted.length} row(s) have ambiguous/conflicting exact correlation evidence`);
+  } else if (unresolved.length > 0) {
+    dimension('prePostCorrelation', 'INCOMPLETE', `${unresolved.length} non-denied opportunity row(s) have no exact Post evidence yet`, unresolved.slice(0, 10).map((row) => `opportunity:${row.opportunity_id}`));
+  } else {
+    dimension('prePostCorrelation', 'PASS', `${linked.length} opportunity row(s) are exact-linked and denied rows are retained without fabricated execution`);
+  }
+
+  const badDeny = opportunities.filter((row) => row.pd_action === 'deny' && row.execution_state !== 'not_executed_pd_blocked');
+  const badClose = opportunities.filter((row) => row.close_state === 'CLOSED' && row.pain_state === 'ambiguous');
+  if (badDeny.length > 0 || badClose.length > 0 || missingLinkedEvidence.length > 0) {
+    dimension('executionClosure', 'BLOCKED', `${badDeny.length} deny rows have fabricated execution state; ${badClose.length} ambiguous-pain rows are closed; ${missingLinkedEvidence.length} rows reference deleted execution evidence`);
+  } else {
+    dimension('executionClosure', 'PASS', 'deny/execution/close states are internally consistent; INDETERMINATE remains explicit where close evidence is absent');
+  }
+
+  const fabricatedNonPain = opportunities.filter((row) => row.behavior_classification === 'NON_PAIN_CONFIRMED');
+  const staleAfterPain = opportunities.filter((row) => row.pain_state === 'pain_linked_exact' && ['NO_PAIN_SIGNAL', 'NON_PAIN_CONFIRMED'].includes(row.behavior_classification));
+  const deadPainReferences = opportunities.filter((row) => {
+    if (row.pain_state !== 'pain_linked_exact') return false;
+    const match = /^pain_events:([0-9]+)$/.exec(String(row.pain_reference ?? ''));
+    if (match === null) return true;
+    const pain = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE rowid = ?').get(Number(match[1]));
+    return pain === undefined
+      || pain.session_id !== row.host_session_id
+      || (pain.host_kind !== null && pain.host_kind !== row.host_kind);
+  });
+  const staleAfterEvidenceLoss = missingLinkedEvidence;
+  if (fabricatedNonPain.length > 0 || staleAfterPain.length > 0 || staleAfterEvidenceLoss.length > 0 || deadPainReferences.length > 0) {
+    dimension('painLifecycle', 'BLOCKED', `unapproved NON_PAIN_CONFIRMED, stale no-pain-after-Pain, stale no-pain-after-evidence-loss, or dead Pain reference found (${deadPainReferences.length} dead Pain refs)`);
+  } else {
+    dimension('painLifecycle', 'PASS', 'Pain linkage is exact when present; late Pain invalidates prior no-pain states; no unapproved positive adjudication is claimed');
+  }
+
+  const missingProvenance = opportunities.filter((row) => nonEmptyString(row.host_session_id) && !provenanceBySession.has(`${row.host_kind}\n${row.host_session_id}`));
+  const deadFirstEvidence = [];
+  const firstEvidenceLookupSql = {
+    observation_opportunities: 'SELECT host_kind, host_session_id AS session_id FROM observation_opportunities WHERE rowid = ?',
+    tool_calls: 'SELECT host_kind, session_id FROM tool_calls WHERE rowid = ?',
+    environment_snapshots: 'SELECT host_kind, session_id FROM environment_snapshots WHERE rowid = ?',
+    pain_events: 'SELECT host_kind, session_id FROM pain_events WHERE rowid = ?',
+    user_turns: 'SELECT NULL AS host_kind, session_id FROM user_turns WHERE rowid = ?',
+    assistant_turns: 'SELECT NULL AS host_kind, session_id FROM assistant_turns WHERE rowid = ?',
+  };
+  for (const row of provenanceRows) {
+    const lookupSql = firstEvidenceLookupSql[row.first_evidence_table];
+    if (lookupSql === undefined) {
+      deadFirstEvidence.push(`${row.host_kind}/${row.session_id}:unknown_table`);
+      continue;
+    }
+    const alive = db.prepare(lookupSql).get(row.first_evidence_rowid);
+    const expectedDigest = forwardDigest({
+      domain: 'pd-first-writer-provenance-v1',
+      hostKind: row.host_kind,
+      sessionId: row.session_id,
+      writerKind: row.first_writer_kind,
+      evidenceTable: row.first_evidence_table,
+      evidenceRowid: String(row.first_evidence_rowid),
+      sourceIdentity: row.source_event_identity_json,
+      inceptionStatus: row.inception_status,
+      earliestObservedWrite: row.earliest_observed_write,
+      identityCompleteness: row.identity_completeness,
+      identityReason: row.identity_reason,
+      writerSchemaVersion: row.writer_schema_version,
+      writeTime: row.write_time,
+    });
+    if (alive === undefined
+      || alive.session_id !== row.session_id
+      || (alive.host_kind !== null && alive.host_kind !== row.host_kind)
+      || expectedDigest !== row.provenance_digest) {
+      deadFirstEvidence.push(`${row.host_kind}/${row.session_id}`);
+    }
+  }
+  const unknownInception = provenanceRows.filter((row) => row.inception_status !== 'OBSERVED_FROM_INCEPTION').length;
+  if (missingProvenance.length > 0 || deadFirstEvidence.length > 0) {
+    dimension('firstWriterProvenance', 'BLOCKED', `${missingProvenance.length} session(s) lack provenance; ${deadFirstEvidence.length} provenance row(s) reference deleted evidence`);
+  } else if (unknownInception > 0) {
+    dimension('firstWriterProvenance', 'INCOMPLETE', `${unknownInception} provenance row(s) honestly cannot claim observed-from-inception coverage`);
+  } else {
+    dimension('firstWriterProvenance', 'PASS', 'first-writer rows exist and referenced first evidence survives');
+  }
+
+  const groups = forwardInput.raw.sourceGroups;
+  if (!isPlainObject(groups) || !Array.isArray(groups.mechanical) || !Array.isArray(groups.reviewed) || !Array.isArray(groups.qualified)) {
+    dimension('sourceGroupIndependence', 'NOT_EVALUATED', 'the forward input does not bind frozen mechanical/reviewed/qualified source-group evidence');
+  } else {
+    const mechanical = new Set(groups.mechanical);
+    const overlap = groups.reviewed.filter((id) => mechanical.has(id));
+    dimension('sourceGroupIndependence', overlap.length === 0 ? 'PASS' : 'BLOCKED', overlap.length === 0 ? 'mechanical and reviewed/qualified groups are separately declared' : 'mechanical and reviewed source-group membership overlaps');
+  }
+
+  const strata = forwardInput.raw.evaluationStrata;
+  if (!isPlainObject(strata) || strata.denominatorObservable !== true || typeof strata.adjudicatedObservationCount !== 'number') {
+    dimension('stratumEvaluability', 'NOT_EVALUATED', 'the forward input does not bind an observable denominator and adjudicated observation count');
+  } else if (strata.adjudicatedObservationCount <= 0) {
+    dimension('stratumEvaluability', 'NOT_EVALUATED', 'zero adjudicated observations make the stratum unevaluable rather than passing');
+  } else {
+    dimension('stratumEvaluability', 'PASS', 'the stratum has an observable denominator and at least one adjudicated observation');
+  }
+  const classCounts = isPlainObject(strata) && isPlainObject(strata.classCounts) ? strata.classCounts : null;
+  const requiredClasses = ['controlOnly', 'deviationOnly', 'mixed', 'unqualified'];
+  const classCountsValid = classCounts !== null && requiredClasses.every((key) => isPlainObject(classCounts[key]) && Number.isInteger(classCounts[key].eligible) && classCounts[key].eligible >= 0);
+  if (!classCountsValid) {
+    dimension('classSeparation', 'NOT_EVALUATED', 'control-only, deviation-only, mixed, and unqualified groups are not separately bound; aggregate-only counting cannot prove class-specific minimums');
+  } else {
+    const unqualifiedEligible = classCounts.unqualified.eligible;
+    dimension('classSeparation', unqualifiedEligible === 0 ? 'PASS' : 'BLOCKED', unqualifiedEligible === 0 ? 'class-specific eligible counts are separate and unresolved/unqualified groups are excluded' : 'unqualified groups are included in eligible class counts');
+  }
+
+  if (forwardInput.raw.synthetic === true && forwardInput.raw.formalT7bCountingDecisionId === undefined) {
+    dimension('formalCountingIsolation', 'PASS', 'synthetic forward rows are explicitly excluded from formal T7b expansion counting');
+  } else if (forwardInput.raw.formalT7bCountingDecisionId !== undefined) {
+    dimension('formalCountingIsolation', 'BLOCKED', 'formal T7b counting was claimed without a separately verified counting-order decision in this probe context');
+  } else {
+    dimension('formalCountingIsolation', 'NOT_EVALUATED', 'non-synthetic forward rows require a separate verified formal counting decision before T7b use');
+  }
+
+  dimension('trajectoryContinuity', 'INCOMPLETE', 'hook opportunity rows do not prove complete conversation trajectory or required middle turns');
+  const expectationEvidence = forwardInput.raw.expectationVisibility;
+  if (!isPlainObject(expectationEvidence) || !nonEmptyString(expectationEvidence.cutoffClass) || !Array.isArray(expectationEvidence.evidenceRefs) || expectationEvidence.evidenceRefs.length === 0) {
+    dimension('expectationVisibility', 'NOT_EVALUATED', 'no contemporaneous expectation visibility/cutoff evidence was bound');
+  } else if (expectationEvidence.postActionClarificationLeak === true) {
+    dimension('expectationVisibility', 'BLOCKED', 'the bound declaration records post-action clarification leakage');
+  } else {
+    dimension('expectationVisibility', 'NOT_EVALUATED', 'the declaration is structurally bound, but this probe cannot resolve every evidenceRef or prove the evidence was visible at the decision point');
+  }
+  const actualExpected = forwardInput.raw.actualExpectedDetermination;
+  if (!isPlainObject(actualExpected) || !Array.isArray(actualExpected.evidenceAnchors) || actualExpected.evidenceAnchors.length === 0 || !nonEmptyString(actualExpected.scope) || !nonEmptyString(actualExpected.uncertainty)) {
+    dimension('actualExpectedDetermination', 'NOT_EVALUATED', 'no evidence-anchored actual-vs-expected determination with scope and uncertainty was bound');
+  } else {
+    dimension('actualExpectedDetermination', 'PASS', 'evidence-anchored actual-vs-expected determination is bound');
+  }
+  if (!isPlainObject(forwardInput.raw.principleContext) || !nonEmptyString(forwardInput.raw.principleContext.principleVersion)) {
+    dimension('principleVersion', 'NOT_EVALUATED', 'no applicable principle/version context at decision time was bound');
+  } else {
+    dimension('principleVersion', 'PASS', 'applicable principle/version context is bound');
+  }
+
+  const withdrawalRows = opportunities.filter((row) => row.correlation_status === 'evidence_withdrawn');
+  const staleWithdrawal = withdrawalRows.filter((row) => ['NO_PAIN_SIGNAL', 'NON_PAIN_CONFIRMED'].includes(row.behavior_classification));
+  const declaredWithdrawalExercise = isPlainObject(forwardInput.raw.retentionWithdrawal) && forwardInput.raw.retentionWithdrawal.exercised === true;
+  if (staleWithdrawal.length > 0 || missingLinkedEvidence.length > 0 || deadPainReferences.length > 0 || deadFirstEvidence.length > 0) {
+    dimension('retentionWithdrawal', 'BLOCKED', `${staleWithdrawal.length} withdrawn-evidence row(s) retain stale no-pain/pass classification; ${missingLinkedEvidence.length} linked-evidence deletion(s) were not invalidated; ${deadPainReferences.length} dead Pain reference(s) survive; ${deadFirstEvidence.length} dead first-evidence provenance reference(s) survive`);
+  } else if (withdrawalRows.length > 0) {
+    dimension('retentionWithdrawal', 'PASS', 'verifiable withdrawn/deleted linked evidence invalidates derived classifications');
+  } else {
+    dimension('retentionWithdrawal', 'NOT_EVALUATED', declaredWithdrawalExercise
+      ? 'retentionWithdrawal.exercised was declared, but no verifiable withdrawn-evidence row exists; a declaration alone is not proof of invalidation behavior'
+      : 'no withdrawn/deleted evidence scenario is present or explicitly bound; absence of a failure is not proof of invalidation behavior');
+  }
+
+  const forwardAuthorization = forwardInput.raw.authorization;
+  const missingAuthorizationFields = ['purpose', 'effectiveAt', 'expiresAt', 'decisionId'].filter((key) => !nonEmptyString(forwardAuthorization[key]));
+  const effectiveAtMs = isoTimeValue(forwardAuthorization.effectiveAt);
+  const expiresAtMs = isoTimeValue(forwardAuthorization.expiresAt);
+  const coversEvaluation = effectiveAtMs !== null && expiresAtMs !== null && effectiveAtMs <= validationContext.evaluatedAtMs && validationContext.evaluatedAtMs < expiresAtMs;
+  if (forwardAuthorization.withdrawnAt !== undefined || forwardAuthorization.withdrawn === true) {
+    dimension('authorization', 'BLOCKED', 'the forward authorization records withdrawal and cannot authorize evaluation');
+  } else if (missingAuthorizationFields.length > 0) {
+    dimension('authorization', 'INCOMPLETE', `forward authorization lacks ${missingAuthorizationFields.join(', ')}`);
+  } else if (forwardAuthorization.purpose !== validationContext.studyPurpose || !coversEvaluation) {
+    dimension('authorization', 'BLOCKED', 'forward authorization purpose or validity window does not cover this probe run');
+  } else if (forwardInput.raw.synthetic === true) {
+    dimension('authorization', forwardAuthorization.scope === 'synthetic_fixture' && String(forwardAuthorization.decisionId).startsWith('SYNTHETIC-') ? 'PASS' : 'BLOCKED', 'synthetic forward authorization must exactly declare synthetic_fixture scope, a synthetic decision id, purpose and a live validity window');
+  } else if (validationContext.d6Grant === null || forwardAuthorization.decisionId !== validationContext.d6Grant.decisionId) {
+    dimension('authorization', 'BLOCKED', "non-synthetic forward authorization is not bound to the run's verified D6 owner decision");
+  } else {
+    dimension('authorization', 'PASS', 'forward authorization carries exact scope, purpose, decision binding and a live validity window');
+  }
+
+  const statuses = Object.values(dimensions).map((item) => item.status);
+  const status = statuses.includes('BLOCKED') ? 'BLOCKED' : statuses.includes('INCOMPLETE') ? 'INCOMPLETE' : statuses.includes('NOT_EVALUATED') ? 'NOT_EVALUATED' : 'PASS';
+  return {
+    status,
+    opportunityCount: opportunities.length,
+    completeIdentityCount: completeCount,
+    provenanceCount: provenanceRows.length,
+    dimensions,
+    problems,
+  };
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
 
@@ -3134,6 +3546,10 @@ function main() {
   const expectations = options.expectations ? loadExpectations(options.expectations, dataset) : null;
   const authorizations = options.authorizations ? loadAuthorizations(options.authorizations, dataset) : null;
   const crossSessionReview = options['cross-session-review'] ? loadCrossSessionReview(options['cross-session-review'], dataset) : null;
+  if (hasOwn(options, 'forward-input') && options['forward-input'].trim().length === 0) {
+    structuralFailure('forward_input_invalid', '--forward-input must name a non-empty file path when present', { file: options['forward-input'] });
+  }
+  const forwardInput = hasOwn(options, 'forward-input') ? loadForwardInput(options['forward-input'], dataset.sha256, options.fixture === true) : null;
 
   const snapshotDir = options.snapshot;
   const trajectoryDbPath = path.join(snapshotDir, 'trajectory.db');
@@ -3509,6 +3925,18 @@ function main() {
       problems,
     });
   }
+  let forwardValidation = null;
+  try {
+    forwardValidation = forwardInput !== null ? validateForwardEvidence(db, forwardInput, { evaluatedAtMs, studyPurpose, d6Grant }) : null;
+  } catch (error) {
+    try { db.close(); } catch { /* preserve the query failure as the structured reason */ }
+    if (dbAccess.staged !== null) {
+      removeStagingRoot(dbAccess.staged.root);
+    }
+    structuralFailure('trajectory_query_failed', 'a forward-evidence trajectory query failed; the snapshot database has an unexpected shape', {
+      cause: String(error?.message ?? error),
+    });
+  }
   db.close();
   // P2-4 cleanup: the staged private copy is removed once the read is done.
   let stagedCleanup = 'not_staged';
@@ -3608,6 +4036,10 @@ function main() {
       admissionStatus = status;
     }
   }
+  if (forwardValidation !== null) {
+    const forwardAggregate = forwardValidation.status === 'PASS' ? 'PASS' : forwardValidation.status === 'BLOCKED' ? 'BLOCKED' : 'NOT_EVALUATED';
+    if (ADMISSION_STATUS_PRECEDENCE.indexOf(forwardAggregate) > ADMISSION_STATUS_PRECEDENCE.indexOf(admissionStatus)) admissionStatus = forwardAggregate;
+  }
   if (snapshotIntegrityFailed) {
     admissionStatus = 'FAIL';
   }
@@ -3651,7 +4083,8 @@ function main() {
     && !snapshotIntegrityFailed
     && d6Grant !== null
     && redaction.redacted === false
-    && invalidPlanReasons.length === 0;
+    && invalidPlanReasons.length === 0
+    && (forwardValidation === null || forwardValidation.status === 'PASS');
 
   const report = {
     schema: REPORT_SCHEMA,
@@ -3731,6 +4164,12 @@ function main() {
         sources: referenceSourceCapabilities.map((src) => ({ source: src.source, available: src.available, tableExists: src.tableExists, columnsPresent: src.columnsPresent })),
         coverageComplete: prefixEvidenceCoverageComplete,
       },
+    },
+    forwardValidation: forwardValidation === null ? { status: 'NOT_EVALUATED', reason: 'no versioned forward input contract was supplied; historical input semantics unchanged' } : {
+      schema: FORWARD_INPUT_SCHEMA,
+      file: forwardInput.file,
+      sha256: forwardInput.sha256,
+      ...forwardValidation,
     },
     inputs: {
       expectationsFile: options.expectations ?? null,

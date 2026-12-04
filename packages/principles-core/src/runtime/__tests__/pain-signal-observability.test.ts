@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, existsSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, existsSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -6,6 +6,10 @@ import Database from 'better-sqlite3';
 import { describe, expect, it, afterEach } from 'vitest';
 import { recordPainSignalObservability } from '../pain-signal-observability.js';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
+import { formatForwardObservationAuthorizationFixture } from '../forward-observation-scope.js';
+
+const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
+process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
 
 const tempDirs: string[] = [];
 
@@ -75,6 +79,76 @@ describe('recordPainSignalObservability', () => {
       expect(verify.prepare('SELECT COUNT(*) AS n FROM pain_events').get() as { n: number }).toEqual({ n: 0 });
     } finally {
       verify.close();
+    }
+  });
+
+  it('CLI pain writer invalidates cached same-session no-pain forward labels', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    writeFileSync(join(stateDir, 'forward-observation-authorization.json'), formatForwardObservationAuthorizationFixture(workspaceDir, forwardFixtureNonce, '2099-01-01T00:00:00.000Z'));
+    const setup = new Database(join(stateDir, 'trajectory.db'));
+    try {
+      setup.prepare(`INSERT INTO observation_opportunities (
+        opportunity_id, opportunity_schema_version, identity_key, host_kind, host_session_id, turn_id, native_tool_call_id,
+        identity_status, tool_name, pre_received_at, pd_action, execution_state, execution_result,
+        correlation_rule_version, correlation_status, pain_state, close_state, behavior_classification, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'opp-cli-late-pain', 'pd-observation-opportunity.v1', 'key-cli-late-pain', 'codex', 'session-cli-late', 'turn-1', 'call-1',
+        'complete', 'write_file', '2026-01-01T00:00:00.000Z', 'allow', 'executed', 'success',
+        'pd-forward-correlation.v1', 'linked_exact', 'no_pain_signal', 'CLOSED', 'NO_PAIN_SIGNAL', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+      );
+    } finally {
+      setup.close();
+    }
+
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'manual_cli_late_pain',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'late pain must invalidate cached no-pain',
+        score: 90,
+        sessionId: 'session-cli-late',
+        hostKind: 'codex',
+      },
+    });
+
+    expect(result.trajectoryPainEventId).toBeGreaterThan(0);
+    const db = new Database(join(stateDir, 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT behavior_classification, invalid_reason, close_state FROM observation_opportunities WHERE opportunity_id = ?').get('opp-cli-late-pain')).toEqual({
+        behavior_classification: 'INVALIDATED',
+        invalid_reason: 'late_pain_invalidates_session_no_pain_label',
+        close_state: 'INDETERMINATE',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('missing session identity writes CLI pain evidence without first-writer provenance', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'manual_missing_session_001',
+        taskId: 'diagnosis_manual_missing_session_001',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'manual pain without host session',
+        score: 95,
+        agentId: 'pd-cli',
+      },
+    });
+    expect(result.trajectoryPainEventId).toBeGreaterThan(0);
+    const db = new Database(join(stateDir, 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events WHERE session_id = ?').get('cli')).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
     }
   });
 

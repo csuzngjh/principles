@@ -140,3 +140,14 @@ CI release-parity job 实测确认两件事：
 3. core `trajectory-schema` dist 随上述 DDL/写入器进入 bundle（bundle 内最大输入 37,140 → src/core/trajectory.ts）。
 
 属合法功能增长，非分类器/字符串漂移。创建于 check-satellite-purity.mjs 的同 PR rebaseline 程序（guard 自身的 sanctioned 路径）。
+
+## 9. PRI-1333 E0 forward-evidence rebaseline（2026-12-04）
+
+`rulehost-evidence.js` production 74,568 → **80,777**（+6,209 / +8.3%），max 82,025 → **88,855**；development 636,207 → **740,816**（Windows local，inline sourcemaps；CI Linux measured 737,036），max 712,985 → **814,898**。两者均沿用 +10% 余量先例。
+
+增长来源（同一 PR 内可审）：
+1. E0 forward-observation evidence primitives 进入共享证据写入路径（exact opportunity identity、first-writer provenance、exact correlation invalidation、close/Pain coherence）；
+2. schema v3→v4 cutover/migration validation 进入 core `trajectory-schema`，而 rulehost evidence satellite 合法打包该共享写入边界；
+3. OpenClaw legacy Pain writer 与 host-runtime 使用同一 authorization/invalidate 语义，避免三宿主证据标签漂移。
+
+属合法功能增长，非 LLM graph、purity 或无审查字符串漂移；`forbidden dependencies` 仍为 0。

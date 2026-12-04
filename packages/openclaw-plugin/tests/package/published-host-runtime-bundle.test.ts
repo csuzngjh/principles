@@ -34,6 +34,13 @@ describe.skipIf(pendingPublishWindow)('published OpenClaw bundle host-runtime sa
     expect(manifest.devDependencies).toHaveProperty('@principles/host-runtime');
 
     runNpm(['run', 'build:production'], { cwd: packageRoot, stdio: 'pipe' });
+    // `build:production` deliberately cleans dist before esbuild. The publishable
+    // artifact is only complete after the declaration pass restores the typed
+    // export entries consumed by pd-cli and other downstream packages.
+    runNpm(['run', 'build:types'], { cwd: packageRoot, stdio: 'pipe' });
+    for (const declaration of ['index.d.ts', 'openclaw-worker.d.ts', 'governance-audit.d.ts', 'rulehost-evidence.d.ts']) {
+      expect(fs.existsSync(path.join(packageRoot, 'dist', declaration)), `dist/${declaration} missing after prepack-equivalent build`).toBe(true);
+    }
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pack-host-runtime-'));
     const packOutput = runNpm(['pack', '--ignore-scripts', '--pack-destination', tempDir, '--json'], {
       cwd: packageRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
@@ -57,6 +64,9 @@ describe.skipIf(pendingPublishWindow)('published OpenClaw bundle host-runtime sa
       cwd: consumerDir, stdio: 'pipe', timeout: 600_000,
     });
     expect(fs.existsSync(path.join(consumerDir, 'node_modules', '@principles', 'host-runtime'))).toBe(false);
+    for (const declaration of ['index.d.ts', 'openclaw-worker.d.ts', 'governance-audit.d.ts', 'rulehost-evidence.d.ts']) {
+      expect(fs.existsSync(path.join(consumerDir, 'node_modules', 'principles-disciple', 'dist', declaration)), `packed artifact missing dist/${declaration}`).toBe(true);
+    }
     execFileSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(new URL(`file:///${path.join(consumerDir, 'node_modules', 'principles-disciple', 'dist', 'bundle.js').replace(/\\/g, '/')}`).href)})`], {
       cwd: consumerDir, stdio: 'pipe', timeout: 30_000,
       env: { ...process.env, HOME: isolatedHome, USERPROFILE: isolatedHome },

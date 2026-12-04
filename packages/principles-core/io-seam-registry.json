@@ -69,7 +69,8 @@
       "description": "Candidate/ledger consistency audit and pain-signal observability writers. These write trajectory.db pain events and events_*.jsonl for CLI and gate-block paths that lack the legacy SDK observability writers, closing the observability gap without importing openclaw-plugin.",
       "files": [
         "runtime/candidate-audit.ts",
-        "runtime/pain-signal-observability.ts"
+        "runtime/pain-signal-observability.ts",
+        "runtime/forward-observation-scope.ts"
       ]
     },
     {
