@@ -23,7 +23,6 @@ import {
 import { buildRuleHostInput, isRuleHostEvaluableKind } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import type { RuleTargetEvidence } from '@principles/core/runtime/internalization/rule-context-v2';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
-import { scanRetiredContractSymbols } from './legacy-rule-contract-symbols.js';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import {
@@ -815,24 +814,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
             }
             const ruleId = typeof content.ruleId === 'string' ? content.ruleId : typeof row.source_rule_id === 'string' ? row.source_rule_id : artifactId;
             const principleId = typeof content.principleId === 'string' ? content.principleId : typeof row.source_principle_id === 'string' ? row.source_principle_id : ruleId;
-            // Retired-contract backstop (2026-08-19; host-liveness correction
-            // 2026-08-21):
-            // persisted LIVE RuleCode that references removed RuleHost
-            // contract symbols can never run safely against the new contract
-            // — reads silently resolve to undefined and change owner-approved
-            // behavior. The incompatible activation is therefore skipped and
-            // surfaced with an actionable warning. It must not turn a runtime
-            // compatibility defect into a host-wide deny; healthy sibling
-            // rules continue to evaluate. The scan is a local copy (see
-            // legacy-rule-contract-symbols.ts) so the published bundle keeps
-            // working against the currently published core.
-            const retiredSymbols = scanRetiredContractSymbols(content.implementationCode);
-            if (retiredSymbols.length > 0) {
-              const nextAction = 'migrate the RuleCode off the retired contract symbols or deactivate the activation, then re-approve a migrated rule';
-              addWarning(warnings, `legacy_rule_contract_dependency: ${retiredSymbols.join(', ')} (activation=${activationId})`, nextAction);
-              addFault(evaluationFaults, 'skipped', { ...faultSource, ruleId }, `legacy_rule_contract_dependency: ${retiredSymbols.join(', ')} (activation=${activationId})`, nextAction);
-              continue;
-            }
             const fallbackMeta: RuleHostMeta = { name: activationId, version: '1', ruleId, coversCondition: 'all' };
             // PRI-1187: resolved for the observation-only mismatch signal; it
             // is attached to the candidate but never filters the batch.

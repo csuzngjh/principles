@@ -229,7 +229,6 @@ Correction-Learning（signal-collector 关键词/LLM 分级 + correction-observe
 | rule-code-dialect.test.ts | unit | Activation | 禁用规则方言（export/async/Math.random）（与 production-gate-deps 重叠） |
 | refiner-sandbox-wrapper / refiner-rulehost-gate | unit | Activation | 沙箱分类/门决策映射 |
 | job-graph / c2-live-runner-chain / philosopher-toggle | unit | Internalization | 拓扑边三处钉（重复族） |
-| legacy-rule-contract-scanner | unit | Adjacent | 退役 RuleContext 符号检测 |
 | 其余（formation-context、artifact-summary/freshness property、peer-runner-lineage、split-runner-retry、queue-actionability、runnerkind-seam 等约 40 文件） | unit/property | Internalization | 工件摘要/新鲜度性质、血缘注入、拆分重试、队列可行动性等 |
 
 **Activation（23+1 文件）**

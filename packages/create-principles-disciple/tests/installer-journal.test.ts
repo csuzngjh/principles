@@ -99,8 +99,7 @@ describe('install() transaction journal integration (ADR-0024 D-2)', () => {
   function mockHappyFs(): void {
     vi.mocked(fs.existsSync).mockImplementation((value) => {
       const s = String(value);
-      // No existing workspace PD state → the legacy rule contract preflight
-      // (which needs a real pd-cli subprocess) is skipped entirely.
+      // No existing workspace PD state.
       if (s.endsWith(path.join('.pd', 'state.db'))) return false;
       // No existing install manifest → resolveInstallManifestHosts treats
       // current as undefined (fresh install) instead of re-reading it.

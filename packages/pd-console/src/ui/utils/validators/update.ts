@@ -1,16 +1,11 @@
 /**
- * Update status/history, apply/recovery/transaction results and the rule compatibility scan view.
+ * Update status/history, apply/recovery/transaction results.
  *
  * One domain slice of the validators barrel: ../validators.ts owns the module's
  * Runtime Contract rules and re-exports everything here, so consumers keep
  * importing from `../validators.js`.
  */
 
-import type {
-  CompatibilityScanEvidenceView,
-  CompatibilityScanUnscannableView,
-  CompatibilityScanViewData,
-} from '../../../shared/compatibility-scan-contract.js';
 import {
   isBoolean,
   isNonNegativeSafeInteger,
@@ -427,81 +422,4 @@ export function validateUpdateTransaction(v: unknown): UpdateTransactionData | n
     progress: Object.hasOwn(v, 'progress') && v.progress !== null ? validateUpdateTransactionProgress(v.progress) : null,
   };
   return result;
-}
-
-// ── 5B-F: rule compatibility scan view (read-only endpoint) ─────────────────
-
-const COMPATIBILITY_SCAN_STATUSES = new Set<string>([
-  'clean',
-  'incomplete',
-  'legacy_dependency',
-  'no_state_db',
-  'scan_failed',
-]);
-
-export function validateCompatibilityScanView(v: unknown): CompatibilityScanViewData | null {
-  if (!isObject(v)) return null;
-  const { status } = v;
-  if (!isString(status) || !COMPATIBILITY_SCAN_STATUSES.has(status)) return null;
-  const { scannedActivations } = v;
-  const { findingsTotal } = v;
-  if (!isNumber(scannedActivations) || !Number.isInteger(scannedActivations) || scannedActivations < 0) return null;
-  if (!isNumber(findingsTotal) || !Number.isInteger(findingsTotal) || findingsTotal < 0) return null;
-  if (!Object.hasOwn(v, 'unscannable') || !Array.isArray(v.unscannable)) return null;
-  const unscannable: CompatibilityScanUnscannableView[] = [];
-  for (const entry of v.unscannable) {
-    if (!isObject(entry)) return null;
-    const { reason } = entry;
-    const { count } = entry;
-    if (!isString(reason) || reason.length === 0) return null;
-    if (!isNumber(count) || !Number.isInteger(count) || count <= 0) return null;
-    if (!Object.hasOwn(entry, 'sampleActivationIds') || !Array.isArray(entry.sampleActivationIds)) return null;
-    if (!entry.sampleActivationIds.every((id: unknown) => isString(id))) return null;
-    unscannable.push({ reason, count, sampleActivationIds: [...entry.sampleActivationIds] as string[] });
-  }
-  const view: CompatibilityScanViewData = {
-    status: status as CompatibilityScanViewData['status'],
-    scannedActivations,
-    unscannable,
-    findingsTotal,
-  };
-  if (Object.hasOwn(v, 'reason') && isString(v.reason)) view.reason = v.reason;
-  if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) view.nextAction = v.nextAction;
-  // PRI-1326 evidence block: optional for pre-upgrade servers; when present it
-  // must be well-formed or the whole view is rejected (fail closed, rc-1/rc-3).
-  if (Object.hasOwn(v, 'evidence')) {
-    const rawEvidence = v.evidence;
-    if (!isObject(rawEvidence)) return null;
-    const { status: evidenceStatus } = rawEvidence;
-    if (!isString(evidenceStatus)
-      || !(evidenceStatus === 'clean' || evidenceStatus === 'evidence_incompatible' || evidenceStatus === 'incomplete')) return null;
-    const { scannedArtifacts: evidenceScannedArtifacts } = rawEvidence;
-    const { findingsTotal: evidenceFindingsTotal } = rawEvidence;
-    const { unverifiedCount } = rawEvidence;
-    if (!isNumber(evidenceScannedArtifacts) || !Number.isInteger(evidenceScannedArtifacts) || evidenceScannedArtifacts < 0) return null;
-    if (!isNumber(evidenceFindingsTotal) || !Number.isInteger(evidenceFindingsTotal) || evidenceFindingsTotal < 0) return null;
-    if (!isNumber(unverifiedCount) || !Number.isInteger(unverifiedCount) || unverifiedCount < 0) return null;
-    const { byClass } = rawEvidence;
-    if (!isObject(byClass)) return null;
-    const classCounts: Record<string, number> = {};
-    for (const key of Object.keys(byClass)) {
-      const count = byClass[key];
-      if (!isNumber(count) || !Number.isInteger(count) || count <= 0) return null;
-      classCounts[key] = count;
-    }
-    const { activeArtifactIds } = rawEvidence;
-    if (!Object.hasOwn(rawEvidence, 'activeArtifactIds') || !Array.isArray(activeArtifactIds)) return null;
-    if (!activeArtifactIds.every((id: unknown) => isString(id))) return null;
-    const evidence: CompatibilityScanEvidenceView = {
-      status: evidenceStatus,
-      scannedArtifacts: evidenceScannedArtifacts,
-      findingsTotal: evidenceFindingsTotal,
-      byClass: classCounts,
-      activeArtifactIds: [...activeArtifactIds] as string[],
-      unverifiedCount,
-    };
-    if (Object.hasOwn(rawEvidence, 'nextAction') && isString(rawEvidence.nextAction)) evidence.nextAction = rawEvidence.nextAction;
-    view.evidence = evidence;
-  }
-  return view;
 }

@@ -29,8 +29,6 @@ const { tStub, i18nStub, mockFetchAllActivations } = vi.hoisted(() => {
     'pages.activation.emptyPendingRules': 'No shadow-observed rules are awaiting rollout right now.',
     'pages.activation.emptyActive': 'No active principles yet.',
     'pages.activation.loadError': 'Failed to load activation status',
-    'pages.activation.compatibilityScanTitle': 'Rule compatibility scan',
-    'pages.activation.compatibilityScanEmpty': 'No unscannable rows were found.',
     'pages.activation.boundaryLabel': 'Capability boundary',
     'pages.activation.boundaryText': 'Counts are retention-bounded and may include agent self-reports.',
   };
@@ -58,7 +56,6 @@ vi.mock('../../src/ui/api.js', () => ({
   fetchReceiptCounts: vi.fn(async () => RECEIPT_COUNTS_OK),
   fetchLifecycleMetrics: vi.fn(async () => ({ success: false, error: 'not used' })),
   fetchOwnerDecisionLibrary: vi.fn(async () => ({ success: false, error: 'not used' })),
-  fetchCompatibilityScan: vi.fn(async () => ({ success: false, error: 'not used' })),
   disableActivation: vi.fn(),
   fetchRuleCodeOwnerReview: vi.fn(async () => ({ success: true, data: null })),
   fetchApprovedRuleRevisionPreview: vi.fn(),

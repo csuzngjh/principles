@@ -54,6 +54,11 @@ describe('CLI command tree structure', () => {
     expect(output).not.toMatch(/uat\s/);
   });
 
+  it('retired compatibility-scan command is not registered', () => {
+    const output = runPdHelp(['runtime', 'compatibility-scan', '--help']);
+    expect(output).not.toContain('Usage: pd runtime compatibility-scan');
+  });
+
   it('pruning subcommand list is read-only: report/explain/orphans, no review/rollback (2026-10-28 legacy pruning removal)', () => {
     const output = runPdHelp(['runtime', 'pruning', '--help']);
     expect(output).toContain('report');
