@@ -22,6 +22,7 @@ import { RolloutReviewerRunner } from '../rollout-reviewer-runner.js';
 import { EvaluatorRunner } from '../evaluator-runner.js';
 import { DefaultRolloutReviewerValidator } from '../rollout-reviewer-output.js';
 import { DefaultEvaluatorValidator } from '../evaluator-output.js';
+import type { EvaluatorOutputV1 } from '../evaluator-output.js';
 import type { RolloutReviewerOutputV1 } from '../rollout-reviewer-output.js';
 import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
@@ -131,7 +132,7 @@ function rolloutOutput(decision: 'needs_revision' | 'approve_rollout' | 'reject'
   };
 }
 
-function evaluatorOutput(decision: 'approved' | 'needs_revision'): unknown {
+function evaluatorOutput(decision: 'approved' | 'needs_revision'): EvaluatorOutputV1 {
   return {
     taskId: EVAL_ID, sourceArtificerArtifactId: ARTIFICER_ART,
     evaluation: { decision, summary: 'd1', score: 0.9, strengths: [], concerns: [], requiredChanges: decision === 'needs_revision' ? ['必须改 X'] : [] },
