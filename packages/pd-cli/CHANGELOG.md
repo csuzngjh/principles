@@ -1,5 +1,27 @@
 # @principles/pd-cli
 
+## 3.0.0
+
+### Major Changes
+
+- a9e77ec: Retire the complete retired-RuleCode compatibility-scan chain under the Clean-Slate contract. RuleCode validation keeps its executable-text masking internally, but the legacy contract scanner, activation compatibility read model, hidden `pd runtime compatibility-scan` command, Console scan endpoint/display, host-runtime retired-symbol backstop, and installer upgrade preflight/visibility plumbing are removed as one current-path cleanup. Normal RuleHost admission evidence gates, live gate evaluation, and circuit behavior are unchanged.
+
+### Patch Changes
+
+- 7652549: Require a durable effective verdict for evaluator and rollout reviewer transitions. TransitionDecisionInput no longer accepts legacyRunnerDecision; transitionInputFromTask now takes replay options as its second argument. Malformed evaluator replay evidence no longer interprets sandbox errors as RuleHost decisions or infers an error classification from a decision. Existing task and artifact writers require no change. CLI promotion commands now describe the durable-verdict requirement rather than advertising a removed fallback.
+- Updated dependencies [7652549]
+- Updated dependencies [48d9593]
+- Updated dependencies [a9e77ec]
+- Updated dependencies [a8d4d29]
+- Updated dependencies [b119a3f]
+- Updated dependencies [a2c9a29]
+- Updated dependencies [95edc68]
+  - @principles/core@10.0.0
+  - @principles/host-runtime@5.0.0
+  - principles-disciple@6.0.0
+  - @principles/codex-adapter@0.17.2
+  - @principles/workbuddy-adapter@0.11.2
+
 ## 2.17.0
 
 ### Minor Changes

@@ -1,5 +1,20 @@
 # @principles/workbuddy-adapter
 
+## 0.11.2
+
+### Patch Changes
+
+- 95edc68: Preserve the evaluated Pain Inbox provenance when creating diagnosis tasks. The worker can process approved stall and idle-audit signals without weakening consent or the automatic submission gate.
+  
+  Background workers recover matching queued Inbox tasks from the old writer using a fenced update. Repaired tasks retain their original IDs, evidence, and authorization requirements.
+- Updated dependencies [7652549]
+- Updated dependencies [48d9593]
+- Updated dependencies [a9e77ec]
+- Updated dependencies [a8d4d29]
+- Updated dependencies [95edc68]
+  - @principles/core@10.0.0
+  - @principles/host-runtime@5.0.0
+
 ## 0.11.1
 
 ### Patch Changes

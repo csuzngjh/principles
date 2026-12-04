@@ -1,5 +1,15 @@
 # principles-disciple
 
+## 6.0.0
+
+### Major Changes
+
+- a2c9a29: Remove eleven legacy OpenClaw slash commands. Use `pd health --json` for health checks, `pd console open` for governance and evidence review, and the session-bound `pd_submit_pain` MCP tool (with explicit Owner authorization) to record a correction. OpenClaw's init, bootstrap, research and help commands and their aliases remain available. Refresh the OpenClaw operator skills bundled by the installer.
+
+### Patch Changes
+
+- b119a3f: Retire the unpublished Phase 17 maintainer bootstrap script and the default-off OpenClaw Cron reconciler with no built-in task declarations. Existing Cron jobs and hygiene tracking remain untouched.
+
 ## 5.1.0
 
 ### Minor Changes
