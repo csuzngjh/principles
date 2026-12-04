@@ -45,6 +45,7 @@ import {
   loadPdConfigForPlugin,
   loadFeatureFlagFromConfig,
   reconcileGovernanceContinuation,
+  executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
   runIdleTurnAuditCycle,
@@ -499,7 +500,10 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
               // automatic_hook tasks at the bridge's execution boundary.
               isAutoPainSubmissionAuthorized: hostDeps.isAutoPainSubmissionAuthorized,
             }, (release) => { releaseBridge = release; });
-            const executed = await bridge.executePendingDiagnosis({ taskId: candidate.taskId });
+            const executed = await executeQueuedDiagnosisWithInboxRecovery({
+              workspaceDir, task: candidate, stateManager: handle.stateManager,
+              execute: () => bridge.executePendingDiagnosis({ taskId: candidate.taskId }),
+            });
             // PRI-917 v0.3.3 review fix (P2-2): forward the parked-candidate
             // dispositions so the Owner sees the pending items instead of a bare
             // degraded status with no subject.

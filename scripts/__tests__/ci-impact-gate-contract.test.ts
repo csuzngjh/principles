@@ -136,6 +136,10 @@ describe('ci.yml impact scope-gate contract', () => {
     expect(codexTests).toBeGreaterThan(mcpBuild);
   });
 
+  it('runs WorkBuddy consent lifecycle coverage when the WorkBuddy adapter changes', () => {
+    expect(jobs['test-host-runtime'].if).toContain('fromJSON(needs.impact.outputs.impact).scopes.workbuddyAdapter');
+  });
+
   it('every job gated on impact keeps the fail-open condition shape', () => {
     const gated = Object.entries(jobs).filter(([, j]) => [].concat(j.needs ?? []).includes('impact'));
     // The design currently gates 11 jobs (test-principles-core was removed from

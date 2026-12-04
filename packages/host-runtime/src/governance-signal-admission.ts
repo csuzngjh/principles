@@ -51,6 +51,7 @@ import {
   evaluateStage2ConfidenceGate,
   evaluatePainIngress,
   parsePainIngressV1Payload,
+  deriveProvenanceFromIngressFacts,
   STAGE2_MAX_ATTEMPTS,
   PENDING_CANDIDATE_TTL_MS,
   type GovernanceHostKind,
@@ -2582,9 +2583,30 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
       const { legacy: { provenance: decidedProvenance } } = ingressDecision;
       provenance = decidedProvenance;
       if (ingressDecision.action === 'degrade') ingressWarning = ingressDecision.warning;
+    } else if (payloadParsed.painIngress !== undefined) {
+      // The Inbox has already evaluated this non-correction (or OpenClaw)
+      // submission. Use the same validated facts that the worker checks on
+      // re-entry, rather than overwriting an automatic origin with a legacy
+      // host-bound default. The automatic submission gate below still runs.
+      const ingress = parsePainIngressV1Payload(payloadParsed.painIngress);
+      if (!ingress.ok) {
+        return { ok: false, reason: ingress.reasonCode, nextAction: 'Repair the persisted Pain ingress facts before retrying the diagnosis.' };
+      }
+      const { origin, correlation } = ingress.payload;
+      const resolved = deriveProvenanceFromIngressFacts(origin, correlation);
+      if (correlation.status !== 'bound' || correlation.hostKind !== markerHostKind
+        || (correlation.hostKind === 'codex' ? correlation.rootSessionId : correlation.sessionId) !== payloadParsed.sessionId
+        || (resolved !== 'automatic_hook' && resolved !== 'host_context_bound')) {
+        return {
+          ok: false,
+          reason: 'pain_ingress_marker_attribution_mismatch',
+          nextAction: 'Repair the persisted Pain marker so its validated host and source agree with the submission.',
+        };
+      }
+      provenance = resolved;
     } else {
-      // OpenClaw markers do not flow through this governance seam today; keep
-      // the historical provenance rather than inventing an ingress report.
+      // An older marker has no canonical envelope. Preserve its historical
+      // provenance without manufacturing an origin or a new envelope.
       provenance = 'host_context_bound';
     }
 

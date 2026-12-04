@@ -26,6 +26,7 @@ import {
   resolveDiagnosticianCapability,
 } from '@principles/core/runtime';
 import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from './pd-config.js';
+import { executeQueuedDiagnosisWithInboxRecovery } from './pain-inbox.js';
 import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
 import { resolveWorkspacePipelineHostDeps } from './workspace-pipeline-host-deps.js';
 
@@ -40,7 +41,9 @@ export type PendingDiagnosticianSkipReason =
   | 'capability_disabled'
   | 'service_not_running'
   | 'no_candidate'
-  | 'auto_pain_unauthorized';
+  | 'auto_pain_unauthorized'
+  | 'source_authorization_blocked'
+  | 'candidate_changed';
 
 export interface PendingDiagnosticianRunResult {
   readonly served: boolean;
@@ -182,7 +185,20 @@ export async function runPendingDiagnosticianOnce(
           // execution still stops the run at the bridge boundary.
           isAutoPainSubmissionAuthorized: hostDeps.isAutoPainSubmissionAuthorized,
         }, (release) => { releaseBridge = release; });
-        const executed = await bridge.executePendingDiagnosis({ taskId: candidate.taskId });
+        const executed = await executeQueuedDiagnosisWithInboxRecovery({
+          workspaceDir: options.workspaceDir, task: candidate, stateManager: handle.stateManager,
+          execute: () => bridge.executePendingDiagnosis({ taskId: candidate.taskId }),
+        });
+        if (executed.status === 'skipped'
+          && (executed.message === 'auto_pain_unauthorized' || executed.message === 'source_authorization_blocked'
+            || executed.message === 'candidate_changed')) {
+          return {
+            served: false, taskId: candidate.taskId, reason: executed.message,
+            nextAction: executed.message === 'candidate_changed'
+              ? 'The candidate changed during repair; the next worker cycle can retry.'
+              : 'The task remains queued. Review this workspace’s automatic Pain opt-in and host ingestion consent.',
+          };
+        }
         if (executed.status === 'failed') {
           return {
             served: false,
