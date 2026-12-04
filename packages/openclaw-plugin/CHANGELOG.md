@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 5.1.0
+
+### Minor Changes
+
+- 6fa3e0f: Add the E0 synthetic-fixture forward evidence collection boundary: schema v4 opportunity/provenance primitives, authorized host write paths, close/Pain invalidation coherence, operator migration validation, and the narrow public evidence/schema seams consumed by host adapters, OpenClaw, PD-Lab, and pd-cli.
+
 ## 5.0.0
 
 ### Major Changes

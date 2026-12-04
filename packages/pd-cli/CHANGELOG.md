@@ -1,5 +1,20 @@
 # @principles/pd-cli
 
+## 2.17.0
+
+### Minor Changes
+
+- 6fa3e0f: Add the E0 synthetic-fixture forward evidence collection boundary: schema v4 opportunity/provenance primitives, authorized host write paths, close/Pain invalidation coherence, operator migration validation, and the narrow public evidence/schema seams consumed by host adapters, OpenClaw, PD-Lab, and pd-cli.
+
+### Patch Changes
+
+- Updated dependencies [6fa3e0f]
+  - @principles/core@9.1.0
+  - @principles/host-runtime@4.12.0
+  - @principles/codex-adapter@0.17.1
+  - @principles/workbuddy-adapter@0.11.1
+  - principles-disciple@5.1.0
+
 ## 2.16.0
 
 ### Minor Changes

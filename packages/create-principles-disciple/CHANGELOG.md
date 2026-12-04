@@ -1,5 +1,12 @@
 # create-principles-disciple
 
+## 1.159.1
+
+### Patch Changes
+
+- 6fa3e0f: Add the E0 synthetic-fixture forward evidence collection boundary: schema v4 opportunity/provenance primitives, authorized host write paths, close/Pain invalidation coherence, operator migration validation, and the narrow public evidence/schema seams consumed by host adapters, OpenClaw, PD-Lab, and pd-cli.
+- adca25d: 为产品版本 2.9.0 重铸安装器 payload 身份戳：Owner 2026-12-04 决策将 pain-detection R1–R5 及当前 main 的 Clean-Slate 状态作为明确的 breaking release 发布，不提供向下兼容或产品化迁移。新的 installer patch cohort 让签名频道能以 productVersion=2.9.0 与 dataSchemaForwardReadableFrom=2.9.0 发布新的不可变 release 身份，旧版安装会被普通更新守卫明确拒绝，而不是在 schema 不兼容后被静默降级。
+
 ## 1.159.0
 
 ### Minor Changes
