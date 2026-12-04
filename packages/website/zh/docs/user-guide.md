@@ -122,10 +122,6 @@ PD 通过斜杠命令与 OpenClaw 集成。所有命令以 `/pd-` 开头(短别�
 | 命令 | 缩写 | 用途 |
 |------|------|------|
 | `/pd-init` | `/pdi` | 访谈并整理 Principle Context 三节草案 |
-| `/pd-status` | — | 查看会话、工具/钩子/RuleHost 活动与轨迹统计 |
-| `/pd-pain` | — | 从当前会话报告痛觉信号 |
-| `/pd-principle-rollback` | — | 回滚原则并加黑名单 |
-| `/pd-context` | — | 控制上下文注入(思维模型) |
 | Principle Context | — | Owner 手动维护的只读长期背景,供原则选择使用 — 见 [Principle Context](./principle-context.md) |
 | `/pd-help` | `/pdh` | 在会话中查看命令参考 |
 
@@ -133,9 +129,7 @@ PD 通过斜杠命令与 OpenClaw 集成。所有命令以 `/pd-` 开头(短别�
 完整的命令列表、详细参数说明、示例和常见工作流,请查看[斜杠命令参考](./slash-commands)。
 :::
 
-::: warning 关于实现生命周期命令
-`/pd-promote-impl`、`/pd-disable-impl`、`/pd-archive-impl`、`/pd-rollback-impl` 这四个命令的 replay 生成路径已在 PRI-230 退役,目前处于半废弃状态。新的实现晋升工作流请使用 `pd candidate internalize` 和 `pd runtime activation promote` CLI 命令。
-:::
+在工作区终端运行 `pd health --json` 检查健康状态。在当前对话中记录纠正时，先取得 Owner 明确授权，再通过 `pd-pain-signal` 技能使用会话绑定的 MCP 工具 `pd_submit_pain`。
 
 ### 原则管理 (CLI)
 
@@ -212,15 +206,9 @@ pd console open --workspace "<你的工作区路径>"
    - **RuleHost** — 硬性拦截，软引导不够时使用
    - **Defer / Archive** — 暂时跳过这个候选
 
-### 回滚
+### 停用生效的实现
 
-如果激活的原则导致了问题,你可以直接回滚原则。:
-
-```bash
-/pd-principle-rollback P_003  # 回滚原则并加黑名单
-```
-
-实现生命周期回滚(`/pd-rollback-impl`)的 replay 生成路径已在 PRI-230 退役。新的实现晋升请使用 `pd candidate internalize` CLI 工作流。详见[斜杠命令参考](./slash-commands)。
+在工作区执行 `pd console open`，进入激活视图查看证据和审批记录，再停用相应实现。
 
 ## 配置
 

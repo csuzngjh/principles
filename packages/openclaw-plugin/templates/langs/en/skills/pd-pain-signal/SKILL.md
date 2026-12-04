@@ -22,24 +22,16 @@ The current submission interface still requires a primary anchor. Its requiremen
 
 No proven impact, no repetition and no prior Owner correction are NOT reasons to withhold a submission. They only help the Owner decide attention priority.
 
-## Entry 1 — native host entry: `/pd-pain` (Owner-initiated, not yours)
+## Current OpenClaw session
 
-The Owner runs:
+When the Owner explicitly requests registration of an anchored deviation, use the MCP tool below. Do not resubmit an event the host already recorded; report only the identifiers and status shown in a real receipt.
 
-    /pd-pain <description>
-
-OpenClaw dispatches the plugin command with the authenticated current session and writes the signal itself. Rules:
-
-- Do not simulate the command, do not call it on the Owner's behalf, and do not register the same message a second time.
-- If you can see a real receipt, report only the identifiers and status it actually returned.
-- If the Owner asks you to register a signal but did not run the command, use Entry 2 (when the tool is available) or explain why you cannot.
-
-## Entry 2 — anchored submission: MCP tool `pd_submit_pain`
+## Anchored submission: MCP tool `pd_submit_pain`
 
 Check your tool list first.
 
 - If `pd_submit_pain` is available, call it with the four possible arguments below.
-- If it is not in your tool list, the anchored write capability is NOT enabled in this deployment. Stop: do not call a look-alike tool, do not compose a CLI write with guessed lineage, do not claim a submission happened. Tell the Owner the capability is unavailable, and point them at Entry 1 if they still want the signal recorded.
+- If it is not in your tool list, the anchored write capability is NOT enabled in this deployment. Stop: do not call a look-alike tool, do not compose a CLI write with guessed lineage, do not claim a submission happened. Tell the Owner the capability is unavailable. For a completed turn, only an operator with a verified session identity may use the CLI recovery path below; it is not an anchored submission.
 
 | argument | required | contract |
 |---|---|---|

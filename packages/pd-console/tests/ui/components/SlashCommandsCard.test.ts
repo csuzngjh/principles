@@ -10,13 +10,14 @@
  *  - descriptions rendered via t(cmd.descriptionKey) (no hardcoded strings)
  *  - empty list fallback (rc-9: no silent fallback — show fallback text)
  *  - i18n key routing for the fallback string
- *  - ONBOARDING_SLASH_COMMANDS exports 7 commands with matching i18n keys
+ *  - ONBOARDING_SLASH_COMMANDS offers only supported OpenClaw and CLI entry points
  */
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ONBOARDING_SLASH_COMMANDS } from '../../../src/ui/components/onboarding/slashCommands.js';
 import { getNestedRecord, parseJsonRecord } from '../i18n-test-helper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,7 +30,7 @@ function readSrc(relPath: string): string {
 }
 
 const COMPONENT_SOURCE = readSrc('components/onboarding/SlashCommandsCard.tsx');
-const COMMANDS_MODULE_SOURCE = readSrc('components/onboarding/slashCommands.ts');
+
 
 describe('SlashCommandsCard: prop contract', () => {
   it('accepts a commands array prop with name and descriptionKey fields', () => {
@@ -62,25 +63,13 @@ describe('SlashCommandsCard: empty list fallback (rc-9)', () => {
 });
 
 describe('slashCommands.ts: command metadata module', () => {
-  it('exports ONBOARDING_SLASH_COMMANDS array with 6 commands', () => {
-    expect(COMMANDS_MODULE_SOURCE).toContain('ONBOARDING_SLASH_COMMANDS');
-    // Count the array entries (each has descriptionKey: 'pages.welcome...')
-    const matches = COMMANDS_MODULE_SOURCE.match(/descriptionKey: 'pages\.welcome/g) ?? [];
-    expect(matches.length).toBe(6);
-  });
-
-  it('each command has name and descriptionKey (no description field)', () => {
-    expect(COMMANDS_MODULE_SOURCE).not.toContain('description:');
-    expect(COMMANDS_MODULE_SOURCE).toContain('descriptionKey:');
-  });
-
-  it('all descriptionKeys point to pages.welcome.step3.commandDescriptions', () => {
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdInit');
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdStatus');
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdPain');
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdHelp');
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdContext');
-    expect(COMMANDS_MODULE_SOURCE).toContain('pages.welcome.step3.commandDescriptions.pdFocus');
+  it('offers supported OpenClaw chat and terminal entry points', () => {
+    expect(ONBOARDING_SLASH_COMMANDS.map(({ name, alias }) => [name, alias])).toEqual([
+      ['/pd-init', '/pdi'],
+      ['/pd-help', '/pdh'],
+      ['pd health --json', undefined],
+      ['pd console open', undefined],
+    ]);
   });
 });
 
@@ -96,14 +85,15 @@ describe('SlashCommandsCard: i18n keys exist', () => {
     expect(zh.emptyListFallback).toBeDefined();
   });
 
-  it('Given commandDescriptions in i18n, When checked, Then all 6 command descriptions exist as strings', () => {
+  it('Given commandDescriptions in i18n, When checked, Then all entry-point descriptions exist as strings', () => {
     const enStep3 = getNestedRecord(parseJsonRecord(readSrc('i18n/en.json')), ['pages', 'welcome', 'step3']);
     const zhStep3 = getNestedRecord(parseJsonRecord(readSrc('i18n/zh-CN.json')), ['pages', 'welcome', 'step3']);
     const enCmds = getNestedRecord(enStep3, ['commandDescriptions']);
     const zhCmds = getNestedRecord(zhStep3, ['commandDescriptions']);
 
-    const expectedKeys = ['pdInit', 'pdStatus', 'pdPain', 'pdHelp', 'pdContext', 'pdFocus'];
-    for (const key of expectedKeys) {
+    for (const { descriptionKey } of ONBOARDING_SLASH_COMMANDS) {
+      expect(descriptionKey).toMatch(/^pages\.welcome\.step3\.commandDescriptions\./);
+      const key = descriptionKey.split('.').at(-1)!;
       expect(typeof enCmds[key]).toBe('string');
       expect(typeof zhCmds[key]).toBe('string');
     }

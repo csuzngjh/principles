@@ -21,8 +21,8 @@ describe('the plugin hides every child console window', () => {
     expect(scanned.findings.map((finding) => `${finding.file}:${finding.line} ${finding.fn} — ${finding.verdict}: ${finding.detail}`)).toEqual([]);
   });
 
-  it('the scan reached the tool probes that carried the regression (the guard is not vacuous)', () => {
-    expect(scanned.files).toEqual(expect.arrayContaining(['commands/capabilities.ts']));
+  it('the scan reached live tool probes and the RuleCode runtime (the guard is not vacuous)', () => {
+    expect(scanned.files).toEqual(expect.arrayContaining(['commands/capabilities.ts', 'core/rule-implementation-runtime.ts']));
     expect(scanned.callSites).toBeGreaterThanOrEqual(6);
   });
 });

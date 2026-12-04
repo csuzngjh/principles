@@ -4,7 +4,7 @@
  * No runtime hook may enter Gate A (evaluatePainDiagnosticGate). Gate B
  * (TriggerController) is the only admission authority, and in Phase A it is
  * reached ONLY by the Owner-driven manual pain path:
- *  - pain.ts manual `/pd-pain` / explicit Pain Tool (`handleManualPain`).
+ *  - pain.ts manual explicit Pain Tool (`handleManualPain`).
  *
  * The llm.ts GFI health path was deleted with the GFI removal
  * (GFI-COMPLETE-REMOVAL-001, SPEC §3.5 / audit #15), so llm.ts no longer

@@ -3146,19 +3146,17 @@
         }
       },
       "step3": {
-        "title": "常用斜杠命令",
-        "description": "在与智能体对话时输入这些命令来控制 PD。",
-        "commandsIntro": "以下是 7 个核心命令，输入 /pd-help 查看完整列表。",
+        "title": "PD 使用入口",
+        "description": "在 OpenClaw 对话中使用斜杠命令，在终端运行 CLI 命令。",
+        "commandsIntro": "要在对话中记录纠正，请让智能体使用 pd-pain-signal。",
         "commandDescriptions": {
-          "pdInit": "访谈并输出 Principle Context 三节草案（不写文件）",
-          "pdStatus": "查看系统状态（会话、每日计数、Pain 词典）",
-          "pdPain": "从 OpenClaw 会话报告 pain",
-          "pdHelp": "显示所有命令和使用指南",
-          "pdContext": "控制上下文注入",
-          "pdFocus": "查看/恢复 Principle Context 文件（CURRENT_FOCUS.md）"
+          "pdInit": "在 OpenClaw 中访谈并起草 Principle Context 的三个部分，不写入文件",
+          "pdHelp": "在 OpenClaw 中查看可用命令与操作指南",
+          "pdHealth": "在终端检查当前工作区的 PD 健康状态",
+          "pdConsole": "在终端打开当前工作区的 PD Console"
         },
         "nextButton": "下一步",
-        "emptyListFallback": "命令列表加载失败，输入 /pd-help 查看完整命令列表。"
+        "emptyListFallback": "未能加载使用入口。请在终端运行 pd --help。"
       },
       "step4": {
         "title": "准备好记录真实证据",

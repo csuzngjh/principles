@@ -173,18 +173,7 @@ Every significant agent decision — approvals, blocks, corrections, pain events
 
 ### 4. Principle internalization
 
-Repeated failures can become candidate principles or rule implementations through a replay-based review workflow. Operators can inspect, promote, disable, archive, or roll back these implementations with commands such as:
-
-```text
-/pd-promote-impl list
-/pd-promote-impl show <id>
-/pd-promote-impl <id>
-/pd-disable-impl <id>
-/pd-rollback-impl <id>
-/pd-archive-impl <id>
-```
-
-> ⚠️ Note: The legacy replay generation path (`/pd-promote-impl eval`) was retired in PRI-230. Promotion only works for implementations that already have a pre-existing passing replay report.
+Repeated failures can become candidate principles or rule implementations. Run `pd console open` from the workspace to review them and manage activations.
 
 A principle should not become active just because it sounds good.
 
@@ -311,13 +300,13 @@ Principles Disciple is an attempt to turn that loop into a local, inspectable, o
 ## ❓ FAQ & Troubleshooting
 
 **Q: AI refuses to modify files?**
-A: Read the block message — it names the owner-approved principle that blocked the action. Review or roll back active rules with `/pd-status` and the console's activation view.
+A: Read the block message — it names the owner-approved principle that blocked the action. Review active rules or deactivate an implementation in the PD Console activation view.
 
 **Q: AI seems dumbed down?**
 A: Check your expertise level: `/profile "Domain: Expert"`
 
 **Q: Check system health?**
-A: Run `/pd-status` to see hooks, error rate, and risk paths
+A: Run `pd health --json` from the workspace.
 
 **Q: View logs?**
 A: Check `{stateDir}/logs/`:

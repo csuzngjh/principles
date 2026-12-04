@@ -69,11 +69,10 @@ it never applies anything without you. It makes your repeated judgment
   reviewed and approved.
 - **Local-first.** Evidence, principles, and decision logs live in your local
   workspace (files + SQLite). No cloud service required.
-- **Reversible by design.** `/pd-principle-rollback` rolls a principle back
-  and blacklists its pattern; implementation changes can be disabled or
-  archived.
-- **Observable.** `/pd-status`, `/pd-samples`, and `/pd-export` show what PD
-  knows, what it proposed, and what you decided.
+- **Reversible by design.** The Owner can deactivate an approved implementation
+  in PD Console.
+- **Observable.** Use `pd health --json` for health checks and `pd console open`
+  to inspect workspace evidence and Owner decisions.
 
 ## More than memory
 
@@ -105,10 +104,10 @@ Requires OpenClaw `>=2026.4.4` as a peer dependency.
 
 1. Run `/pd-init` to interview and draft your Principle Context sections.
 2. Work with your agent as usual — correct it as usual.
-3. Run `/pd-samples` to see captured correction samples and review them
-   (`review approve|reject <sample-id>`).
-4. Run `/pd-context` to control what gets injected into agent context.
-5. Run `/pd-status` for a single view of the system state.
+3. With explicit Owner authorization, use `pd-pain-signal` and its
+   session-bound `pd_submit_pain` MCP tool to record a correction.
+4. Run `pd health --json` and `pd console open` from the workspace to inspect
+   health and review evidence.
 
 ## Commands
 
@@ -121,19 +120,9 @@ All commands support **short aliases** for easier input:
 | `/pdr` | `/pd-research` | Research tool upgrade solutions |
 | `/pdh` | `/pd-help` | Show all commands and usage guide |
 
-| Command | Description |
-|---------|-------------|
-| `/pd-status` | View system status (GFI, Pain dictionary) |
-| `/pd-pain` | Report pain from the current OpenClaw session |
-| `/pd-samples` | List or review correction samples (`review approve\|reject <sample-id> [note]`) |
-| `/pd-context` | Control context injection [status\|thinking\|reflection\|focus\|preset] |
-| `/pd-focus` | Inspect/restore the Principle Context file CURRENT_FOCUS.md [status\|history\|rollback] |
-| `/pd-principle-rollback` | Roll back a principle and blacklist its pattern |
-| `/pd-export` | Export data [analytics\|corrections --redacted] |
-
-Advanced implementation lifecycle commands (`/pd-promote-impl`,
-`/pd-disable-impl`, `/pd-archive-impl`, `/pd-rollback-impl`) are semi-deprecated
-and kept for compatibility.
+Health, evidence review, and activation management use the CLI or PD Console;
+manual correction intake uses the session-bound MCP tool. The former
+OpenClaw slash commands for these operations are no longer registered.
 
 ### Configuration
 
@@ -157,9 +146,8 @@ The plugin accepts the following configuration options:
 - **RuleHost / `code_tool_hook`** — hook-based enforcement channel for
   approved principles.
 - **Context injection** — feeding approved principles into the agent's
-  context (see `/pd-context`).
-- **Thinking OS** — optional thinking-model guidance injected into context
-  (enable via `/pd-context thinking on`).
+  context.
+- **Thinking OS** — optional thinking-model guidance injected into context.
 
 For the full architecture, runtime adapters (OpenClaw, Codex), and product
 boundary, see the project documentation linked below.
@@ -184,7 +172,7 @@ product telemetry described below, which is **off by default**.
 
 PD influences future agent behavior through owner-approved context injection
 and tool-hook enforcement. Principle activation is subject to owner review;
-anything activated can be rolled back (`/pd-principle-rollback`).
+approved implementations can be deactivated from PD Console.
 
 ### Conversation and hook access
 
@@ -272,8 +260,7 @@ day, fire-and-forget scheduling.
 ### Sensitive-data redaction
 
 PD redacts supported sensitive patterns before persistence — including known
-Windows and Unix paths, email addresses, and common token formats — and `/pd-export`
-redacts by default. This is not a general-purpose PII scrubber: automatic
+Windows and Unix paths, email addresses, and common token formats. This is not a general-purpose PII scrubber: automatic
 redaction does not yet cover phone numbers, credit cards, IP addresses, or
 other unknown PII. Remaining limitations are tracked in the project's
 [security baseline](https://github.com/csuzngjh/principles/blob/main/docs/architecture/SECURITY_BASELINE.md).

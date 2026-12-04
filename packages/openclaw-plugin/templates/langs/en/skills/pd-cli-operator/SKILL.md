@@ -24,7 +24,7 @@ Use the authoritative workspace supplied by the current OpenClaw host/plugin con
 
 ## Host integration self-check
 
-OpenClaw's `/pd-status` primarily reports host status such as GFI/Pain dictionary; it is not a substitute for Runtime health or tracing a specific task.
+Use `pd health --workspace "<confirmed absolute path>" --json` to check Runtime health and the PD Console to trace a specific task.
 
 ## Common read-only commands
 

@@ -33,50 +33,6 @@ export const commandDescriptions: Record<string, Record<SupportedLanguage, strin
     zh: '显示所有命令和使用指南',
     en: 'Show all commands and usage guide'
   },
-  'pd-status': {
-    zh: '查看系统状态（会话、规则词典）',
-    en: 'View system status (session, rule dictionary)'
-  },
-  'pd-context': {
-    zh: '控制上下文注入 [status|thinking|reflection|preset]（focus 已弃用） - 输入 /pd-context help 查看详情',
-    en: 'Control context injection [status|thinking|reflection|preset] (focus deprecated) - Type /pd-context help for details'
-  },
-  'pd-focus': {
-    zh: '查看/回滚 Principle Context 文件 CURRENT_FOCUS.md [status|history|rollback]',
-    en: 'Inspect/restore the Principle Context file CURRENT_FOCUS.md [status|history|rollback]'
-  },
-  'pd-principle-rollback': {
-    zh: '回滚原则并加入黑名单 <principle-id> [reason]',
-    en: 'Rollback principle and blacklist pattern <principle-id> [reason]'
-  },
-  'pd-export': {
-    zh: '导出数据 [analytics|corrections --redacted]',
-    en: 'Export data [analytics|corrections --redacted]'
-  },
-  'pd-samples': {
-    zh: '查看或审核纠错样本 [review approve|reject <sample-id> [note]]',
-    en: 'List or review correction samples [review approve|reject <sample-id> [note]]'
-  },
-  'pd-pain': {
-    zh: '从 OpenClaw 会话报告 pain（context-bound provenance）',
-    en: 'Report pain from OpenClaw session (context-bound provenance)'
-  },
-  'pd-promote-impl': {
-    zh: '提升候选实现到 active [list|show <id>|<id>]（半废弃）',
-    en: 'Promote candidate implementation to active [list|show <id>|<id>] (semi-deprecated)'
-  },
-  'pd-disable-impl': {
-    zh: '禁用 active 实现 [list|<id> --reason "..."]（半废弃）',
-    en: 'Disable active implementation [list|<id> --reason "..."] (semi-deprecated)'
-  },
-  'pd-archive-impl': {
-    zh: '永久归档实现 [list|<id>]（半废弃）',
-    en: 'Archive implementation permanently [list|<id>] (semi-deprecated)'
-  },
-  'pd-rollback-impl': {
-    zh: '回滚到上一个 active 实现 [list|<id> --reason "..."]（半废弃）',
-    en: 'Rollback to previous active implementation [list|<id> --reason "..."] (semi-deprecated)'
-  },
 };
 
 /**
