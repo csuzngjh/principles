@@ -1,13 +1,14 @@
 # src/core/ — Domain Core
 
-**27 TypeScript files.** Trust engine, evolution pipeline, pain calculation, config, trajectory DB, event log, hygiene tracking.
+OpenClaw workspace integration, configuration, trajectory evidence, and compatibility services.
 
 ## WHERE TO LOOK
 
 | Task | File | Notes |
 |------|------|-------|
 | Trust permissions | `trust-engine.ts` | 4-stage model, score floor=30, cold-start grace |
-| Principle lifecycle | `evolution-reducer.ts` | Event sourcing → `evolution.jsonl` stream (legacy evolution-engine.ts retired in PRI-737) |
+| Core principle seeds | `init.ts`, `principle-tree-ledger.ts` | Fresh workspaces seed the canonical ledger, not the old training-state adapter |
+| Legacy event stream | `evolution-reducer.ts` | Compatibility emitter and documented real-host validation input; not the current diagnosis or activation engine |
 | Pain scoring | `pain.ts` | Tool failures + gate blocks → pain score |
 | Config management | `config.ts`, `config-service.ts` | PainConfig, dot-notation `get()`, singleton factory |
 | Trajectory analytics | `trajectory.ts` | SQLite (better-sqlite3), sessions/turns/tool_calls |
@@ -21,7 +22,7 @@
 ## CONVENTIONS
 
 - **Singleton factory**: `XxxService.get(stateDir)` — cached per stateDir
-- **WorkspaceContext facade**: lazy-initializes config, trust, eventLog, dictionary, hygiene, evolutionReducer, trajectory
+- **WorkspaceContext facade**: lazy-initializes workspace dependencies such as config, event log, dictionary, legacy reducer, and trajectory
 - **Event sourcing**: EvolutionReducerImpl appends events → in-memory state update
 - **File locking**: `withLock()` / `withLockAsync()` for critical state (evolution, trajectory, trust)
 - **Buffered flush**: EventLog batches 20 entries or flushes every 30s
