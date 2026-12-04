@@ -12,7 +12,7 @@
  * 不变式（SPEC PRI-629/630）:
  *   - machine verdict 永不被覆盖（runnerDecision 只读）
  *   - allowedActions.length === 0 ⇔ 不进 Owner Inbox、不阻止 Recover
- *   - 未知 reasonCode / 模糊 legacy 事实 → recovery（fail closed）
+ *   - 未知 reasonCode / 缺少结构化 context → recovery（fail closed）
  *   - reviewKey 绑定 (taskId, epoch, run, artifact, hash, verdict, reason)
  */
 
@@ -93,10 +93,6 @@ const NO_ACCEPT_HUMAN_REVIEW_REASONS: ReadonlySet<string> = new Set([
   HUMAN_REVIEW_REASON.rolloutActivationCandidateUnresolved,
 ]);
 
-/** legacy（无 humanReviewContext）判定后使用的原因码，携带 _legacy 后缀以示证据来源。 */
-export const LEGACY_EVALUATOR_BUDGET_EXHAUSTED = 'evaluator_repair_budget_exhausted_legacy';
-export const LEGACY_ROLLOUT_BUDGET_EXHAUSTED = 'rollout_revision_budget_exhausted_legacy';
-
 // ── Fact store (narrow read interface) ───────────────────────────────────────
 
 /** 事实读取所需的最窄接口 — RuntimeStateManager 天然满足前两项。 */
@@ -130,12 +126,8 @@ export interface OwnerDecisionFacts {
   readonly decisionArtifact: DecisionArtifactFacts | null;
   /** 决策 artifact 的确定性安全门（adversarial hard gate）失败 — accept 禁止 */
   readonly hardGateFailed: boolean;
-  /** evaluator: 依赖链上 artificer 的 repairPayload.repairIteration（无 payload 的首轮 artificer = 0；无 artificer = null） */
-  readonly dependencyRepairIteration: number | null;
   /** evaluator: 依赖 artificer 的 taskId（revise_once 的 reopen 目标；无 = null） */
   readonly dependencyArtificerTaskId: string | null;
-  /** rollout: rolloutRevisionPayload 已 APPLIED 的修订轮数 */
-  readonly rolloutRevisionAppliedCount: number | null;
   /** 依赖链可解析（evaluator: 依赖 artificer 任务存在；rollout: 依赖 evaluator 任务存在） */
   readonly lineageResolvable: boolean;
 }
@@ -153,19 +145,6 @@ export function computeArtifactContentHash(contentJson: string): string {
 export function decisionArtifactIdFor(taskId: string, runId: string): string {
   return `pi-art-${taskId}-${runId}`;
 }
-
-/**
- * 从 durable facts 还原裁决事实快照：
- *   1. humanReviewContext 存在 → 直接采用（它由 runner 在 NHR 落库时原子写入）;
- *   2. legacy → completionIntent.sourceRunId + 确定性 artifact id + 内容 hash。
- * 决策 artifact 必须真实存在且可读 — 缺失即 capability 失败（recovery）。
- */
-/**
- * 硬确定性安全门判定（SPEC §20）：evaluator V2 输出携带 adversarialResult
- * 且 passed=false → 确定性对抗门失败，Owner 不得 accept（可 revise/reject）。
- * 此处只读 metadata 可达的事实；artifact 内容级判定在 apply 阶段由 runner
- * 的既有 deterministic gates 兜底（RuleHostWriter.canActivate / sandbox replay）。
- */
 
 // ── Effective decision mapping (applied at resolution time) ──────────────────
 
@@ -265,15 +244,12 @@ export async function collectOwnerDecisionFacts(
   if (!piTask) return null;
   if (piTask.taskKind !== 'evaluator' && piTask.taskKind !== 'rollout_reviewer') return null;
 
-  // 决策来源 run：context 优先，legacy 回退 completionIntent。
+  // Only the runner's atomic NHR write can bind decision evidence.
   const context = piTask.humanReviewContext;
-  const intent = piTask.completionIntent;
-  const sourceRunId = context?.sourceRunId ?? intent?.sourceRunId ?? null;
   let decisionArtifact: DecisionArtifactFacts | null = null;
   let hardGateFailed = false;
-  if (sourceRunId) {
-    const expectedArtifactId = context?.sourceArtifactId
-      ?? decisionArtifactIdFor(taskId, sourceRunId);
+  if (context) {
+    const expectedArtifactId = context.sourceArtifactId ?? decisionArtifactIdFor(taskId, context.sourceRunId);
     const artifacts = await store.listArtifactsBySourceTask(taskId).catch(() => []);
     const artifact = artifacts.find((a) => a.artifactId === expectedArtifactId) ?? null;
     if (artifact) {
@@ -286,26 +262,22 @@ export async function collectOwnerDecisionFacts(
   }
 
   // lineage 事实：evaluator 读依赖 artificer 的 repairPayload；rollout 读依赖 evaluator 存在性。
-  let dependencyRepairIteration: number | null = null;
   let dependencyArtificerTaskId: string | null = null;
   let lineageResolvable = false;
-  if (piTask.taskKind === 'evaluator') {
+  if (context && piTask.taskKind === 'evaluator') {
     const dependencyResolution = await resolveEvaluatorArtificerDependencyIdentity({
       evaluatorTask: raw,
       store,
     });
     if (dependencyResolution.kind === 'ordinary' || dependencyResolution.kind === 'repair') {
-      const requiresRepairDependency = piTask.humanReviewContext?.reasonCode === HUMAN_REVIEW_REASON.evaluatorRepairBudgetExhausted;
+      const requiresRepairDependency = context.reasonCode === HUMAN_REVIEW_REASON.evaluatorRepairBudgetExhausted;
       const consistentWithDecisionEvidence = dependencyResolution.kind === 'repair' || !requiresRepairDependency;
       if (consistentWithDecisionEvidence) {
-        dependencyRepairIteration = dependencyResolution.kind === 'repair'
-          ? dependencyResolution.payload.repairIteration
-          : 0;
         dependencyArtificerTaskId = dependencyResolution.task.taskId;
         lineageResolvable = true;
       }
     }
-  } else {
+  } else if (context) {
     for (const depId of piTask.dependencyTaskIds) {
       const dep = await store.getTask(depId).catch(() => null);
       if (dep?.taskKind === 'evaluator') {
@@ -315,18 +287,11 @@ export async function collectOwnerDecisionFacts(
     }
   }
 
-  const rrp = piTask.rolloutRevisionPayload;
-  const rolloutRevisionAppliedCount = piTask.taskKind === 'rollout_reviewer' && rrp
-    ? (rrp.status === 'pending' ? rrp.revisionIteration - 1 : rrp.revisionIteration)
-    : null;
-
   return {
     task: piTask,
     decisionArtifact,
     hardGateFailed,
-    dependencyRepairIteration,
     dependencyArtificerTaskId,
-    rolloutRevisionAppliedCount,
     lineageResolvable,
   };
 }
@@ -433,59 +398,12 @@ export type HumanReviewAttention = 'owner_decision' | 'recovery';
 export interface OwnerDecisionCapability {
   /** true ⇔ allowedActions.length > 0（INV-01 Actionability Truth） */
   readonly eligible: boolean;
-  /** 规范化原因码（legacy 判定带 _legacy 后缀） */
+  /** 来自 humanReviewContext 的规范化原因码或 recovery reason */
   readonly reasonCode: string;
   readonly attention: HumanReviewAttention;
-  readonly legacy: boolean;
   readonly reviewKey?: string;
   readonly allowedActions: readonly OwnerResolutionAction[];
   readonly blockers: readonly string[];
-}
-
-/**
- * 规范化人工裁决原因：
- *   - 有 humanReviewContext → 其 reasonCode（未知码 → attention=recovery，fail closed）;
- *   - legacy → 按 durable facts 推断（SPEC §23）：
- *       evaluator: needs_revision + dep artificer repairIteration>=2 + 同 epoch
- *                  pending intent → budget exhausted (legacy)
- *       rollout:   needs_revision + applied revision count>=2 → budget exhausted (legacy)
- *   - 事实不足/歧义 → recovery（不得猜）。
- */
-function classifyHumanReviewAttention(facts: OwnerDecisionFacts): {
-  attention: HumanReviewAttention;
-  reasonCode: string;
-  legacy: boolean;
-} {
-  const { task } = facts;
-  const context = task.humanReviewContext;
-  if (context) {
-    if (DECISION_CAPABLE_HUMAN_REVIEW_REASONS.has(context.reasonCode)) {
-      return { attention: 'owner_decision', reasonCode: context.reasonCode, legacy: false };
-    }
-    return { attention: 'recovery', reasonCode: context.reasonCode, legacy: false };
-  }
-
-  // ── legacy inference（无 context 的历史任务）──
-  if (task.runnerDecision !== 'needs_revision') {
-    return { attention: 'recovery', reasonCode: 'legacy_unclassified', legacy: true };
-  }
-  if (task.taskKind === 'evaluator') {
-    const intent = task.completionIntent;
-    const epochOk = !intent || intent.revisionEpoch === (task.revisionCount ?? 0);
-    if (facts.dependencyRepairIteration !== null
-      && facts.dependencyRepairIteration >= 2
-      && epochOk) {
-      return { attention: 'owner_decision', reasonCode: LEGACY_EVALUATOR_BUDGET_EXHAUSTED, legacy: true };
-    }
-    return { attention: 'recovery', reasonCode: 'legacy_unclassified', legacy: true };
-  }
-  if (task.taskKind === 'rollout_reviewer') {
-    if (facts.rolloutRevisionAppliedCount !== null && facts.rolloutRevisionAppliedCount >= 2) {
-      return { attention: 'owner_decision', reasonCode: LEGACY_ROLLOUT_BUDGET_EXHAUSTED, legacy: true };
-    }
-    return { attention: 'recovery', reasonCode: 'legacy_unclassified', legacy: true };
-  }
-  return { attention: 'recovery', reasonCode: 'legacy_unclassified', legacy: true };
 }
 
 /**
@@ -493,7 +411,7 @@ function classifyHumanReviewAttention(facts: OwnerDecisionFacts): {
  * 只有 allowedActions.length > 0 才进入 Owner Inbox（INV-01）。
  *
  * Eligibility（accept_current 最严）：
- *   - decision-capable 原因（含 legacy 判定）
+ *   - decision-capable 原因（结构化 humanReviewContext）
  *   - runnerDecision = needs_revision（机器建议继续修）
  *   - 决策输出 artifact 存在（reviewKey 需要 hash）
  *   - lineage 可解析
@@ -506,7 +424,6 @@ function infeasible(reason: string): OwnerDecisionCapability {
     eligible: false,
     reasonCode: 'not_applicable',
     attention: 'recovery',
-    legacy: false,
     allowedActions: [],
     blockers: [reason],
   };
@@ -523,22 +440,22 @@ export function deriveOwnerDecisionCapability(facts: OwnerDecisionFacts): OwnerD
     return infeasible('task_kind_not_decision_capable');
   }
 
-  const classification = classifyHumanReviewAttention(facts);
-  if (classification.attention !== 'owner_decision') {
+  const reviewContext = task.humanReviewContext;
+  const reasonCode = reviewContext?.reasonCode ?? 'human_review_context_missing';
+  if (!reviewContext || !DECISION_CAPABLE_HUMAN_REVIEW_REASONS.has(reasonCode)) {
     return {
       eligible: false,
-      reasonCode: classification.reasonCode,
+      reasonCode,
       attention: 'recovery',
-      legacy: classification.legacy,
       allowedActions: [],
-      blockers: [`reason_not_decision_capable:${classification.reasonCode}`],
+      blockers: [`reason_not_decision_capable:${reasonCode}`],
     };
   }
 
   // candidate-unresolved 场景机器决策是 approve_rollout（语义批准、激活候选缺
   // 失），needs_revision 门不适用——只要求 runnerDecision 存在且是合法 rollout
   // 决策。reasonCode 未带 NO_ACCEPT 标记时保持原 needs_revision 语义。
-  const noAcceptReason = NO_ACCEPT_HUMAN_REVIEW_REASONS.has(classification.reasonCode);
+  const noAcceptReason = NO_ACCEPT_HUMAN_REVIEW_REASONS.has(reasonCode);
   if (!noAcceptReason && task.runnerDecision !== 'needs_revision') {
     blockers.push(`runner_decision_not_needs_revision:${task.runnerDecision ?? 'missing'}`);
   }
@@ -558,29 +475,23 @@ export function deriveOwnerDecisionCapability(facts: OwnerDecisionFacts): OwnerD
   if (blockers.length > 0) {
     return {
       eligible: false,
-      reasonCode: classification.reasonCode,
+      reasonCode,
       attention: 'recovery',
-      legacy: classification.legacy,
       allowedActions: [],
       blockers,
     };
   }
 
-  // facts 已由调用方 I/O 定位；eligible 分支保证 context/intent 至少其一
-  // 携带 sourceRunId（两类 budget-exhausted 落库路径都先写 completionIntent）。
   // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
   const artifact = facts.decisionArtifact!;
-  const sourceRunId = task.humanReviewContext?.sourceRunId
-    ?? task.completionIntent?.sourceRunId
-    ?? '';
   const reviewKey = buildOwnerReviewKey({
     taskId: task.taskId,
     revisionEpoch: task.revisionCount ?? 0,
-    sourceRunId,
+    sourceRunId: reviewContext.sourceRunId,
     sourceArtifactId: artifact.artifactId,
     sourceArtifactHash: artifact.contentHash,
     machineDecision: task.runnerDecision ?? 'needs_revision',
-    humanReviewReason: classification.reasonCode,
+    humanReviewReason: reasonCode,
   });
 
   const allowedActions: OwnerResolutionAction[] = ['revise_once', 'reject_current'];
@@ -594,9 +505,8 @@ export function deriveOwnerDecisionCapability(facts: OwnerDecisionFacts): OwnerD
 
   return {
     eligible: allowedActions.length > 0,
-    reasonCode: classification.reasonCode,
+    reasonCode,
     attention: 'owner_decision',
-    legacy: classification.legacy,
     reviewKey,
     allowedActions,
     blockers,

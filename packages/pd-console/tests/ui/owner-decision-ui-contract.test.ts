@@ -26,7 +26,6 @@ function makeItem(overrides: Record<string, unknown> = {}): Record<string, unkno
     title: '自动改进已达到本轮上限',
     summary: '机器建议继续修改',
     reasonCode: 'evaluator_repair_budget_exhausted',
-    legacy: false,
     allowedActions: ['accept_current', 'revise_once', 'reject_current'],
     expectedRevisionEpoch: 0,
     expectedSourceRunId: 'run-1',
@@ -88,9 +87,6 @@ describe('cr10: validateOwnerDecisionsData (ERR-001/005/009/013)', () => {
     })).toBeNull();
     expect(validateOwnerDecisionsData({
       items: [makeItem({ allowedActions: ['format_disk'] })], total: 1, generatedAt: 't',
-    })).toBeNull();
-    expect(validateOwnerDecisionsData({
-      items: [makeItem({ legacy: 'yes' })], total: 1, generatedAt: 't',
     })).toBeNull();
   });
 });

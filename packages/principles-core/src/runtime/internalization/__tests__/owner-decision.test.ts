@@ -14,7 +14,7 @@
  *   K. evaluator 收敛 schema 不变量 (SPEC §18.4)
  */
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- legacy fixture assertions predate staged-file linting. */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   serializePITaskMetadata,
   parsePITaskMetadata,
@@ -27,7 +27,6 @@ import {
 } from '../pitask-metadata.js';
 import {
   HUMAN_REVIEW_REASON,
-  LEGACY_EVALUATOR_BUDGET_EXHAUSTED,
   buildOwnerReviewKey,
   collectOwnerDecisionFacts,
   deriveOwnerDecisionCapability,
@@ -411,7 +410,7 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
     }
   });
 
-  it('legacy evaluator: needs_revision + dep repairIteration>=2 + epoch-matched intent → decision-capable (§23)', async () => {
+  it('needs_revision with an epoch-matched intent and exhausted repair budget cannot grant Owner authority without context', async () => {
     const meta = baseMeta({
       runnerDecision: 'needs_revision',
       humanReviewContext: undefined,
@@ -421,12 +420,35 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
     const facts = await collectOwnerDecisionFacts(
       makeFactStore([task, artificerTaskWithPayload(2)], makeArtifactStoreWithDecisionArtifact()), EVAL_ID);
     const cap = deriveOwnerDecisionCapability(facts!);
-    expect(cap.eligible).toBe(true);
-    expect(cap.reasonCode).toBe(LEGACY_EVALUATOR_BUDGET_EXHAUSTED);
-    expect(cap.legacy).toBe(true);
+    expect(facts?.decisionArtifact).toBeNull();
+    expect(cap).toMatchObject({
+      eligible: false,
+      attention: 'recovery',
+      reasonCode: 'human_review_context_missing',
+      allowedActions: [],
+    });
   });
 
-  it('legacy ambiguous (no repairPayload on dep / intent epoch stale) → recovery, not guessed', async () => {
+  it('an exhausted rollout revision payload is recovery-only without a persisted review context', async () => {
+    const task = rolloutCandidateUnresolvedTask({ meta: {
+      runnerDecision: 'needs_revision',
+      humanReviewContext: undefined,
+      completionIntent: { decision: 'needs_revision', sourceRunId: RUN_ID, revisionEpoch: 0, status: 'pending' },
+      rolloutRevisionPayload: {
+        requiredChanges: ['revise'], revisionIteration: 2, sourceRolloutTaskId: ROLLOUT_ID,
+        sourceArtifactId: ARTIFACT_ID, status: 'applied', targetTaskKind: 'artificer',
+      },
+    } });
+    const facts = await collectOwnerDecisionFacts(
+      makeFactStore([task, evaluatorNhrTask({ status: 'succeeded' })], makeRolloutArtifactStore()), ROLLOUT_ID);
+
+    expect(facts?.task.rolloutRevisionPayload?.revisionIteration).toBe(2);
+    expect(deriveOwnerDecisionCapability(facts!)).toMatchObject({
+      eligible: false, attention: 'recovery', reasonCode: 'human_review_context_missing', allowedActions: [],
+    });
+  });
+
+  it('missing context with an ordinary dependency → recovery, not guessed', async () => {
     const artificerFirstRound = {
       ...artificerTaskWithPayload(2),
       diagnosticJson: createPITaskDiagnosticJson(baseMeta({ dependencyTaskIds: [SCRIBE_ID] })),
@@ -452,7 +474,7 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
 
     expect(facts?.lineageResolvable).toBe(false);
     expect(facts?.dependencyArtificerTaskId).toBeNull();
-    expect(facts?.dependencyRepairIteration).toBeNull();
+
     expect(deriveOwnerDecisionCapability(facts!).blockers).toContain('lineage_unresolvable');
   });
 
@@ -468,7 +490,7 @@ describe('PRI-629 classification + capability (INV-01/INV-02/§22)', () => {
         makeFactStore([evaluator, repair], makeArtifactStoreWithDecisionArtifact()), EVAL_ID);
       expect(facts?.lineageResolvable).toBe(false);
       expect(facts?.dependencyArtificerTaskId).toBeNull();
-      expect(facts?.dependencyRepairIteration).toBeNull();
+
       const cap = deriveOwnerDecisionCapability(facts!);
       expect(cap.eligible).toBe(false);
       expect(cap.blockers).toContain('lineage_unresolvable');
@@ -1101,6 +1123,23 @@ describe('PRI-629 applyOwnerResolution (SPEC §7/§10/§11)', () => {
     expect(outcome.status).toBe('stale_owner_decision');
   });
 
+  it('refuses a fresh resolution if humanReviewContext disappears after the first read', async () => {
+    const { sm, deps, req } = await setup();
+    const list = sm.piArtifactStore.listBySourceTaskId.bind(sm.piArtifactStore);
+    vi.spyOn(sm.piArtifactStore, 'listBySourceTaskId').mockImplementationOnce(async (taskId) => {
+      await sm.updateTask(EVAL_ID, {
+        diagnosticJson: evaluatorNhrTask({ meta: { humanReviewContext: undefined } }).diagnosticJson,
+      });
+      return list(taskId);
+    });
+
+    const outcome = await applyOwnerResolution(deps, { taskId: EVAL_ID, request: req('reject_current'), identity });
+    expect(outcome.status).toBe('stale_owner_decision');
+    const row = await sm.getTask(EVAL_ID);
+    expect(row?.status).toBe('needs_human_review');
+    expect(hydratePITaskRecord(row!)?.ownerResolutions).toBeUndefined();
+  });
+
   it('revise_once: reopens the latest repair artificer with owner-res causeId; repairIteration stays 2 (§11)', async () => {
     const { sm, deps, req } = await setup();
     const outcome = await applyOwnerResolution(deps, { taskId: EVAL_ID, request: req('revise_once', { ownerInstruction: '不要增加新要求，只处理上一轮未解决问题。' }), identity });
@@ -1229,15 +1268,14 @@ describe('PRI-629 Recover guard (SPEC §17/INV-06)', () => {
     }
   });
 
-  it('ambiguous legacy (no decision facts) → recover remains allowed', async () => {
+  it('missing human review context → Recover remains allowed even with legacy verdict evidence', async () => {
     const artifacts = makeArtifactStoreWithDecisionArtifact();
-    // 无 repairPayload 的首轮 artificer + 无 context → 不可判定 → 不阻断
-    const artificerFirstRound = {
-      ...artificerTaskWithPayload(2),
-      diagnosticJson: createPITaskDiagnosticJson(baseMeta({ dependencyTaskIds: [SCRIBE_ID] })),
-    };
-    const task = evaluatorNhrTask({ meta: baseMeta({ runnerDecision: 'needs_revision', humanReviewContext: undefined }) });
-    const sm = makeInMemoryStateManager([task, artificerFirstRound], artifacts);
+    const task = evaluatorNhrTask({ meta: baseMeta({
+      runnerDecision: 'needs_revision',
+      humanReviewContext: undefined,
+      completionIntent: { decision: 'needs_revision', sourceRunId: RUN_ID, revisionEpoch: 0, status: 'pending' },
+    }) });
+    const sm = makeInMemoryStateManager([task, artificerTaskWithPayload(2)], artifacts);
     const outcome = await ownerRetryNeedsHumanReviewTask(sm as never, EVAL_ID);
     expect(outcome.status).toBe('requeued');
   });

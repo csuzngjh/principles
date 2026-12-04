@@ -43,7 +43,6 @@ export interface OwnerDecisionItem {
   readonly machineRecommendation?: string;
   readonly score?: number;
   readonly reasonCode: string;
-  readonly legacy: boolean;
   readonly allowedActions: readonly string[];
   /** stale 防护事实快照 — POST /resolve 原样回传，服务端重读比对 */
   readonly expectedRevisionEpoch: number;
@@ -259,11 +258,9 @@ async function deriveTaskDecisionItem(
         : '自动改进仍需要你的判断',
       summary: '决策证据当前不完整，PD 已停止提供裁决动作以避免你批准错误版本。',
       reasonCode: capability.reasonCode,
-      legacy: capability.legacy,
       allowedActions: [],
       expectedRevisionEpoch: facts.task.revisionCount ?? 0,
-      expectedSourceRunId: facts.task.humanReviewContext?.sourceRunId
-        ?? facts.task.completionIntent?.sourceRunId ?? '',
+      expectedSourceRunId: facts.task.humanReviewContext?.sourceRunId ?? '',
       expectedSourceArtifactId: '',
       expectedSourceArtifactHash: '',
       evidenceUnavailableReason: evidenceBlockers.join(','),
@@ -279,11 +276,9 @@ async function deriveTaskDecisionItem(
       title: '自动改进仍需要你的判断',
       summary: '决策证据无法安全读取，PD 已停止提供裁决动作。',
       reasonCode: capability.reasonCode,
-      legacy: capability.legacy,
       allowedActions: [],
       expectedRevisionEpoch: facts.task.revisionCount ?? 0,
-      expectedSourceRunId: facts.task.humanReviewContext?.sourceRunId
-        ?? facts.task.completionIntent?.sourceRunId ?? '',
+      expectedSourceRunId: facts.task.humanReviewContext?.sourceRunId ?? '',
       expectedSourceArtifactId: facts.decisionArtifact?.artifactId ?? '',
       expectedSourceArtifactHash: facts.decisionArtifact?.contentHash ?? '',
       evidenceUnavailableReason: 'owner_review_evidence_unavailable',
@@ -291,9 +286,6 @@ async function deriveTaskDecisionItem(
     };
   }
 
-  const sourceRunId = facts.task.humanReviewContext?.sourceRunId
-    ?? facts.task.completionIntent?.sourceRunId ?? '';
-  const artifact = facts.decisionArtifact;
   // rollout 卡 title 用固定文案：brief.summary 已作为 summary 渲染，复用会让
   // 同一段评审原文在同一张卡出现两次（PRI-787）。
   const title = review.brief.kind === 'evaluator'
@@ -309,7 +301,7 @@ async function deriveTaskDecisionItem(
         : '查看当前实现、证据与动作后果。')
     : review.brief.summary ?? '查看 rollout 证据与动作后果。';
   return {
-    reviewKey: capability.reviewKey,
+    reviewKey: review.reviewKey,
     kind,
     taskId: task.taskId,
     title,
@@ -317,13 +309,12 @@ async function deriveTaskDecisionItem(
     ...(review.brief.kind === 'evaluator' && review.brief.score !== undefined
       ? { score: review.brief.score }
       : {}),
-    reasonCode: capability.reasonCode,
-    legacy: capability.legacy,
+    reasonCode: review.reasonCode,
     allowedActions: [...review.capability.finalOfferedActions],
-    expectedRevisionEpoch: facts.task.revisionCount ?? 0,
-    expectedSourceRunId: sourceRunId,
-    expectedSourceArtifactId: artifact?.artifactId ?? '',
-    expectedSourceArtifactHash: artifact?.contentHash ?? '',
+    expectedRevisionEpoch: review.staleBinding.expectedRevisionEpoch,
+    expectedSourceRunId: review.staleBinding.expectedSourceRunId,
+    expectedSourceArtifactId: review.staleBinding.expectedSourceArtifactId,
+    expectedSourceArtifactHash: review.staleBinding.expectedSourceArtifactHash,
     expectedEvidenceDigest: review.evidence.digest,
     review,
     createdAt: task.updatedAt,
@@ -423,7 +414,6 @@ export class OwnerDecisionConsoleModel {
             title: `部署审批 · ${approval.channel}`,
             summary: `${approval.riskLevel} 风险通道 ${approval.channel} 的原则部署等待批准。`,
             reasonCode: 'activation_approval_pending',
-            legacy: false,
             allowedActions: ['approve', 'reject'],
             expectedRevisionEpoch: 0,
             expectedSourceRunId: '',
@@ -474,7 +464,6 @@ export class OwnerDecisionConsoleModel {
               title: 'RuleCode 影子规则待决',
               summary: '一条 code_tool_hook 规则处于影子激活期，等待拥有者裁决（提升 / 拒绝）。',
               reasonCode: 'rulecode_shadow_pending_promotion',
-              legacy: false,
               allowedActions: ['promote', 'reject_after_shadow'],
               expectedRevisionEpoch: 0,
               expectedSourceRunId: '',

@@ -1530,6 +1530,18 @@
       "symbol": "scanLegacyRuleContractDependencies",
       "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LEGACY_EVALUATOR_BUDGET_EXHAUSTED",
+      "removedIn": "PRI-629",
+      "changeset": ".changeset/clean-slate-owner-context-and-scribe-seed.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "LEGACY_ROLLOUT_BUDGET_EXHAUSTED",
+      "removedIn": "PRI-629",
+      "changeset": ".changeset/clean-slate-owner-context-and-scribe-seed.md"
     }
   ]
 }

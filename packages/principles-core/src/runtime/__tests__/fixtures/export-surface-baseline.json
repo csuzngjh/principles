@@ -378,7 +378,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 2065,
+      "count": 2063,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1071,8 +1071,6 @@
         "L2OutputCapture",
         "LEARNING_LAB_ACTOR_ACTION_NAMES",
         "LEARNING_LAB_ACTOR_ACTION_REF",
-        "LEGACY_EVALUATOR_BUDGET_EXHAUSTED",
-        "LEGACY_ROLLOUT_BUDGET_EXHAUSTED",
         "LEGACY_RUNTIME_CONTRACT_SCHEMA_VERSION",
         "LOW_RISK_CHANNELS",
         "LearningLabActorActionV1",

@@ -20,7 +20,6 @@ export interface OwnerDecisionItemData {
   title: string;
   summary: string;
   reasonCode: string;
-  legacy: boolean;
   allowedActions: string[];
   expectedRevisionEpoch: number;
   expectedSourceRunId: string;
@@ -309,7 +308,6 @@ export function validateOwnerDecisionItem(v: unknown): OwnerDecisionItemData | n
   if (!isString(reviewKey) || !isString(kind) || !isString(taskId) || !isString(title)
     || !isString(summary) || !isString(reasonCode) || !isString(createdAt)) return null;
   if (!OWNER_DECISION_KINDS.has(kind)) return null;
-  if (!Object.hasOwn(v, 'legacy') || !isBoolean(v.legacy)) return null;
   if (!Object.hasOwn(v, 'allowedActions') || !Array.isArray(v.allowedActions)) return null;
   for (const action of v.allowedActions) {
     if (typeof action !== 'string' || !OWNER_DECISION_ACTIONS.has(action)) return null;
@@ -327,7 +325,6 @@ export function validateOwnerDecisionItem(v: unknown): OwnerDecisionItemData | n
     title,
     summary,
     reasonCode,
-    legacy: v.legacy,
     allowedActions: v.allowedActions,
     expectedRevisionEpoch,
     expectedSourceRunId,

@@ -2,7 +2,7 @@
  * PRI-629 — /api/governance/owner-decisions 集成测试（真实 state.db）。
  *
  * 覆盖验收矩阵:
- *   - GET list: decision-capable NHR 出现为决策项 (含 legacy 推断 W);
+ *   - GET list: decision-capable NHR 出现为决策项 (持久化 humanReviewContext);
  *     recovery-only NHR 不出现;badge N = items.total
  *   - POST resolve accept_current: 落库 pending resolution + 任务翻 pending
  *   - POST stale reviewKey → 409 stale_owner_decision
@@ -48,6 +48,10 @@ function evaluatorMeta(extra: Record<string, unknown> = {}): string {
     outputArtifactRefs: [],
     runnerDecision: 'needs_revision',
     completionIntent: { decision: 'needs_revision', sourceRunId: RUN_ID, revisionEpoch: 0, status: 'pending' },
+    humanReviewContext: {
+      reasonCode: 'evaluator_repair_budget_exhausted', sourceRunId: RUN_ID,
+      sourceArtifactId: ARTIFACT_ID, revisionEpoch: 0, createdAt: '2026-08-30T00:00:00.000Z',
+    },
     ...extra,
   } as never);
 }
@@ -66,7 +70,7 @@ function setupDb(): SqliteConnection {
   const dreamerDiagnostic = JSON.parse(createPITaskDiagnosticJson({ dependencyTaskIds: [], correlationId: CORRELATION_ID, channel: 'prompt', timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [] } as never)) as Record<string, unknown>;
   dreamerDiagnostic.candidateId = CORRELATION_ID;
   insert.run(DREAMER_ID, 'dreamer', 'succeeded', now, now, 0, 3, JSON.stringify(dreamerDiagnostic));
-  // legacy evaluator NHR: 无 humanReviewContext — 由 facts 推断 (矩阵 W)
+  // Canonical evaluator NHR: context and verdict were persisted together.
   insert.run(EVAL_ID, 'evaluator', 'needs_human_review', now, now, 2, 3, evaluatorMeta());
   insert.run(ARTIFER_ID, 'artificer', 'succeeded', now, now, 1, 3, createPITaskDiagnosticJson({
     dependencyTaskIds: [SCRIBE_ID],
@@ -208,23 +212,34 @@ const ctxBase = (subPath: string): OwnerDecisionRouteContext & { subPath: string
 });
 
 describe('GET /api/governance/owner-decisions', () => {
-  it('lists decision-capable items only (legacy inference, matrix W); recovery NHR excluded; badge = total', async () => {
+  it('lists decision-capable items only (persisted decision context); recovery NHR excluded; badge = total', async () => {
     setupDb().close();
     const res = makeRes();
     await handleOwnerDecisionsRoute(makeReq('GET'), res, ctxBase(''));
     const body = parse(res);
     expect(body.success).toBe(true);
     const data = body.data as {
-      items: Array<{ kind: string; taskId: string; legacy: boolean }>;
+      items: Array<{ kind: string; taskId: string; reasonCode: string }>;
       total: number;
       readIssues: unknown[];
     };
     expect(data.total).toBe(1);
     expect(data.items[0].taskId).toBe(EVAL_ID);
     expect(data.items[0].kind).toBe('evaluator_review');
-    expect(data.items[0].legacy).toBe(true);
+    expect(data.items[0].reasonCode).toBe('evaluator_repair_budget_exhausted');
     // rc-9 噪声守卫：没有跳过/失败时不得凭空产生 issue。
     expect(data.readIssues).toEqual([]);
+  });
+
+  it('does not list an evaluator without context, even when a verdict, intent, repair budget and artifact remain', async () => {
+    const conn = setupDb();
+    conn.getDb().prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?')
+      .run(evaluatorMeta({ humanReviewContext: undefined }), EVAL_ID);
+    conn.close();
+
+    const res = makeRes();
+    await handleOwnerDecisionsRoute(makeReq('GET'), res, ctxBase(''));
+    expect(parse(res)).toMatchObject({ success: true, data: { items: [], total: 0 } });
   });
 
   it('returns empty list when state.db is absent (fresh workspace)', async () => {

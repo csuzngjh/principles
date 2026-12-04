@@ -120,11 +120,6 @@ export function OwnerDecisionCard({
           <h3 className="text-ink text-[14px] font-medium leading-snug">{item.title}</h3>
           <div className="mt-1 text-ink-4 text-eyebrow font-mono uppercase tracking-[0.08em]">{kindLabel}</div>
         </div>
-        {item.legacy && (
-          <span className="shrink-0 text-ink-4 border border-line rounded-[2px] px-[7px] py-[3px] text-caption font-mono">
-            {t("pages.focus.ownerDecision.legacyBadge")}
-          </span>
-        )}
       </div>
 
       <p className="text-ink-2 text-body leading-relaxed mb-2">{item.summary}</p>
