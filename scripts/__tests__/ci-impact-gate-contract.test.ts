@@ -128,6 +128,14 @@ describe('ci.yml impact scope-gate contract', () => {
     expect(child.stdout).toContain('lab: ' + result);
   });
 
+  it('builds the MCP server before the Codex first-run package fixture runs', () => {
+    const steps = jobs['test-codex-adapter'].steps ?? [];
+    const mcpBuild = steps.findIndex((step) => step.run?.includes('npm run build --workspace=@principles/pd-mcp-server'));
+    const codexTests = steps.findIndex((step) => step.run?.includes('npm test --workspace=@principles/codex-adapter'));
+    expect(mcpBuild).toBeGreaterThanOrEqual(0);
+    expect(codexTests).toBeGreaterThan(mcpBuild);
+  });
+
   it('every job gated on impact keeps the fail-open condition shape', () => {
     const gated = Object.entries(jobs).filter(([, j]) => [].concat(j.needs ?? []).includes('impact'));
     // The design currently gates 11 jobs (test-principles-core was removed from

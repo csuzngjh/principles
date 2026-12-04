@@ -917,6 +917,8 @@ jobs:
           npm run build --workspace=@principles/core
           npm run build --workspace=@principles/install-layout
           npm run build --workspace=@principles/host-runtime
+          # First-run setup locally packs and validates the actual MCP server entry.
+          npm run build --workspace=@principles/pd-mcp-server
 
       - name: Test Codex adapter
         run: npm test --workspace=@principles/codex-adapter

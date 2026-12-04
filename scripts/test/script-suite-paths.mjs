@@ -1,5 +1,6 @@
 // One naming boundary for both runner discovery and the CI impact resolver.
-// Product-side Lab packaging / export guards without these prefixes stay core.
+// Product-side packaging/export guards and the mixed CLI/SQLite ingress suite
+// (cli-pain-lab-runtime-safety-regression) keep product names and stay core.
 const LAB_PREFIXES = ['principle-learning-lab-', 'pd-lab-', 'prr-', 'aa-'];
 export const SCRIPT_TEST_GLOBS = ['__tests__/**/*.test.ts', '__tests__/**/*.test.mjs'];
 const LAB_SCRIPT_TEST_GLOBS = LAB_PREFIXES.flatMap((prefix) =>
