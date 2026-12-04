@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { resolveTrajectoryDbPath } from './storage-paths.js';
 
 export const FORWARD_SYNTHETIC_NONCE_ENV = 'PD_FORWARD_SYNTHETIC_FIXTURE_NONCE';
 export const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v3';
@@ -94,9 +95,12 @@ function readValidForwardObservationAuthorization(workspaceDir: string): Record<
   try {
     if (!regularNonLink(file)) return null;
     if (!directoryInsideWorkspace(workspaceDir, stateDir)) return null;
-    const dbPath = path.join(stateDir, 'trajectory.db');
-    if (fs.existsSync(dbPath)) {
-      if (fs.lstatSync(dbPath).isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) return null;
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    try {
+      const dbEntry = fs.lstatSync(dbPath);
+      if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) return null;
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== 'ENOENT') return null;
     }
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];

@@ -217,11 +217,12 @@ export interface RecordOpportunityResult {
   identityReason: string | null;
 }
 
-export function recordObservationOpportunity(db: Database, input: RecordOpportunityInput): RecordOpportunityResult {
+function recordObservationOpportunityInner(db: Database, input: RecordOpportunityInput): RecordOpportunityResult {
   const now = input.preReceivedAt ?? new Date().toISOString();
   const identity = deriveOpportunityIdentity(input);
-  const paramsJson = JSON.stringify(sanitizeToolParams(input.params ?? {}, input.workspaceDir));
-  const paramsDigest = forwardDigest({ domain: 'pd-opportunity-params-v1', paramsJson });
+  const sanitizedParams = sanitizeToolParams(input.params ?? {}, input.workspaceDir);
+  const paramsJson = JSON.stringify(sanitizedParams);
+  const paramsDigest = forwardDigest({ domain: 'pd-opportunity-params-v1', params: sanitizedParams });
   const sessionId = nonEmptyNativeSessionId(input.sessionId) ? input.sessionId : null;
 
   const insertRow = db.prepare(`INSERT OR IGNORE INTO observation_opportunities
@@ -291,6 +292,11 @@ export function recordObservationOpportunity(db: Database, input: RecordOpportun
     sourceEventIdentity: { opportunityId: identity.opportunityId, paramsDigest },
   });
   return { opportunityId: identity.opportunityId, inserted: false, duplicate: false, conflict: true, identityStatus: identity.status, identityReason: identity.reason };
+}
+
+export function recordObservationOpportunity(db: Database, input: RecordOpportunityInput): RecordOpportunityResult {
+  if (db.inTransaction) return recordObservationOpportunityInner(db, input);
+  return db.transaction(() => recordObservationOpportunityInner(db, input)).immediate();
 }
 
 export type PdGateAction = 'allow' | 'deny' | 'requireApproval' | 'modify' | 'observe' | 'unevaluated';
@@ -407,8 +413,8 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
         execution_state = CASE WHEN tool_call_rowid IS NULL THEN execution_state ELSE 'unknown' END,
         execution_result = CASE WHEN tool_call_rowid IS NULL THEN execution_result ELSE 'unknown' END,
         tool_call_rowid = NULL,
-        correlation_status = CASE WHEN tool_call_rowid IS NULL THEN correlation_status ELSE 'ambiguous' END,
-        invalid_reason = CASE WHEN tool_call_rowid IS NULL THEN invalid_reason ELSE ? END,
+        correlation_status = 'ambiguous',
+        invalid_reason = ?,
         conflict_count = conflict_count + 1,
         updated_at = ? WHERE opportunity_id = ?`).run(diagnosticKind, new Date().toISOString(), row.opportunity_id);
     } else {
@@ -424,8 +430,17 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
     });
     return { status: 'conflict', opportunityId: row.opportunity_id };
   };
-  if (row.correlation_status === 'evidence_withdrawn') {
-    return rejectConflict('relink_after_withdrawal_blocked', 'withdrawn/deleted exact evidence cannot be resurrected by Post redelivery');
+  if (row.correlation_status === 'evidence_withdrawn' || row.correlation_status === 'ambiguous') {
+    const diagnosticKind = row.correlation_status === 'evidence_withdrawn' ? 'relink_after_withdrawal_blocked' : 'relink_after_conflict_blocked';
+    recordCoverageDiagnostic(db, {
+      hostKind: input.hostKind,
+      sessionId: input.sessionId ?? null,
+      eventKind: 'after_tool_call',
+      diagnosticKind,
+      reason: 'withdrawn or contradictory exact evidence cannot be resurrected by Post redelivery',
+      sourceEventIdentity: { ...input, opportunityId: row.opportunity_id },
+    });
+    return { status: 'conflict', opportunityId: row.opportunity_id };
   }
   if (row.pd_action === 'deny') {
     return rejectConflict('post_for_pd_denied_opportunity', 'a Post row claims execution for an opportunity PD denied; evidence is contradictory and remains unlinked');
@@ -491,8 +506,12 @@ export function linkPainToOpportunity(db: Database, input: NativeToolIdentity & 
   if (row === undefined) return { status: 'not_linkable' };
   const painMatch = /^pain_events:(\d+)$/.exec(input.painReference);
   if (painMatch !== null) {
-    const painExists = db.prepare('SELECT 1 AS ok FROM pain_events WHERE rowid = ?').get(Number(painMatch[1]));
+    const painExists = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE rowid = ?').get(Number(painMatch[1])) as { session_id?: unknown; host_kind?: unknown } | undefined;
     if (painExists === undefined) return { status: 'not_linkable' };
+    if ((typeof painExists.session_id === 'string' && painExists.session_id !== input.sessionId)
+      || (typeof painExists.host_kind === 'string' && painExists.host_kind !== input.hostKind)) {
+      return { status: 'not_linkable' };
+    }
   }
   db.prepare(`UPDATE observation_opportunities SET pain_state = 'pain_linked_exact', pain_reference = ?,
     behavior_classification = CASE
@@ -521,6 +540,8 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
     && input.workspaceDir !== undefined
     && input.closeRuleId !== undefined
     && forwardObservationCloseRuleApproved(input.workspaceDir, input.closeRuleId, input.closeEvidenceKind);
+  const sameSessionPainExists = input.sessionId !== undefined && input.sessionId !== null
+    && db.prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1').get(input.hostKind, input.sessionId) !== undefined;
   if (approvedExactClose && row.pain_state !== 'ambiguous') {
     // The approval authority is the validated synthetic-fixture authorization,
     // not caller flags. The approved close boundary settles the Pain channel by
@@ -532,13 +553,14 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
       close_reason = ?,
       closed_at = COALESCE(closed_at, ?),
       behavior_classification = CASE
-        WHEN pain_state = 'none_observed' AND behavior_classification IN ('UNEVALUATED', 'NO_PAIN_SIGNAL') THEN 'NO_PAIN_SIGNAL'
+        WHEN pain_state = 'none_observed' AND ? = 0 AND behavior_classification IN ('UNEVALUATED', 'NO_PAIN_SIGNAL') THEN 'NO_PAIN_SIGNAL'
         ELSE behavior_classification END,
       updated_at = ?
       WHERE opportunity_id = ? AND close_state != 'CLOSED'`).run(
       input.closeEvidenceKind,
       `approved_close_rule:${input.closeRuleId}`,
       at,
+      sameSessionPainExists ? 1 : 0,
       at,
       row.opportunity_id,
     );
@@ -564,6 +586,7 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
 export type OpportunityCompleteness = 'candidate_signal' | 'linked_incomplete_event' | 'complete_analyzable_event' | 'non_analyzable_event';
 
 export function classifyOpportunityCompleteness(row: Record<string, unknown>): OpportunityCompleteness {
+  if (row.behavior_classification === 'INVALIDATED' || row.invalid_reason === 'retention_deleted_provenance_anchor') return 'non_analyzable_event';
   if (row.identity_status !== 'complete' || row.correlation_status !== 'linked_exact') return 'non_analyzable_event';
   if (row.close_state !== 'CLOSED' || row.pain_state === 'ambiguous') return 'candidate_signal';
   if (row.execution_state === 'unknown' || row.execution_result === 'unknown') return 'linked_incomplete_event';
@@ -578,6 +601,14 @@ export function recomputeOpportunityAfterEvidenceLoss(db: Database, opportunityI
     behavior_classification = CASE WHEN behavior_classification IN ('NO_PAIN_SIGNAL','NON_PAIN_CONFIRMED') THEN 'INVALIDATED' ELSE behavior_classification END,
     invalid_reason = ?, correlation_status = CASE WHEN tool_call_rowid IS NULL THEN correlation_status ELSE 'evidence_withdrawn' END,
     tool_call_rowid = NULL, close_state = CASE WHEN close_state = 'CLOSED' THEN 'INDETERMINATE' ELSE close_state END,
+    updated_at = ? WHERE opportunity_id = ?`).run(reason, new Date().toISOString(), opportunityId);
+}
+
+/** Provenance-anchor loss withdraws dependent conclusions but not still-valid exact tool evidence. */
+export function invalidateOpportunityAfterProvenanceAnchorLoss(db: Database, opportunityId: string, reason = 'retention_deleted_provenance_anchor'): void {
+  db.prepare(`UPDATE observation_opportunities SET
+    behavior_classification = CASE WHEN behavior_classification IN ('NO_PAIN_SIGNAL','NON_PAIN_CONFIRMED') THEN 'INVALIDATED' ELSE behavior_classification END,
+    invalid_reason = ?, close_state = CASE WHEN close_state = 'CLOSED' THEN 'INDETERMINATE' ELSE close_state END,
     updated_at = ? WHERE opportunity_id = ?`).run(reason, new Date().toISOString(), opportunityId);
 }
 

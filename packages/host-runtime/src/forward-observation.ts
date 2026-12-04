@@ -36,6 +36,7 @@ function bounded(error: unknown): string {
 }
 
 function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
+  if (result.decision === 'deny' || result.decision === 'modify' || result.decision === 'observe') return result.decision;
   if (result.metadata?.evaluationStatus === 'failed' || result.metadata?.evaluatedLiveRules === 0) return 'unevaluated';
   const metadataDecision = result.metadata?.decision;
   const ruleDecision = result.metadata?.ruleDecision;
@@ -52,7 +53,6 @@ function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
     if (hostKind === 'codex' && result.modifiedInput === undefined) return 'allow';
     return 'modify';
   }
-  if (result.decision === 'deny' || result.decision === 'modify' || result.decision === 'observe') return result.decision;
   if (result.decision !== 'allow') return 'unevaluated';
   const failOpenWarning = (result.warnings ?? []).some((warning) => [
     'activation_db_not_found', 'gate_deadline_exceeded', 'global_rulecode_pause_active',

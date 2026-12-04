@@ -9,6 +9,7 @@ import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import {
   claimFirstWriterProvenance,
   classifyOpportunityCompleteness,
+  invalidateOpportunityAfterProvenanceAnchorLoss,
   invalidateSessionNoPainLabelsAfterPain,
   closeObservationOpportunity,
   deriveOpportunityIdentity,
@@ -280,7 +281,10 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     const wrongToolRowid = exactToolCallRow(database);
     const wrongTool = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: wrongToolRowid, outcome: 'success', toolName: 'different_tool' });
     expect(wrongTool.status).toBe('conflict');
-    expect(row(database, created.opportunityId)).toMatchObject({ execution_state: 'unknown', correlation_status: 'unmatched', tool_call_rowid: null });
+    expect(row(database, created.opportunityId)).toMatchObject({ execution_state: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null });
+    const replayedOriginal = linkToolCallToOpportunity(database, { ...complete, toolCallRowid: wrongToolRowid, outcome: 'success' });
+    expect(replayedOriginal.status).toBe('conflict');
+    expect(row(database, created.opportunityId)).toMatchObject({ correlation_status: 'ambiguous', tool_call_rowid: null });
 
     const denied = opportunity(database, { toolCallId: 'call-denied' });
     recordOpportunityGateDecision(database, denied.opportunityId, { action: 'deny', reason: 'blocked', decidedAt: '2026-01-01T00:00:01.000Z' });
@@ -459,9 +463,14 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
   it('opportunity evidence and its first-writer claim roll back atomically when the claim write fails', () => {
     const database = db();
     database.exec("CREATE TRIGGER fail_forward_provenance BEFORE INSERT ON evidence_write_provenance BEGIN SELECT raise(abort,'forced provenance failure'); END");
-    expect(() => database.transaction(() => opportunity(database)).immediate()).toThrow('forced provenance failure');
+    expect(() => opportunity(database)).toThrow('forced provenance failure');
     expect(database.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 0 });
     expect(database.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 0 });
+    database.exec('DROP TRIGGER fail_forward_provenance');
+    const retried = opportunity(database);
+    expect(retried.inserted).toBe(true);
+    expect(database.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 1 });
+    expect(database.prepare('SELECT COUNT(*) AS n FROM evidence_write_provenance').get()).toEqual({ n: 1 });
     database.close();
   });
 
@@ -472,6 +481,71 @@ describe('PRI-1333 forward opportunity identity and lifecycle', () => {
     database.prepare("UPDATE observation_opportunities SET behavior_classification='NO_PAIN_SIGNAL', close_state='CLOSED' WHERE opportunity_id=?").run(created.opportunityId);
     recomputeOpportunityAfterEvidenceLoss(database, created.opportunityId, 'retention_deleted_linked_tool_call');
     expect(row(database, created.opportunityId)).toMatchObject({ behavior_classification: 'INVALIDATED', invalid_reason: 'retention_deleted_linked_tool_call', correlation_status: 'evidence_withdrawn', tool_call_rowid: null, close_state: 'INDETERMINATE' });
+    database.close();
+  });
+
+  it('same logical params with different object key order redeliver as duplicates rather than conflicts', () => {
+    const database = db();
+    const first = opportunity(database, { params: { alpha: 1, beta: { x: 1, y: 2 } } });
+    const second = opportunity(database, { params: { beta: { y: 2, x: 1 }, alpha: 1 } });
+    expect(second).toMatchObject({ inserted: false, duplicate: true, conflict: false, opportunityId: first.opportunityId });
+    expect(row(database, first.opportunityId).conflict_count).toBe(0);
+    database.close();
+  });
+
+  it('cross-session or cross-host Pain references are not exact-linkable to an opportunity', () => {
+    const database = db();
+    const created = opportunity(database);
+    database.prepare("INSERT INTO pain_events(session_id,source,score,host_kind,created_at) VALUES('s2','test',1,'codex','2026-01-01T00:00:01Z')").run();
+    const painId = Number(database.prepare('SELECT id FROM pain_events').get()?.id);
+    expect(linkPainToOpportunity(database, { ...complete, painReference: `pain_events:${painId}` }).status).toBe('not_linkable');
+    expect(row(database, created.opportunityId).pain_state).toBe('none_observed');
+    database.close();
+  });
+
+  it('a durable same-session Pain prevents an approved close from emitting NO_PAIN_SIGNAL', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-close-pain-first-'));
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
+        formatForwardObservationAuthorizationWithCloseRules({
+          workspaceDir,
+          nonce: 'pri1333-e0-fixture-nonce-012345',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          closeRules: [{ ruleId: 'synthetic-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
+        }),
+      );
+      const database = db();
+      const created = opportunity(database);
+      database.prepare("INSERT INTO pain_events(session_id,source,score,host_kind,created_at) VALUES('s1','test',1,'codex','2026-01-01T00:00:01Z')").run();
+      expect(closeObservationOpportunity(database, {
+        ...complete,
+        closeEvidenceKind: 'host_close_exact',
+        workspaceDir,
+        closeRuleId: 'synthetic-close-rule.v1',
+      }).status).toBe('closed');
+      expect(row(database, created.opportunityId)).toMatchObject({ close_state: 'CLOSED', behavior_classification: 'UNEVALUATED' });
+      database.close();
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidated or provenance-anchor-withdrawn rows are not analyzable even if exact evidence remains', () => {
+    const database = db();
+    const created = opportunity(database);
+    const toolRowid = exactToolCallRow(database);
+    expect(linkToolCallToOpportunity(database, { ...complete, toolCallRowid: toolRowid, outcome: 'success' }).status).toBe('linked');
+    invalidateOpportunityAfterProvenanceAnchorLoss(database, created.opportunityId);
+    expect(row(database, created.opportunityId)).toMatchObject({
+      invalid_reason: 'retention_deleted_provenance_anchor',
+      correlation_status: 'linked_exact',
+      tool_call_rowid: toolRowid,
+    });
+    expect(classifyOpportunityCompleteness(row(database, created.opportunityId))).toBe('non_analyzable_event');
+    database.prepare("UPDATE observation_opportunities SET behavior_classification='INVALIDATED', invalid_reason='late_pain_invalidates_session_no_pain_label' WHERE opportunity_id=?").run(created.opportunityId);
+    expect(classifyOpportunityCompleteness(row(database, created.opportunityId))).toBe('non_analyzable_event');
     database.close();
   });
 });

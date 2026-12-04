@@ -604,20 +604,22 @@ export class TrajectoryDatabase {
         input.hostKind ?? null,
       );
       insertedId = Number(runResult.lastInsertRowid);
-      if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
-        hostKind: input.hostKind ?? 'openclaw',
-        sessionId: input.sessionId,
-        writerKind: 'legacy_plugin_pain_writer',
-        evidenceTable: 'pain_events',
-        evidenceRowid: insertedId,
-        sourceEventIdentity: { sessionId: input.sessionId, canonicalPainId: input.canonicalPainId ?? null, runtimeTaskId: input.runtimeTaskId ?? null },
-        writeTime: input.createdAt ?? nowIso(),
-      });
-      invalidateSessionNoPainLabelsAfterPain(this.db, {
-        hostKind: input.hostKind ?? 'openclaw',
-        sessionId: input.sessionId,
-        observedAt: input.createdAt ?? nowIso(),
-      });
+      if (this.forwardEvidenceAuthorized()) {
+        claimFirstWriterProvenance(this.db, {
+          hostKind: input.hostKind ?? 'openclaw',
+          sessionId: input.sessionId,
+          writerKind: 'legacy_plugin_pain_writer',
+          evidenceTable: 'pain_events',
+          evidenceRowid: insertedId,
+          sourceEventIdentity: { sessionId: input.sessionId, canonicalPainId: input.canonicalPainId ?? null, runtimeTaskId: input.runtimeTaskId ?? null },
+          writeTime: nowIso(),
+        });
+        invalidateSessionNoPainLabelsAfterPain(this.db, {
+          hostKind: input.hostKind ?? 'openclaw',
+          sessionId: input.sessionId,
+          observedAt: nowIso(),
+        });
+      }
     } catch (insertErr: unknown) {
       if (
         input.canonicalPainId &&

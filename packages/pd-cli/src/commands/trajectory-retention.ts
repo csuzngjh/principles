@@ -292,8 +292,8 @@ export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options
     refuse('trajectory_db_not_found', 'Initialize or restore the workspace trajectory database before migration.');
     return;
   }
-  const canonicalBackupPath = fs.realpathSync.native(backupPath).split(path.sep).join('/').toLowerCase();
-  const canonicalDbPath = fs.realpathSync.native(dbPath).split(path.sep).join('/').toLowerCase();
+  const canonicalBackupPath = fs.realpathSync.native(backupPath).split(path.sep).join('/');
+  const canonicalDbPath = fs.realpathSync.native(dbPath).split(path.sep).join('/');
   if (canonicalBackupPath === canonicalDbPath || samePhysicalFile(backupPath, dbPath)) {
     refuse('backup_same_as_database', 'The backup must be a separate physical file, never the live trajectory.db path, an alias, or a hard link to it.');
     return;

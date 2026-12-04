@@ -83,6 +83,7 @@ function tableCounts(dbPath: string): Record<string, number> {
 
 describe('PRI-1333 schema v3/v4 coordinated binary cutover', () => {
   it('uses the exact pre-cutover artifact and upgraded entry point to fail closed without checkpoint or evidence loss', () => {
+    fs.mkdirSync(path.join(repoRoot, '.tmp'), { recursive: true });
     const root = fs.mkdtempSync(path.join(repoRoot, '.tmp', 'pri1333-cutover-'));
     try {
       materializeOldV3Artifact(root);

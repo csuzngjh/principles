@@ -19,7 +19,7 @@
  * registry unchanged.
  */
 import type { Database } from 'better-sqlite3';
-import { recomputeOpportunityAfterEvidenceLoss } from './forward-evidence.js';
+import { invalidateOpportunityAfterProvenanceAnchorLoss, recomputeOpportunityAfterEvidenceLoss } from './forward-evidence.js';
 
 // ── Bounds (SPEC §3.1) ───────────────────────────────────────────────────────
 
@@ -763,7 +763,7 @@ function deleteSelectedBatch(args: {
             WHERE host_kind = ? AND host_session_id = ?`)
             .all(provenance.host_kind, provenance.session_id) as { opportunity_id: string }[];
           for (const item of opportunities) {
-            recomputeOpportunityAfterEvidenceLoss(db, item.opportunity_id, 'retention_deleted_provenance_anchor');
+            invalidateOpportunityAfterProvenanceAnchorLoss(db, item.opportunity_id, 'retention_deleted_provenance_anchor');
           }
         }
       }

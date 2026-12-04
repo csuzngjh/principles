@@ -206,24 +206,34 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
         insertErr.message.includes('UNIQUE constraint failed') &&
         insertErr.message.includes('canonical_pain_id')
       ) {
-        db.prepare(`
-          UPDATE pain_events
-          SET runtime_task_id = COALESCE(?, runtime_task_id),
-              host_kind = COALESCE(host_kind, ?)
-          WHERE canonical_pain_id = ?
-        `).run(runtimeTaskId ?? null, data.hostKind ?? null, canonicalPainId);
-        const rawRow = db.prepare('SELECT id, host_kind FROM pain_events WHERE canonical_pain_id = ?').get(canonicalPainId);
-        // Runtime Contract #1/#2: validate DB row instead of `as` cast
-        if (rawRow && typeof rawRow === 'object' && Object.hasOwn(rawRow, 'id') && typeof (rawRow as Record<string, unknown>).id === 'number') {
-          // PRI-640 §16: keep the first durable host attribution; never overwrite.
-          // A differing re-attempt is surfaced as a bounded warning (rc-9-no-silent-fallback).
-          const durableHostKind = Object.getOwnPropertyDescriptor(rawRow, 'host_kind')?.value;
-          if (data.hostKind && typeof durableHostKind === 'string' && durableHostKind !== data.hostKind) {
-            warnings.push(`host_kind_conflict:kept=${durableHostKind},rejected=${data.hostKind}`);
+        return db.transaction(() => {
+          db.prepare(`
+            UPDATE pain_events
+            SET runtime_task_id = COALESCE(?, runtime_task_id),
+                host_kind = COALESCE(host_kind, ?)
+            WHERE canonical_pain_id = ?
+          `).run(runtimeTaskId ?? null, data.hostKind ?? null, canonicalPainId);
+          const rawRow = db.prepare('SELECT id, host_kind, session_id FROM pain_events WHERE canonical_pain_id = ?').get(canonicalPainId);
+          // Runtime Contract #1/#2: validate DB row instead of `as` cast
+          if (rawRow && typeof rawRow === 'object' && Object.hasOwn(rawRow, 'id') && typeof (rawRow as Record<string, unknown>).id === 'number') {
+            // PRI-640 §16: keep the first durable host attribution; never overwrite.
+            // A differing re-attempt is surfaced as a bounded warning (rc-9-no-silent-fallback).
+            const durableHostKind = Object.getOwnPropertyDescriptor(rawRow, 'host_kind')?.value;
+            const durableSessionId = Object.getOwnPropertyDescriptor(rawRow, 'session_id')?.value;
+            if (data.hostKind && typeof durableHostKind === 'string' && durableHostKind !== data.hostKind) {
+              warnings.push(`host_kind_conflict:kept=${durableHostKind},rejected=${data.hostKind}`);
+            }
+            if (typeof durableSessionId === 'string' && durableSessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+              invalidateSessionNoPainLabelsAfterPain(db, {
+                hostKind: typeof durableHostKind === 'string' ? durableHostKind : data.hostKind ?? 'unknown',
+                sessionId: durableSessionId,
+                observedAt: timestamp,
+              });
+            }
+            return { id: (rawRow as { id: number }).id, warnings };
           }
-          return { id: (rawRow as { id: number }).id, warnings };
-        }
-        return { id: undefined, warnings };
+          return { id: undefined, warnings };
+        }).immediate();
       }
       throw insertErr;
     }

@@ -1019,7 +1019,7 @@ describe('PRI-1333 contradictory exact-key evidence (production writers)', () =>
     try {
       expect(db.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE tool_use_id = ?').get('call-conflict')).toEqual({ n: 2 });
       const opportunity = db.prepare('SELECT execution_state, execution_result, correlation_status, tool_call_rowid, conflict_count FROM observation_opportunities').get() as Record<string, unknown>;
-      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'unmatched', tool_call_rowid: null });
+      expect(opportunity).toMatchObject({ execution_state: 'unknown', execution_result: 'unknown', correlation_status: 'ambiguous', tool_call_rowid: null });
       expect(Number(opportunity.conflict_count)).toBeGreaterThan(0);
       expect((db.prepare("SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE diagnostic_kind IN ('conflicting_same_key_post','execution_evidence_contradiction')").get() as { n: number }).n).toBeGreaterThan(0);
     } finally {
