@@ -382,7 +382,8 @@ const KNOWN_PLUGIN_CORE_FILES = new Set([
   // evolution worker retirement).
 
   // ── Runtime ──────────────────────────────────────────────────────────
-  'runtime-prompt-activation-reader.ts',
+  // runtime-prompt-activation-reader.ts removed after PRI-1137: the shared
+  // host-runtime candidate read is the only production prompt authority.
   // PRI-307: Plugin I/O boundary — reads .pd/config.yaml, delegates validation to core
   'pd-config-loader.ts',
   // PRI-346: Pure function for checking conversation access config (extracted for circular import avoidance)
@@ -465,7 +466,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     }
   });
 
-  it('known baseline count is self-consistent (97 files)', async () => {
+  it('known baseline count is self-consistent (96 files)', async () => {
     // Sanity check: if the baseline grows, update this number.
     // Prevents accidental baseline bloat from going unnoticed.
     // See docs/archive/reviews/plugin-core-inventory-2026-05.md §7
@@ -558,7 +559,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // boundary (consent ledger read via host-runtime + host-config flag read).
     // Shared host gate owns degraded-enforcement recording; retired disconnected plugin twin (99 → 98).
     // Retire the disconnected keyword-value tracker in core/pain.ts (98 → 97).
-    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(97);
+    // Retire the disconnected plugin-local prompt activation reader (97 → 96).
+    expect(KNOWN_PLUGIN_CORE_FILES.size).toBe(96);
   });
 });
 

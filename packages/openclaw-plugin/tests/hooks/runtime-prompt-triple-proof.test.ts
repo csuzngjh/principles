@@ -13,13 +13,14 @@
  *   (b) INJECTION EVENT WITH SESSION ID — real EventLogService.get(stateDir)
  *       .recordRuntimeActivationsInjected(...) writes a real
  *       .state/logs/events_<date>.jsonl row carrying the sessionId.
- *   (c) 3/3 LATER BEHAVIOR CHANGE — PromptActivationReader.readActivatedPrinciples()
- *       is called 3 times (3 later prompt builds); each returns the activated
- *       principle, and renderPrinciplesToDirectives includes the principle
- *       text each time. Deactivating between builds removes it.
+ *   (c) 3/3 LATER BEHAVIOR CHANGE — the shared host-runtime
+ *       readPromptActivationCandidates() is called 3 times (3 later prompt
+ *       builds); each returns the activated principle, and
+ *       renderPrinciplesToDirectives includes the principle text each time.
+ *       Deactivating between builds removes it.
  *
- * This is the same triple the production prompt hook emits (prompt.ts:478-538
- * reads via PromptActivationReader, renders via renderPrinciplesToDirectives,
+ * This is the same triple the production prompt hook emits (the shared runtime
+ * reads candidates, renders via renderPrinciplesToDirectives, and prompt.ts
  * emits via eventLog.recordRuntimeActivationsInjected). The hook itself is
  * heavily wired (WorkspaceContext/SignalCollectorHost/intent flags) and is
  * already covered by the mocked runtime-prompt-activation.test.ts; this
@@ -38,7 +39,7 @@ import {
   SqliteActivationStateStore,
   renderPrinciplesToDirectives,
 } from '@principles/core/runtime';
-import { PromptActivationReader } from '../../src/core/runtime-prompt-activation-reader.js';
+import { readPromptActivationCandidates } from '@principles/host-runtime';
 import { EventLogService } from '../../src/core/event-log.js';
 
 const TEST_PRINCIPLE_TEXT = 'UNIQUE_TRIPLE_PROOF_PRINCIPLE_3x7q';
@@ -56,7 +57,7 @@ beforeEach(() => {
   tempStateDir = path.join(tempWorkspaceDir, '.state');
   fs.mkdirSync(tempStateDir, { recursive: true });
   // SqliteConnection seeds at workspaceDir (DB at <workspaceDir>/.pd/state.db),
-  // matching PromptActivationReader's internal connection.
+  // matching the shared host-runtime candidate reader's connection.
   sqliteConn = new SqliteConnection(tempWorkspaceDir);
   sqliteConn.getDb();
 });
@@ -99,6 +100,10 @@ async function insertPromptActivation(deactivatedAt: string | null = null): Prom
     activatedAt: now,
     deactivatedAt,
   });
+}
+
+function readCandidates() {
+  return readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 }
 
 /** Read the real events_<date>.jsonl that EventLogService writes to. */
@@ -160,12 +165,11 @@ describe('PRI-519: prompt-activation triple proof (sandbox, real persistence)', 
     expect(parsed.data.injectedCount).toBe(1);
 
     // ── (c) 3/3 LATER BEHAVIOR CHANGE ────────────────────────────────────────
-    // Three later prompt builds (readActivatedPrinciples calls) each return the
+    // Three later prompt builds (shared candidate reads) each return the
     // principle, and renderPrinciplesToDirectives includes the principle text.
-    const reader = new PromptActivationReader(tempWorkspaceDir);
     const directiveIncludesText: boolean[] = [];
     for (let i = 0; i < 3; i++) {
-      const result = await reader.readActivatedPrinciples();
+      const result = await readCandidates();
       expect(result.principles.length, `build ${i + 1} must return the activated principle`).toBe(1);
       expect(result.principles[0]!.principleId).toBe(TEST_PRINCIPLE_ID);
 
@@ -180,10 +184,8 @@ describe('PRI-519: prompt-activation triple proof (sandbox, real persistence)', 
   it('deactivate removes the principle from later builds (rollback)', async () => {
     insertValidatedPrincipleArtifact();
     await insertPromptActivation();
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-
     // Before deactivate: principle is injected.
-    const before = await reader.readActivatedPrinciples();
+    const before = await readCandidates();
     expect(before.principles.length).toBe(1);
 
     // Deactivate (owner rollback) — set deactivated_at. NOTE: the store's
@@ -192,23 +194,22 @@ describe('PRI-519: prompt-activation triple proof (sandbox, real persistence)', 
     await store.deactivateActivation(`act_prompt_${TEST_PRINCIPLE_ID}`, new Date().toISOString());
 
     // After deactivate: principle no longer injected.
-    const after = await reader.readActivatedPrinciples();
+    const after = await readCandidates();
     expect(after.principles.length, 'deactivated principle must not be injected').toBe(0);
   });
 
   it('restart recovery: a FRESH reader instance (new process) still sees the activation', async () => {
-    // "restart" = a new PromptActivationReader + new SqliteConnection reading
-    // the same persisted DB. SQLite is the source of truth, so the activation
-    // survives a process restart with no in-memory state.
+    // "restart" = a fresh shared-runtime candidate read over the same persisted
+    // DB. SQLite is the source of truth, so the activation survives a process
+    // restart with no in-memory state.
     insertValidatedPrincipleArtifact();
     await insertPromptActivation();
 
     // Close the seeding connection (simulate process death) and open a fresh one.
     sqliteConn.close();
 
-    // A brand-new reader against the same workspaceDir must still find it.
-    const freshReader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await freshReader.readActivatedPrinciples();
+    // A fresh candidate read against the same workspaceDir must still find it.
+    const result = await readCandidates();
     expect(result.principles.length, 'activation must survive restart (persisted in SQLite)').toBe(1);
     expect(result.principles[0]!.principleId).toBe(TEST_PRINCIPLE_ID);
 

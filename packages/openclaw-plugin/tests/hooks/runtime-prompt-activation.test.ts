@@ -3,16 +3,16 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
-import { SqliteConnection, SqliteActivationStateStore, SqlitePIArtifactStore, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
+import { SqliteConnection, SqliteActivationStateStore, SqlitePIArtifactStore, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget, RUNTIME_PRINCIPLE_BUDGET } from '@principles/core/runtime';
 import type { ActivationStatusRecord } from '@principles/core/runtime';
 import {
   buildActivePrinciplePromptContext,
   loadPdConfigForPlugin,
   packSharedDirectives,
+  readPromptActivationCandidates,
   type ActivePrinciplePromptResult,
 } from '@principles/host-runtime';
 import Database from 'better-sqlite3';
-import { PromptActivationReader, RUNTIME_PRINCIPLE_BUDGET } from '../../src/core/runtime-prompt-activation-reader.js';
 import { TrajectoryRegistry } from '../../src/core/trajectory.js';
 import * as yaml from 'js-yaml';
 import { getDefaultPdConfig } from '@principles/core/runtime';
@@ -1466,7 +1466,7 @@ describe('Runtime V2 prompt activation injection', () => {
       VALUES (?, ?, 'prompt', 'low', 'approved', ?, ?, ?)
     `).run('approval-v2-authority-001', artifactId, now, now, 'owner-authority-1');
 
-    const result = await new PromptActivationReader(tempWorkspaceDir).readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
     expect(result.principles[0]).toMatchObject({ authority: 'owner', approvedBy: 'owner-authority-1' });
   });
 
@@ -1476,7 +1476,7 @@ describe('Runtime V2 prompt activation injection', () => {
     insertValidatedPrincipleArtifact({ artifactId, principleId });
     await insertPromptActivation({ artifactId, principleId });
 
-    const result = await new PromptActivationReader(tempWorkspaceDir).readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
     expect(result.principles[0]).toMatchObject({ authority: 'system_policy' });
     expect(result.principles[0]?.approvedBy).toBeUndefined();
   });
@@ -1549,8 +1549,7 @@ describe('Runtime V2 prompt activation injection', () => {
     expect(row?.deactivated_at).toBeTruthy();
     verifyConn.close();
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles).toHaveLength(0);
   });
@@ -1711,8 +1710,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
     insertValidatedPrincipleArtifact({ artifactId, principleId, validationStatus: 'rejected' });
     await insertPromptActivation({ artifactId, principleId });
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles).toHaveLength(0);
     expect(result.warnings.some((w) => w.includes('artifact_not_validated'))).toBe(true);
@@ -1730,8 +1728,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
       action: 'prompt_deactivate',
     });
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles).toHaveLength(0);
   });
@@ -1745,8 +1742,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
       await insertPromptActivation({ artifactId, principleId });
     }
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles.length).toBe(5);
 
@@ -1770,17 +1766,13 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
       'utf8',
     );
 
-    const warnSpy = vi.fn();
-    const reader = new PromptActivationReader(tempWorkspaceDir, {
-      logger: { warn: warnSpy, info: vi.fn(), error: vi.fn() },
-    });
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
-    const warnCalls = warnSpy.mock.calls.map((c: unknown[]) => String(c[0]));
     // PRI-305/PRI-307: Core validator rejects dangerous keys as errors.
-    // The plugin config loader logs config errors as warnings.
-    const hasDangerousKeyWarning = warnCalls.some(
-      (c: string) => c.includes('dangerous key') || c.includes('__proto__') || c.includes('constructor') || c.includes('Config error'),
+    // The shared activation candidate reader carries those config errors in
+    // its warnings instead of depending on the retired plugin-local logger.
+    const hasDangerousKeyWarning = result.warnings.some(
+      (c: string) => c.includes('dangerous key') || c.includes('__proto__') || c.includes('constructor') || c.includes('config_invalid'),
     );
     expect(hasDangerousKeyWarning).toBe(true);
     // With malformed config, defaults are used (prompt enabled by default),
@@ -1795,8 +1787,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
     insertValidatedPrincipleArtifact({ artifactId, principleId });
     await insertPromptActivation({ artifactId, principleId });
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles).toHaveLength(1);
     expect(result.principles[0].principleId).toBe(principleId);
@@ -1809,8 +1800,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
     insertValidatedPrincipleArtifact({ artifactId, principleId, validationStatus: 'pending' });
     await insertPromptActivation({ artifactId, principleId });
 
-    const reader = new PromptActivationReader(tempWorkspaceDir);
-    const result = await reader.readActivatedPrinciples();
+    const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 
     expect(result.principles).toHaveLength(0);
     expect(result.warnings.some((w) => w.includes('artifact_not_validated'))).toBe(true);

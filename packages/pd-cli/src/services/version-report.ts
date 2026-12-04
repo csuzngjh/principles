@@ -124,27 +124,94 @@ function buildLegacyOverlayReport(overlayDir: string, bootstrap: Record<string, 
   };
 }
 
-function readLastTransaction(historyPath: string): VersionReport['lastTransaction'] {
-  if (!fs.existsSync(historyPath)) return null;
-  const lines = fs.readFileSync(historyPath, 'utf8').split('\n').filter((line) => line.trim().length > 0);
-  const lastLine = lines[lines.length - 1];
-  if (lastLine === undefined) return null;
-  let value: unknown;
+/**
+ * ReleaseManager update-domain transaction ids. Mirrors the owning contract
+ * `RELEASE_MANAGER_TRANSACTION_ID` in create-principles-disciple/src/update/
+ * release-manager.ts — re-stated here because pd-cli must NOT depend on the
+ * installer graph for a read-only diagnostic command.
+ */
+const UPDATE_TRANSACTION_ID = /^update-[0-9]+-[a-z0-9]{8}$/;
+
+/**
+ * Last update transaction, derived from the ReleaseManager transaction
+ * journals under `<pdHome>/transactions/` — the durable fact stream every
+ * Owner-facing surface (including the Console history page) already reads
+ * (ADR-0024). The SPEC §12 append stream (`logs/history.jsonl`) this reader
+ * used before was never written by any production path; the journals are the
+ * one truth (P4).
+ *
+ * Kind/outcome vocabulary mirrors the Console history surface: confirmed →
+ * update/succeeded, rolled_back → rollback/succeeded, failed →
+ * failure/failed, refused → refusal/refused. A journal without a terminal
+ * state (crashed or in-progress update) surfaces as outcome `incomplete` —
+ * hiding it would report a stale older transaction as the last one, and this
+ * command exists to diagnose exactly such interrupted installs.
+ *
+ * Tolerance: individual unparseable lines are skipped because a crash during
+ * journal append leaves a torn final line as a NORMAL artifact (the journal
+ * writer's own recovery contract treats it as repairable, not corruption). A
+ * journal with no parseable transition line is skipped entirely. Known limit,
+ * honest by design: refusals that happen BEFORE a transaction opens leave no
+ * journal and are invisible here.
+ */
+function readLastTransaction(pdHome: string): VersionReport['lastTransaction'] {
+  const transactionsDir = path.join(pdHome, 'transactions');
+  if (!fs.existsSync(transactionsDir)) return null;
+  let entries: string[];
   try {
-    value = JSON.parse(lastLine) as unknown;
-  } catch (error) {
-    throw new VersionReportError(
-      'state_corrupt',
-      `The last transaction record is not valid JSON: ${historyPath} (${error instanceof Error ? error.message : String(error)})`,
-      'Run the official installer recovery to reconcile the transaction journal before trusting the installed version.',
-    );
-  }
-  if (!isPlainObject(value)) return null;
-  const { transactionId, kind, outcome } = value;
-  if (typeof transactionId !== 'string' || typeof kind !== 'string' || typeof outcome !== 'string') {
+    entries = fs.readdirSync(transactionsDir);
+  } catch {
     return null;
   }
-  return { id: transactionId, kind, outcome };
+  let latest: { factTimeMs: number; id: string; terminalState: string | null } | null = null;
+  for (const entry of entries) {
+    if (!entry.endsWith('.jsonl')) continue;
+    const transactionId = entry.slice(0, -'.jsonl'.length);
+    if (!UPDATE_TRANSACTION_ID.test(transactionId)) continue;
+    let factTimeMs: number | null = null;
+    let lastState: string | null = null;
+    let sawTransition = false;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(path.join(transactionsDir, entry), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of raw.split('\n')) {
+      if (line.trim().length === 0) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue; // torn final append after a crash — a normal artifact, not corruption
+      }
+      if (!isPlainObject(parsed)) continue;
+      if (typeof parsed.to === 'string') {
+        sawTransition = true;
+        lastState = parsed.to;
+      }
+      if (factTimeMs === null && typeof parsed.at === 'string') {
+        const ms = Date.parse(parsed.at);
+        if (!Number.isNaN(ms)) factTimeMs = ms;
+      }
+    }
+    if (!sawTransition) continue;
+    const candidate = { factTimeMs: factTimeMs ?? 0, id: transactionId, terminalState: lastState };
+    if (latest === null || candidate.factTimeMs >= latest.factTimeMs) {
+      latest = candidate;
+    }
+  }
+  if (latest === null) return null;
+  const terminalKind: Record<string, { kind: string; outcome: string }> = {
+    confirmed: { kind: 'update', outcome: 'succeeded' },
+    rolled_back: { kind: 'rollback', outcome: 'succeeded' },
+    failed: { kind: 'failure', outcome: 'failed' },
+    refused: { kind: 'refusal', outcome: 'refused' },
+  };
+  const mapped = (latest.terminalState !== null && Object.hasOwn(terminalKind, latest.terminalState)
+    ? terminalKind[latest.terminalState]
+    : undefined) ?? { kind: 'update', outcome: 'incomplete' };
+  return { id: latest.id, kind: mapped.kind, outcome: mapped.outcome };
 }
 
 /**
@@ -281,6 +348,6 @@ export function buildVersionReport(homeDir: string = os.homedir()): VersionRepor
     source: 'official-installer',
     generation,
     health,
-    lastTransaction: readLastTransaction(path.join(pdHome, 'logs', 'history.jsonl')),
+    lastTransaction: readLastTransaction(pdHome),
   };
 }
