@@ -168,27 +168,24 @@ describe('P0-4 — repair/reopen 真幂等 (fault injection)', () => {
   });
 });
 
-// ── P0-3: orchestrator legacy verdict 传导 ───────────────────────────────────
+describe('P0-3 — durable verdict required, even for successful runs', () => {
+  it.each([
+    { kind: 'evaluator', output: { evaluation: { decision: 'approved' } } },
+    { kind: 'rollout_reviewer', output: { review: { decision: 'approve_rollout' } } },
+  ])('blocks $kind preview and commit when only run output contains a verdict', async ({ kind, output }) => {
+    const taskId = `${kind}-p03-prompt`;
+    await mkTask(taskId, kind, meta({ correlationId: 'p03' }));
+    await succeed(taskId);
+    const runs = await stateManager.getRunsByTask(taskId);
+    const runId = runs.at(-1)?.runId;
+    expect(runId).toBeDefined();
+    await stateManager.updateRunOutput(runId ?? '', JSON.stringify(output));
 
-describe('P0-3 — durable verdict 缺失时的显式 legacy 解析', () => {
-  it('runs.output_payload 携带 needs_revision → blocked_by_revision (不 ADVANCE,不 BLOCKED)', async () => {
-    const EVAL_ID = 'evaluator-p03-prompt';
-    await mkTask(EVAL_ID, 'evaluator', meta({ correlationId: 'p03' }));
-    await succeed(EVAL_ID); // 无 runnerDecision (历史数据形状)
-
-    // 历史 verdict 载体: 最近 succeeded run 的 output_payload
-    const runs = await stateManager.getRunsByTask(EVAL_ID);
-    expect(runs.length).toBeGreaterThan(0);
-    const runId = runs[runs.length - 1]?.runId ?? '';
-    await stateManager.updateRunOutput(runId, JSON.stringify({
-      evaluation: { decision: 'needs_revision', summary: 'x', score: 0.4, strengths: [], concerns: [], requiredChanges: ['y'] },
-    }));
-
-    const r = await orchestrator.commitNextTaskProposal(EVAL_ID);
-    expect(r.decision).toBe('blocked_by_revision');
+    expect(await orchestrator.previewNextTaskTransitionGate(taskId)).toMatchObject({ decision: 'blocked_missing_verdict' });
+    expect(await orchestrator.commitNextTaskProposal(taskId)).toMatchObject({ decision: 'blocked_missing_verdict' });
   });
 
-  it('无 durable 且 runs 无可解析 verdict → blocked_missing_verdict (fail-closed)', async () => {
+  it('无 durable 且 runs 不含有效输出 → blocked_missing_verdict (fail-closed)', async () => {
     const EVAL_ID = 'evaluator-p03b-prompt';
     await mkTask(EVAL_ID, 'evaluator', meta({ correlationId: 'p03b' }));
     await succeed(EVAL_ID);

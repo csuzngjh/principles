@@ -357,7 +357,7 @@ describe('PRI-758: approved + adversarial replay failed routes into repair', () 
     expect(piTask.runnerDecision).toBe('approved');
     // The transition layer must block ADVANCE on replay failure (PRI-758).
     const transition = decideInternalizationTransition(
-      transitionInputFromTask(piTask, undefined, { adversarialReplayFailed: true }),
+      transitionInputFromTask(piTask, { adversarialReplayFailed: true }),
     );
     expect(transition.kind).toBe('REVISION_REQUIRED');
     // CodeRabbit blocker: assert the PRODUCTION commit boundary —

@@ -441,12 +441,12 @@ export async function runAdversarialLoop(input: AdversarialLoopInput): Promise<A
       return rejected(round, resolvedEvaluatorTaskId, lastPrincipleArtifactId, lastAdversarialResult,
         'evaluator_successor_metadata_malformed');
     }
-    const replayFailed = isEvaluatorOutputV2(evaluatorOutput)
-      && evaluatorOutput.adversarialResult !== undefined
-      && evaluatorOutput.adversarialResult.passed !== true;
+    // A present but malformed replay report (for example a retired artifact
+    // format on resume) cannot erase a failed deterministic gate.
+    const replayFailed = Object.hasOwn(evaluatorOutput, 'adversarialResult')
+      && (!isEvaluatorOutputV2(evaluatorOutput) || evaluatorOutput.adversarialResult?.passed !== true);
     const transition = decideInternalizationTransition(transitionInputFromTask(
       durableEvaluatorPi,
-      evaluatorOutput.evaluation.decision,
       { adversarialReplayFailed: replayFailed },
     ));
     let decision: 'approved' | 'needs_revision' | 'rejected';

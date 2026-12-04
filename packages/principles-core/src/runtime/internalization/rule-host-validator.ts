@@ -47,7 +47,7 @@ function isRecordLike(value: unknown): value is Record<string, unknown> {
  * Type guard for RuleHostDecision (ERR-001: no `as` bypass).
  * Checks typeof string + membership in VALID_DECISIONS without a cast.
  */
-function isRuleHostDecision(value: unknown): value is RuleHostDecision {
+export function isRuleHostDecision(value: unknown): value is RuleHostDecision {
   return typeof value === 'string' && VALID_DECISIONS.has(value);
 }
 

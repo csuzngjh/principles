@@ -237,7 +237,7 @@ function makeEvaluatorNeedsRevision(taskId: string, artificerArtifactId: string,
     adversarialResult: {
       passed: false,
       failedCases: [
-        { caseId: 'adv-1', attackType: 'boundary', actualDecision: 'allow', expectedDecision: 'block', rationale: 'code allowed /etc/x' },
+        { caseId: 'adv-1', attackType: 'boundary', actualDecision: 'allow', expectedDecision: 'block', errorType: 'validation_failed', rationale: 'code allowed /etc/x' },
       ],
     },
   };

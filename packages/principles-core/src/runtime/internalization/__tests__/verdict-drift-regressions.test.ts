@@ -346,6 +346,36 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
     expect(commit.decision).toBe('blocked_by_revision');
   });
 
+  it('does not resume a pending evaluator intent from retired replay evidence', async () => {
+    await seedLineage();
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
+      lineageArtifactIds: [], validationStatus: 'validated', contentJson: JSON.stringify({ plan: 'p' }),
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    await craftEvaluatorCrashState('approved', {
+      ...evaluatorOutput('approved'),
+      adversarialResult: {
+        passed: false,
+        failedCases: [{ caseId: 'legacy-case', attackType: 'boundary', expectedDecision: 'block',
+          actualDecision: 'runtime_error', rationale: 'sandbox failed' }],
+      },
+    });
+
+    const spy = { llmCalls: 0 };
+    const evaluator = new EvaluatorRunner({
+      stateManager, runtimeAdapter: driftAdapter(evaluatorOutput('approved'), spy),
+      eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore,
+      validator: new DefaultEvaluatorValidator(),
+    }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+
+    const result = await evaluator.run(EVAL_ID);
+    expect(result.status).not.toBe('succeeded');
+    expect(result).toMatchObject({ failureReason: expect.stringContaining('malformed adversarial replay evidence') });
+    expect(spy.llmCalls).toBe(0);
+    expect((await readMeta(EVAL_ID))?.completionIntent?.status).toBe('pending');
+  });
+
   it('T4 evaluator validation drift: bearer 已 validated 后 LLM 返回 needs_revision 也不得漂移', async () => {
     await seedLineage();
     const inputConn = new SqliteConnection(workspaceDir);
