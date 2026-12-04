@@ -40,7 +40,6 @@ import {
   buildToolCallObservation,
   recordToolCallFailure,
   recordToolCallSuccess,
-  recordHygieneTracking,
 } from './after-tool-call-helpers.js';
 
 import { ingressDecisionForPluginPain } from './pain-ingress-adapter.js';
@@ -347,15 +346,12 @@ export function handleAfterToolCall(
     recordToolCallSuccess(
       sessionId, event, outcome, observation, effectiveWorkspaceDir, wctx
     );
-
-    // ── Stage 3c: Hygiene Tracking (Success only) ──
-    recordHygieneTracking(event, observation, wctx);
   }
 }
 
 /**
  * OpenClaw-owned enrichment for the shared ordinary after-tool kernel.
- * Session/event-log, PROFILE and hygiene behavior stays here;
+ * Session/event-log and PROFILE behavior stay here;
  * the shared runtime owns classification/admission and the atomic trajectory write.
  */
 export function prepareOrdinaryAfterToolCallForSharedRuntime(
@@ -385,7 +381,6 @@ export function prepareOrdinaryAfterToolCallForSharedRuntime(
     recordToolCallFailure(sessionId, event, outcome, observation, ctx.workspaceDir, wctx, { recordTrajectory: false });
   } else {
     recordToolCallSuccess(sessionId, event, outcome, observation, ctx.workspaceDir, wctx, { recordTrajectory: false });
-    recordHygieneTracking(event, observation, wctx);
   }
   // The shared kernel still owns the atomic tool_calls row. Phase A retired
   // the pain admission that used to ride on this enrichment; only the stable

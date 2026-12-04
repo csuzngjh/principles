@@ -34,16 +34,12 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // Categories 3-5: Plugin I/O adapters, Do Not Move, I/O boundary
   const PLUGIN_IO_FILES = [
     // Thin adapter candidates
-    'principle-internalization/principle-lifecycle-service.ts',
     // principle-tree-ledger-adapter.ts removed — orphan duplicate of the canonical
     // @principles/core/runtime adapter (PRI-459 consolidation completed).
     'principle-compiler/ledger-registrar.ts',
     'principle-compiler/code-validator.ts',
-    'principle-internalization/lifecycle-read-model.ts',
-    'principle-internalization/filesystem-lifecycle-datasource.ts',
     'config-service.ts',
     'principle-compiler/index.ts',
-    'principle-internalization/lifecycle-refresh.ts',
     // Do Not Move
     'event-log.ts',
     'path-resolver.ts',
@@ -54,7 +50,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // production wiring; the shared gate in @principles/host-runtime is the
     // single decision kernel.
     'principle-training-state.ts',
-    'hygiene/tracker.ts',
     'paths.ts',
     'workspace-dir-validation.ts',
     // P0-1 experiment isolation I/O boundary: resolves real paths (junctions,

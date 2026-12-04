@@ -306,42 +306,6 @@ export function recordToolCallSuccess(
   return updatedState;
 }
 
-// ── Stage 4: Hygiene Tracking ───────────────────────────────────────────────
-
-/**
- * Record hygiene tracking for memory/plan persistence actions on success.
- */
-export function recordHygieneTracking(
-  event: PluginHookAfterToolCallEvent,
-  observation: ToolCallObservation,
-  wctx: WorkspaceContext,
-): void {
-  const normalized = typeof observation.params.filePath === 'string' ? observation.params.filePath.replace(/\\/g, '/') : '';
-  const isMemory = /(?:^|\/)memory\//.test(normalized) || normalized.endsWith('/MEMORY.md') || normalized === 'MEMORY.md';
-  const isPlan = normalized === 'PLAN.md' || normalized.endsWith('/PLAN.md');
-
-  if (isMemory || isPlan) {
-    wctx.hygiene.recordPersistence({
-      ts: new Date().toISOString(),
-      tool: event.toolName,
-      path: observation.params.filePath ?? 'unknown',
-      type: isMemory ? 'memory' : 'plan',
-      contentLength: observation.params.content?.length ?? observation.params.newString?.length ?? 0,
-    });
-  }
-
-  // Special case for memory_store tool (Success only)
-  if (event.toolName === 'memory_store') {
-    wctx.hygiene.recordPersistence({
-      ts: new Date().toISOString(),
-      tool: event.toolName,
-      path: 'DATABASE',
-      type: 'memory',
-      contentLength: observation.params.text?.length ?? 0,
-    });
-  }
-}
-
 // ── Source Classification ────────────────────────────────────────────────────
 
 // classifyToolFailureSource logic is now in resolveSourceKind (PRI-360 S1)

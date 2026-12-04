@@ -30,6 +30,7 @@ import { isolatePdCanonicalConfig } from '../utils/isolate-pd-canonical.js';
 isolatePdCanonicalConfig();
 import plugin from '../../src/index';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { handleAfterToolCall } from '../../src/hooks/pain.js';
 import type {
   OpenClawPluginApi,
   PluginHookAfterToolCallEvent,
@@ -365,6 +366,40 @@ describe('Phase A default production path (unified shared runtime)', () => {
       db.close();
     }
   });
+
+  it.each(['registered', 'legacy'] as const)(
+    '%s after-tool route retains persistence-tool evidence without exporting hygiene statistics',
+    async (route) => {
+      const workspaceDir = createWorkspace();
+      const { afterToolCall } = registerPlugin(workspaceDir);
+      const sessionId = `pd-hygiene-retired-${route}`;
+      const calls = [
+        { toolName: 'write', params: { path: 'MEMORY.md', content: 'test memory' } },
+        { toolName: 'write', params: { path: 'PLAN.md', content: 'test plan' } },
+        { toolName: 'memory_store', params: { text: 'test store' } },
+      ];
+
+      for (const [i, call] of calls.entries()) {
+        const event = {
+          ...call, sessionId, agentId: 'main', toolCallId: `call_persistence_${i + 1}`,
+          result: { exitCode: 0 },
+        };
+        if (route === 'registered') await afterToolCall(event, toolContext(workspaceDir, sessionId));
+        else handleAfterToolCall(event, toolContext(workspaceDir, sessionId));
+      }
+
+      const db = openDb(workspaceDir);
+      try {
+        const rows = db.prepare('SELECT tool_name, outcome FROM tool_calls ORDER BY id').all();
+        expect(rows).toEqual(calls.map(({ toolName }) => ({ tool_name: toolName, outcome: 'success' })));
+        expect(countRows(db, 'pain_events')).toBe(0);
+        expect(fs.existsSync(path.join(workspaceDir, '.state', 'hygiene-stats.json'))).toBe(false);
+      } finally {
+        db.close();
+        WorkspaceContext.dispose(workspaceDir);
+      }
+    },
+  );
 
   it('C1: the Owner `pain` tool path still persists an admit-able Pain for this host', async () => {
     const workspaceDir = createWorkspace();
