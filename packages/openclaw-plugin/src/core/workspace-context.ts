@@ -8,11 +8,9 @@ import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
 import { DictionaryService } from './dictionary-service.js';
 import type { PainDictionary } from './dictionary.js';
-import { HygieneTracker } from './hygiene/tracker.js';
 import { EvolutionReducerImpl } from './evolution-reducer.js';
 import type { TrajectoryDatabase, TrajectoryDatabaseOptions } from './trajectory.js';
 import { TrajectoryRegistry } from './trajectory.js';
-import { PrincipleLifecycleService } from './principle-internalization/principle-lifecycle-service.js';
 import {
     getPrincipleSubtree,
     updatePrinciple,
@@ -75,11 +73,9 @@ export class WorkspaceContext {
     private _config?: PainConfig;
     private _eventLog?: EventLog;
     private _dictionary?: PainDictionary;
-    private _hygiene?: HygieneTracker;
     private _evolutionReducer?: EvolutionReducerImpl;
     private _trajectory?: TrajectoryDatabase;
     private _principleTreeLedger?: PrincipleTreeLedgerAccessor;
-    private _principleLifecycle?: PrincipleLifecycleService;
 
     private constructor(workspaceDir: string, stateDir: string) {
         this.workspaceDir = workspaceDir;
@@ -115,17 +111,6 @@ export class WorkspaceContext {
         }
         return this._dictionary;
     }
-
-    /**
-     * Hygiene tracking service for this workspace.
-     */
-    get hygiene(): HygieneTracker {
-        if (!this._hygiene) {
-            this._hygiene = new HygieneTracker(this.stateDir);
-        }
-        return this._hygiene;
-    }
-
 
     /**
      * Evolution reducer singleton for this workspace.
@@ -168,16 +153,6 @@ export class WorkspaceContext {
             };
         }
         return this._principleTreeLedger;
-    }
-
-    /**
-     * Phase 15 lifecycle/read-model surface for metrics, assessments, and route recommendations.
-     */
-    get principleLifecycle(): PrincipleLifecycleService {
-        if (!this._principleLifecycle) {
-            this._principleLifecycle = new PrincipleLifecycleService(this.workspaceDir, this.stateDir);
-        }
-        return this._principleLifecycle;
     }
 
     private getTrajectoryOptions(): Omit<TrajectoryDatabaseOptions, 'workspaceDir'> {
@@ -306,7 +281,6 @@ export class WorkspaceContext {
         this._evolutionReducer = undefined;
         this._trajectory = undefined;
         this._principleTreeLedger = undefined;
-        this._principleLifecycle = undefined;
     }
 
     /**
