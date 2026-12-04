@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, cpSync, writeFileSync, openSync, closeSync } from 'node:fs';
 import * as path from 'node:path';
-import { getInstallLayoutPaths, getWorkbuddyWorkspaceDir } from '@principles/install-layout';
+import { getInstallLayoutPaths, getMcpServerEntry, getWorkbuddyWorkspaceDir } from '@principles/install-layout';
 import type { HostDetectResult } from '@principles/core/host';
-import { resolveMcpServerDir, resolveMcpServerEntry } from '../../mcp-server-layout-compat.js';
 import { getHomeDir } from '../../mvp-config.js';
 import {
   WORKBUDDY_MARKETPLACE_NAME,
@@ -172,11 +171,11 @@ export function writeWorkbuddyMcpBinding(marketplaceRoot: string, homeDir: strin
     // Gate 4 P2: the launcher validates serverEntry against this recorded
     // runtime root + the Install Layout SSoT component dir, so the binding
     // cannot point the host at arbitrary JavaScript.
-    const serverEntry = resolveMcpServerEntry(layout);
+    const serverEntry = getMcpServerEntry(layout);
     if (!existsSync(serverEntry)) return { ok: false, reason: 'mcp_server_component_missing' };
     let mcpServerVersion = 'unknown';
     try {
-      const manifest = JSON.parse(readFileSync(path.join(resolveMcpServerDir(layout), 'package.json'), 'utf-8')) as { version?: unknown };
+      const manifest = JSON.parse(readFileSync(path.join(layout.mcpServerDir, 'package.json'), 'utf-8')) as { version?: unknown };
       if (typeof manifest.version === 'string') mcpServerVersion = manifest.version;
     } catch { /* version stays unknown (rc-3: never coerce) */ }
     const binding = {

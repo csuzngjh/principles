@@ -46,7 +46,7 @@ import { existsSync, rmSync, cpSync, renameSync } from 'node:fs';
 import * as path from 'node:path';
 import { getInstallLayoutPaths } from '@principles/install-layout';
 import { atomicReplaceTextFile } from '../utils/config-file-io.js';
-import { checkMcpRegistrationConflict, PD_MCP_SERVER_NAME } from './mcp-registration-conflict.js';
+import { checkMcpRegistrationConflict } from './mcp-registration-conflict.js';
 import { getHomeDir } from '../mvp-config.js';
 import type { HostPluginStateSummary } from '../install-summary.js';
 // Type-only import from @principles/core — erased at compile time; this
@@ -104,10 +104,6 @@ import {
   uninstallWorkbuddyHost,
   type WorkbuddyInstallerOperationContext,
 } from './workbuddy/registration-ops.js';
-import {
-  removeLegacyPdOwnedUserMcpEntry,
-  workbuddyRecallSubstituteBlocker,
-} from './workbuddy/legacy-mcp-cleanup.js';
 
 export {
   WORKBUDDY_PLUGIN_NAME,
@@ -310,9 +306,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     //
     // Why proceeding is not a user-config write AT THIS GATE: the conflict
     // classifier is read-only, so the bytes stay identical whether the install
-    // proceeds or not here (the test asserts the sha256). A separate,
-    // ownership-proven legacy cleanup (step 3c, `removeLegacyPdOwnedUserMcpEntry`)
-    // may later strip a PD-owned `pd-recall` entry — never another server's.
+    // proceeds or not here (the test asserts the sha256).
     const pdMcpBindingPresent = existsSync(path.join(p.marketplaceRoot, WORKBUDDY_PLUGIN_NAME, 'mcp-binding.json'));
     const pdAlreadyInstalledForHost = pdMcpBindingPresent || details.registered;
     const mcpRegistration = checkMcpRegistrationConflict('workbuddy', {
@@ -338,14 +332,6 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     const mcpRegistrationWarning = mcpRegistration.ok
       ? undefined
       : `${mcpRegistration.reason} PD left that entry untouched and continued so this host is not left bound to the previous MCP server version. ${mcpRegistration.nextAction}`;
-
-    // 3c. Legacy USER-level entry migration runs POST-COMMIT (step 9, review
-    //    2026-11-22): deleting the entry here would leave it unrestored when a
-    //    later stage fails — the install transaction only snapshots PD-owned
-    //    targets — and would strip the only working pd-recall on a host whose
-    //    plugin ends up disabled. The read-only ownership gate above stays the
-    //    precondition; the deletion itself belongs to the commit-aftermath
-    //    stage, next to the legacy skill cleanup.
 
     // 4. Materialize the PD-owned marketplace (source stays inside its root).
     try {
@@ -571,45 +557,14 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     const pendingRebindNote = profilePendingAgents.length > 0
       ? ` Pending config: agent(s) ${profilePendingAgents.join(', ')} still bind to their explicit runtime profiles; to rebind them to the install profile, set internalAgents.agents.<name>.runtimeProfile to '${GOVERNANCE_PROFILE_ID}' (or remove the per-agent runtimeProfile row so they inherit internalAgents.defaultRuntime) in ${path.join(p.governanceDir, '.pd', 'config.yaml')}.`
       : '';
-    // 9. Legacy USER-level entry migration — POST-COMMIT (review 2026-11-22
-    //    R1/R2). Before the plugin-bundled `.mcp.json` became the only source,
-    //    PD also registered a USER-level `<config>/mcp.json` entry. That origin
-    //    is a DIFFERENT MCP origin: it requires a manual trust decision and
-    //    duplicates the plugin's own server in the MCP list, so an upgraded
-    //    machine would still look broken. The removal runs only here — never
-    //    inside the transaction — so a rolled-back install keeps the file
-    //    byte-identical, and only when the plugin-side replacement is PROVEN
-    //    usable; otherwise the old entry stays and the reason is reported (PD
-    //    never flips the Owner's enablement behind their back).
-    let legacyUserMcpCleanup: string | undefined;
-    if (mcpRegistration.ok && mcpRegistration.state === 'pd_owned') {
-      const substituteBlocker = workbuddyRecallSubstituteBlocker(this.operationContext(), mcpBinding);
-      if (substituteBlocker === undefined) {
-        const cleanup = removeLegacyPdOwnedUserMcpEntry(this.operationContext(), [payload.pluginDir]);
-        if (cleanup.ok) {
-          if (cleanup.removed) {
-            legacyUserMcpCleanup =
-              `Removed the legacy user-level "${PD_MCP_SERVER_NAME}" entry from ${path.join(p.configDir, 'mcp.json')} ` +
-              `(backup: ${cleanup.backupPath}). The plugin's bundled .mcp.json is the single MCP source now.`;
-          }
-        } else {
-          legacyUserMcpCleanup = `${cleanup.reason} ${cleanup.nextAction}`;
-        }
-      } else {
-        legacyUserMcpCleanup = substituteBlocker;
-      }
-    }
-    const installWarnings = [
-      ...(mcpRegistrationWarning === undefined ? [] : [mcpRegistrationWarning]),
-      ...(legacyUserMcpCleanup === undefined ? [] : [legacyUserMcpCleanup]),
-    ];
+    const installWarnings = mcpRegistrationWarning === undefined ? undefined : [mcpRegistrationWarning];
     return {
       success: true,
       hostId: this.hostId,
       workspaceDir: p.governanceDir,
       configPath: p.settingsPath,
       configAction: registration.settingsAction,
-      warnings: installWarnings.length > 0 ? installWarnings : undefined,
+      warnings: installWarnings,
       pluginState: this.readInstalledPluginState(),
       governance: governanceDefaults === null
         ? undefined
