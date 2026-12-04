@@ -3,8 +3,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { OpenClawPluginApi, PluginLogger } from '../openclaw-sdk.js';
 import { PD_DIRS } from './paths.js';
-import { loadStore, setPrincipleState, type PrincipleTrainingState } from './principle-training-state.js';
-import { addPrincipleToLedger } from './principle-tree-ledger.js';
+import { addPrincipleToLedger, loadLedger } from './principle-tree-ledger.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { CORE_PRINCIPLES } from '@principles/core/runtime';
@@ -163,8 +162,7 @@ export const CORE_THINKING_MODELS: Array<{
 }));
 
 /**
- * Initialize core thinking models into the training store if it's empty.
- * This ensures every workspace has evaluable principles for nocturnal reflection.
+ * Seed the canonical core registry into an empty principle ledger.
  *
  * @param stateDir - State directory path
  * @param logger - Plugin logger
@@ -172,33 +170,15 @@ export const CORE_THINKING_MODELS: Array<{
  */
 export function ensureCorePrinciples(stateDir: string, logger: PluginLogger): boolean {
   try {
-    const store = loadStore(stateDir);
-    const existingIds = Object.keys(store).filter(k => k !== '_tree');
-
-    // If already has principles, skip initialization
-    if (existingIds.length > 0) {
+    const { tree, trainingStore } = loadLedger(stateDir);
+    // Respect both structured principles and historical workspaces whose
+    // training records were written before the tree was introduced.
+    if (Object.keys(tree.principles).length > 0 || Object.keys(trainingStore).length > 0) {
       return false;
     }
 
-    logger.info(`[PD] Initializing core thinking models (${CORE_THINKING_MODELS.length} principles) into training store`);
-
+    logger.info(`[PD] Initializing core thinking models (${CORE_THINKING_MODELS.length} principles) into the principle ledger`);
     for (const model of CORE_THINKING_MODELS) {
-      const state: PrincipleTrainingState = {
-        principleId: model.id,
-        evaluability: 'deterministic',
-        applicableOpportunityCount: 0,
-        observedViolationCount: 0,
-        complianceRate: 0,
-        violationTrend: 0,
-        generatedSampleCount: 0,
-        approvedSampleCount: 0,
-        includedTrainRunIds: [],
-        deployedCheckpointIds: [],
-        internalizationStatus: 'needs_training',
-      };
-      setPrincipleState(stateDir, state);
-
-      // Also write to Ledger Tree so bootstrapRules() can find them
       const now = new Date().toISOString();
       const ledgerPrinciple: LedgerPrinciple = {
         id: model.id,

@@ -17,6 +17,7 @@ import * as path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { CORE_PRINCIPLES, CORE_PRINCIPLE_IDS } from '@principles/core/runtime';
+import { loadLedger, updatePrinciple, updateTrainingStore } from '../../src/core/principle-tree-ledger.js';
 import { ensureCorePrinciples } from '../../src/core/init.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,19 +47,62 @@ describe('AC-01/02: registry core axioms stay canonical (A)', () => {
 });
 
 describe('AC-03: ensureCorePrinciples initializes all 10 from empty state', () => {
-  it('bootstraps exactly the registry set into a fresh state dir', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-'));
-    const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never;
-    const initialized = ensureCorePrinciples(stateDir, logger);
-    expect(initialized).toBe(true);
+  const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
-    // Training store contains exactly the 10 registry ids.
-    const storePath = path.join(stateDir, 'principle_training_state.json');
-    expect(fs.existsSync(storePath)).toBe(true);
-    const store = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-    const storedIds = Object.keys(store).filter((k) => k !== '_tree');
-    expect(storedIds.sort()).toEqual(CORE_PRINCIPLE_IDS.slice().sort());
-    expect(storedIds).toHaveLength(10);
+  it('bootstraps exactly the registry set into the ledger without top-level training writes', () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-'));
+    try {
+      expect(ensureCorePrinciples(stateDir, logger)).toBe(true);
+      const ledger = loadLedger(stateDir);
+      expect(ledger.trainingStore).toEqual({});
+      expect(Object.keys(ledger.tree.principles).sort()).toEqual(CORE_PRINCIPLE_IDS.slice().sort());
+      for (const spec of CORE_PRINCIPLES) {
+        expect(ledger.tree.principles[spec.id]).toMatchObject({
+          version: 1, coreAxiomId: spec.id, text: spec.statement, status: 'active',
+        });
+      }
+
+      updatePrinciple(stateDir, 'T-01', { text: 'Workspace-specific core principle wording' });
+      const storePath = path.join(stateDir, 'principle_training_state.json');
+      const persisted = fs.readFileSync(storePath, 'utf8');
+      expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
+      expect(fs.readFileSync(storePath, 'utf8')).toBe(persisted);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves existing legacy-only training records byte-for-byte unchanged', () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-legacy-'));
+    try {
+      updateTrainingStore(stateDir, (store) => {
+        store['P-001'] = {
+          principleId: 'P-001', evaluability: 'manual_only', internalizationStatus: 'prompt_only',
+          applicableOpportunityCount: 0, observedViolationCount: 0, complianceRate: 0,
+          violationTrend: 0, generatedSampleCount: 0, approvedSampleCount: 0,
+          includedTrainRunIds: [], deployedCheckpointIds: [],
+        };
+      });
+      const storePath = path.join(stateDir, 'principle_training_state.json');
+      const persisted = fs.readFileSync(storePath, 'utf8');
+      expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
+      expect(fs.readFileSync(storePath, 'utf8')).toBe(persisted);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed without overwriting an unreadable ledger', () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-corrupt-'));
+    try {
+      const storePath = path.join(stateDir, 'principle_training_state.json');
+      const corrupt = '{"_tree":';
+      fs.writeFileSync(storePath, corrupt);
+      expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
+      expect(fs.readFileSync(storePath, 'utf8')).toBe(corrupt);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });
 

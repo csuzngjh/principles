@@ -179,7 +179,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   const ALL_KNOWN = [
     ...FROZEN_LEGACY,
     ...ZERO_IMPORT_CANDIDATES,
-    ...PLUGIN_IO_FILES,
+    // Don't admit the retired training-state adapter if it is reintroduced.
+    ...PLUGIN_IO_FILES.filter((file) => file !== 'principle-training-state.ts'),
     ...KNOWN_TEST_FILES,
   ];
 

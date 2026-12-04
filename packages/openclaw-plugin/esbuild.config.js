@@ -86,7 +86,6 @@ async function bundlePlugin() {
       await build({
         entryPoints: {
           'core/principle-tree-ledger': 'src/core/principle-tree-ledger.ts',
-          'core/principle-training-state': 'src/core/principle-training-state.ts',
           'core/principle-compiler/index': 'src/core/principle-compiler/index.ts',
           'core/trajectory/index': 'src/core/trajectory.ts',
         },
