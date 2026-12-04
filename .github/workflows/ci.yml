@@ -755,9 +755,12 @@ jobs:
       - name: Require all selected shared suites to pass
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
-          WORKFLOW_CANCELLED: ${{ cancelled() }}
         run: |
-          node -e 'if (process.env.WORKFLOW_CANCELLED === "true") process.exitCode = 1; const jobs = JSON.parse(process.env.JOB_RESULTS); for (const [id, {result}] of Object.entries(jobs)) { console.log(id + ": " + result); if (!["success", "skipped"].includes(result)) process.exitCode = 1; }'
+          node -e 'const jobs = JSON.parse(process.env.JOB_RESULTS); for (const [id, {result}] of Object.entries(jobs)) { console.log(id + ": " + result); if (!["success", "skipped"].includes(result)) process.exitCode = 1; }'
+      - name: Reject a cancelled workflow
+        if: ${{ cancelled() }}
+        run: exit 1
+
 
   # Keep all previous scheduling triggers for product scripts and root guards.
   test-scripts-core:

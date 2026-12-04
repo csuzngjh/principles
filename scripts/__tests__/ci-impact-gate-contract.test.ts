@@ -20,6 +20,7 @@ const CI_YML = path.resolve(HERE, '..', '..', '.github', 'workflows', 'ci.yml');
 
 interface StepDef {
   name?: string;
+  if?: string;
   run?: string;
   'continue-on-error'?: boolean;
 }
@@ -102,24 +103,23 @@ describe('ci.yml impact scope-gate contract', () => {
     expect(gate.if).toBe('${{ always() }}');
     expect(gate.needs).toEqual(['test-scripts-core', 'test-scripts-lab', 'test-host-runtime', 'test-codex-adapter']);
     expect(gate['continue-on-error']).toBeUndefined();
+    expect(gate.steps?.[1]).toMatchObject({ if: '${{ cancelled() }}', run: 'exit 1' });
     expect(jobs['test-scripts-lab'].if).toBe(
       "${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.lab) }}",
     );
   });
 
   it.each([
-    ['success', false, 0],
-    ['skipped', false, 0],
-    ['failure', false, 1],
-    ['cancelled', false, 1],
-    ['skipped', true, 1],
-  ])('the shared context reports suite result %s (workflow cancelled: %s)', (result, cancelled, expected) => {
+    ['success', 0],
+    ['skipped', 0],
+    ['failure', 1],
+    ['cancelled', 1],
+  ])('the shared context reports suite result %s', (result, expected) => {
     const command = jobs['test-shared-runtime'].steps?.[0]?.run;
     expect(command).toBeTruthy();
     const env = {
       ...process.env,
       JOB_RESULTS: JSON.stringify({ core: { result: 'success' }, lab: { result } }),
-      WORKFLOW_CANCELLED: String(cancelled),
     };
     // Execute the actual workflow step on the same POSIX shell family as CI.
     const child = spawnSync('bash', ['-c', command!], { env, encoding: 'utf8' });
