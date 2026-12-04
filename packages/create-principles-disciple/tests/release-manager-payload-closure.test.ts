@@ -97,7 +97,7 @@ describe('release-manager payload closure (G2 trim)', () => {
   });
 
   it('fails loud when a trimmed module gains a runtime consumer', () => {
-    // If someone wires an orphan (here: rollback-policy) into the runtime
+    // If someone wires an orphan (here: release-metadata-publisher) into the runtime
     // graph, the collector must refuse — resurrecting it is a deliberate
     // audit decision, never a silent list drift.
     const labRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'pd-rm-orphan-'));
@@ -105,9 +105,9 @@ describe('release-manager payload closure (G2 trim)', () => {
       fs.cpSync(path.join(pkgRoot, 'dist'), path.join(labRoot, 'dist'), { recursive: true });
       const seam = path.join(labRoot, 'dist', 'update', 'release-manager.js');
       const source = fs.readFileSync(seam, 'utf-8');
-      fs.writeFileSync(seam, `import './rollback-policy.js';\n${source}`, 'utf-8');
+      fs.writeFileSync(seam, `import './release-metadata-publisher.js';\n${source}`, 'utf-8');
 
-      expect(() => collectReleaseManagerPayload(labRoot)).toThrow(/rollback-policy/);
+      expect(() => collectReleaseManagerPayload(labRoot)).toThrow(/release-metadata-publisher/);
     } finally {
       fs.rmSync(labRoot, { recursive: true, force: true });
     }

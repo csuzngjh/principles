@@ -12,6 +12,15 @@ function tempHome(): string {
   return root;
 }
 
+/** Writes one ReleaseManager-shaped transaction journal (update-domain id). */
+function writeJournal(pdHome: string, transactionId: string, lines: readonly Record<string, unknown>[]): void {
+  fs.mkdirSync(path.join(pdHome, 'transactions'), { recursive: true });
+  fs.writeFileSync(
+    path.join(pdHome, 'transactions', `${transactionId}.jsonl`),
+    lines.map((line) => JSON.stringify(line)).join('\n') + '\n',
+  );
+}
+
 function writeDualSlotHome(home: string): void {
   const pdHome = path.join(home, '.pd');
   fs.mkdirSync(path.join(pdHome, 'releases', 'b'.repeat(64), 'plugin'), { recursive: true });
@@ -37,10 +46,14 @@ function writeDualSlotHome(home: string): void {
     metadataDigest: '2'.repeat(64),
   }));
   fs.writeFileSync(path.join(pdHome, 'releases', 'b'.repeat(64), 'plugin', 'package.json'), JSON.stringify({ version: '1.76.1' }));
-  fs.writeFileSync(path.join(pdHome, 'logs', 'history.jsonl'), [
-    JSON.stringify({ at: '2026-08-24T00:00:00Z', kind: 'update', outcome: 'succeeded', transactionId: 'txn-8' }),
-    JSON.stringify({ at: '2026-08-25T00:00:00Z', kind: 'recovery', outcome: 'recovered', transactionId: 'txn-9' }),
-  ].join('\n') + '\n');
+  writeJournal(pdHome, 'update-1724400000-aaaabbbb', [
+    { to: 'planned', at: '2026-08-24T00:00:00Z', preUpdateProductVersion: '1.222.0', productVersion: '1.223.0' },
+    { to: 'confirmed', at: '2026-08-24T00:01:00Z' },
+  ]);
+  writeJournal(pdHome, 'update-1724500000-ccccdddd', [
+    { to: 'planned', at: '2026-08-25T00:00:00Z', preUpdateProductVersion: '1.223.0', productVersion: '1.224.0' },
+    { to: 'confirmed', at: '2026-08-25T00:01:00Z' },
+  ]);
 }
 
 /**
@@ -97,7 +110,7 @@ describe('canonical version report (SPEC 12 / 18-1, 18-10)', () => {
       health: 'healthy',
     });
     expect(report.components.plugin).toBe('1.76.1');
-    expect(report.lastTransaction).toEqual({ id: 'txn-9', kind: 'recovery', outcome: 'recovered' });
+    expect(report.lastTransaction).toEqual({ id: 'update-1724500000-ccccdddd', kind: 'update', outcome: 'succeeded' });
     expect(formatShortVersion(report)).toBe(`Principles Disciple 1.223.0 (${'b'.repeat(12)})`);
   });
 
@@ -197,6 +210,90 @@ describe('canonical version report (SPEC 12 / 18-1, 18-10)', () => {
       expect(error).toBeInstanceOf(VersionReportError);
       expect((error as VersionReportError).reason).toBe('active_record_corrupt');
     }
+  });
+});
+
+describe('lastTransaction journal derivation (ADR-0024 journal truth)', () => {
+  function homeWithActiveRelease(): string {
+    const home = tempHome();
+    writeDualSlotHome(home);
+    return home;
+  }
+
+  it('maps rolled_back to a successful rollback in the Console vocabulary', () => {
+    const home = homeWithActiveRelease();
+    writeJournal(path.join(home, '.pd'), 'update-1724600000-eeeeffff', [
+      { to: 'planned', at: '2026-08-26T00:00:00Z', productVersion: '1.225.0' },
+      { to: 'rolled_back', at: '2026-08-26T00:05:00Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724600000-eeeeffff', kind: 'rollback', outcome: 'succeeded' });
+  });
+
+  it('maps failed and refused terminals to their honest outcomes', () => {
+    const home = homeWithActiveRelease();
+    writeJournal(path.join(home, '.pd'), 'update-1724600000-eeeeffff', [
+      { to: 'planned', at: '2026-08-26T00:00:00Z', productVersion: '1.225.0' },
+      { to: 'failed', at: '2026-08-26T00:05:00Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724600000-eeeeffff', kind: 'failure', outcome: 'failed' });
+    writeJournal(path.join(home, '.pd'), 'update-1724700000-11112222', [
+      { to: 'planned', at: '2026-08-27T00:00:00Z', productVersion: '1.225.0' },
+      { to: 'refused', at: '2026-08-27T00:00:30Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724700000-11112222', kind: 'refusal', outcome: 'refused' });
+  });
+
+  it('surfaces a non-terminal latest journal as incomplete instead of hiding the interruption', () => {
+    const home = homeWithActiveRelease();
+    writeJournal(path.join(home, '.pd'), 'update-1724600000-eeeeffff', [
+      { to: 'planned', at: '2026-08-26T00:00:00Z', productVersion: '1.225.0' },
+      { to: 'activated', at: '2026-08-26T00:04:00Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724600000-eeeeffff', kind: 'update', outcome: 'incomplete' });
+  });
+
+  it('tolerates a torn final journal line (crash artifact) and still reads the outcome', () => {
+    const home = homeWithActiveRelease();
+    const pdHome = path.join(home, '.pd');
+    writeJournal(pdHome, 'update-1724600000-eeeeffff', [
+      { to: 'planned', at: '2026-08-26T00:00:00Z', productVersion: '1.225.0' },
+      { to: 'confirmed', at: '2026-08-26T00:05:00Z' },
+    ]);
+    fs.appendFileSync(path.join(pdHome, 'transactions', 'update-1724600000-eeeeffff.jsonl'), '{"to":"conf');
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724600000-eeeeffff', kind: 'update', outcome: 'succeeded' });
+  });
+
+  it('ignores journals outside the ReleaseManager update domain', () => {
+    const home = homeWithActiveRelease();
+    const pdHome = path.join(home, '.pd');
+    fs.rmSync(path.join(pdHome, 'transactions'), { recursive: true, force: true });
+    writeJournal(pdHome, 'install-1724600000-abcd1234', [
+      { to: 'confirmed', at: '2026-08-26T00:05:00Z' },
+    ]);
+    writeJournal(pdHome, 'update-not-a-valid-id', [
+      { to: 'confirmed', at: '2026-08-26T00:05:00Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction).toBeNull();
+  });
+
+  it('selects the latest journal by fact time, not by file enumeration order', () => {
+    const home = tempHome();
+    writeDualSlotHome(home);
+    const pdHome = path.join(home, '.pd');
+    fs.rmSync(path.join(pdHome, 'transactions'), { recursive: true, force: true });
+    writeJournal(pdHome, 'update-1724700000-11112222', [
+      { to: 'confirmed', at: '2026-08-27T00:01:00Z' },
+    ]);
+    writeJournal(pdHome, 'update-1724600000-eeeeffff', [
+      { to: 'confirmed', at: '2026-08-26T00:05:00Z' },
+    ]);
+    expect(buildVersionReport(home).lastTransaction)
+      .toEqual({ id: 'update-1724700000-11112222', kind: 'update', outcome: 'succeeded' });
   });
 });
 

@@ -137,8 +137,281 @@ Baseline: `64e8cc5b6` (includes #2885). This slice removes two private modules w
 | `packages/openclaw-plugin/src/core/pain.ts` | Retire the orphan keyword-based `trackPrincipleValue` implementation. No caller or export-map entry. Both the registered Pain hook and command still call `createPluginPainToPrincipleService` in `core/pain-service.ts`. Both inventory guards still reject unclassified files; only their exact legacy entry and its count are adjusted. |
 | `packages/openclaw-plugin/src/utils/retry.ts` | Retire the legacy timing, retry and adaptive-timeout helper. The only importing consumers were three colocated-in-package unit suites; retire those suites with it. No active retry call site is changed. |
 | Console `update-links.ts`, `cli-smoke.ts` | Keep. The historical Console caller was replaced when the old updater was retired (`4bb835813`), and the current Console uses the bootstrap executor. The old tests still encode PRI-711 invariants. Prove candidate-manifest linking and CLI startup with the current executor on an isolated N−1 → N fixture before retiring that coverage. |
-| `runtime-prompt-activation-reader.ts` | Keep. No cleanup of the Prompt receipt/evidence path or its integration assertions in this slice. Trace that path end to end before migrating or retiring its dedicated tests. |
+| `runtime-prompt-activation-reader.ts` | Keep **in that slice only**. Section 8 completes the required end-to-end prompt-path trace and retires the module after migrating its executable evidence to the shared host-runtime reader. |
 
 No references by path were found for the two deleted modules in hook registration, plugin manifests, build inputs, npm exports or installer scripts. Independent workspace builds passed before and after. The common 316 core architecture tests and 35 OpenClaw tests passed on each tree in an isolated HOME: inventory and public API, Pain entry and factory, hook registration, shared runtime parity, and RuleHost/legacy compatibility. These are targeted suites, not all workspace tests.
 
 Clean OpenClaw production build, declaration emission, satellite and package guards passed on both trees. The two npm tarballs had 243 and 241 regular files: all 241 retained files were byte-identical, including every runtime JavaScript entry, the manifest, worker, satellites and Skills. Only the two unexported `.d.ts` files disappeared. In a separate consumer fixture, the tarballs were extracted, connected only to their declared runtime dependencies from the lockfile install, and imported through the manifest and every public export; neither required a separately installed host-runtime and the two deep paths remained unexported. A separate registry-backed clean consumer install was blocked by DNS/cache availability; no real OpenClaw Gateway or production upgrade was started. GitHub CI remains separate. Revert the cleanup commit to restore the exact files and inventory; no migration or state repair.
+
+## 8. Follow-up: shared prompt activation authority and reachability audit
+
+Baseline: `3c9b30162` (includes #2886). This slice performs the end-to-end trace that section 7 explicitly deferred. It does not continue the broad barrel deletion experiment: the architecture-regression suite proved those barrels are intentional internal compatibility/contract surfaces, so they were restored and are classified as retained.
+
+### Evidence method
+
+The scratch scanner in `.tmp/architecture-audit/scan-architecture.mjs` enumerates git-tracked production sources, literal TypeScript import edges, package `main`/`exports`/`bin` entries and explicit dynamic entries. It is not a deletion proof by itself. Statically weak files were cross-checked against process spawning, URL-constructed module paths, OpenClaw/Codex/WorkBuddy registration, installer/update execution, Console process entry, package manifests, and architecture-regression contracts.
+
+After adding the real Console production entry (`pd-console/src/server.ts`) and removing only the retired plugin-local reader, the scan reports 13 packages, 1,148 production source files, 4,146 literal production edges, 57 entries, 1,119 reachable files, 29 unreachable candidates, and 12 multi-node source SCCs. Before this follow-up the comparable scan had 1,149 files, 56 entries, 1,118 reachable files and 31 unreachable candidates; the entry correction and the single deletion are intentionally not conflated as one dependency-improvement claim.
+
+### A/B/C/D ledger delta
+
+| Class | Item | Evidence and decision |
+|---|---|---|
+| A | `packages/openclaw-plugin/src/core/runtime-prompt-activation-reader.ts` | **Retired.** It had zero production importers and zero package/manifest/bin/build entry evidence. `hooks/prompt.ts` states that PRI-1137 retired the plugin-local activation reader and that the shared runtime is the only ordinary Runtime principle authority, with no local fallback. The live path is `openclaw-plugin/src/index.ts` → `createOpenClawHostRuntime` → `host-runtime/src/active-principle-prompt.ts` → `handleBeforePromptBuild(..., activePrinciplePrompt)`. The deleted file was therefore a second, disconnected activation-reading implementation, not a low-frequency production path. |
+| B | Prompt activation tests | **Merged onto the authoritative implementation rather than deleted.** The integration and triple-proof tests now call `readPromptActivationCandidates` from `@principles/host-runtime`; stale mocks of the removed module were removed. Owner/system-policy authority, deactivation, validation-state exclusion, malformed config warnings, restart persistence, real SQLite activation rows, real JSONL injection evidence, budget and rotation assertions remain executable. |
+| C | `packages/codex-adapter/src/background-selection.ts` | **Retained.** Statically unreachable but dynamically spawned: `ingestion/adaptive-append-state.ts` resolves `../background-selection.js` with `import.meta.url` and spawns it detached with `windowsHide`. This is a real child-process entry. |
+| C | `packages/pd-console/src/server.ts` | **Retained.** It is the packaged Console entry (`dist/server.js`) and explicitly starts the server; the scan now seeds it as a production entry. |
+| C | Core store/internalization/correction/writer barrel modules | **Retained.** They looked like shallow unreferenced barrels in the first scan, but `architecture-regression.test.ts` contains explicit contract tests pinning their presence and export boundaries. They are intentional internal compatibility/module-boundary surfaces, not safe deletions. The experimental deletion was reverted before commit. |
+| C/D | Console `update-links.ts` and `cli-smoke.ts` | **Retained pending proof.** They remain outside the current production Console path, but their tests encode PRI-711 update invariants. They must be migrated or disproved against the current bootstrap executor with an isolated N−1 → N fixture before retirement. |
+| C | Installer/update bootstrap chain | **Retained.** `bootstrap-entry.ts`, `bootstrap-executor.ts` and `bootstrap-protocol.ts` are part of the installer/update execution boundary. Static graph reachability does not model release payload invocation or update-chain execution; ERR-137/ERR-197 make this a safety-critical boundary. |
+| D | `create-principles-disciple` skill catalog/parity, channel promotion, data compatibility, release metadata publisher, rollback policy, update history | **Needs further validation.** Current incoming edges are test-only or within a statically disconnected update subgraph. Release tooling, update fixtures, payload layout and external invocation must be traced before any deletion. |
+| D | `openclaw-plugin/src/core/bootstrap-rules.ts`, `hooks/prompt-presence-measure.mts`, Core `router-context-reconstruction.ts` | **Needs further validation.** They have no demonstrated production caller in this scan, but bootstrap, measurement/evidence and post-restart router verification paths can be registration- or consumer-mediated. No deletion was attempted. |
+
+### Protected-core assessment
+
+No production activation logic, approval semantics, evidence writing, RuleCode path, preregistration/freeze/scorer chain, ownership check, installer/write boundary, host registration, MCP/Skills contract, Service Host, Worker, or workspace isolation mechanism was removed. The only production source deletion is the disconnected duplicate reader. Runtime activation behavior continues to use the shared host-runtime implementation with `includeAuthority: true`; the tests still prove owner approval identity, system-policy fallback, deactivation rollback, validation gating and restart persistence.
+
+### Verification in this slice
+
+| Check | Result | Scope |
+|---|---|---|
+| `npm run typecheck --workspace @principles/core` | PASS | Core compile-time contract after the audit edits |
+| `npm run build --workspace @principles/core` | PASS | Clean Core dist and dist hygiene |
+| `npm run build --workspace @principles/host-runtime` | PASS | Shared runtime TypeScript build |
+| `npm run build --workspace principles-disciple` | PASS | OpenClaw TypeScript build and dist hygiene; confirms the deleted module is not required for compile |
+| `npm run build:production --workspace principles-disciple` | PASS | Production esbuild bundle, satellite purity, dependency budget, manifest/templates/skills artifact verification |
+| OpenClaw `host-runtime-registration` + shared-host-runtime parity steps | PASS — 16/16 | Production hook registration and shared-runtime parity seam after removing the plugin-local reader |
+| OpenClaw `runtime-prompt-activation.test.ts` + `runtime-prompt-triple-proof.test.ts` | PASS — 87/87 | Shared activation candidate authority, validation/deactivation/restart persistence, real SQLite/event-log triple proof, prompt injection, adaptive path, budget/rotation/evidence behavior |
+| OpenClaw `prompt-intent-injection`, `prompt-golden`, `core-principles-injection`, `core-anti-growth` | PASS — 26/26 | Stale-mock removal, prompt integration fixtures, and plugin-core inventory guard |
+| Core `pitask-metadata.test.ts` | PASS as part of the targeted Core run | PI task metadata persistence/hydration; internalization barrel restored after regression evidence |
+| Core `architecture-regression.test.ts` | PASS — 316/316 | Plugin-core inventory count, retained barrel contracts, architecture guards and historical layout expectations |
+| `npx eslint src/runtime/__tests__/architecture-regression.test.ts` in Core | PASS — 0 findings | The edited architecture-guard file itself |
+| `npm run lint --workspace principles-disciple` | PASS — 0 errors, 5 pre-existing warnings | OpenClaw production-source lint after deleting the module |
+| `npm run lint --workspace @principles/core` | FAIL — pre-existing unrelated lint debt | The package-wide Core lint currently reports 24 errors/75 warnings in files outside this diff; the edited Core file is clean. This is recorded honestly and not represented as a green full-package lint. |
+
+Not run: full `verify:merge`, full workspace test matrix, real OpenClaw/Codex/WorkBuddy host processes, production install, online update, external-model paths, or browser E2E. Those are not claimed. Local Node in this environment may differ from CI; CI remains an independent signal.
+
+### Rollback
+
+Revert this follow-up commit. No schema, configuration, persisted-state, release-manifest, public-package-export, host-registration or dependency-edge migration is required. The retired reader can be restored byte-for-byte from git if review disproves the evidence; the migrated tests should still be preferred because they exercise the live shared authority.
+
+## 9. Follow-up: second-pass unreachable-candidate audit
+
+Baseline: `0e015f674` (includes #2884). This pass re-examined every remaining statically unreachable candidate from the section-8 scan with string-level evidence across all git-tracked files, npm scripts, esbuild entries, release tooling and inventory guards.
+
+| Class | Item | Evidence and decision |
+|---|---|---|
+| A | `packages/openclaw-plugin/src/hooks/prompt-presence-measure.mts` | **Retired.** One-off PRI-1150 measurement harness. Its own header states the numbers are machine-dependent and were recorded in the PR that produced them. Zero importers, zero npm-script/esbuild/manifest/CI references, the only `.mts` in any production `src/`, and no inventory guard covers it. Nothing runs it, so it cannot function as regression protection; per §2A.3 ephemeral measurement evidence belongs in the PR, and git history preserves the harness if re-measurement is ever needed. |
+| C | `openclaw-plugin/src/core/bootstrap-rules.ts` | **Retained.** Real tooling entry: esbuild entry `core/bootstrap-rules` (`esbuild.config.js:89`), npm script `bootstrap-rules` → `scripts/bootstrap-rules.mjs` imports `dist/core/bootstrap-rules.js`, listed as maintainer script in `bundle-plugin.mjs`. The scanner simply could not see esbuild entries. |
+| C | Installer `channel-promotion.ts`, `data-compatibility.ts`, `release-metadata-publisher.ts`, `rollback-policy.ts`, `update-history.ts`, `bootstrap-protocol.ts` | **Retained.** All are imported by `packages/create-principles-disciple/scripts/release-manager-payload.mjs` (plus `generate-trust-root.mjs` / `publish-release-metadata.mjs` for the publisher) — the release-manager payload assembly tooling. `update-history` is additionally consumed by live Console routes (`server/routes/update-history.ts`, `update.ts`). Static src-graph reachability does not model release `.mjs` tooling. |
+| C | `skill-catalog.ts` + `skill-delivery-parity.ts` + `skill-catalog.json` | **Retained.** Although production callers are test-only, the cross-host parity test is a live guard enforcing the Owner's skill-delivery invariant (active skills must ship to every host; retired skills to none; non-retirable skills can never retire). Deleting the guard logic would weaken governance. A future relocation to test-support is a cosmetic option, not a correctness cleanup. |
+| C | Core `router-context-reconstruction.ts` | **Retained.** Single export consumed by the restart-recovery integration test that proves persisted router evidence can be reconstructed by a new process and pass full `verifyRouterContextReceipt` (SPEC-PD-RULE-ASSOCIATION-005). This is evidence-chain verification machinery inside the protected Report/Scorer evidence scope — exactly the category the Owner instructed not to delete on low-reference evidence. |
+| C | `pd-cli` demo/samples modules, `story-a-demo.ts`, `experiment-workspace-guard.ts` | **Retained, out of scope.** Names match measure/bench/demo heuristics but they are deliberate product surfaces (demo commands, sample review) or live guards; no orphan evidence. |
+
+**Result of this pass:** one deletion (`prompt-presence-measure.mts`). Everything else that survived the first two pruning rounds now has affirmative retain evidence — dynamic spawn, esbuild/script entry, release tooling, live guard logic, or protected evidence-chain scope. The unreachable-candidate list is no longer a source of high-confidence deletion candidates; further reduction would require behavioral rewrites, not retirement of dead code.
+
+### Verification in this slice
+
+| Check | Result | Scope |
+|---|---|---|
+| `npm run build --workspace principles-disciple` | PASS | OpenClaw TypeScript build + dist hygiene after deleting the only `.mts` file |
+| OpenClaw `prompt-presence-registry` + `prompt-presence-lite` + `core-anti-growth` | PASS — 33/33 | Presence registry/lite consumers untouched; no test referenced the deleted harness; inventory guard green |
+
+Rollback: revert the slice commit; the harness is byte-recoverable from git history in any case.
+
+---
+
+## 10. Round 3 — Console update-pipeline orphans retired after architectural proof (2026-12-03, this branch)
+
+### 10.1 Retired modules
+
+| File | Prior role | Evidence class |
+| --- | --- | --- |
+| `packages/pd-console/src/server/utils/update-links.ts` | PRI-711 data-driven `file:` link derivation for the old full-update pipeline | A — retired |
+| `packages/pd-console/src/server/utils/cli-smoke.ts` | PRI-711 post-apply CLI smoke for the old full-update pipeline | A — retired |
+| `packages/pd-console/tests/server/utils/update-links.test.ts` | orphan-only coverage of the module | retired with the module |
+| `packages/pd-console/tests/integration/update-links-codex-adapter.test.ts` | orphan-only integration coverage (1.231.2 codex-adapter signature) | retired with the module |
+| `packages/pd-console/tests/integration/cli-smoke.test.ts` | orphan-only real-subprocess coverage | retired with the module |
+
+### 10.2 Why the failure mode no longer exists
+
+The modules protected against one specific failure mode of the RETIRED update architecture: the deployed console performed full updates with update logic baked into its own dist — one generation behind — swapping component dists WITHOUT npm install, so a newly introduced internal `file:` dependency produced missing `node_modules` links and a bricked CLI (PRI-561, 2026-08-29 install-layout gap, PRI-711 / 1.231.2 codex-adapter).
+
+The current architecture (PRI-698 / ADR-0024) eliminates every element of that failure mode:
+
+1. Updates apply a TUF-signed **self-contained release asset**; `release-asset-manifest.ts` verifies the whole payload digest file-by-file and **forbids symlinks** — there are no `file:` links to derive or maintain.
+2. Deployment is performed by **installer re-run** (real install logic), orchestrated by ReleaseManager as one journaled transaction — not by generation-lagged component copying.
+3. The bootstrap executor is deployed fresh per release, so the updater is never one generation behind the payload it installs.
+4. `selectReleaseAsset` refuses platform/arch/node-ABI mismatches before any mutation.
+
+Both modules had **zero production callers** since `4bb835813` retired the console updater — the only references were the three orphan tests, which exercise the modules in isolation, not any live update path (verified by repo-wide string search for `update-links`, `cli-smoke`, `collectFileDepLinkSpecs`, `runPostUpdateCliSmoke`). Per ERR-024 an unwired validator protects nothing; keeping them produced false confidence in a protection that was never executed.
+
+If post-apply health verification is desired for the new pipeline, that is a NEW feature to wire into ReleaseManager/apply-payload — recorded as a follow-up candidate, not a reason to keep orphaned code.
+
+### 10.3 Verification for round 3
+
+| Check | Result | Note |
+| --- | --- | --- |
+| `@principles/core` build | PASS | rebuilt after rebase (see 10.4) |
+| `@principles/host-runtime` build | PASS | rebuilt after rebase |
+| `@principles/pd-console` build incl. dist hygiene | PASS | 0 errors |
+| Console `update-history` route + `tests/server/utils` suite | PASS — 50/50 (5 files) | confirms no collateral coupling |
+
+### 10.4 Process note — stale dist after rebase (ERR-166 instance)
+
+The first console build after the rebase failed in `src/server/routes/config.ts` (`CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST` missing) — NOT caused by this deletion: host-runtime dist had been built before the rebase onto `0e015f674` (#2884 consent ingestion). Rebuilding core → host-runtime → console in dependency order resolved it. Recorded as a live instance of the stale-dist verification hazard.
+
+---
+
+## 11. Round 4 — Installer update decision modules: disconnected-flow finding, NOT deleted (2026-12-03, this branch)
+
+### 11.1 Scanner correction
+
+Re-running the updated scanner shows the round-2/3 "unreachable" list is now fully explained: `demo-story-a`, `samples*`, `experiment-workspace-guard` were stale-scan false positives — all are statically imported by live entries (`pd-cli/src/program.ts`, `openclaw-plugin/src/index.ts`, and seven production files respectively). The Console onboarding UI also references the demo chain. All are LIVE; no action.
+
+### 11.2 The remaining prod=0 cluster is a wiring gap, not dead code
+
+Four SPEC-designed update decision modules in `create-principles-disciple/src/update/` have zero production importers, zero `.mjs` runtime consumers, and test-only usage. **CORRECTED in §11.5: they are NOT payload entries — the script lists them as deliberate exclusions.** (Round 4 originally misread them as entries:)
+
+| Module | Export | Production reality |
+| --- | --- | --- |
+| `update-history.ts` | appends to `<pdHome>/logs/history.jsonl` | **never invoked** in production. **RETRACTED in §11.5**: the round-4 claims of a permanently empty Console history and disconnected stores were wrong — the Console history works via journal reconciliation. The smaller `pd version` null-reading gap stands. |
+| `data-compatibility.ts` | `evaluateDataCompatibility` (SPEC §10) | release-manager.ts implements the compatibility preflight INLINE (PRI-853 "live-run fix", `parseProductVersion`/`compareProductVersions` on `dataSchemaForwardReadableFrom`) instead of calling the SPEC module. Parallel implementations. |
+| `rollback-policy.ts` | `decideHostCoordination` | **no host-coordination rollback decision exists anywhere in production** — neither wired nor inlined. Potential protection gap. |
+| `channel-promotion.ts` | `planChannelPromotion` | no release script or production path consumes it. SPEC artifact, never wired. |
+
+Historical evidence: production wiring existed in `e26c97bdb` (transactional release system) and was removed around `4bb835813` (legacy updater retirement, which gutted 2424 lines of the Console update route).
+
+### 11.3 Why these are class-D, not deletions
+
+Two coherent but mutually exclusive resolutions exist, both with product/safety impact on the installer boundary (ERR-137 area):
+
+1. **Wire them** (P2.1 Connection-Before-Creation): connect ReleaseManager to the tested decision modules and unify the two history stores — the Console history page and `pd version` report would start working, and host-coordination rollback protection would exist for the first time.
+2. **Retire them**: if update-history visibility and host-coordination rollback are out of MVP scope, delete the modules + the Console read surface + the version-report reader + the payload bundle entries together.
+
+The choice is an Owner product decision (mvp-q-2 how-observed), not an agent judgment call. Deleting the carefully tested SPEC decision logic would destroy the design assets needed for option 1; wiring them autonomously would expand scope and change update-pipeline safety behavior. **Recorded, not touched.** The same applies to `release-metadata-publisher.ts` being LIVE (dynamically imported by `publish-release-metadata.mjs` line 239) — confirmed retained.
+
+### 11.4 Action items for the Owner/maintainer
+
+- Decide wire-vs-retire for the four modules above; either resolution should also update `release-manager-payload.mjs` bundle entries.
+- If wiring: pick ONE history store (the workspace-local JSON the Console reads, or the pdHome JSONL the CLI reads) and make writer/reader agree.
+- If retiring: the Console UpdatePage history section and the `pd version` history reading are the coupled surfaces to remove in the same change.
+
+
+### 11.5 Independent-review corrections (2026-12-03, codex CLI cross-examination)
+
+Three independent read-only reviews (codex CLI, prompted to hunt counter-evidence) re-examined every round-4 claim. Two statements above are **wrong** and are retracted:
+
+1. **"Console UpdatePage history permanently empty" — RETRACTED.** The reviewer inspected the Owner machine's real installation and found 5 live history rows (4 reconciled from transaction journals, matching `confirmed` journals by transactionId) served with HTTP 200 by the installed handler. The chain is fully wired: `appendUpdateHistory` is called by the live update route for refusal/failure branches; `reconcileUpdateHistoryFromJournals` runs at Console startup (`server/index.ts:378`) deriving rows from the same `<pdHome>/transactions/` the ReleaseManager writes; real transaction ids pass the domain filter; the UI renders `/api/update/history`. Known limitation: a transaction terminating after the current Console start only appears at the next startup reconcile.
+2. **"modules bundled into the release-manager payload as entries" — RETRACTED.** `release-manager-payload.mjs:43-51` lists them in the EXCLUSION set — the bundler fails the build if they enter the payload closure. They are deliberately kept OUT of the executor payload, not shipped in it.
+
+Nuanced verdicts on the remaining claims:
+
+- **`pd version` lastTransaction**: confirmed no production writer of `<pdHome>/logs/history.jsonl` exists, so the field is null in practice. Impact is smaller than stated: the default text output of `pd version` does not even render lastTransaction — only `--json` exposes it. Journals can answer "last update" but with a coverage caveat: refusals/failures BEFORE the transaction opens leave no journal.
+- **`rollback-policy.ts`**: the "protection entirely absent" claim was overstated. Deployment-level rollback DOES exist in production (installer restores runtime + OpenClaw extension from backup, Gateway restart in finally, WorkBuddy plugin-cache/registry restore, console handover rejoin). What is genuinely missing is only the SPEC module's specific layer: cross-host handshake coordination, unified revert-to-last-confirmed, and at-most-once auto-rollback circuit breaking.
+- **`data-compatibility.ts`**: not a careless duplicate. Git history shows the module was wired into `apply()` (e0bc71a63) and then deliberately replaced the SAME DAY (509fda79b) by the active-version inline logic (PRI-853 live-run fix). The inline version is the intentional survivor; their input semantics diverge (module: previous release metadata, null passes; inline: active.json version, missing record refuses).
+- **`channel-promotion.ts`**: confirmed never wired, but current CI already advances signed channel pointers via `buildReleasePublication` with each full release. The independent promote-without-rebuild flow is a commercial-SPEC future feature (SPEC §13/§18.8), not required by ADR-0023/0024 — a future product decision, not a current gap.
+
+Revised assessment: the four modules are closer to *superseded or premature design assets* than *missing wiring*. Wire-vs-retire remains an Owner decision, but the evidence no longer supports treating their absence as a live defect except for the rollback-coordination layer.
+
+---
+
+## 12. Round 5 — `pd version` lastTransaction wired to the journal truth (2026-12-03, this branch)
+
+Owner decision after the §11.5 corrections: implement only the small fix — make `pd version` report the last update. The rollback-coordination layer and module retirements stay open.
+
+### 12.1 Change
+
+`packages/pd-cli/src/services/version-report.ts`: `readLastTransaction` now derives the last update transaction from the ReleaseManager transaction journals under `<pdHome>/transactions/` — the same durable fact stream the Console history reconciles from (ADR-0024, P4 one-truth) — instead of reading `logs/history.jsonl`, which no production path ever wrote. Derivation: scan update-domain journals (`^update-[0-9]+-[a-z0-9]{8}$`, mirroring the owning contract in release-manager.ts; restated locally because pd-cli must not depend on the installer graph), select latest by first-line fact time, map terminal state in the Console vocabulary (confirmed→update/succeeded, rolled_back→rollback/succeeded, failed→failure/failed, refused→refusal/refused), non-terminal→`incomplete` (honest interruption signal for a diagnostic command). Torn final lines are tolerated — a crash mid-append is a normal journal artifact, not corruption. Honest limit documented in the code: pre-transaction refusals leave no journal and stay invisible.
+
+### 12.2 Verification
+
+| Check | Result |
+| --- | --- |
+| `version.test.ts` — migrated fixtures + new derivation coverage (mapping ×3, incomplete, torn-line tolerance, domain filter, fact-time ordering) | PASS 22/22 |
+| pd-cli `tsc` typecheck + build + dist hygiene | PASS |
+| ESLint both modified files | 0 findings |
+| **Real-machine end-to-end**: repo-built `pd version --json` against the Owner\x27s live `~/.pd` | `lastTransaction = update-1795879572620-06fbd44a / update / succeeded` — cross-validated: that journal exists, is the newest of 64, first line `planned` 2026-11-28T15:26Z, terminal `confirmed` |
+
+Not run: full workspace matrix, real update E2E. CI remains the independent signal.
+
+### 12.3 Rollback
+
+Revert this round\x27s commit; the previous behavior is a null `lastTransaction` — no data or state migration involved either way.
+
+---
+
+## 13. Round 6 — Superseded update decision modules retired (2026-12-03, this branch)
+
+Owner-approved retirement after the independent-review evidence (§11.5) and a dedicated deletion-safety investigation. `rollback-policy.ts` stays untouched pending a separate Owner decision on the coordination-protection feature.
+
+### 13.1 Retired
+
+| File | Retirement evidence |
+| --- | --- |
+| `src/update/channel-promotion.ts` + `tests/channel-promotion.test.ts` | Never wired anywhere; CI already advances signed channel pointers via `buildReleasePublication` with every release; independent promote-without-rebuild is a commercial-SPEC future feature. Recoverable from git history if ever needed. |
+| `src/update/update-history.ts` (SPEC §12 stream) | Superseded by the ADR-0024 journal-truth architecture: Console history reconciles from transaction journals (verified alive on the Owner machine), and `pd version` now derives from the same journals (§12). The stream was never written by any production path. |
+| `src/update/data-compatibility.ts` | Wired into `apply()` on 2026-09-19 (e0bc71a63) and deliberately replaced the same day (509fda79b) by the active-version inline logic — the maintainer\x27s intentional survivor. The inline implementation keeps its own production-path coverage in `release-manager-apply.test.ts` / `release-upgrade-gate.test.ts`. |
+
+### 13.2 Coupled test surgery (PRI-738 precedent: unwired-module scenarios retire with the module)
+
+- `tests/rollback-policy.test.ts`: removed the `data compatibility window` describe block (it tested the deleted module directly) and the import; the rollback-policy tests themselves are untouched.
+- `tests/bdd/update-system.steps.ts`: removed the dead `readHistoryEvents` import and the direction-classification steps exercising the deleted module.
+- `docs/specs/features/update/commercial-update-system.feature`: removed the `@update-history` scenario testing the deleted module\x27s phantom behavior (same pattern as PRI-738 removing the unwired-migrator scenarios).
+
+### 13.3 Why production cannot break
+
+- Zero production importers across the monorepo, verified by the architecture scanner AND repo-wide string search AND re-verified after deletion (no stale references).
+- `release-manager-payload.mjs` lists all three in `RELEASE_MANAGER_KNOWN_ORPHANS` — deliberate payload-trim guards from the 2026-11-02 baseline audit; the modules never shipped in the executor payload. The orphan entries stay in place deliberately: they remain cheap resurrection guards costing nothing.
+- The bootstrap executor\x27s protocol ops (ping/inspect/check/apply) never reach them — verified in the independent review.
+
+### 13.4 Verification
+
+| Check | Result |
+| --- | --- |
+| create-principles-disciple build (tsc) | PASS |
+| typecheck:tests (tsc -p tsconfig.tests.json) | PASS, clean |
+| tests/rollback-policy.test.ts (post-surgery) | 6/6 PASS |
+| tests/release-manager-payload-closure.test.ts | 6/6 PASS |
+| tests/bdd/update-system.steps.ts | 9/10 PASS — the single failure (apply refuses with update_workspace_unresolved instead of metadata_refresh_failed) is pre-existing and environment-dependent: a stash experiment reproduced the identical failure on the unmodified baseline, so it is unrelated to this round |
+| repo-wide stale-reference scan after deletion | no stale production refs |
+| create-principles-disciple broad vitest suite (test:fast) | see PR body |
+
+### 13.4a Pre-existing failure disclosure
+
+The BDD apply-refusal-ordering failure predates this branch: in this workspace the apply path refuses at workspace resolution before metadata refresh is ever reached. It was reproduced byte-identically with all of this round's changes stashed away. It is recorded here so the red test is not misattributed to the retirement; fixing the environment-dependent workspace-resolution ordering is out of scope (P3).
+
+### 13.5 Rollback
+
+`git revert` this round\x27s commit restores every file byte-identically; no state, schema, or runtime migration is involved since nothing in production ever executed these modules.
+
+## 14. Round 7 — rollback-policy.ts retired with explicit Owner decision (2026-12-04, this branch)
+
+The last surviving SPEC update decision module. In round 6 it was deliberately retained because deletion-vs-wiring was an open Owner product decision. The Owner has now decided: **retire it**. The basic failure recovery in production (installer restores runtime/plugin from backup, gateway restarts, WorkBuddy self-recovery — verified in the independent review) remains the active protection; the coordinated cross-host rollback layer was never wired into any production path and is recoverable from git history if the feature is ever approved as new work.
+
+### 14.1 Retired
+
+| File | Evidence |
+| --- | --- |
+| `src/update/rollback-policy.ts` | Never wired into any production path since creation; no inline equivalent exists because the coordination feature itself does not exist in production. Zero production importers re-verified after deletion. |
+| `tests/rollback-policy.test.ts` | Dedicated test file exercising only the deleted module. |
+| 3 BDD scenarios (`@update-rollback-once`, `@update-rollback-breaker`, `@update-rollback-environmental`) + their step definitions + the `hostObservation` helper | PRI-738 precedent: unwired-module scenarios retire with the module. They exercised the decision logic in isolation, never a production path. |
+
+### 14.2 Coupled adjustment — payload closure probe retargeted
+
+`tests/release-manager-payload-closure.test.ts` used `rollback-policy.js` as the example orphan in its resurrection-guard probe. The probe now uses `release-metadata-publisher.js` — an orphan that still exists in dist — so the test continues to exercise the orphan-guard mechanism itself (file resolves, closure grows, guard throws) rather than passing incidentally through the missing-module error. The `RELEASE_MANAGER_KNOWN_ORPHANS` entry for `dist/update/rollback-policy.js` stays deliberately, same as round 6: a zero-cost resurrection guard.
+
+### 14.3 Verification
+
+| Check | Result |
+| --- | --- |
+| Symbol scan for decideHostCoordination / rollback-policy across packages/ | zero references except the deliberate payload guard entry |
+| create-principles-disciple build (tsc) | PASS |
+| typecheck:tests | PASS, clean |
+| tests/bdd/update-system.steps.ts | 6/7 PASS — the single failure is the same pre-existing environment-dependent refusal-ordering scenario already twice reproduced on the unmodified baseline |
+| tests/release-manager-payload-closure.test.ts | 6/6 PASS incl. the retargeted probe |
+
+### 14.4 Rollback
+
+`git revert` this round's commit restores everything byte-identically. If the cross-host coordination protection is ever wanted, it should be specified and wired as a new feature — the retired module remains available in git history as a design reference.
+
