@@ -211,38 +211,6 @@ function codexWorkspaceCandidates(
  * to a nearest initialized project workspace; WorkBuddy never inherits the
  * OpenClaw workspace candidates.
  */
-/**
- * Derive the host config roots from the BASE PdHomePaths fields only
- * (pdHome/homeDir/openclawHome/codexHome — present since install-layout 0.8.3,
- * which the packaged installer resolves from the npm registry — see
- * mcp-server-layout-compat.ts and Devin review #2699-0003). The derivations
- * mirror resolvePdHome's own computations, so the two stay semantically pinned;
- * when install-layout publishes the newer fields the consumers can switch back.
- */
-function deriveHostRoots(homePaths: PdHomePaths, env: Readonly<Record<string, string | undefined>>): {
-  homeDir: string;
-  openclawHome: string;
-  codexHome: string;
-  codexWorkspaceDir: string;
-  workbuddyConfigDir: string;
-  workbuddyWorkspaceDir: string;
-} {
-  const { homeDir, codexHome: resolvedCodexHome } = homePaths;
-  const codexHome = resolvedCodexHome ?? path.join(homeDir, '.codex');
-  const workbuddyOverride = env.WORKBUDDY_CONFIG_DIR?.trim();
-  const workbuddyConfigDir = workbuddyOverride !== undefined && workbuddyOverride.length > 0
-    ? path.resolve(workbuddyOverride)
-    : path.join(homeDir, '.workbuddy');
-  return {
-    homeDir,
-    openclawHome: homePaths.openclawHome,
-    codexHome,
-    codexWorkspaceDir: path.join(codexHome, 'pd-workspace'),
-    workbuddyConfigDir,
-    workbuddyWorkspaceDir: path.join(workbuddyConfigDir, 'pd-workspace'),
-  };
-}
-
 export function detectWorkspace(options: DetectWorkspaceOptions = {}): WorkspaceInfo {
   const host = options.host ?? 'openclaw';
   const env = { ...(options.env ?? process.env) };
@@ -257,7 +225,7 @@ export function detectWorkspace(options: DetectWorkspaceOptions = {}): Workspace
       `PD home resolution refused (${homePaths.reason}): ${homePaths.message} Next action: ${homePaths.nextAction}`,
     );
   }
-  const hostRoots = deriveHostRoots(homePaths, env);
+  const hostRoots = homePaths;
 
   const candidates: string[] = [];
   if (host === 'codex') {
@@ -350,10 +318,7 @@ export function getPluginExtDir(
       `PD home resolution refused (${homePaths.reason}): ${homePaths.message} Next action: ${homePaths.nextAction}`,
     );
   }
-  // Derived from the base openclawHome field (registry-surface compatibility,
-  // see deriveHostRoots above) — identical to the extension-dir computation
-  // resolvePdHome itself performs.
-  return path.join(homePaths.openclawHome, 'extensions', 'principles-disciple');
+  return homePaths.openclawExtensionDir;
 }
 
 export type OpenClawGatewayObservation =
