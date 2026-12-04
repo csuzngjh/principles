@@ -1486,49 +1486,49 @@
     {
       "entry": "./runtime",
       "symbol": "ActivationCompatibilityReadModel",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "ActivationCompatibilityScanResult",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "EvidenceCompatibilityReport",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "LegacyRuleContractFinding",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "LegacyRuleContractRuleSource",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "LegacyRuleContractSymbol",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "formatLegacyRuleContractRemediation",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     },
     {
       "entry": "./runtime",
       "symbol": "scanLegacyRuleContractDependencies",
-      "removedIn": "Clean-Slate PR2",
+      "removedIn": "PRI-1336",
       "changeset": ".changeset/clean-slate-retired-rule-compat-scan.md"
     }
   ]

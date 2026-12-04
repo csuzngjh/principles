@@ -2,7 +2,6 @@
 "@principles/core": major
 "@principles/host-runtime": major
 "@principles/pd-cli": major
-"@principles/pd-console": patch
 "create-principles-disciple": patch
 ---
 
