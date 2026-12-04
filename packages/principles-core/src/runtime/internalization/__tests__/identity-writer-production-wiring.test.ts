@@ -2,18 +2,9 @@
  * PRI-911A — identity writer 生产接线守卫（静态架构回归）。
  *
  * 本票把 `pi_artifacts.source_principle_id` 收紧为"canonical ledger UUID 或 NULL"。
- * 收紧的效果依赖两件事，而两者都不被类型系统或运行时保护：
- *
- *   G1 每个**生产** `new EvaluatorRunner(` 都必须注入 `ledgerIdentity`，否则该站点
- *      退化为"只查 UUID 形状、不查账本成员"（弱边界）。单测故意不注入以覆盖
- *      legacy shape-only 契约，所以扫描范围必须排除测试文件。
- *   G2 身份遥测事件的 wire 名 = `{runnerName}_${emitEvent 后缀}`
- *      （base-peer-runner.ts 的 emitEvent 前缀合成），且该全名必须登记在
- *      telemetry union —— 未登记的事件会被下游静默改写（ERR-060），
- *      正好摧毁本票"失败必须可观测"的目标。
- *
- * G2 与 `npm run check:telemetry-events --strict` 同源，此处的价值是让 PR 评审者
- * 在测试层就能看到证据，而不是只依赖 CI 脚本的输出。
+ * 每个生产 EvaluatorRunner 都必须注入 ledgerIdentity。未注入时为了兼容
+ * 旧调用者会只检查 UUID 形状而不验证账本成员，因此生产接线仍需全仓检查。
+ * 已有 runner 行为测试验证身份遥测是否发出，事件注册由严格遥测门禁验证。
  */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
@@ -122,29 +113,5 @@ describe('PRI-911A: identity writer production wiring guards', () => {
     // internalization-consumer-cycle.ts and the sanctioned CLI factory in
     // rulehost-pipeline-runner.ts.)
     expect(sites.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('identity telemetry events are emitted as prefix + registered suffix (G2)', () => {
-    const coreSrc = path.join(packagesDir, 'principles-core', 'src');
-    const unionSrc = fs.readFileSync(path.join(coreSrc, 'telemetry-event.ts'), 'utf-8');
-    const contract = [
-      { runner: 'dreamer', file: 'runtime/internalization/dreamer-runner.ts', events: ['identity_assertion_not_carried'] },
-      { runner: 'evaluator', file: 'runtime/internalization/evaluator-runner.ts', events: ['identity_stamp_success', 'identity_stamp_failed'] },
-    ];
-    for (const { runner, file, events } of contract) {
-      const src = fs.readFileSync(path.join(coreSrc, file), 'utf-8');
-      expect(src.includes(`runnerName: '${runner}'`), `${file} must keep runnerName '${runner}'`).toBe(true);
-      for (const event of events) {
-        expect(
-          src.includes(`this.emitEvent('${event}'`),
-          `${file} must emit the unprefixed suffix '${event}' (base-peer-runner adds the runner prefix).`,
-        ).toBe(true);
-        // The wire name is what the schema and consumers actually see.
-        expect(
-          unionSrc.includes(`Type.Literal('${runner}_${event}')`),
-          `${runner}_${event} must be registered in TelemetryEventType, or the event is silently degraded (ERR-060).`,
-        ).toBe(true);
-      }
-    }
   });
 });

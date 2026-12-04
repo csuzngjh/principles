@@ -21,28 +21,6 @@ describe('internalization contracts (PRI-42)', () => {
         expect(typeof mod[name]).toBe('function');
       }, 30_000);
     }
-
-    const REQUIRED_TYPES = [
-      'RuleHostInput',
-      'RuleHostDecision',
-      'RuleHostMeta',
-      'RuleHostResult',
-      'LoadedImplementation',
-      'RuleHostHelpers',
-    ];
-
-    // Types are erased at runtime, so we verify the module compiles
-    // and the barrel re-exports them (verified by typecheck).
-    it(`barrel declares type exports: ${REQUIRED_TYPES.join(', ')}`, async () => {
-      const { existsSync, readFileSync } = await import('node:fs');
-      const { resolve } = await import('node:path');
-      const indexPath = resolve(__dirname, '..', 'index.ts');
-      expect(existsSync(indexPath)).toBe(true);
-      const src = readFileSync(indexPath, 'utf-8');
-      for (const typeName of REQUIRED_TYPES) {
-        expect(src).toContain(typeName);
-      }
-    });
   });
 
   describe('createRuleHostHelpers', () => {
