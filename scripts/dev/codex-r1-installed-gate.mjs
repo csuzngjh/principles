@@ -65,7 +65,7 @@ for (const binary of [PD_CLI, PD_HOOK]) {
 }
 
 // ── Frozen disclosure SSoT extraction (mirrors codex-disclosure-g2a-guard.test.ts) ──
-const DECISION_PACKAGE = path.join(ROOT, 'docs', 'archive', 'superpowers', 'specs', '2026-08-28-codex-governance-closure-g0-g2a-decision.md');
+const DECISION_PACKAGE = path.join(ROOT, 'packages', 'host-runtime', 'tests', 'fixtures', 'codex-governance-closure-g0-g2a-decision.md');
 const FROZEN_HEADING = '## Frozen consent disclosure text (setup will show this verbatim)';
 const FROZEN_SECTION_END_MARKER = '*(English rendering';
 const frozenDisclosure = (() => {

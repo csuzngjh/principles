@@ -126,7 +126,6 @@ docs/.private/
 # Exception: two key prototypes are committed as visual baseline for CR1/CR3/CR4
 !packages/pd-console/design-prototype/governance-focus.html
 !packages/pd-console/design-prototype/principle-review.html
-docs/archive/plans/2026-06-console-rebuild/design-prototype/
 packages/pd-console/design-prototype/
 # Exception: website docs must be committed
 !packages/website/docs/
