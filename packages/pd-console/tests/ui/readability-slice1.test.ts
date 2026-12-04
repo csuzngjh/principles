@@ -154,8 +154,3 @@ describe("切片1 R4 — OwnerDecisionCard 检查码渐进披露", () => {
     expect((enLabel ?? "").length).toBeGreaterThan(2);
   });
 });
-
-// ── R1：模型源码字符串字面量无 U+FFFD ─────────────────────────────────────
-
-describe("切片1 R1 — 模型源码字符串字面量不再注入替换字符", () => {
-});
