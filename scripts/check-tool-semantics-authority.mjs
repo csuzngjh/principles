@@ -107,11 +107,6 @@ export const ALLOWED_TOOL_NAME_LITERALS = [
     literal: 'skill:pain',
     reason: 'Manual pain intervention entry point (skill-face spelling).',
   },
-  {
-    file: 'packages/openclaw-plugin/src/hooks/after-tool-call-helpers.ts',
-    literal: 'memory_store',
-    reason: 'Post-call memory bookkeeping handler selection for one OpenClaw tool. It does not classify the tool for rule enforcement; no registry mapping is involved.',
-  },
 ];
 
 /**
