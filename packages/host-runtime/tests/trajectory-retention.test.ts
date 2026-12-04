@@ -15,11 +15,13 @@ import {
   RETENTION_BATCH_BUDGET_MS,
   TRAJECTORY_RETENTION_DEFAULTS,
   applyTrajectorySchemaBase,
-  claimFirstWriterProvenance,
   getDefaultPdConfig,
+} from '@principles/core/runtime';
+import {
+  claimFirstWriterProvenance,
   linkToolCallToOpportunity,
   recordObservationOpportunity,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/forward-evidence';
 import {
   TRAJECTORY_RETENTION_LOCK_FILENAME,
   TRAJECTORY_RETENTION_MARKER_FILENAME,
