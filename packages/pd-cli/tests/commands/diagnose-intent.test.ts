@@ -16,6 +16,7 @@
  * CLI builds its own adapter — this is not a mock of the pipeline).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -30,6 +31,7 @@ import {
   invalidatePainSignalBridge,
   applyTrajectorySchemaBase,
   SqliteConnection,
+  type StartRunInput,
 } from '@principles/core/runtime';
 import { recordConversationIngestionConsent, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
 import {
@@ -99,6 +101,10 @@ function writeConfig(workspaceDir: string, intentEnabled: boolean): void {
         apiKeyEnv: 'PRI1231_INTENT_TEST_KEY',
       },
     },
+    // This suite supplies scripted A/B/C diagnosis outputs, not a semantic
+    // reuse model. Don't fall through to the configured Anthropic profile
+    // when the retried diagnosis finds a candidate already in the ledger.
+    reuseEvaluation: { enabled: false },
     internalAgents: {
       defaultRuntime: 'diag-profile',
       agents: { diagnostician: { enabled: true, runtimeProfile: 'diag-profile' } },
@@ -150,26 +156,32 @@ function writeTrajectory(workspaceDir: string): void {
  * to the real root-cause stage task.
  */
 function installTestDoubleSpy(): { fetchOutput: ReturnType<typeof vi.fn>; rootCauseModelCalls: string[] } {
-  const runIdToTaskId = new Map<string, string>();
+  const runInputs = new Map<string, StartRunInput>();
   const rootCauseModelCalls: string[] = [];
-  let rootCauseTaskId: string | null = null;
 
   vi.spyOn(TestDoubleRuntimeAdapter.prototype, 'startRun').mockImplementation(async (input) => {
-    const taskId = input.taskRef?.taskId;
-    // Reproduce the real double's run id convention so store linkage holds.
-    const runId = typeof taskId === 'string' ? `run_${taskId}_1` : `td-run-${runIdToTaskId.size + 1}`;
-    if (typeof taskId === 'string') runIdToTaskId.set(runId, taskId);
+    const runId = `td-intent-${runInputs.size + 1}`;
+    runInputs.set(runId, input);
     return {
       runId,
       runtimeKind: 'test-double',
       startedAt: new Date().toISOString(),
-      systemPromptDigest: undefined,
+      systemPromptDigest: createHash('sha256').update(input.systemPrompt ?? '', 'utf8').digest('hex'),
     };
   });
   const fetchOutput = vi.spyOn(TestDoubleRuntimeAdapter.prototype, 'fetchOutput').mockImplementation(async (runId: string) => {
-    const taskId = runIdToTaskId.get(runId);
+    const input = runInputs.get(runId);
+    if (!input) throw new Error(`Unexpected model run: ${runId}`);
+    const taskId = input.taskRef?.taskId;
     if (taskId !== undefined && taskId.includes('diag_distiller')) {
-      const sourceRootCauseArtifactId = `pi-art-${rootCauseTaskId ?? ''}-run_${rootCauseTaskId ?? ''}_1`;
+      // Use the real Stage B input: a retry receives a new root-cause
+      // artifact. Replaying attempt 1's ID triggers the real retry backoff.
+      const { rootCauseArtifactId: sourceRootCauseArtifactId } = JSON.parse(String(input.inputPayload)) as {
+        rootCauseArtifactId?: unknown;
+      };
+      if (typeof sourceRootCauseArtifactId !== 'string' || sourceRootCauseArtifactId.length === 0) {
+        throw new Error('Stage B input did not include its current root-cause artifact ID');
+      }
       return { runId, payload: { ...MOCK_DISTILLER_OUTPUTS.R6, taskId, sourceRootCauseArtifactId } };
     }
     if (taskId !== undefined && taskId.includes('diag_router')) {
@@ -186,7 +198,6 @@ function installTestDoubleSpy(): { fetchOutput: ReturnType<typeof vi.fn>; rootCa
         },
       };
     }
-    rootCauseTaskId = taskId ?? null;
     if (taskId !== undefined) rootCauseModelCalls.push(taskId);
     const r6 = MOCK_ROOT_CAUSE_OUTPUTS.R6;
     return {
@@ -376,6 +387,10 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
       const retryResult = await runPainRetry(ws.dir, ws.painId);
       expect(JSON.stringify(retryResult)).not.toContain('status_not_retryable');
       expect(spy.rootCauseModelCalls.length).toBeGreaterThan(callsBeforeRetry);
+      expect(retryResult).toMatchObject({ status: 'succeeded', taskId: ws.taskId });
+      expect(await withStateManager(ws.dir, (sm) => sm.getTask(`diag_distiller-${ws.taskId}`))).toMatchObject({
+        status: 'succeeded', attemptCount: 2,
+      });
 
       const second = await readStageSnapshot(ws.dir, ws.taskId);
       // SPEC §6.6: the persisted snapshot is the input of record — its hash
@@ -425,6 +440,10 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
       const retryResult = await runPainRetry(ws.dir, ws.painId);
       expect(JSON.stringify(retryResult)).not.toContain('status_not_retryable');
       expect(spy.rootCauseModelCalls.length).toBeGreaterThan(callsBeforeRetry);
+      expect(retryResult).toMatchObject({ status: 'succeeded', taskId: ws.taskId });
+      expect(await withStateManager(ws.dir, (sm) => sm.getTask(`diag_distiller-${ws.taskId}`))).toMatchObject({
+        status: 'succeeded', attemptCount: 2,
+      });
 
       const second = await readStageSnapshot(ws.dir, ws.taskId);
       // The historical snapshot is preserved verbatim (SPEC §10.3): the retry

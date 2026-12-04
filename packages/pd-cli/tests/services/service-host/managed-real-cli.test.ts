@@ -12,6 +12,7 @@
  * install (worker-adapter.ts, task §7.4). Skipped when dist is not built.
  */
 import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,12 +27,17 @@ const PD_CLI_DIST_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 const hasDist = existsSync(PD_CLI_DIST_ENTRY);
 
 const dirs: string[] = [];
+const modelServers: Server[] = [];
 function tempHome(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pd-sh-real-'));
   dirs.push(dir);
   return dir;
 }
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(modelServers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  })));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -68,8 +74,32 @@ function sandboxInstall(home: string, workspaces: string[]): void {
 const SHADOW_TEST_PROFILE_ENV = 'PD_SHADOW_TEAM_AUTH';
 const SHADOW_TEST_PROFILE = 'pd.shadow-test';
 
+async function startRejectingModel(authorizationHeaders: Array<string | undefined>): Promise<string> {
+  const server = createServer((request, response) => {
+    authorizationHeaders.push(request.headers.authorization);
+    request.resume();
+    // Exercise the real adapter failure path without socket timeouts or a provider.
+    response.writeHead(400, { 'Content-Type': 'application/json', Connection: 'close' });
+    response.end(JSON.stringify({ error: { message: 'intentional fixture rejection' } }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  modelServers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Model fixture has no TCP address');
+  return `http://127.0.0.1:${address.port}/v1`;
+}
+
 /** A workspace with a VALID config (defaults + host flag on + ready profile), trajectory store and state store. */
-async function workspaceWithConfig(home: string, workspaceName: string, hostFlag: 'host.codex' | 'host.workbuddy'): Promise<string> {
+async function workspaceWithConfig(
+  home: string, workspaceName: string, hostFlag: 'host.codex' | 'host.workbuddy',
+  authorizationHeaders: Array<string | undefined> = [],
+): Promise<string> {
   const ws = path.join(home, workspaceName);
   const pdDir = path.join(ws, '.pd');
   const semanticsDir = path.join(pdDir, 'host-tool-semantics');
@@ -92,7 +122,8 @@ async function workspaceWithConfig(home: string, workspaceName: string, hostFlag
   // degrading with runtime_config_error (same discipline as WB fixtures).
   (config.runtimeProfiles as Record<string, unknown>)[SHADOW_TEST_PROFILE] = {
     type: 'pi-ai', provider: 'test-provider', model: 'test-model',
-    apiKeyEnv: SHADOW_TEST_PROFILE_ENV, baseUrl: 'http://127.0.0.1:9/v1',
+    apiKeyEnv: SHADOW_TEST_PROFILE_ENV, baseUrl: await startRejectingModel(authorizationHeaders),
+    maxRetries: 0, timeoutMs: 2_000,
   };
   config.internalAgents.defaultRuntime = SHADOW_TEST_PROFILE;
   const configFile = path.join(pdDir, 'config.yaml');
@@ -151,9 +182,7 @@ async function taskState(ws: string, taskId: string): Promise<{ status: string; 
 const cliEntryProbe = { resolveCliEntry: () => ({ kind: 'entry' as const, entry: PD_CLI_DIST_ENTRY, source: 'canonical' as const }) };
 
 beforeAll(() => {
-  // The inert credential rides the allowlist credential pattern so the child
-  // worker's profile resolution succeeds; the URL points at a discard port
-  // and is never called (no pending tasks in T11).
+  // The inert credential reaches the worker through the profile allowlist.
   process.env[SHADOW_TEST_PROFILE_ENV] = 'fixture-inert-value';
 });
 afterAll(() => {
@@ -228,7 +257,8 @@ describe.skipIf(!hasDist)('real CLI cycles through the shadow adapters', () => {
 
   it('concurrency: executability proven first, then two PARALLEL real bounded entries — the workspace mutex admits exactly ONE consumer and the lease still prevents any double claim', async () => {
     const home = tempHome();
-    const ws = await workspaceWithConfig(home, 'concurrent-ws', 'host.codex');
+    const authorizationHeaders: Array<string | undefined> = [];
+    const ws = await workspaceWithConfig(home, 'concurrent-ws', 'host.codex', authorizationHeaders);
     sandboxInstall(home, [ws]);
     // Probe task: proves the pipeline can actually reach the lease/execution
     // boundary on this workspace (F10 review fix — the race phase below must
@@ -272,6 +302,9 @@ describe.skipIf(!hasDist)('real CLI cycles through the shadow adapters', () => {
     const claimedAfterPreflight =
       (probeState.status !== 'pending' ? 1 : 0) + (raceStatePreflight.status !== 'pending' ? 1 : 0);
     expect(claimedAfterPreflight).toBe(1);
+    const preflightRequests = authorizationHeaders.length;
+    expect(preflightRequests).toBeGreaterThan(0);
+    expect(new Set(authorizationHeaders)).toEqual(new Set(['Bearer fixture-inert-value']));
     // ── Race: two PARALLEL real cycles, one eligible task left (the task
     // claimed in pre-flight is now inside its retry_wait backoff, skipped by
     // both) ──
@@ -289,6 +322,8 @@ describe.skipIf(!hasDist)('real CLI cycles through the shadow adapters', () => {
     expect(probeStateRace.attemptCount + raceState.attemptCount).toBe(2);
     expect(probeStateRace.attemptCount).toBeLessThanOrEqual(1);
     expect(raceState.attemptCount).toBeLessThanOrEqual(1);
+    expect(authorizationHeaders.length).toBeGreaterThan(preflightRequests);
+    expect(new Set(authorizationHeaders)).toEqual(new Set(['Bearer fixture-inert-value']));
   }, 240_000);
 
   it('F11: an aborted coordinator signal cancels the in-flight real worker child, persists the truthful outcome and releases the lock', async () => {

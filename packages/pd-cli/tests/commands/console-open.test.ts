@@ -496,6 +496,82 @@ describe('probeConsoleHealth', () => {
 
 // ─── CLI command wiring ──────────────────────────────────────────────────────
 
+/**
+ * Help and early validation never launch a Console. Keep them on the real
+ * binary, but run their independent probes concurrently with private homes.
+ */
+async function runConsoleOptionProbe(args: (workspace: string) => string[]): Promise<string> {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-console-options-'));
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      childProcessModule.execFile(process.execPath, [getBuiltPdCliPath(), ...args(sandbox)], {
+        encoding: 'utf8',
+        cwd: path.resolve(__dirname, '../../../..'),
+        env: buildChildEnv(sandbox),
+        timeout: 8_000,
+      }, (error, stdout) => {
+        if (error && typeof error.code !== 'number') reject(error);
+        else resolve(stdout); // refusal/validation intentionally exits nonzero
+      });
+    });
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+describe('CLI console option probes (no service required)', () => {
+  it.concurrent('console open subcommand is registered (pd console open --help)', async ({ expect }) => {
+    const out = await runConsoleOptionProbe(() => ['console', 'open', '--help']);
+    expect(out).toContain('--workspace');
+    expect(out).toContain('--port');
+    expect(out).toContain('--host');
+    expect(out).toContain('--json');
+    expect(out).toContain('--no-browser');
+  });
+
+  it.concurrent('console subcommand list shows "open" subcommand', async ({ expect }) => {
+    const out = await runConsoleOptionProbe(() => ['console', '--help']);
+    expect(out).toMatch(/\bopen\b/);
+  });
+
+  it.concurrent('pd console open --host 0.0.0.0 --json returns a refused JSON object', async ({ expect }) => {
+    const out = await runConsoleOptionProbe((ws) => ['console', 'open', '--workspace', ws, '--host', '0.0.0.0', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('refused');
+    expect(parsed.reason).toMatch(/non-loopback/i);
+    expect(parsed.nextAction).toBeDefined();
+  });
+
+  it.concurrent('pd console open --port 99999 --json returns a structured failure (invalid port)', async ({ expect }) => {
+    const out = await runConsoleOptionProbe((ws) => ['console', 'open', '--workspace', ws, '--port', '99999', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('failed');
+    expect(parsed.reason).toMatch(/Invalid --port/);
+  });
+
+  it.concurrent('rejects partial numeric strings like 3100abc', async ({ expect }) => {
+    const out = await runConsoleOptionProbe((ws) => ['console', 'open', '--workspace', ws, '--port', '3100abc', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('failed');
+    expect(parsed.reason).toMatch(/Invalid --port/);
+  });
+
+  it.concurrent('rejects port 0', async ({ expect }) => {
+    const out = await runConsoleOptionProbe((ws) => ['console', 'open', '--workspace', ws, '--port', '0', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('failed');
+    expect(parsed.reason).toMatch(/Invalid --port/);
+  });
+
+  it.concurrent('refuses non-loopback hosts even when workspace is missing', async ({ expect }) => {
+    const out = await runConsoleOptionProbe(() => ['console', 'open', '--host', '192.168.1.100', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('refused');
+    expect(parsed.reason).toMatch(/non-loopback/i);
+    expect(parsed.workspaceDir).toBe('');
+  });
+});
+
 describe('CLI command wiring (pd console open)', () => {
   let cliPath: string;
   let workspaceRoot: string;
@@ -543,6 +619,9 @@ describe('CLI command wiring (pd console open)', () => {
     fs.writeFileSync(path.join(nm, '@principles', 'install-layout', 'dist', 'index.js'), 'export {};\n');
     fs.writeFileSync(path.join(consoleDir, 'dist', 'server.js'), `
       import http from 'node:http';
+      import { writeFileSync } from 'node:fs';
+      // The test can recover its own child even if the CLI never prints JSON.
+      writeFileSync(new URL('./fixture-server.pid', import.meta.url), String(process.pid));
       const args = process.argv.slice(2);
       const portIdx = args.indexOf('--port');
       const port = portIdx >= 0 ? parseInt(args[portIdx + 1]) : 3100;
@@ -568,45 +647,18 @@ describe('CLI command wiring (pd console open)', () => {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
-  it('console open subcommand is registered (pd console open --help)', () => {
-    const out = runPd(['console', 'open', '--help'], workspaceRoot);
-    expect(out).toContain('--workspace');
-    expect(out).toContain('--port');
-    expect(out).toContain('--host');
-    expect(out).toContain('--json');
-    expect(out).toContain('--no-browser');
-  });
-
-  it('console subcommand list shows "open" subcommand', () => {
-    const out = runPd(['console', '--help'], workspaceRoot);
-    expect(out).toMatch(/\bopen\b/);
-  });
-
-  it('pd console open --host 0.0.0.0 --json returns a refused JSON object', () => {
-    const out = runPd(['console', 'open', '--workspace', tmp, '--host', '0.0.0.0', '--json', '--no-browser'], workspaceRoot);
-    const parsed = JSON.parse(out);
-    expect(parsed.status).toBe('refused');
-    expect(parsed.reason).toMatch(/non-loopback/i);
-    expect(parsed.nextAction).toBeDefined();
-  });
-
-  it('pd console open --json (port free) returns a structured JSON object with required fields', () => {
-    // The real CLI spawns a long-lived Console server process and then prints
-    // JSON *without exiting* (the child keeps running). execFileSync would
-    // block forever waiting for the child to exit. Use a short timeout so the
-    // test reads stdout before the process is killed.
-    // Vitest timeout (10s) must exceed execFileSync timeout (8s) so the child
-    // is killed by execFileSync first, allowing stdout to be read.
-    const out = runPd(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, 8_000);
-    const parsed = JSON.parse(out);
-    expect(parsed).toHaveProperty('status');
-    expect(['started', 'reused', 'failed', 'refused']).toContain(parsed.status);
-    expect(parsed).toHaveProperty('port');
-    expect(parsed).toHaveProperty('host');
-    expect(parsed).toHaveProperty('workspaceDir');
-    expect(parsed).toHaveProperty('reused');
-    expect(parsed).toHaveProperty('browserOpened');
-  }, 10_000);
+  it('pd console open --json (port free) returns a structured JSON object with required fields', async () => {
+    await withPdJson(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, (out) => {
+      const parsed = JSON.parse(out);
+      expect(parsed).toHaveProperty('status');
+      expect(['started', 'reused', 'failed', 'refused']).toContain(parsed.status);
+      expect(parsed).toHaveProperty('port');
+      expect(parsed).toHaveProperty('host');
+      expect(parsed).toHaveProperty('workspaceDir');
+      expect(parsed).toHaveProperty('reused');
+      expect(parsed).toHaveProperty('browserOpened');
+    });
+  }, 15_000);
 
   it('pd console open --json fresh spawn includes a positive integer serverPid (PRI-526)', async () => {
     // Async stream-parse + guaranteed teardown. execFileSync patterns are
@@ -712,13 +764,6 @@ describe('CLI command wiring (pd console open)', () => {
     }
   }, 20_000);
 
-  it('pd console open --port 99999 --json returns a structured failure (invalid port)', () => {
-    const out = runPd(['console', 'open', '--workspace', tmp, '--port', '99999', '--json', '--no-browser'], workspaceRoot);
-    const parsed = JSON.parse(out);
-    expect(parsed.status).toBe('failed');
-    expect(parsed.reason).toMatch(/Invalid --port/);
-  });
-
   it('pd console open without --workspace and no env var returns a structured workspace_missing failure', () => {
     const previous = process.env.PD_WORKSPACE_DIR;
     delete process.env.PD_WORKSPACE_DIR;
@@ -733,21 +778,21 @@ describe('CLI command wiring (pd console open)', () => {
     }
   });
 
-  it('pd console open --json with --no-browser parses options correctly', () => {
-    // Same as port-free test: CLI spawns a long-lived server, use timeout.
-    const out = runPd(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, 8_000);
-    const parsed = JSON.parse(out);
-    expect(parsed).toHaveProperty('status');
-    expect(parsed.browserOpened).toBe(false);
-  }, 10_000);
+  it('pd console open --json with --no-browser parses options correctly', async () => {
+    await withPdJson(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, (out) => {
+      const parsed = JSON.parse(out);
+      expect(parsed).toHaveProperty('status');
+      expect(parsed.browserOpened).toBe(false);
+    });
+  }, 15_000);
 
-  it('pd console --json legacy path parses options correctly', () => {
-    // Same: may spawn a long-lived server, use timeout.
-    const out = runPd(['console', '--workspace', tmp, '--json'], workspaceRoot, 8_000);
-    expect(out.trim()).not.toBe('');
-    const parsed = JSON.parse(out);
-    expect(parsed).toBeDefined();
-  }, 10_000);
+  it('pd console --json legacy path parses options correctly', async () => {
+    await withPdJson(['console', '--workspace', tmp, '--json'], workspaceRoot, (out) => {
+      expect(out.trim()).not.toBe('');
+      const parsed = JSON.parse(out);
+      expect(parsed).toBeDefined();
+    });
+  }, 15_000);
 
   describe('openBrowser', () => {
     afterEach(() => {
@@ -763,9 +808,15 @@ describe('CLI command wiring (pd console open)', () => {
         return mockChild;
       };
 
-      const result = await openBrowser('http://127.0.0.1:3100');
-      expect(result.opened).toBe(true);
-      expect(spawnCalled).toBe(true);
+      vi.useFakeTimers();
+      try {
+        const result = openBrowser('http://127.0.0.1:3100');
+        await vi.runAllTimersAsync();
+        expect((await result).opened).toBe(true);
+        expect(spawnCalled).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('returns opened: false when spawn emits an error within the short window', async () => {
@@ -878,37 +929,7 @@ describe('CLI command wiring (pd console open)', () => {
     });
   });
 
-  describe('Strict port parsing and boundary validation', () => {
-    it('rejects partial numeric strings like 3100abc', () => {
-      const out = runPd(['console', 'open', '--workspace', tmp, '--port', '3100abc', '--json', '--no-browser'], workspaceRoot);
-      const parsed = JSON.parse(out);
-      expect(parsed.status).toBe('failed');
-      expect(parsed.reason).toMatch(/Invalid --port/);
-    });
-
-    it('rejects port 0', () => {
-      const out = runPd(['console', 'open', '--workspace', tmp, '--port', '0', '--json', '--no-browser'], workspaceRoot);
-      const parsed = JSON.parse(out);
-      expect(parsed.status).toBe('failed');
-      expect(parsed.reason).toMatch(/Invalid --port/);
-    });
-  });
-
   describe('Non-loopback host checks before workspace resolution', () => {
-    it('refuses non-loopback hosts even when workspace is missing', () => {
-      const previous = process.env.PD_WORKSPACE_DIR;
-      delete process.env.PD_WORKSPACE_DIR;
-      try {
-        const out = runPd(['console', 'open', '--host', '192.168.1.100', '--json', '--no-browser'], workspaceRoot);
-        const parsed = JSON.parse(out);
-        expect(parsed.status).toBe('refused');
-        expect(parsed.reason).toMatch(/non-loopback/i);
-        expect(parsed.workspaceDir).toBe('');
-      } finally {
-        if (previous !== undefined) process.env.PD_WORKSPACE_DIR = previous;
-      }
-    });
-
     it('[::1] is accepted and normalized to ::1 (not refused)', async (ctx) => {
       // PRI-581 / ERR-111: IPv6 loopback is an optional host capability — a
       // global TUN VPN / WFP filter driver can silently block ::1 connections
@@ -918,20 +939,20 @@ describe('CLI command wiring (pd console open)', () => {
         ctx.skip({ reason: 'IPv6 loopback (::1) is filtered on this machine (VPN/WFP filter driver? — see ERR-111 / PRI-581)' });
         return;
       }
-      // May spawn a long-lived server, use timeout.
-      const out = runPd(['console', 'open', '--workspace', tmp, '--host', '[::1]', '--json', '--no-browser'], workspaceRoot, 8_000);
-      if (out.trim() === '') {
-        // The CLI was still in its 15s ready-poll when execFileSync timed out.
-        // The capability probe above passed, so this is a genuine failure —
-        // the health probe on ::1 never succeeded despite ::1 being reachable.
-        throw new Error('CLI produced no JSON within 8s — ::1 health probe never succeeded (IPv6 loopback probe passed; this is a real failure)');
-      }
-      const parsed = JSON.parse(out);
-      // Should NOT be refused — [::1] is loopback
-      expect(parsed.status).not.toBe('refused');
-      // Host should be normalized to ::1 (without brackets)
-      expect(parsed.host).toBe('::1');
-    }, 10_000);
+      // With a passing capability probe, no JSON by the same 8s deadline is
+      // still a real failure, not a skip (withPdJson rejects in that case).
+      await withPdJson(
+        ['console', 'open', '--workspace', tmp, '--host', '[::1]', '--json', '--no-browser'],
+        workspaceRoot,
+        (out) => {
+          const parsed = JSON.parse(out);
+          // Should NOT be refused — [::1] is loopback
+          expect(parsed.status).not.toBe('refused');
+          // Host should be normalized to ::1 (without brackets)
+          expect(parsed.host).toBe('::1');
+        },
+      );
+    }, 15_000);
   });
 
   describe('EP-06 regression guard: dist/web/index.html check (PR #1169)', () => {
@@ -1014,9 +1035,8 @@ function runPd(args: string[], cwd: string, timeoutMs?: number): string {
 }
 
 /** Env for spawned CLI processes: isolated fake HOME, no workspace env leaks. */
-function buildChildEnv(): Record<string, string> {
+function buildChildEnv(fakeHome = process.env.__PD_CONSOLE_TEST_FAKE_HOME): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
-  const fakeHome = process.env.__PD_CONSOLE_TEST_FAKE_HOME;
   if (fakeHome) {
     env.USERPROFILE = fakeHome;
     env.HOME = fakeHome;
@@ -1037,6 +1057,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 interface CliJsonRun {
   parsed: unknown;
   child: childProcessModule.ChildProcess;
+  stdout: string;
+  fixturePidFile?: string;
+}
+
+async function withPdJson(args: string[], cwd: string, check: (stdout: string) => void): Promise<void> {
+  let run: CliJsonRun | undefined;
+  try {
+    run = await runPdUntilJson(args, cwd, 8_000);
+    check(run.stdout);
+  } finally {
+    await teardownCliTree(run);
+  }
 }
 
 /**
@@ -1047,44 +1079,55 @@ interface CliJsonRun {
  * is emitted (fresh-spawn mode keeps the console server attached).
  */
 async function runPdUntilJson(args: string[], cwd: string, timeoutMs = 12_000): Promise<CliJsonRun> {
-  const child = childProcessModule.spawn('node', [getBuiltPdCliPath(), ...args], {
+  const fakeHome = process.env.__PD_CONSOLE_TEST_FAKE_HOME;
+  const fixturePidFile = fakeHome
+    ? path.join(fakeHome, '.openclaw', 'extensions', 'principles-disciple', 'console', 'dist', 'fixture-server.pid')
+    : undefined;
+  const child = childProcessModule.spawn(process.execPath, [getBuiltPdCliPath(), ...args], {
     cwd,
     env: buildChildEnv(),
   });
   let stdout = '';
-  child.stdout?.on('data', (d: Buffer) => { stdout += d.toString('utf8'); });
-
-  const parsed: unknown = await new Promise<unknown>((resolve, reject) => {
-    let done = false;
-    const fail = (msg: string): void => {
-      if (done) return;
-      done = true;
-      reject(new Error(`${msg}; stdout so far: ${stdout.slice(0, 400)}`));
-    };
-    const timer = setTimeout(() => fail('timed out waiting for CLI JSON'), timeoutMs);
-    const tryParse = (): boolean => {
-      const trimmed = stdout.trim();
-      if (!trimmed.startsWith('{')) return false;
-      try {
-        const value = JSON.parse(trimmed) as unknown;
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.resume();
+  try {
+    const parsed = await new Promise<unknown>((resolve, reject) => {
+      let done = false;
+      const fail = (msg: string): void => {
+        if (done) return;
         done = true;
         clearTimeout(timer);
-        resolve(value);
-        return true;
-      } catch {
-        return false; // partial pretty-printed JSON — wait for more chunks
-      }
-    };
-    if (tryParse()) return;
-    const onData = (): void => {
-      if (tryParse()) child.stdout?.off('data', onData);
-    };
-    child.stdout?.on('data', onData);
-    child.on('error', (err: Error) => fail(`CLI spawn error: ${err.message}`));
-    child.on('exit', (code: number | null) => fail(`CLI exited with code ${code} before emitting JSON`));
-  });
+        reject(new Error(`${msg}; stdout so far: ${stdout.slice(0, 400)}`));
+      };
+      const timer = setTimeout(() => fail(`no CLI JSON within ${timeoutMs}ms`), timeoutMs);
+      child.stdout?.on('data', (chunk: string) => {
+        if (done) return;
+        stdout += chunk;
+        try {
+          const trimmed = stdout.trim();
+          if (!trimmed.startsWith('{')) return;
+          const value: unknown = JSON.parse(trimmed);
+          done = true;
+          clearTimeout(timer);
+          resolve(value);
+        } catch { /* partial pretty-printed JSON — wait for more chunks */ }
+      });
+      child.once('error', (err: Error) => fail(`CLI spawn error: ${err.message}`));
+      child.once('close', (code: number | null) => fail(`CLI exited with code ${code} before emitting JSON`));
+    });
+    return { parsed, child, stdout, fixturePidFile };
+  } catch (error) {
+    await teardownCliTree({ parsed: undefined, child, stdout, fixturePidFile });
+    throw error;
+  }
+}
 
-  return { parsed, child };
+function readFixtureServerPid(pidFile: string | undefined): number | undefined {
+  if (!pidFile) return undefined;
+  try {
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  } catch { return undefined; }
 }
 
 /**
@@ -1096,15 +1139,28 @@ async function runPdUntilJson(args: string[], cwd: string, timeoutMs = 12_000): 
 async function teardownCliTree(run: CliJsonRun | undefined): Promise<void> {
   if (!run) return;
   const record = isRecord(run.parsed) ? run.parsed : undefined;
-  const serverPid = record !== undefined && typeof record.serverPid === 'number' ? record.serverPid : undefined;
-  if (serverPid !== undefined) {
-    try { process.kill(serverPid); } catch { /* already gone */ }
+  const reportedPid = typeof record?.serverPid === 'number' ? record.serverPid : undefined;
+  const readPid = () => reportedPid ?? readFixtureServerPid(run.fixturePidFile);
+  const stopServer = (pid: number | undefined) => {
+    if (pid !== undefined) {
+      try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    }
+  };
+  const serverPid = readPid();
+  stopServer(serverPid);
+  const { child } = run;
+  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => { killTreeForce(child); resolve(); }, 4_000);
+      child.once('exit', () => { clearTimeout(t); resolve(); });
+      // No server of its own (e.g. reused): don't wait for unrelated HTTP
+      // handles to idle out after all CLI output has already been collected.
+      if (serverPid === undefined) killTreeForce(child);
+    });
   }
-  await new Promise<void>((resolve) => {
-    const t = setTimeout(() => { killTreeForce(run.child); resolve(); }, 4_000);
-    run.child.once('exit', () => { clearTimeout(t); resolve(); });
-  });
-  killTreeForce(run.child);
+  // On an output failure the fixture could have started just before its
+  // launcher was stopped. Check its private PID file once more.
+  if (serverPid === undefined) stopServer(readPid());
 }
 
 /**
@@ -1409,9 +1465,22 @@ describe('planConsoleLaunch — stale console eviction', () => {
     (globalThis as any).__mockIsPortInUse = async () => true;
     (globalThis as any).__mockGetProcessIdentity = async () => ({ argv: ['node', missingEntry, '--port', String(port)], cwd: null });
     (globalThis as any).__mockGetListenPortOwnerPids = async () => [424242];
-    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    let startClock!: () => void;
+    const terminationStarted = new Promise<void>((resolve) => { startClock = resolve; });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM') {
+        // Keep the HTTP health probe on real time; only the subsequent
+        // mocked port polling needs simulated time.
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        startClock();
+      }
+      return true;
+    });
     try {
-      const result = await planConsoleLaunch({ workspaceDir: '/tmp/w', preferredPort: port, host: '127.0.0.1' });
+      const launch = planConsoleLaunch({ workspaceDir: '/tmp/w', preferredPort: port, host: '127.0.0.1' });
+      await Promise.race([terminationStarted, launch]);
+      if (vi.isFakeTimers()) await vi.runAllTimersAsync();
+      const result = await launch;
       // Port never frees: the stale console is NOT reused, and every fallback
       // port is also busy — the outcome is a structured failure that still
       // names the stale pid, not a silent 404.
@@ -1422,6 +1491,7 @@ describe('planConsoleLaunch — stale console eviction', () => {
       expect(signals).toContain('SIGTERM');
       expect(signals).toContain('SIGKILL');
     } finally {
+      vi.useRealTimers();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 20_000);
