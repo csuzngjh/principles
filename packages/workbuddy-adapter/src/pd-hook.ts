@@ -37,7 +37,8 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted,
+} from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -462,6 +463,13 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       if (flags.workbuddy_conversation_ingestion?.enabled !== true) {
         return neutralWithDiagnostics([]);
       }
+      recordIdleAuditTurnCompleted({
+        workspaceDir: resolution.workspaceDir,
+        hostKind: 'workbuddy',
+        sessionId: event.context.sessionId,
+        turnEndSource: 'stop_hook',
+        hasActiveRun: false,
+      });
       const ingestion = ingestWorkbuddyConversation({
         workspaceDir: resolution.workspaceDir,
         rawPayload: event.rawPayload,

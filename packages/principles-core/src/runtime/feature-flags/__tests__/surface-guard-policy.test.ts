@@ -133,6 +133,13 @@ describe('surface-guard', () => {
       expect(result).toBe('result');
     });
 
+    it('enables hook:agent_end so OpenClaw turn completion is actually recorded', () => {
+      const mockHandler = vi.fn();
+      const guarded = guardHook('hook:agent_end', undefined, mockHandler);
+      guarded({}, {});
+      expect(mockHandler).toHaveBeenCalledTimes(1);
+    });
+
     it('returns no-op for disabled surface without logger', () => {
       const mockHandler = vi.fn();
       const guarded = guardHook('hook:after_tool_call.trajectory', undefined, mockHandler);

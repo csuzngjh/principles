@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { runWorkbuddyWorkspaceWorkerCycle, readWorkbuddyWorkerLiveness } from '../src/worker/workspace-worker.js';
-import { HOST_TOOL_DECLARATION_VERSION, ensureGovernanceSchema, recordConversationIngestionConsent } from '@principles/host-runtime';
+import { HOST_TOOL_DECLARATION_VERSION, ensureGovernanceSchema, recordConversationIngestionConsent, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { createDiagnosticianTaskId, createRuntimeStateHandle, disposePainSignalBridgesForWorkspace } from '@principles/core/runtime';
 import { makeHome, makeGovernance, makeStateDb, makeTrajectory, cleanupTempDirs } from './helpers/workbench.js';
 
@@ -95,6 +95,51 @@ describe('WorkBuddy worker cycle — production ready path (empty queue, zero LL
     const declaration = JSON.parse(fs.readFileSync(declarationPath, 'utf8')) as { hostKind: string; version: number };
     expect(declaration.hostKind).toBe('workbuddy');
     expect(declaration.version).toBe(HOST_TOOL_DECLARATION_VERSION);
+  });
+
+  it('invokes the idle-turn auditor through the production worker cycle for an eligible WorkBuddy session', async () => {
+    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const consent = recordConversationIngestionConsent(governance, 'workbuddy', {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'idle-audit-worker-test',
+    });
+    expect(consent.ok).toBe(true);
+    const session = 'wb-idle-worker-session';
+    const db = new Database(path.join(governance, '.state', 'trajectory.db'));
+    try {
+      ensureGovernanceSchema(db);
+      const now = new Date(Date.now() - 20 * 60_000).toISOString();
+      db.prepare('INSERT INTO governance_rollouts (host_kind, rollout_identity, root_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('workbuddy', session, session, now, now);
+      const rolloutId = Number((db.prepare('SELECT id FROM governance_rollouts WHERE rollout_identity = ?').get(session) as { id: number }).id);
+      const insert = db.prepare(`INSERT INTO governance_observations (
+        rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
+        source_order, visible_text, source, completeness, retention_class, observed_at
+      ) VALUES (?, 'workbuddy', ?, ?, ?, 'user_turn', ?, ?, ?, 'workbuddy-hook', 'complete', 'operational', ?)`);
+      for (let i = 1; i <= 5; i += 1) {
+        insert.run(rolloutId, session, session, 'turn-' + i, 'wb|' + session + '|turn-' + i + '|user_turn', i, 'owner turn ' + i, now);
+      }
+    } finally {
+      db.close();
+    }
+    recordIdleAuditTurnCompleted({
+      workspaceDir: governance,
+      hostKind: 'workbuddy',
+      sessionId: session,
+      turnEndSource: 'hook_stop',
+      completedAt: new Date(Date.now() - 10 * 60_000),
+      hasActiveRun: false,
+    });
+    let auditedSession = '';
+    const result = await runWorkbuddyWorkspaceWorkerCycle({
+      workspaceDir: governance,
+      idleTurnAuditor: async (candidate) => {
+        auditedSession = candidate.sessionId;
+        return { detected: false };
+      },
+    });
+    expect(result.mode).toBe('ready');
+    expect(auditedSession).toBe(session);
+    expect(result.report?.idleAudit).toMatchObject({ ok: true, auditedSessions: 1, admittedInboxCandidates: 0 });
   });
 
   it('declaration persist failure degrades and SKIPS the downstream cycle', async () => {

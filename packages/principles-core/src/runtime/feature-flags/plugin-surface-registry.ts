@@ -54,6 +54,14 @@ export const PLUGIN_SURFACE_REGISTRY: readonly PluginSurfaceEntry[] = [
     description: 'LLM output analysis for pain signal extraction',
   },
   {
+    id: 'hook:agent_end',
+    kind: 'hook',
+    category: 'core',
+    enabledByDefault: true,
+    since: '2026-12-03',
+    description: 'Native agent turn completion fact for idle-turn audit timing',
+  },
+  {
     // PRI-1150 Path A shipped this registration without a registry entry, so
     // guardHook installed a no-op and the observation never ran (PRI-1152 B2).
     id: 'hook:llm_input_presence',

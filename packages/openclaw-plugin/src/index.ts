@@ -32,7 +32,8 @@ export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guar
 import { getCommandDescription } from './i18n/commands.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
-import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
+} from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from './hooks/pain.js';
@@ -809,6 +810,26 @@ const plugin = {
         }
       }),
       { timeoutMs: 10_000 },
+    );
+
+    // ── Hook: agent_end (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R5 / W6) ──
+    // Upstream native agent turn completion hook for idle-turn audit timing
+    // (never relies solely on llm_output, which fires per model attempt).
+    hookRegistrations.register(
+      'hook:agent_end',
+      'agent_end',
+      guardHook('hook:agent_end', api.logger, (_event: unknown, ctx: PluginHookAgentContext): void => {
+        const wsResult = resolveHookWorkspaceDir(ctx, api, 'agent_end');
+        if (!wsResult.ok || !ctx.sessionId) return;
+        recordIdleAuditTurnCompleted({
+          workspaceDir: wsResult.workspaceDir,
+          hostKind: 'openclaw',
+          sessionId: ctx.sessionId,
+          turnEndSource: 'agent_end',
+          hasActiveRun: false,
+        });
+      }),
+      { timeoutMs: 5_000 },
     );
 
     // ── Hook: llm_input presence observation (PRI-1150, PD-self Path A) ──

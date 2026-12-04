@@ -47,6 +47,8 @@ import {
   reconcileGovernanceContinuation,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
+  runIdleTurnAuditCycle,
+  createIdleTurnAuditorForWorkspace,
   createSignalClassifierForWorkspace,
   createConsentLedgerSourceMaterialAuthorization,
   resolveWorkspacePipelineHostDeps,
@@ -57,6 +59,8 @@ import {
   type ReconcileGovernanceContinuationResult,
   type SignalLlmClassifier,
   type Stage2CorrectionCycleReport,
+  type RunIdleTurnAuditCycleReport,
+  type IdleTurnAuditor,
 } from '@principles/host-runtime';
 import { catchUpCodexIngestion, type CodexCatchUpResult } from '../ingestion/catch-up.js';
 import type { TranscriptPort } from '../ingestion/transcript-decoder.js';
@@ -107,6 +111,7 @@ export interface CodexWorkerCycleStepReport {
    * the Diagnostician (bounded to ≤2 candidates / ≤60s aggregate).
    */
   readonly stage2?: Stage2CorrectionCycleReport;
+  readonly idleAudit?: RunIdleTurnAuditCycleReport;
 }
 
 export interface CodexWorkerCycleResult {
@@ -133,6 +138,8 @@ export interface CodexWorkerCycleOptions {
    */
   readonly stage2Classifier?: SignalLlmClassifier | null;
   readonly stage2AggregateBudgetMs?: number;
+  /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
+  readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
 
 // Lease/consumer owner label written by the Service-Host-spawned worker.
@@ -712,6 +719,25 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     onEvent: emitEvent,
   });
 
+  // R5: one bounded idle-turn audit per worker cycle, after every
+  // higher-priority diagnosis/internalization step. Auditor unavailability is
+  // observable but does not degrade the whole worker cycle.
+  const idleResolution = options.idleTurnAuditor === undefined
+    ? createIdleTurnAuditorForWorkspace(workspaceDir, {
+        log: (event, detail) => emitEvent(event, detail),
+      })
+    : null;
+  const idleAuditor = options.idleTurnAuditor !== undefined
+    ? options.idleTurnAuditor
+    : (idleResolution?.ok === true ? idleResolution.auditor : null);
+  if (idleResolution !== null && !idleResolution.ok) {
+    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ reason: idleResolution.reason, readiness: idleResolution.readiness }));
+  }
+  const idleAudit = await runIdleTurnAuditCycle({
+    workspaceDir,
+    auditor: idleAuditor,
+  });
+
   // Aggregated mode: degraded overrides all (review P1).  Any component
   // degrading — catch-up, reconciliation, diagnostician or downstream —
   // surfaces the workspace as degraded, with the highest-priority reason.
@@ -741,7 +767,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
     ...(degradedReason !== undefined ? { reason: degradedReason, nextAction: 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
-    report: { catchUp, reconcile, postProcessing, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2 },
+    report: { catchUp, reconcile, postProcessing, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
   };
 }
 
