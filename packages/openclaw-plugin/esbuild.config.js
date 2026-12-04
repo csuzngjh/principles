@@ -79,14 +79,12 @@ async function bundlePlugin() {
     writeFileSync('dist/index.js', "export * from './bundle.js';\n");
     console.log('Re-export shim created: dist/index.js -> dist/bundle.js');
 
-    // 2. Build core tools for CLI usage (bootstrap-rules, etc)
+    // 2. Build core tools for CLI usage
     // Skipped in production: these are maintainer-only CLI tools, not needed at
     // runtime (the esbuild bundle above already inlines all core logic).
-    // Dev builds still produce them for `npm run bootstrap-rules`.
     if (!isProduction) {
       await build({
         entryPoints: {
-          'core/bootstrap-rules': 'src/core/bootstrap-rules.ts',
           'core/principle-tree-ledger': 'src/core/principle-tree-ledger.ts',
           'core/principle-training-state': 'src/core/principle-training-state.ts',
           'core/principle-compiler/index': 'src/core/principle-compiler/index.ts',

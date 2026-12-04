@@ -76,7 +76,6 @@
     "test:coverage": "vitest run --coverage",
     "test:all": "vitest run",
     "lint": "eslint \"src/**/*.ts\"",
-    "bootstrap-rules": "node scripts/bootstrap-rules.mjs",
     "compile-principles": "node scripts/compile-principles.mjs"
   },
   "devDependencies": {

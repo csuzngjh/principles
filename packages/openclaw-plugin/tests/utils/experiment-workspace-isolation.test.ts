@@ -23,7 +23,6 @@ import {
 import { PathResolver } from '../../src/core/path-resolver.js';
 import { TrajectoryService } from '../../src/service/trajectory-service.js';
 import { CorrectionObserverService } from '../../src/service/correction-observer-service.js';
-import { PDTaskService } from '../../src/core/pd-task-service.js';
 import { handleBeforePromptBuild } from '../../src/hooks/prompt.js';
 import {
   assertExperimentPathInsideRoot,
@@ -299,9 +298,9 @@ describe('prompt hooks under PD_EXPERIMENT_ROOT', () => {
 });
 
 /**
- * P0-1 round 3: the three remaining host-registered services. The host calls
+ * P0-1 round 3: the remaining host-registered services. The host calls
  * `start(ctx)` with its own resolved workspace, so the hook/command resolvers
- * never see it. Each must refuse BEFORE opening SQLite, reconciling tasks or
+ * never see it. Each must refuse BEFORE opening SQLite or
  * arming a timer — the test asserts on the filesystem, not on log text alone.
  */
 describe('host-registered services under PD_EXPERIMENT_ROOT', () => {
@@ -313,16 +312,6 @@ describe('host-registered services under PD_EXPERIMENT_ROOT', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Experiment isolation refused'));
     expect(fs.existsSync(path.join(productionWorkspace, '.state'))).toBe(false);
     expect(fs.existsSync(path.join(productionWorkspace, '.pd'))).toBe(false);
-  });
-
-  it('PDTaskService refuses the production workspace before reconciling tasks', async () => {
-    process.env.PD_EXPERIMENT_ROOT = experimentRoot;
-
-    await PDTaskService.start!({ workspaceDir: productionWorkspace, logger: logger as any } as any);
-
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Experiment isolation refused'));
-    expect(fs.existsSync(path.join(productionWorkspace, '.pd'))).toBe(false);
-    expect(fs.existsSync(path.join(productionWorkspace, '.state'))).toBe(false);
   });
 
   it('CorrectionObserverService refuses the production workspace and arms no cycle', () => {

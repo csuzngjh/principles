@@ -57,7 +57,6 @@ import { handleSamplesCommand } from './commands/samples.js';
 import { CorrectionObserverService } from './service/correction-observer-service.js';
 import { persistOpenClawToolDeclaration } from './core/openclaw-tool-declaration.js';
 import { TrajectoryService } from './service/trajectory-service.js';
-import { PDTaskService } from './core/pd-task-service.js';
 import { ensureWorkspaceTemplates } from './core/init.js';
 import { SystemLogger } from './core/system-logger.js';
 import { PathResolver } from './core/path-resolver.js';
@@ -957,8 +956,6 @@ const plugin = {
       if (guardedCorrectionObserver) api.registerService(guardedCorrectionObserver);
       const guardedTrajectory = guardService('service:trajectory', TrajectoryService, api.logger);
       if (guardedTrajectory) api.registerService(guardedTrajectory);
-      const guardedPdTask = guardService('service:pd-task', PDTaskService, api.logger);
-      if (guardedPdTask) api.registerService(guardedPdTask);
     } catch (err) {
       api.logger.error(`[PD] Failed to register services: ${String(err)}`);
     }
