@@ -55,7 +55,6 @@ describe("切片1 R5 — 审批记录数不得称为行为证据", () => {
     expect(value).not.toContain("Evidence");
     expect((value ?? "").match(/\{\{count\}\}/g)).toHaveLength(1);
   });
-
 });
 
 // ── R6：操作名称（旧「编辑」→「替换待审版本」） ─────────────────────────────
@@ -135,7 +134,6 @@ describe("切片1 R7 — 去除重复展示", () => {
     expect(src).not.toContain("ag?.candidateDescription");
     expect(src).not.toContain('t("principles.blockBasisFallback")');
   });
-
 });
 
 // ── R4：检查码渐进披露 ──────────────────────────────────────────────────────
