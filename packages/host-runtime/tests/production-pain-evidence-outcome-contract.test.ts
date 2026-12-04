@@ -387,7 +387,7 @@ describe('CR-01 verified-outcome upgrade (recordVerifiedToolOutcomes)', () => {
     expect(results).toEqual([{ status: 'unavailable', reason: 'trajectory_db_not_found' }]);
   });
 
-  it('characterizes the current transaction-status accounting defect when a later verified insert aborts the batch', () => {
+  it('reports every input unavailable when a later verified insert aborts the batch', () => {
     const workspaceDir = workspaceWithCanonicalTrajectory();
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     db.exec(`CREATE TRIGGER fail_verified_insert BEFORE INSERT ON tool_calls
@@ -405,12 +405,11 @@ describe('CR-01 verified-outcome upgrade (recordVerifiedToolOutcomes)', () => {
       ],
     });
 
-    // Current defect characterization: SQLite rolls back the whole batch, but
-    // the first JS-side success status is not rolled back. This must not be
-    // read as proof that the first row is durable.
-    expect(results[0]).toEqual({ status: 'inserted', id: expect.any(Number) });
-    expect(results[1]?.status).toBe('unavailable');
-    expect(String(results[1]?.status === 'unavailable' ? results[1].reason : '')).toContain('trajectory_write_failed');
+    // SQLite rolls back the whole batch; the returned statuses must therefore
+    // not claim that the first input was durably inserted.
+    expect(results).toHaveLength(2);
+    expect(results.every((result) => result.status === 'unavailable')).toBe(true);
+    expect(results.every((result) => result.status === 'unavailable' && result.reason.includes('trajectory_write_failed'))).toBe(true);
     expect(readRow(workspaceDir, 'SELECT COUNT(*) AS n FROM tool_calls').n).toBe(0);
   });
 
