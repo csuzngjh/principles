@@ -328,6 +328,20 @@ function readJsonFile(label, file) {
   }
 }
 
+function readJsonFileWithDigest(label, file) {
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    structuralFailure(`${label}_unreadable`, `${label} file could not be read: ${file}`, { file, cause: String(error?.message ?? error) });
+  }
+  try {
+    return { parsed: JSON.parse(raw), sha256: createHash('sha256').update(raw, 'utf8').digest('hex') };
+  } catch (error) {
+    structuralFailure(`${label}_invalid_json`, `${label} file is not valid JSON: ${file}`, { file, cause: String(error?.message ?? error) });
+  }
+}
+
 function sha256FileOrFailure(label, file) {
   try {
     return sha256File(file);
@@ -3106,7 +3120,8 @@ function tableExists(db, table) {
 }
 
 function loadForwardInput(file, datasetSha256, fixtureMode) {
-  const raw = readJsonFile('forward_input', file);
+  const loaded = readJsonFileWithDigest('forward_input', file);
+  const raw = loaded.parsed;
   if (!isPlainObject(raw) || raw.schema !== FORWARD_INPUT_SCHEMA) {
     structuralFailure('forward_input_invalid', 'forward input must be a pd-lab-forward-input.v1 object', { file, schema: isPlainObject(raw) ? raw.schema : null });
   }
@@ -3142,7 +3157,7 @@ function loadForwardInput(file, datasetSha256, fixtureMode) {
   for (const id of raw.evidencePopulation.opportunityIds) {
     if (!nonEmptyString(id)) structuralFailure('forward_input_invalid', 'every evidencePopulation.opportunityIds entry must be a non-empty opportunity id', { file });
   }
-  return { file, sha256: sha256File(file), raw };
+  return { file, sha256: loaded.sha256, raw };
 }
 
 function forwardProblem(code, fieldOrRef, evidenceRefs, impact, nextAction) {
@@ -3227,7 +3242,9 @@ ${row.session_id}`, row]));
   const envMissing = opportunities.filter((row) => envByOpportunity.get(row.opportunity_id) === undefined);
   const envBadOrder = opportunities.filter((row) => {
     const env = envByOpportunity.get(row.opportunity_id);
-    return env !== undefined && nonEmptyString(row.gate_decision_at) && String(env.captured_at) > String(row.gate_decision_at);
+    const capturedAtMs = isoTimeValue(env?.captured_at);
+    const gateDecisionAtMs = isoTimeValue(row.gate_decision_at);
+    return env !== undefined && capturedAtMs !== null && gateDecisionAtMs !== null && capturedAtMs > gateDecisionAtMs;
   });
   const envNotPre = environmentRows.filter((row) => row.capture_kind !== 'before_tool_call');
   const digestPattern = /^sha256:[0-9a-f]{64}$/;
@@ -3516,7 +3533,10 @@ function main() {
   const expectations = options.expectations ? loadExpectations(options.expectations, dataset) : null;
   const authorizations = options.authorizations ? loadAuthorizations(options.authorizations, dataset) : null;
   const crossSessionReview = options['cross-session-review'] ? loadCrossSessionReview(options['cross-session-review'], dataset) : null;
-  const forwardInput = options['forward-input'] ? loadForwardInput(options['forward-input'], dataset.sha256, options.fixture === true) : null;
+  if (hasOwn(options, 'forward-input') && options['forward-input'].trim().length === 0) {
+    structuralFailure('forward_input_invalid', '--forward-input must name a non-empty file path when present', { file: options['forward-input'] });
+  }
+  const forwardInput = hasOwn(options, 'forward-input') ? loadForwardInput(options['forward-input'], dataset.sha256, options.fixture === true) : null;
 
   const snapshotDir = options.snapshot;
   const trajectoryDbPath = path.join(snapshotDir, 'trajectory.db');
@@ -4040,7 +4060,7 @@ function main() {
     && d6Grant !== null
     && redaction.redacted === false
     && invalidPlanReasons.length === 0
-    && (forwardValidation === null || forwardValidation.status !== 'BLOCKED');
+    && (forwardValidation === null || forwardValidation.status === 'PASS');
 
   const report = {
     schema: REPORT_SCHEMA,
