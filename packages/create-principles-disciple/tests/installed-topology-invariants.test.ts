@@ -23,6 +23,7 @@ import * as fs from 'fs';
 import * as childProcess from 'child_process';
 import { EventEmitter } from 'events';
 import { install } from '../src/installer.js';
+import { verifyReleaseManagerAuthorityImports } from '../src/installer/bundled-components.js';
 import { digestDirectory } from '../src/update/install-layout.js';
 import { getPdCliEntry, getInstallLayoutPaths, parseInstallManifest, resolveInstallLayout } from '@principles/install-layout';
 import { readActiveRecord } from '../src/update/transaction-journal.js';
@@ -70,6 +71,15 @@ vi.mock('../src/utils/env.js', async (importOriginal) => {
     restartOpenClawGateway: vi.fn(),
   };
 });
+// Preserve the real import probe (the fixture module parses as ESM) while
+// exposing its invocation order relative to the component npm-install calls.
+vi.mock('../src/installer/bundled-components.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/installer/bundled-components.js')>();
+  return {
+    ...actual,
+    verifyReleaseManagerAuthorityImports: vi.fn(actual.verifyReleaseManagerAuthorityImports),
+  };
+});
 
 const baseInstallOptions: InstallOptions = {
   language: 'en',
@@ -90,9 +100,13 @@ describe('PRI-920 settled-install topology invariants', () => {
   let workspaceDir: string;
   let realFs: typeof import('node:fs');
   let realPath: typeof import('node:path');
+  let layoutNpmInstalls: Array<{ cwd: string; authorityProbeCalls: number }>;
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    layoutNpmInstalls = [];
+    const actualBundledComponents = await vi.importActual<typeof import('../src/installer/bundled-components.js')>('../src/installer/bundled-components.js');
+    vi.mocked(verifyReleaseManagerAuthorityImports).mockImplementation(actualBundledComponents.verifyReleaseManagerAuthorityImports);
     savedEnv = {
       HOME: process.env.HOME,
       USERPROFILE: process.env.USERPROFILE,
@@ -188,8 +202,14 @@ describe('PRI-920 settled-install topology invariants', () => {
       });
       return { on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn() };
     });
-    vi.mocked(childProcess.execFileSync).mockImplementation(((_file: string, argv?: readonly string[]) => {
+    vi.mocked(childProcess.execFileSync).mockImplementation(((_file: string, argv?: readonly string[], options?: { cwd?: string }) => {
       if (Array.isArray(argv) && argv.includes('prefix')) return npmPrefixForProbe;
+      if (Array.isArray(argv) && argv.includes('install') && options?.cwd === realPath.join(sandboxRoot, '.pd', 'runtime', 'install-layout')) {
+        layoutNpmInstalls.push({
+          cwd: options.cwd,
+          authorityProbeCalls: vi.mocked(verifyReleaseManagerAuthorityImports).mock.calls.length,
+        });
+      }
       return '';
     }) as typeof childProcess.execFileSync);
 
@@ -304,6 +324,23 @@ describe('PRI-920 settled-install topology invariants', () => {
     expectSettledTopology();
   // Each case runs a real install(); the 6s console warmup in verifyConsole
   // exceeds vitest's 5s default.
+  }, 90_000);
+
+  it('prepares canonical install-layout dependencies before the ReleaseManager authority import probe', async () => {
+    // This case observes ORDER, not module loading. Avoid Vite's handling of
+    // the sandbox's file:// import while leaving the real probe active in
+    // every other topology case.
+    vi.mocked(verifyReleaseManagerAuthorityImports).mockResolvedValueOnce();
+    const layout = await settleInstalledRuntime();
+
+    expect(layoutNpmInstalls).toHaveLength(1);
+    expect(layoutNpmInstalls[0]).toMatchObject({
+      cwd: layout.installLayoutDir,
+      // Vitest records the mock call before invoking the real probe; zero
+      // proves this npm install happened BEFORE that import attempt.
+      authorityProbeCalls: 0,
+    });
+    expect(vi.mocked(verifyReleaseManagerAuthorityImports)).toHaveBeenCalledTimes(1);
   }, 90_000);
 
   it('PRI-1145: re-install over an existing host-runtime junction keeps the canonical core and re-links instead of copying', async () => {

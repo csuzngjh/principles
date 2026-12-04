@@ -367,3 +367,13 @@ export async function prepareComponentDependencies(cwd: string, componentName: s
   await runNpmInstall(cwd, componentName);
   verifyNativeModules(cwd, componentName);
 }
+
+/**
+ * The canonical install-layout is loaded through the release-manager's
+ * @principles/install-layout sibling link. Resolve ITS declared dependencies
+ * from its own real path; release-manager's node_modules is not on that
+ * resolution path after the link replaces its materialized copy.
+ */
+export async function installLayoutDependencies(): Promise<void> {
+  await prepareComponentDependencies(getInstalledLayoutPackageDir(), 'Install layout');
+}
