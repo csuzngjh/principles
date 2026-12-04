@@ -184,7 +184,6 @@ export interface OwnerDecisionReviewSnapshot {
     readonly expectedEvidenceDigest: string;
   };
   readonly reasonCode: string;
-  readonly legacy: boolean;
   readonly createdAt: string;
 }
 
@@ -419,7 +418,8 @@ export async function buildOwnerDecisionReview(
   const facts = await collectOwnerDecisionFacts(store, taskId);
   if (!facts) return null;
   const capability = deriveOwnerDecisionCapability(facts);
-  if (!capability.eligible || !capability.reviewKey || !facts.decisionArtifact) return null;
+  const context = facts.task.humanReviewContext;
+  if (!capability.eligible || !capability.reviewKey || !facts.decisionArtifact || !context) return null;
 
   const listed = await store.listArtifactsBySourceTask(taskId).catch(() => []);
   const decision = listed.find((entry) => entry.artifactId === facts.decisionArtifact?.artifactId)
@@ -446,8 +446,6 @@ export async function buildOwnerDecisionReview(
   const checkStatus = deterministicStatus(decisionContent);
   const deterministicChecks = [{ check: 'adversarial_hard_gate', status: checkStatus }] as const;
   const evaluation = readRecord(decisionContent, 'evaluation');
-  const sourceRunId = facts.task.humanReviewContext?.sourceRunId
-    ?? facts.task.completionIntent?.sourceRunId ?? '';
 
   let brief: OwnerDecisionBrief;
   let completeness: ReviewEvidenceCompleteness;
@@ -654,13 +652,12 @@ export async function buildOwnerDecisionReview(
     },
     staleBinding: {
       expectedRevisionEpoch: facts.task.revisionCount ?? 0,
-      expectedSourceRunId: sourceRunId,
+      expectedSourceRunId: context.sourceRunId,
       expectedSourceArtifactId: decision.artifactId,
       expectedSourceArtifactHash: facts.decisionArtifact.contentHash,
       expectedEvidenceDigest: digest,
     },
     reasonCode: capability.reasonCode,
-    legacy: capability.legacy,
     createdAt: facts.task.updatedAt,
   };
 }

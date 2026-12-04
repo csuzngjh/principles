@@ -577,7 +577,6 @@ describe('Owner Decision Review formation evidence (PRI-858)', () => {
     expect(withEvidence?.evidence.completeness).toBe(without?.evidence.completeness);
     expect(withEvidence?.evidence.deterministicChecks).toEqual(without?.evidence.deterministicChecks);
     expect(withEvidence?.reasonCode).toBe(without?.reasonCode);
-    expect(withEvidence?.legacy).toBe(without?.legacy);
     expect(withEvidence?.staleBinding.expectedRevisionEpoch).toBe(without?.staleBinding.expectedRevisionEpoch);
     expect(evaluatorBrief(without).formationEvidence).toBeUndefined();
   });

@@ -1465,8 +1465,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
 // guess.
 
 describe('I2: ScribeRunner ledger identity chain stamping', () => {
-  // Task id spelling carries a UUID-shaped candidate so BOTH resolution paths
-  // (authoritative seed and task-id fallback) can be exercised independently.
+  // A plausible task spelling must not substitute for the authoritative seed.
   const DREAMER_TASK_ID = 'dreamer-c3330000-0000-4000-8000-000000003333-code_tool_hook';
   const UUID_CANDIDATE = 'c3330000-0000-4000-8000-000000003333';
   const SEED_CANDIDATE = 'seed-candidate-pri492'; // non-UUID: proves the seed path is shape-free
@@ -1489,7 +1488,7 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
   }
 
   async function runStampingScribe(params: {
-    seedCandidateId?: string | null; // null → dreamer task has no top-level candidateId (fallback path)
+    seedCandidateId?: string | null; // null → no authoritative candidate binding
     candidateMatches: number;
     withDreamerArtifact?: boolean;
     withDreamerLineage?: boolean; // false → philosopher artifact carries no sourceDreamerArtifactId
@@ -1634,11 +1633,15 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
     expect(stampedArtifact?.sourcePrincipleId).toBe(LEDGER_PID);
   });
 
-  it('stamps via the dreamer task-id spelling fallback when the seed carries no candidateId', async () => {
-    const { result, stampedArtifact } = await runStampingScribe({ seedCandidateId: null, candidateMatches: 1 });
+  it('leaves the artifact unstamped when the seed has no candidateId even if its ID spelling matches a ledger principle', async () => {
+    const { result, stampedArtifact, emitTelemetry } = await runStampingScribe({
+      seedCandidateId: null, candidateMatches: 1,
+    });
 
     expect(result.status).toBe('succeeded');
-    expect(stampedArtifact?.sourcePrincipleId).toBe(LEDGER_PID);
+    expect(stampedArtifact).not.toBeNull();
+    expect(stampedArtifact?.sourcePrincipleId).toBeUndefined();
+    expect(stampEvents(emitTelemetry, 'identity_stamp_skipped')).toHaveLength(1);
   });
 
   // P1-2 (PR #2865 remediation): a missing dreamer upstream no longer

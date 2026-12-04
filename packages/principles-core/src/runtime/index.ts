@@ -1552,8 +1552,6 @@ export type { OwnerRetryOutcome } from './internalization/owner-retry.js';
 export {
   HUMAN_REVIEW_REASON,
   DECISION_CAPABLE_HUMAN_REVIEW_REASONS,
-  LEGACY_EVALUATOR_BUDGET_EXHAUSTED,
-  LEGACY_ROLLOUT_BUDGET_EXHAUSTED,
   buildOwnerReviewKey,
   collectOwnerDecisionFacts,
   computeArtifactContentHash,

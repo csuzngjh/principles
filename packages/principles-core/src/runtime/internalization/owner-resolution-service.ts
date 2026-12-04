@@ -370,8 +370,7 @@ export async function applyOwnerResolution(
   //    idempotent 重放放行到 CAS 段处理。
   if (!existingForEpoch || existingForEpoch.reviewKey !== request.reviewKey) {
     const artifact = facts.decisionArtifact;
-    const freshRunId = facts.task.humanReviewContext?.sourceRunId
-      ?? facts.task.completionIntent?.sourceRunId ?? '';
+    const freshRunId = facts.task.humanReviewContext?.sourceRunId;
     const stale = capability.reviewKey !== request.reviewKey
       || (facts.task.revisionCount ?? 0) !== request.expectedRevisionEpoch
       || freshRunId !== request.expectedSourceRunId
@@ -416,6 +415,19 @@ export async function applyOwnerResolution(
 
     if (piTask.status !== 'needs_human_review') {
       return { status: 'not_decision_capable', blockers: [`task_status_${piTask.status}`] };
+    }
+
+    // A refreshed task row can lose its review authority between the initial
+    // read and the CAS. Do not mint a new resolution from the older context,
+    // including for callers that did not supply a bound evidence digest.
+    const writeContext = piTask.humanReviewContext;
+    const readContext = facts.task.humanReviewContext;
+    if (!writeContext || !readContext
+      || writeContext.sourceRunId !== readContext.sourceRunId
+      || writeContext.sourceArtifactId !== readContext.sourceArtifactId
+      || writeContext.revisionEpoch !== readContext.revisionEpoch
+      || writeContext.reasonCode !== readContext.reasonCode) {
+      return { status: 'stale_owner_decision' };
     }
 
     // Artifacts are persisted independently from task diagnosticJson. Rebuild the

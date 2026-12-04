@@ -162,8 +162,7 @@ export function artificerRepairTaskId(sourceEvaluatorTaskId: string, repairItera
 /**
  * 人工裁决上下文 (PRI-629): 任务进入 needs_human_review 时与 status 同一次
  * task-row mutation 原子落库的"为什么找人"事实。classification (owner_decision
- * vs recovery) 由此派生;缺失 = legacy 任务,由 collectOwnerDecisionFacts 按
- * durable facts 推断,模糊 → recovery (fail closed)。
+ * vs recovery) 由此派生。缺失时不推断裁决权限，保留 recovery (fail closed)。
  */
 export interface HumanReviewContext {
   /** 结构化原因码 (见 owner-review.ts 的 HUMAN_REVIEW_REASON;解析接受任意非空串以保持前向兼容) */

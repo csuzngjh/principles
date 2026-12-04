@@ -37,7 +37,6 @@ function decision(overrides: Partial<OwnerDecisionItemData> = {}): OwnerDecision
     title: '共享配置改动前，先写影响说明',
     summary: '这条原则已经完成验证，等你决定是否采用。',
     reasonCode: 'rollout_review_pending',
-    legacy: false,
     allowedActions: ['accept_current', 'reject_current'],
     expectedRevisionEpoch: 0,
     expectedSourceRunId: '',

@@ -2064,7 +2064,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const { runId, reasonCode, sourceArtifactId } = review;
     try {
       // PRI-629: status + humanReviewContext 同一次 task-row mutation 原子落库
-      // (SPEC §4 — context 缺失的 NHR 是 legacy,只能靠推断)。
+      // (SPEC §4 — context 缺失的 NHR 只允许 recovery)。
       const raw = await this.stateManager.getTask(taskId);
       if (!raw) throw new Error(`task ${taskId} not found`);
       const piTask = hydratePITaskRecord(raw);

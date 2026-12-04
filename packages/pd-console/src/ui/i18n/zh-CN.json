@@ -932,7 +932,6 @@
         "kindRollout": "Rollout 评审",
         "kindApproval": "部署审批",
         "kindRulecode": "RuleCode 决策",
-        "legacyBadge": "历史数据推断",
         "machineRecommendationLabel": "机器建议",
         "principleLabel": "原则",
         "implementationLabel": "实现",

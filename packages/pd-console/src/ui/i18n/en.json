@@ -932,7 +932,6 @@
         "kindRollout": "Rollout review",
         "kindApproval": "Deployment approval",
         "kindRulecode": "RuleCode decision",
-        "legacyBadge": "Inferred from history",
         "machineRecommendationLabel": "Machine recommendation",
         "principleLabel": "Principle",
         "implementationLabel": "Implementation",

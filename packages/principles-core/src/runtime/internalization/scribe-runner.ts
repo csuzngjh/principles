@@ -50,7 +50,6 @@ import { reconcileLineageEcho } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import {
   candidateIdFromDreamerSeed,
-  candidateIdFromDreamerTaskId,
 } from '../activation/ledger-identity.js';
 import type {
   PeerRunnerOptions,
@@ -375,10 +374,17 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     return super.run(taskId);
   }
 
+  /** Stamp/bind only from the persisted Dreamer seed, not from its ID spelling. */
+  private async resolveSeedCandidateId(context: ScribeContext): Promise<string | null> {
+    if (!context.sourceDreamerArtifactId) return null;
+    const dreamer = await this.artifactStore.getArtifactById(context.sourceDreamerArtifactId);
+    if (!dreamer?.sourceTaskId) return null;
+    const task = await this.stateManager.getTask(dreamer.sourceTaskId);
+    return task?.taskKind === 'dreamer' ? candidateIdFromDreamerSeed(task.diagnosticJson) : null;
+  }
+
   private async resolveCurrentIdentity(context: ScribeContext): Promise<CandidatePrincipleIdentityResolution> {
-    const dreamer = context.sourceDreamerArtifactId ? await this.artifactStore.getArtifactById(context.sourceDreamerArtifactId) : null;
-    const task = dreamer?.sourceTaskId ? await this.stateManager.getTask(dreamer.sourceTaskId) : null;
-    const candidateId = candidateIdFromDreamerSeed(task?.diagnosticJson) ?? candidateIdFromDreamerTaskId(dreamer?.sourceTaskId);
+    const candidateId = await this.resolveSeedCandidateId(context);
     if (!candidateId || !this.ledgerIdentity?.resolveForCandidate) return { status: 'unresolved', reason: 'candidate_missing', nextAction: 'Inspect the persisted dreamer lineage.' };
     return this.ledgerIdentity.resolveForCandidate(candidateId);
   }
@@ -1253,9 +1259,8 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
    * I2 — resolve the ledger principle id for chain stamping.
    *
    * Chain: scribe context's dreamer artifact id → dreamer artifact record →
-   * its source task's diagnostic_json (authoritative candidateId, written by
-   * intake-to-internalization-bridge) with the task-id spelling
-   * (`dreamer-<candidateId>-<channel>`) as fallback → ledger principles
+   * its source task's persisted diagnostic_json (authoritative candidateId,
+   * written by intake-to-internalization-bridge) → ledger principles
    * derived from that candidate. Exactly one match is required — 0 or >1
    * stays unresolved (never guessed).
    */
@@ -1269,24 +1274,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     // reports ledger_unavailable instead of the generic chain reason.
     if (!ledger.isAvailable()) return null;
 
-    const dreamerArtifactId = context.sourceDreamerArtifactId;
-    if (!dreamerArtifactId) return null;
-
-    const dreamerArtifact = await this.artifactStore.getArtifactById(dreamerArtifactId);
-    if (!dreamerArtifact) return null;
-
-    let candidateId: string | null = null;
-    if (dreamerArtifact.sourceTaskId) {
-      try {
-        const dreamerTask = await this.stateManager.getTask(dreamerArtifact.sourceTaskId);
-        if (dreamerTask) {
-          candidateId = candidateIdFromDreamerSeed(dreamerTask.diagnosticJson);
-        }
-      } catch {
-        // Seed read failed — the task-id spelling fallback below still applies.
-      }
-      candidateId ??= candidateIdFromDreamerTaskId(dreamerArtifact.sourceTaskId);
-    }
+    const candidateId = await this.resolveSeedCandidateId(context);
     if (!candidateId) return null;
 
     const matches = ledger.listForCandidate(candidateId);

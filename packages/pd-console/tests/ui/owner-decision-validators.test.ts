@@ -73,7 +73,6 @@ function validDecisionItem(overrides: Record<string, unknown> = {}): Record<stri
     title: '规则归属待决定',
     summary: '规则在 shadow 窗口内稳定。',
     reasonCode: 'shadow_ready',
-    legacy: false,
     allowedActions: ['promote'],
     expectedRevisionEpoch: 2,
     expectedSourceRunId: 'run-1',
