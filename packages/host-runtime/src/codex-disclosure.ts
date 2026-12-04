@@ -2,7 +2,7 @@
  * Codex conversation-ingestion consent disclosure — G2A frozen text (Slice D),
  * amended by the Owner decision recorded as "Amendment 2 — disclosure v2"
  * (2026-11-12) in:
- *   docs/archive/superpowers/specs/2026-08-28-codex-governance-closure-g0-g2a-decision.md
+ *   packages/host-runtime/tests/fixtures/codex-governance-closure-g0-g2a-decision.md
  *   § "Frozen consent disclosure text (setup will show this verbatim)"
  *
  * That document is the language SSoT. The frozen text "must not be weakened
