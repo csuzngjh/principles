@@ -92,13 +92,6 @@ vi.mock('../../src/core/adaptive-config-identity.js', { spy: true });
  * reducer-reported principles are NOT injected (Runtime activations are the
  * single injection authority).
  */
-const { legacyTestState } = vi.hoisted(() => ({
-  legacyTestState: {
-    active: [] as Array<{ id: string; text: string; priority?: 'P0' | 'P1' | 'P2'; createdAt: string }>,
-    probation: [] as Array<{ id: string; text: string; priority?: 'P0' | 'P1' | 'P2'; createdAt: string }>,
-  },
-}));
-
 vi.mock('../../src/core/workspace-context.js', async () => {
   const { EventLogService } = await import('../../src/core/event-log.js');
   const mockEventLog = EventLogService.get('/mock');
@@ -111,10 +104,6 @@ vi.mock('../../src/core/workspace-context.js', async () => {
         trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn().mockReturnValue(1) },
         config: { get: vi.fn() },
         eventLog: mockEventLog,
-        evolutionReducer: {
-          getActivePrinciples: vi.fn(() => legacyTestState.active),
-          getProbationPrinciples: vi.fn(() => legacyTestState.probation),
-        },
       })),
       fromHookContextExplicit: vi.fn().mockImplementation(() => ({
         workspaceDir: tempWorkspaceDir,
@@ -123,10 +112,6 @@ vi.mock('../../src/core/workspace-context.js', async () => {
         trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn().mockReturnValue(1) },
         config: { get: vi.fn() },
         eventLog: mockEventLog,
-        evolutionReducer: {
-          getActivePrinciples: vi.fn(() => legacyTestState.active),
-          getProbationPrinciples: vi.fn(() => legacyTestState.probation),
-        },
       })),
     },
   };
@@ -1686,19 +1671,10 @@ describe('Runtime V2 prompt activation injection', () => {
     insertValidatedPrincipleArtifact({ artifactId, principleId });
     await insertPromptActivation({ artifactId, principleId });
 
-    const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
-    const mockWctx = (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mock.results[0]?.value;
-    const promoteSpy = vi.fn();
-
-    if (mockWctx?.evolutionReducer) {
-      mockWctx.evolutionReducer.promote = promoteSpy;
-    }
-
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const result = await handleBeforePromptBuild(makeMinimalEvent(),  makeCtx(), await buildSharedPrompt( makeCtx()));
 
     expect(result?.prependSystemContext).toContain(TEST_PRINCIPLE_TEXT);
-    expect(promoteSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -2026,42 +2002,35 @@ describe('Runtime V2 prompt activation observability events', () => {
     expect(payload.nextAction).toContain('activations table');
   });
 
-  it('legacy reducer principles never suppress or duplicate the v2 injection', async () => {
+  it('historical stream entries never suppress or duplicate the v2 injection', async () => {
     const artifactId = 'art-v2-obs-dup-001';
     const principleId = 'princ-v2-obs-dup-001';
     insertValidatedPrincipleArtifact({ artifactId, principleId });
     await insertPromptActivation({ artifactId, principleId });
-    legacyTestState.active.push({
-      id: principleId,
-      text: 'legacy duplicate of the same principle',
-      priority: 'P1',
-      createdAt: new Date().toISOString(),
-    });
+    const stream = path.join(tempWorkspaceDir, 'memory', 'evolution.jsonl');
+    fs.mkdirSync(path.dirname(stream), { recursive: true });
+    fs.writeFileSync(stream, JSON.stringify({
+      ts: new Date().toISOString(), type: 'candidate_created',
+      data: { principleId, trigger: 'historical', action: 'legacy duplicate of the same principle' },
+    }) + '\n');
+    const { EventLogService } = await import('../../src/core/event-log.js');
+    const mockEventLog = (EventLogService.get as ReturnType<typeof vi.fn>)();
+    const spy = mockEventLog.recordRuntimeActivationsInjected as ReturnType<typeof vi.fn>;
+    spy.mockClear();
 
-    try {
-      const { EventLogService } = await import('../../src/core/event-log.js');
-      const mockEventLog = (EventLogService.get as ReturnType<typeof vi.fn>)();
-      const spy = mockEventLog.recordRuntimeActivationsInjected as ReturnType<typeof vi.fn>;
-      spy.mockClear();
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const result = await handleBeforePromptBuild(makeMinimalEvent(),  makeCtx(), await buildSharedPrompt( makeCtx()));
 
-      const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
-      const result = await handleBeforePromptBuild(makeMinimalEvent(),  makeCtx(), await buildSharedPrompt( makeCtx()));
-
-      expect(spy).toHaveBeenCalled();
-      const payload = spy.mock.calls[0][0];
-      // The v2 activation is injected exactly once; the reducer's legacy copy is
-      // not rendered anywhere, so no cross-block duplication exists.
-      expect(payload.principleIds).toEqual([principleId]);
-      expect(payload.injectedCount).toBe(1);
-      expect(payload.skipReason).toBeUndefined();
-      expect(payload.crossBlockDuplicateIds).toBeUndefined();
-      expect(payload.legacySelectedCount).toBeUndefined();
-      expect(result?.prependSystemContext).toContain(TEST_PRINCIPLE_TEXT);
-      expect(result?.appendSystemContext ?? '').not.toContain('legacy duplicate of the same principle');
-    } finally {
-      legacyTestState.active.length = 0;
-      legacyTestState.probation.length = 0;
-    }
+    expect(spy).toHaveBeenCalled();
+    const payload = spy.mock.calls[0][0];
+    // The v2 activation is injected exactly once; the old stream is not an injection source.
+    expect(payload.principleIds).toEqual([principleId]);
+    expect(payload.injectedCount).toBe(1);
+    expect(payload.skipReason).toBeUndefined();
+    expect(payload.crossBlockDuplicateIds).toBeUndefined();
+    expect(payload.legacySelectedCount).toBeUndefined();
+    expect(result?.prependSystemContext).toContain(TEST_PRINCIPLE_TEXT);
+    expect(result?.appendSystemContext ?? '').not.toContain('legacy duplicate of the same principle');
   });
 
   it('confirm-first marker appears in principleIds evidence', async () => {

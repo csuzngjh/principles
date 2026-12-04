@@ -90,7 +90,6 @@ function validDistFingerprint() {
   return {
     'signal-collector-host.js': `sha256:${'a'.repeat(64)}`,
     'trajectory.js': `sha256:${'b'.repeat(64)}`,
-    'evolution-reducer.js': `sha256:${'c'.repeat(64)}`,
     'signal-keyword-store.js': `sha256:${'d'.repeat(64)}`,
   };
 }

@@ -59,11 +59,6 @@ export async function emitPainDetectedEvent(
   event: EvolutionLoopEvent,
   options?: { recordObservability?: boolean },
 ): Promise<void> {
-  try {
-    wctx.evolutionReducer.emitSync(event);
-  } catch (e) {
-    SystemLogger.log(wctx.workspaceDir, 'EVOLUTION_EMIT_WARN', `Failed to emit evolution event: ${String(e)}`);
-  }
   // M8: Bridge pain_detected → diagnostician pipeline
   if (event.type === 'pain_detected') {
     const painData = event.data as PainDetectedData;

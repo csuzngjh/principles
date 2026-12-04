@@ -75,8 +75,7 @@
     "test:host-runtime-parity": "vitest run --config vitest.parity.config.ts tests/bdd/openclaw-shared-host-runtime-parity.steps.test.ts tests/package/published-host-runtime-bundle.test.ts",
     "test:coverage": "vitest run --coverage",
     "test:all": "vitest run",
-    "lint": "eslint \"src/**/*.ts\"",
-    "compile-principles": "node scripts/compile-principles.mjs"
+    "lint": "eslint \"src/**/*.ts\""
   },
   "devDependencies": {
     "@principles/core": "^10.0.0",

@@ -21,7 +21,12 @@ vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-123'),
 }));
 
-const mockEmitSync = vi.fn();
+const { mockRecordPain } = vi.hoisted(() => ({
+  mockRecordPain: vi.fn(async () => ({ status: 'skipped' })),
+}));
+vi.mock('../../src/core/pain-service.js', () => ({
+  createPluginPainToPrincipleService: vi.fn(() => ({ recordPain: mockRecordPain })),
+}));
 const mockUpdatePrincipleValueMetrics = vi.fn();
 
 // PRI-360 S1: classifyToolFailureSource tests migrated to resolveSourceKind + buildToolFailureObservation
@@ -134,10 +139,6 @@ describe('Post-Write Checks & Pain Hook', () => {
     principleTreeLedger: {
       updatePrincipleValueMetrics: mockUpdatePrincipleValueMetrics,
     },
-    evolutionReducer: {
-      emitSync: mockEmitSync,
-      getPrincipleById: vi.fn().mockImplementation((id: string) => id === 'p-match' ? ({ contextTags: ['write'], trigger: 'write' }) : ({ contextTags: ['bash'], trigger: 'bash' })),
-    },
     resolve: vi.fn().mockImplementation((key) => {
         if (key === 'PROFILE') return path.join(workspaceDir, '.principles', 'PROFILE.json');
         return '';
@@ -146,7 +147,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEmitSync.mockReset();
+    mockRecordPain.mockClear();
     mockUpdatePrincipleValueMetrics.mockReset();
     vi.spyOn(WorkspaceContext, 'fromHookContextExplicit').mockReturnValue(mockWctx as any);
     vi.spyOn(EventLogService, 'get').mockReturnValue(mockEventLog as any);
@@ -168,7 +169,7 @@ describe('Post-Write Checks & Pain Hook', () => {
     // Should still create context
     expect(WorkspaceContext.fromHookContextExplicit).toHaveBeenCalled();
     expect(fs.writeFileSync).not.toHaveBeenCalled();
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
   });
 
   it('skips processing when no valid workspace can be resolved', () => {
@@ -187,7 +188,7 @@ describe('Post-Write Checks & Pain Hook', () => {
     handleAfterToolCall(mockEvent as any, mockCtx as any, mockApi as any);
 
     expect(WorkspaceContext.fromHookContextExplicit).not.toHaveBeenCalled();
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
   });
 
   it('records ordinary write failures as friction only without Runtime V2 diagnosis', () => {
@@ -206,7 +207,7 @@ describe('Post-Write Checks & Pain Hook', () => {
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
     expect(fs.writeFileSync).not.toHaveBeenCalled();
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockEventLog.recordPainSignal).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordPainEvent).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
@@ -235,7 +236,7 @@ describe('Post-Write Checks & Pain Hook', () => {
       handleAfterToolCall(mockEvent as any, mockCtx as any);
     }
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockEventLog.recordPainSignal).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordPainEvent).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
@@ -246,7 +247,7 @@ describe('Post-Write Checks & Pain Hook', () => {
   });
 
 
-  it('should emit evolution pain event for manual pain command', () => {
+  it('passes the Owner manual Pain to the diagnostic service with trajectory identity', () => {
     const mockCtx = { workspaceDir, sessionId: 's2', api: { logger: {} } };
     const mockEvent = {
       toolName: 'pain',
@@ -257,12 +258,11 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'pain_detected',
-      data: expect.objectContaining({
-        painType: 'user_frustration',
-        source: 'pain',
-      }),
+    const row = mockWctx.trajectory.recordPainEvent.mock.calls[0]?.[0];
+    expect(row).toMatchObject({ canonicalPainId: expect.any(String), sessionId: 's2', text: 'Need help' });
+    expect(mockRecordPain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      painId: row.canonicalPainId, painType: 'user_frustration', source: 'pain', sessionId: 's2',
+      correctionEvidence: expect.objectContaining({ text: 'Need help' }), recordObservability: false,
     }));
   });
 
@@ -281,19 +281,6 @@ describe('Post-Write Checks & Pain Hook', () => {
     vi.mocked(fs.existsSync).mockImplementation((filePath: fs.PathLike) => {
       const normalizedPath = String(filePath).replace(/\\/g, '/');
       return normalizedPath.includes('.principles/PROFILE.json');
-    });
-
-    mockWctx.evolutionReducer.getActivePrinciples = vi.fn().mockReturnValue([
-      {
-        id: 'p-match',
-        trigger: 'delete src main',
-        valueMetrics: undefined,
-      },
-    ]);
-    mockWctx.evolutionReducer.getPrincipleById = vi.fn().mockReturnValue({
-      id: 'p-match',
-      trigger: 'delete src main',
-      contextTags: ['write'],
     });
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
@@ -352,7 +339,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-exec-success',
       toolName: 'bash',
@@ -375,7 +362,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-no-exitcode',
       toolName: 'bash',
@@ -398,7 +385,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-partial-success',
       toolName: 'bash',
@@ -421,7 +408,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-string-exitcode',
       toolName: 'bash',
@@ -444,7 +431,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    expect(mockRecordPain).not.toHaveBeenCalled();
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-non-numeric-details',
       toolName: 'bash',
@@ -492,8 +479,8 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    // Core assertion: pain_detected event is NOT emitted — gate was not reached
-    expect(mockEmitSync).not.toHaveBeenCalled();
+    // Core assertion: ordinary technical failure never reaches the diagnostic service
+    expect(mockRecordPain).not.toHaveBeenCalled();
     // Core assertion: recordPainSignal is NOT called — triage prevented gate evaluation
     expect(mockEventLog.recordPainSignal).not.toHaveBeenCalled();
     // Core assertion: trajectory pain event is NOT recorded — cooldown not polluted
@@ -521,10 +508,7 @@ describe('Post-Write Checks & Pain Hook', () => {
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
-    // Core assertion: pain_detected event IS emitted — gate WAS reached
-    expect(mockEmitSync).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'pain_detected',
-    }));
+    expect(mockRecordPain).toHaveBeenCalledOnce();
     // Core assertion: recordPainSignal IS called
     expect(mockEventLog.recordPainSignal).toHaveBeenCalledWith(
       's-triage-admit',

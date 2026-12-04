@@ -220,6 +220,16 @@ describe('CANARY_TURN_TEXT through the real OpenClaw plugin entry (ordinary sess
       },
     });
 
+    // Core owns this observation: the retired reducer used to write a
+    // second record up front, before the shared ingestion decision.
+    const observations = fs.readFileSync(path.join(workspaceDir, 'memory', 'evolution.jsonl'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line) as { type: string; data?: { painId?: string } });
+    expect(observations.filter(({ type }) => type === 'pain_detected')).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ painId: 'pain-openclaw-turn-text-canary' }),
+      }),
+    ]);
+
     // the Owner turn of the ordinary session is IN the conversation window of
     // the Stage A request body — read through the plugin's own reader
     const texts = stageAConversationTexts();

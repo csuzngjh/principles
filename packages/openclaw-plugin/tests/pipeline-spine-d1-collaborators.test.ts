@@ -99,7 +99,6 @@ describe('Layer C — plugin hook entry wires authorization + trajectory reader'
     const wctx = {
       workspaceDir,
       stateDir: path.join(workspaceDir, '.state'),
-      evolutionReducer: { emitSync: vi.fn() },
       trajectory: {
         listUserTurnsForSession: listUserTurns,
         listAssistantTurns: listAssistantTurns,

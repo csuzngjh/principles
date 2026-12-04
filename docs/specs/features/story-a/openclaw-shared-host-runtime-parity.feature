@@ -12,10 +12,10 @@ Feature: OpenClaw shared host runtime preserves MVP behavior
     When OpenClaw builds the next prompt
     Then the returned system context contains that activated principle
 
-  Scenario: A legacy-budget overlap remains available through Runtime V2
-    Given an overlapping prompt principle is omitted by the legacy prompt budget
+  Scenario: Historical evidence cannot replace or duplicate an active principle
+    Given an activated principle overlaps a historical stream entry
     When OpenClaw builds the next prompt
-    Then the Runtime V2 directive contains that budget-omitted overlap exactly once
+    Then Runtime V2 injects only the approved text for that principle
 
   Scenario: A live RuleHost rule denies a protected write
     Given an approved live RuleHost rule is active

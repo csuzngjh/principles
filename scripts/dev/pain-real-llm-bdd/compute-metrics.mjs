@@ -93,7 +93,6 @@ const openclawSummary = readJsonOptional(path.join(runDir, 'openclaw-host.summar
 const REQUIRED_OPENCLAW_DIST_FILES = [
   'signal-collector-host.js',
   'trajectory.js',
-  'evolution-reducer.js',
   'signal-keyword-store.js',
 ];
 const openclawDistFingerprint = openclawSummary?.dist_fingerprint ?? null;

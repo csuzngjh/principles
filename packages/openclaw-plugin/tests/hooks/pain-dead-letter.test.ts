@@ -103,7 +103,6 @@ function makePainEvent(overrides: Partial<EvolutionLoopEvent['data']> = {}): Evo
 interface StubWctx {
   workspaceDir: string;
   stateDir: string;
-  evolutionReducer: { emitSync: ReturnType<typeof vi.fn> };
   trajectory: {
     listUserTurnsForSession: ReturnType<typeof vi.fn>;
     listAssistantTurns: ReturnType<typeof vi.fn>;
@@ -114,7 +113,6 @@ function makeStubWctx(workspaceDir: string): StubWctx {
   return {
     workspaceDir,
     stateDir: path.join(workspaceDir, '.state'),
-    evolutionReducer: { emitSync: vi.fn() },
     trajectory: {
       listUserTurnsForSession: vi.fn().mockReturnValue([]),
       listAssistantTurns: vi.fn().mockReturnValue([]),
@@ -165,7 +163,6 @@ describe('emitPainDetectedEvent — dead letter on recordPain failure (Task 3, r
 
     await emitPainDetectedEvent(wctx as Parameters<typeof emitPainDetectedEvent>[0], makePainEvent());
 
-    expect(wctx.evolutionReducer.emitSync).toHaveBeenCalledOnce();
     expect(recordPain).toHaveBeenCalledOnce();
     const logged = logSpy.mock.calls.filter(([, name]) => name === event);
     expect(logged).toHaveLength(1);

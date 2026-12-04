@@ -115,52 +115,30 @@ registry.given('the OpenClaw plugin is registered through its production entry p
   plugin.register(apiForWorkspace());
 });
 registry.given('an approved prompt principle is active', async () => {
-  const now = new Date().toISOString();
-  const reducer = WorkspaceContext.fromHookContext({ workspaceDir }).evolutionReducer;
-  const legacyEvents: EvolutionLoopEvent[] = [
-    {
-      ts: now,
-      type: 'candidate_created',
-      data: {
-        painId: 'pain-shared-523', painType: 'tool_failure', principleId: 'P_SHARED_523',
-        trigger: 'shared runtime correction', action: 'follow the owner-approved shared runtime principle',
-        status: 'candidate', evaluability: 'manual_only',
-      },
-    },
-    {
-      ts: now,
-      type: 'principle_promoted',
-      data: { principleId: 'P_SHARED_523', from: 'candidate', to: 'probation', reason: 'bdd fixture', successCount: 0 },
-    },
-  ];
-  for (const event of legacyEvents) reducer.emitSync(event);
   insertArtifact({ id: 'art-prompt-523', kind: 'principle', principleId: 'P_SHARED_523', content: { principleId: 'P_SHARED_523', text: PRINCIPLE_TEXT } });
   await activate({ id: 'art-prompt-523', channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_SHARED_523' });
 });
-function seedLegacyProbation(input: { id: string; trigger: string; action: string; timestamp: string }): void {
-  const reducer = WorkspaceContext.fromHookContext({ workspaceDir }).evolutionReducer;
-  reducer.emitSync({
-    ts: input.timestamp,
+registry.given('an activated principle overlaps a historical stream entry', async () => {
+  // Existing workspaces may still contain the retired stream. It is test
+  // input only; the activation below is the sole prompt authority.
+  const file = path.join(workspaceDir, 'memory', 'evolution.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const historical: EvolutionLoopEvent = {
+    ts: new Date().toISOString(),
     type: 'candidate_created',
-    data: { painId: `pain-${input.id}`, painType: 'tool_failure', principleId: input.id, trigger: input.trigger, action: input.action, status: 'candidate', evaluability: 'manual_only' },
-  });
-  reducer.emitSync({
-    ts: input.timestamp,
-    type: 'principle_promoted',
-    data: { principleId: input.id, from: 'candidate', to: 'probation', reason: 'bdd fixture', successCount: 0 },
-  });
-}
-registry.given('an overlapping prompt principle is omitted by the legacy prompt budget', async () => {
-  const base = Date.now();
-  for (let index = 0; index < 4; index += 1) {
-    seedLegacyProbation({ id: `P_FILLER_${index}`, trigger: `filler ${index}`, action: 'x'.repeat(950), timestamp: new Date(base + 10_000 - index).toISOString() });
-  }
-  seedLegacyProbation({ id: 'P_BUDGET_523', trigger: 'budget omitted shared overlap', action: 'preserve it through Runtime V2', timestamp: new Date(base).toISOString() });
+    data: {
+      painId: 'pain-historical-523', painType: 'tool_failure', principleId: 'P_BUDGET_523',
+      trigger: 'historical overlap', action: 'do not inject this historical wording',
+      status: 'candidate', evaluability: 'manual_only',
+    },
+  };
+  fs.writeFileSync(file, JSON.stringify(historical) + '\n', 'utf8');
   insertArtifact({ id: 'art-budget-523', kind: 'principle', principleId: 'P_BUDGET_523', content: { principleId: 'P_BUDGET_523', text: BUDGET_TEXT } });
   await activate({ id: 'art-budget-523', channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_BUDGET_523' });
 });
-registry.then('the Runtime V2 directive contains that budget-omitted overlap exactly once', () => {
+registry.then('Runtime V2 injects only the approved text for that principle', () => {
   expectPromptDirectiveExactlyOnce('P_BUDGET_523', BUDGET_TEXT);
+  expect(JSON.stringify(result)).not.toContain('do not inject this historical wording');
 });
 function expectPromptDirectiveExactlyOnce(principleId: string, text: string): void {
   if (typeof result !== 'object' || result === null) throw new Error(`Expected prompt result; logs=${logMessages.join('\n')}`);
@@ -181,8 +159,7 @@ registry.then('the returned system context contains that activated principle', (
   const append = Object.getOwnPropertyDescriptor(result, 'appendSystemContext')?.value;
   if (typeof prepend !== 'string' || typeof append !== 'string') throw new Error('Expected prompt context strings');
   expect(`${prepend}\n${append}`.split(PRINCIPLE_TEXT)).toHaveLength(2);
-  // Runtime is the single injection authority: the directive is rendered in
-  // prependSystemContext even though the legacy reducer also knows the principle.
+  // The single runtime authority renders the directive in prependSystemContext.
   expect(prepend).toContain(`<directive id="P_SHARED_523"`);
 
   EventLogService.disposeAll();

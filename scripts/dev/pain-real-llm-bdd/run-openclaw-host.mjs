@@ -11,15 +11,15 @@
  *     外层包一层 per-call 测量，保持插件 2 参签名 (text, promptTemplate)；
  *   - keywordStoreProvider ← createLiveSignalKeywordStore(wctx).resolve()（P0-B live 词库，
  *     learned cues 无需重启生效；G1 的学习词经 .state/correction_keywords.json 预置）；
- *   - wctx = { workspaceDir, stateDir, trajectory: 真实 TrajectoryDatabase,
- *     evolutionReducer: 真实 EvolutionReducerImpl } —— 检测/路由/持久化全部走真实 seam；
+ *   - wctx = { workspaceDir, stateDir, trajectory: 真实 TrajectoryDatabase }；
+ *     检测、路由和持久化均使用现役实现；
  *     STRONG 分流后的 emitPainDetectedEvent 漏斗（PainToPrincipleService）在隔离 workspace
  *     上真实执行，若 OpenClaw 运行时专属环节不可构造则按 rc-9 如实记录边界（不伪造）。
  *
  * 每样本记录：Stage-1（user_turns cue/correctionDetected）、LLM 调用（延迟/verdict）、
  * 路由结果（STRONG 直发 / Stage-2 确认后分流 / 判 none / 低置信或无 verdict 入队
  * signal_confirmations）、漏斗证据（成功 = state.db diagnostician 任务 +
- * memory/evolution.jsonl 事件；降级/拒绝 = memory/logs/SYSTEM_*.log 的
+ * 现役 Core writer 的 memory/evolution.jsonl 观测记录；降级/拒绝 = memory/logs/SYSTEM_*.log 的
  * SIGNAL_* / PAIN_* 事件）。
  *
  * 诚实性：样本级 pass 判据只看 seam 的确定性路由行为（expected_stage 是否匹配观测路由）；
@@ -89,7 +89,6 @@ async function importDist(fileName) {
 }
 
 const { TrajectoryDatabase } = await importDist('trajectory.js');
-const { EvolutionReducerImpl } = await importDist('evolution-reducer.js');
 const { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, createSignalLlmClassifierFromConfig } = await importDist('signal-collector-host.js');
 const { createLiveSignalKeywordStore } = await importDist('signal-keyword-store.js');
 
@@ -99,7 +98,7 @@ const dataset = JSON.parse(fs.readFileSync(path.join(here, 'golden-dataset.json'
 // the git commit SHA alone cannot prove a fix is in the running code.
 const crypto = await import('node:crypto');
 const distFingerprint = Object.fromEntries(
-  ['signal-collector-host.js', 'trajectory.js', 'evolution-reducer.js', 'signal-keyword-store.js'].map((fileName) => {
+  ['signal-collector-host.js', 'trajectory.js', 'signal-keyword-store.js'].map((fileName) => {
     const file = path.join(distDir, fileName);
     return [fileName, fs.existsSync(file)
       ? 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -161,7 +160,7 @@ function readSignalConfirmations(workspaceDir, sessionId) {
 
 /**
  * 漏斗证据（实测：emitPainDetectedEvent 成功路径在 PAIN_* 日志层是静默的——
- * 它的真实持久化是 state.db 的 diagnostician 任务 + memory/evolution.jsonl 事件；
+ * state.db 的 diagnostician 任务是入站证据；Core writer 的流事件是观测证据，单独计数；
  * PAIN_* 日志只在 refuse/observation_only/degrade/failed 时出现）。
  */
 function readDiagnosticianTaskCount(workspaceDir) {
@@ -188,7 +187,8 @@ function readEvolutionPainEventCount(workspaceDir) {
   try {
     let count = 0;
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      if (line.includes('"pain_detected"')) count += 1;
+      if (!line.trim()) continue;
+      if (JSON.parse(line)?.type === 'pain_detected') count += 1;
     }
     return count;
   } catch (error) {
@@ -253,7 +253,7 @@ for (const sampleId of SUBSET) {
     api_key_env: apiKeyEnv,
     expected: { label: sample.expected_label, stage: sample.expected_stage, final: sample.expected_final },
     started_at: new Date().toISOString(),
-    seam: 'openclaw SignalCollectorHost (real) + real TrajectoryDatabase + real EvolutionReducerImpl + real provider LLM',
+    seam: 'openclaw SignalCollectorHost (real) + real TrajectoryDatabase + production PainToPrincipleService + real provider LLM',
   };
   try {
     const env = lib.bootstrapSampleEnv({
@@ -264,8 +264,7 @@ for (const sampleId of SUBSET) {
     });
     const stateDir = path.join(env.workspaceDir, '.state');
     const trajectory = new TrajectoryDatabase({ workspaceDir: env.workspaceDir });
-    const evolutionReducer = new EvolutionReducerImpl({ workspaceDir: env.workspaceDir, stateDir });
-    const wctx = { workspaceDir: env.workspaceDir, stateDir, trajectory, evolutionReducer };
+    const wctx = { workspaceDir: env.workspaceDir, stateDir, trajectory };
 
     // 生产 live 词库 provider（seed ∪ learned，mtime 重载）。
     const liveStore = createLiveSignalKeywordStore(wctx);
@@ -356,7 +355,7 @@ for (const sampleId of SUBSET) {
     // rather than read a failed write as "no pain emitted".
     if (diagnosticianTasks === null || evolutionPainEvents === null) {
       record.error = record.error
-        ?? 'diagnostician/evolution funnel counts unreadable (state.db read failure) — pain-emission conclusions are unavailable';
+        ?? 'diagnostician/observability counts unreadable (state.db or stream read failure) — pain-emission conclusions are unavailable';
       emitted = false;
     }
 
@@ -398,8 +397,7 @@ try {
   const env = lib.bootstrapSampleEnv({ runRoot, sampleId: 'openclaw-rate-limit', config });
   const stateDir = path.join(env.workspaceDir, '.state');
   const trajectory = new TrajectoryDatabase({ workspaceDir: env.workspaceDir });
-  const evolutionReducer = new EvolutionReducerImpl({ workspaceDir: env.workspaceDir, stateDir });
-  const wctx = { workspaceDir: env.workspaceDir, stateDir, trajectory, evolutionReducer };
+  const wctx = { workspaceDir: env.workspaceDir, stateDir, trajectory };
   const liveStore = createLiveSignalKeywordStore(wctx);
   const host = new SignalCollectorHost(wctx, {
     llmClassifier: null, // STRONG 直达路径不需要 LLM；null 分类器不影响 high 直发
@@ -449,7 +447,7 @@ const summary = {
     classifier_factory: 'createSignalLlmClassifierFromConfig (production config resolution)',
     keyword_store: 'createLiveSignalKeywordStore (production live store provider)',
     trajectory: 'real plugin TrajectoryDatabase',
-    funnel_boundary_note: 'emitPainDetectedEvent 漏斗在隔离 workspace 上真实执行（真实 EvolutionReducerImpl + PainToPrincipleService）；成功路径在 PAIN_* 日志层静默，证据 = state.db diagnostician 任务 + memory/evolution.jsonl 事件，降级/拒绝以 PAIN_* 日志如实记录',
+    funnel_boundary_note: 'emitPainDetectedEvent 漏斗在隔离 workspace 上真实执行（现役 PainToPrincipleService）；成功路径在 PAIN_* 日志层静默，证据 = state.db diagnostician 任务 + memory/evolution.jsonl 事件，降级/拒绝以 PAIN_* 日志如实记录',
   },
   provider,
   model,

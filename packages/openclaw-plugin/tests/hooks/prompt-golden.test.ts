@@ -83,10 +83,6 @@ vi.mock('../../src/core/workspace-context.js', () => {
       recordRuntimeActivationsInjected: vi.fn(),
       recordHeartbeatDiagnosis: vi.fn(),
     },
-    evolutionReducer: {
-      getActivePrinciples: vi.fn().mockReturnValue([]),
-      getProbationPrinciples: vi.fn().mockReturnValue([]),
-    },
   };
   return {
     WorkspaceContext: {
@@ -243,15 +239,6 @@ describe('Golden fixture: prompt output', () => {
         recordPainSignal: vi.fn(),
         recordRuntimeActivationsInjected: vi.fn(),
       },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'P-001', text: 'Always validate input before processing' },
-          { id: 'P-002', text: 'Never use `as` for type assertions' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([
-          { id: 'PB-001', text: 'Check error boundaries in async code' },
-        ]),
-      },
     };
     (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
 
@@ -354,12 +341,6 @@ describe('Golden fixture: prompt output', () => {
         recordPainSignal: vi.fn(),
         recordRuntimeActivationsInjected: vi.fn(),
       },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'P-001', text: 'Always validate input' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
-      },
     };
     (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
 
@@ -420,13 +401,6 @@ describe('Golden fixture: prompt output', () => {
       eventLog: {
         recordPainSignal: vi.fn(),
         recordRuntimeActivationsInjected: vi.fn(),
-      },
-      evolutionReducer: {
-        getActivePrinciples: vi.fn().mockReturnValue([
-          { id: 'E-001', text: 'Learn from errors' },
-          { id: 'P-001', text: 'Always validate input' },
-        ]),
-        getProbationPrinciples: vi.fn().mockReturnValue([]),
       },
     };
     (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
