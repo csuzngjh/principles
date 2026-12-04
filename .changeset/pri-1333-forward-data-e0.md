@@ -4,6 +4,7 @@
 "@principles/codex-adapter": patch
 "@principles/workbuddy-adapter": patch
 "principles-disciple": minor
+"create-principles-disciple": patch
 "@principles/pd-cli": minor
 ---
 
