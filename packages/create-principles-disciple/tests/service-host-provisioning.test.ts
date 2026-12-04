@@ -761,8 +761,8 @@ describe('scanRunningLegacyWorkerProcesses — real Linux argv scan', () => {
 
   it('windows owner evidence ignores unrelated services but keeps same-user unreadable processes fail-closed', () => {
     const encode = (commandLine: string): string => Buffer.from(commandLine, 'utf16le').toString('base64');
-    const row = (pid: number, ownerState: string, owner: string, commandLine: string): string =>
-      `${pid}\t${ownerState}\t${owner}\t${encode(commandLine)}`;
+    const row = (pid: number, ownerState: string, owner: string, commandLine: string, processState = 'present'): string =>
+      `${pid}\t${ownerState}\t${owner}\t${encode(commandLine)}\t${processState}`;
     const current = 'CURRENT\tDESKTOP\\owner\n';
     const unrelatedService = row(410, 'resolved', 'NT AUTHORITY\\SYSTEM', '');
     expect(parseWindowsProcessRows(current + unrelatedService)).toEqual([]);
@@ -777,6 +777,18 @@ describe('scanRunningLegacyWorkerProcesses — real Linux argv scan', () => {
     const sameUser = parseWindowsProcessRows(current + row(413, 'resolved', 'desktop\\OWNER', commandLine));
     expect(sameUser).toHaveLength(1);
     expect(sameUser[0]?.argv?.at(-1)).toBe('C:\\pd workspace');
+  });
+
+  it('windows process rows skip only proven exited empty-command rows and fail closed for unknown or inconsistent state', () => {
+    const encode = (commandLine: string): string => Buffer.from(commandLine, 'utf16le').toString('base64');
+    const row = (pid: number, commandLine: string, processState: string): string =>
+      `${pid}\tresolved\tDESKTOP\\owner\t${encode(commandLine)}\t${processState}`;
+    const current = 'CURRENT\tDESKTOP\\owner\n';
+
+    expect(parseWindowsProcessRows(current + row(430, '', 'exited'))).toEqual([]);
+    expect(() => parseWindowsProcessRows(current + row(431, '', 'unknown'))).toThrow('unreadable for pid 431');
+    expect(() => parseWindowsProcessRows(current + row(432, 'node.exe pd.js', 'exited'))).toThrow('inconsistent');
+    expect(() => parseWindowsProcessRows(current + row(433, 'node.exe pd.js', 'surprising'))).toThrow('state');
   });
 
   it('windows command-line tokenization preserves quoted workspace boundaries', () => {
