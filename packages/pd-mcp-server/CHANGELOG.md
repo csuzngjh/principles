@@ -1,5 +1,18 @@
 # @principles/pd-mcp-server
 
+## 0.6.1
+
+### Patch Changes
+
+- Updated dependencies [d0d5fc2]
+- Updated dependencies [0e015f6]
+- Updated dependencies [94b14d8]
+- Updated dependencies [ee7602f]
+- Updated dependencies [7e61ea5]
+- Updated dependencies [bf11432]
+  - @principles/core@9.0.0
+  - @principles/host-runtime@4.11.0
+
 ## 0.6.0
 
 ### Minor Changes

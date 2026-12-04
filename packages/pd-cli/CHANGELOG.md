@@ -1,5 +1,29 @@
 # @principles/pd-cli
 
+## 2.16.0
+
+### Minor Changes
+
+- 0e015f6: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R1: flip the four existing pain perception feature flags to default-on (zero new flags), add shared exclusive file locking and `grantConsentIfAbsent` to the v3 conversation-ingestion consent ledger (preserving W1 fail-closed WorkBuddy consent), add `Stage2ContextHydrator` for Codex/WorkBuddy Gate 3 context hydration, and add Console `/api/config/pain-perception` control and consent endpoints.
+
+### Patch Changes
+
+- e10536e: Retire disconnected or superseded internals across the OpenClaw plugin, the packaged installer update seam, and pd-cli: the plugin-local prompt activation reader duplicate and one-off measurement harness, the orphaned Console update-pipeline protectors, and four never-wired SPEC update decision modules superseded by the ADR-0024 journal-truth architecture. `pd version` now derives the last update transaction from the ReleaseManager transaction journals instead of a stream no production path ever wrote. Registered host hooks, Console APIs, CLI surfaces, installer runtime behavior, and data schemas are unchanged.
+- Updated dependencies [e10536e]
+- Updated dependencies [d0d5fc2]
+- Updated dependencies [0e015f6]
+- Updated dependencies [94b14d8]
+- Updated dependencies [ee7602f]
+- Updated dependencies [7e61ea5]
+- Updated dependencies [bf11432]
+- Updated dependencies [3c9b301]
+- Updated dependencies [60d145f]
+  - principles-disciple@5.0.0
+  - @principles/core@9.0.0
+  - @principles/host-runtime@4.11.0
+  - @principles/workbuddy-adapter@0.11.0
+  - @principles/codex-adapter@0.17.0
+
 ## 2.15.0
 
 ### Minor Changes

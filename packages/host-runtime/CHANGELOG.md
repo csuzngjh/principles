@@ -1,5 +1,23 @@
 # @principles/host-runtime
 
+## 4.11.0
+
+### Minor Changes
+
+- 0e015f6: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R1: flip the four existing pain perception feature flags to default-on (zero new flags), add shared exclusive file locking and `grantConsentIfAbsent` to the v3 conversation-ingestion consent ledger (preserving W1 fail-closed WorkBuddy consent), add `Stage2ContextHydrator` for Codex/WorkBuddy Gate 3 context hydration, and add Console `/api/config/pain-perception` control and consent endpoints.
+- ee7602f: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R2: add `inbox_candidate` verdict to Stage-2 confidence gate (`[0.45, required)`), route OpenClaw (`signal_confirmations`) and Codex/WorkBuddy (`governance_signal_admissions`) mid-confidence candidates into the unified Pain Inbox service with W3 CAS approval state machine and OpenClaw GSA marker bridge, enforce W4 explicit `source_revoked` terminal sweep, and expose `/api/pain-inbox` Console APIs.
+- 7e61ea5: feat(pain-detection): implement R4 trajectory stall detector with W5 cross-table unique join ordering, null-error degradation, and inbox-only admission
+- bf11432: feat(pain-detection): implement R5 idle-turn lightweight audit (W6 OpenClaw agent_end hook, Stop turn-end tracking, real injection event + immutable artifact version + lifecycle overwrite INCONCLUSIVE degradation, and BEGIN IMMEDIATE daily budgets)
+
+### Patch Changes
+
+- Updated dependencies [d0d5fc2]
+- Updated dependencies [0e015f6]
+- Updated dependencies [94b14d8]
+- Updated dependencies [ee7602f]
+- Updated dependencies [bf11432]
+  - @principles/core@9.0.0
+
 ## 4.10.0
 
 ### Minor Changes
