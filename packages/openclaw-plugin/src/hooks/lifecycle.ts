@@ -151,9 +151,8 @@ export async function extractPainFromSessionFile(sessionFile: string, ctx: Plugi
     // Pain Phase 0 (SPEC PD-PAIN-SEMANTICS-AND-DETECTION-ARCHITECTURE-001 §6.3):
     // a fatal intercept is a host safety fact, not Owner-deviation Pain — the
     // intercept_extraction pain_detected emission was removed. These are
-    // operational notes, NOT Pain admission evidence; report via /pd-pain if a
-    // hard intercept reflects a principle deviation.
-    entry += `\n### Review\n- These entries are operational notes only. They are not Pain admission evidence. If a hard intercept reflects a principle deviation, report it explicitly via /pd-pain. Review via pd-console: \`pd console open --workspace "<workspace>"\`.\n`;
+    // operational notes, NOT Pain admission evidence.
+    entry += `\n### Review\n- These entries are operational notes only. They are not Pain admission evidence. Review in PD Console: \`pd console open --workspace "<workspace>"\`. If the Owner explicitly asks to record a separately anchored deviation for the current session, use the configured MCP tool \`pd_submit_pain\` if available.\n`;
 
     try {
       const dir = path.dirname(dailyLogPath);
