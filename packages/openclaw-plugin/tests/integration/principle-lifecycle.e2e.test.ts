@@ -1,14 +1,7 @@
 /**
- * End-to-End Test: Principle Lifecycle
- *
- * Tests the complete principle lifecycle from creation to evaluation:
- * 1. createPrincipleFromDiagnosis() → training store write
- * 2. listEvaluablePrinciples() → returns the principle
- * 3. executeNocturnalReflectionAsync() → full pipeline (Selector → Trinity → Arbiter → Persist)
- *
- * This test addresses the root causes identified in 5-WHY analysis:
- * - #204: EvolutionReducer must write to training store
- * - #205: NocturnalWorkflowManager must use executeNocturnalReflectionAsync
+ * Historical reducer training-store integration. The supported developer
+ * replay runner still loads this reducer; check its persisted contract through
+ * the canonical ledger rather than the retired plugin training-state adapter.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -16,8 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { EvolutionReducerImpl } from '../../src/core/evolution-reducer.js';
-import { listEvaluablePrinciples, loadStore } from '../../src/core/principle-training-state.js';
-import { updateTrainingStore } from '../../src/core/principle-tree-ledger.js';
+import { loadLedger } from '../../src/core/principle-tree-ledger.js';
 import { PathResolver } from '../../src/core/path-resolver.js';
 import { safeRmDir } from '../test-utils.js';
 
@@ -69,7 +61,7 @@ describe('Principle Lifecycle E2E', () => {
       // Assert: Principle should exist in training store with needs_training status
       expect(principleId).not.toBeNull();
 
-      const store = loadStore(stateDir);
+      const store = loadLedger(stateDir).trainingStore;
       expect(store[principleId!]).toBeDefined();
       expect(store[principleId!].evaluability).toBe('weak_heuristic');
       expect(store[principleId!].internalizationStatus).toBe('needs_training');
@@ -92,55 +84,12 @@ describe('Principle Lifecycle E2E', () => {
       // Assert: Principle should have prompt_only status
       expect(principleId).not.toBeNull();
 
-      const store = loadStore(stateDir);
+      const store = loadLedger(stateDir).trainingStore;
       expect(store[principleId!]).toBeDefined();
       expect(store[principleId!].evaluability).toBe('manual_only');
       expect(store[principleId!].internalizationStatus).toBe('prompt_only');
     });
 
-    it('should list auto-evaluable principles immediately after creation', () => {
-      // Arrange: Create reducer and auto-evaluable principle
-      const reducer = new EvolutionReducerImpl({ workspaceDir, stateDir });
-      const principleId = reducer.createPrincipleFromDiagnosis({
-        painId: 'pain-auto',
-        painType: 'tool_failure',
-        triggerPattern: 'timeout exceeded',
-        action: 'implement retry with backoff',
-        source: 'test',
-        evaluability: 'deterministic',
-        detectorMetadata: {
-          applicabilityTags: ['network-operations'],
-          positiveSignals: ['retry-success'],
-          negativeSignals: ['timeout-error'],
-          toolSequenceHints: [['fetch', 'retry']],
-          confidence: 'high',
-        },
-      });
-
-      // Assert: Principle should be immediately evaluable (no status upgrade needed)
-      const evaluablePrinciples = listEvaluablePrinciples(stateDir);
-      expect(evaluablePrinciples.length).toBeGreaterThan(0);
-      expect(evaluablePrinciples.some(p => p.principleId === principleId)).toBe(true);
-    });
-
-    it('should NOT list manual_only principles as evaluable', () => {
-      // Arrange: Create reducer and manual_only principle
-      const reducer = new EvolutionReducerImpl({ workspaceDir, stateDir });
-      reducer.createPrincipleFromDiagnosis({
-        painId: 'pain-003',
-        painType: 'user_frustration',
-        triggerPattern: 'user repeated same request',
-        action: 'ask clarifying question',
-        source: 'test',
-        evaluability: 'manual_only', // Should not be evaluable
-      });
-
-      // Act: List evaluable principles
-      const evaluablePrinciples = listEvaluablePrinciples(stateDir);
-
-      // Assert: No evaluable principles (manual_only is excluded)
-      expect(evaluablePrinciples).toHaveLength(0);
-    });
   });
 
   describe('State Consistency', () => {
@@ -183,16 +132,14 @@ describe('Principle Lifecycle E2E', () => {
       ];
 
       // Assert: All should be in training store with needs_training (auto-evaluable)
-      const store = loadStore(stateDir);
+      const store = loadLedger(stateDir).trainingStore;
       ids.forEach(id => {
         expect(id).not.toBeNull();
         expect(store[id!]).toBeDefined();
         expect(store[id!].internalizationStatus).toBe('needs_training');
       });
 
-      // Assert: Auto-evaluable principles are immediately available
-      const evaluablePrinciples = listEvaluablePrinciples(stateDir);
-      expect(evaluablePrinciples).toHaveLength(2);
+      expect(Object.keys(store)).toHaveLength(2);
     });
   });
 });

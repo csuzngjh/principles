@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   type LedgerPrinciple,
+  type LegacyPrincipleTrainingStore,
   type LedgerRule,
   TREE_NAMESPACE,
   createImplementation,
@@ -18,7 +19,6 @@ import {
   updateImplementation,
   updateRule,
 } from '../../src/core/principle-tree-ledger.js';
-import { createDefaultPrincipleState, type PrincipleTrainingStore } from '../../src/core/principle-training-state.js';
 import type { PrincipleTreeStore } from '../../src/types/principle-tree-schema.js';
 import { safeRmDir } from '../test-utils.js';
 
@@ -66,12 +66,21 @@ function createLedgerRule(overrides: Partial<LedgerRule> = {}): LedgerRule {
   };
 }
 
-function createLegacyStore(): PrincipleTrainingStore {
-  const state = createDefaultPrincipleState('P-001');
-  state.evaluability = 'deterministic';
-  state.internalizationStatus = 'needs_training';
+function createLegacyStore(): LegacyPrincipleTrainingStore {
   return {
-    'P-001': state,
+    'P-001': {
+      principleId: 'P-001',
+      evaluability: 'deterministic',
+      applicableOpportunityCount: 0,
+      observedViolationCount: 0,
+      complianceRate: 0,
+      violationTrend: 0,
+      generatedSampleCount: 0,
+      approvedSampleCount: 0,
+      includedTrainRunIds: [],
+      deployedCheckpointIds: [],
+      internalizationStatus: 'needs_training',
+    },
   };
 }
 
@@ -222,7 +231,7 @@ describe('principle-tree-ledger', () => {
     saveLedger(stateDir, {
       trainingStore: {
         ...createLegacyStore(),
-        'P-002': createDefaultPrincipleState('P-002'),
+        'P-002': { ...createLegacyStore()['P-001']!, principleId: 'P-002', evaluability: 'manual_only', internalizationStatus: 'prompt_only' },
       },
       tree: {
         ...createEmptyTree(),

@@ -15,11 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EvolutionReducerImpl } from '../../src/core/evolution-reducer.js';
-import {
-  listEvaluablePrinciples,
-  transitionInternalizationStatus,
-  getPrincipleState,
-} from '../../src/core/principle-training-state.js';
+import { loadLedger } from '../../src/core/principle-tree-ledger.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { safeRmDir } from '../test-utils.js';
 
@@ -71,7 +67,7 @@ describe('#212: principle evaluability and internalization status', () => {
     });
 
     expect(id).not.toBeNull();
-    const trainingState = getPrincipleState(workspace, id!);
+    const trainingState = loadLedger(workspace).trainingStore[id!]!;
     expect(trainingState.internalizationStatus).toBe('needs_training');
     expect(trainingState.evaluability).toBe('weak_heuristic');
   });
@@ -90,122 +86,11 @@ describe('#212: principle evaluability and internalization status', () => {
     });
 
     expect(id).not.toBeNull();
-    const trainingState = getPrincipleState(workspace, id!);
+    const trainingState = loadLedger(workspace).trainingStore[id!]!;
     expect(trainingState.internalizationStatus).toBe('prompt_only');
     expect(trainingState.evaluability).toBe('manual_only');
   });
 
-  it('listEvaluablePrinciples includes weak_heuristic principles', () => {
-    const workspace = makeTempDir();
-    const reducer = new EvolutionReducerImpl({ workspaceDir: workspace, stateDir: workspace });
-
-    // Create a weak_heuristic principle (should be evaluable)
-    const id = reducer.createPrincipleFromDiagnosis({
-      painId: 'regression-212-eval-1',
-      painType: 'tool_failure',
-      triggerPattern: 'regex parse error on empty input',
-      action: 'validate input before regex processing',
-      source: 'test',
-    });
-
-    expect(id).not.toBeNull();
-    const evaluable = listEvaluablePrinciples(workspace);
-    expect(evaluable.length).toBeGreaterThan(0);
-    // Principle IDs are auto-generated (P_001, P_002...), check by the returned ID
-    expect(evaluable.some(p => p.principleId === id)).toBe(true);
-  });
-
-  it('listEvaluablePrinciples excludes manual_only + prompt_only principles', () => {
-    const workspace = makeTempDir();
-    const reducer = new EvolutionReducerImpl({ workspaceDir: workspace, stateDir: workspace });
-
-    // Create a manual_only principle (should NOT be evaluable)
-    reducer.createPrincipleFromDiagnosis({
-      painId: 'regression-212-noeval-1',
-      painType: 'user_frustration',
-      triggerPattern: 'user confused about feature',
-      action: 'provide contextual help',
-      source: 'test',
-      evaluability: 'manual_only',
-    });
-
-    const evaluable = listEvaluablePrinciples(workspace);
-    expect(evaluable.some(p => p.principleId.includes('regression-212-noeval'))).toBe(false);
-  });
-});
-
-// ── #212: internalization status transition mechanism ──
-
-describe('#212: internalization status transitions', () => {
-  it('transitions prompt_only → needs_training', () => {
-    const workspace = makeTempDir();
-    const reducer = new EvolutionReducerImpl({ workspaceDir: workspace, stateDir: workspace });
-
-    const id = reducer.createPrincipleFromDiagnosis({
-      painId: 'regression-212-transition-1',
-      painType: 'user_frustration',
-      triggerPattern: 'user error on complex form',
-      action: 'simplify form with progressive disclosure',
-      source: 'test',
-      evaluability: 'manual_only',
-    });
-
-    expect(id).not.toBeNull();
-    const before = getPrincipleState(workspace, id!);
-    expect(before.internalizationStatus).toBe('prompt_only');
-
-    transitionInternalizationStatus(workspace, id!, 'needs_training');
-    const after = getPrincipleState(workspace, id!);
-    expect(after.internalizationStatus).toBe('needs_training');
-  });
-
-  it('rejects invalid transition prompt_only → in_training', () => {
-    const workspace = makeTempDir();
-    const reducer = new EvolutionReducerImpl({ workspaceDir: workspace, stateDir: workspace });
-
-    const id = reducer.createPrincipleFromDiagnosis({
-      painId: 'regression-212-invalid-transition',
-      painType: 'user_frustration',
-      triggerPattern: 'user error on complex form',
-      action: 'simplify form',
-      source: 'test',
-      evaluability: 'manual_only',
-    });
-
-    expect(() => transitionInternalizationStatus(workspace, id!, 'in_training')).toThrow(
-      'Invalid transition: prompt_only → in_training'
-    );
-  });
-
-  it('transitions regressed → needs_training', () => {
-    const workspace = makeTempDir();
-    const reducer = new EvolutionReducerImpl({ workspaceDir: workspace, stateDir: workspace });
-
-    const id = reducer.createPrincipleFromDiagnosis({
-      painId: 'regression-212-regress',
-      painType: 'tool_failure',
-      triggerPattern: 'timeout on slow endpoint',
-      action: 'add pagination and caching',
-      source: 'test',
-    });
-
-    // Transition chain: needs_training → in_training → deployed_pending_eval → regressed → needs_training
-    transitionInternalizationStatus(workspace, id!, 'in_training');
-    transitionInternalizationStatus(workspace, id!, 'deployed_pending_eval');
-
-    const before = getPrincipleState(workspace, id!);
-    expect(before.internalizationStatus).toBe('deployed_pending_eval');
-
-    // Can transition to regressed from deployed_pending_eval
-    transitionInternalizationStatus(workspace, id!, 'regressed');
-    const regressed = getPrincipleState(workspace, id!);
-    expect(regressed.internalizationStatus).toBe('regressed');
-
-    // Can transition back to needs_training from regressed
-    transitionInternalizationStatus(workspace, id!, 'needs_training');
-    const after = getPrincipleState(workspace, id!);
-    expect(after.internalizationStatus).toBe('needs_training');
-  });
 });
 
 // ── #207/#210: stateDir via WorkspaceContext ──
@@ -228,7 +113,6 @@ describe('#207/#210: WorkspaceContext provides stateDir to evolutionReducer', ()
 
     expect(id).not.toBeNull();
     // If stateDir was properly passed, training store should have been written
-    const trainingState = getPrincipleState(workspace, id!);
-    expect(trainingState.principleId).toBe(id);
+    expect(loadLedger(wctx.stateDir).trainingStore[id!]?.principleId).toBe(id);
   });
 });
