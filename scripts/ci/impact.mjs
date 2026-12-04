@@ -30,6 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { isLabImpactPath } from '../test/script-suite-paths.mjs';
 
 const { execFile } = await import('node:child_process');
 const execFileAsync = promisify(execFile);
@@ -243,11 +244,12 @@ export async function computeImpact({ base, head, repo }) {
   const docsFiles = [...classifications.entries()].filter(([, cls]) => cls === 'docs').map(([f]) => f);
   const skillFiles = [...classifications.entries()].filter(([, cls]) => cls === 'skills').map(([f]) => f);
   const broad = broadFiles.length > 0;
-  const docsOnly = !broad && changedDirs.size === 0 && docsFiles.length === changedFiles.length;
+  const labFiles = changedFiles.filter(isLabImpactPath);
+  const docsOnly = !broad && labFiles.length === 0 && changedDirs.size === 0 && docsFiles.length === changedFiles.length;
 
   const affectedDirs = broad ? new Set(graph.dirToDeps.keys()) : affectedClosure(changedDirs, graph);
 
-  const scopes = { repo: broad };
+  const scopes = { repo: broad, lab: broad || labFiles.length > 0 };
   for (const scope of ALL_PACKAGE_SCOPES) scopes[scope] = false;
   for (const dir of affectedDirs) {
     const scope = SCOPE_BY_DIR[dir];
@@ -270,6 +272,9 @@ export async function computeImpact({ base, head, repo }) {
   scopes.anyPackage = ALL_PACKAGE_SCOPES.some((scope) => scopes[scope]);
 
   const reasons = {};
+  if (scopes.lab) reasons.lab = labFiles.length
+    ? 'experiment surface changed (' + labFiles[0] + ')'
+    : 'conservative root-level fallback (' + broadFiles[0] + ')';
   for (const dir of changedDirs) {
     const scope = SCOPE_BY_DIR[dir];
     if (scope) reasons[scope] = 'direct file change under packages/' + dir;

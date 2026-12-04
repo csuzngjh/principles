@@ -1557,6 +1557,9 @@ Fix valid findings before handoff.
 
 # 25. Verification
 
+- Do not add fake behavior regressions that read TypeScript source with `readFileSync` and match it with regex. Exercise the production entry point or validate a structured contract (such as a manifest, workflow, schema, or public export map).
+- New experimental or research script suites belong in `test:scripts:lab`, not the core product PR gate. Put tests under an existing Lab prefix or update the shared discovery/impact classification and its contract together. Keep product-side packaging and delivery contracts in `test:scripts:core`.
+
 Use targeted tests during implementation.
 
 Before PR handoff, run task-specific tests and the fast local pre-push checks.
