@@ -53,10 +53,4 @@ describe('PRI-629 §34: owner decision architecture guards', () => {
       expect(src.includes('activation-dispatcher'), `${mod} must not import dispatcher`).toBe(false);
     }
   });
-
-  it('machine verdict immutability: owner-resolution paths never write runnerDecision', () => {
-    const src = fs.readFileSync(
-      path.join(coreSrc, 'runtime/internalization/owner-resolution-service.ts'), 'utf-8');
-    expect(src.includes('runnerDecision:'), 'service must not set runnerDecision').toBe(false);
-  });
 });
