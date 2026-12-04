@@ -1,5 +1,13 @@
 # create-principles-disciple
 
+## 1.159.3
+
+### Patch Changes
+
+- f0ff30f: Remove the unused OpenClaw training-state adapter. Keep the core-principle seed on the canonical ledger; opening or seeding a workspace with existing principles does not rewrite historical training records.
+- 325a9b1: Retire the unused Phase 15 OpenClaw lifecycle adapter and stop exporting the write-only workspace hygiene statistics. Existing files are not migrated or wiped. Tool-call evidence, manual Pain, trajectory persistence, and shared lifecycle and observability contracts are unchanged.
+- 58776b1: Retire the PD 1.0 OpenClaw reducer, legacy compile command, compiler and reflection collector. Keep manual Pain evidence, the current diagnostic service, and RuleHost and prompt activation on their existing paths. Migrate the developer harness and pipeline checks to the current authority.
+
 ## 1.159.2
 
 ### Patch Changes
