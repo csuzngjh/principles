@@ -108,6 +108,13 @@ describe('PDTaskReconciler', () => {
       expect(result.created[0]).toBe('PD Test Task');
     });
 
+    it('ships no built-in cron tasks', async () => {
+      const { BUILTIN_PD_TASKS: realTasks } = await vi.importActual<
+        typeof import('../../src/core/pd-task-types.js')
+      >('../../src/core/pd-task-types.js');
+      expect(realTasks).toEqual([]);
+    });
+
     it('should return empty created list when no builtin tasks are declared', async () => {
       // BUILTIN_PD_TASKS is empty (no declared tasks) → diff() has nothing to process
       const result = await reconcilePDTasks(tmpDir, { dryRun: true });

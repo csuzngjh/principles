@@ -102,7 +102,10 @@ function createApi(): { api: OpenClawPluginApi; hooks: Map<string, Hook>; info: 
     },
     logger: { debug: vi.fn(), info, warn: vi.fn(), error: vi.fn() },
     registerCommand: vi.fn(), registerService: vi.fn(), registerTool: vi.fn(), registerHttpRoute: vi.fn(),
-    on: (name, handler) => { hooks.set(name, handler); },
+    on: (name, handler) => {
+      if (name === 'before_tool_call') expect(hooks.has(name), 'a single RuleHost entry').toBe(false);
+      hooks.set(name, handler);
+    },
   };
   return { api, hooks, info };
 }
@@ -192,7 +195,10 @@ describe('PRI-523 OpenClaw production registration uses shared host runtime', ()
     // equivalent registration fact — moved one layer up, to the adapter the
     // shared runtime actually calls — is that the assembled shared adapter
     // received the gate result for this dispatch.
-    if (hookName === 'before_tool_call') expect(handleSharedRuleHostResult).toHaveBeenCalledOnce();
+    if (hookName === 'before_tool_call') {
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(handleSharedRuleHostResult).toHaveBeenCalledOnce();
+    }
 
     expect(result).toEqual(nativeResult);
   });

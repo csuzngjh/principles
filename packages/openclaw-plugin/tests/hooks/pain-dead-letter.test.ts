@@ -28,6 +28,7 @@ import type { EvolutionLoopEvent } from '../../src/core/evolution-types.js';
 import { SqliteConnection, SqliteDeadLetterStore } from '@principles/core/runtime';
 import type { PainToPrincipleServiceOptions } from '@principles/core/runtime';
 
+const recordPain = vi.hoisted(() => vi.fn());
 let lastPainServiceOptions: PainToPrincipleServiceOptions | null = null;
 
 // ── Module mocks ────────────────────────────────────────────────────────────
@@ -45,9 +46,7 @@ vi.mock('@principles/core/runtime', async () => {
     PainToPrincipleService: vi.fn().mockImplementation(function (options: PainToPrincipleServiceOptions) {
       lastPainServiceOptions = options;
       return {
-        recordPain: vi
-          .fn()
-          .mockRejectedValue(new Error('TEST_INJECTED: pain service unavailable')),
+        recordPain,
       };
     }),
     PrincipleTreeLedgerAdapter: vi.fn().mockImplementation(function () {
@@ -132,6 +131,7 @@ describe('emitPainDetectedEvent — dead letter on recordPain failure (Task 3, r
 
   beforeEach(() => {
     vi.clearAllMocks();
+    recordPain.mockReset().mockRejectedValue(new Error('TEST_INJECTED: pain service unavailable'));
     lastPainServiceOptions = null;
     previousOpenclawConfigPath = process.env.OPENCLAW_CONFIG_PATH;
     tempWorkspaceDir = makeTempWorkspace();
@@ -153,6 +153,25 @@ describe('emitPainDetectedEvent — dead letter on recordPain failure (Task 3, r
     } catch {
       // best-effort on Windows
     }
+  });
+
+  it.each([
+    ['failed', 'PAIN_SERVICE_FAILED', { failureCategory: 'runtime_timeout' }],
+    ['skipped', 'PAIN_SERVICE_SKIPPED', {}],
+  ] as const)('observes a %s result under its own event', async (status, event, details) => {
+    const painId = 'pain_test_dead_letter_001';
+    recordPain.mockResolvedValueOnce({ status, painId, latencyMs: 4, message: 'fixture result', ...details });
+    const wctx = makeStubWctx(tempWorkspaceDir);
+
+    await emitPainDetectedEvent(wctx as Parameters<typeof emitPainDetectedEvent>[0], makePainEvent());
+
+    expect(wctx.evolutionReducer.emitSync).toHaveBeenCalledOnce();
+    expect(recordPain).toHaveBeenCalledOnce();
+    const logged = logSpy.mock.calls.filter(([, name]) => name === event);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.[0]).toBe(tempWorkspaceDir);
+    expect(JSON.parse(logged[0]![2])).toMatchObject({ painId, latencyMs: 4, ...details });
+    expect(logSpy.mock.calls.some(([, name]) => name === 'PAIN_DEAD_LETTER')).toBe(false);
   });
 
   it('persists pain data to dead_letter_pains and logs PAIN_DEAD_LETTER when recordPain throws', async () => {

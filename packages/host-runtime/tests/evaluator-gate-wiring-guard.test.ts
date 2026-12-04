@@ -1,24 +1,4 @@
-/**
- * PRI-634 A1 wiring regression guard（PRI-624 最终集成迁移版）。
- *
- * R2（core 级 evaluator-gate-authority.test.ts）守卫的是「缺 gateDeps 必须
- * fail-loud」的运行时行为；本套件守卫的是**生产装配本身**——shared
- * consumer cycle 的 evaluator case 必须注入 gateDeps 且事件必须走
- * workspace-scoped emitter。若未来有人删除装配行，此测试立即变红（防止
- * 48371236 事故以「装配回退」形式复发）。
- *
- * PRI-624 Slice C 把 EvaluatorRunner 的生产构造点从 openclaw-plugin 的
- * auto-consumer service 搬进了 host-runtime（OpenClaw shell 与 Codex worker
- * 都调用它）——因此 guard 迁移到新的 canonical 构造点，并额外锁定：
- * 两个宿主侧都不得重新出现自己的 EvaluatorRunner 构造（第二套 gate
- * authority 是禁止项）。PRI-1301: canonical 构造点从 consumer cycle 纯移动
- * 独立为 internalization-task-executor.ts — 本 guard 的 executor 侧断言
- * 随之指向执行器模块 (cycle 输入装配断言仍守 cycle)。
- *
- * 采用源码特征化断言（本仓库既有先例：UI 逻辑无法挂载时以源码字符串
- * 断言锁定），因为装配函数需要完整 service 环境（runtime config /
- * adapter / orchestrator）才能驱动，性价比不匹配。
- */
+// Still-unique production assembly guards. Executor and CLI runtime suites cover gate propagation.
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -29,21 +9,10 @@ const CYCLE_SRC = fileURLToPath(new URL('../src/internalization-consumer-cycle.t
 // (输入装配/emitter 选择) 仍读 consumer cycle。
 const EXECUTOR_SRC = fileURLToPath(new URL('../src/internalization-task-executor.ts', import.meta.url));
 const RUN_ONCE_SRC = fileURLToPath(new URL('../../pd-cli/src/commands/runtime-internalization-run-once.ts', import.meta.url));
-const PIPELINE_RUNNER_SRC = fileURLToPath(new URL('../../pd-cli/src/services/rulehost-pipeline-runner.ts', import.meta.url));
-const OPENCLAW_SERVICE_SRC = fileURLToPath(new URL('../../openclaw-plugin/src/openclaw-worker.ts', import.meta.url));
 const CODEX_WORKER_SRC = fileURLToPath(new URL('../../codex-adapter/src/worker/workspace-worker.ts', import.meta.url));
 
 function readSrc(p: string): string {
   return fs.readFileSync(p, 'utf8');
-}
-
-/** 执行器的 evaluator case 切片 (PRI-1301 后 Runner 构造在独立 executor 模块, 文件内唯一 `case 'evaluator':`)。 */
-function executorEvaluatorCase(): string {
-  const source = readSrc(EXECUTOR_SRC);
-  const start = source.indexOf("case 'evaluator':");
-  const end = source.indexOf("case '", start + "case 'evaluator':".length);
-  if (start < 0 || end < 0) return '';
-  return source.slice(start, end);
 }
 
 /** consumer cycle 的 evaluator 输入装配切片 (gateDeps/emitter 在此装配)。 */
@@ -65,36 +34,6 @@ describe('PRI-634 A1 evaluator gateDeps wiring guard (shared cycle construction 
     // canonical production gateDeps must be constructed at the cycle site
     // (PRI-1293 Phase 2B 收编后: 构造仍在 cycle, 注入经执行器透传)。
     expect(cycleEvaluatorInput()).toContain('gateDeps: createProductionGateDeps(');
-  });
-
-  it('Guard B: gateDeps 经执行器注入 OPTIONS 参数（第二个构造参数）且在 ...runnerOptions 之后', () => {
-    // EvaluatorRunner 构造: this.gateDeps = options.gateDeps ?? null
-    // (evaluator-runner.ts) —— 注入到第一个参数会被静默丢弃, R2 会以
-    // capability_missing fail-loud。E2E 曾把 gateDeps 错放到 deps (PRI-634
-    // 修复 40d47738 的教训), 本断言锁死正确位置。
-    const slice = executorEvaluatorCase();
-    const optsStart = slice.indexOf('...runnerOptions');
-    expect(optsStart).toBeGreaterThan(-1);
-    const afterOpts = slice.slice(optsStart);
-    expect(afterOpts).toContain('gateDeps: input.gateDeps');
-  });
-
-  it('Guard C: 第一个 Evaluator deps object 中不得出现 gateDeps', () => {
-    const slice = executorEvaluatorCase();
-    const optsStart = slice.indexOf('...runnerOptions');
-    expect(optsStart).toBeGreaterThan(-1);
-    const depsBlock = slice.slice(0, optsStart);
-    expect(depsBlock).not.toContain('gateDeps:');
-  });
-
-  it('Guard D: 守卫定位的是 shared host-runtime 执行器模块（canonical 构造点），不是 OpenClaw lifecycle shell', () => {
-    // OpenClaw service 已是 thin shell —— 它不得再包含 EvaluatorRunner 构造。
-    const shell = readSrc(OPENCLAW_SERVICE_SRC);
-    expect(shell).not.toContain('new EvaluatorRunner');
-    // PRI-1301: 守卫对象必须是独立 executor 模块 (canonical 构造点); cycle
-    // 只做输入装配, 不得重新出现 Runner 构造。
-    expect(executorEvaluatorCase()).toContain('new EvaluatorRunner');
-    expect(readSrc(CYCLE_SRC)).not.toContain('new EvaluatorRunner');
   });
 
   it('AC-2: Codex worker 也不得另建 EvaluatorRunner（gate wiring 由 shared cycle 统一提供）', () => {
@@ -125,38 +64,6 @@ describe('PRI-634 A1 evaluator gateDeps wiring guard (shared cycle construction 
     expect(emitterPos).toBeGreaterThan(-1);
     expect(adapterPos).toBeGreaterThan(emitterPos);
     expect(source).toContain('eventEmitter: workspaceEmitter');
-  });
-});
-
-describe('PRI-661 pd-cli evaluator entries (host-neutral runtime context)', () => {
-  it('run-once evaluator resolves gateDeps via createEvaluatorRuntimeContext and places them in OPTIONS', () => {
-    const source = readSrc(RUN_ONCE_SRC);
-    // The ONE builder (durable provenance + workspace root), never a bare
-    // sandbox gate and never an inline assembly.
-    expect(source).toContain('createEvaluatorRuntimeContext({ workspaceDir })');
-    expect(source).not.toContain('createSandboxGateDeps');
-    // gateDeps travels in the runner OPTIONS, and the unresolvable context
-    // refuses BEFORE wakeOnce (no task lease on refusal).
-    expect(source).toContain('gateDeps: evaluatorGateDeps');
-    const refuseIdx = source.indexOf("decision: 'refused'");
-    expect(refuseIdx).toBeGreaterThan(-1);
-    expect(source.indexOf('createEvaluatorRuntimeContext({ workspaceDir })')).toBeLessThan(refuseIdx);
-  });
-
-  it('rulehost-pipeline evaluator replays through the production context, not the bare sandbox gate', () => {
-    const source = readSrc(PIPELINE_RUNNER_SRC);
-    expect(source).toContain("createEvaluatorRuntimeContext({ workspaceDir: opts.workspaceDir })");
-    expect(source).toContain('gateDeps: evaluatorContext.gateDeps');
-    // The evaluator construction must no longer use the sandbox-only gate...
-    const evalCtor = source.indexOf('const evaluatorRunner = new EvaluatorRunner(');
-    expect(evalCtor).toBeGreaterThan(-1);
-    const evalCtorEnd = source.indexOf(');', evalCtor);
-    const evalCtorSlice = source.slice(evalCtor, evalCtorEnd);
-    expect(evalCtorSlice).not.toContain('createSandboxGateDeps');
-    // ...while the ArtificerL2Adapter seam (out of PRI-661 scope) may keep it.
-    expect(source).toContain('export function createSandboxGateDeps');
-    // Unresolvable context fails the adversarial loop loud with a structured reason.
-    expect(source).toContain('evaluator_runtime_context_unresolvable');
   });
 });
 

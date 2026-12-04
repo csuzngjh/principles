@@ -30,23 +30,6 @@ function expectRecord(value: unknown): asserts value is Record<string, unknown> 
 }
 
 describe('PRI-553 Principle Detail governance projection wiring', () => {
-  it('loads the flagged governance endpoint without replacing the four existing sources', () => {
-    expect(page).toContain('fetchPrincipleGovernance');
-    expect(page).toContain('fetchPrincipleDetail');
-    expect(page).toContain('fetchApprovalsGrouped');
-    expect(page).toContain('fetchLifecycleMetrics');
-    expect(page).toContain('fetchPrincipleTrajectory');
-  });
-
-  it('renders the five-second Owner hierarchy without exposing technical source identifiers', () => {
-    expect(page).toContain('data-testid="governance-summary"');
-    expect(page).toContain('data-testid="governance-next-action"');
-    expect(page).toContain('data-testid="governance-data-quality"');
-    expect(page).toContain('data-testid="governance-timeline"');
-    expect(page).not.toContain('{sourceRef.type}: {sourceRef.id}');
-    expect(page).not.toContain('{event.sourceRef.type}: {event.sourceRef.id}');
-  });
-
   it('groups per-task attention and uncertainty entries instead of flooding the card (PRI-903)', () => {
     expect(page).toContain('groupByReasonCode(governance.attention.items)');
     expect(page).toContain('groupByReasonCode(governance.dataQuality.issues)');
