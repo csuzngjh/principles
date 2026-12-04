@@ -1,5 +1,23 @@
 # principles-disciple
 
+## 5.0.0
+
+### Major Changes
+
+- d0d5fc2: Retire dead V1 empathy keyword matcher (`empathy-keyword-matching`, `empathy-types`, `empathy-keyword-matcher`), stop initializing unused `empathy_keywords.json`, and remove the retired `/pd-rollback` command, `/pd-status empathy` legacy inspection surface, hidden natural-language empathy rollback control path, and dead empathy event stats/types. Automatic pain/correction perception across all three hosts continues to run on the unified `SignalCollector` / `CorrectionKeywordStore` / Stage-2 classifier pipeline.
+
+### Minor Changes
+
+- ee7602f: Implement SPEC-PD-PAIN-DETECTION-UPGRADE-001 (v0.6) Phase R2: add `inbox_candidate` verdict to Stage-2 confidence gate (`[0.45, required)`), route OpenClaw (`signal_confirmations`) and Codex/WorkBuddy (`governance_signal_admissions`) mid-confidence candidates into the unified Pain Inbox service with W3 CAS approval state machine and OpenClaw GSA marker bridge, enforce W4 explicit `source_revoked` terminal sweep, and expose `/api/pain-inbox` Console APIs.
+- bf11432: feat(pain-detection): implement R5 idle-turn lightweight audit (W6 OpenClaw agent_end hook, Stop turn-end tracking, real injection event + immutable artifact version + lifecycle overwrite INCONCLUSIVE degradation, and BEGIN IMMEDIATE daily budgets)
+
+### Patch Changes
+
+- e10536e: Retire disconnected or superseded internals across the OpenClaw plugin, the packaged installer update seam, and pd-cli: the plugin-local prompt activation reader duplicate and one-off measurement harness, the orphaned Console update-pipeline protectors, and four never-wired SPEC update decision modules superseded by the ADR-0024 journal-truth architecture. `pd version` now derives the last update transaction from the ReleaseManager transaction journals instead of a stream no production path ever wrote. Registered host hooks, Console APIs, CLI surfaces, installer runtime behavior, and data schemas are unchanged.
+- 94b14d8: Fix post-R2 CI regressions: correct inline Pain Inbox queue-row marking, classify intentional inbox-candidate harness outcomes, and close the CodeQL regex/stack-exposure findings.
+- 3c9b301: Remove two unreferenced OpenClaw internals: the old keyword-based pain value tracker and a standalone retry helper. Registered Pain commands, hooks, and runtime retry behavior are unchanged.
+- 60d145f: Remove disconnected OpenClaw and packaged Console internals. The registered host hooks, CLI and Console interfaces, durable enforcement diagnostics, and data schemas are unchanged.
+
 ## 4.7.0
 
 ### Minor Changes
