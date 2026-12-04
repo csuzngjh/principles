@@ -6,7 +6,7 @@ import {
 import type {
   PrincipleLifecycleEvidence,
   RuleLifecycleEvidence,
-} from '../../../src/core/principle-internalization/lifecycle-read-model.js';
+} from '@principles/core/runtime';
 import type { ReplayReport } from '../../../src/core/replay-engine.js';
 import type { ArtifactLineageRecord } from '@principles/core/runtime';
 
