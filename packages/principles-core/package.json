@@ -102,6 +102,10 @@
       "types": "./dist/runtime/internalization/rule-policy/rule-policy-paths-entry.d.ts",
       "default": "./dist/runtime/internalization/rule-policy/rule-policy-paths-entry.js"
     },
+    "./runtime/internalization/rule-policy-modes": {
+      "types": "./dist/runtime/internalization/rule-policy/rule-policy-modes-entry.d.ts",
+      "default": "./dist/runtime/internalization/rule-policy/rule-policy-modes-entry.js"
+    },
     "./runtime/internalization/behavior-example-pack": {
       "types": "./dist/runtime/internalization/behavior-example-pack.d.ts",
       "default": "./dist/runtime/internalization/behavior-example-pack.js"

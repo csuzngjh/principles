@@ -76,6 +76,7 @@ import { handleConfigDoctor } from './commands/config-doctor.js';
 import { registerMvpCommands } from './commands/mvp-smoke.js';
 import { registerRulecodeCommand } from './commands/rulecode.js';
 import { registerIntentCommand } from './commands/intent.js';
+import { registerModeCommand } from './commands/mode.js';
 import { registerErrorsListCommand } from './commands/errors-list.js';
 import { registerPrinciplesCommand } from './commands/principles-stats.js';
 import { registerTelemetryCommand } from './commands/telemetry.js';
@@ -1368,6 +1369,11 @@ registerRulecodeCommand(program);
 // Owner-authored INTENT.md management: init (create), show (read-only summary).
 
 registerIntentCommand(program);
+
+// ─── Mode declarations (SPEC-PD-RULE-POLICY-001 phase 2) ────────────────────
+// Host-agent commands: declare / waive record into the Mode_Store; show is read-only.
+
+registerModeCommand(program);
 
 // ─── Errors List (Task 14: Feedback Pipeline Observability) ────────────────
 // Operator diagnostic: aggregates SQLite failed/needs_human_review tasks +
