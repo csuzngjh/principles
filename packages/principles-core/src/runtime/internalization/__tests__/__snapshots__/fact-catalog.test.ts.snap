@@ -1,0 +1,262 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`FACT_CATALOG > keeps the plain-language wording stable 1`] = `
+{
+  "action.bashRisk": {
+    "appliesTo": [
+      "execute",
+    ],
+    "enumLabels": {
+      "dangerous": {
+        "en": "dangerous",
+        "zh-CN": "高破坏性",
+      },
+      "normal": {
+        "en": "normal (changes things)",
+        "zh-CN": "普通（会修改内容）",
+      },
+      "safe": {
+        "en": "safe (read-only)",
+        "zh-CN": "安全（只读）",
+      },
+      "unknown": {
+        "en": "cannot tell",
+        "zh-CN": "无法判断",
+      },
+    },
+    "enumValues": [
+      "safe",
+      "normal",
+      "dangerous",
+      "unknown",
+    ],
+    "id": "action.bashRisk",
+    "label": {
+      "en": "risk level of the command",
+      "zh-CN": "命令的风险等级",
+    },
+    "type": "text",
+  },
+  "action.commandClasses": {
+    "appliesTo": [
+      "execute",
+    ],
+    "enumLabels": {
+      "vcs_commit": {
+        "en": "commit",
+        "zh-CN": "提交",
+      },
+      "vcs_publish": {
+        "en": "push or publish",
+        "zh-CN": "推送或发布",
+      },
+      "vcs_rewrite": {
+        "en": "rewrite history",
+        "zh-CN": "改写版本历史",
+      },
+    },
+    "enumValues": [
+      "vcs_commit",
+      "vcs_publish",
+      "vcs_rewrite",
+    ],
+    "id": "action.commandClasses",
+    "label": {
+      "en": "version-control class of the command",
+      "zh-CN": "命令的版本控制类别",
+    },
+    "type": "textlist",
+  },
+  "action.isSensitivePath": {
+    "id": "action.isSensitivePath",
+    "label": {
+      "en": "touches a sensitive path",
+      "zh-CN": "涉及敏感路径",
+    },
+    "type": "bool",
+  },
+  "action.kind": {
+    "enumLabels": {
+      "agent": {
+        "en": "agent",
+        "zh-CN": "调用子代理",
+      },
+      "execute": {
+        "en": "execute",
+        "zh-CN": "执行命令",
+      },
+      "other": {
+        "en": "other",
+        "zh-CN": "其他",
+      },
+      "read": {
+        "en": "read",
+        "zh-CN": "读取",
+      },
+      "search": {
+        "en": "search",
+        "zh-CN": "搜索",
+      },
+      "write": {
+        "en": "write",
+        "zh-CN": "修改文件",
+      },
+    },
+    "enumValues": [
+      "read",
+      "search",
+      "write",
+      "execute",
+      "agent",
+      "other",
+    ],
+    "id": "action.kind",
+    "label": {
+      "en": "action kind",
+      "zh-CN": "动作类别",
+    },
+    "type": "text",
+  },
+  "action.targets": {
+    "id": "action.targets",
+    "label": {
+      "en": "files this action touches",
+      "zh-CN": "本次动作涉及的文件",
+    },
+    "type": "pathlist",
+  },
+  "action.tool": {
+    "id": "action.tool",
+    "label": {
+      "en": "tool used",
+      "zh-CN": "使用的工具",
+    },
+    "type": "text",
+  },
+  "designGate.resolution": {
+    "enumLabels": {
+      "approved": {
+        "en": "approved",
+        "zh-CN": "已批准",
+      },
+      "not_approved": {
+        "en": "not approved",
+        "zh-CN": "未批准",
+      },
+      "not_required": {
+        "en": "not required",
+        "zh-CN": "无需批准",
+      },
+      "unknown": {
+        "en": "unknown",
+        "zh-CN": "未知",
+      },
+    },
+    "enumValues": [
+      "approved",
+      "not_approved",
+      "not_required",
+      "unknown",
+    ],
+    "id": "designGate.resolution",
+    "label": {
+      "en": "design approval status",
+      "zh-CN": "设计审批结论",
+    },
+    "type": "text",
+  },
+  "history": {
+    "id": "history",
+    "label": {
+      "en": "recent action history",
+      "zh-CN": "最近的操作记录",
+    },
+    "type": "window",
+  },
+  "mode.latestSituationClass": {
+    "enumLabels": {
+      "blocked": {
+        "en": "blocked",
+        "zh-CN": "受阻",
+      },
+      "closing": {
+        "en": "closing",
+        "zh-CN": "收尾",
+      },
+      "high_stakes": {
+        "en": "high stakes",
+        "zh-CN": "高风险",
+      },
+      "routine": {
+        "en": "routine",
+        "zh-CN": "日常",
+      },
+      "substantial": {
+        "en": "substantial",
+        "zh-CN": "较大的任务",
+      },
+    },
+    "enumValues": [
+      "routine",
+      "substantial",
+      "high_stakes",
+      "blocked",
+      "closing",
+    ],
+    "id": "mode.latestSituationClass",
+    "label": {
+      "en": "declared situation type",
+      "zh-CN": "已登记的情境类型",
+    },
+    "type": "text",
+  },
+  "session.hasWrites": {
+    "id": "session.hasWrites",
+    "label": {
+      "en": "files were modified in this session",
+      "zh-CN": "本会话已修改过文件",
+    },
+    "type": "bool",
+  },
+  "session.lastWriteAt": {
+    "id": "session.lastWriteAt",
+    "label": {
+      "en": "time of the latest file change",
+      "zh-CN": "最近一次修改文件的时间",
+    },
+    "type": "time",
+  },
+  "session.previousHighImpactAt": {
+    "id": "session.previousHighImpactAt",
+    "label": {
+      "en": "time of the previous high-impact action",
+      "zh-CN": "上一次高影响操作的时间",
+    },
+    "type": "time",
+  },
+  "session.toolFailureStreak": {
+    "id": "session.toolFailureStreak",
+    "label": {
+      "en": "consecutive failures of this tool",
+      "zh-CN": "该工具连续失败的次数",
+    },
+    "type": "number",
+  },
+  "session.toolFailureStreakStartAt": {
+    "id": "session.toolFailureStreakStartAt",
+    "label": {
+      "en": "time this tool started failing",
+      "zh-CN": "该工具开始连续失败的时间",
+    },
+    "type": "time",
+  },
+  "session.writeTargets": {
+    "id": "session.writeTargets",
+    "label": {
+      "en": "files modified in this session",
+      "zh-CN": "本会话已修改的文件数",
+    },
+    "type": "number",
+  },
+}
+`;
