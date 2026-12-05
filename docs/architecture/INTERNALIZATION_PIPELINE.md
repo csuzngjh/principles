@@ -172,27 +172,11 @@ LLM/代理输出进入软件系统的通用边界见 [`AGENT_SOFTWARE_CONTRACT.m
 
 ### 3.1 目的
 
-把 **probation 候选原则**通过 7 个 Peer Runner 串联**蒸馏**为 5 类可激活的实现工件（PIArtifact）。
+把 **probation 候选原则**通过按通道路由的 Peer Runner**蒸馏**为 5 类可激活的实现工件（PIArtifact）。
 
 ### 3.2 关键架构变更（基于 ADR-0005）
 
-合并后的 Internalization Pipeline 取代了原有的 nocturnal-trinity 链：
-
-```
-旧（已废弃）：                       新（canonical）：
-nocturnal-service.runReflection()    InternalizationOrchestrator.wakeOnce()
-  ├ TargetSelector                     ├ findCandidates(pending tasks)
-  ├ TrajectoryExtractor                ├ resolveDependencies
-  ├ Trinity (D/P/S)                    ├ acquireLease
-  ├ Arbiter                            └ → DreamerRunner / ... / TrainerRunner
-  ├ Executability
-  ├ Artificer
-  └ Persist
-```
-
-**新链路**：触发与执行分离。
-- **触发**：PD-owned config/SDK/operator 或未来 host-agnostic scheduler 显式调用 `wakeOnce`；不得依赖 OpenClaw idle/night
-- **执行**：`@principles/core` 的 InternalizationOrchestrator + 7 个 Runner
+Nocturnal 夜间链已经退役。现役 [Core Orchestrator](../../packages/principles-core/src/runtime/internalization/internalization-orchestrator.ts) 依据持久化任务和工件、依赖、lease 与实际路由推进 Runner。[PD-owned Service Host](../../packages/pd-cli/src/services/service-host/) 管后台触发；宿主提供事实、Hook 与工作区 Worker，不再拥有并行的内化 scheduler。
 
 ### 3.3 流水线启动条件（断点 ① 解决方案）
 
@@ -226,7 +210,7 @@ nocturnal-service.runReflection()    InternalizationOrchestrator.wakeOnce()
 
 #### 3.3.1 IntakeToInternalizationBridge 契约
 
-位置：`@principles/core/runtime-v2/internalization/intake-to-internalization-bridge.ts`（已落地）
+位置：`@principles/core/runtime/internalization/intake-to-internalization-bridge.ts`（已落地）
 
 ```typescript
 interface IntakeToInternalizationBridge {
@@ -258,7 +242,7 @@ type BridgeResult =
 
 #### 3.3.2 路由决策（RoutingPolicy）
 
-`RoutingPolicy` 已存在于 `core/runtime-v2/internalization/routing-policy.ts`。本桥接器直接调用：
+`RoutingPolicy` 已存在于 [routing-policy.ts](../../packages/principles-core/src/runtime/internalization/routing-policy.ts)。本桥接器直接调用：
 
 ```typescript
 const route = recommendLifecycleRoute({
@@ -285,60 +269,17 @@ const channel = mapRouteToChannel(route.recommended);
 
 **默认行为**：当 RoutingPolicy 未给出推荐时，默认使用 `prompt` 通道（最低风险）。
 
-### 3.4 7 个 Peer Runner 的 Job Graph
+### 3.4 现役 Peer Runner 的 Job Graph
 
-详见 ADR-0003 的 ALLOWED_EDGES。本节给出**实际数据流视图**：
+源码真值为 [internalization-job-graph.ts](../../packages/principles-core/src/runtime/internalization/internalization-job-graph.ts)，不是旧 Nocturnal 流程：
 
-```
-                  ┌───────────────────┐
-                  │ Dreamer           │
-                  │ (生成候选纠正方案) │
-                  │ → DreamerOutput   │
-                  └─────────┬─────────┘
-                            │
-                            ▼
-                  ┌───────────────────┐
-                  │ Philosopher       │
-                  │ (评估并精炼候选)   │
-                  │ → PhilosopherOutput│
-                  └─────────┬─────────┘
-                            │
-                            ▼
-                  ┌───────────────────┐
-                  │ Scribe            │
-                  │ (产出原则草稿)     │
-                  │ → ScribeOutput    │
-                  └─────────┬─────────┘
-                            │
-                            ▼
-                  ┌───────────────────┐
-                  │ Artificer         │
-                  │ (生成实现计划)     │
-                  │ → ArtificerOutput │
-                  └─────────┬─────────┘
-                            │
-                            ▼
-                  ┌───────────────────┐
-                  │ Evaluator         │
-                  │ (打分与决策)       │
-                  │ → EvaluatorOutput │
-                  └─────────┬─────────┘
-                            │
-                            ▼
-                  ┌───────────────────┐
-                  │ RolloutReviewer   │
-                  │ (发布决策)         │
-                  │ → RolloutReviewerOutput
-                  └─────────┬─────────┘
-                            │
-                            ▼
-              ┌─────────────┴─────────────┐
-              │                           │
-        ┌─────▼──────┐           ┌────────▼─────────┐
-        │ ActivationDispatcher   │ Trainer (仅 L3)  │
-        │ (Stage 3)  │           │ (生成训练数据)    │
-        └────────────┘           └──────────────────┘
-```
+| 路由 | 标准拓扑 |
+| --- | --- |
+| `prompt` / `defer_archive` | Dreamer → Philosopher → Scribe → Rollout Reviewer |
+| `code_tool_hook` / `skill` | Dreamer → Philosopher → Scribe → Artificer → Evaluator → Rollout Reviewer；skill 的图边存在，不等于其为 MVP 交付通道。 |
+| 显式 `full_chain` | 由持久化路由决定是否走完整图；不等同于自动激活。 |
+
+诊断的 `diag_rootcause`、`diag_distiller` 和 `diag_router` 是独立的任务阶段。Trainer/Model Training 不是现役 Runner。Rollout Reviewer 提供建议，Owner 决策与接线以 [ActivationDispatcher](../../packages/principles-core/src/runtime/activation/activation-dispatcher.ts) 为准。
 
 ### 3.5 Runner 的统一行为契约
 
@@ -401,7 +342,6 @@ interface PIArtifact {
 | Artificer | `artificer-output-v1` | `implementationPlans[]` (channel, code/template, expectedDecision) | `rule` |
 | Evaluator | `evaluator-output-v1` | `evaluations[]` (score, decision, evidence) | `rule` |
 | RolloutReviewer | `rollout-reviewer-output-v1` | `reviews[]` (decision: auto_activate/require_approval/reject) | `rule` |
-| Trainer | `trainer-output-v1` | `ruleCandidate` (proposedDecision, confidence, trainingData) | `training_data` |
 
 ### 3.8 状态机视图
 
@@ -437,57 +377,15 @@ interface PIArtifact {
 
 ### 4.1 历史设计：IdleTrigger（已由 ADR-0012 废止）
 
-位置：核心策略模块 `@principles/core/runtime-v2/idle-trigger/`。该模块及任何 plugin 宿主适配均为退役对象；以下接口只保留用于识别待删除代码，不是实施目标。
-
-职责：
-- 历史上监听 OpenClaw 的 heartbeat / 工作区空闲信号
-- 历史上决定何时调用 `InternalizationOrchestrator.wakeOnce()`；新实现不得复用此责任
-- 暴露状态查询给 pd-console
-
-**严格不允许**：
-- 实现 LLM 调用
-- 直接读写 PIArtifact / Ledger
-- 实现任何 Runner 逻辑
-
-```typescript
-interface IdleTrigger {
-  start(orchestrator: InternalizationOrchestrator): void;
-  stop(): Promise<void>;
-  status(): IdleTriggerStatus;
-}
-
-interface IdleTriggerStatus {
-  enabled: boolean;
-  lastWakeAt: string | null;
-  lastResult: 'leased' | 'no_ready_tasks' | 'error' | null;
-  nextScheduledAt: string | null;
-  /** 累计唤起次数 */
-  totalWakeCount: number;
-  /** 累计成功 lease 次数 */
-  totalLeasedCount: number;
-}
-```
+旧 idle/sleep/night 调度方案及其配置不再生效，不要添加替代兼容入口。
 
 ### 4.2 触发策略
 
-历史配置样例（`{workspace}/.pd/config/idle-trigger.yaml`，已废止；新配置使用 PD-owned scheduling contract）：
-
-```yaml
-idle_trigger:
-  enabled: true
-  policies:
-    - kind: heartbeat_idle      # 默认：心跳空闲超过 N 秒
-      idle_threshold_seconds: 300
-    - kind: scheduled            # 定时唤起
-      cron: "0 */15 * * * *"     # 每 15 分钟
-    - kind: queue_pressure       # 队列积压触发
-      pending_threshold: 10
-  max_concurrent_runs: 3
-```
+生产后台使用 [Service Host](../../packages/pd-cli/src/services/service-host/) 的 `pd service run-once` 与工作区 Worker，依赖安装身份、ownership、锁及授权。诊断提交写入持久化任务，不负责启动后台；诊断和内化仍是分离阶段。
 
 ### 4.3 InternalizationOrchestrator（core 层，已存在）
 
-位置：`@principles/core/runtime-v2/internalization/internalization-orchestrator.ts`
+位置：`@principles/core/runtime/internalization/internalization-orchestrator.ts`
 
 职责：
 - `wakeOnce(taskKind?)` —— 找到一个可执行任务并 acquireLease
@@ -816,52 +714,21 @@ routing_policy:
 | ArtificerRunner | ✅ MVP-Core | |
 | EvaluatorRunner | ✅ MVP-Quiet | code_tool_hook/skill/full_chain 拓扑；同 philosopher——full_chain（默认 ON）下自动推进，agent binding 不门控执行 |
 | RolloutReviewerRunner | ✅ MVP-Quiet | 在 MVP_CORE_TASK_KINDS 中；链末端 AI 审查阶段，full_chain（默认 ON）下自动推进（agent binding 不门控执行）。approve_rollout 仅为推荐——人工关卡是 Owner 审批队列（PRI-811 Phase B），不是该 runner |
-| TrainerRunner | Deferred | 仅 model_training 通道 |
 | **触发** | | |
-| IdleTrigger | ⚠️ Deprecated | 现存 core 策略为退役对象；不得建立 plugin 宿主适配，改由 PD-owned explicit scheduling |
+| PD-owned Service Host | 已实施 | Workspace worker、显式触发、租约和权限边界；不恢复 IdleTrigger |
 | **Stage 3 (Activation)** | | |
 | ActivationDispatcher + low-risk ChannelWriters | ✅ | prompt / defer_archive 已落地 |
 | ApprovalQueue + SQLite store | ✅ | 基础 pending / approve / reject / cancel 状态已落地；二次确认 / 过期策略待扩展 |
 | RuleHostWriter | ✅ | code_tool_hook shadow/live safety slices 已落地 |
 | SkillFileWriter / TrainingExporter | Deferred | skill 为 stretch；training 不在 MVP |
-| **数据迁移** | | |
-| Nocturnal → PIArtifact 迁移 | ❌ | 见 ADR-0005 |
 
 ---
 
-## 12. 实施优先级
+## 12. 实施边界
 
-按 ADR-0005 / ADR-0006 给出的阶段：
+确认三宿主入站、候选、内化、审批与通道执行是否接通，应看当前 API 和回归证据，不使用旧删改清单。当前 Owner 可在 [Pain Inbox](../../packages/host-runtime/src/pain-inbox.ts) 延后待审候选或提前恢复；Snooze 不触发诊断、不写批准，也不改变已有任务图。
 
-### 优先级 P0（解锁端到端流水线）
-- [x] `IntakeToInternalizationBridge` 实现 → 解决断点 ①
-- [ ] 退役现存 `IdleTrigger` / nocturnal-service idle 触发，并建立 PD-owned explicit scheduling boundary
-- [x] `ActivationDispatcher` 框架 + prompt/archive 两个 ChannelWriter → 解决断点 ②（最低风险通道）
-- [ ] **L1 容量硬上限（Hard Cap）** → 防止 System Prompt 膨胀导致 LLM 失效（见 §9.1）
-- [ ] **三振出局机制** → `rejection_count` 字段 + UNRESOLVABLE 状态（见 §7.4）
-- [ ] **禁止当前实施 BALM / LRAS / GAP / MissionScheduler** → 仅满足 post-MVP restart conditions 后重新评审（ADR-0014）
-
-### 优先级 P1（高风险通道）
-- [ ] `SkillFileWriter`（stretch；没有客户需求证据不得实施）
-- [x] `RuleHostWriter` + shadow/live safety gate（PRI-146 / 174 / 185）
-- [x] `ApprovalQueue` 基础队列 + SQLite store
-- [x] pd-console 审批 UI/API 基础版
-- [x] **基于置信度的自动晋升**（Auto-Promotion by Confidence，见 §9.3）基础策略 —— 后被 PRI-811 Phase B 关闭：高置信度不再跳过 Owner 审批
-- [ ] `RejectionFeedback` 结构化反馈闭环
-- [ ] **新 RuntimeAdapter**（Claude Code / Codex CLI 至少各 1 个，ADR-0008）
-- [ ] **DecisionHygieneGate**（high/critical 影响强制触发，ADR-0010）
-- [ ] **MissionScheduler**（三层任务调度，替代 polling，ADR-0011）
-
-### 优先级 P2（清理与合并）
-- [ ] 删除 `nocturnal-service.ts`、`nocturnal-trinity.ts` 等冗余代码
-- [ ] 删除 RuleImplementationArtifact 旧概念引用
-- [ ] 数据迁移脚本
-
-### 优先级 P3（最高风险通道）
-- [ ] `TrainingExporter` + 二次确认
-- [ ] 与外部模型训练系统集成
-
----
+旧夜间反思链、IdleTrigger 和 PD 1.0 调度不得恢复。post-MVP 能力按 [ADR-0014](../adr/0014-mvp-first-strategy-and-product-pivot.md) 的重启条件评审。
 
 ## 9. 运行时防御机制（Runtime Safeguards）
 
@@ -976,7 +843,7 @@ code_tool_hook:
 **1. WAL 模式（必须）**：
 
 ```typescript
-// packages/principles-core/src/runtime-v2/sqlite-connection.ts
+// packages/principles-core/src/runtime/sqlite-connection.ts
 // 每个连接建立时必须执行：
 db.pragma('journal_mode = WAL');
 db.pragma('busy_timeout = 5000');   // 等待 5s 而非立即失败
@@ -986,7 +853,7 @@ db.pragma('synchronous = NORMAL');  // WAL 模式下 NORMAL 足够安全
 **2. 历史：IdleTrigger Jitter（已废止，不再作为不变量）**：
 
 ```typescript
-// 核心策略：packages/principles-core/src/runtime-v2/idle-trigger/idle-trigger-types.ts
+// 核心策略：packages/principles-core/src/runtime/idle-trigger/idle-trigger-types.ts
 // Jitter 由 core idle-trigger-decision.ts 决定，宿主层在调用 wakeOnce 前应用
 const jitterMs = Math.random() * (maxJitterMs - minJitterMs) + minJitterMs;
 await sleep(jitterMs);

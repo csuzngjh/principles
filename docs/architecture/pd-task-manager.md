@@ -1,3 +1,7 @@
+> **Historical / Superseded**：以下为原始设计记录，不是现役实现依据或恢复旧入口的指令。
+> 后台内化的现役入口是 [PD-owned Service Host](../../packages/pd-cli/src/services/service-host/) 和 workspace Worker，不是 OpenClaw Cron 或插件任务存储。
+> 当前全局边界见 [PD Architecture Overview](PD_ARCHITECTURE_OVERVIEW.md)。
+
 # PD Task Manager — Design Document
 
 > **Status**: Implemented

@@ -578,6 +578,13 @@ Shared host-neutral behavior should remain in the existing shared owner.
 
 Do not recreate retired God classes, Nocturnal execution paths, superseded scheduling systems, retired state mechanisms, or deferred post-MVP architecture merely because historical documents still describe them.
 
+See [PD Architecture Overview](docs/architecture/PD_ARCHITECTURE_OVERVIEW.md) for the single active system-wide view and the [architecture index](docs/architecture/README.md) for dated audits and superseded designs. Use current code, manifests, guards and accepted contracts to resolve any discrepancy.
+
+- OpenClaw, Codex and WorkBuddy are host integrations, not alternative internal-agent model providers. `@principles/core` owns the domain, canonical Ledger and principle-internalization pipeline. `@principles/host-runtime` owns shared Pain ingress and Pain Inbox (including Snooze), shared correction keywords and consent-gated automatic learning, and production RuleHost gate wiring.
+- `@principles/pd-cli` exposes structured operator/agent commands and the PD-owned Service Host and Workers; `@principles/pd-console` is the Owner read/review surface. `create-principles-disciple` installs and provisions the runtime. Host adapters provide host-specific facts and hooks, not a second domain, ledger, or internalization scheduler.
+
+Retired: `nocturnal-*`, `evolution-engine` / `evolution-reducer`, `principle-compiler`, `empathy-keyword-matcher`, `pd-task-reconciler` / `pd-task-service` / `pd-task-store`, `bootstrap-rules`, `HygieneTracker`, `replay-engine`, `code-implementation-storage`, OpenClaw chat slash commands, and the PRI-1150 `llm_input` prompt-presence observer. Do not add new compatibility code for them, restore references, or re-register their entry points. This does not retire live ledger, RuleHost, trajectory, or Core data contracts merely because they use similar terms.
+
 ---
 
 # 9. Runtime Contract — Stable IDs

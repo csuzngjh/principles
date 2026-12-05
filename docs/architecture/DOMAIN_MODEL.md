@@ -12,7 +12,7 @@
 
 Effect 是观察，Evaluation 是解释，Owner Decision 是治理。自述不等于 Runtime 执行。Candidate 仍是提案，不自动成为正式 Revision。目标生命周期分别为 Principle 在用/退役、Revision 内容不可变而授权可撤销、Binding 配置有历史、Activation 启用/暂停/结束。新版本不自动替换旧 Activation。
 
-本节不改写旧字段，也不证明后文当前/历史模型已经逐项重新验收。新增语义遵守 LOCKED-ONTOLOGY 原有评审要求。实施规格见 [回执 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
+本节不改写旧字段，也不证明后文当前/历史模型已经逐项重新验收。新增语义遵守 LOCKED-ONTOLOGY 原有评审要求。实施规格见 回执 SPEC §13（历史草案，不在当前公开树）。
 
 > **状态**: LOCKED-ONTOLOGY（强制执行）
 > **最后更新**: 2026-05-23（与 ADR-0005 / ADR-0006 / ADR-0007 / ADR-0012 对齐）
@@ -204,7 +204,7 @@ Why / What                                     When / Where / How    实际承�
 **代码映射**：
 - 类型定义：`Implementation` in `@principles/core`
 - 文件存储：`{workspace}/.principles/implementations/{type}/{implId}/`
-- 管理：`@principles/core/runtime-v2/internalization/rule-host-*.ts`
+- 管理：`@principles/core/runtime/internalization/rule-host-*.ts`
 
 ---
 
@@ -368,64 +368,16 @@ disabled（自动 deactivate）
 
 ## 6. 当前代码映射
 
-| 领域概念 | 当前位置 | 目标位置 | 状态 |
-|---------|--------|---------|------|
-| Pain Signal | `packages/principles-core/src/runtime-v2/pain-to-principle-service.ts` | - | ✅ Done（ADR-0001）|
-| Pain Chain Read Model | `packages/principles-core/src/runtime-v2/pain-chain-read-model.ts` | - | ✅ Done（ADR-0001）|
-| Principle Schema | `packages/principles-core/src/runtime-v2/types/principle-schema.ts` | - | ✅ Done |
-| LedgerPrinciple | `packages/principles-core/src/principle-tree-ledger.ts` | - | ✅ Done |
-| Rule / LedgerRule | `packages/principles-core/src/runtime-v2/types/principle-schema.ts` | - | ✅ Done |
-| Implementation Schema | `packages/principles-core/src/runtime-v2/types/principle-schema.ts` | - | ✅ Done |
-| Evolution Types | `packages/principles-core/src/runtime-v2/evolution/evolution-types.ts` | - | ✅ Done |
-| Nocturnal Trinity Types | `packages/principles-core/src/runtime-v2/nocturnal/nocturnal-trinity-types.ts` | 删除（ADR-0005）| ⏳ 迁移中 |
-| Event Types | `packages/principles-core/src/runtime-v2/types/event-types.ts` | - | ✅ Done |
-| Principle Tree Data Structures | `packages/principles-core/src/runtime-v2/types/` | - | ✅ Done |
-| RuleHost | `packages/openclaw-plugin/src/core/rule-host.ts` | `@principles/core` | ⏳ Pending（ADR-0002 PRI-45）|
-| RuleHostInput / Result | `packages/principles-core/src/runtime-v2/internalization/rule-host-contracts.ts` | - | ✅ Done（PRI-42）|
-| RuleHost Helpers | `packages/principles-core/src/runtime-v2/internalization/rule-host-helpers.ts` | - | ✅ Done |
-| Lifecycle Metrics | `packages/principles-core/src/runtime-v2/internalization/lifecycle-metrics.ts` | - | ✅ Done |
-| Routing Policy | `packages/principles-core/src/runtime-v2/internalization/routing-policy.ts` | - | ✅ Done（PRI-43）|
-| Template Generator | `packages/principles-core/src/runtime-v2/internalization/template-generator.ts` | - | ✅ Done |
-| Pruning Signal | `packages/principles-core/src/runtime-v2/pruning-read-model.ts` | - | ✅ Done |
-| Pruning Review | — （已删除）| - | ⚠️ 已退役（2026-10-28）|
-| Diagnostician Recommendation | `packages/principles-core/src/runtime-v2/diagnostician-output.ts` | - | ✅ Done |
-| **PIArtifact** | `packages/principles-core/src/runtime-v2/internalization/pi-artifact.ts` | - | ✅ Done（ADR-0003）|
-| **7 Peer Runners** | `packages/principles-core/src/runtime-v2/internalization/*-runner.ts` | - | ✅ Done |
+| 领域概念 | 现行实现权威 |
+| --- | --- |
+| Pain 证据 / Pain Inbox | [Core Pain](../../packages/principles-core/src/runtime/pain-to-principle-service.ts) / [共享 Pain Inbox](../../packages/host-runtime/src/pain-inbox.ts)。Snooze 是 Owner 待审项的可逆延后，不是终态、诊断或原则激活。 |
+| Principle / Rule / Implementation | [Core Ledger](../../packages/principles-core/src/principle-tree-ledger.ts) 和 [领域类型](../../packages/principles-core/src/runtime/types/)。 |
+| Task / Run / Candidate | [Core Store](../../packages/principles-core/src/runtime/store/)。PD 自有任务不等同于宿主的通用任务。 |
+| PIArtifact / Orchestrator / 确定性规则 | [Core internalization](../../packages/principles-core/src/runtime/internalization/)，诊断任务与 Peer Runner 的任务枚举不混用。 |
+| Owner 决策 / 通道执行 | [Core activation](../../packages/principles-core/src/runtime/activation/)；生产工具门禁由 [host-runtime RuleHost](../../packages/host-runtime/src/production-rulehost-gate.ts) 接线。 |
+| 共享纠偏学习 | [host-runtime 观察周期](../../packages/host-runtime/src/correction-observer-cycle.ts)，不等于生成或批准 Principle。 |
 
-> **ADR-0014 Amendment (2026-06-11)**: The "7 Peer Runner" invariant refers to the
-> Internalization Pipeline only. The Diagnostician Pipeline introduces a separate
-> `DiagnosticianStageKind` type (diag_rootcause, diag_distiller, diag_router) that
-> is NOT a PeerRunnerKind. The union type `RunnerKind = PeerRunnerKind | DiagnosticianStageKind`
-> is used by the orchestrator for task dispatch, but the two pipelines remain
-> architecturally distinct.
-
-| **InternalizationOrchestrator** | `packages/principles-core/src/runtime-v2/internalization/internalization-orchestrator.ts` | - | ✅ Done |
-| **CorrectionProposal** | `packages/principles-core/src/runtime-v2/internalization/correction-proposal.ts` | - | ✅ Done（ADR-0004）|
-| **GoldenTrace** | `packages/principles-core/src/runtime-v2/golden-trace.ts` | - | ✅ Done |
-| **IntakeToInternalizationBridge** | `packages/principles-core/src/runtime-v2/internalization/intake-to-internalization-bridge.ts` | - | ✅ Done（断点① 已解决）|
-| **IdleTrigger** | `packages/principles-core/src/runtime-v2/idle-trigger/` | - | ⚠️ 退役目标（ADR-0012：不建立 host 调度适配）|
-| **ActivationDispatcher** | `packages/principles-core/src/runtime-v2/activation/activation-dispatcher.ts` | - | ✅ Done（ADR-0006 基础版）|
-| **ApprovalQueue** | `packages/principles-core/src/runtime-v2/activation/approval-queue.ts` | - | ✅ Done（基础 4 状态；二次确认/过期待扩展）|
-| **ChannelWriter（5 个设计通道）** | `PromptWriter` / `DeferArchiveWriter` 已在 `activation/low-risk-writers.ts`；`RuleHostWriter` 已落地 | `SkillFileWriter` 为 MVP stretch；`TrainingExporter` deferred | ⏳ MVP proven-channel 已具备 |
-| **Nocturnal-Trinity** | `packages/openclaw-plugin/src/core/nocturnal-trinity.ts` | 删除 | ⏳ 删除中（ADR-0005）|
-| **NocturnalArtifact** | plugin | 替换为 PIArtifact | ⏳ 迁移中（ADR-0005）|
-| **BuiltInAgentRegistry（BALM）** | TBD | `packages/principles-core/src/runtime-v2/agents/` | ❌ 待建（ADR-0008）|
-| **AgentManifest** | TBD | `packages/principles-core/src/runtime-v2/agents/agent-manifest.ts` | ❌ 待建（ADR-0008）|
-| **AgentSession / LRAS** | TBD | `packages/principles-core/src/runtime-v2/session/` | ❌ 待建（ADR-0009）|
-| **SessionCheckpoint** | TBD | `packages/principles-core/src/runtime-v2/session/session-checkpoint.ts` | ❌ 待建（ADR-0009）|
-| **GAPSignalGenerator** | TBD | `packages/principles-core/src/runtime-v2/goals/gap-signal-generator.ts` | ❌ 待建（ADR-0010）|
-| **ObjectiveStore** | TBD | `packages/principles-core/src/runtime-v2/goals/objective-store.ts` | ❌ 待建（ADR-0010）|
-| **MissionStore** | TBD | `packages/principles-core/src/runtime-v2/goals/mission-store.ts` | ❌ 待建（ADR-0010）|
-| **DecisionHygieneGate** | TBD | `packages/principles-core/src/runtime-v2/decision-hygiene/` | ❌ 待建（ADR-0010）|
-| **MissionScheduler** | TBD | `packages/principles-core/src/runtime-v2/scheduler/mission-scheduler.ts` | ❌ 待建（ADR-0011）|
-
-**迁移状态图例**：
-- ✅ Done
-- ⏳ Pending（迁移计划中）
-- 🔒 Keep in plugin（基础设施绑定，永久保留）
-- ❌ 待建（设计已定，未实现）
-
----
+历史术语在[词典](GLOSSARY.md#5-弃用映射deprecated--canonical)注明；旧设计不构成新实现任务。
 
 ## 7. 命名禁区（强制）
 
@@ -448,23 +400,9 @@ UI 文案可使用同义词；**代码、Schema、ADR、issue title 必须使用
 
 ---
 
-## 8. 后续重构方向
+## 8. 后续重构边界
 
-后续推荐的重构顺序：
-
-1. ✅ **本文档锁定**：作为 LOCKED ontology，在 ADR / ARCHITECTURE / Linear 模板中引用
-2. ⏳ **架构守护测试**：保护本文档存在，禁止新增非标准术语
-3. ⏳ **类型迁移到 core**：Principle / Rule / Implementation 的 canonical type 完整迁入 `@principles/core`（ADR-0002 PRI-45）
-4. ⏳ **完成 Nocturnal 合并**：删除冗余实现，对齐 PIArtifact 模型（ADR-0005）
-5. ⏳ **激活流水线收敛**：ActivationDispatcher + prompt/defer_archive + RuleHostWriter 已完成；SkillFileWriter 仅在需求验证后评估，TrainingExporter 不在 MVP（ADR-0014）
-6. ⏳ **审批 UI**：pd-console `/approvals` 基础版已完成；RejectionFeedback、二次确认、审批历史待建（ADR-0006 + ADR-0007）
-7. ❌ **Pruning Action**：从 ReadModel 推进到真正的 mutation（独立 issue）
-8. ❌ **BALM**：内置代理生命周期管理，声明式 AgentManifest（ADR-0008）
-9. ❌ **LRAS**：长程代理会话，检查点 + 自校验工具（ADR-0009）
-10. ❌ **GAP + Goals**：Mission/Objective 数据模型 + GAP 信号生成器（ADR-0010）
-11. ❌ **MissionScheduler**：三层任务调度，替代 polling 模型（ADR-0011）
-
----
+术语与 ownership 的改动必须同步 [GLOSSARY](GLOSSARY.md) 与实际契约。已退役模块不得作为重构兼容目标；BALM、LRAS、完整 GAP/Goals 和 MissionScheduler 等 deferred 概念仍按 ADR-0014 的恢复条件评审，不预先建立模块。
 
 ## 9. 与 ADR / 其他文档的关系
 

@@ -12,7 +12,7 @@
 
 发生快照保留旧内容引用，不读最新行改写历史。task_outcomes、旧 effect 字段保留原义。写证据失败不能改变工具决定。敏感正文不得通过复制绕过来源 consent 或更短保留期。
 
-字段、故障和迁移要求见 [Phase 1 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。
+字段、故障和迁移要求见 Phase 1 SPEC §13（历史草案，不在当前公开树）。
 
 > **状态**: Active（2026-05-15 修订版）
 > **最后更新**: 2026-06-26（P1-5 实现状态标注，与 ADR-0014 MVP-First 对齐）
@@ -29,8 +29,8 @@
 > - ⏸️ **未实现 (post-MVP)**：文档记录但代码未落地，参见 [`post-mvp-conditional-roadmap.md`](../plans/post-mvp-conditional-roadmap.md)
 > - ❌ **已废弃**：已从代码中删除或标记为 legacy_retire
 >
-> 权威源：`packages/principles-core/src/runtime-v2/store/sqlite-connection.ts`（state.db）和
-> `packages/openclaw-plugin/src/core/trajectory.ts` 的 `applyTrajectorySchema()`（trajectory.db；`packages/principles-core/src/runtime-v2/pain-signal-observability.ts` 内有同构 DDL）。
+> 权威源：`packages/principles-core/src/runtime/store/sqlite-connection.ts`（state.db）和
+> [Core trajectory-schema.ts](../../packages/principles-core/src/runtime/trajectory-schema.ts)（trajectory.db 的基线与显式迁移）。
 > 本文档如与代码冲突，以代码为准。
 
 ---
@@ -71,44 +71,29 @@ PD Runtime V2 的权威数据存储分为**两个物理事实源**：
 | `{workspace}/.pd/state.db` | SQLite（WAL 模式） | Task / Run / Commit / Candidate / PIArtifact / Approval / Activation 及治理表（完整清单见 §3.1）|
 | `{workspace}/.state/principle_training_state.json` | JSON 文件（atomic write） | Principle Tree 账本（Principle / Rule / Implementation）|
 
-### 2.2 Activation Pipeline 工件存储（新增 — ADR-0006）
+### 2.2 Activation Pipeline 工件存储
 
-激活后的工件存储在文件系统的不同位置：
+PIArtifact 与审批记录由 Core 管理；见 [PIArtifact Store](../../packages/principles-core/src/runtime/internalization/pi-artifact-store.ts) 和 [Activation](../../packages/principles-core/src/runtime/activation/)。获准写入由通道 writer 实施。RuleCode 使用独立的证据、注册与运行契约；不能按旧插件的文件目录推导现行写入。Skill/Training 设计不是当前产物清单。
 
-| 工件类型 | 物理路径 | 用途 |
-|---------|---------|------|
-| Skill 文件 | `{workspace}/.principles/skills/{skillId}/SKILL.md` + `manifest.json` | `skill` 通道激活产物 |
-| Code Implementation | `{workspace}/.principles/implementations/code/{implId}/entry.ts` + `manifest.json` + `tests.jsonl` + `last-eval.json` | `code_tool_hook` 通道激活产物 |
-| Training Export | `{workspace}/.pd/training-exports/{batchId}/dataset.jsonl` + `metadata.json` | `model_training` 通道激活产物 |
+### 2.3 审计与合规存储
 
-### 2.3 审计与合规存储（新增 — `OBSERVABILITY_ARCHITECTURE.md`）
-
-| 物理路径 | 格式 | 写入特性 |
-|---------|------|---------|
-| `{workspace}/.state/pruning_reviews.jsonl` | JSONL | append-only（2026-10-28 起写入链已删除，历史文件保留为静态数据）|
-
-> **注**：仓库当前没有 `audit-log.jsonl` / `AuditLogger` 实现（代码零命中）。
+证据与事件的能力边界见 [Observability](OBSERVABILITY_ARCHITECTURE.md)。旧修剪审查日志是静态历史数据，不是活跃写入通道。
 
 ### 2.4 Plugin / Host 辅助状态
 
-以下辅助状态由 plugin / host 管理，**不属于** Runtime V2 authoritative store，但存在于工作区中：
+宿主证据和共享状态属于同一工作区，不是第二份 Core Task 或 Ledger。Core 拥有轨迹基线；host-runtime 与 OpenClaw 等生产写入方使用各自受约束的 I/O 路径。OpenClaw 的 workspace 轨迹和会话由 [插件适配器](../../packages/openclaw-plugin/src/core/AGENTS.md) 接入。
 
-| 路径 | 说明 | 管理方 |
-|------|-----|-------|
-| `{workspace}/.state/trajectory.db` | OpenClaw 原始轨迹数据 | openclaw-plugin |
-| `{workspace}/.state/sessions/` | OpenClaw 会话记录 | openclaw-plugin |
-| `{workspace}/.state/event-log.jsonl` | OpenClaw 事件日志 | openclaw-plugin |
-| `{workspace}/.state/daily-stats/` | 每日统计 | openclaw-plugin |
-| `{workspace}/.state/CURRENT_FOCUS` | 当前焦点 | openclaw-plugin |
-| `{workspace}/memory/evolution.jsonl` | 进化事件流（pain 观测流；真实写入路径见 pain-signal-observability.ts） | openclaw-plugin |
+### 2.4.1 Pain Inbox 与共享学习状态
 
-> **注**：这些辅助状态可能在未来版本被 Runtime V2 的 events 表 / Telemetry 替代。当前由 plugin 独立管理。
+- 三宿主 Inbox 不拥有第二份证据：Codex/WorkBuddy 候选读 `governance_signal_admissions`，OpenClaw 候选读 `signal_confirmations`。两者位于同一工作区的 `.state/trajectory.db`。
+- Snooze 写同库附加表 `pain_inbox_snoozes`。不改来源表的 DDL 或状态枚举；读时按时间投影，达到截止时间后回到待办，并保护恢复后的处理窗口。旧库仍可读，写前校验现行基线，不为 v3 创建附加表。实现及清理范围见 [pain-inbox.ts](../../packages/host-runtime/src/pain-inbox.ts)。
+- `.state/correction_keywords.json` / `.state/signal-health.json` 分别是共享词库和健康状态，由 host-runtime 负责持久化。入站、Owner 决策和学习是不同职责；学习必须使用该宿主的 Consent 并满足模型前置条件。
 
 ### 2.5 配置存储（参见 `CONFIGURATION_ARCHITECTURE.md`）
 
 | 路径 | 格式 | 用途 |
 |------|------|-----|
-| `{workspace}/.pd/config/*.yaml` | YAML | 工作区级配置（详见 §9）|
+| `{workspace}/.pd/config.yaml` | YAML | 现行工作区配置（见 [Configuration Architecture](CONFIGURATION_ARCHITECTURE.md)）|
 | `~/.openclaw/extensions/principles-disciple/default-config.yaml` | YAML | 全局默认 |
 
 ### 2.6 Cache 与瞬时数据
@@ -190,7 +175,7 @@ pain-signal-observability.ts 内有同构 DDL）
 
 #### 3.2.1 approvals（ADR-0006）
 
-> **权威源**：`packages/principles-core/src/runtime-v2/store/sqlite-connection.ts`。本文档如与之冲突以代码为准。
+> **权威源**：`packages/principles-core/src/runtime/store/sqlite-connection.ts`。本文档如与之冲突以代码为准。
 
 ```sql
 CREATE TABLE approvals (
@@ -370,7 +355,7 @@ CREATE INDEX idx_checkpoints_task ON agent_session_checkpoints(task_id);
 
 ### 3.3 已有表（无变更）
 
-详见 `@principles/core/runtime-v2/store/` 下的各 `sqlite-*.ts`。本文档不重复 schema 定义，仅总览。
+详见 `@principles/core/runtime/store/` 下的各 `sqlite-*.ts`。本文档不重复 schema 定义，仅总览。
 
 **state.db 已实现表**（✅ MVP 范围内，DDL 见 `sqlite-connection.ts`）：
 - `tasks` / `runs` / `artifacts` / `commits` / `principle_candidates`（任务与 Diagnostician 子系统）
@@ -482,7 +467,7 @@ CREATE INDEX idx_checkpoints_task ON agent_session_checkpoints(task_id);
 
 ### 4.3 适配器
 
-`@principles/core/runtime-v2/adapter/principle-tree-ledger-adapter.ts` 提供 `LedgerAdapter` 接口给 `CandidateIntakeService` 等使用。新版本必须支持：
+`@principles/core/runtime/adapter/principle-tree-ledger-adapter.ts` 提供 `LedgerAdapter` 接口给 `CandidateIntakeService` 等使用。新版本必须支持：
 
 ```typescript
 interface LedgerAdapter {
@@ -541,28 +526,9 @@ interface LedgerAdapter {
    └─► ActivationDispatcher.dispatch（触发 Stage 3）
 ```
 
-### 5.3 Activation Pipeline（Stage 3）（新增 — ADR-0006）
+### 5.3 Activation Pipeline（Stage 3）
 
-```
-[ActivationDispatcher.dispatch]
-   │
-   ├─► 自动通道路径：
-   │   └─► ChannelWriter.activate
-   │       ├─► [prompt] ledger.json: principles[id].status=active
-   │       ├─► [defer_archive] ledger.json: principles[id].status=archived
-   │       └─► [skill 自动] file: .principles/skills/{id}/...
-   │
-   ├─► 审批通道路径：
-   │   ├─► state.db: approvals (status=pending)（写）
-   │   ├─► [pd-console 审批]
-   │   ├─► state.db: approvals (status=approved/rejected)（更新）
-   │   ├─► [approved] ChannelWriter.activate
-   │   │   ├─► [code_tool_hook] file: .principles/implementations/code/{id}/...
-   │   │   │                  + ledger.json: implementations[id].lifecycleState=active
-   │   │   │                  + ledger.json: implementations[id].shadowMode=true
-   │   │   └─► [model_training] file: .pd/training-exports/{batchId}/...
-   │   └─► [rejected] state.db: approvals 保留 rejected 终态
-```
+Core 的 [ActivationDispatcher](../../packages/principles-core/src/runtime/activation/activation-dispatcher.ts) 接收经校验的工件。模型推荐不直接写激活终态；审批、通道写入与后续生效证据必须区分。RuleCode 执行由现役生产 RuleHost 门禁约束。以 [Activation Channels](ACTIVATION_CHANNELS.md) 的当前边界和源码为准，不恢复 legacy 文件 writer。
 
 ### 5.4 Operations Pipeline
 
@@ -750,34 +716,15 @@ async approveAndActivate(approvalId): Promise<void> {
 
 ### 8.1 SQLite Migration（forward-only）
 
-> **实现状态**：state.db 当前用 `PRAGMA table_info` 做内联迁移（`sqlite-connection.ts` 的 `initSchema()` / `migrateSchema()`），P2-10 增加精简版 `schema_version` 表作为版本追踪基础设施。trajectory.db 由 `trajectory.ts` 的 `applyTrajectorySchema()` 管理（CREATE TABLE + ALTER 迁移块），`schema_version` 表为装饰性版本标记。下方列出的版本化 SQL 文件均为 post-MVP 计划。
-
-```
-@principles/core/runtime-v2/store/migrations/   ⏸️ post-MVP
-├── 001-initial.sql
-├── 002-add-pi-artifacts.sql
-├── 003-add-approvals.sql              ⏸️ post-MVP（ADR-0006，approvals 已用内联迁移实现）
-├── 004-add-rejection-feedbacks.sql    ⏸️ post-MVP（ADR-0006，未实现）
-└── 005-add-correction-audit-events.sql ⏸️ post-MVP（ADR-0004，未实现）
-```
-
-- state.db 启动时由 `sqlite-connection.ts` 的 `initSchema()` + `migrateSchema()` 自动应用（PRAGMA table_info 检测 + ALTER TABLE）。
-- trajectory.db 启动时由 `trajectory.ts` 的 `applyTrajectorySchema()` 自动应用（CREATE TABLE IF NOT EXISTS + ALTER TABLE 迁移块）。`schema_version` 表存在但当前为装饰性版本标记，不驱动迁移决策。
-- post-MVP 计划：将 state.db 迁移也改为版本化 SQL 文件，由 core 层精简版 `schema_version` 表追踪。
+`state.db` 的连接和迁移见 [Core store](../../packages/principles-core/src/runtime/store/)。`trajectory.db` 由 [trajectory-schema.ts](../../packages/principles-core/src/runtime/trajectory-schema.ts) 集中管理：`schema_version` 和基线 DDL 是强约束，不是装饰性标记。v3 → v4 走显式迁移、备份检查和授权，不由普通打开或 Snooze 自动升级。
 
 ### 8.2 Ledger Migration
 
-通过 `parseLedger` 中的版本检测 + upgrade 函数实现，详见 §4.2。
+以 [Core Ledger](../../packages/principles-core/src/principle-tree-ledger.ts) 的解析与写入行为为准，不手改存量文件或创建另一套 Ledger。
 
 ### 8.3 数据迁移命令
 
-| 命令 | 用途 |
-|------|-----|
-| `pd legacy-import nocturnal-artifacts` | NocturnalArtifact → PIArtifact（ADR-0005）|
-| `pd legacy-cleanup --older-than 30d` | 清理过期数据 |
-| `pd runtime-recovery vacuum` | SQLite VACUUM |
-
----
+[轨迹迁移命令](../../packages/pd-cli/src/commands/trajectory-retention.ts) 是现役入口；核对命令帮助、备份和授权要求。旧 PD 1.0 的导入/清除命令不是现役运维指导。
 
 ## 9. 数据流综合视图
 
@@ -856,45 +803,7 @@ flowchart TD
 
 ## 11. 已迁移与待迁移
 
-### 11.1 已完成迁移（ADR-0001 / ADR-0002）
-
-| 组件 | 原位置 | 新位置 | 状态 |
-|------|--------|--------|-----|
-| PainToPrincipleService | plugin | `@principles/core` | ✅ |
-| PainChainReadModel | pd-cli | `@principles/core` | ✅ |
-| PruningReadModel | plugin | `@principles/core` | ✅ |
-| PrincipleTreeLedger | plugin | `@principles/core` | ✅ |
-| TemplateGenerator | plugin | `@principles/core` | ✅ |
-| RuleHost contracts | plugin | `@principles/core` | ✅（PRI-42）|
-| RoutingPolicy | plugin | `@principles/core` | ✅（PRI-43）|
-| LifecycleMetrics | plugin | `@principles/core` | ✅（PRI-42）|
-| Principle Schema / Rule / Implementation | plugin | `@principles/core/runtime-v2/types` | ✅ |
-| Evolution Types | plugin | `@principles/core/runtime-v2/evolution` | ✅ |
-| Correction Types | plugin | `@principles/core/runtime-v2/correction` | ✅ |
-| Nocturnal Trinity Types | plugin | `@principles/core/runtime-v2/nocturnal` | ✅ |
-| Nocturnal Candidate Scoring | plugin | `@principles/core/runtime-v2/nocturnal` | ✅ |
-| Event Types | plugin | `@principles/core/runtime-v2/types` | ✅ |
-| Principle Tree Data Structures | plugin | `@principles/core/runtime-v2/types` | ✅ |
-| Queue / Hygiene / Runtime Summary Types | plugin | `@principles/core/runtime-v2/types` | ✅ |
-
-### 11.2 进行中（ADR-0005 / ADR-0006）
-
-| 组件 | 当前 | 目标 |
-|------|-----|------|
-| NocturnalArtifact | plugin: `nocturnal-arbiter.ts` | 替换为 PIArtifact，旧文件保留只读 |
-| TrinityRuntimeAdapter | plugin: `nocturnal-trinity.ts` | 替换为 PDRuntimeAdapter |
-| Approval / RejectionFeedback tables | n/a | 新建（ADR-0006）|
-| ActivationDispatcher / ChannelWriter 写入路径 | n/a | 新建 |
-
-### 11.3 未来计划
-
-| 组件 | 计划 |
-|------|-----|
-| Store modularization | `@principles/core/store/` 重组（PRI-47）|
-| Pruning Action 写入路径 | 独立 issue 推进 |
-| Cross-workspace 同步 | 暂无基础（PRI-455 已删除 central-sync，post-MVP 重启条件见 post-mvp-conditional-roadmap.md） |
-
----
+Data owner 和运行路径以[现役组件](COMPONENTS.md)为准。Ledger/RuleHost/生命周期契约由 Core 拥有；Pain Inbox、共享学习及宿主协作状态由 host-runtime 拥有。旧夜间工件、调度和历史导入不是待迁移能力；点时设计见[历史索引](README.md#historical-audits--superseded-designs)。
 
 ## 12. 不变量与守护
 

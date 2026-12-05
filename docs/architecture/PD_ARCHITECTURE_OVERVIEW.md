@@ -2,46 +2,24 @@
 
 ## PD v2 决策入口（2026-10-07，目标对齐待评审）
 
-阅读路径：[ADR-0027：证据与投递](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028：资产与演进](../adr/0028-owner-principle-assets-and-evolution.md) → [Phase 1 实施 SPEC §13](../archive/superpowers/specs/2026-08-principle-receipt-design.md#13-pd-v2-phase-1--evidence-foundation-spec)。ADR 状态以原文为准；目录位置不表示已接受或已实现。
+阅读路径：[ADR-0027：证据与投递](../adr/0027-principle-intervention-evidence-and-delivery-contract.md) → [ADR-0028：资产与演进](../adr/0028-owner-principle-assets-and-evolution.md) → Phase 1 实施 SPEC §13（历史草案，不在当前公开树）。ADR 状态以原文为准；目录位置不表示已接受或已实现。
 
 Current Implementation 保留 workspace ledger 与既有管线；Phase 1 Added Concepts 增量连接事实记录；Future Target Model 才涉及 Owner Asset、版本/Binding 迁移和学习 Evaluation。原总览不因此变成已迁移的实现说明。数据与术语分别见 DATA_ARCHITECTURE、DOMAIN_MODEL、GLOSSARY 的分层增补。
 
 新旧关系：ADR-0013 的自动归因/治理设计由 ADR-0027 接受后替代；ADR-0014 的 MVP-first 继续有效；ADR-0017 的单一实现和 ADR-0020 的宿主信任/关闭边界保留。安装 ADR-0023/0024 不变。私库旧同名文档是历史材料，不是第二份本轮 ADR。
 
 > **状态**: Active / SSoT-ENTRY-POINT
-> **最后更新**: 2026-11-19（补充当前后台生命周期事实与 Service Host 提案；实现状态以源码和 ADR 为准）
+> **最后更新**: 2026-12-05（三宿主、Service Host、共享纠偏与 Pain Inbox 校准）
 > **定位**: 整个 PD 项目的**唯一架构入口文档**。任何架构相关的疑问，先来这里。
-> **一致性约束**: 本文档是 SSoT（Single Source of Truth）。其他架构文档必须与本文一致；冲突时以本文为准，并通过 PR 同步修订。
+> **一致性约束**: 本文档是 SSoT（Single Source of Truth）。其他架构文档必须与本文一致；与实现冲突时以当前源码、manifest、schema 与有效 ADR 核实事实，并通过 PR 同步修订。
 
-> **Runtime V2-only 修订（ADR-0012）**: Runtime V2 是唯一 forward execution path。旧 idle/night scheduler 与 Nocturnal business pipeline 已退役；文中仍出现的 `IdleTrigger`、sleep/nocturnal 调度描述属于历史设计，不是待实现能力。**当前源码事实**：OpenClaw Plugin 仍注册 `InternalizationAutoConsumerService`（Workspace timer chain）；Codex / WorkBuddy Worker 由 Companion 监督。它们不是旧 Nocturnal scheduler，但说明后台生命周期尚未统一。目标边界见 [PD Service Host Architecture SPEC](../specs/SPEC-PD-SERVICE-HOST-001.md)：调度与生命周期归 PD-owned Service Host，Host Adapter 只提供宿主事实和能力；架构已获 ADR-0020 §11.6 批准，实现未开始。
->
-> **MVP-First 修订（ADR-0014）**: 首次种子客户验证只依赖 `prompt`、`code_tool_hook` / RuleHost、`defer_archive` 三个已实现通道。`SkillFileWriter`、Attribution、BALM、LRAS、GAP、MissionScheduler 均不得从本文件派工；重启只看 MVP 路线和 post-MVP 条件。
->
-> **产品定义锚点**: 产品边界以 [`docs/product/PRODUCT_IDENTITY.md`](../product/PRODUCT_IDENTITY.md) 为准。本文只解释组件和数据流，不得将 PD 扩展为任务执行引擎、通用记忆层或通用工具修复框架。
+## 当前后台服务生命周期
 
-## 当前后台服务生命周期事实与目标（2026-11-19）
+Runtime V2 是现役持久化执行路径，不是 `src/runtime-v2/` 目录名。内置 agent 使用 pi-ai；OpenClaw、Codex 和 WorkBuddy 是宿主集成，不是三个模型后端。
 
-### 当前实现（不是目标架构）
-
-- Pain 提交经 Core 异步写入当前 Workspace 的 `.pd/state.db`，创建 pending Diagnostician task；提交入口不负责启动消费者。
-- Codex / WorkBuddy：Companion 从安装清单读取 Workspace，监督 `pd codex worker` / `pd workbuddy worker` 子进程；Companion 真正退出时停止这些 Worker。
-- OpenClaw：Plugin 在 Gateway 内注册 `InternalizationAutoConsumerService`，timer chain 随 Gateway 生命周期启停。
-- `@principles/host-runtime` 已共享部分消费周期；Codex / WorkBuddy Worker Cycle 与 OpenClaw host-specific ports 仍各自存在。
-- Web Console 有 backlog 与手动诊断 API，但手动路由启动子进程不等于通用后台调度。
-
-### 目标架构（Architecture Approved，未实现）
-
-[PD Service Host Architecture SPEC](../specs/SPEC-PD-SERVICE-HOST-001.md) 定义 PD-owned 的独立后台触发与恢复边界。V1 建议用户级 OS scheduler 触发有界 `pd service run-once`；Companion / Console 只观察和操作，宿主只提供 Hook、MCP、轨迹与授权能力。V1 不新增常驻通用 Daemon、数据库或任务队列。
-
-**状态边界**：Service Host 架构已获 ADR-0020 §11.6 批准（Architecture Approved），但实现未开始；Companion 与 OpenClaw Gateway 仍是现有 Worker 生命周期所有者。迁移须按 SPEC §8.4 逐 Workspace 原子切换单一所有者，并完成无 UI / 无 Gateway 的真实安装验收（Production Cutover Gate）。
-
-本文档回答四个问题：
-1. PD 是什么？
-2. PD 由哪些子系统构成？
-3. 数据如何在子系统之间流转？
-4. 想了解某个细节，应该读哪份文档？
-
----
+- PD-owned **Service Host 已实施**：`pd service run-once` 按已绑定/授权工作区触发有界 Worker，调度和安装归 CLI、Installer 与 OS scheduler；Core 不拥有进程生命周期。部署是否生效以该工作区的 scheduler、ownership 和健康回执为准，不能从架构图推断真实安装已启用。
+- OpenClaw Gateway 继续桥接 Hook 和轨迹，并保留纠偏 Observer/批量确认等宿主服务；不再注册内部化后台消费者。Companion 管理桌面和 Console，不是现役后台 Worker 的调度权威。
+- [Service Host SPEC](../specs/SPEC-PD-SERVICE-HOST-001.md) 是设计契约；现役入口见 [pd-cli commands](../../packages/pd-cli/src/commands/) 和 [Service Host 实现](../../packages/pd-cli/src/services/service-host/)。旧 idle/night、Nocturnal 与 Cron 对账不是替代入口。
 
 ## 1. PD 是什么
 
@@ -67,120 +45,36 @@ PD 的设计哲学：
 
 ## 2. 系统边界与主要交付物
 
-PD 是一个 monorepo，由 Core、Host Adapter、CLI、Console、Companion、Installer 等多个交付包组成。下表列出主要边界；Service Host 架构已获 ADR-0020 §11.6 批准，尚未实现。包之间只允许**单向依赖**。
-
 ### 2.1 包依赖关系（强约束）
 
-```
-                    ┌──────────────────────┐
-                    │   @principles/core   │
-                    │  （Domain & Runtime） │
-                    └──────────┬───────────┘
-                               │ 单向依赖
-            ┌──────────────────┼──────────────────┐
-            │                  │                  │
-   ┌────────▼─────────┐ ┌──────▼──────┐ ┌────────▼──────────┐
-   │  openclaw-plugin │ │ @principles │ │  @principles/     │
-   │   （Host Adapter）│ │   /pd-cli   │ │    pd-console     │
-   │                  │ │  （for AI）  │ │     （for Human）  │
-   └──────────────────┘ └─────────────┘ └───────────────────┘
-```
-
-**强约束（CI 守护，违反即拒）**：
-- `@principles/core` 不得反向依赖任何包
-- `openclaw-plugin` / `pd-cli` / `pd-console` 之间不得相互依赖
-- 任何 host-specific 代码（OpenClaw API、Codex CLI 等）只能存在于 `openclaw-plugin` 或将来其他 adapter 包
+业务依赖方向：**宿主接入与操作面 → `@principles/host-runtime` → `@principles/core`**。操作面和宿主也能通过 Core 公开契约直接访问领域能力。Core 不反向依赖宿主、UI 或 CLI；宿主细节留在各 adapter。构建、安装及发布依赖不等同于业务权威，见[包结构](PD_SYSTEM_ARCHITECTURE.md#2-包结构package-topology)和各包 manifest。
 
 ### 2.2 主要交付物职责矩阵
 
-| 包 / 组件 | 角色 | 主要受众 | 进程模型 | 当前拥有 | 目标边界 / 不拥有 |
-|----|------|---------|---------|---------|---------|
-| `@principles/core` | Domain & Runtime SDK | 其他包 | Library | 业务领域、状态机、Runner、Store、Read Model、Schema、BALM、LRAS、GAP、MissionScheduler | 宿主 API、UI、CLI、OS scheduler；不拥有进程生命周期 |
-| `@principles/host-runtime` | Shared execution runtime | Worker Adapters | Library | host-neutral consumer cycle、恢复与共享执行编排 | UI、宿主 Gateway 生命周期、OS scheduler |
-| `openclaw-plugin` | OpenClaw Host Adapter | OpenClaw Gateway | Plugin in-proc | Hook 桥接、PainSignal 捕获、Runtime Adapter；**当前仍注册 InternalizationAutoConsumerService** | Service Host 迁移后只保留宿主接入；不再拥有自动消费 timer |
-| `@principles/pd-cli` | Agent / Operator CLI | AI 代理与 Owner | CLI process | 结构化 JSON 接口、读侧查询、低风险写操作、现有 Worker --once；目标增加 Service 命令入口 | 后台触发的长期所有权（由 Service Host 承担） |
-| `@principles/pd-console` | Human Operator | Owner / 运维 / 研究员 | Local Web Server | 可视化 UI、审批、查询、显式手动操作 | 通用后台调度、Worker 监督、任务生命周期 |
-| `pd-companion` | Desktop Operator | Owner | Electron app | 窗口、托盘、通知、Console 进程监督；**当前还监督 Codex / WorkBuddy Workers** | 目标架构中只观察 Service Host，不拥有 Worker 生命周期 |
-| `@principles/service-host`（架构已批准，未实现） | PD-owned Service Host | Installer / CLI / Companion / Console | 用户级 OS scheduler + bounded run-once | 目标：Workspace 发现、后台触发、Worker 调度、恢复和健康状态 | **尚未实现**；不拥有领域规则、Task Store、宿主私有 API 或 Owner 审批 |
+| 包 / 边界 | 当前职责 |
+| --- | --- |
+| `@principles/core` | 领域、校验、诊断与内化流水线、任务/工件、原则 Ledger、Activation 和 RuleHost 契约。 |
+| `@principles/host-runtime` | 共享 Pain 入站/Inbox（含 Snooze）、消费者周期、纠偏词库/优化/健康度、受 Consent 门控的自动学习和生产 RuleHost 门禁。 |
+| `principles-disciple` / `@principles/codex-adapter` / `@principles/workbuddy-adapter` | 提供各宿主实际可用的 Hook、轨迹、能力与 Worker 接线。OpenClaw 学习代码只保留委托、日志适配及宿主定时外壳。 |
+| `@principles/pd-cli` | 结构化命令、诊断与运维入口、PD-owned Service Host 和各宿主 Worker。 |
+| `@principles/pd-console` / `@principles/pd-companion` | Owner 的本地 UI/API、审批、Pain Inbox 与证据；Companion 提供桌面入口和 Console 生命周期。 |
+| `create-principles-disciple` / `@principles/install-layout` | 安装、工作区绑定、运行时分发及 Service Host 布置；不拥有领域状态。 |
+| `@principles/pd-mcp-server` / `@principles/pd-skills` | MCP 能力与共用 Skills 内容，不是第二条治理流水线。 |
 
-### 2.3 三个独立 deliverable 共用同一个 core
+### 2.3 同一工作区共享领域状态
 
-- **同一份 SQLite 数据库**（`{workspace}/.pd/state.db`）
-- **同一份 Ledger 文件**（`{workspace}/.state/principle_training_state.json`）
-- **同一份 PIArtifact Store**
-
-但读写规则不同：
-
-```
-                  ┌──────────────┐
-                  │  state.db    │
-                  │  ledger.json │
-                  │  artifacts/  │
-                  └──┬─────┬──┬──┘
-                     │     │  │
-        ┌────────────┘     │  └────────────┐
-        │ 读+写            │ 读+部分写       │ 读+部分写（含审批）
-   ┌────▼────┐       ┌────▼─────┐     ┌────▼──────┐
-   │ Plugin  │       │  pd-cli  │     │ pd-console│
-   └─────────┘       └──────────┘     └───────────┘
-```
-
-写操作的并发安全由 `@principles/core` 内部的 `LeaseManager` + 原子写入保证（详见 `DATA_ARCHITECTURE.md`）。
-
----
+复用 Core 管理的 `.pd/state.db`、`.state/principle_training_state.json` 与 PIArtifact 存储；宿主轨迹和 Pain Inbox 来源表位于 `.state/trajectory.db`。Snooze 只修改受约束的附加元数据，不是批准或 Payload 改写。不同工作区不得交叉读写；API/写入路径遵循[数据架构](DATA_ARCHITECTURE.md)。
 
 ## 3. 四层架构
 
-PD 采用**四层架构**。从上到下：
+| 层 | 当前所属 |
+| --- | --- |
+| 4 · Surface | CLI、Console、MCP、Companion 和安装入口。 |
+| 3 · Host Integration | OpenClaw / Codex / WorkBuddy adapter；host-runtime 负责三宿主共用的 I/O 和编排边界。 |
+| 2 · Domain Services & Runners | Core 的诊断、内化、激活服务与 Runner。 |
+| 1 · Foundation | Core 的 schema、存储、read models、错误契约；安装布局有独立公共包。 |
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  Layer 4: Surface（表面层）                                         │
-│  ┌────────────────────┐  ┌────────────────────┐                    │
-│  │ pd-cli（for Agent）│  │ pd-console（for 人） │  ← 用户/代理交互   │
-│  └────────────────────┘  └────────────────────┘                    │
-└────────────────────────────────────────────────────────────────────┘
-                              ▲
-┌────────────────────────────────────────────────────────────────────┐
-│  Layer 3: Host Integration（宿主集成层）                            │
-│  ┌────────────────────────────────────────────────┐                │
-│  │ openclaw-plugin                                 │                │
-│  │  - Hooks (pain/gate/prompt/llm/lifecycle)      │ ← 平台桥接     │
-│  │  - OpenClaw event / runtime adapter（不拥有调度）         │
-│  │  - RuntimeAdapter (OpenClaw / Claude Code /    │                │
-│  │    Codex / Gemini / opencode / Hermes 等)      │                │
-│  └────────────────────────────────────────────────┘                │
-└────────────────────────────────────────────────────────────────────┘
-                              ▲
-┌────────────────────────────────────────────────────────────────────┐
-│  Layer 2: Domain Services & Runners（领域服务层）                   │
-│  ┌──────────────────┬──────────────────┬───────────────────┐       │
-│  │ Pain Pipeline    │ Internalization  │ Activation        │       │
-│  │ (PainBridge,     │ Pipeline         │ Pipeline          │       │
-│  │  Diagnostician,  │ (Dreamer→Trainer │ (5 Channel        │       │
-│  │  Intake)         │  + Orchestrator) │  Dispatcher)      │       │
-│  ├──────────────────┼──────────────────┼───────────────────┤       │
-│  │ BALM             │ LRAS             │ GAP + Goals       │       │
-│  │ (代理生命周期)    │ (长程会话)        │ (目标驱动信号)     │       │
-│  └──────────────────┴──────────────────┴───────────────────┘       │
-└────────────────────────────────────────────────────────────────────┘
-                              ▲
-┌────────────────────────────────────────────────────────────────────┐
-│  Layer 1: Foundation（基础层）                                      │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │ Schema & Contracts │ Stores │ Read Models │ Error Categories │   │
-│  │ (TypeBox)          │ (SQLite│ (immutable  │ (PDErrorCategory)│   │
-│  │                    │  + JSON)│  views)    │                  │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-**层级约束（强约束，CI 守护）**：
-- 高层依赖低层，禁止反向
-- 同层之间依赖必须显式声明在 `COMPONENTS.md`
-- Layer 1 和 2 全部位于 `@principles/core`，Layer 3 位于 `openclaw-plugin`，Layer 4 位于 `pd-cli` / `pd-console`
-
----
+具体源码路径看[系统架构](PD_SYSTEM_ARCHITECTURE.md)和[组件目录](COMPONENTS.md)。已退役概念见 [AGENTS.md §8.3](../../AGENTS.md#83-legacy-architecture)，历史设计和审计只从[索引](README.md)追溯，不是实现入口。
 
 ## 4. 五条核心数据流
 
@@ -188,140 +82,15 @@ PD 的所有运行时行为可以归为五条数据流。每条流有：明确�
 
 ### 4.1 Pain Pipeline（痛苦流水线）
 
-**目的**：把代理的失败转化为结构化原则候选。
-
-**信号源三层架构（GAP — Goal-Aligned Pain）**：
-
-```
-Layer 1: GAP 主信号（目标驱动）          ← 独立触发 Diagnostician
-  mission_failed / mission_stalled
-  okr_drift / decision_skipped / rework_loop
-
-Layer 2: 用户反馈信号（强信号）           ← 独立触发 Diagnostician
-  explicit_user_complaint / user_correction
-
-Layer 3: 工具/系统失败（辅助信号）        ← 仅作为 Layer 1/2 的证据补充
-  tool_failure / empathy_inferred          不独立触发 Diagnostician
-```
-
-**数据流**：
-
-```
-[GAP Signal / User Feedback / Tool Failure]
-      │ Plugin Hook / GAP Generator / 用户显式反馈
-      ▼
-[PainSignal] ─────► emitPainDetectedEvent ─────► PainSignalBridge（trajectory.db: pain_events）
-      │
-      ▼
-DiagnosticianRunner.run()  ◄──── PDRuntimeAdapter（LLM 调用，LRAS 长程会话）
-      │
-      ▼
-DiagnosticianOutputV1
-      │
-      ▼
-CandidateIntakeService.intake()
-      │
-      ▼
-[LedgerPrinciple status=probation] ◄──── ledger.json
-```
-
-| 阶段 | 组件 | 包 | 详见 |
-|------|------|-----|------|
-| 信号捕获 | Hook + `pain-recorder` | plugin + core | `INTERNALIZATION_PIPELINE.md` §2 |
-| 诊断 | `DiagnosticianRunner` | core | ADR-0001 |
-| 摄入 | `CandidateIntakeService` | core | `DATA_ARCHITECTURE.md` |
-
-**关键不变量**：
-- `painId` 是唯一来源标识，可追溯
-- 同一个 `painId` 重复进入是幂等的（`createDiagnosticianTaskId(painId)` 确定性映射）
-- Diagnostician 失败必须留下 `PDRuntimeError`，不得静默吞没
-- Ledger 写入是原子的（`atomicWriteFileSync`）
+宿主提供轨迹、工具结果或纠偏信号，遵守工作区授权。共享入站区分待审候选和已正式提交的 Pain；Inbox 的批准可以进入诊断，忽略或 Snooze 不会排入诊断。Core 处理分阶段诊断与候选交接。详见[内化流水线](INTERNALIZATION_PIPELINE.md)。
 
 ### 4.2 Internalization Pipeline（内化流水线）
 
-**目的**：把 probation 候选**蒸馏**为可激活的实现工件（PIArtifact）。
+在持久化任务和租约下，Core 按 [job graph](../../packages/principles-core/src/runtime/internalization/internalization-job-graph.ts) 执行。标准 prompt / defer_archive 走 Dreamer → Philosopher → Scribe → Rollout Reviewer；code_tool_hook 加入 Artificer / Evaluator。模型经受控的 pi-ai Runtime Adapter；Runner 通过任务/工件交接，不直连彼此或宿主 SDK。Service Host 负责后台触发，不拥有领域决策。
 
-```
-[Ledger: probation principle]
-      │
-      ▼
-IntakeToInternalizationBridge   ★ 关键桥接器（自动入队）
-      │
-      ▼
-InternalizationOrchestrator.wakeOnce()
-      │
-      ▼
-PIArtifactStore + TaskStore（同一个 state.db）
-      │
-      ▼  按 Job Graph 顺序执行
-┌───────────────────────────────────────────────────────────┐
-│ Dreamer ──► Philosopher ──► Scribe ──► Artificer          │
-│            ──► Evaluator ──► RolloutReviewer ──► Trainer  │
-└───────────────────────────────────────────────────────────┘
-      │ 每个 Runner 都产出一个 PIArtifact
-      ▼
-[PIArtifact: validation_status=validated]
-      │ RolloutReviewer 通过 → 可激活
-      ▼
-RolloutDecision: { autoActivate | requireApproval }
-```
+### 4.3 Activation Pipeline（激活流水线）
 
-| 阶段 | 组件 | 包 | 详见 |
-|------|------|-----|------|
-| 入队 | `IntakeToInternalizationBridge`（已落地） | core | `INTERNALIZATION_PIPELINE.md` §3 |
-| 编排 | `InternalizationOrchestrator` | core | ADR-0003 |
-| Runner 执行 | 7 个 PeerRunner | core | ADR-0003 |
-| 评估 | `Evaluator` + `RolloutReviewer` | core | `INTERNALIZATION_PIPELINE.md` §4 |
-
-**关键不变量**：
-- 每个 Runner 必须遵循 `lease → invoke → poll → validate → succeed/fail`
-- 所有 Runner 必须通过 `PDRuntimeAdapter` 调用 LLM，禁止直连 SDK
-- Runner 之间禁止直接调用，必须通过 TaskStore 入队
-- PIArtifact 的 `validationStatus` 在 `pending → validated` 之前不得激活
-- **当前实现**：触发生命周期分散在 OpenClaw Plugin 的 AutoConsumer Service 与 Companion 监督的 Codex / WorkBuddy Workers；Core / Host Runtime 提供执行周期和 `wakeOnce` 能力，但不拥有跨宿主进程生命周期。
-- **目标架构（Architecture Approved，未实现）**：由 PD Service Host 统一触发和恢复；Host Adapter 不拥有后台调度。详见 `SPEC-PD-SERVICE-HOST-001.md`；ADR-0020 §11.6 已批准窄范围架构，实现按正常开发评审流程推进。
-
-### 4.3 Activation Pipeline（激活流水线）★ 新增
-
-**目的**：把 validated 的 PIArtifact 通过 5 个通道**实际作用于代理行为**。
-
-```
-[PIArtifact: validated, channel=X]
-      │
-      ▼
-ActivationDispatcher（按 channel 路由）
-      │
-      ├──── channel=prompt          ──► [自动] LedgerWriter.activate()
-      ├──── channel=defer_archive   ──► [自动] LedgerWriter.archive()
-      ├──── channel=skill           ──► [可配置] SkillWriter.write()
-      ├──── channel=code_tool_hook  ──► [必须人工审批] ApprovalQueue
-      └──── channel=model_training  ──► [必须人工审批 + 二次确认]
-                                        ApprovalQueue
-                                              │
-                                              ▼
-                              [pd-console 人工审批]
-                                              │
-                                  approve     ▼     reject
-                                     ┌────────┼────────┐
-                                     ▼                 ▼
-                            LedgerWriter.activate  RejectionFeedback
-                                                       │
-                                                       ▼
-                                                  [回到内化流水线优化]
-```
-
-| 阶段 | 组件 | 包 | 详见 |
-|------|------|-----|------|
-| 调度 | `ActivationDispatcher`（基础版已落地） | core | `ACTIVATION_CHANNELS.md` |
-| 通道实现 | `PromptWriter` / `DeferArchiveWriter` / `RuleHostWriter` 已落地；`SkillFileWriter` 为 stretch；`TrainingExporter` 不在 MVP | core | `ACTIVATION_CHANNELS.md` |
-| 审批队列 | `ApprovalQueue` + `pd-console` Approvals 基础 UI/API | core + console | ADR-0006 |
-| 拒绝反馈 | `RejectionFeedbackLoop` | core | ADR-0006 |
-
-**关键不变量**：
-- 默认安全策略：未明确为 `auto` 的通道必须经过人工审批
-- 拒绝必须产生 `RejectionFeedback` 记录，不得静默丢弃
-- 激活操作是原子的（`Ledger.principle.status = active` 与对应资源写入必须一致）
-- 撤销激活（rollback）必须可追溯到批准人和批准时间
+模型输出推荐，不批准或执行激活。Core 校验工件并通过 Owner 审查边界；prompt、code_tool_hook、defer_archive 是现役 MVP 路径。RuleCode 还受生产 RuleHost 门禁、适用范围与独立安全约束。历史 training 通道不属于当前执行拓扑。详见 [Activation Channels](ACTIVATION_CHANNELS.md) 与 [Core dispatcher](../../packages/principles-core/src/runtime/activation/activation-dispatcher.ts)。
 
 ### 4.4 Operations Pipeline（运维流水线）
 
@@ -534,25 +303,11 @@ PD 在做架构决策时，按以下优先级判断：
 
 ---
 
-## 9. 当前状态快照（实施进度）
+## 9. 当前状态快照
 
-> **注**：本节按月更新一次，反映架构落地进度。最后更新：2026-05-18
-
-| 子系统 | 状态 | 主要 gap |
-|-------|------|---------|
-| Pain Pipeline | ✅ 完整 | 无 |
-| Internalization Pipeline | ⚠️ 90% | Runtime V2 已通过 baseline/live/chaos 验证；仍需生产反馈闭环与 legacy/nocturnal/idle 执行退役 |
-| Activation Pipeline | ⚠️ MVP proven-channel 已具备 | `ActivationDispatcher`、`PromptWriter`、`DeferArchiveWriter`、`RuleHostWriter`、`ApprovalQueue` 已落地；skill/training 不阻塞 MVP |
-| Operations Pipeline | ⚠️ 80% | pd-console approvals 基础 UI/API 已落地；仍需 RejectionFeedback、二次确认、审批历史与更强审计 |
-| Pruning Pipeline | ⚠️ 50% | PruningAction 未实现 |
-| 横切约束 | ⚠️ 70% | 核心横切文档已建立；仍需文档-代码漂移守护与 invariant 编号覆盖 |
-| 守护测试 | ⚠️ 70% | architecture-regression.test 已覆盖多条 Runtime V2/Activation 边界；仍需 AC-* / BALM-* / GAP-* / SCHED-* 编号化覆盖 |
-| **BALM（代理生命周期）** | Deferred | ADR-0014 post-MVP conditional；不派工 |
-| **LRAS（长程代理会话）** | Deferred | ADR-0014 post-MVP conditional；不派工 |
-| **GAP（目标驱动信号）** | Partial / Deferred | 已有 pain capture 继续；Mission/Objective/GAP expansion 不派工 |
-| **MissionScheduler（三层任务）** | Deferred | 仅 PD-owned explicit scheduling boundary 可继续 |
-
----
+- **已接通**：三宿主共享 Pain 入站与 Inbox（含 Snooze）；Consent 门控的纠偏关键词学习；Core 诊断/内化；Owner 审查与已验证通道；Service Host/Worker。
+- **不能由代码状态推出**：某个真实安装的授权、scheduler readiness、模型凭证、宿主能力或长期效果。以该工作区证据与预注册验收为准。
+- **未作为当前范围**：BALM、LRAS、完整 GAP/Goals、MissionScheduler 等 post-MVP 设计，以及退役的修剪写链路。最新事实以运行时契约和正式决定为准。
 
 ## 10. 关联 ADR 与设计文档
 
