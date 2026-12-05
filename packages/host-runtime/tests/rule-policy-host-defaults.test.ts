@@ -6,7 +6,8 @@ describe('rule-policy host default exempt prefixes (single declaration point)', 
     for (const host of ['openclaw', 'codex', 'workbuddy'] as const) {
       expect(defaultExemptPrefixes(host)).toEqual(expect.arrayContaining([...BUILTIN_EXEMPT_PREFIXES]));
     }
-    expect(BUILTIN_EXEMPT_PREFIXES).toContain('.principles/plans/');
+    expect(BUILTIN_EXEMPT_PREFIXES).toContain('.principles/modes/');
+    expect(BUILTIN_EXEMPT_PREFIXES).not.toContain('.principles/plans/');
   });
 
   it('OpenClaw additionally exempts its own memory/state surfaces; Codex and WorkBuddy add nothing', () => {

@@ -37,7 +37,7 @@ function compute(
     sessionId: 's1',
     beforeKey: 'k',
     currentTargets: extra.currentTargets ?? [],
-    exemptPrefixes: extra.exemptPrefixes ?? ['.principles/plans/', 'memory/'],
+    exemptPrefixes: extra.exemptPrefixes ?? ['.principles/modes/', 'memory/'],
     toolSemantics,
     projectRoot: extra.projectRoot ?? ROOT,
     platform: extra.platform ?? 'linux',
@@ -72,7 +72,7 @@ describe('computeSessionWriteTargets (pure)', () => {
 
   it('skips exempt history and current targets', () => {
     const rows = [
-      row('Write', { file_path: '.principles/plans/p.json' }),
+      row('Write', { file_path: '.principles/modes/p.json' }),
       row('Write', { file_path: 'memory/day.md' }),
       row('Write', { file_path: 'src/a.ts' }),
     ];
@@ -80,6 +80,14 @@ describe('computeSessionWriteTargets (pure)', () => {
     expect(lowerBound(result)).toBe(2);
   });
 
+  it('exempts .principles/modes/ targets but not the same-prefix sibling .principles/modes-x/', () => {
+    const rows = [
+      row('Write', { file_path: '.principles/modes/x.json' }),
+      row('Write', { file_path: '.principles/modes-x/a.json' }),
+    ];
+    const result = compute(rows);
+    expect(lowerBound(result)).toBe(1);
+  });
   it('counts every file of a multi-file patch', () => {
     const rows = [row('apply_patch', patch('src/a.ts', 'src/b.ts', 'docs/c.md'))];
     expect(lowerBound(compute(rows))).toBe(3);
