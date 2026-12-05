@@ -1,7 +1,7 @@
 # Agent-Software Contract Architecture
 
-> **状态**: Active
-> **最后更新**: 2026-05-21
+> **状态**: 现役写入边界参考；三层方案、建议命令与 Phase 路线仅为历史设计提案
+> **最后核对**: 2026-12-05
 > **关联文档**: `INTERNALIZATION_PIPELINE.md`, `OBSERVABILITY_ARCHITECTURE.md`, `ERROR_ARCHITECTURE.md`, `VERSIONING_AND_COMPATIBILITY.md`, `SECURITY_ARCHITECTURE.md`
 > **关联 ADR**: ADR-0001, ADR-0003, ADR-0004, ADR-0008, ADR-0009
 
@@ -9,9 +9,9 @@
 
 背景问题：PD 依赖多个内置代理和 Peer Runner 协同工作，但 LLM 输出具有随机性。最常见失败是 JSON 格式不正确、字段缺失、字段语义矛盾、lineage 错误、或 schema 版本与解析代码漂移。若只靠提示词要求“请输出 JSON”或在代码里无限增加 parser fallback，系统会变成脆弱的 prompt/parser 竞赛。
 
-> **PRI-786 真况注记**：本文是设计提案，文中"建议的 CLI 合同"与 Phase 路线图均未实施。TraceRefiner / TraceRefinerAgent 链路已随 PRI-770 从代码中删除，提及它们的段落仅作历史设计参考；GoldenTrace 的现存能力是 fixture 构建与 replay validator（`principle-compiler` 消费）。
+> **PRI-786 真况注记**：本文是设计提案，文中"建议的 CLI 合同"与 Phase 路线图均未实施。TraceRefiner / TraceRefinerAgent 链路已随 PRI-770 从代码中删除，提及它们的段落仅作历史设计参考；GoldenTrace 的现役入口是 [Core fixture 和契约](../../packages/principles-core/src/runtime/golden-trace.ts)、[Artificer 工具契约](../../packages/principles-core/src/runtime/tools/artificer-l2-tool-contract.ts) 与 [PD CLI RuleCode 验证](../../packages/pd-cli/src/commands/rulecode.ts)。不依赖旧 OpenClaw 编译器。
 
-因此，PD 采用三层 Agent-Software Contract：
+历史提案将 Agent-Software Contract 分为以下三层；不得从这张图推断每层已实现。现役依据是 Runtime 中的验证、证据和写入契约：
 
 1. **软件拥有确定性写入和校验**：Agent 负责推理，PD CLI/core 负责写入、校验、迁移和审计。
 2. **Runtime Adapter 拥有格式修复回路**：schema validation failure 先进入有界修复回路，而不是直接堆 parser 兜底。

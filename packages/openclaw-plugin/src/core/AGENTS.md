@@ -1,32 +1,17 @@
-# src/core/ — Domain Core
+# src/core/ — OpenClaw Workspace Integration
 
-OpenClaw workspace integration, configuration, trajectory evidence, and compatibility services.
+Use the [active PD architecture overview](../../../../docs/architecture/PD_ARCHITECTURE_OVERVIEW.md) for package ownership. This directory is not a second domain core.
 
-## WHERE TO LOOK
+| Task | Current entry | Boundary |
+| --- | --- | --- |
+| Workspace facade and paths | `workspace-context.ts`, `paths.ts`, `path-resolver.ts` | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
+| Workspace setup and ledger | `init.ts`, `principle-tree-ledger.ts` | Seed through the canonical Core ledger; no second ledger writer. |
+| OpenClaw config and profile | `config.ts`, `config-service.ts`, `profile.ts` | Live OpenClaw configuration; keep distinct from shared learning state. |
+| Pain and trajectory evidence | `pain-service.ts`, `../hooks/pain.ts`, `trajectory.ts` | Host facts and normal Pain ingress; keep the SQLite evidence and receipt paths intact. |
+| Workspace session and logs | `session-tracker.ts`, `event-log.ts` | Workspace-scoped session and evidence support. |
+| Correction keyword learning and health | `correction-cue-learner.ts`, `signal-health.ts` | Thin delegation to `@principles/host-runtime`; it owns the shared learner and health store. |
+| Keyword optimization and observer | `../service/keyword-optimization-service.ts`, `../service/correction-observer-service.ts` | Shared optimizer and single-cycle execution are in host-runtime. OpenClaw keeps its adapter, timer, epoch guards and confirmation consumer; the correction observer is not a general internalization scheduler. |
 
-| Task | File | Notes |
-|------|------|-------|
-| Trust permissions | `trust-engine.ts` | 4-stage model, score floor=30, cold-start grace |
-| Core principle seeds | `init.ts`, `principle-tree-ledger.ts` | Fresh workspaces seed the canonical ledger, not the old training-state adapter |
-| Pain scoring | `pain.ts` | Tool failures + gate blocks → pain score |
-| Config management | `config.ts`, `config-service.ts` | PainConfig, dot-notation `get()`, singleton factory |
-| Trajectory analytics | `trajectory.ts` | SQLite (better-sqlite3), sessions/turns/tool_calls |
-| Event logging | `event-log.ts` | JSONL buffered writes (20 entries or 30s flush) |
-| Detection funnel | `detection-funnel.ts`, `detection-service.ts` | Text input queue |
-| Session state | `session-tracker.ts` | Token usage, blocked attempts, injected principles, stuck loop detection |
-| Central facade | `workspace-context.ts` | `WorkspaceContext.fromHookContext(ctx)` — all services flow through here |
-| Path resolution | `paths.ts`, `path-resolver.ts` | `api.resolvePath()` is the only compliant entry |
+Use existing workspace services and named write boundaries. Keep consent and the configured model prerequisites intact for automatic learning. Do not write `.state/` files directly from hooks.
 
-## CONVENTIONS
-
-- **Singleton factory**: `XxxService.get(stateDir)` — cached per stateDir
-- **WorkspaceContext facade**: lazy-initializes workspace dependencies such as config, event log, and trajectory
-- **Pain observation**: shared Core observability and canonical SQLite; the retired reducer is not required
-- **File locking**: `withLock()` / `withLockAsync()` for critical state (evolution, trajectory, trust)
-- **Buffered flush**: EventLog batches 20 entries or flushes every 30s
-
-## ANTI-PATTERNS
-
-- ❌ Never bypass WorkspaceContext — always go through the facade
-- ❌ Never write to `.state/` files directly — use the service layer
-- ❌ Never hardcode paths — use `paths.ts` / `path-resolver.ts`
+**Retired; do not restore or add compatibility callers:** old detection funnel/service, evolution reducer, principle compiler, plugin `pd-task-*` modules, OpenClaw chat slash commands and aliases, the PRI-1150 `llm_input` prompt-presence observer, and `PAIN_DICTIONARY`. The live Prompt injection, run/turn correlation and retained Core types are not those retired implementations.

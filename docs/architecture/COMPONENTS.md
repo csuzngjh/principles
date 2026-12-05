@@ -43,56 +43,54 @@ PD 系统有 5 类组件：
 |------|-----|----|----|----|----|-------|------|
 | `PainSignalSchema` | 📋 Schema | core | `pain-signal.ts` | n/a（schema） | TypeBox schema | core | ✅ |
 | `TelemetryEventSchema` | 📋 Schema | core | `telemetry-event.ts` | n/a | TypeBox schema | core | ✅ |
-| `AgentSpecSchema` | 📋 Schema | core | `runtime-v2/agent-spec.ts` | n/a | TypeBox schema | core | ✅ |
-| `RuntimeProtocolSchemas` | 📋 Schema | core | `runtime-v2/runtime-protocol.ts` | n/a | RunHandle/Status/Input | core | ✅ |
-| `TaskRecord` schema | 📋 Schema | core | `runtime-v2/task-status.ts` | n/a | TaskRecord type | core | ✅ |
-| `PITaskRecord` schema | 📋 Schema | core | `runtime-v2/internalization/peer-runner-contracts.ts` | n/a | PITaskRecord type | core | ✅ |
-| `PIArtifact` schema | 📋 Schema | core | `runtime-v2/internalization/pi-artifact.ts` | n/a | PIArtifact type | core | ✅ |
-| `DiagnosticianOutputV1Schema` | 📋 Schema | core | `runtime-v2/diagnostician-output.ts` | n/a | TypeBox schema | core | ✅ |
-| `*RunnerOutputV1Schema`（7 个） | 📋 Schema | core | `runtime-v2/internalization/*-output.ts` | n/a | TypeBox schemas | core | ✅ |
-| `PDErrorCategory` | 📋 Schema | core | `runtime-v2/error-categories.ts` | n/a | enum + map | core | ✅ |
-| `LedgerPrincipleEntry` schema | 📋 Schema | core | `runtime-v2/candidate-intake.ts` | n/a | type | core | ✅ |
-| `CorrectionProposal` schema | 📋 Schema | core | `runtime-v2/internalization/correction-proposal.ts` | n/a | TypeBox schema | core | ✅ |
-| `GoldenTrace` schema | 📋 Schema | core | `runtime-v2/internalization/golden-trace.ts` | n/a | TypeBox schema | core | ✅ |
-| `ApprovalRecord` type | 📋 Schema | core | `runtime-v2/activation/activation-types.ts` | n/a | TS contract（TypeBox schema 待补） | core | ⚠️ 部分 |
+| `AgentSpecSchema` | 📋 Schema | core | `runtime/agent-spec.ts` | n/a | TypeBox schema | core | ✅ |
+| `RuntimeProtocolSchemas` | 📋 Schema | core | `runtime/runtime-protocol.ts` | n/a | RunHandle/Status/Input | core | ✅ |
+| `TaskRecord` schema | 📋 Schema | core | `runtime/task-status.ts` | n/a | TaskRecord type | core | ✅ |
+| `PITaskRecord` schema | 📋 Schema | core | `runtime/internalization/peer-runner-contracts.ts` | n/a | PITaskRecord type | core | ✅ |
+| `PIArtifact` schema | 📋 Schema | core | `runtime/internalization/pi-artifact.ts` | n/a | PIArtifact type | core | ✅ |
+| `DiagnosticianOutputV1Schema` | 📋 Schema | core | `runtime/diagnostician-output.ts` | n/a | TypeBox schema | core | ✅ |
+| `*RunnerOutputV1Schema`（7 个） | 📋 Schema | core | —（无现役文件） | n/a | TypeBox schemas | core | ✅ |
+| `PDErrorCategory` | 📋 Schema | core | `runtime/error-categories.ts` | n/a | enum + map | core | ✅ |
+| `LedgerPrincipleEntry` schema | 📋 Schema | core | `runtime/candidate-intake.ts` | n/a | type | core | ✅ |
+| `CorrectionProposal` schema | 📋 Schema | core | `runtime/internalization/correction-proposal.ts` | n/a | TypeBox schema | core | ✅ |
+| `GoldenTrace` schema | 📋 Schema | core | —（无现役文件） | n/a | TypeBox schema | core | ✅ |
+| `ApprovalRecord` type | 📋 Schema | core | `runtime/activation/activation-types.ts` | n/a | TS contract（TypeBox schema 待补） | core | ⚠️ 部分 |
 
 ### 2.2 Stores
 
 | 组件 | 类型 | 包 | 文件 | 持久化 | 操作 | 不变量 | 状态 |
 |------|-----|----|----|----|----|------|------|
-| `TaskStore` (Sqlite/Memory) | 🟡 Store | core | `runtime-v2/store/task/` | state.db | CRUD + listByStatus | 状态机转移须经 IdempotentTransitions | ✅ |
-| `RunStore` (Sqlite/Memory) | 🟡 Store | core | `runtime-v2/store/run/` | state.db | CRUD + listByTask | 1 Task : N Runs | ✅ |
-| `CommitStore` (Sqlite/Memory) | 🟡 Store | core | `runtime-v2/store/commit/` | state.db | CRUD | append-only | ✅ |
-| `CandidateStore` (Sqlite/Memory) | 🟡 Store | core | `runtime-v2/store/candidate/` | state.db | CRUD + listByTask | candidate.status 状态机 | ✅ |
-| `ArtifactStore` (Sqlite/Memory) | 🟡 Store | core | `runtime-v2/store/artifact/` | state.db | CRUD | artifact 不可变 | ✅ |
-| `PIArtifactStore` | 🟡 Store | core | `runtime-v2/internalization/pi-artifact-store.ts` | state.db | upsert + listBySourceTaskId | (sourceTaskId, artifactKind) 幂等 | ✅ |
-| `TrajectoryLocator` | 🟡 Store | core | `runtime-v2/store/trajectory/` | state.db | locate by 多种维度 | read-only 后 hydrate | ✅ |
-| `HistoryQuery` | 🟡 Store | core | `runtime-v2/store/history/` | state.db | bounded query + 分页 | 不允许无 bound 的 scan | ✅ |
-| `ContextAssembler` | 🟡 Store | core | `runtime-v2/store/context/` | state.db | assemble(taskId) | output 可序列化 | ✅ |
+| `TaskStore` (Sqlite/Memory) | 🟡 Store | core | `runtime/store/task/` | state.db | CRUD + listByStatus | 状态机转移须经 IdempotentTransitions | ✅ |
+| `RunStore` (Sqlite/Memory) | 🟡 Store | core | `runtime/store/run/` | state.db | CRUD + listByTask | 1 Task : N Runs | ✅ |
+| `CommitStore` (Sqlite/Memory) | 🟡 Store | core | `runtime/store/commit/` | state.db | CRUD | append-only | ✅ |
+| `CandidateStore` (Sqlite/Memory) | 🟡 Store | core | `runtime/store/candidate/` | state.db | CRUD + listByTask | candidate.status 状态机 | ✅ |
+| `ArtifactStore` (Sqlite/Memory) | 🟡 Store | core | `runtime/store/artifact/` | state.db | CRUD | artifact 不可变 | ✅ |
+| `PIArtifactStore` | 🟡 Store | core | `runtime/internalization/pi-artifact-store.ts` | state.db | upsert + listBySourceTaskId | (sourceTaskId, artifactKind) 幂等 | ✅ |
+| `TrajectoryLocator` | 🟡 Store | core | `runtime/store/trajectory/` | state.db | locate by 多种维度 | read-only 后 hydrate | ✅ |
+| `HistoryQuery` | 🟡 Store | core | `runtime/store/history/` | state.db | bounded query + 分页 | 不允许无 bound 的 scan | ✅ |
+| `ContextAssembler` | 🟡 Store | core | `runtime/store/context/` | state.db | assemble(taskId) | output 可序列化 | ✅ |
 | `LedgerStore`（基于 JSON） | 🟡 Store | core | `principle-tree-ledger.ts` | `principle_training_state.json` | mutateLedger 包装 | atomic write only | ✅ |
-| `PainFlagWriter` | 🟡 Store | core | `pain-recorder.ts` | state.db + ledger | recordPainSignal | 幂等键 painId | ✅ |
-| `ApprovalStore` | 🟡 Store | core | `runtime-v2/activation/sqlite-approval-store.ts` / `memory-approval-store.ts` | state.db / memory | CRUD | (artifactId, channel) 确定性 approvalId | ✅ |
-| `RejectionFeedbackStore` | 🟡 Store | core | `runtime-v2/activation/rejection-feedback-store.ts` | state.db | append-only | 不可修改 | ❌ 待建 |
-| `RuntimeStateManager` | 🟡 Store（聚合） | core | `runtime-v2/store/runtime-state-manager.ts` | state.db | task / run / candidate / artifact 统一入口 | LeaseManager 包装 | ✅ |
-| `LeaseManager` | 🟡 Store（辅助） | core | `runtime-v2/store/lifecycle/lease-manager.ts` | state.db | acquireLease / releaseLease | TTL 强制 | ✅ |
-| `RecoverySweep` | 🟡 Store（辅助） | core | `runtime-v2/store/lifecycle/recovery-sweep.ts` | state.db | sweep expired leases | 幂等 | ✅ |
-| `RetryPolicy` | 🟡 Store（辅助） | core | `runtime-v2/store/lifecycle/retry-policy.ts` | n/a | shouldRetry(task) | 永久错误集合固定 | ✅ |
-| `StoreEventEmitter` | 🟡 Store（辅助） | core | `runtime-v2/store/event-emitter.ts` | state.db: events | emitTelemetry | 异步可丢失允许 | ✅ |
+| `ApprovalStore` | 🟡 Store | core | `runtime/activation/sqlite-approval-store.ts` / `memory-approval-store.ts` | state.db / memory | CRUD | (artifactId, channel) 确定性 approvalId | ✅ |
+| `RejectionFeedbackStore` | 🟡 Store | core | —（无现役文件） | state.db | append-only | 不可修改 | ❌ 待建 |
+| `RuntimeStateManager` | 🟡 Store（聚合） | core | `runtime/store/runtime-state-manager.ts` | state.db | task / run / candidate / artifact 统一入口 | LeaseManager 包装 | ✅ |
+| `LeaseManager` | 🟡 Store（辅助） | core | `runtime/store/lifecycle/lease-manager.ts` | state.db | acquireLease / releaseLease | TTL 强制 | ✅ |
+| `RecoverySweep` | 🟡 Store（辅助） | core | `runtime/store/lifecycle/recovery-sweep.ts` | state.db | sweep expired leases | 幂等 | ✅ |
+| `RetryPolicy` | 🟡 Store（辅助） | core | `runtime/store/lifecycle/retry-policy.ts` | n/a | shouldRetry(task) | 永久错误集合固定 | ✅ |
+| `StoreEventEmitter` | 🟡 Store（辅助） | core | `runtime/store/event-emitter.ts` | state.db: events | emitTelemetry | 异步可丢失允许 | ✅ |
 
 ### 2.3 Read Models
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 副作用 | 状态 |
 |------|-----|----|----|----|----|------|------|
-| `PainChainReadModel` | 🟣 ReadModel | core | `runtime-v2/pain-chain-read-model.ts` | painId | 完整链 trace | 无 | ✅ |
-| `InternalizationQueueReadModel` | 🟣 ReadModel | core | `runtime-v2/internalization-queue-read-model.ts` | n/a | 队列健康快照 | 无 | ✅ |
-| `PruningReadModel` | 🟣 ReadModel | core | `runtime-v2/pruning-read-model.ts` | n/a | PruningSignal[] | 无 | ✅ |
-| `OperatorHealthReadModel` | 🟣 ReadModel | core | `runtime-v2/operator-health-read-model.ts` | n/a | 整体健康 | 无 | ✅ |
-| `LifecycleReadModel` | 🟣 ReadModel | core | `runtime-v2/internalization/lifecycle-read-model.ts` | principleId | 生命周期 evidence | 无 | ✅ |
-| `SchemaConformanceReadModel` | 🟣 ReadModel | core | `runtime-v2/schema-conformance-read-model.ts` | n/a | schema 一致性报告 | 无 | ✅ |
-| `InternalizationChainIntegrityReadModel` | 🟣 ReadModel | core | `runtime-v2/internalization-chain-integrity-read-model.ts` | n/a | 断链检测 | 无 | ✅ |
-| `EventLogReadModel` | 🟣 ReadModel | console | `pd-console/server/models/EventLogReadModel.ts` | filter | events[] | 无 | ✅ |
-| `ApprovalQueueReadModel` | 🟣 ReadModel | core | `runtime-v2/activation/approval-queue.ts` + store list APIs | filter | ApprovalRecord[] | 无 | ⚠️ 基础版 |
-| `ActivationStatusReadModel` | 🟣 ReadModel | core | `runtime-v2/activation/*activation-state-store.ts` | idempotencyKey | 激活状态 | 无 | ✅ |
+| `PainChainReadModel` | 🟣 ReadModel | core | `runtime/pain-chain-read-model.ts` | painId | 完整链 trace | 无 | ✅ |
+| `InternalizationQueueReadModel` | 🟣 ReadModel | core | `runtime/internalization-queue-read-model.ts` | n/a | 队列健康快照 | 无 | ✅ |
+| `PruningReadModel` | 🟣 ReadModel | core | `runtime/pruning-read-model.ts` | n/a | PruningSignal[] | 无 | ✅ |
+| `OperatorHealthReadModel` | 🟣 ReadModel | core | `runtime/operator-health-read-model.ts` | n/a | 整体健康 | 无 | ✅ |
+| `LifecycleReadModel` | 🟣 ReadModel | core | `runtime/internalization/lifecycle-read-model.ts` | principleId | 生命周期 evidence | 无 | ✅ |
+| `SchemaConformanceReadModel` | 🟣 ReadModel | core | `runtime/schema-conformance-read-model.ts` | n/a | schema 一致性报告 | 无 | ✅ |
+| `InternalizationChainIntegrityReadModel` | 🟣 ReadModel | core | `runtime/internalization-chain-integrity-read-model.ts` | n/a | 断链检测 | 无 | ✅ |
+| `ApprovalQueueReadModel` | 🟣 ReadModel | core | `runtime/activation/approval-queue.ts` + store list APIs | filter | ApprovalRecord[] | 无 | ⚠️ 基础版 |
+| `ActivationStatusReadModel` | 🟣 ReadModel | core | —（无现役文件） | idempotencyKey | 激活状态 | 无 | ✅ |
 | ~~`GfiWorkspaceReadModel`~~ | — | — | 已删除（GFI-COMPLETE-REMOVAL-001，SPEC §2） | — | — | — | ❌ 已退役 |
 
 ### 2.4 Util / Pure Functions
@@ -100,17 +98,17 @@ PD 系统有 5 类组件：
 | 组件 | 类型 | 包 | 文件 | 用途 | 状态 |
 |------|-----|----|----|----|------|
 | `atomicWriteFileSync` | 🔧 Util | core | `io.ts` | 原子文件写入 | ✅ |
-| `resolvePainFlagPath` | 🔧 Util | core | `pain-flag-resolver.ts` | 路径解析 | ✅ |
-| `validateRuleImplementationCandidate` | 🔧 Util | core | `runtime-v2/internalization/rule-code-validator.ts` | 代码安全校验 | ✅ |
-| `checkForbiddenPatterns` | 🔧 Util | core | `runtime-v2/internalization/rule-code-validator.ts` | 禁用模式检测 | ✅ |
-| `mergeDecisions` | 🔧 Util | core | `runtime-v2/internalization/rule-host-evaluator.ts` | RuleHost 决策合并 | ✅ |
-| `createRuleHostHelpers` | 🔧 Util | core | `runtime-v2/internalization/rule-host-helpers.ts` | RuleHost 沙箱辅助 | ✅ |
-| `recommendLifecycleRoute` | 🔧 Util | core | `runtime-v2/internalization/routing-policy.ts` | 路由决策 | ✅ |
-| `decideInternalizationRoute` | 🔧 Util | core | `runtime-v2/internalization/internalization-route.ts` | recommendation kind → route | ✅ |
-| `assessDeprecatedReadiness` | 🔧 Util | core | `runtime-v2/internalization/deprecated-readiness.ts` | 评估归档准备度 | ✅ |
-| `computeRuleMetrics` | 🔧 Util | core | `runtime-v2/internalization/lifecycle-metrics.ts` | 规则覆盖率计算 | ✅ |
-| `replayGoldenTrace` | 🔧 Util | core | `runtime-v2/golden-trace-replay-validator.ts` | GoldenTrace 回放 | ✅ |
-| `validateProposedParams` | 🔧 Util | core | `runtime-v2/internalization/correction-proposal.ts` | 校正参数校验 | ✅ |
+| `resolvePainFlagPath` | 🔧 Util | core | —（无现役文件） | 路径解析 | ✅ |
+| `validateRuleImplementationCandidate` | 🔧 Util | core | `runtime/internalization/rule-code-validator.ts` | 代码安全校验 | ✅ |
+| `checkForbiddenPatterns` | 🔧 Util | core | `runtime/internalization/rule-code-validator.ts` | 禁用模式检测 | ✅ |
+| `mergeDecisions` | 🔧 Util | core | `runtime/internalization/rule-host-evaluator.ts` | RuleHost 决策合并 | ✅ |
+| `createRuleHostHelpers` | 🔧 Util | core | `runtime/internalization/rule-host-helpers.ts` | RuleHost 沙箱辅助 | ✅ |
+| `recommendLifecycleRoute` | 🔧 Util | core | `runtime/internalization/routing-policy.ts` | 路由决策 | ✅ |
+| `decideInternalizationRoute` | 🔧 Util | core | `runtime/internalization/internalization-route.ts` | recommendation kind → route | ✅ |
+| `assessDeprecatedReadiness` | 🔧 Util | core | `runtime/internalization/deprecated-readiness.ts` | 评估归档准备度 | ✅ |
+| `computeRuleMetrics` | 🔧 Util | core | `runtime/internalization/lifecycle-metrics.ts` | 规则覆盖率计算 | ✅ |
+| `replayGoldenTrace` | 🔧 Util | core | `runtime/golden-trace-replay-validator.ts` | GoldenTrace 回放 | ✅ |
+| `validateProposedParams` | 🔧 Util | core | `runtime/internalization/correction-proposal.ts` | 校正参数校验 | ✅ |
 
 ---
 
@@ -118,16 +116,12 @@ PD 系统有 5 类组件：
 
 ### 3.1 Pain Pipeline 组件
 
-| 组件 | 类型 | 包 | 文件 | 输入 | 输出 | Owner | 状态 |
-|------|-----|----|----|----|----|------|------|
-| `PainSignalBridge` | 🟠 Bridge | core | `runtime-v2/pain-signal-bridge.ts` | PainDetectedData | PainSignalBridgeResult | core | ✅ |
-| `PainToPrincipleService` | 🔵 Service | core | `runtime-v2/pain-to-principle-service.ts` | PainToPrincipleInput | Output | core | ✅ |
-| `DiagnosticianRunner` | 🟢 Runner | core | `runtime-v2/runner/diagnostician-runner.ts` | taskId | RunnerResult | core | ✅ |
-| `DiagnosticianValidator` | 🔵 Service | core | `runtime-v2/runner/default-validator.ts` | RawOutput | ValidationResult | core | ✅ |
-| `DiagnosticianCommitter` | 🔵 Service | core | `runtime-v2/store/commit/diagnostician-committer.ts` | output | CommitResult | core | ✅ |
-| `CandidateIntakeService` | 🔵 Service | core | `runtime-v2/candidate-intake-service.ts` | candidateId | LedgerPrincipleEntry | core | ✅ |
-| `DiagnosticianPromptBuilder` | 🔵 Service | core | `runtime-v2/diagnostician-prompt-builder.ts` | ContextPayload | prompt | core | ✅ |
-| `RecordPainSignalObservability` | 🔵 Service | core | `runtime-v2/pain-signal-observability.ts` | PainSignalData | warnings | core | ✅ |
+| 层 | 代码入口 | 当前职责 |
+| --- | --- | --- |
+| Shared ingress | [host-runtime](../../packages/host-runtime/src/index.ts) | 汇聚宿主候选、遵守工作区授权；Owner 可通过 Inbox 决策。 |
+| Pain Inbox | [pain-inbox.ts](../../packages/host-runtime/src/pain-inbox.ts) | 三宿主候选、批准/忽略、Snooze 与恢复，不伪造诊断。 |
+| Core Pain | [pain-to-principle-service.ts](../../packages/principles-core/src/runtime/pain-to-principle-service.ts)、[pain-signal-bridge.ts](../../packages/principles-core/src/runtime/pain-signal-bridge.ts) | 规范入站与任务交接。 |
+| Core diagnosis | [split-diagnostician-runner.ts](../../packages/principles-core/src/runtime/internalization/split-diagnostician-runner.ts) | 分阶段诊断（`diag_rootcause`、`diag_distiller`、`diag_router`），独立于后续 Peer Runner。 |
 
 ### 3.2 Internalization Pipeline 组件
 
@@ -135,69 +129,62 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `InternalizationOrchestrator` | 🔵 Service | core | `runtime-v2/internalization/internalization-orchestrator.ts` | taskKind? | WakeOnceResult | ✅ |
-| `IntakeToInternalizationBridge` | 🟠 Bridge | core | `runtime-v2/internalization/intake-to-internalization-bridge.ts` | ProbationCreatedInput | BridgeResult | ✅ 已落地 |
-| `IdleTrigger` | 🔵 Service | core | `runtime-v2/idle-trigger/`（历史策略） | idle config | wakeOnce 决策 | ⚠️ Deprecated；ADR-0012 要求停止扩建并随 idle/night 入口删除 |
-| `InternalizationStateMachine` | 🔧 Util | core | `runtime-v2/internalization/internalization-state-machine.ts` | task / dependencies | gate decision | ✅ |
-| `InternalizationJobGraph` | 🔧 Util | core | `runtime-v2/internalization/internalization-job-graph.ts` | n/a | ALLOWED_EDGES | ✅ |
-| `InternalizationIntegrityRemediation` | 🔵 Service | core | `runtime-v2/internalization-integrity-remediation.ts` | broken link | remediation | ✅ |
+| `InternalizationOrchestrator` | 🔵 Service | core | `runtime/internalization/internalization-orchestrator.ts` | taskKind? | WakeOnceResult | ✅ |
+| `IntakeToInternalizationBridge` | 🟠 Bridge | core | `runtime/internalization/intake-to-internalization-bridge.ts` | ProbationCreatedInput | BridgeResult | ✅ 已落地 |
+| `InternalizationStateMachine` | 🔧 Util | core | `runtime/internalization/internalization-state-machine.ts` | task / dependencies | gate decision | ✅ |
+| `InternalizationJobGraph` | 🔧 Util | core | `runtime/internalization/internalization-job-graph.ts` | n/a | ALLOWED_EDGES | ✅ |
+| `InternalizationIntegrityRemediation` | 🔵 Service | core | `runtime/internalization-integrity-remediation.ts` | broken link | remediation | ✅ |
 
-#### 3.2.2 7 个 Peer Runner
+#### 3.2.2 现役 Peer Runner
 
 | Runner | 类型 | 包 | 文件 | 输入工件 | 输出工件 | 状态 |
 |--------|-----|----|----|---------|---------|------|
-| `DreamerRunner` | 🟢 Runner | core | `runtime-v2/internalization/dreamer-runner.ts` | LedgerPrincipleEntry | PIArtifact(principle) | ✅ MVP-Core |
-| `PhilosopherRunner` | 🟡 Runner | core | `runtime-v2/internalization/philosopher-runner.ts` | DreamerOutput | PIArtifact(principle) | ✅ MVP-Quiet (default off) |
-| `ScribeRunner` | 🟢 Runner | core | `runtime-v2/internalization/scribe-runner.ts` | PhilosopherOutput | PIArtifact(principle) | ✅ MVP-Core |
-| `ArtificerRunner` | 🟢 Runner | core | `runtime-v2/internalization/artificer-runner.ts` | ScribeOutput | PIArtifact(rule) | ✅ MVP-Core |
-| `EvaluatorRunner` | 🟡 Runner | core | `runtime-v2/internalization/evaluator-runner.ts` | ArtificerOutput | PIArtifact(rule) | ✅ MVP-Quiet (default off; MVP-Core for RuleHost per ADR-0014 amendment) |
-| `RolloutReviewerRunner` | 🟡 Runner | core | `runtime-v2/internalization/rollout-reviewer-runner.ts` | EvaluatorOutput | PIArtifact(rule) + 触发 ActivationDispatcher | ✅ MVP-Quiet (default off) |
-| `TrainerRunner` | 🟢 Runner | core | `runtime-v2/internalization/trainer-runner.ts` | RolloutReviewerOutput | PIArtifact(training_data) | Deferred |
+| `DreamerRunner` | 🟢 Runner | core | `runtime/internalization/dreamer-runner.ts` | LedgerPrincipleEntry | PIArtifact(principle) | ✅ MVP-Core |
+| `PhilosopherRunner` | 🟡 Runner | core | `runtime/internalization/philosopher-runner.ts` | DreamerOutput | PIArtifact(principle) | ✅ 完整链路径 |
+| `ScribeRunner` | 🟢 Runner | core | `runtime/internalization/scribe-runner.ts` | PhilosopherOutput | PIArtifact(principle) | ✅ MVP-Core |
+| `ArtificerRunner` | 🟢 Runner | core | `runtime/internalization/artificer-runner.ts` | ScribeOutput | PIArtifact(rule) | ✅ MVP-Core |
+| `EvaluatorRunner` | 🟡 Runner | core | `runtime/internalization/evaluator-runner.ts` | ArtificerOutput | PIArtifact(rule) | ✅ RuleCode 评估路径 |
+| `RolloutReviewerRunner` | 🟡 Runner | core | `runtime/internalization/rollout-reviewer-runner.ts` | EvaluatorOutput | PIArtifact(rule) + 建议；不能代替 Owner 批准 | ✅ 完整链路径 |
 
 #### 3.2.3 Runner 输出 Validator（每 Runner 一个）
 
 | Validator | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |-----------|-----|----|----|----|----|------|
-| `DefaultDiagnosticianValidator` | 🔵 Service | core | `runtime-v2/runner/default-validator.ts` | DiagnosticianOutputV1 | ValidationResult | ✅ |
-| `DefaultDreamerValidator` | 🔵 Service | core | `runtime-v2/internalization/dreamer-output.ts` | DreamerOutput | ValidationResult | ✅ |
-| `DefaultPhilosopherValidator` | 🔵 Service | core | `runtime-v2/internalization/philosopher-output.ts` | PhilosopherOutput | ValidationResult | ✅ |
-| `DefaultScribeValidator` | 🔵 Service | core | `runtime-v2/internalization/scribe-output.ts` | ScribeOutput | ValidationResult | ✅ |
-| `DefaultArtificerValidator` | 🔵 Service | core | `runtime-v2/internalization/artificer-output.ts` | ArtificerOutput | ValidationResult | ✅ |
-| `DefaultEvaluatorValidator` | 🔵 Service | core | `runtime-v2/internalization/evaluator-output.ts` | EvaluatorOutput | ValidationResult | ✅ |
-| `DefaultRolloutReviewerValidator` | 🔵 Service | core | `runtime-v2/internalization/rollout-reviewer-output.ts` | RolloutReviewerOutput | ValidationResult | ✅ |
-| `DefaultTrainerValidator` | 🔵 Service | core | `runtime-v2/internalization/trainer-output.ts` | TrainerOutput | ValidationResult | ✅ |
+| `DefaultDiagnosticianValidator` | 🔵 Service | core | `runtime/runner/default-validator.ts` | DiagnosticianOutputV1 | ValidationResult | ✅ |
+| `DefaultDreamerValidator` | 🔵 Service | core | `runtime/internalization/dreamer-output.ts` | DreamerOutput | ValidationResult | ✅ |
+| `DefaultPhilosopherValidator` | 🔵 Service | core | `runtime/internalization/philosopher-output.ts` | PhilosopherOutput | ValidationResult | ✅ |
+| `DefaultScribeValidator` | 🔵 Service | core | `runtime/internalization/scribe-output.ts` | ScribeOutput | ValidationResult | ✅ |
+| `DefaultArtificerValidator` | 🔵 Service | core | `runtime/internalization/artificer-output.ts` | ArtificerOutput | ValidationResult | ✅ |
+| `DefaultEvaluatorValidator` | 🔵 Service | core | `runtime/internalization/evaluator-output.ts` | EvaluatorOutput | ValidationResult | ✅ |
+| `DefaultRolloutReviewerValidator` | 🔵 Service | core | `runtime/internalization/rollout-reviewer-output.ts` | RolloutReviewerOutput | ValidationResult | ✅ |
 
 #### 3.2.4 Prompt Builders
 
 | 组件 | 包 | 文件 | 状态 |
 |------|----|----|------|
-| `DiagnosticianPromptBuilder` | core | `runtime-v2/diagnostician-prompt-builder.ts` | ✅ |
-| `DreamerPromptBuilder` | core | `runtime-v2/internalization/dreamer-prompt-builder.ts` | ✅ |
-| `PhilosopherPromptBuilder` | core | `runtime-v2/internalization/philosopher-prompt-builder.ts` | ✅ |
-| `ScribePromptBuilder` | core | `runtime-v2/internalization/scribe-prompt-builder.ts` | ✅ |
-| `ArtificerPromptBuilder` | core | `runtime-v2/internalization/artificer-prompt-builder.ts` | ✅ |
-| `EvaluatorPromptBuilder` | core | `runtime-v2/internalization/evaluator-prompt-builder.ts` | ✅ |
-| `RolloutReviewerPromptBuilder` | core | `runtime-v2/internalization/rollout-reviewer-prompt-builder.ts` | ✅ |
-| `TrainerPromptBuilder` | core | `runtime-v2/internalization/trainer-prompt-builder.ts` | ✅ |
+| `DiagnosticianPromptBuilder` | core | `runtime/diagnostician-prompt-builder.ts` | ✅ |
+| `DreamerPromptBuilder` | core | `runtime/internalization/dreamer-prompt-builder.ts` | ✅ |
+| `PhilosopherPromptBuilder` | core | `runtime/internalization/philosopher-prompt-builder.ts` | ✅ |
+| `ScribePromptBuilder` | core | `runtime/internalization/scribe-prompt-builder.ts` | ✅ |
+| `ArtificerPromptBuilder` | core | `runtime/internalization/artificer-prompt-builder.ts` | ✅ |
+| `EvaluatorPromptBuilder` | core | `runtime/internalization/evaluator-prompt-builder.ts` | ✅ |
+| `RolloutReviewerPromptBuilder` | core | `runtime/internalization/rollout-reviewer-prompt-builder.ts` | ✅ |
 
 ### 3.3 Activation Pipeline 组件
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `ActivationDispatcher` | 🔵 Service | core | `runtime-v2/activation/activation-dispatcher.ts` | DispatchInput | DispatchResult | ✅ 基础版 |
-| `ApprovalQueue` | 🔵 Service | core | `runtime-v2/activation/approval-queue.ts` | enqueue/approve/reject | ApprovalRecord | ✅ 基础版（4 状态） |
-| `PromptWriter` | 🟤 Writer | core | `runtime-v2/activation/low-risk-writers.ts` | PIArtifact | ActivationOutcome | ✅ 基础版 |
-| `DeferArchiveWriter` | 🟤 Writer | core | `runtime-v2/activation/low-risk-writers.ts` | PIArtifact | ActivationOutcome | ✅ 基础版 |
-| `SkillFileWriter` | 🟤 Writer | core | `runtime-v2/activation/writers/skill-file-writer.ts` | PIArtifact | ActivationOutcome | Deferred / MVP stretch |
-| `RuleHostWriter` | 🟤 Writer | core | `runtime-v2/activation/writers/rule-host-writer.ts` | PIArtifact | ActivationOutcome | ✅ 基础版（PRI-146 / 174 / 185） |
-| `TrainingExporter` | 🟤 Writer | core | `runtime-v2/activation/writers/training-exporter.ts` | PIArtifact | ActivationOutcome | Deferred / MVP-Gone |
-| `RejectionFeedbackService` | 🔵 Service | core | `runtime-v2/activation/rejection-feedback-service.ts` | reject input | feedbackId | ❌ 待建 |
+| `ActivationDispatcher` | 🔵 Service | core | `runtime/activation/activation-dispatcher.ts` | DispatchInput | DispatchResult | ✅ 基础版 |
+| `ApprovalQueue` | 🔵 Service | core | `runtime/activation/approval-queue.ts` | enqueue/approve/reject | ApprovalRecord | ✅ 基础版（4 状态） |
+| `PromptWriter` | 🟤 Writer | core | `runtime/activation/low-risk-writers.ts` | PIArtifact | ActivationOutcome | ✅ 基础版 |
+| `DeferArchiveWriter` | 🟤 Writer | core | `runtime/activation/low-risk-writers.ts` | PIArtifact | ActivationOutcome | ✅ 基础版 |
+| `RuleHostWriter` | 🟤 Writer | core | `runtime/activation/writers/rule-host-writer.ts` | PIArtifact | ActivationOutcome | ✅ 基础版（PRI-146 / 174 / 185） |
 
 ### 3.4 Pruning Pipeline 组件
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `PruningReadModel` | 🟣 ReadModel | core | `runtime-v2/pruning-read-model.ts` | n/a | PruningSignal[] | ✅ |
+| `PruningReadModel` | 🟣 ReadModel | core | `runtime/pruning-read-model.ts` | n/a | PruningSignal[] | ✅ |
 | `PruningReviewLog` | 🟡 Store | core | — | review record | append-only | ⚠️ 已退役（2026-10-28，随 legacy 注入块删除）|
 | `PruningMask` | 🔧 Util | core | — | ledger + reviews | maskedSet | ⚠️ 已退役（2026-10-28，掩码唯一消费者是 legacy 注入块）|
 | `PruningAction`（未来） | 🔵 Service | core | TBD | review approved | ledger mutation | ❌ 未规划 |
@@ -206,15 +193,12 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 状态 |
 |------|-----|----|----|------|
-| `PDRuntimeAdapter` interface | 📋 Schema | core | `runtime-v2/runtime-protocol.ts` | ✅ |
-| `PiAiRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/pi-ai-runtime-adapter.ts` | ✅ |
-| `TestDoubleRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/test-double-runtime-adapter.ts` | ✅ |
-| `PrincipleTreeLedgerAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/principle-tree-ledger-adapter.ts` | ✅ |
-| `ClaudeCodeRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/claude-code-runtime-adapter.ts` | ❌ 待建（ADR-0008）|
-| `CodexCliRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/codex-cli-runtime-adapter.ts` | ❌ 待建（ADR-0008）|
-| `GeminiCliRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/gemini-cli-runtime-adapter.ts` | ❌ 待建（ADR-0008）|
-| `OpenCodeRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/opencode-runtime-adapter.ts` | ❌ 待建（ADR-0008）|
-| `HermesRuntimeAdapter` | 🔴 Adapter | core | `runtime-v2/adapter/hermes-runtime-adapter.ts` | ❌ 待建（ADR-0008）|
+| `PDRuntimeAdapter` interface | 📋 Schema | core | `runtime/runtime-protocol.ts` | ✅ |
+| `PiAiRuntimeAdapter` | 🔴 Adapter | core | `runtime/adapter/pi-ai-runtime-adapter.ts` | ✅ |
+| `TestDoubleRuntimeAdapter` | 🔴 Adapter | core | `runtime/adapter/test-double-runtime-adapter.ts` | ✅ |
+| `PrincipleTreeLedgerAdapter` | 🔴 Adapter | core | `runtime/adapter/principle-tree-ledger-adapter.ts` | ✅ |
+
+模型后端与宿主 adapter 不同；现行内置 agent 后端是 pi-ai。下列 post-MVP 条目只用于追溯设计，不是派工或代码位置。
 
 ### 3.8 BALM — Built-in Agent Lifecycle Manager（ADR-0008）
 
@@ -222,19 +206,19 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `BuiltInAgentRegistry` | 🔵 Service | core | `runtime-v2/agents/agent-registry.ts` | agentId | AgentManifest | ❌ 待建 |
-| `AgentManifest` schema | 📋 Schema | core | `runtime-v2/agents/agent-manifest.ts` | n/a | TypeBox schema | ❌ 待建 |
-| `AgentRuntimeResolver` | 🔵 Service | core | `runtime-v2/agents/agent-runtime-resolver.ts` | agentId + caps | PDRuntimeAdapter | ❌ 待建 |
-| `AgentLoader` | 🔵 Service | core | `runtime-v2/agents/agent-loader.ts` | agentId + runtimeKind | AgentBundle | ❌ 待建 |
-| `AgentVersioning` | 🔵 Service | core | `runtime-v2/agents/agent-versioning.ts` | agentId + samples | EvalResult | ❌ 待建 |
-| `diagnostician.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/diagnostician.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `dreamer.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/dreamer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `philosopher.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/philosopher.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `scribe.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/scribe.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `artificer.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/artificer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `evaluator.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/evaluator.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `rollout-reviewer.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/rollout-reviewer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
-| `trainer.agent.yaml` | 📋 Schema | core | `runtime-v2/agents/definitions/trainer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `BuiltInAgentRegistry` | 🔵 Service | core | —（无现役文件） | agentId | AgentManifest | ❌ 待建 |
+| `AgentManifest` schema | 📋 Schema | core | —（无现役文件） | n/a | TypeBox schema | ❌ 待建 |
+| `AgentRuntimeResolver` | 🔵 Service | core | —（无现役文件） | agentId + caps | PDRuntimeAdapter | ❌ 待建 |
+| `AgentLoader` | 🔵 Service | core | —（无现役文件） | agentId + runtimeKind | AgentBundle | ❌ 待建 |
+| `AgentVersioning` | 🔵 Service | core | —（无现役文件） | agentId + samples | EvalResult | ❌ 待建 |
+| `diagnostician.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/diagnostician.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `dreamer.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/dreamer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `philosopher.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/philosopher.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `scribe.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/scribe.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `artificer.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/artificer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `evaluator.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/evaluator.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `rollout-reviewer.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/rollout-reviewer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
+| `trainer.agent.yaml` | 📋 Schema | core | `runtime/agents/definitions/trainer.agent.yaml` | n/a | AgentManifest | ❌ 待建 |
 
 **不变量**：
 - `BALM-1`：所有内置代理必须有 manifest，禁止匿名 Peer Runner
@@ -247,11 +231,11 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `AgentSession` | 🔵 Service | core | `runtime-v2/session/agent-session.ts` | taskId + agentBundle | SessionResult | ❌ 待建 |
-| `SessionCheckpoint` | 🟡 Store | core | `runtime-v2/session/session-checkpoint.ts` | sessionId + scratchpad | checkpointId | ❌ 待建 |
-| `SessionStateMachine` | 🔧 Util | core | `runtime-v2/session/session-state-machine.ts` | state + event | nextState | ❌ 待建 |
-| `SelfValidationTools` | 🔵 Service | core | `runtime-v2/session/self-validation-tools.ts` | output + schema | ValidationResult | ❌ 待建 |
-| `LogBackflow` | 🔵 Service | core | `runtime-v2/session/log-backflow.ts` | workspaceDir + lookback | logLines[] | ❌ 待建 |
+| `AgentSession` | 🔵 Service | core | —（无现役文件） | taskId + agentBundle | SessionResult | ❌ 待建 |
+| `SessionCheckpoint` | 🟡 Store | core | —（无现役文件） | sessionId + scratchpad | checkpointId | ❌ 待建 |
+| `SessionStateMachine` | 🔧 Util | core | —（无现役文件） | state + event | nextState | ❌ 待建 |
+| `SelfValidationTools` | 🔵 Service | core | —（无现役文件） | output + schema | ValidationResult | ❌ 待建 |
+| `LogBackflow` | 🔵 Service | core | —（无现役文件） | workspaceDir + lookback | logLines[] | ❌ 待建 |
 
 **PD 元工具（pd-cli 暴露给代理）**：
 
@@ -274,13 +258,13 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `ObjectiveStore` | 🟡 Store | core | `runtime-v2/goals/objective-store.ts` | Objective | CRUD | ❌ 待建 |
-| `KeyResultStore` | 🟡 Store | core | `runtime-v2/goals/key-result-store.ts` | KeyResult | CRUD | ❌ 待建 |
-| `MissionStore` | 🟡 Store | core | `runtime-v2/goals/mission-store.ts` | Mission | CRUD | ❌ 待建 |
-| `GAPSignalGenerator` | 🔵 Service | core | `runtime-v2/goals/gap-signal-generator.ts` | workspaceDir | GAPSignal[] | ❌ 待建 |
-| `AlignmentEvaluator` | 🔧 Util | core | `runtime-v2/goals/alignment-evaluator.ts` | mission + objective | alignmentScore | ❌ 待建 |
-| `DecisionHygieneGate` | 🔵 Service | core | `runtime-v2/decision-hygiene/decision-hygiene-gate.ts` | DecisionContext | HygieneRequirement | ❌ 待建 |
-| `ThinkingModels` | 🔧 Util | core | `runtime-v2/decision-hygiene/thinking-models.ts` | n/a | framework list | ❌ 待建 |
+| `ObjectiveStore` | 🟡 Store | core | —（无现役文件） | Objective | CRUD | ❌ 待建 |
+| `KeyResultStore` | 🟡 Store | core | —（无现役文件） | KeyResult | CRUD | ❌ 待建 |
+| `MissionStore` | 🟡 Store | core | —（无现役文件） | Mission | CRUD | ❌ 待建 |
+| `GAPSignalGenerator` | 🔵 Service | core | —（无现役文件） | workspaceDir | GAPSignal[] | ❌ 待建 |
+| `AlignmentEvaluator` | 🔧 Util | core | —（无现役文件） | mission + objective | alignmentScore | ❌ 待建 |
+| `DecisionHygieneGate` | 🔵 Service | core | —（无现役文件） | DecisionContext | HygieneRequirement | ❌ 待建 |
+| `ThinkingModels` | 🔧 Util | core | —（无现役文件） | n/a | framework list | ❌ 待建 |
 
 **GAP 信号三层架构**：
 
@@ -310,9 +294,9 @@ PD 系统有 5 类组件：
 
 | 组件 | 类型 | 包 | 文件 | 输入 | 输出 | 状态 |
 |------|-----|----|----|----|----|------|
-| `MissionScheduler` | 🔵 Service | core | `runtime-v2/scheduler/mission-scheduler.ts` | n/a | ScheduleDecision[] | ❌ 待建 |
-| `PriorityCalculator` | 🔧 Util | core | `runtime-v2/scheduler/priority-calculator.ts` | mission + objective | priority score | ❌ 待建 |
-| `DependencyResolver` | 🔧 Util | core | `runtime-v2/scheduler/dependency-resolver.ts` | taskId | resolved deps | ❌ 待建 |
+| `MissionScheduler` | 🔵 Service | core | —（无现役文件） | n/a | ScheduleDecision[] | ❌ 待建 |
+| `PriorityCalculator` | 🔧 Util | core | —（无现役文件） | mission + objective | priority score | ❌ 待建 |
+| `DependencyResolver` | 🔧 Util | core | —（无现役文件） | taskId | resolved deps | ❌ 待建 |
 
 **三层任务模型**：
 
@@ -328,16 +312,14 @@ PD 系统有 5 类组件：
 
 ### 3.6 GFI（Global Friction Index）— 已退役
 
-`runtime-v2/gfi/`（PRI-1136 改名后为 `runtime/gfi/`）下的 `GfiKernel`、`GfiPolicy`、`GfiReadModel` 与 plugin 的 `GfiSessionAdapter`（`core/session-tracker.ts`）已在 **GFI-COMPLETE-REMOVAL-001**（SPEC §2 / §3.2）中删除。**目录已完全不存在**（不再有 `__tests__` 占位）。当前没有任何生产消费方；`gfi` feature flag 仅以 `gone` 墓碑保留（`feature-flag-contract.ts`），不驱动行为。历史 workspace JSON 中可能仍残留 GFI 字段（未迁移，跟踪 PRI-1149）。
+`runtime/gfi/`（PRI-1136 改名后为 `runtime/gfi/`）下的 `GfiKernel`、`GfiPolicy`、`GfiReadModel` 与 plugin 的 `GfiSessionAdapter`（`core/session-tracker.ts`）已在 **GFI-COMPLETE-REMOVAL-001**（SPEC §2 / §3.2）中删除。**目录已完全不存在**（不再有 `__tests__` 占位）。当前没有任何生产消费方；`gfi` feature flag 仅以 `gone` 墓碑保留（`feature-flag-contract.ts`），不驱动行为。历史 workspace JSON 中可能仍残留 GFI 字段（未迁移，跟踪 PRI-1149）。
 
 ### 3.7 Prompt Builder Primitives
 
 | 组件 | 类型 | 包 | 文件 | 状态 |
 |------|-----|----|----|------|
-| `buildAttitudeDirective` | 🔧 Util | core | `prompt-builder/attitude-directive.ts` | ✅ |
 | `detectCorrectionCue` | 🔧 Util | core | `prompt-builder/correction-cue.ts` | ✅ |
 | `truncateInjectionToBudget` | 🔧 Util | core | `prompt-builder/size-guard.ts` | ✅ |
-| `matchEmpathyKeywords` | 🔧 Util | core | `prompt-builder/empathy-keyword-matching.ts` | ✅ |
 | `compressFocusContent` | 🔧 Util | core | `prompt-builder/focus-compression.ts` | ✅ |
 | `extractMessageContent` | 🔧 Util | core | `prompt-builder/message-extraction.ts` | ✅ |
 
@@ -347,111 +329,42 @@ PD 系统有 5 类组件：
 
 ### 4.1 OpenClaw Hooks
 
-| Hook | 包 | 文件 | 触发时机 | 主要工作 | 状态 |
-|------|----|----|---------|---------|------|
-| `before_prompt_build` | plugin | `hooks/prompt.ts` | 每次构建 prompt | 注入 active 原则 + thinking OS | ✅ |
-| `before_tool_call` | plugin | `hooks/gate.ts` | 工具执行前 | RuleHost 评估 + Progressive gate | ✅ |
-| `after_tool_call` | plugin | `hooks/pain.ts` | 工具执行后 | 痛苦信号检测 + 触发 PainBridge | ✅ |
-| `llm_output` | plugin | `hooks/llm.ts` | LLM 响应后 | 检测 user empathy 信号 | ✅ |
-| `subagent_ended` | plugin | `hooks/subagent.ts` | 子代理结束 | 完成 shadow observation | ✅ |
-| `subagent_spawning` | plugin | `hooks/subagent.ts` | 子代理生成前 | 路由分类 + 拦截 | ✅ |
-| `before_reset` / `before_compaction` / `after_compaction` | plugin | `hooks/lifecycle.ts` | 上下文压缩 | 工作记忆保存与恢复 | ✅ |
-| `trajectory_collector` | plugin | `hooks/trajectory-collector.ts` | 各种点 | 轨迹采集 | ✅ |
-| `lifecycle_routing` | plugin | `hooks/lifecycle-routing.ts` | 各种点 | 生命周期路由 | ✅ |
-| `message_sanitize` | plugin | `hooks/message-sanitize.ts` | 消息接收 | PII 脱敏 | ⚠️ 设计文档建议删除 |
+注册权威见 [插件入口](../../packages/openclaw-plugin/src/index.ts)。`hooks/prompt.ts` 组装 Prompt，`hooks/gate.ts` 接入生产 RuleHost，`hooks/pain.ts` 接入痛觉证据，不从旧模块表推断 Hook。
 
-### 4.2 Plugin Services（合并后保留）
+### 4.2 Plugin Services
 
-| 组件 | 类型 | 包 | 文件 | 职责 | 状态 |
-|------|-----|----|----|----|------|
-| `IdleTrigger` | 🔵 Service | core | `runtime-v2/idle-trigger/`（历史策略） | 空闲检测策略 + wakeOnce 决策 | ⚠️ 退役目标；不再建设 plugin 宿主适配 |
-| `TrajectoryService` | 🔵 Service | plugin | `service/trajectory-service.ts` | 轨迹存储 | ✅ |
-| 历史 Cron 对账（`PDTaskService`） | 🔵 Service | plugin | 历史实现 | 默认不注册、无内置任务；不属于当前后台运行路径 | 退役 |
-| `KeywordOptimizationService` | 🔵 Service | plugin | `service/keyword-optimization-service.ts` | empathy 关键词优化 | ✅ |
-| `MonitoringQueryService` | 🔵 Service | plugin | `service/monitoring-query-service.ts` | 监控查询 | ✅ |
-| `RuntimeSummaryService` | 🔵 Service | plugin | `service/runtime-summary-service.ts` | 运行时摘要 | ✅ |
-| `WorkflowWatchdog` | 🔵 Service | plugin | `service/workflow-watchdog.ts` | 工作流看门狗 | ✅ |
-| `EventLogAuditor` | 🔵 Service | plugin | `service/event-log-auditor.ts` | 事件日志审计 | ✅ |
-| `StartupReconciler` | 🔵 Service | plugin | `service/startup-reconciler.ts` | 启动一致性校验 | ✅ |
+[Trajectory Service](../../packages/openclaw-plugin/src/service/trajectory-service.ts) 处理该宿主轨迹；[Correction Observer Service](../../packages/openclaw-plugin/src/service/correction-observer-service.ts) 保留宿主 timer、批量确认与日志适配，不拥有共享优化算法或内部化 Worker 调度。
 
-### 4.3 Plugin Services（计划删除/迁移，参见 ADR-0005 与 ADR-0012）
+### 4.3 三宿主共享组件
 
-> ADR-0012 更新：不再建立或保留 plugin-owned `IdleTrigger` / sleep/night scheduler。Plugin 仅保留 event/runtime adapter；Nocturnal 执行与调度组件按 caller cutover 后删除。
+以下路径均位于 [host-runtime/src](../../packages/host-runtime/src/)：
 
-| 组件 | 包 | 文件 | 处理方式 |
-|------|----|----|---------|
-| `NocturnalService` | plugin | `service/nocturnal-service.ts` | 删除；触发部分不再迁入 IdleTrigger |
-| `NocturnalRuntime` | plugin | `service/nocturnal-runtime.ts` | 删除 |
-| `NocturnalConfig` | plugin | `service/nocturnal-config.ts` | 部分迁入 internalization config |
-| `NocturnalTargetSelector` | plugin | `service/nocturnal-target-selector.ts` | 删除（被 InternalizationQueueReadModel 替代） |
-| `SleepCycle` | plugin | `service/sleep-cycle.ts` | 删除 idle/night 调度职责；不作为 Runtime V2 入口 |
-| `TrinityRuntimeAdapter` | plugin | `core/nocturnal-trinity.ts` | 删除（被 PDRuntimeAdapter 替代） |
-| `nocturnal-trinity` | plugin | `core/nocturnal-trinity.ts` | 删除 |
-| `nocturnal-arbiter` | plugin | `core/nocturnal-arbiter.ts` | 删除 |
-| `nocturnal-artificer` | plugin | `core/nocturnal-artificer.ts` | 删除 |
-| `nocturnal-executability` | plugin | `core/nocturnal-executability.ts` | 部分迁入 core |
-| `nocturnal-trajectory-extractor` | plugin | `core/nocturnal-trajectory-extractor.ts` | 部分迁入 core 的 ContextAssembler |
+| 文件 | 职责 |
+| --- | --- |
+| `correction-cue-learner.ts` | 工作区共享纠偏词库与原子持久化。 |
+| `keyword-optimization-service.ts` | 共享词库优化，不复制到宿主。 |
+| `signal-health.ts` | 共享健康统计与状态。 |
+| `correction-observer-cycle.ts` | 受 Consent 与模型前置条件约束的单轮学习；三宿主接入，保留显式关闭。 |
+| `production-rulehost-gate.ts` | 共享生产 RuleHost 接线；宿主提供事实与工具能力。 |
+| `pain-inbox.ts` | 三宿主待审项、延后/恢复与正式 Owner 决策。 |
 
 ### 4.4 OpenClaw 用户入口
 
-插件不再注册聊天斜杠命令。健康检查与证据审查使用 CLI 或 PD Console，手动 Pain 使用现行 Skill 和会话绑定的 MCP 工具。见[用户操作手册](../runbooks/USER_GUIDE_ZH.md)。
-
----
+不再注册聊天斜杠命令和别名。使用现行 Skills、会话绑定的 MCP、PD CLI 或 Console，见[用户手册](../runbooks/USER_GUIDE_ZH.md)。
 
 ## 5. Layer 4: Surface（表面层）
 
 ### 5.1 pd-cli 命令（for AI Agent）
 
-| 命令 | 文件 | 输入 | 输出 | 状态 |
-|------|----|----|----|------|
-| `pd diagnose` | `pd-cli/commands/diagnose.ts` | painId | DiagnoseRunResult | ✅ |
-| `pd run` | `pd-cli/commands/run.ts` | taskId | RunResult | ✅ |
-| `pd status` | `pd-cli/commands/health.ts` | n/a | health snapshot | ✅ |
-| `pd context build` | `pd-cli/commands/context.ts` | filter | ContextPayload | ✅ |
-| `pd history query` | `pd-cli/commands/history.ts` | filter | history[] | ✅ |
-| `pd trajectory locate` | `pd-cli/commands/trajectory.ts` | hint | candidates | ✅ |
-| `pd pain record` | `pd-cli/commands/pain-record.ts` | PainSignalInput | painId | ✅ |
-| `pd task list / show` | `pd-cli/commands/task.ts` | filter | TaskRecord[] | ✅ |
-| `pd flow status` | `pd-cli/commands/flow.ts` | n/a | pipeline status | ✅ |
-| `pd trace show` | `pd-cli/commands/trace.ts` | painId | PainChainTrace | ✅ |
-| `pd runtime *` | `pd-cli/commands/runtime*.ts` | 多种 | 多种 | ✅ |
-| `pd runtime internalization-queue` | `pd-cli/commands/runtime-internalization-queue.ts` | n/a | queue snapshot | ✅ |
-| `pd runtime internalization-wake-once` | `pd-cli/commands/runtime-internalization-wake-once.ts` | taskKind? | WakeOnceResult | ✅ |
-| `pd runtime internalization-run-once` | `pd-cli/commands/runtime-internalization-run-once.ts` | taskId | RunnerResult | ✅ |
-| `pd activation list` | `pd-cli/commands/activation.ts` | filter | ApprovalRecord[]（read only）| ❌ 待建 |
-| `pd activation status` | `pd-cli/commands/activation.ts` | artifactId | activation status | ❌ 待建 |
-| `pd legacy-import` | `pd-cli/commands/legacy-import.ts` | nocturnal artifacts | imported count | ✅ |
-| `pd legacy-cleanup` | `pd-cli/commands/legacy-cleanup.ts` | n/a | cleaned count | ✅ |
-| `pd central-sync` | `pd-cli/commands/central-sync.ts` | n/a | sync result | ❌ MVP-Gone (PRI-455: CLI command + service deleted; cross-workspace sync not in MVP scope) |
-| `pd samples list / review` | `pd-cli/commands/samples-*.ts` | filter | samples | ✅ |
-| `pd remediation output` | `pd-cli/commands/remediation-output.ts` | n/a | remediation list | ✅ |
-| `pd runtime-canary` | `pd-cli/commands/runtime-canary.ts` | n/a | canary report | ✅ |
-| `pd runtime-uat` | `pd-cli/commands/runtime-uat.ts` | n/a | UAT result | ✅ |
+从 [CLI 注册入口](../../packages/pd-cli/src/index.ts) 和 [命令目录](../../packages/pd-cli/src/commands/) 确认实际命令。后台运维归 [Service Host](../../packages/pd-cli/src/services/service-host/)；`pd service run-once` 是有界调度入口。
 
 ### 5.2 pd-console 路由（for Human）
 
-| 路由 | 文件 | 用途 | 状态 |
-|------|----|----|------|
-| `/dashboard` | `pd-console/ui/pages/Dashboard.tsx` | 总览 | ✅ |
-| `/health` | `pd-console/ui/pages/Health.tsx` | 健康监控 | ✅ |
-| `/pipeline` | `pd-console/ui/pages/Pipeline.tsx` | 流水线状态 | ✅ |
-| `/events` | `pd-console/ui/pages/EventLog.tsx` | 事件日志 | ✅ |
-| `/principles` | `pd-console/ui/pages/Principles.tsx` | 原则列表 | ⚠️ 部分 |
-| `/approvals` | `pd-console/src/ui/pages/TasksPage.tsx` | 审批队列（基础版） | ✅ 基础版 |
-| `/approvals/{id}` | TBD | 审批详情 | ❌ 待建 |
-| `/approvals/history` | `pd-console/ui/pages/ApprovalHistory.tsx` | 审批历史 | ❌ 待建 |
-| `/pruning` | `pd-console/ui/pages/Pruning.tsx` | 修剪信号 | ⚠️ 部分 |
+路由真值见 [App.tsx](../../packages/pd-console/src/ui/App.tsx)：`/focus` 今日审查、`/workbench` 工作台、`/pain` 证据与 Inbox、`/review/:id` 决策页、`/ingestion-status` 采集与 Consent；读取与写操作使用 [Backend routes](../../packages/pd-console/src/server/routes/)。
 
 ### 5.3 pd-console 模型（read-only）
 
-| 模型 | 文件 | 用途 | 状态 |
-|------|----|----|------|
-| `EventLogReadModel` | `pd-console/server/models/EventLogReadModel.ts` | 事件聚合 | ✅ |
-| `GateConsoleModel` | `pd-console/server/models/GateConsoleModel.ts` | gate 状态 | ✅ |
-| `FeedbackConsoleModel` | `pd-console/server/models/FeedbackConsoleModel.ts` | 反馈 | ✅ |
-| `ApprovalConsoleModel` | TBD | 审批数据 | ❌ 待建 |
-
----
+[Console Models](../../packages/pd-console/src/server/models/) 是读侧模型入口，不另建 Ledger/Inbox 状态权威。写操作通过共享领域 API。
 
 ## 6. 跨层组件的依赖矩阵
 
@@ -529,7 +442,6 @@ Owner 标记规则：
 `DiagnosticianValidator` §3.1 ✅
 `DreamerRunner` §3.2.2 ✅
 `EvaluatorRunner` §3.2.2 ✅
-`IdleTrigger` §4.2 ⚠️ Deprecated / retirement target (ADR-0012)
 `InternalizationOrchestrator` §3.2.1 ✅
 `IntakeToInternalizationBridge` §3.2.1 ✅
 `LeaseManager` §2.2 ✅
@@ -550,9 +462,6 @@ Owner 标记规则：
 `RuleHostWriter` §3.3 ✅
 `RuntimeStateManager` §2.2 ✅
 `ScribeRunner` §3.2.2 ✅
-`SkillFileWriter` §3.3 Deferred / stretch
-`TrainerRunner` §3.2.2 ✅
-`TrainingExporter` §3.3 Deferred / MVP-Gone
 
 ### 按状态
 

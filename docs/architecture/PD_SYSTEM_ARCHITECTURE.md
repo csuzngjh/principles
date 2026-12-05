@@ -1,17 +1,6 @@
 # PD 系统架构（System Architecture）
 
-> **状态**: Active（2026-05-15 重写版）
-> **最后更新**: 2026-11-19（补充当前 Service Lifecycle 与目标提案引用）
-> **取代**: 2026-05-09 版（已归档到 `archive/`）
-> **关联**: 本文档是 [`PD_ARCHITECTURE_OVERVIEW.md`](./PD_ARCHITECTURE_OVERVIEW.md) 的**结构补充**，专注于物理结构、依赖关系、部署形态。
-
-> **2026-05-23 修订**: [ADR-0012](../adr/0012-runtime-v2-standalone-scheduling-and-legacy-retirement.md) 将 Runtime V2 定为唯一 forward execution path。本文后续提到的 `IdleTrigger`、OpenClaw idle/night scheduling、`sleep-cycle` 或 Nocturnal execution 均是历史 legacy 状态，不是待实现能力。
->
-> **2026-11-19 实现事实补充**：当前 OpenClaw Plugin 仍注册 Workspace-scoped `InternalizationAutoConsumerService`；Codex / WorkBuddy Worker 由 Companion 监督；Console Server 只提供 UI/API 与手动诊断入口。它们的生命周期不等同于 Core 的领域服务。目标解耦方案见 [SPEC-PD-SERVICE-HOST-001](../specs/SPEC-PD-SERVICE-HOST-001.md) 与配套技术设计。该方案架构已获 ADR-0020 §11.6 批准，但不是当前部署事实——实现未开始，§11.1 未被收窄的限制仍有效。
-
-> **阅读顺序建议**：先读 `PD_ARCHITECTURE_OVERVIEW.md` 了解全局视图；再读本文档了解物理结构；最后读 `COMPONENTS.md` 查具体组件。
-
----
+> **状态**：Active · 2026-12-05 校准。系统总览以 [PD Architecture Overview](PD_ARCHITECTURE_OVERVIEW.md) 为唯一入口；本文只负责物理路径与进程映射。旧调度历史见 [ADR-0012](../adr/0012-runtime-v2-standalone-scheduling-and-legacy-retirement.md)。
 
 ## 1. 文档定位
 
@@ -31,382 +20,54 @@
 
 ### 2.1 monorepo 结构
 
-```
-principles/                         （工作区根目录）
-├── packages/
-│   ├── principles-core/            ← @principles/core
-│   ├── openclaw-plugin/            ← principles-disciple
-│   ├── pd-cli/                     ← @principles/pd-cli
-│   ├── pd-console/                 ← @principles/pd-console
-│   └── create-principles-disciple/ ← 安装脚手架
-├── docs/                           ← 文档
-├── scripts/                        ← 构建/运维脚本
-├── ops/                            ← 运维相关
-├── tests/                          ← 跨包集成测试
-├── package.json                    ← 根 package（pnpm workspace）
-└── pnpm-workspace.yaml
-```
+npm workspaces 由根 `package.json` 定义。以下是职责映射，不把 Docker/执行环境做成新架构层。
 
-### 2.2 各包公开 API 与外部依赖
+| 目录（均在 `packages/`） | 边界 |
+| --- | --- |
+| `principles-core`、`host-runtime` | Core 领域与持久化权威；三宿主共用的 host-neutral execution / I/O。 |
+| `openclaw-plugin`、`codex-adapter`、`workbuddy-adapter` | 三个真实宿主的 Hook、证据与能力适配。 |
+| `pd-cli`、`pd-console`、`pd-companion` | Agent/运维 CLI、Owner Console、桌面入口。 |
+| `create-principles-disciple`、`install-layout` | 安装脚手架、部署和安装布局契约。 |
+| `pd-mcp-server`、`pd-skills`、`website` | MCP、Skills 内容、项目网站。 |
 
-| 包 | npm 名 | 私有 | 公开导出 | 主要外部依赖 |
-|----|-------|-----|---------|------------|
-| principles-core | `@principles/core` | 否 | 见 `src/index.ts` + `runtime-v2/index.ts` | `@sinclair/typebox`, `better-sqlite3`, `glob` |
-| openclaw-plugin | `principles-disciple` | 否（npm 发布） | OpenClaw plugin 入口 | `@principles/core`, OpenClaw plugin SDK |
-| pd-cli | `@principles/pd-cli` | 是 | CLI 二进制 | `@principles/core` |
-| pd-console | `@principles/pd-console` | 是 | Web Server | `@principles/core`, React, Tailwind |
-| create-principles-disciple | `create-principles-disciple` | 否 | npm init scripts | 无 PD 内部依赖 |
+### 2.2 公开入口
 
-### 2.3 依赖关系（强约束）
+看各包的 `package.json` `exports` 与导出门禁；Core 的源码主目录是 `src/runtime/`，公开 Runtime 入口为 `@principles/core/runtime`。不要把名称 Runtime V2 翻译为已经不存在的源码目录或包子路径。
 
-```
-              ┌─────────────────────────────────┐
-              │       @principles/core          │
-              │  (Domain & Runtime)             │
-              │                                 │
-              │  - Schemas                      │
-              │  - Stores (SQLite + JSON)       │
-              │  - Runners                      │
-              │  - Bridges                      │
-              │  - Read Models                  │
-              │  - Adapters interface           │
-              └────────────────┬────────────────┘
-                               │
-            ┌──────────────────┼──────────────────┐
-            │                  │                  │
-            ▼                  ▼                  ▼
-   ┌────────────────┐ ┌──────────────┐ ┌────────────────┐
-   │openclaw-plugin │ │ pd-cli       │ │ pd-console     │
-   │(Host Adapter)  │ │ (for Agent)  │ │ (for Human)    │
-   │                │ │              │ │                │
-   │ - Hooks        │ │ - Commands   │ │ - Web Server   │
-   │ - Hook adapter  │ │ - JSON IO    │ │ - React UI     │
-   │ - OpenClaw API │ │              │ │ - Approval UI  │
-   └────────────────┘ └──────────────┘ └────────────────┘
-```
+### 2.3 依赖方向
 
-**强约束（架构守护测试）**：
-
-| 规则 | 描述 |
-|-----|------|
-| R1 | `@principles/core` **不得**依赖任何其他 PD 包 |
-| R2 | `openclaw-plugin` **不得**依赖 `pd-cli` 或 `pd-console` |
-| R3 | `pd-cli` **不得**依赖 `pd-console` 或 `openclaw-plugin` |
-| R4 | `pd-console` **不得**依赖 `pd-cli` 或 `openclaw-plugin` |
-| R5 | 三个 surface 包共用 `@principles/core` 的 Store / ReadModel / Service，但通过文件并发同步（SQLite + 原子写入） |
-
----
+Host adapters 和操作面依赖共享 Runtime / Core，而不是反过来。同层允许 manifest 明确声明的安装、分发或操作面依赖；不能由此绕过公共契约去写另一个包的私有业务状态。Core 不依赖宿主 SDK，也不拥有调度。
 
 ## 3. 四层架构（详细映射）
 
 ### 3.1 Layer 1: Foundation（基础层）
 
-**位置**：`@principles/core/src/`（部分顶层 + `runtime-v2/`）
-
-```
-packages/principles-core/src/
-├── telemetry-event.ts             ← Schema（内部模块，PRI-636 起不再公开导出）
-├── principle-tree-ledger.ts       ← Store（JSON）
-├── trajectory-store.ts            ← Store
-├── workflow-funnel-loader.ts      ← Util
-├── prompt-builder/                ← Util 集合
-└── runtime-v2/                    ← 主体（见下文）
-    ├── error-categories.ts        ← Schema
-    ├── schema-version.ts          ← Schema
-    ├── agent-spec.ts              ← Schema
-    ├── runtime-protocol.ts        ← Schema
-    ├── task-status.ts             ← Schema
-    ├── context-payload.ts         ← Schema
-    ├── diagnostician-output.ts    ← Schema
-    ├── candidate-intake.ts        ← Schema + Service
-    ├── candidate-intake-service.ts← Service
-    ├── golden-trace.ts            ← Schema
-    └── store/                     ← Store 实现集合
-        ├── sqlite-connection.ts
-        ├── runtime-state-manager.ts
-        ├── task/
-        ├── run/
-        ├── commit/
-        ├── candidate/
-        ├── artifact/
-        ├── history/
-        ├── trajectory/
-        ├── context/
-        ├── lifecycle/
-        └── event-emitter.ts
-```
-
-**禁止内容**：
-- 任何 `setInterval` / `cron` / `setTimeout` 用于业务调度
-- 任何对 OpenClaw / Codex / Gemini 等具体平台 API 的调用
-- 任何 UI / HTTP server 代码
+- [Core Ledger](../../packages/principles-core/src/principle-tree-ledger.ts) 和 [Runtime Store](../../packages/principles-core/src/runtime/store/)：JSON 原子写入、SQLite、任务/运行状态和引证。
+- [轨迹 schema](../../packages/principles-core/src/runtime/trajectory-schema.ts)：现行基线与显式迁移；旧版本禁止静默迁移。
 
 ### 3.2 Layer 2: Domain Services & Runners（领域服务层）
 
-**位置**：`@principles/core/src/runtime-v2/`（剩余部分）
-
-```
-runtime-v2/
-├── pain-signal-bridge.ts            ← Bridge
-├── pain-to-principle-service.ts     ← Service
-├── pain-signal-runtime-factory.ts   ← Factory
-├── pain-signal-observability.ts     ← Service
-├── pain-chain-read-model.ts         ← ReadModel
-├── pain-to-principle-service.ts     ← Service
-├── pruning-read-model.ts            ← ReadModel
-├── operator-health-read-model.ts    ← ReadModel
-├── candidate-audit.ts               ← Util
-├── control-plane-triage.ts          ← Util
-├── schema-conformance-read-model.ts ← ReadModel
-├── internalization-queue-read-model.ts        ← ReadModel
-├── internalization-chain-integrity-read-model.ts ← ReadModel
-├── internalization-integrity-remediation.ts   ← Service
-├── remediation-contract.ts          ← Schema
-├── golden-trace-replay-validator.ts ← Service
-├── runner/                          ← Runner 框架
-│   ├── diagnostician-runner.ts
-│   ├── diagnostician-runner-options.ts
-│   ├── diagnostician-validator.ts
-│   ├── default-validator.ts
-│   ├── runner-phase.ts
-│   └── runner-result.ts
-├── adapter/                         ← Runtime Adapter 实现
-│   ├── pi-ai-runtime-adapter.ts
-│   ├── test-double-runtime-adapter.ts
-│   └── principle-tree-ledger-adapter.ts
-├── internalization/                 ← 内化流水线（Stage 2）
-│   ├── peer-runner-contracts.ts
-│   ├── pitask-metadata.ts
-│   ├── pi-artifact.ts
-│   ├── pi-artifact-store.ts
-│   ├── internalization-job-graph.ts
-│   ├── internalization-state-machine.ts
-│   ├── internalization-task-guards.ts
-│   ├── internalization-orchestrator.ts
-│   ├── internalization-route.ts
-│   ├── intake-to-internalization-bridge.ts
-│   ├── routing-policy.ts
-│   ├── deprecated-readiness.ts
-│   ├── lifecycle-datasource.ts
-│   ├── lifecycle-metrics.ts
-│   ├── lifecycle-read-model.ts
-│   ├── lifecycle-types.ts
-│   ├── rule-host-contracts.ts
-│   ├── rule-host-helpers.ts
-│   ├── rule-host-evaluator.ts
-│   ├── rule-host-adapter.ts
-│   ├── rule-code-validator.ts
-│   ├── template-generator.ts
-│   ├── correction-proposal.ts
-│   ├── compile-result.ts
-│   ├── dreamer-runner.ts + dreamer-output.ts + dreamer-prompt-builder.ts
-│   ├── philosopher-*.ts
-│   ├── scribe-*.ts
-│   ├── artificer-*.ts
-│   ├── evaluator-*.ts
-│   ├── rollout-reviewer-*.ts
-│   └── trainer-*.ts
-├── activation/                      ⚠️ 部分落地（dispatcher/queue/writers 已有；skill/rulehost/training 待建）
-│   ├── activation-dispatcher.ts
-│   ├── approval-queue.ts
-│   ├── approval-store.ts
-│   ├── rejection-feedback-service.ts
-│   ├── rejection-feedback-store.ts
-│   ├── activation-status-read-model.ts
-│   ├── approval-queue-read-model.ts
-│   └── writers/
-│       ├── ledger-prompt-writer.ts
-│       ├── ledger-archive-writer.ts
-│       ├── skill-file-writer.ts
-│       ├── rule-host-writer.ts
-│       └── training-exporter.ts
-├── gfi/                             ← 已完全删除（GFI-COMPLETE-REMOVAL-001；目录不存在）
-└── cli/                             ← Diagnose / Probe CLI 接口（被 pd-cli 调用）
-    ├── index.ts
-    ├── diagnose-run.ts
-    ├── diagnose-status.ts
-    ├── candidate-list.ts
-    ├── candidate-show.ts
-    ├── artifact-show.ts
-    └── probe-runtime.ts
-```
+- [Core Runtime](../../packages/principles-core/src/runtime/)：Pain bridge、Candidate intake、角色输出校验与 pi-ai 适配。
+- [Internalization](../../packages/principles-core/src/runtime/internalization/) 与 [Activation](../../packages/principles-core/src/runtime/activation/)：编排、两个阶段的任务、PIArtifact、Owner 审查和通道执行，见[流水线](INTERNALIZATION_PIPELINE.md)。无通用任务调度器。
 
 ### 3.3 Layer 3: Host Integration（宿主集成层）
 
-**位置**：`packages/openclaw-plugin/src/`
-
-```
-packages/openclaw-plugin/src/
-├── index.ts                         ← Plugin 入口
-├── openclaw-sdk.ts                  ← OpenClaw SDK 类型 shims
-├── types.ts                         ← Plugin 配置类型
-├── hooks/                           ← OpenClaw 事件回调
-│   ├── pain.ts                      ← after_tool_call
-│   ├── gate.ts                      ← before_tool_call
-│   ├── prompt.ts                    ← before_prompt_build
-│   ├── llm.ts                       ← llm_output
-│   ├── subagent.ts                  ← subagent_*
-│   ├── lifecycle.ts                 ← reset / compaction
-│   ├── lifecycle-routing.ts
-│   ├── trajectory-collector.ts
-│   ├── message-sanitize.ts          ← 设计建议删除
-│   └── gate-block-helper.ts
-├── service/                         ← 长生命周期服务
-│   ├── idle-trigger.ts              ← legacy retirement target；不新增宿主调度适配
-│   ├── trajectory-service.ts
-│   ├── monitoring-query-service.ts
-│   ├── workflow-watchdog.ts
-│   ├── runtime-summary-service.ts
-│   ├── keyword-optimization-service.ts
-│   ├── event-log-auditor.ts
-│   ├── startup-reconciler.ts
-│   ├── failure-classifier.ts
-│   ├── cooldown-strategy.ts
-│   ├── nocturnal-*.ts               ← 计划删除（ADR-0005）
-│   ├── sleep-cycle.ts               ← 删除 idle/night 调度职责
-│   └── subagent-workflow/
-├── core/                            ← Plugin 内部业务（迁移中）
-│   ├── pain.ts                     ← 部分迁入 core
-│   ├── pain-context-extractor.ts
-│   ├── session-tracker.ts           ← 会话状态与持久化（GFI 摩擦状态已移除）
-│   ├── workspace-context.ts
-│   ├── path-resolver.ts
-│   ├── paths.ts
-│   ├── empathy-keyword-matcher.ts
-│   ├── correction-cue-learner.ts
-│   ├── evolution-engine.ts          ← EP 系统
-│   ├── evolution-reducer.ts
-│   ├── evolution-types.ts
-│   ├── principle-tree-ledger.ts     ← 旧版本，应删除（已迁移到 core）
-│   ├── rule-host.ts                 ← 适配器化（PRI-45）
-│   ├── rule-implementation-runtime.ts
-│   ├── nocturnal-*.ts               ← 计划删除
-│   ├── pd-task-*.ts                 ← 后台任务（已部分弃用）
-│   ├── init.ts
-│   ├── migration.ts
-│   ├── system-logger.ts
-│   ├── observability.ts
-│   ├── thinking-models.ts / thinking-os-parser.ts
-│   ├── principle-internalization/   ← 部分迁入 core
-│   ├── principle-compiler/          ← 部分迁入 core
-│   ├── reflection/
-│   ├── hygiene/
-│   └── schema/
-├── commands/                        ← Plugin slash commands
-│   ├── strategy.ts / capabilities.ts / thinking-os.ts
-│   ├── pain.ts / context.ts / focus.ts
-│   ├── evolution-status.ts
-│   ├── promote-impl.ts / disable-impl.ts / archive-impl.ts / rollback-impl.ts
-│   ├── principle-rollback.ts / rollback.ts
-│   ├── pd-reflect.ts
-│   ├── nocturnal-*.ts               ← 计划重命名为 internalization-*
-│   ├── samples.ts / export.ts
-│   └── workflow-debug.ts
-├── tools/                           ← OpenClaw 工具注册
-├── i18n/                            ← 多语言
-├── config/                          ← Plugin 配置
-├── constants/                       ← 常量
-├── utils/                           ← Plugin 工具函数
-└── types/                           ← Plugin 类型定义
-    └── principle-tree-schema.ts     ← 计划迁入 core（ADR-0002）
-```
+| 现行源码入口 | 责任 |
+| --- | --- |
+| [OpenClaw 插件入口](../../packages/openclaw-plugin/src/index.ts)、[实际 Hooks](../../packages/openclaw-plugin/src/hooks/) | 注册 Prompt、Gate、Pain、轨迹等宿主回调；不注册聊天斜杠命令和旧夜间调度。 |
+| [OpenClaw workspace core](../../packages/openclaw-plugin/src/core/AGENTS.md)、[Observer 定时外壳](../../packages/openclaw-plugin/src/service/correction-observer-service.ts) | Workspace、轨迹、日志、确认消费与纠偏优化适配。 |
+| [Codex Worker](../../packages/codex-adapter/src/worker/workspace-worker.ts)、[WorkBuddy Worker](../../packages/workbuddy-adapter/src/worker/workspace-worker.ts) | 接入各宿主的轨迹和单工作区执行周期。 |
+| [Host Runtime](../../packages/host-runtime/src/index.ts) | Pain 入站与 Inbox、共享学习/健康、受授权的周期、生产 RuleHost。宿主 adapter 不另建一套。 |
 
 ### 3.4 Layer 4: Surface（表面层）
 
 #### 3.4.1 pd-cli
 
-**位置**：`packages/pd-cli/src/`
-
-```
-packages/pd-cli/src/
-├── index.ts                         ← CLI 入口
-├── resolve-workspace.ts             ← workspaceDir 解析
-├── principle-tree-ledger-adapter.ts ← Ledger 适配器
-├── commands/                        ← 各命令实现
-│   ├── diagnose.ts                  ← pd diagnose
-│   ├── run.ts                       ← pd run
-│   ├── task.ts                      ← pd task
-│   ├── flow.ts                      ← pd flow
-│   ├── trace.ts                     ← pd trace
-│   ├── health.ts                    ← pd status / pd health
-│   ├── context.ts                   ← pd context build
-│   ├── history.ts                   ← pd history query
-│   ├── trajectory.ts                ← pd trajectory locate
-│   ├── pain-record.ts               ← pd pain record
-│   ├── samples-*.ts                 ← pd samples *
-│   ├── runtime-*.ts                 ← pd runtime *
-│   │   ├── runtime.ts
-│   │   ├── runtime-canary.ts
-│   │   ├── runtime-uat.ts
-│   │   ├── runtime-pruning.ts
-│   │   ├── runtime-recovery.ts
-│   │   ├── runtime-internalization-queue.ts
-│   │   ├── runtime-internalization-wake-once.ts
-│   │   ├── runtime-internalization-run-once.ts
-│   │   ├── runtime-internalization-integrity.ts
-│   │   ├── runtime-internalization-integrity-repair.ts
-│   │   ├── runtime-health-snapshot.ts
-│   │   └── runtime-diagnostics-export.ts
-│   ├── activation.ts                ★ 待建（pd activation list/status）
-│   ├── remediation-output.ts
-│   ├── legacy-import.ts             ← 历史数据迁移
-│   └── legacy-cleanup.ts
-└── legacy/                          ← 待清理的旧代码
-```
-
-**pd-cli 设计原则**：
-- 所有命令支持 `--json` 输出
-- 所有命令必须支持 `--workspace <dir>`
-- 所有命令必须有 exit code 约定（0 / 1 / 2）
-- **不得**绕过 ActivationDispatcher 进行高风险写入
-- 所有写操作必须记录 `actor=agent` + agentId
+[CLI 入口](../../packages/pd-cli/src/index.ts)、[命令目录](../../packages/pd-cli/src/commands/) 与 [Service Host](../../packages/pd-cli/src/services/service-host/) 是现行路由。以命令自己的参数与退出码契约为准；高风险写入不得绕过 Owner 门禁。
 
 #### 3.4.2 pd-console
 
-**位置**：`packages/pd-console/src/`
-
-```
-packages/pd-console/src/
-├── server.ts                        ← 启动入口
-├── types.ts                         ← 共享类型
-├── lib/                             ← Server 工具库
-├── server/                          ← Web Server
-│   ├── index.ts
-│   ├── config/                      ← 配置
-│   ├── models/                      ← Read Model 实现
-│   │   ├── EventLogReadModel.ts
-│   │   ├── GateConsoleModel.ts
-│   │   ├── FeedbackConsoleModel.ts
-│   │   └── ApprovalConsoleModel.ts  ← 待建（当前审批数据通过 core ApprovalQueue API 直接获取）
-│   ├── routes/                      ← REST API
-│   ├── types/
-│   └── utils/
-└── ui/                              ← React 前端
-    ├── App.tsx
-    ├── main.tsx
-    ├── api.ts                       ← Server API client
-    ├── components/                  ← 共用组件
-    ├── hooks/                       ← React hooks
-    ├── i18n/                        ← 多语言
-    ├── pages/                       ← 路由页
-    │   ├── Dashboard.tsx
-    │   ├── Health.tsx
-    │   ├── Pipeline.tsx
-    │   ├── EventLog.tsx
-    │   ├── Principles.tsx
-    │   ├── Pruning.tsx
-    │   ├── Approvals.tsx（基础版）✅ ← 嵌入 TasksPage.tsx approvals tab
-    │   └── ApprovalDetail.tsx       ★ 待建
-    └── styles/
-```
-
-**pd-console 设计原则**：
-- 默认监听 `localhost:18789`，**不**对外暴露
-- 高风险操作必须通过 UI 多步确认
-- 所有审批操作必须记录 `actor=human` + userId
-- 不直接执行业务，所有操作通过 `@principles/core` API
-
----
+[Server 入口](../../packages/pd-console/src/server/index.ts) 提供本机 UI/API；[Pain Inbox 路由](../../packages/pd-console/src/server/routes/pain-inbox.ts) 委托 host-runtime 执行延后、恢复和批准。默认生产端口为 3100，绑定受 loopback 守卫控制。[UI 源码](../../packages/pd-console/src/ui/)与[路由](../../packages/pd-console/src/server/routes/)不是持久化状态权威。
 
 ## 4. 进程模型
 
@@ -414,14 +75,7 @@ PD 系统在运行时分为以下进程：
 
 ### 4.1 OpenClaw Gateway 进程（包含 plugin）
 
-- 启动方式：`openclaw gateway` 或 OpenClaw IDE 内嵌
-- 包含：openclaw-plugin（in-proc）
-- 责任：
-  - 接收用户/代理交互
-  - 触发 PD hooks
-  - 不运行 PD 调度；仅转发 hook/runtime adapter 需要的宿主事件
-- **不**直接运行 Internalization Pipeline 的 LLM 调用（通过 Adapter 异步分派）
-- **2026-11-20 实现事实**：Workspace-scoped `InternalizationAutoConsumerService` 的定时器链当前仍注册在 Gateway 进程内的 plugin 中（`internalization_auto_consumer` flag 控制）。`automatic_pain_submission` 等 Workspace 级授权 flag 同样由该 Workspace 的 `.pd/config.yaml` 判定，与 Gateway 进程绑定无关。把该消费链迁出 Gateway 是 SPEC-PD-SERVICE-HOST-001 的目标架构，不是当前事实。
+Gateway 执行 OpenClaw Hooks、轨迹写入和宿主观察服务。内化任务的后台生命周期由 PD-owned Service Host 管理；纠偏观察 timer 不是内部化 scheduler。CLI 提供 `pd service run-once` 和宿主 Worker；由 Installer/OS scheduler 布置，工作区 ownership 与权限决定能否执行。
 
 ### 4.2 pd-cli 进程（短暂进程）
 
@@ -445,40 +99,7 @@ PD 系统在运行时分为以下进程：
 
 ### 4.4 进程间协调
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Workspace 文件系统                              │
-│                                                                  │
-│  ┌────────────────────────────────────────────────────────────┐│
-│  │ {workspace}/.pd/state.db                                    ││
-│  │ {workspace}/.state/principle_training_state.json           ││
-│  │ {workspace}/.principles/skills/                            ││
-│  │ {workspace}/.principles/implementations/                   ││
-│  │ {workspace}/.pd/training-exports/                          ││
-│  └────────────────────────────────────────────────────────────┘│
-└──────────┬─────────────────┬──────────────────┬────────────────┘
-           │                 │                  │
-           │ 读+写            │ 读+部分写         │ 读+审批写
-           │ (并发安全：       │ (并发安全：       │ (并发安全：
-           │  LeaseManager +  │  LeaseManager +  │  LeaseManager +
-           │  atomic write)   │  atomic write)   │  atomic write)
-           ▼                 ▼                  ▼
-   ┌───────────────┐  ┌───────────────┐  ┌───────────────┐
-   │ Plugin 进程    │  │ pd-cli 进程    │  │ pd-console 进程│
-   │ (Gateway 内嵌) │  │ (单次执行)     │  │ (长 Server)   │
-   └───────────────┘  └───────────────┘  └───────────────┘
-```
-
-**并发协调机制**：
-
-1. **SQLite WAL 模式**：所有进程使用 WAL 模式，读写不互斥
-2. **LeaseManager**：跨进程的 task lease，TTL 强制释放
-3. **原子文件写入**：所有 JSON 文件通过 `atomicWriteFileSync`（写临时文件 + rename）
-4. **幂等性**：所有跨进程操作都有幂等键
-
-详见 `DATA_ARCHITECTURE.md` §3。
-
----
+同一工作区共享 SQLite 状态库、轨迹库与原子写入的 Ledger，不复制跨进程真值。Service Host 使用独占协调锁及 workspace ownership；Worker 的任务申请和完成使用 Core 的租约与持久化状态转换。Console 的授权操作通过共享写入服务，不直接编辑数据库。详见[数据架构](DATA_ARCHITECTURE.md)。
 
 ## 5. 部署形态
 
@@ -567,52 +188,16 @@ correction_audit_events           ★ ADR-0004
 }
 ```
 
-### 6.3 工件文件
+### 6.3 工件与宿主状态
 
-```
-{workspace}/.principles/
-├── skills/                         ← skill 通道激活后写入
-│   └── {skillId}/
-│       ├── SKILL.md
-│       └── manifest.json
-└── implementations/code/           ← code_tool_hook 通道激活后写入
-    └── {implId}/
-        ├── entry.ts
-        ├── manifest.json
-        ├── tests.jsonl             ← GoldenTrace cases
-        └── last-eval.json
-```
-
-```
-{workspace}/.pd/
-├── state.db
-├── config.yaml                      ← 单文件配置（ADR-0016；含 feature flags）
-├── training-exports/               ← model_training 通道激活后写入
-│   └── {batchId}/
-│       ├── dataset.jsonl
-│       └── metadata.json
-```
-
-（per-domain `config/*.yaml` 与 `audit-log.jsonl` 为未实施的历史设计，见 CONFIGURATION_ARCHITECTURE.md 与 OBSERVABILITY_ARCHITECTURE.md 的对应标注。）
-
-```
-{workspace}/.state/                 ← OpenClaw 兼容性目录
-├── principle_training_state.json   ← Ledger
-├── pruning_reviews.jsonl           ← 遗留 Pruning 审计数据（2026-10-28 起无写入者/读取者）
-├── trajectory.db                   ← 旧轨迹数据
-├── sessions/
-├── event-log.jsonl
-└── 其他 plugin 兼容文件
-```
-
----
+PIArtifact 是 Core 持久化工件；宿主轨迹和 Pain Inbox 使用 `.state/trajectory.db`。`.state/correction_keywords.json` 和 `.state/signal-health.json` 是共享纠偏状态，并非原则 Ledger 或配置开关。已批准的通道结果通过 Core writer 持久化；历史 Training Export 和旧插件编译器目录不是现役工件布局。
 
 ## 7. 配置层级
 
 PD 的用户配置是**单文件** `{workspace}/.pd/config.yaml`（ADR-0016，详见 `CONFIGURATION_ARCHITECTURE.md`——其中"历史设计/未实施"章节保留了早期多层方案的记录）：
 
 ```
-1. 内置默认值（代码常量，principles-core runtime-v2/config/pd-config-defaults.ts）
+1. 内置默认值（代码常量，Core 的配置默认值）
        ↓ 覆盖
 2. {workspace}/.pd/config.yaml（含 feature flags）
        ↓ 覆盖
@@ -625,90 +210,9 @@ PD 的用户配置是**单文件** `{workspace}/.pd/config.yaml`（ADR-0016，�
 
 ## 8. 跨流水线数据流（端到端示例）
 
-以下展示一个 PainSignal 从捕获到激活的**完整路径**，串联 §3 的所有组件：
+以 OpenClaw 为例：工具结果从 [Pain Hook](../../packages/openclaw-plugin/src/hooks/pain.ts) 携带宿主证据进入共享入站。待审项由 [Pain Inbox](../../packages/host-runtime/src/pain-inbox.ts) 显示；Owner 可批准、忽略或延后。正式提交才进入持久化诊断任务。Service Host 驱动工作区 Worker；Core 编排分阶段诊断、候选/原则工件与审批。后续注入或规则执行须在实际宿主留下对应证据，不能仅凭工件存在断定已生效。
 
-```
-[1] OpenClaw 工具调用失败
-        │
-        ▼ Hook
-[2] handleAfterToolCall (plugin/hooks/pain.ts)
-        │
-        │ 调用 core
-        ▼
-[3] emitPainDetectedEvent（plugin/hooks/pain.ts）
-        │
-        ▼ 写入
-[4] PainSignalBridge 落库：trajectory.db pain_events / state.db pain_diagnoses
-        │
-        ▼ 触发
-[5] PainSignalBridge.onPainDetected (core/runtime-v2/pain-signal-bridge.ts)
-        │
-        │ 创建 task
-        ▼
-[6] state.db: tasks (taskKind=diagnostician, status=pending)
-        │
-        │ PD-owned operator/SDK/scheduler → InternalizationOrchestrator.wakeOnce()
-        ▼
-[7] DiagnosticianRunner.run (core/runtime-v2/runner/diagnostician-runner.ts)
-    ├─ acquireLease
-    ├─ ContextAssembler.assemble → DiagnosticianContextPayload
-    ├─ DiagnosticianPromptBuilder.buildPrompt
-    ├─ PDRuntimeAdapter.startRun → ... → fetchOutput
-    ├─ DiagnosticianValidator.validate
-    └─ DiagnosticianCommitter.commit
-        │
-        ▼ 写入
-[8] state.db: artifacts (kind=diagnosis_report)
-    state.db: candidates (status=pending)
-        │
-        ▼
-[9] CandidateIntakeService.intake (core/runtime-v2/candidate-intake-service.ts)
-        │
-        ▼ 写入
-[10] ledger.json: principles[P_xxx].status = 'probation'
-        │
-        ▼ 触发 ★ NEW
-[11] IntakeToInternalizationBridge.onProbationCreated (core/runtime-v2/internalization/intake-to-internalization-bridge.ts)
-        │
-        │ RoutingPolicy 决策 → channel=prompt
-        │ 创建 dreamer task
-        ▼
-[12] state.db: tasks (taskKind=dreamer, channel=prompt, status=pending)
-        │
-        │ PD-owned operator/SDK/scheduler → InternalizationOrchestrator.wakeOnce(taskKind='dreamer')
-        ▼
-[13] DreamerRunner.run
-        │
-        ▼
-[14] state.db: pi_artifacts (kind=principle, validation=pending → validated)
-     state.db: tasks (taskKind=philosopher) ← proposeNextTask 入队
-        │
-        ▼ ... 重复至 RolloutReviewer
-        │
-[15] RolloutReviewerRunner.run → output.review.decision='auto_activate'
-        │
-        ▼ 触发 ★ NEW
-[16] ActivationDispatcher.dispatch (core/runtime-v2/activation/activation-dispatcher.ts)
-        │
-        │ channel=prompt → 自动激活
-        ▼
-[17] PromptWriter.activate
-        │
-        ▼ 写入
-[18] ledger.json: principles[P_xxx].status = 'active'
-        │
-        ▼ 下次
-[19] before_prompt_build hook (plugin/hooks/prompt.ts)
-        │
-        │ 读取 active 原则注入
-        ▼
-[20] LLM 接收到含原则的 system prompt
-        │
-        ▼
-[21] 代理行为受影响 ★ 内化生效
-```
-
----
+Codex / WorkBuddy 走同一领域流程，宿主采集和能力不同。完整语义、路由图及 Owner 门禁见[内化流水线](INTERNALIZATION_PIPELINE.md)。
 
 ## 9. 旧文档与本文档的对照
 
@@ -722,16 +226,7 @@ PD 的用户配置是**单文件** `{workspace}/.pd/config.yaml`（ADR-0016，�
 
 ## 10. 实施进度对照
 
-| 部分 | 实施进度 |
-|------|---------|
-| Layer 1（Foundation） | ✅ 95% |
-| Layer 2（Domain Services & Runners） | ⚠️ 90% — Runtime V2 core path 已落地；legacy idle 策略待删除 |
-| Layer 3（Host Integration） | ⚠️ 75% — OpenClaw hook adapter 待收薄；Nocturnal/idle 调度入口待退役 |
-| Layer 4（Surface） | ⚠️ 75% — pd-console approval UI 未建 |
-
-详见 `COMPONENTS.md` 状态列。
-
----
+现役/退役状态以[系统总览](PD_ARCHITECTURE_OVERVIEW.md#9-当前状态快照)及[索引](README.md)为准，不保留旧百分比或将已删除模块列为待迁移。
 
 ## 11. 关联文档
 

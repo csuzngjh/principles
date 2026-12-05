@@ -39,12 +39,16 @@
 
 | 字段 | 标准 | 说明 |
 |-----|------|------|
-| 数据类型 | `PainSignal` | TypeBox schema 定义于 `packages/principles-core/src/pain-signal.ts`（内部模块） |
+| 数据类型 | `PainSignal` | TypeBox schema 定义于 `packages/principles-core/src/runtime/types/pain-signal.ts`（Core 运行时领域类型） |
 | 唯一标识 | `painId` | 由捕获方生成的 UUID |
 | 严重等级 | `low / medium / high / critical` | 由 `score (0-100)` 派生 |
 | 来源 | `tool_failure / subagent_error / user_frustration / ...` | 字段名 `source`；值只表示捕获来源，不表示失败语义；GFI 已于 2026-11-04 退役，不再有 GFI 评分文档 |
 
 **禁止使用**：~~Pain Event~~、~~Pain Flag~~（已废弃，仅历史代码保留）、~~PainDetected~~（仅作为内部事件类型名）
+
+### Pain Inbox / Snooze（待审偏差 / 稍后提醒）
+
+Pain Inbox 是 Owner 做决定前的候选投影，不等同于可运行的诊断任务。Snooze 只是有期限的延后，可提前恢复、不写入批准或忽略结果；以 [host-runtime 与 Console 的现役契约](DATA_ARCHITECTURE.md#241-pain-inbox-与共享学习状态) 为准。
 
 ### Principle（原则）
 
@@ -165,7 +169,7 @@ PD 的核心状态对象，三个层级：
 | `PITaskRecord` | `peer-runner-contracts.ts` | 内化任务，extends TaskRecord，加 channel/dependencyTaskIds 等 |
 | `RunRecord` | `runtime-protocol.ts` | 一次具体的 Runner 执行尝试。`1 Task : N Runs` |
 
-**禁止使用**：~~PDTask~~（旧名，仅 plugin/pd-task-types.ts 保留兼容）、~~EvolutionTask~~（已废弃）
+**禁止使用**：~~PDTask~~（已退役插件任务模型，不保留该兼容入口）、~~EvolutionTask~~（已废弃）
 
 ### PIArtifact（内化产物）
 
@@ -385,20 +389,20 @@ A/B 双臂实验中的一臂：`baseline`（参照侧）与 `candidate`（被验
 
 ## 5. 弃用映射（Deprecated → Canonical）
 
-历史代码中的旧名称，应在重构时改名。本表用于辅助代码搜索和审计。
+只用于识别历史词汇，不是迁移待办或兼容实现入口；现役边界见 [AGENTS.md §8.3](../../AGENTS.md#83-legacy-architecture)。
 
-| 旧名 | 当前代码位置 | 应改为 | 迁移状态 |
+| 旧名 | 历史背景 | 现役概念 | 状态 |
 |------|------------|-------|---------|
 | `PainEvent` | 部分 plugin/event-types | `PainSignal` | 进行中 |
 | `PainFlag` / `PainFlagData` | plugin/core/pain-signal.ts | `PainSignal` | 进行中 |
 | `PrincipleTreeStore` | 旧文档 | `Ledger` / `LedgerTreeStore` | 已完成 |
-| `EvolutionTask` | 旧文档 / pd-task-* | `TaskRecord` + `taskKind` | 进行中 |
-| `NocturnalArtifact` | plugin/core/nocturnal-arbiter.ts | `PIArtifact` | 待 ADR-0005 落地 |
-| `TrinityDraftArtifact` | plugin/core/nocturnal-trinity.ts | `DreamerOutput` | 待 ADR-0005 落地 |
+| `EvolutionTask` | 旧插件任务 | `TaskRecord` + `taskKind` | 已退役 |
+| `NocturnalArtifact` | 旧夜间产物 | `PIArtifact` | 已退役，勿恢复旧加载路径 |
+| `TrinityDraftArtifact` | 旧反思链产物 | `DreamerOutput` | 已退役 |
 | `RuleImplementationArtifact` | 旧设计文档 | `PIArtifact(kind=rule)` | 已完成（仅文档保留旧名） |
 | `Internalization Route` | 旧文档 | `Internalization Channel` | 进行中 |
 | `Soft Internalization` / `Hard Internalization` | 用作描述可以 | 代码中使用 `L1` / `L2` | 已完成 |
-| `Trust Engine` | plugin/core | 已删除（使用 `EvolutionPointsEngine`） | 已完成 |
+| `Trust Engine` / `EvolutionPointsEngine` | 旧插件分数模型 | 无同名替代；按现行授权、RuleHost 与 Owner 决策契约 | 均不是执行入口 |
 | `Subagent` | OpenClaw 概念，在 PD 内部禁用 | `Peer Runner` 或具体 Runner 名 | 进行中 |
 
 ---

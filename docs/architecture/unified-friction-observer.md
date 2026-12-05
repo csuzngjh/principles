@@ -1,3 +1,7 @@
+> **Historical / Superseded**：以下为原始设计记录，不是现役实现依据或恢复旧入口的指令。
+> 现役学习、健康与待审入口见 [共享学习周期](../../packages/host-runtime/src/correction-observer-cycle.ts)、[Pain Inbox](../../packages/host-runtime/src/pain-inbox.ts)；后台内化归 [Service Host](../../packages/pd-cli/src/services/service-host/)。
+> 当前全局边界见 [PD Architecture Overview](PD_ARCHITECTURE_OVERVIEW.md)。
+
 # Unified Observation Pipeline — 概念探索笔记
 
 > **Status**: Concept Exploration (NOT a design proposal)
