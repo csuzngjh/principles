@@ -1000,7 +1000,7 @@
         "packages/host-runtime/src/session-write-targets.ts"
       ],
       "whyNotInternal": "session-write-targets must skip exempt targets with the same whole-segment prefix rule the compiled rule applies, otherwise the lower bound would count paths the rule exempts (SPEC-PD-RULE-POLICY-001 Requirement 7.11). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
-      "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix and IS_WITHIN_PREFIX_SOURCE stay core-internal because they have no production consumer yet."
+      "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix stays core-internal because it has no production consumer yet."
     },
     {
       "entry": "./runtime/internalization/rule-policy-facts",

@@ -14,7 +14,7 @@
  * and demo/test compilers (ERR-024: validator wired into production).
  */
 
-import type { RuleHostDecision } from './rule-host-contracts.js';
+import { RULE_HOST_ADVISORY_MAX, type RuleHostDecision } from './rule-host-contracts.js';
 import { validateCorrectionProposal } from './correction-proposal.js';
 
 export interface RuleHostResultValidationResult {
@@ -158,6 +158,18 @@ export function validateRuleHostResult(value: unknown): RuleHostResultValidation
   if (Object.hasOwn(value, 'principleId') && value.principleId !== undefined) {
     if (typeof value.principleId !== 'string') {
       errors.push(`principleId must be a string if present, got ${typeof value.principleId}`);
+    }
+  }
+
+  // advisory — optional reminder text; only a non-blocking `allow` may carry it
+  if (Object.hasOwn(value, 'advisory') && value.advisory !== undefined) {
+    if (typeof value.advisory !== 'string') {
+      errors.push(`advisory must be a string if present, got ${typeof value.advisory}`);
+    } else if (value.advisory.length > RULE_HOST_ADVISORY_MAX) {
+      errors.push(`advisory must be at most ${RULE_HOST_ADVISORY_MAX} characters, got ${value.advisory.length}`);
+    }
+    if (value.decision !== 'allow') {
+      errors.push("advisory is only allowed when decision is 'allow'");
     }
   }
 

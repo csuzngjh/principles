@@ -94,15 +94,3 @@ export function matchesAnyPrefix(key: string, prefixes: readonly string[]): bool
   return prefixes.some((prefix) => isWithinPrefix(key, prefix));
 }
 
-/**
- * Source text of `isWithinPrefix` for inlining into compiled rule code (task
- * 11.2). Maintained as a literal on purpose: the sandbox copy must not depend
- * on this module's compiled output. Kept behavior-equal to `isWithinPrefix` by
- * a test. Uses only string methods and no closures.
- */
-export const IS_WITHIN_PREFIX_SOURCE = `function isWithinPrefix(key, prefixKey) {
-  var p = prefixKey;
-  while (p.length > 0 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
-  if (p.length === 0) return false;
-  return key === p || key.startsWith(p + '/');
-}`;

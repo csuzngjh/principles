@@ -66,3 +66,45 @@ describe('normalizeRuleHostResult', () => {
     expect(validation.errors.join('; ')).toContain('degraded.reasonCode must be "invalid_result"');
   });
 });
+
+describe('RuleHostResult.advisory (rule-policy design §11)', () => {
+  const remind = { decision: 'allow' as const, matched: false, reason: 'policy_remind', advisory: 'check the plan first' };
+
+  it('accepts advisory on an allow result and keeps it through normalization', () => {
+    expect(validateRuleHostResult(remind)).toEqual({ valid: true, errors: [] });
+    expect(normalizeRuleHostResult(remind)).toBe(remind);
+  });
+
+  it('accepts an advisory of exactly 3000 characters and rejects 3001', () => {
+    expect(validateRuleHostResult({ ...remind, advisory: 'a'.repeat(3000) }).valid).toBe(true);
+    const tooLong = validateRuleHostResult({ ...remind, advisory: 'a'.repeat(3001) });
+    expect(tooLong.valid).toBe(false);
+    expect(tooLong.errors.join('; ')).toContain('advisory');
+  });
+
+  it('rejects a non-string advisory', () => {
+    const validation = validateRuleHostResult({ ...remind, advisory: 42 });
+    expect(validation.valid).toBe(false);
+    expect(validation.errors.join('; ')).toContain('advisory must be a string');
+  });
+
+  it('rejects advisory on every non-allow decision', () => {
+    for (const decision of ['block', 'requireApproval']) {
+      const validation = validateRuleHostResult({ decision, matched: true, reason: 'x', advisory: 'note' });
+      expect(validation.valid).toBe(false);
+      expect(validation.errors.join('; ')).toContain("advisory is only allowed when decision is 'allow'");
+    }
+  });
+
+  it('fails closed (degraded requireApproval) when a matched block result carries an advisory', () => {
+    const normalized = normalizeRuleHostResult({ decision: 'block', matched: true, reason: 'deny', advisory: 'note' });
+    expect(normalized.decision).toBe('requireApproval');
+    expect(normalized.degraded?.reasonCode).toBe('invalid_result');
+    expect(normalized.advisory).toBeUndefined();
+  });
+
+  it('keeps the existing matched=false reading for a malformed advisory: allow, advisory dropped', () => {
+    const normalized = normalizeRuleHostResult({ ...remind, advisory: 42 });
+    expect(normalized).toEqual({ decision: 'allow', matched: false, reason: 'policy_remind' });
+  });
+});

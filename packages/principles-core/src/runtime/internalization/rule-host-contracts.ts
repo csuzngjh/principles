@@ -79,6 +79,9 @@ export interface RuleHostInput {
 // Decision: Four outcomes (PRI-114 adds auto_correct)
 // ---------------------------------------------------------------------------
 
+/** Longest `RuleHostResult.advisory`, in characters. */
+export const RULE_HOST_ADVISORY_MAX = 3000;
+
 export type RuleHostDecision = 'allow' | 'block' | 'requireApproval' | 'auto_correct';
 
 // ---------------------------------------------------------------------------
@@ -103,6 +106,13 @@ export interface RuleHostResult {
   diagnostics?: Record<string, unknown>;
   ruleId?: string;
   principleId?: string;
+  /**
+   * Rule-policy reminder text (design §11): delivered to the model without
+   * blocking the call. Only allowed with `decision: 'allow'`, at most
+   * `RULE_HOST_ADVISORY_MAX` characters. `mergeDecisions` ignores it (a reminder
+   * is `allow` + `matched:false`); the gate collects it after the merge.
+   */
+  advisory?: string;
   /** Present when decision is 'auto_correct'. Must pass validateCorrectionProposal(). */
   correctionProposal?: CorrectionProposal;
   /**
