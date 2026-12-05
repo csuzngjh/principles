@@ -8,6 +8,8 @@ import {
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
 
 export interface CorrectionTrajectoryReader {
+  /** Governance turn rows do not carry attested OpenClaw correction hits. */
+  sourceKind?: 'governance-observations';
   listRecentSessions(options: { limit: number }): readonly { sessionId: string; updatedAt: string }[];
   listUserTurnsForSession(sessionId: string): readonly {
     rawExcerpt: string;
@@ -102,6 +104,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
   }
 
   return {
+    sourceKind: 'governance-observations',
     isSourceAuthorized,
     listRecentSessions({ limit }) {
       if (!Number.isFinite(limit) || limit < 1) return [];

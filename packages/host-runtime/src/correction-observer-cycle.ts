@@ -156,6 +156,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         let recentSessionIds: string[];
         const recentMessages: string[] = [];
         const db = openTrajectory();
+        const governanceSource = db.sourceKind === 'governance-observations';
         isSourceAuthorized = db.isSourceAuthorized?.bind(db);
         try {
             const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
@@ -202,7 +203,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
                 } catch (turnErr) {
                     // A partial authorized window is not evidence of silence.
                     // OpenClaw keeps its existing per-session tolerance.
-                    if (isSourceAuthorized !== undefined) throw turnErr;
+                    if (governanceSource) throw turnErr;
                     logger?.warn?.(`[PD:CorrectionObserver] Failed to load user turns for session ${sId}: ${String(turnErr)}`);
                 }
             }
@@ -233,9 +234,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const ports = { logger, openTrajectory, audit: input.audit };
         // A singleton captures its reader. Sharing a captured Codex reader
         // with WorkBuddy in the same process would defeat exact-host consent.
-        const optimizationService = isSourceAuthorized === undefined
-            ? KeywordOptimizationService.get(stateDir, workspaceDir, ports)
-            : new KeywordOptimizationService(stateDir, workspaceDir, ports);
+        const optimizationService = governanceSource
+            ? new KeywordOptimizationService(stateDir, workspaceDir, ports)
+            : KeywordOptimizationService.get(stateDir, workspaceDir, ports);
         const trajectoryHistory = await optimizationService.buildTrajectoryHistory(recentSessionIds);
 
         const payload = {
@@ -270,7 +271,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // A governed reader does not supply attested correction hits. A
         // hallucinated FP verdict must not demote one of the shared terms.
         // Preserve OpenClaw's existing FP-only feedback path.
-        const verdict = isSourceAuthorized !== undefined && trajectoryHistory.length === 0
+        const verdict = governanceSource && trajectoryHistory.length === 0
             ? { ...result, fpTerms: [], fpAnalysisStatus: 'skipped' as const }
             : result;
         optimizationService.applyResult(verdict);

@@ -4,15 +4,17 @@ import { TrajectoryRegistry } from '../core/trajectory.js';
 
 export type { CorrectionObserverPayload, TrajectoryHistoryEntry } from '@principles/host-runtime';
 
-export function openClawKeywordOptimizationPorts(workspaceDir: string): KeywordOptimizationPorts {
+export function openClawKeywordOptimizationPorts(workspaceDir: string, isSourceAuthorized?: () => boolean): KeywordOptimizationPorts {
   return {
     audit: (detail) => SystemLogger.log(workspaceDir, 'KEYWORD_LEARNING', detail),
     openTrajectory: () => {
-      const db = TrajectoryRegistry.get(workspaceDir, { bootstrapIfMissing: false });
+      const open = () => TrajectoryRegistry.get(workspaceDir, { bootstrapIfMissing: false });
       // Lend the read operations, not ownership of the registry connection.
+      // Check again at each read, including on an already-created reader.
       return {
-        listRecentSessions: (options) => db.listRecentSessions(options),
-        listUserTurnsForSession: (sessionId) => db.listUserTurnsForSession(sessionId),
+        ...(isSourceAuthorized ? { isSourceAuthorized } : {}),
+        listRecentSessions: (options) => isSourceAuthorized?.() === false ? [] : open().listRecentSessions(options),
+        listUserTurnsForSession: (sessionId) => isSourceAuthorized?.() === false ? [] : open().listUserTurnsForSession(sessionId),
       };
     },
   };

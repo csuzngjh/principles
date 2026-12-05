@@ -2,6 +2,7 @@ import type { OpenClawPluginServiceContext, PluginLogger } from '../openclaw-sdk
 import { WorkspaceContext } from '../core/workspace-context.js';
 import {
     resolveCorrectionObserver as resolveSharedCorrectionObserver,
+    createConsentLedgerSourceMaterialAuthorization,
     runCorrectionObserverOptimizationCycle,
 } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
@@ -202,13 +203,17 @@ export async function runCorrectionObserverCycle(
             s.pendingCount = wctx.trajectory?.countPendingSignalConfirmations?.() ?? s.pendingCount;
         });
 
+        // The default-on feature is not an authorization grant. Leave the
+        // independent confirmation consumer above alone; only gate optimization.
+        const authorization = createConsentLedgerSourceMaterialAuthorization(wctx.workspaceDir);
+        const isSourceAuthorized = () => authorization.isHostSourceMaterialAuthorized('openclaw').authorized;
         await runCorrectionObserverOptimizationCycle({
             workspaceDir: wctx.workspaceDir,
             stateDir: wctx.stateDir,
             logger,
             confirmedCount,
             isStale,
-            ...openClawKeywordOptimizationPorts(wctx.workspaceDir),
+            ...openClawKeywordOptimizationPorts(wctx.workspaceDir, isSourceAuthorized),
             resolveConfig: resolveObserverConfig,
             onHealthWriteError: reportSignalHealthWriteError,
             onCycleError: (message) => SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', message),
@@ -260,8 +265,8 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         //     （resolveCorrectionObserver 在其 flag 关闭时每轮返回 null，
         //      周期对优化部分退化为 no-op）。
         // 解耦消除审计发现的 permanent-pending 失效模式：correction_observer
-        // 关闭（默认）而 signal_collector 开启（默认）时，队列仍被每周期消费。
-        // 不会静默开启周期性词库优化——那仍需要 correction_observer=true。
+        // 显式关闭而 signal_collector 开启时，队列仍被每周期消费。
+        // 关闭该项仍不会做周期性词库优化；实际运行必须另有对话授权。
         const observerConfig = resolveObserverConfig(
             workspaceDir,
             'correction_observer',

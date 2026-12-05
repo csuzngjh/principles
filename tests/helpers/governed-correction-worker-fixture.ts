@@ -35,10 +35,11 @@ function writeWorkspace(workspaceDir: string, host: HostKind, enabled = true): v
   config.features[`host.${host}`] = { category: 'core', enabled: true };
   config.features[`${host}_conversation_ingestion`] = { category: 'quiet', enabled: false };
   config.features.internalization_auto_consumer.enabled = true;
-  config.features.correction_observer.enabled = enabled;
+  if (enabled) delete config.features.correction_observer;
+  else config.features.correction_observer.enabled = false;
   config.internalAgents.agents.diagnostician.enabled = false;
-  config.internalAgents.agents.correctionObserver = { enabled: true, runtimeProfile: 'learn-fixture' };
-  config.runtimeProfiles['learn-fixture'] = {
+  delete config.internalAgents.agents.correctionObserver;
+  config.runtimeProfiles['pd.default'] = {
     type: 'pi-ai', provider: 'anthropic', model: 'claude-3-5-sonnet',
     apiKeyEnv: 'PD_WORKER_CORRECTION_FIXTURE_KEY', baseUrl: 'http://127.0.0.1:9/v1',
   };

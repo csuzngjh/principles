@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CorrectionCueLearner, KeywordOptimizationService } from '@principles/host-runtime';
+import { CorrectionCueLearner, KeywordOptimizationService, recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 
 const mockLearner = {
@@ -140,6 +140,18 @@ import { CorrectionObserverService, runCorrectionObserverCycle, resolveCorrectio
 import { readSignalHealth, updateSignalHealth } from '../../src/core/signal-health.js';
 import { safeRmDir } from '../test-utils.js';
 
+function changeOpenClawConsent(workspaceDir: string, decision: 'granted' | 'revoked'): void {
+  expect(recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+    decision, decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'openclaw-observer-test',
+  }).ok).toBe(true);
+}
+
+function makeObserverWorkspace(prefix: string, granted = true): string {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (granted) changeOpenClawConsent(workspaceDir, 'granted');
+  return workspaceDir;
+}
+
 describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -156,7 +168,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('starts and schedules periodic cycles', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-obs-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -200,7 +212,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
     // PRI-812 C: observer 只报误报、不建议增删改时（updated=false + fpTerms），
     // 该裁决必须到达 applyResult——它是 earned-high 词项唯一的自动降级证据。
     // 旧实现 `if (result.updated)` 会把它静默吞掉。
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-obs-fponly-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-fponly-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -242,7 +254,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
     // FP 反证证据面（recentMessages 摘录）必须与命中历史（trajectoryHistory，
     // buildTrajectoryHistory 内 slice(0,10)）同宽——超出文本窗口的命中事件
     // 对观察员不可判定。锁定 MAX_PAYLOAD_SESSIONS=10 的对齐关系。
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-obs-window-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-window-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -288,7 +300,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('stops cleanly and cancels pending timer', () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-obs-stop-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-stop-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -313,7 +325,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('does not reschedule after stop during active cycle (P2 fix)', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-obs-race-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-race-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -363,7 +375,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('double start same workspace only dispatches one loop (P1 fix)', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-dbl-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-dbl-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -402,7 +414,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('stop after double start cancels all timers and allows clean restart', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-stopdbl-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-stopdbl-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -447,8 +459,42 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
 });
 
 describe('runCorrectionObserverCycle — Independent Execution', () => {
+  it.each(['missing', 'revoked'] as const)('does not read optimization turns or call the model with %s consent', async (consent) => {
+    const workspaceDir = makeObserverWorkspace('pd-corr-consent-', consent === 'revoked');
+    if (consent === 'revoked') changeOpenClawConsent(workspaceDir, 'revoked');
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    vi.clearAllMocks();
+    try {
+      await runCorrectionObserverCycle(WorkspaceContext.fromHookContext({ workspaceDir }), logger as any);
+      expect(mockDb.listRecentSessions).not.toHaveBeenCalled();
+      expect(mockDb.listUserTurnsForSession).not.toHaveBeenCalled();
+      expect(mockDispatch).not.toHaveBeenCalled();
+      expect(mockOptimizationService.applyResult).not.toHaveBeenCalled();
+    } finally {
+      safeRmDir(workspaceDir);
+    }
+  });
+
+  it('does not apply a model result after OpenClaw consent is withdrawn during dispatch', async () => {
+    const workspaceDir = makeObserverWorkspace('pd-corr-revoke-during-');
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    vi.clearAllMocks();
+    mockDispatch.mockImplementationOnce(async () => {
+      changeOpenClawConsent(workspaceDir, 'revoked');
+      return { updated: true, summary: 'must not persist' };
+    });
+    try {
+      await runCorrectionObserverCycle(WorkspaceContext.fromHookContext({ workspaceDir }), logger as any);
+      expect(mockDispatch).toHaveBeenCalledTimes(1);
+      expect(mockOptimizationService.applyResult).not.toHaveBeenCalled();
+      expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('must not persist'));
+    } finally {
+      safeRmDir(workspaceDir);
+    }
+  });
+
   it('skips cycle when no recent sessions exist', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-cycle-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-cycle-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -470,7 +516,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
   });
 
   it('logs structured error on cycle failure (ERR-002)', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-err-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-err-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -496,7 +542,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
   // 的周期，本轮输入与上轮完全相同，重跑只是再花一次调用。
   it('skips the optimization cycle when no new turns arrived since the last success', async () => {
     vi.clearAllMocks();
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-noop-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-noop-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
     updateSignalHealth(stateDir, (s) => { s.observerLastSuccessAt = '2026-01-02T00:00:00.000Z'; });
@@ -524,7 +570,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
 
   it('still runs when a newer turn arrived after the last success', async () => {
     vi.clearAllMocks();
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-newturn-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-newturn-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
     updateSignalHealth(stateDir, (s) => { s.observerLastSuccessAt = '2026-01-02T00:00:00.000Z'; });
@@ -545,7 +591,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
 
   it('caps the payload: at most 40 recent messages, each truncated to 400 chars', async () => {
     vi.clearAllMocks();
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-cap-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-cap-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -587,7 +633,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
   });
 
   it('returns observer when API key env is set with pi-ai profile', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-resolve-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-resolve-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -608,7 +654,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
   });
 
   it('returns null when observer is disabled in config', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-disabled-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-disabled-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -643,7 +689,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
   });
 
   it('returns null and warns for a non-pi-ai runtime profile (ADR-0029 fail-closed)', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-retired-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-retired-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -680,7 +726,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
   });
 
   it('returns null when observer needs setup (no API key)', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-corr-needs-setup-'));
+    const workspaceDir = makeObserverWorkspace('pd-corr-needs-setup-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -723,7 +769,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
 // AUDIT-P2-04 (2026-10-21): 批量确认消费者与 correction_observer 解耦。
 // 队列（signal_confirmations）的生产者与确认 classifier 都归属 signal_collector
 // 能力域；周期启动门改为「correction_observer 或 signal_collector 任一开启」。
-// correction_observer 保持默认关闭且仍独占周期性词库优化。
+// correction_observer 的显式关闭不影响补确认消费者。
 // ═══════════════════════════════════════════════════════════════════════════
 
 function configResult(overrides: { enabled: boolean; readiness?: string; reason?: string }) {
@@ -769,7 +815,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   const INTERVAL_MS = 15 * 60 * 1000;
 
   it('两 flag 全关 → 不启动周期（无 Starting 日志、推进定时器后无健康文件）', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-p2-04-both-off-'));
+    const workspaceDir = makeObserverWorkspace('pd-p2-04-both-off-');
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     await overrideGates(configResult({ enabled: false }), configResult({ enabled: false }));
     try {
@@ -783,7 +829,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   });
 
   it('correction_observer 关 + signal_collector 开 → 消费者-only 启动：周期跑但优化 dispatch 不发生', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-p2-04-consumer-only-'));
+    const workspaceDir = makeObserverWorkspace('pd-p2-04-consumer-only-');
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     await overrideGates(configResult({ enabled: false }), configResult({ enabled: true }));
     try {
@@ -805,7 +851,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   });
 
   it('correction_observer needs_setup + signal_collector 开 → 消费者-only 启动（旧行为会整体拒绝）', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-p2-04-observer-setup-'));
+    const workspaceDir = makeObserverWorkspace('pd-p2-04-observer-setup-');
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     await overrideGates(
       configResult({ enabled: true, readiness: 'needs_setup', reason: "Environment variable 'ANTHROPIC_API_KEY' is not set" }),
@@ -823,7 +869,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   });
 
   it('stop 后无残留定时器：stop→推进时间→不再有新的健康写入', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-p2-04-stop-'));
+    const workspaceDir = makeObserverWorkspace('pd-p2-04-stop-');
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     await overrideGates(configResult({ enabled: false }), configResult({ enabled: true }));
     try {

@@ -1,3 +1,4 @@
+import { computeEffectivePdConfig, validatePdConfig } from '@principles/core/runtime';
 /**
  * Journey 12 — Fresh Install 默认面验证 (P0-C Outcome B 的可执行证据)。
  *
@@ -30,6 +31,7 @@ describe('Journey 12 — fresh install 默认面 (Outcome B)', () => {
     // 未配置 API 端点时降级为关键词-only 并以 WARN + doctor needs_setup 显性提醒。
     const agents = (parsed.internalAgents as { agents: Record<string, { enabled: boolean; runtimeProfile: string }> }).agents;
     expect(agents.signalCollector!.enabled).toBe(true);
+    expect(agents.correctionObserver).toBeUndefined();
     // 默认 profile 是 pi-ai 型且 provider 为空 → 该状态下 classifier needs_setup（WARN 可见）
     const profiles = parsed.runtimeProfiles as Record<string, { type: string; provider?: string }>;
     expect(profiles['pd.default']!.type).toBe('pi-ai');
@@ -46,10 +48,29 @@ describe('Journey 12 — fresh install 默认面 (Outcome B)', () => {
     // sparse-bootstrap 模式）。
     expect(features['signal_collector']).toBeUndefined();
     // PRI-645: fresh config 携带零 feature 条目 — correction_observer 同样
-    // 不再物化,registry 默认 false 由 effective resolver 提供 (core 侧
-    // pd-config-sparse-bootstrap.test.ts 锁定该默认值)。
+    // 不物化，默认开启由 registry 和 effective resolver 提供。
     expect(features['correction_observer']).toBeUndefined();
     expect(features).toEqual({});
+  });
+
+  it('inherits correction learning on fresh install and preserves saved opt-outs', () => {
+    const raw = yaml.load(generateConfigYamlContent()) as {
+      features: Record<string, { category: string; enabled: boolean }>;
+      internalAgents: { agents: Record<string, { enabled: boolean; runtimeProfile?: string }> };
+    };
+    const defaults = validatePdConfig(raw);
+    expect(defaults.ok).toBe(true);
+    if (!defaults.ok) throw new Error('fresh installer config invalid');
+    expect(computeEffectivePdConfig(defaults.value).config.features.correction_observer.enabled).toBe(true);
+    expect(computeEffectivePdConfig(defaults.value).config.internalAgents.agents.correctionObserver.enabled).toBe(true);
+    raw.features.correction_observer = { category: 'quiet', enabled: false };
+    raw.internalAgents.agents.correctionObserver = { enabled: false, runtimeProfile: 'pd.default' };
+    const saved = validatePdConfig(raw);
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error('saved opt-out config invalid');
+    const { config } = computeEffectivePdConfig(saved.value);
+    expect(config.features.correction_observer.enabled).toBe(false);
+    expect(config.internalAgents.agents.correctionObserver.enabled).toBe(false);
   });
 
   it('带 provider 的安装: signalCollector 默认启用——配好端点即语义确认自动生效', () => {

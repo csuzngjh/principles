@@ -116,12 +116,12 @@ describe('Observer disabled', () => {
     } finally { rmTmpDir(tmp); }
   });
 
-  it('returns readiness=disabled when config is missing (defaults)', () => {
+  it('defaults to enabled without pretending an unconfigured model is ready', () => {
     const tmp = mkTmpDir();
     try {
       const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
-      expect(result.enabled).toBe(false);
-      expect(result.readiness).toBe('disabled');
+      expect(result.enabled).toBe(true);
+      expect(result.readiness).toBe('needs_setup');
     } finally { rmTmpDir(tmp); }
   });
 });

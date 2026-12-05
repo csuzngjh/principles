@@ -38,11 +38,11 @@ export interface QuietFlagLifecycleEntry {
 
 export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEntry>> = {
   correction_observer: {
-    decision: 'KEEP_QUIET',
-    consumers: ['openclaw-plugin/src/service/correction-observer*', 'openclaw-plugin/src/index.ts'],
-    evidence: 'Dogfood LLM keyword optimization; synchronous detection runs independently (since 2026-06-02)',
-    decided: '2026-08-27',
-    graduationCriteria: 'Dogfood evidence that LLM keyword optimization beats synchronous detection on precision',
+    decision: 'GRADUATE',
+    consumers: ['openclaw-plugin/src/service/correction-observer*', 'openclaw-plugin/src/index.ts', 'codex-adapter/src/worker/workspace-worker.ts', 'workbuddy-adapter/src/worker/workspace-worker.ts'],
+    evidence: 'Default-on per Owner decision 2026-12-05: all three hosts use consent- and model-gated correction keyword optimization; deterministic keyword detection stays independent. Explicit workspace opt-outs are retained.',
+    decided: '2026-12-05',
+    graduationCriteria: 'MET 2026-12-05: Owner approved default-on with consent, model and worker boundaries retained; no claim of live precision improvement.',
     retirementCriteria: 'No dogfood activation for 6 months (ADR-0014 §2.5) or owner abandons LLM optimization path',
   },
   signal_collector: {
