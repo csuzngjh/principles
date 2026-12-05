@@ -22,7 +22,7 @@ import * as path from 'path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import os from 'os';
-import { ensureStateTemplates, ensureWorkspaceTemplates } from '../src/core/init.js';
+import { ensureWorkspaceTemplates } from '../src/core/init.js';
 import type { OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -193,18 +193,16 @@ describe('core template anti-regression contract (Round 3)', () => {
     }
   });
 
-  it('state initialization does not create or modify the retired settings file', () => {
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-state-init-'));
-    const stateDir = path.join(workspace, '.state');
-    const legacyPath = path.join(stateDir, 'pain_settings.json');
-    const legacyContent = '{"thresholds":{"cognitive_paralysis_input":1}}';
+  it('fresh workspace copies only the live shared scaffolds', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-live-scaffolds-'));
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     try {
-      ensureStateTemplates({ logger }, stateDir);
-      expect(fs.readdirSync(stateDir)).not.toContain('pain_settings.json');
-      fs.writeFileSync(legacyPath, legacyContent, { flag: 'wx' });
-      ensureStateTemplates({ logger }, stateDir);
-      expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
+      ensureWorkspaceTemplates({ logger } as OpenClawPluginApi, workspace);
+      expect(fs.readdirSync(path.join(workspace, '.principles')).sort()).toEqual(['PRINCIPLES.md', 'THINKING_OS.md']);
+      expect(fs.readdirSync(workspace)).toContain('AGENTS.md');
+      for (const retired of ['.state/WORKBOARD.json', '.state/pain_dictionary.json', 'AUDIT.md', 'okr/RECOVERY_PROTOCOL.md', 'memory/okr/RECOVERY_PROTOCOL.md']) {
+        expect(fs.existsSync(path.join(workspace, retired)), retired).toBe(false);
+      }
       expect(logger.error).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true });
@@ -301,6 +299,21 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
   it('tarball does not include the retired settings template', () => {
     const templatesDir = path.join(extractedDir, 'package', 'templates');
     expect(fs.readdirSync(templatesDir)).not.toContain('pain_settings.json');
+  });
+
+  it('tarball preserves active templates without shipping legacy workspace assets', () => {
+    const templatesDir = path.join(extractedDir, 'package', 'templates');
+    const workspaceDir = path.join(templatesDir, 'workspace');
+    expect(fs.readdirSync(workspaceDir)).toEqual(['.principles']);
+    expect(fs.readdirSync(path.join(workspaceDir, '.principles')).sort()).toEqual(['PRINCIPLES.md', 'THINKING_OS.md']);
+    expect(fs.readdirSync(templatesDir)).not.toContain('pain_dictionary.json');
+    for (const lang of ['en', 'zh']) {
+      const languageDir = path.join(templatesDir, 'langs', lang);
+      expect(fs.readdirSync(languageDir)).not.toContain('pain_dictionary.json');
+      for (const group of ['core', 'pain', 'principles', 'skills']) {
+        expect(fs.readdirSync(path.join(languageDir, group)).length, `${lang}/${group}`).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('tarball core template content has no retired semantics', () => {

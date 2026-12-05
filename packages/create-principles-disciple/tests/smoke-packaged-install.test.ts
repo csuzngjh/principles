@@ -618,6 +618,23 @@ describe('Real packaged install smoke test', () => {
     }
   });
 
+  it('bundled plugin keeps the live shared scaffolds without the retired workspace assets', () => {
+    const entries = execFileSync('tar', ['-tf', path.basename(tarballPath)], {
+      cwd: path.dirname(tarballPath),
+      encoding: 'utf8',
+      timeout: 30_000,
+    }).split(/\r?\n/);
+    const root = 'package/plugin/templates/';
+    const workspace = `${root}workspace/`;
+    expect(entries.filter(entry => entry.startsWith(workspace) && !entry.endsWith('/')).sort()).toEqual([
+      `${workspace}.principles/PRINCIPLES.md`,
+      `${workspace}.principles/THINKING_OS.md`,
+    ]);
+    for (const rel of ['pain_dictionary.json', 'langs/en/pain_dictionary.json', 'langs/zh/pain_dictionary.json']) {
+      expect(entries).not.toContain(`${root}${rel}`);
+    }
+  });
+
   it('tarball ships exactly the approved 5 skills and no legacy skill payload', () => {
     // P1-4: the installer package must not carry its own (historically
     // unread) skill tree, and the bundled plugin must ship exactly the

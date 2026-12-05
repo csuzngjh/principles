@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ensureWorkspaceTemplates, ensureStateTemplates } from '../../src/core/init.js';
+import { ensureWorkspaceTemplates } from '../../src/core/init.js';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -35,83 +35,6 @@ describe('init', () => {
 
     afterEach(() => {
         vi.resetAllMocks();
-    });
-
-    describe('ensureStateTemplates', () => {
-        it('should create stateDir if it does not exist', () => {
-            vi.mocked(fs.existsSync).mockReturnValue(false);
-
-            ensureStateTemplates({ logger: mockLogger }, '/mock/state');
-
-            expect(fs.mkdirSync).toHaveBeenCalledWith('/mock/state', { recursive: true });
-        });
-
-        it('should not create stateDir if it already exists', () => {
-            vi.mocked(fs.existsSync).mockReturnValue(true);
-
-            ensureStateTemplates({ logger: mockLogger }, '/mock/state');
-
-            expect(fs.mkdirSync).not.toHaveBeenCalled();
-        });
-
-        it('should log error on failure', () => {
-            vi.mocked(fs.existsSync).mockImplementation(() => {
-                throw new Error('Test error');
-            });
-
-            ensureStateTemplates({ logger: mockLogger }, '/mock/state');
-
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                expect.stringContaining('Failed to initialize state templates')
-            );
-        });
-
-        it('should use language-specific dictionary template', () => {
-            const stateDir = '/mock/state';
-            
-            vi.mocked(fs.existsSync).mockImplementation((p) => {
-                const pathStr = p.toString();
-                const normalizedPath = pathStr.replace(/\\/g, '/');
-                // State dir exists
-                if (normalizedPath === stateDir) return true;
-                // zh-CN dictionary template exists
-                if (normalizedPath.includes('templates/langs/zh-CN/pain_dictionary.json')) return true;
-                // Destination files don't exist
-                if (normalizedPath.endsWith('pain_dictionary.json')) return false;
-                return false;
-            });
-
-            ensureStateTemplates({ logger: mockLogger }, stateDir, 'zh-CN');
-
-            const copyCalls = vi.mocked(fs.copyFileSync).mock.calls;
-            const dictCall = copyCalls.find(c => c[1].toString().endsWith('pain_dictionary.json'));
-            expect(dictCall).toBeDefined();
-            const dictSrcPath = dictCall?.[0].toString().replace(/\\/g, '/');
-            expect(dictSrcPath).toContain('zh-CN');
-        });
-
-        it('should copy en dictionary as fallback when language-specific not found', () => {
-            const stateDir = '/mock/state';
-            
-            // Return true for most template checks, but destination files don't exist
-            vi.mocked(fs.existsSync).mockImplementation((p) => {
-                const pathStr = p.toString();
-                const normalizedPath = pathStr.replace(/\\/g, '/');
-                // stateDir exists
-                if (normalizedPath === stateDir) return true;
-                // Template files exist
-                if (normalizedPath.includes('templates')) return true;
-                // Destination files don't exist (force copy)
-                return false;
-            });
-
-            ensureStateTemplates({ logger: mockLogger }, stateDir, 'zh-CN');
-
-            // Verify dictionary was copied
-            const copyCalls = vi.mocked(fs.copyFileSync).mock.calls;
-            const dictCall = copyCalls.find(c => c[1].toString().endsWith('pain_dictionary.json'));
-            expect(dictCall).toBeDefined();
-        });
     });
 
     describe('ensureWorkspaceTemplates', () => {
