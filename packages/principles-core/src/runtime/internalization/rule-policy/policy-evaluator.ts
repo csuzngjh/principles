@@ -21,8 +21,9 @@
  * is `unknown`, and `unknown` never reminds or blocks (Requirement 10.4).
  *
  * Message text is NOT written here. `toRuleHostResult` asks an injected
- * `PolicyMessageRenderer`; task 16.1 supplies the real one (P-3, P-3b, P-4) and
- * replaces `MINIMAL_POLICY_MESSAGE_RENDERER`.
+ * `PolicyMessageRenderer`; `createPolicyMessageRenderer()` in `policy-messages.ts`
+ * is the real one (P-3, P-3b, P-4) and the RuleHost gate must pass it.
+ * `MINIMAL_POLICY_MESSAGE_RENDERER` remains only as the default for tests.
  */
 import { RULE_HOST_ADVISORY_MAX, type RuleHostInput, type RuleHostResult } from '../rule-host-contracts.js';
 import type { ModeStateFact } from '../rule-context-v2.js';
@@ -82,6 +83,12 @@ export interface PolicyRenderContext {
   readonly suggestedFile: string | null;
   /** Waiver quota minus waivers already used on this rule in this session (never negative). */
   readonly waiversRemaining: number;
+  /** The rule id the message is about; replaces the `{ruleId}` placeholder in `waiveHint`. */
+  readonly ruleId?: string;
+  /** Live reminders already recorded for this rule since the freshness base (this one not counted). Used for the escalation sentence of the reminder text. */
+  readonly remindersUsed?: number;
+  /** Revision of the registered scope; null or absent when unknown. */
+  readonly scopeRevision?: number | null;
 }
 
 export interface PolicyMessageRenderer {
@@ -465,8 +472,9 @@ export function evaluatePolicy(request: PolicyEvaluationRequest): PolicyEvaluati
 // ─── Mapping to RuleHostResult ────────────────────────────────────────────────
 
 /**
- * Placeholder wording for tests and the time before task 16.1. Task 16.1 replaces
- * it with the P-3 / P-3b / P-4 renderers; nothing outside tests should rely on it.
+ * Placeholder wording kept as the default of `toRuleHostResult` so evaluator tests
+ * do not depend on the real texts. Production code must pass
+ * `createPolicyMessageRenderer()` (policy-messages.ts) explicitly.
  */
 export const MINIMAL_POLICY_MESSAGE_RENDERER: PolicyMessageRenderer = {
   block: (e, policy) => `[PD rule] ${policy.obligation.label}: missing ${e.missing.acts.join(',')}`,
@@ -474,10 +482,14 @@ export const MINIMAL_POLICY_MESSAGE_RENDERER: PolicyMessageRenderer = {
   scopeDrift: (e, policy) => `[PD rule] ${policy.obligation.label}: out of scope ${e.outOfScope.join(',')}`,
 };
 
-function renderContext(request: PolicyEvaluationRequest): PolicyRenderContext {
+function renderContext(request: PolicyEvaluationRequest, e: PolicyEvaluation): PolicyRenderContext {
   const { modeState, enforcement, env } = request;
   const used = modeState === undefined ? 0 : (timesFor(modeState.waiversByRule, env.ruleId) ?? []).length;
+  const reminders = modeState === undefined ? [] : (timesFor(modeState.remindersByRule, env.ruleId) ?? []);
   return {
+    ruleId: env.ruleId,
+    remindersUsed: newerThan(reminders, e.sinceAt === null ? null : parseTime(e.sinceAt)),
+    scopeRevision: modeState?.scopeRevision ?? null,
     locale: env.locale,
     enforcement,
     declareHint: modeState?.declareHint ?? null,
@@ -514,7 +526,7 @@ function diagnosticsOf(e: PolicyEvaluation, extra: Readonly<Record<string, unkno
 }
 
 function enforcedText(e: PolicyEvaluation, request: PolicyEvaluationRequest, renderer: PolicyMessageRenderer): Rendered {
-  const ctx = renderContext(request);
+  const ctx = renderContext(request, e);
   const { policy } = request;
   if (e.conclusion === 'remind') {
     return render(() => (e.reason === 'scope_drift' ? renderer.scopeDrift(e, policy, ctx) : renderer.remind(e, policy, ctx)));

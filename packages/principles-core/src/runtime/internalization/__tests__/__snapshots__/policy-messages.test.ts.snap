@@ -1,0 +1,243 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`] = `
+"[PD 规则] 继续这个动作之前，需要先进入「大改动前先摸清现状」状态。
+原因：大改动之前要先看清周围的代码。
+为什么这次触发：
+- 本会话已修改的文件数为 4（不少于 3）
+- 修改的文件中有位于 src/ 下的：src/a.ts、src/b.ts
+还缺这些步骤：
+- 调查：先看清现状，再动手
+- 请示：这一步需要 Owner 决定
+这条规则还要求你回答：
+- 〔调查〕Which callers did you read?（在该动作产出的 customAnswers.c0 中回答）
+
+怎么做：
+1. 真正完成上面的步骤，不要只是填表。每一步的要求见下面。
+2. 把产出写进 .principles/modes/s1.json（这个目录不会被拦截），格式：
+{
+  "version": 1,
+  "situation": {
+    "class": "substantial",
+    "reason": "一句话说明为什么属于这一类"
+  },
+  "mode": "大改动前先摸清现状",
+  "acts": {
+    "investigate": {
+      "findings": [
+        {
+          "fact": "...",
+          "evidence": "...",
+          "verified": true
+        }
+      ],
+      "existing": [
+        "..."
+      ],
+      "affected": [
+        "..."
+      ],
+      "customAnswers": {
+        "c0": "..."
+      }
+    },
+    "escalate": {
+      "question": "...",
+      "options": [
+        "..."
+      ],
+      "recommendation": "...",
+      "ifUndecided": "..."
+    }
+  }
+}
+3. 运行：pd mode declare --session s1 --file .principles/modes/s1.json
+完成后重新执行这个动作。
+如果你确定这次触发不适用于当前情况，可以写明理由跳过一次（本会话还剩 1 次）：
+pd mode waive --rule rule-1 --reason "<why>"
+理由会交给 Owner 审阅。
+
+【调查】
+要做：
+- 查看与任务相关的真实实现：代码、配置、数据、测试、调用方。以当前文件内容为准，不以记忆、文档或命名推断。
+- 找出已有的能力：要做的事是否已经部分存在？是缺失，还是没有接上？
+- 找出影响面：改动会波及哪些模块、调用方和测试。
+- 每条发现注明证据位置（文件和行号、命令及输出、记录），并标明是已核实还是推断。
+不要：
+- 只看一个文件就下结论。
+- 在调查阶段顺手修改代码。
+
+【请示】
+要做：
+- 停下来，不要继续执行这一步。
+- 把问题写清楚：背景、可选做法、你的建议、不做决定的后果。
+- 把问题告诉 Owner，等待 Owner 在 PD 中给出决定。
+不要：
+- 自行认定已经获批。
+- 把用户的"继续"当作对这一步的批准。
+这一步只认 Owner 在 PD 中作出的决定，你的登记只记录问题本身。"
+`;
+
+exports[`renderBlockMessage (P-3) > renders the full English text (snapshot) 1`] = `
+"[PD rule] Before you continue with this action, enter the "Large change" state.
+Why: Large edits need a look at the surroundings first.
+What triggered this:
+- files modified in this session is 4 (at least 3)
+- some changed files are under src/: src/a.ts, src/b.ts
+Steps still missing:
+- Investigate: see how things actually are before you change them
+- Escalate: this step needs the Owner's decision
+This rule also asks you to answer:
+- [Investigate] Which callers did you read? (answer in customAnswers.c0 of that step's output)
+
+What to do:
+1. Actually do the steps above; do not just fill in the form. The details for each step are below.
+2. Write the output to .principles/modes/s1.json (this directory is never blocked), in this format:
+{
+  "version": 1,
+  "situation": {
+    "class": "substantial",
+    "reason": "one sentence on why this fits"
+  },
+  "mode": "Large change",
+  "acts": {
+    "investigate": {
+      "findings": [
+        {
+          "fact": "...",
+          "evidence": "...",
+          "verified": true
+        }
+      ],
+      "existing": [
+        "..."
+      ],
+      "affected": [
+        "..."
+      ],
+      "customAnswers": {
+        "c0": "..."
+      }
+    },
+    "escalate": {
+      "question": "...",
+      "options": [
+        "..."
+      ],
+      "recommendation": "...",
+      "ifUndecided": "..."
+    }
+  }
+}
+3. Run: pd mode declare --session s1 --file .principles/modes/s1.json
+Then retry this action.
+If you are sure this trigger does not fit the current situation, you may skip it once with a written reason (1 left in this session):
+pd mode waive --rule rule-1 --reason "<why>"
+The Owner will review your reason.
+
+[Investigate]
+Do:
+- Read the real implementation relevant to the task: code, configuration, data, tests, callers. Trust the current files, not memory, documentation, or names.
+- Look for what already exists: is the capability partly there? Is it missing, or just not connected?
+- Find the blast radius: which modules, callers, and tests the change will affect.
+- Give evidence for every finding (file and line, command and output, record), and mark whether it is verified or inferred.
+Don't:
+- Conclude from a single file.
+- Change code while investigating.
+
+[Escalate]
+Do:
+- Stop. Do not carry out this step yet.
+- Write the question clearly: background, options, your recommendation, and what happens if nobody decides.
+- Bring the question to the Owner and wait for the Owner's decision in PD.
+Don't:
+- Assume you have approval.
+- Treat a user's "go ahead" as approval for this step.
+Only the Owner's decision recorded in PD counts for this step. Your declaration only records the question."
+`;
+
+exports[`renderReminderMessage (P-3b) > renders the full text in both languages (snapshots) 1`] = `
+"[PD 提醒] 这个动作已放行，但按规则「大改动」，你现在应该先完成：调查。
+原因：Large edits need a look at the surroundings first.
+为什么提醒：本会话已修改的文件数为 4（不少于 3）
+这条规则还要求你回答：
+- 〔调查〕Which callers did you read?（在该动作产出的 customAnswers.c0 中回答）
+完成后把产出写进 .principles/modes/s1.json 并运行：pd mode declare --session s1 --file .principles/modes/s1.json
+如果继续不处理，再提醒 1 次后，下一次同类动作会被拦下。
+如果这条提醒不适用，可以运行：pd mode waive --rule rule-1 --reason "<why>""
+`;
+
+exports[`renderReminderMessage (P-3b) > renders the full text in both languages (snapshots) 2`] = `
+"[PD reminder] This action was allowed, but under the rule "Large change" you should first complete: Investigate.
+Why: Large edits need a look at the surroundings first.
+What triggered this: files modified in this session is 4 (at least 3)
+This rule also asks you to answer:
+- [Investigate] Which callers did you read? (answer in customAnswers.c0 of that step's output)
+When done, write the output to .principles/modes/s1.json and run: pd mode declare --session s1 --file .principles/modes/s1.json
+If you keep going without doing this, after 1 more reminder(s) the next such action will be blocked.
+If this reminder does not apply, run: pd mode waive --rule rule-1 --reason "<why>""
+`;
+
+exports[`renderScopeDriftMessage (P-4) > renders the full text in both languages (snapshots) 1`] = `
+"[PD 规则] 这次修改超出了你登记的范围（第 2 版）：
+- docs/file-0.md
+- docs/file-1.md
+- docs/file-2.md
+- docs/file-3.md
+- docs/file-4.md
+……另有 2 个
+如果确实需要扩大范围：在 .principles/modes/s1.json 的 acts.scope.inScope 中加入这些路径，在 situation.reason 里写明原因，然后运行：pd mode declare --session s1 --file .principles/modes/s1.json
+如果不需要：回到登记的范围内继续。"
+`;
+
+exports[`renderScopeDriftMessage (P-4) > renders the full text in both languages (snapshots) 2`] = `
+"[PD reminder] This change goes outside the scope you declared (revision 2). It was allowed, but update the scope first:
+- docs/file-0.md
+- docs/file-1.md
+- docs/file-2.md
+- docs/file-3.md
+- docs/file-4.md
+...and 2 more
+If you really need a wider scope: add these paths to acts.scope.inScope in .principles/modes/s1.json, explain why in situation.reason, then run: pd mode declare --session s1 --file .principles/modes/s1.json
+If not: continue within the declared scope."
+`;
+
+exports[`renderSituationGuidance (P-1) > renders the guidance with live rule lines (snapshots) 1`] = `
+"[PD 工作状态]
+动手之前，先判断当前情况属于哪一类，再决定投入多少思考：
+- 例行：小而清楚，容易回退。直接做。
+- 实质：涉及多个文件或模块，需要先了解现状。先调查，再划定范围。
+- 重大：难以回退、影响面大、方向不明，或者有多种做法。先澄清目标、调查现状、权衡做法，并预判风险。
+- 受阻：同样的尝试已经失败。停下来诊断原因，不要换个写法继续试。
+- 收尾：准备提交或交付。先对照目标验证结果。
+拿不准时，按更高一级处理。
+
+进入例行以外的状态时，把每一步的产出写进 .principles/modes/ 下的一个 JSON 文件，然后运行：
+pd mode declare --session s1 --file .principles/modes/s1.json
+文件格式：{"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"状态名称","acts":{...每一步的产出...}}
+每次只需登记本次完成的步骤。
+
+本工作区当前生效的规则：
+- Large change: when files modified in this session is at least 3, first complete Investigate.
+- Dangerous commands: when the risk level is dangerous, first complete Verify."
+`;
+
+exports[`renderSituationGuidance (P-1) > renders the guidance with live rule lines (snapshots) 2`] = `
+"[PD working state]
+Before you act, decide which kind of situation this is, then spend thinking accordingly:
+- Routine: small, clear, easy to undo. Just do it.
+- Substantial: touches several files or modules, or you need to learn how things work now. Investigate first, then set the scope.
+- High-stakes: hard to undo, wide impact, unclear direction, or more than one reasonable approach. Clarify the goal, investigate, weigh the options, and anticipate the risks first.
+- Blocked: the same attempt has already failed. Stop and diagnose the cause instead of retrying with small variations.
+- Closing: you are about to commit or deliver. Verify the result against the goal first.
+When unsure, treat it as the next level up.
+
+When you enter any state other than routine, write the output of each step to a JSON file under .principles/modes/ and run:
+pd mode declare --session s1 --file .principles/modes/s1.json
+File format: {"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"state name","acts":{...output of each step...}}
+Declare only the steps you completed this time.
+
+Rules active in this workspace:
+- Large change: when files modified in this session is at least 3, first complete Investigate.
+- Dangerous commands: when the risk level is dangerous, first complete Verify."
+`;
