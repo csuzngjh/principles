@@ -10,6 +10,8 @@ import {
   invalidatePainSignalBridge,
   SqliteConnection,
 } from '@principles/core/runtime';
+import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime/trajectory-schema';
+import { TRAJECTORY_V3_BASELINE_SCHEMA_SQL } from '../../principles-core/src/runtime/trajectory-schema-v3-baseline.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import {
@@ -534,6 +536,70 @@ describe('Pain Inbox snooze', () => {
     expect(expireStalePainInboxItems({ workspaceDir, now: new Date('2026-12-16T12:00:00.000Z') }))
       .toEqual({ ok: true, expiredGsa: 2, expiredOpenClaw: 1 });
     expect(list('2026-12-16T12:00:00.000Z', true)).toMatchObject({ items: [], snoozedCount: 0 });
+  });
+
+  it('keeps a genuine v3 inbox readable and preserves its official v4 migration', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-snooze-v3-'));
+    tempDirs.push(workspaceDir);
+    fs.mkdirSync(path.join(workspaceDir, '.state'));
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    const db = new Database(dbPath);
+    const itemId = 'oc:oc-v3';
+    try {
+      db.exec(TRAJECTORY_V3_BASELINE_SCHEMA_SQL);
+      db.prepare('INSERT INTO schema_version(version) VALUES (3)').run();
+      db.prepare(`INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id,
+        excerpt, terms_json, suggested_type, status, resolution, created_at)
+        VALUES ('oc-v3', 's-oc', 1, 'occ-v3', 'Correction', '[]', 'correction', 'pending', 'inbox_candidate', ?)`)
+        .run(createdAt);
+      expect(listPainInboxItems({ workspaceDir, now: new Date(nowIso) }))
+        .toMatchObject({ total: 1, items: [{ id: itemId, snoozedUntil: null }] });
+      const bytesBefore = fs.readFileSync(dbPath);
+      for (const result of [
+        snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }),
+        unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso }),
+      ]) {
+        expect(result).toMatchObject({ ok: false, reason: 'inbox_snooze_schema_incompatible', nextAction: expect.any(String) });
+      }
+      expect(fs.readFileSync(dbPath)).toEqual(bytesBefore);
+      const backupPath = path.join(workspaceDir, 'trajectory-v3-backup.db');
+      fs.copyFileSync(dbPath, backupPath);
+      const backupDb = new Database(backupPath, { readonly: true });
+      try {
+        expect(migrateTrajectorySchemaV3ToV4(db, { backupDb })).toEqual({ status: 'migrated', from: 3, to: 4 });
+      } finally {
+        backupDb.close();
+      }
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+        .toMatchObject({ ok: true, disposition: 'snoozed' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('prunes old reminder metadata on an owner write but retains active and recently due reminders', () => {
+    const workspaceDir = makeWorkspace();
+    const [openclaw, codex, workbuddy] = seedThreeHosts(workspaceDir);
+    const soon = '2026-12-08T13:00:00.000Z';
+    const later = '2026-12-09T12:00:00.000Z';
+    for (const [itemId, snoozedUntilIso] of [[openclaw, soon], [codex, later], [workbuddy, snoozedUntil]] as const) {
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso }))
+        .toMatchObject({ ok: true, disposition: 'snoozed' });
+    }
+    // OpenClaw is past its reminder review window, Codex is due but still
+    // in its review window, and WorkBuddy is actively deferred.
+    const writeAt = '2026-12-09T13:00:00.000Z';
+    expect(unsnoozePainInboxCandidate({ workspaceDir, itemId: codex, nowIso: writeAt }))
+      .toMatchObject({ ok: true, disposition: 'unsnoozed' });
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true });
+    try {
+      expect(db.prepare('SELECT item_id AS id, snoozed_until AS until FROM pain_inbox_snoozes ORDER BY id').all())
+        .toEqual([{ id: codex, until: null }, { id: workbuddy, until: snoozedUntil }]);
+      expect(db.prepare("SELECT status, resolution FROM signal_confirmations WHERE id = 'oc-snooze'").get())
+        .toEqual({ status: 'pending', resolution: 'inbox_candidate' });
+    } finally {
+      db.close();
+    }
   });
 
   it('restores immediately after original TTL and does not move the deadline on a repeat unsnooze', () => {

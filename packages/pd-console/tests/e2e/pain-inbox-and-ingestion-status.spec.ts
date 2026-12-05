@@ -344,3 +344,62 @@ test('refreshes an open pending view when a snoozed item becomes due', async ({ 
     db.close();
   }
 });
+
+function pauseResponse() {
+  let hold!: () => void;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { hold = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { held, hold, released, release };
+}
+
+for (const action of ['approve', 'dismiss'] as const) {
+  test(`keeps the inbox usable when ${action} completes during a manual refresh`, async ({ page, consoleFixture }) => {
+    const { url } = consoleFixture;
+    const mutation = pauseResponse();
+    const refresh = pauseResponse();
+    const card = (id: typeof action) => page.getByRole('article').filter({ hasText: `E2E: ${id === 'approve' ? 'confirm' : 'dismiss'} this correction` });
+    const remaining = card(action === 'approve' ? 'dismiss' : 'approve');
+    if (action === 'dismiss') await page.clock.install();
+    await page.goto(`${url}/#/pain`);
+    await expect(card(action)).toBeVisible();
+
+    await page.route((u) => u.pathname === inboxAction(action, action), async (route) => {
+      const response = await route.fetch();
+      mutation.hold();
+      await mutation.released;
+      await route.fulfill({ response });
+    });
+    await page.route((u) => u.pathname === inboxUrl, async (route) => {
+      const response = await route.fetch();
+      refresh.hold();
+      await refresh.released;
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    try {
+      await card(action).getByRole('button', {
+        name: action === 'approve' ? 'Confirm as Pain' : 'Dismiss', exact: true,
+      }).click();
+      if (action === 'dismiss') await page.clock.runFor(5001);
+      await mutation.held;
+      const button = page.getByRole('button', { name: 'Refresh', exact: true });
+      await button.click();
+      await refresh.held;
+      await expect(button).toBeDisabled();
+
+      const changed = waitForPost(page, inboxAction(action, action));
+      mutation.release();
+      expect(await data(await changed)).toMatchObject({ disposition: action === 'approve' ? 'inbox_approved' : 'inbox_dismissed' });
+      const loaded = page.waitForResponse((res) => new URL(res.url()).pathname === inboxUrl);
+      refresh.release();
+      expect(await data(await loaded)).toMatchObject({ total: 2 });
+      await expect(remaining).toBeVisible();
+      await expect(card(action)).toHaveCount(0);
+      await expect(button).toBeEnabled();
+    } finally {
+      mutation.release();
+      refresh.release();
+    }
+  });
+}

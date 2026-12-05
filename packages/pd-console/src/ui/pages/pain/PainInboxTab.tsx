@@ -71,11 +71,14 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const inboxLoadId = useRef(0);
+  const inboxLoadPending = useRef(false);
   const loadInbox = useCallback(async (showLoading = true) => {
     const loadId = ++inboxLoadId.current;
+    inboxLoadPending.current = true;
     if (showLoading) setLoading(true);
     const inboxRes = await fetchPainInbox(undefined, { includeSnoozed: true });
     if (loadId !== inboxLoadId.current) return;
+    inboxLoadPending.current = false;
     if (!inboxRes.success) {
       if (showLoading) setError(inboxRes.error);
     } else {
@@ -94,6 +97,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     return () => {
       active = false;
       inboxLoadId.current++;
+      inboxLoadPending.current = false;
     };
   }, [loadInbox]);
 
@@ -137,7 +141,9 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     setBusyIds((prev) => new Set(prev).add(item.itemId));
     const res = preset ? await snoozePainInboxItem(item.itemId, preset) : await unsnoozePainInboxItem(item.itemId);
     if (!res.success) {
-      toast.error(t(preset ? 'pages.painInbox.snoozeFailed' : 'pages.painInbox.unsnoozeFailed'));
+      toast.error(t(res.code === 'inbox_snooze_schema_incompatible'
+        ? 'pages.painInbox.snoozeSchemaIncompatible'
+        : preset ? 'pages.painInbox.snoozeFailed' : 'pages.painInbox.unsnoozeFailed'));
     } else {
       const result = res.data;
       if (result.disposition === 'already_resolved') {
@@ -155,6 +161,16 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       return next;
     });
   }, [loadInbox, t]);
+
+  const removeResolvedItem = useCallback((itemId: string) => {
+    setItems((prev) => prev.filter((item) => item.itemId !== itemId));
+    // A list request started before the action resolved may have stale data.
+    // Replace it rather than orphaning its foreground loading state.
+    if (inboxLoadPending.current) {
+      setLoading(false);
+      void loadInbox(false);
+    }
+  }, [loadInbox]);
 
   const handleApprove = useCallback(async (item: PainInboxItemData, acknowledgeOnly: boolean) => {
     setApprovedBanner(null);
@@ -174,10 +190,6 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       toast.error(t('pages.painInbox.approveFailed'));
       return;
     }
-    const removeItem = () => {
-      inboxLoadId.current++;
-      setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
-    };
     switch (result.disposition) {
       case 'inbox_approved':
       case 'already_approved':
@@ -187,20 +199,20 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           toast.error(t('pages.painInbox.approvalOutcomeUnknown'));
           return;
         }
-        removeItem();
+        removeResolvedItem(item.itemId);
         setApprovedBanner('diagnosis_queued');
         toast.success(t(result.disposition === 'already_approved'
           ? 'pages.painInbox.alreadyApproved'
           : 'pages.painInbox.approvedSuccess'));
         return;
       case 'acknowledged_observation':
-        removeItem();
+        removeResolvedItem(item.itemId);
         setApprovedBanner('acknowledged_observation');
         toast.success(t('pages.painInbox.acknowledgedSuccess'));
         return;
       case 'expired':
       case 'source_revoked':
-        removeItem();
+        removeResolvedItem(item.itemId);
         toast.info(t(result.disposition === 'expired'
           ? 'pages.painInbox.approvalExpired'
           : 'pages.painInbox.approvalSourceRevoked'));
@@ -211,7 +223,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       default:
         toast.error(t('pages.painInbox.approvalOutcomeUnknown'));
     }
-  }, [t]);
+  }, [removeResolvedItem, t]);
 
   const scheduleDismiss = useCallback((item: PainInboxItemData) => {
     if (dismissTimersRef.current.has(item.itemId)) return;
@@ -230,8 +242,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           toast.error(t('pages.painInbox.dismissFailed'), { description: res.error });
           return;
         }
-        inboxLoadId.current++;
-        setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
+        removeResolvedItem(item.itemId);
         setPendingDismissIds((prev) => {
           const next = new Set(prev);
           next.delete(item.itemId);
@@ -260,7 +271,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         },
       },
     });
-  }, [t]);
+  }, [removeResolvedItem, t]);
 
   const handleBatchDismiss = useCallback(() => {
     for (const item of visibleItems) {

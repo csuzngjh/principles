@@ -3334,6 +3334,7 @@
       "snoozePresets": { "24h": "In 24 hours", "3d": "In 3 days", "7d": "In 7 days" },
       "unsnooze": "Unsnooze",
       "remindAt": "Returns to To Review on {{date}}",
+      "snoozeSchemaIncompatible": "Upgrade or repair this workspace’s trajectory database before changing reminders.",
       "snoozeFailed": "Could not snooze this item. Please try again.",
       "unsnoozeFailed": "Could not restore this item. Please try again.",
       "snoozeAlreadyResolved": "This item is no longer pending.",

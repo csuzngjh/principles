@@ -70,6 +70,25 @@ it('serves snooze, list and restore over HTTP with the real legacy database', as
       .toMatchObject({ success: true, data: { disposition: 'unsnoozed' } });
     expect(await (await request('')).json())
       .toMatchObject({ data: { total: 1, snoozedCount: 0, items: [{ id: 'oc:one', snoozedUntil: null }] } });
+
+    // The runtime test proves the full v3 migration. Here exercise the HTTP
+    // mapping when the workspace's schema version is not compatible.
+    const legacy = new Database(join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      legacy.prepare('UPDATE schema_version SET version = 3').run();
+    } finally {
+      legacy.close();
+    }
+    expect((await request('')).status).toBe(200);
+    for (const res of [
+      await request('/oc%3Aone/snooze', preset),
+      await request('/oc%3Aone/unsnooze'),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        success: false, error: 'inbox_snooze_schema_incompatible', nextAction: expect.any(String),
+      });
+    }
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

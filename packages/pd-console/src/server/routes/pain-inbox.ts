@@ -73,7 +73,9 @@ function parseListQuery(req: IncomingMessage): { hostFilter?: PainInboxHostKind;
 
 function sendSnoozeResult(res: ServerResponse, result: ReturnType<typeof snoozePainInboxCandidate>): void {
   if (!result.ok) {
-    sendError(res, result.reason === 'invalid_snooze_time' ? 400 : 500, result.reason, result.nextAction, {
+    const status = result.reason === 'invalid_snooze_time' ? 400
+      : result.reason === 'inbox_snooze_schema_incompatible' ? 409 : 500;
+    sendError(res, status, result.reason, result.nextAction, {
       nextAction: result.nextAction,
     });
   } else if (result.disposition === 'not_found') {

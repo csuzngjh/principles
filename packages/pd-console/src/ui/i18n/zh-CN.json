@@ -3334,6 +3334,7 @@
       "snoozePresets": { "24h": "24 小时后", "3d": "3 天后", "7d": "7 天后" },
       "unsnooze": "恢复提醒",
       "remindAt": "将于 {{date}} 回到待处理列表",
+      "snoozeSchemaIncompatible": "请先升级或修复此工作区的轨迹数据库，再更改提醒。",
       "snoozeFailed": "暂时无法延后，请重试。",
       "unsnoozeFailed": "暂时无法恢复提醒，请重试。",
       "snoozeAlreadyResolved": "这条记录已不在待处理列表。",

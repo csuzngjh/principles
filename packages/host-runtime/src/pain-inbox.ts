@@ -35,6 +35,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import {
   checkIngressTopLevelConsistency,
   createDiagnosticianTaskId,
@@ -153,7 +154,7 @@ interface SetSnoozeInput {
 type SetSnoozeResult =
   | { readonly ok: true; readonly disposition: 'snoozed'; readonly itemId: string; readonly snoozedUntil: string }
   | { readonly ok: true; readonly disposition: 'unsnoozed' | 'not_found' | 'already_resolved'; readonly itemId: string }
-  | { readonly ok: false; readonly reason: 'invalid_snooze_time' | 'inbox_snooze_write_failed'; readonly nextAction: string };
+  | { readonly ok: false; readonly reason: 'invalid_snooze_time' | 'inbox_snooze_schema_incompatible' | 'inbox_snooze_write_failed'; readonly nextAction: string };
 
 export interface ExpireStalePainInboxResult {
   readonly ok: boolean;
@@ -597,6 +598,12 @@ function readSnooze(db: Database.Database, itemId: string, createdAt: string): I
     : undefined;
 }
 
+function pruneExpiredSnoozes(db: Database.Database, nowIso: string): void {
+  if (tableExists(db, SNOOZE_TABLE)) {
+    db.prepare('DELETE FROM pain_inbox_snoozes WHERE review_until <= ?').run(nowIso);
+  }
+}
+
 function activeSnoozeUntil(row: Partial<InboxSnooze>, nowMs: number): string | null {
   return row.snoozed_until != null && Date.parse(row.snoozed_until) > nowMs ? row.snoozed_until : null;
 }
@@ -656,6 +663,22 @@ function setInboxSnooze(input: SetSnoozeInput, nowMs: number, dueMs: number | nu
       if (isExpired(row.created_at, nowMs, current?.review_until)) {
         return { ok: true, disposition: 'already_resolved', itemId };
       }
+
+      // v3's explicit migration rejects undeclared tables. Validate the
+      // existing trajectory schema inside the writer lock before any DDL
+      // or metadata cleanup. List and the existing owner actions are unchanged.
+      try {
+        convergeTrajectorySchemaVersion(db);
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.startsWith('trajectory schema baseline incompatible:')) {
+          throw error;
+        }
+        return {
+          ok: false, reason: 'inbox_snooze_schema_incompatible',
+          nextAction: 'Upgrade or repair the workspace trajectory database before changing Pain Inbox reminders.',
+        };
+      }
+      pruneExpiredSnoozes(db, new Date(nowMs).toISOString());
 
       if (dueMs === null) {
         if (current?.snoozed_until) {
@@ -1559,7 +1582,7 @@ export function expireStalePainInboxItems(input: {
           )
           .run({ now: nowIso, cutoff: cutoffIso }).changes;
       }
-      if (hasSnoozes) db.prepare('DELETE FROM pain_inbox_snoozes WHERE review_until <= ?').run(nowIso);
+      pruneExpiredSnoozes(db, nowIso);
       return { ok: true, expiredGsa, expiredOpenClaw };
     }).immediate();
   } catch (error) {
