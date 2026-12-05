@@ -785,6 +785,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
       await runCorrectionObserverOptimizationCycle({
         workspaceDir,
         stateDir,
+        hostKind: 'codex',
         logger,
         openTrajectory: () => openGovernanceCorrectionTrajectory({
           workspaceDir, hostKind: 'codex', sourceMaterialAuthorization,

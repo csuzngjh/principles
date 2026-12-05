@@ -182,7 +182,8 @@ export function describeGovernedCorrectionWorker(
       });
       expect(await cycle(workspaceDir, at(1), warn)).toMatchObject({ mode: 'ready' });
       expect(readLiveness(workspaceDir)).toMatchObject({ runningStage: null, lastCycleMode: 'ready' });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('fixture model failure'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('model_dispatch_failed'));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture model failure');
       expect(readSignalHealth(stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
     });
   });

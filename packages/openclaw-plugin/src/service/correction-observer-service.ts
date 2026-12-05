@@ -210,6 +210,7 @@ export async function runCorrectionObserverCycle(
         await runCorrectionObserverOptimizationCycle({
             workspaceDir: wctx.workspaceDir,
             stateDir: wctx.stateDir,
+            hostKind: 'openclaw',
             logger,
             confirmedCount,
             isStale,
@@ -218,8 +219,8 @@ export async function runCorrectionObserverCycle(
             onHealthWriteError: reportSignalHealthWriteError,
             onCycleError: (message) => SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', message),
         });
-    } catch (err) {
-        const errMsg = `Correction observer cycle failed: ${String(err)}`;
+    } catch {
+        const errMsg = 'Correction observer cycle failed: host_cycle_failed';
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', errMsg);
         if (!isStale?.()) {

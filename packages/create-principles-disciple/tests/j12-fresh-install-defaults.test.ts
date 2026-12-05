@@ -61,7 +61,7 @@ describe('Journey 12 — fresh install 默认面 (Outcome B)', () => {
     const defaults = validatePdConfig(raw);
     expect(defaults.ok).toBe(true);
     if (!defaults.ok) throw new Error('fresh installer config invalid');
-    expect(computeEffectivePdConfig(defaults.value).config.features.correction_observer.enabled).toBe(true);
+    expect(computeEffectivePdConfig(defaults.value).config.features.correction_observer?.enabled).toBe(true);
     expect(computeEffectivePdConfig(defaults.value).config.internalAgents.agents.correctionObserver.enabled).toBe(true);
     raw.features.correction_observer = { category: 'quiet', enabled: false };
     raw.internalAgents.agents.correctionObserver = { enabled: false, runtimeProfile: 'pd.default' };
@@ -69,7 +69,7 @@ describe('Journey 12 — fresh install 默认面 (Outcome B)', () => {
     expect(saved.ok).toBe(true);
     if (!saved.ok) throw new Error('saved opt-out config invalid');
     const { config } = computeEffectivePdConfig(saved.value);
-    expect(config.features.correction_observer.enabled).toBe(false);
+    expect(config.features.correction_observer?.enabled).toBe(false);
     expect(config.internalAgents.agents.correctionObserver.enabled).toBe(false);
   });
 

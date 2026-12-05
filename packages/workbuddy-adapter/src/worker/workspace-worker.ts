@@ -608,6 +608,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
       await runCorrectionObserverOptimizationCycle({
         workspaceDir,
         stateDir,
+        hostKind: 'workbuddy',
         logger,
         openTrajectory: () => openGovernanceCorrectionTrajectory({
           workspaceDir, hostKind: 'workbuddy', sourceMaterialAuthorization,
