@@ -10,9 +10,6 @@ import { describe, it, expect } from 'vitest';
 import {
   extractUserMessageFromPrompt,
   resolveCurrentUserMessage,
-  buildGovernanceContext,
-  assembleHeartbeatChecklist,
-  formatCorePrinciples,
   assembleAppendSystemContext,
 } from '../../src/hooks/prompt-helpers.js';
 
@@ -104,86 +101,6 @@ describe('extractUserMessageFromPrompt', () => {
   });
 });
 
-// ─── buildGovernanceContext ─────────────────────────────────────────────────────
-
-describe('buildGovernanceContext', () => {
-  it('returns non-empty string with PD GOVERNANCE CONTEXT header', () => {
-    const result = buildGovernanceContext();
-    expect(result).toContain('## 【PD GOVERNANCE CONTEXT】');
-    expect(result).toContain('governance boundaries');
-    expect(result).toContain('Principles Disciple');
-    expect(result.length).toBeGreaterThan(100);
-  });
-
-  it('includes Decision Framework', () => {
-    const result = buildGovernanceContext();
-    expect(result).toContain('Decision Framework');
-    expect(result).toContain('Owner Governance');
-    expect(result).toContain('Conflict Handling');
-  });
-
-  it('is deterministic (same output every call)', () => {
-    expect(buildGovernanceContext()).toBe(buildGovernanceContext());
-  });
-});
-
-// ─── assembleHeartbeatChecklist ─────────────────────────────────────────────
-
-describe('assembleHeartbeatChecklist', () => {
-  it('wraps content in heartbeat_checklist tags', () => {
-    const result = assembleHeartbeatChecklist('Check server status');
-    expect(result).toContain('<heartbeat_checklist>');
-    expect(result).toContain('Check server status');
-    expect(result).toContain('</heartbeat_checklist>');
-    expect(result.endsWith('\n')).toBe(true);
-  });
-
-  it('returns empty string for empty content', () => {
-    expect(assembleHeartbeatChecklist('')).toBe('');
-    expect(assembleHeartbeatChecklist('   ')).toBe('');
-  });
-});
-
-// ─── formatCorePrinciples ───────────────────────────────────────────────────
-
-describe('formatCorePrinciples', () => {
-  it('formats principles as bullet list with escaped IDs', () => {
-    const principles = [
-      { id: 'P001', text: 'Always validate input' },
-      { id: 'P002', text: 'Never trust user data' },
-    ];
-    const result = formatCorePrinciples(principles);
-    expect(result).toBe('- [P001] Always validate input\n- [P002] Never trust user data');
-  });
-
-  it('escapes XML special characters in id and text', () => {
-    const principles = [
-      { id: 'P<001>', text: 'Use < & > safely' },
-    ];
-    const result = formatCorePrinciples(principles);
-    expect(result).toContain('&lt;');
-    expect(result).toContain('&gt;');
-    expect(result).toContain('&amp;');
-    expect(result).not.toContain('<001>');
-  });
-
-  it('returns empty string for empty array', () => {
-    expect(formatCorePrinciples([])).toBe('');
-  });
-
-  it('returns empty string for non-array input', () => {
-    // @ts-expect-error intentional runtime invalid-input test
-    expect(formatCorePrinciples(null)).toBe('');
-    // @ts-expect-error intentional runtime invalid-input test
-    expect(formatCorePrinciples(undefined)).toBe('');
-  });
-
-  it('handles single principle', () => {
-    const result = formatCorePrinciples([{ id: 'P1', text: 'Solo' }]);
-    expect(result).toBe('- [P1] Solo');
-  });
-});
-
 // ─── assembleAppendSystemContext ────────────────────────────────────────────
 
 describe('assembleAppendSystemContext', () => {
@@ -191,35 +108,24 @@ describe('assembleAppendSystemContext', () => {
     expect(assembleAppendSystemContext({})).toBe('');
   });
 
-  it('assembles all parts in correct order', () => {
+  it('assembles behavioral constraints before the intent block', () => {
     const result = assembleAppendSystemContext({
       behavioralConstraints: 'BC_CONTENT',
       intentBlock: '<intent_anchor>\nIB_CONTENT\n</intent_anchor>',
-      thinkingOs: 'TO_CONTENT',
-      corePrinciples: 'CP_CONTENT',
     });
-    // Order: behavioral_constraints → intent_block → thinking_os → core_principles
-    // (project_context / working_memory retired with the Principle Context SPEC v1.1 §9.2)
     const bcPos = result.indexOf('BC_CONTENT');
     const ibPos = result.indexOf('IB_CONTENT');
-    const toPos = result.indexOf('TO_CONTENT');
-    const cpPos = result.indexOf('CP_CONTENT');
-    expect(bcPos).toBeLessThan(ibPos);
-    expect(ibPos).toBeLessThan(toPos);
-    expect(toPos).toBeLessThan(cpPos);
+    expect(bcPos).toBeGreaterThanOrEqual(0);
+    expect(ibPos).toBeGreaterThan(bcPos);
   });
 
-  it('wraps sections in XML tags', () => {
+  it('passes the intent block through without adding retired static sections', () => {
     const result = assembleAppendSystemContext({
       intentBlock: '<intent_anchor>\nIB\n</intent_anchor>',
-      thinkingOs: 'TO',
-      corePrinciples: 'CP',
     });
     expect(result).toContain('<intent_anchor>\nIB\n</intent_anchor>');
-    expect(result).toContain('<thinking_os>\nTO\n</thinking_os>');
-    expect(result).toContain('<core_principles>\nCP\n</core_principles>');
-    expect(result).toContain('`<thinking_os>`');
-    // Retired sections never appear.
+    expect(result).not.toContain('<thinking_os>');
+    expect(result).not.toContain('<core_principles>');
     expect(result).not.toContain('<project_context>');
     expect(result).not.toContain('working_memory');
   });
@@ -231,44 +137,20 @@ describe('assembleAppendSystemContext', () => {
     expect(result).toContain('<behavioral_constraints>\nDo not output JSON\n</behavioral_constraints>');
   });
 
-  it('includes CONTEXT SECTIONS header when parts exist', () => {
+  it('includes CONTEXT SECTIONS and EXECUTION RULES only when parts exist', () => {
     const result = assembleAppendSystemContext({
-      corePrinciples: 'CP',
+      intentBlock: '<intent_anchor>\nIB\n</intent_anchor>',
     });
     expect(result).toContain('## 【CONTEXT SECTIONS】');
     expect(result).toContain('Priority: Low → High');
-  });
-
-  it('includes EXECUTION RULES footer when parts exist', () => {
-    const result = assembleAppendSystemContext({
-      corePrinciples: 'CP',
-    });
     expect(result).toContain('**【EXECUTION RULES】**');
-    expect(result).not.toContain('`<behavioral_constraints>`');
-    expect(result).not.toContain('`<working_memory>`');
+    expect(result).toContain('`<intent_anchor>`');
     expect(result).not.toContain('`<thinking_os>`');
-    expect(result).toContain('`<core_principles>`');
+    expect(result).not.toContain('`<core_principles>`');
   });
 
-  it('skips undefined parts', () => {
-    const result = assembleAppendSystemContext({
-      intentBlock: '<intent_anchor>\nIB\n</intent_anchor>',
-      // thinkingOs undefined
-      corePrinciples: 'CP',
-    });
-    expect(result).toContain('IB');
-    expect(result).toContain('CP');
-    expect(result).not.toContain('<thinking_os>\n');
-  });
-
-  it('skips empty string parts', () => {
-    const result = assembleAppendSystemContext({
-      intentBlock: '',
-      corePrinciples: 'CP',
-    });
-    // The actual <thinking_os> section tag should not appear (only in footer docs)
-    expect(result).not.toContain('<thinking_os>\n');
-    expect(result).toContain('<core_principles>\nCP\n</core_principles>');
+  it('treats an empty intent block as no enabled append part', () => {
+    expect(assembleAppendSystemContext({ intentBlock: '' })).toBe('');
   });
 });
 

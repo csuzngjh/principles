@@ -146,7 +146,7 @@ pd console open --workspace "<工作区路径>"
 2. 读 SOUL.md          → 你的人格设定（OpenClaw 工作区）
 3. 读 USER.md          → 你在帮谁
 4. 读 IDENTITY.md      → 你的连续身份（PD 维护）
-5. 读 .principles/THINKING_OS.md → 思维操作系统（PD 注入）
+5. 读 .principles/PRINCIPLES.md → 原则仓库脚手架（PD 管理）
 ```
 
 不要问用户"你想做什么"。先读文件，再行动。
@@ -160,7 +160,7 @@ PD 安装后会创建以下结构（**不要手动修改 `.principles/` 与 `.st
 ├── AGENTS.md                  # 你的工作指南（每次醒来读）
 ├── SOUL.md / USER.md / TOOLS.md / IDENTITY.md
 ├── .principles/
-│   └── THINKING_OS.md         # 思维操作系统（PD 注入的思维模型）
+│   └── PRINCIPLES.md          # 原则仓库脚手架（PD 管理）
 ├── .state/                    # PD 运行时状态（不要手动修改）
 │   ├── principles/            # 原则候选 / 试用 / 激活 / 归档
 │   ├── ledger.json            # 原则树账本

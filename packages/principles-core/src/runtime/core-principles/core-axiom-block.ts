@@ -1,10 +1,11 @@
 /**
- * Core Axiom Block Builder — shared prompt section for CORE_PRINCIPLES injection.
+ * Core Axiom Block Builder — shared formatter for CORE_PRINCIPLES grounding.
  *
- * Provides a single, consistent way to inject the core principle list
- * into any prompt builder. Used by the OpenClaw prompt hook (foundational
- * axioms → `<core_principles>`), the diagnostician pipeline (rootcause,
- * distiller), and the internalization pipeline (dreamer, philosopher, scribe).
+ * Provides a single, consistent way to ground internal PD LLM prompts in the
+ * core principle list. Current consumers are the diagnostician pipeline
+ * (rootcause, distiller) and the internalization pipeline (dreamer,
+ * philosopher, scribe). The retired OpenClaw host-prompt `<core_principles>`
+ * injection path is intentionally not a consumer.
  *
  * ## Design
  *
@@ -28,7 +29,7 @@ import type { OutputLanguage } from '../language-directive.js';
 /**
  * Which registry slice a formatter emits. The registry is the only
  * classification source — callers never hand-write id filters.
- * - 'foundational' — foundational axioms (the `<core_principles>` set)
+ * - 'foundational' — foundational axioms
  * - 'operating'    — operating principles
  * - 'all'          — the full 10-principle set; default, used for LLM axiom
  *                    grounding in diagnostician/internalization prompts
@@ -102,7 +103,7 @@ const DEFAULT_INSTRUCTION =
   'list will cause validation failure.';
 
 /**
- * Build a conditional core axiom block for prompt injection.
+ * Build a conditional core axiom block for internal prompt grounding.
  *
  * When `coreGrounding` is true, returns a formatted block containing:
  * - Section title

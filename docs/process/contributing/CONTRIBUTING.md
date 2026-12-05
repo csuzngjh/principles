@@ -4,15 +4,15 @@
 
 Thank you for your interest in the **Principles Disciple** framework! This is an open-source project dedicated to guiding AI agent evolution through "meta-cognition" and "pain reflexes."
 
-We highly welcome community contributions. You can participate by submitting bug reports, improving code, or **most importantly—proposing new Mental Models for the Thinking OS**.
+We highly welcome community contributions. You can participate by submitting bug reports, improving code, or proposing evidence-backed reusable behavior principles and mental models.
 
-## 🧠 Core Contribution: Proposing Mental Models
+## 🧠 Core Contribution: Proposing Reusable Behavior Principles
 
-The most valuable co-creative aspect of this project lies in the mental model library within `THINKING_OS.md`. If, during your heavy use of OpenClaw, you have summarized highly effective "human-AI collaboration methodologies" or "meta-feedback mechanisms" that prevent AI failures, please propose them to us.
+The most valuable co-creative aspect of this project is evidence-backed reusable behavior principles. If, during heavy use of a PD-managed agent, you discover a repeatable "human-AI collaboration methodology" or "meta-feedback mechanism" that prevents AI failures, please propose it with evidence. The historical static `THINKING_OS.md` prompt template is retired: fresh workspaces no longer ship it, and OpenClaw no longer injects it into prompts.
 
 ### Proposal Criteria
 
-Any mental model promoted to `THINKING_OS.md` MUST meet these strict conditions:
+Any behavior principle proposed for built-in reuse MUST meet these strict conditions:
 
 1. **Generality**: It cannot be a specific rule for a specific language (e.g., "Don't use Python 2") or library. It must be a fundamental way of thinking (e.g., "Via Negativa", "Minimum Viable Change").
 2. **Observable Trigger**: It must have a clear, concise trigger description so the Agent knows when to apply it.
@@ -23,7 +23,7 @@ Any mental model promoted to `THINKING_OS.md` MUST meet these strict conditions:
 1. In an isolated test workspace, compare equivalent runs with and without the proposed guidance. Check whether it prevents the target mistake and keep evidence of the result.
 2. Collect screenshots or logs demonstrating how it successfully prevented an AI mistake.
 3. Fork this repository.
-4. Add your proposal to the Thinking OS template — `packages/openclaw-plugin/templates/langs/<lang>/principles/THINKING_OS.md`. The workspace copy `templates/workspace/.principles/THINKING_OS.md` must stay aligned with it; a drift test enforces this.
+4. Do not add or edit `THINKING_OS.md` template files; those files are retired. Describe the proposal and evidence in the PR. If maintainers decide that it belongs in the built-in core-principle registry, implementation must go through the normal `@principles/core` export-surface and Owner-review gates.
 5. Create a Pull Request, detailing in the PR description:
    * What core pain point does this model solve?
    * What are its observable triggers?

@@ -180,9 +180,10 @@ describe('PRI-291 Prompt Diet: default prompt excludes non-MVP sections', { time
 // ─── Tests: MVP Diet — sections that MUST still appear ─────────────────────
 
 describe('PRI-291 Prompt Diet: MVP sections preserved', () => {
-  it('PD GOVERNANCE CONTEXT is still injected in prependSystemContext', async () => {
+  it('static PD GOVERNANCE CONTEXT is no longer injected in prependSystemContext', async () => {
     const { prepend } = await getPromptOutput();
-    expect(prepend).toContain('PD GOVERNANCE CONTEXT');
+    expect(prepend).not.toContain('PD GOVERNANCE CONTEXT');
+    expect(prepend).toBe('');
   });
 
   it('reducer-reported active principles are not injected (Runtime V2 is the single authority)', async () => {
@@ -199,16 +200,17 @@ describe('PRI-291 Prompt Diet: MVP sections preserved', () => {
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const result = await handleBeforePromptBuild(makeMinimalEvent(), makeCtx());
 
-    expect(result?.appendSystemContext).toContain('<core_principles>');
-    expect(result?.appendSystemContext).not.toContain('Evolution principle still works');
+    expect(result?.appendSystemContext ?? '').not.toContain('<core_principles>');
+    expect(result?.appendSystemContext ?? '').not.toContain('Evolution principle still works');
+    expect(result?.appendSystemContext ?? '').toBe('');
   });
 
-  it('core axioms are still injected', async () => {
+  it('static core axioms are not injected', async () => {
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const result = await handleBeforePromptBuild(makeMinimalEvent(), makeCtx());
 
-    expect(result?.appendSystemContext).toContain('<core_principles>');
-    expect(result?.appendSystemContext).toContain('T-01');
+    expect(result?.appendSystemContext ?? '').not.toContain('<core_principles>');
+    expect(result?.appendSystemContext ?? '').not.toContain('T-01');
   });
 
 

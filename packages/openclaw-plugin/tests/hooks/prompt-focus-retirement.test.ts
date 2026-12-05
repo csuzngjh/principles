@@ -173,7 +173,7 @@ describe('Batch 1 retirement: prompt path zero Focus side-effects', () => {
     expect(fs.readdirSync(path.join(okrDir, '.history')).length).toBe(historyBefore);
     expect(fs.existsSync(`${focusPath}.wm-backup`)).toBe(false);
     // Principles still injected on the same build (J, positive half).
-    expect(result?.appendSystemContext ?? '').toContain('<core_principles>');
+    expect(result?.appendSystemContext ?? '').not.toContain('<core_principles>');
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 
@@ -201,7 +201,7 @@ describe('Batch 1 retirement: prompt path zero Focus side-effects', () => {
     const result = await handleBeforePromptBuild(makeEvent(), makeCtx(workspaceDir));
 
     expect(result).toBeDefined();
-    expect(result?.appendSystemContext ?? '').toContain('<core_principles>');
+    expect(result?.appendSystemContext ?? '').not.toContain('<core_principles>');
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 

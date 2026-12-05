@@ -3,7 +3,7 @@
 Short, explicit instructions for what the agent should do on startup.
 
 The host (OpenClaw) already loads the workspace guidance files it needs
-(AGENTS.md, SOUL.md, USER.md, IDENTITY.md, TOOLS.md, HEARTBEAT.md, memory).
+(AGENTS.md, SOUL.md, USER.md, IDENTITY.md, TOOLS.md, memory).
 PD does not need to re-read them and does not own general memory or identity.
 
 ---

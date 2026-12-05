@@ -231,8 +231,24 @@ describe('environment detection utilities', () => {
       delete process.env.PD_WORKSPACE_DIR;
       mockExistsSync.mockImplementation((p: string | Buffer | URL) => {
         if (p.toString() === defaultWorkspace) return true;
-        // Fix-8 (P1-BUG-2): installer creates THINKING_OS.md, not PRINCIPLES.md
+        // Legacy workspaces may still contain THINKING_OS.md; detection remains read-only.
         if (p.toString() === path.join(defaultWorkspace, '.principles', 'THINKING_OS.md')) return true;
+        return false;
+      });
+
+      const result = detectWorkspace();
+
+      expect(result.hasPrinciples).toBe(true);
+      expect(result.isFirstInstall).toBe(false);
+    });
+
+    it('detects current workspaces through PRINCIPLES.md when legacy THINKING_OS.md is absent', () => {
+      delete process.env.OPENCLAW_WORKSPACE;
+      delete process.env.PD_WORKSPACE_DIR;
+      mockExistsSync.mockImplementation((p: string | Buffer | URL) => {
+        if (p.toString() === defaultWorkspace) return true;
+        if (p.toString() === path.join(defaultWorkspace, '.principles', 'PRINCIPLES.md')) return true;
+        if (p.toString() === path.join(defaultWorkspace, '.principles', 'THINKING_OS.md')) return false;
         return false;
       });
 

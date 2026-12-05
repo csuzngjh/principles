@@ -1,6 +1,5 @@
  
  
-import * as fs from 'fs';
 import { randomUUID, createHash } from 'node:crypto';
 import type { PluginHookBeforePromptBuildEvent, PluginHookAgentContext, PluginHookBeforePromptBuildResult, PluginLogger } from '../openclaw-sdk.js';
 import { setInjectedPrincipleIds } from '../core/session-tracker.js';
@@ -14,11 +13,11 @@ import type { ContextInjectionConfig } from '../types.js';
 // Focus file I/O; CURRENT_FOCUS.md is now the Owner-maintained read-only
 // Principle Context source consumed (after explicit authorization) by the
 // shared Adaptive selector, never by the host prompt.
-import { RUNTIME_PRINCIPLE_BUDGET, resolveTotalInjectionBudgetChars, renderPrinciplesToDirectives, formatCorePrinciplesList, resolveOutputLanguage, DEFAULT_OUTPUT_LANGUAGE } from '@principles/core/runtime';
+import { RUNTIME_PRINCIPLE_BUDGET, resolveTotalInjectionBudgetChars, renderPrinciplesToDirectives } from '@principles/core/runtime';
 // PRI-1137: the plugin-local injection route (activation list reader + budget
 // trimmer + adaptive intervention) is retired; the shared runtime is the only
 // ordinary Runtime principle authority.
-import type { ResolvedOutputLanguage, PromptSelectionPolicy } from '@principles/core/runtime';
+import type { PromptSelectionPolicy } from '@principles/core/runtime';
 import type { ActivatedPrinciple, AdaptiveInterventionResult, AdaptiveDeliveryRecord } from '@principles/core/runtime';
 import { nextSessionTurnOrdinal } from '@principles/core/trajectory-store';
 import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
@@ -54,9 +53,7 @@ import {
   isMinimalTrigger,
 } from '@principles/core/prompt-builder';
 import {
-  buildGovernanceContext,
   resolveCurrentUserMessage,
-  assembleHeartbeatChecklist,
   assembleAppendSystemContext,
 } from './prompt-helpers.js';
 import { SignalCollectorHost, createSignalLlmClassifierFromConfig, isUserInteractionTrigger } from '../core/signal-collector-host.js';
@@ -65,18 +62,8 @@ import { createLiveSignalKeywordStore } from '../core/signal-keyword-store.js';
 import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn-capture.js';
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import { CorrectionCueLearner } from '../core/correction-cue-learner.js';
-import type { CachedFile, PromptHookApi } from './prompt-types.js';
+import type { PromptHookApi } from './prompt-types.js';
 
-// ---------------------------------------------------------------------------
-// Static file cache — avoids re-reading rarely-changing files every message
-// ---------------------------------------------------------------------------
-const STATIC_FILE_TTL_MS = 60_000; // 1 minute
-
-/**
- * Per-workspace file cache. Keyed by workspaceDir to avoid cross-workspace
- * cache pollution. Previously a module-level Map keyed by filePath only.
- */
-const _staticFileCache = new Map<string, Map<string, CachedFile>>();
 // Match OpenClaw's bounded per-run prompt cache. The session identity is part of
 // the key because protocol run IDs may be reused after a run terminates.
 const MAX_PROCESSED_SIGNAL_RUNS_PER_WORKSPACE = 256;
@@ -94,21 +81,6 @@ const _processedSignalRunKeys = new Map<string, Map<string, number | undefined>>
 function getOwnValue(value: object, key: string): unknown {
   if (!Object.hasOwn(value, key)) return undefined;
   return Object.getOwnPropertyDescriptor(value, key)?.value;
-}
-
-function readErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const code = getOwnValue(error, 'code');
-  return typeof code === 'string' ? code : undefined;
-}
-
-function getFileCache(workspaceDir: string): Map<string, CachedFile> {
-  let cache = _staticFileCache.get(workspaceDir);
-  if (!cache) {
-    cache = new Map();
-    _staticFileCache.set(workspaceDir, cache);
-  }
-  return cache;
 }
 
 function hasMessageRole(message: unknown, role: string): boolean {
@@ -243,46 +215,6 @@ function claimedSignalRunOrdinal(workspaceDir: string, sessionIdentity: string, 
 }
 
 /**
- * Reads a file with TTL-based caching.
- * Returns cached content if:
- *   1. Cache entry exists and was loaded < TTL_MS ago, AND
- *   2. File mtime hasn't changed (detects external edits)
- * Otherwise re-reads from disk.
- */
-function cachedReadFile(filePath: string, workspaceDir: string): string {
-  const cache = getFileCache(workspaceDir);
-  const now = Date.now();
-  const cached = cache.get(filePath);
-
-  try {
-    // mtime check and read share one handle: `statSync` + `readFileSync` on the
-    // path can observe two different files (TOCTOU on a cached read).
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      const stat = fs.fstatSync(fd);
-      const mtime = stat.mtimeMs;
-
-      if (cached && (now - cached.loadedAt) < STATIC_FILE_TTL_MS && cached.mtime === mtime) {
-        return cached.content;
-      }
-
-      const content = fs.readFileSync(fd, 'utf8');
-      cache.set(filePath, { content, mtime, loadedAt: now });
-      return content;
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch (error) {
-    // File doesn't exist or unreadable — invalidate cache
-    cache.delete(filePath);
-    if (readErrorCode(error) !== 'ENOENT') {
-      console.warn(`[PD:Prompt] cachedReadFile failed: path=${filePath}, workspace=${workspaceDir}, error=${String(error)}`);
-    }
-    return '';
-  }
-}
-
-/**
  * PRI-1065: the Runtime principle budget ACTUALLY applied to this build —
  * the shared route's own resolution, otherwise the legacy constant. The
  * injection event and the size guard both read this one derivation, so the
@@ -298,11 +230,9 @@ function appliedPrincipleBudgetChars(shared: ActivePrinciplePromptResult | undef
  */
 export function resetPromptStateForTest(workspaceDir?: string): void {
   if (workspaceDir) {
-    _staticFileCache.delete(workspaceDir);
     _processedSignalRunKeys.delete(workspaceDir);
     resetIntentDocCacheForTest(workspaceDir);
   } else {
-    _staticFileCache.clear();
     _processedSignalRunKeys.clear();
     resetIntentDocCacheForTest();
   }
@@ -371,52 +301,6 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
 export function loadContextInjectionConfig(workspaceDir: string): ContextInjectionConfig {
   const result = loadPdConfigForPlugin(workspaceDir);
   return { ...result.effective.resolvedContextInjection };
-}
-
-/**
- * Resolve the output language for the `<core_principles>` axioms.
- *
- * Canonical SSOT (PRI-606): `.pd/config.yaml` → `principles.outputLanguage`,
- * the same source principle generation reads. `loadPdConfigForPlugin` never
- * throws (malformed config returns structured errors with effective
- * defaults), and `resolveOutputLanguage` is pure validation logic — but the
- * belt-and-braces catch below keeps the contract explicit: a config failure
- * may only degrade the LANGUAGE, never remove the axioms.
- *
- * Missing config → canonical default (no warning).
- * Malformed value/config → structured warning + canonical default (rc-9).
- */
-function resolveCoreAxiomLanguage(
-  workspaceDir: string,
-  logger?: PluginLogger,
-): ResolvedOutputLanguage {
-  try {
-    const configResult = loadPdConfigForPlugin(workspaceDir);
-    if (!configResult.ok) {
-      const reasons = configResult.errors
-        .map(error => `${error.path || '(root)'}: ${error.reason}`)
-        .join('; ');
-      logger?.warn?.(
-        `[PD:Prompt] .pd/config.yaml malformed (${reasons}). ` +
-        `Core axioms fall back to default language ${DEFAULT_OUTPUT_LANGUAGE}. ` +
-        `nextAction: ${configResult.errors[0]?.nextAction ?? 'Fix .pd/config.yaml and retry'}`
-      );
-    }
-    const resolved = resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage);
-    if (resolved.degradationWarning) {
-      logger?.warn?.(`[PD:Prompt] ${resolved.degradationWarning}`);
-    }
-    return resolved;
-  } catch (e) {
-    // Loader contract is "never throws"; if it ever does, language degrades
-    // with a structured reason — the axioms themselves stay injected.
-    logger?.warn?.(
-      `[PD:Prompt] Core axiom language resolution failed (${String(e)}); ` +
-      `falling back to default language ${DEFAULT_OUTPUT_LANGUAGE}. ` +
-      `nextAction: Check that .pd/config.yaml is readable YAML`
-    );
-    return { outputLanguage: DEFAULT_OUTPUT_LANGUAGE };
-  }
 }
 
 function adaptiveJournalFacts(
@@ -810,28 +694,24 @@ export async function handleBeforePromptBuild(
     );
   }
 
-  // Load context injection configuration
-  const contextConfig = loadContextInjectionConfig(wctx.workspaceDir);
-
   // Minimal mode: heartbeat and subagents skip most context to reduce tokens
   const isMinimalMode = isMinimalTrigger(trigger as string | undefined, sessionId as string | undefined);
 
   // ──── STRUCTURE (Optimized for WebUI UX + Prompt Caching) ────
-  // prependSystemContext: Minimal identity (cacheable, ~15 lines)
-  // appendSystemContext: Principles + Thinking OS + reflection_log + project_context (cacheable, WebUI-hidden)
-  // prependContext: Only short dynamic directives: evolutionDirective + heartbeat
+  // prependSystemContext: Owner-approved Runtime behavior directives only.
+  // appendSystemContext: INTENT.md reference only when intent_engineering is enabled.
+  // prependContext: retained as the host result contract; no legacy static blocks.
 
    
    
-  let prependSystemContext: string;
+  let prependSystemContext = '';
   let prependContext = '';
   let appendSystemContext = '';
 
-  // ──── 1. prependSystemContext: Minimal Agent Identity ────
-  // EvolutionWorker-era INTERNAL SYSTEM LAYOUT removed per PRI-294.
-  // The EVOLUTION_WORKER PathResolver key and system layout reference are
-  // not MVP-Core; agents discover what they need via tool calls.
-  prependSystemContext = buildGovernanceContext();
+  // ──── 1. prependSystemContext: Runtime behavior directives only ────
+  // Static host-independent governance headers were retired in PR 2A. This
+  // block remains empty unless validated Owner-approved Runtime principles
+  // are selected by the shared host-runtime route below.
 
   // ─────────────────────────────────────────────────3. User message extraction
   // Extract actual user message from prompt (handles boot checks + Feishu wrappers)
@@ -921,62 +801,8 @@ export async function handleBeforePromptBuild(
   // 此处不再重复调用,避免同一消息双重写入 user_turns 和重复触发 STRONG 分流。
 
 
-  // ──── 4. Heartbeat-specific checklist (also fires for cron-triggered sessions) ────
-  if (trigger === 'heartbeat' || trigger === 'cron') {
-    const heartbeatPath = wctx.resolve('HEARTBEAT');
-    if (fs.existsSync(heartbeatPath)) {
-      try {
-        const heartbeatChecklist = fs.readFileSync(heartbeatPath, 'utf8');
-        prependContext += assembleHeartbeatChecklist(heartbeatChecklist);
-      } catch (e) {
-        logger?.error(`[PD:Prompt] Failed to read HEARTBEAT: ${String(e)}`);
-      }
-    }
-
-  }
-
   // ──── 6. Attitude/personality prompt injection removed per PRI-291 (MVP diet).
   // GFI scoring and its prompt surface were removed in GFI-COMPLETE-REMOVAL-001.
-
-  // ──── 7. appendSystemContext: Principles + Thinking OS + reflection_log + project_context ────
-  // NOTE: Principles is ALWAYS injected (not configurable)
-  // Thinking OS, reflection_log, project_context are configurable
-  // All these go into System Prompt (WebUI-hidden, Prompt Cacheable)
-
-  // Core principles: ALWAYS inject the canonical foundational axioms directly
-  // from the @principles/core registry (PRI-606). Learned principles reach the
-  // agent through Runtime activations (prependSystemContext), not here.
-  // PRI-606/PRI-607: only the foundational layer is injected here (the
-  // NON-NEGOTIABLE highest-priority block); operating principles reach the
-  // agent via THINKING_OS directives.
-  //
-  // Language SSOT: .pd/config.yaml → principles.outputLanguage (the same
-  // source principle generation uses). Config failure degrades the LANGUAGE
-  // only — never the axioms themselves: the registry is static code data and
-  // stays injected even when config is unreadable.
-  let principlesContent = '';
-  try {
-    principlesContent = formatCorePrinciplesList(
-      resolveCoreAxiomLanguage(workspaceDir, logger).outputLanguage,
-      'foundational',
-    );
-  } catch (e) {
-    // rc-9: degrade to no-injection with a structured reason; never break the hook.
-    // Only a registry/format defect can land here — config errors are already
-    // absorbed by resolveCoreAxiomLanguage as language degradation.
-    logger?.warn?.(`[PD:Prompt] Failed to load core principles from registry: ${String(e)}`);
-  }
-
-  let thinkingOsContent = '';
-  if (contextConfig.thinkingOs) {
-    const thinkingOsPath = wctx.resolve('THINKING_OS');
-    try {
-      const cached = cachedReadFile(thinkingOsPath, wctx.workspaceDir);
-      if (cached) thinkingOsContent = cached.trim();
-    } catch (e) {
-      logger?.error(`[PD:Prompt] Failed to read THINKING_OS: ${String(e)}`);
-    }
-  }
 
   // Project Context / Working Memory injection retired (SPEC v1.1 §9.2, OD-C):
   // the old projectFocus summary/full chain read, auto-compressed and injected
@@ -1290,13 +1116,10 @@ export async function handleBeforePromptBuild(
     logger?.warn?.(`[PD:Intent] INTENT injection failed, skipping: ${String(intentErr)}`);
   }
 
-  // Build appendSystemContext with recency effect
-  // Content order (most important last): behavioral_constraints -> intent_block -> thinking_os -> principles
-  appendSystemContext = assembleAppendSystemContext({
-    intentBlock: intentBlockContent,
-    thinkingOs: thinkingOsContent || undefined,
-    corePrinciples: principlesContent || undefined,
-  });
+  // Build appendSystemContext only for the explicit Intent Engineering surface.
+  appendSystemContext = intentBlockContent
+    ? assembleAppendSystemContext({ intentBlock: intentBlockContent })
+    : '';
 
   // 3.5. Owner-Approved Behavior Directives (Runtime V2 activated principles)
   // PLACED IN prependSystemContext (before gateway system prompt) for highest LLM attention.
@@ -1311,8 +1134,8 @@ export async function handleBeforePromptBuild(
 
   // ──── 8. SIZE GUARD ────
   // Delegates to @principles/core/prompt-builder/truncateInjectionToBudget
-  // which handles priority stripping: project_context → intent_block →
-  // thinking_os → reflection_log → reason: truncation → fallback.
+  // which handles priority stripping for the remaining live blocks before
+  // falling back to a bounded empty-safe result.
   // PRI-467: intentBlockContent is passed so the guard can strip INTENT by
   // exact match before falling back to the nuclear option.
   // PRI-1065: the total ceiling is the SAME model-aware principle budget the
@@ -1328,7 +1151,7 @@ export async function handleBeforePromptBuild(
       totalBudgetChars: resolveTotalInjectionBudgetChars(
         appliedPrincipleBudgetChars(sharedActivePrinciplePrompt),
       ),
-      blocks: { intentBlockContent, thinkingOsContent },
+      blocks: { intentBlockContent },
     }
   );
 
@@ -1353,7 +1176,7 @@ export async function handleBeforePromptBuild(
     const restore = (fallback: { text: string; ids: string[] }, reason: string) => {
       const guarded = truncateInjectionToBudget(adaptivePrefix + fallback.text, beforeSizeGuard.prependContext, beforeSizeGuard.appendSystemContext, {
         totalBudgetChars: resolveTotalInjectionBudgetChars(appliedPrincipleBudgetChars(sharedActivePrinciplePrompt)),
-        blocks: { intentBlockContent, thinkingOsContent },
+        blocks: { intentBlockContent },
       });
       prependSystemContext = guarded.prependSystemContext;
       prependContext = guarded.prependContext;

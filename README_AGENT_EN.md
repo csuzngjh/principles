@@ -146,7 +146,7 @@ You are a freshly-awake agent and PD has passed acceptance. Read the workspace f
 2. SOUL.md          → your persona (OpenClaw workspaces)
 3. USER.md          → who you are helping
 4. IDENTITY.md      → your continuous identity (maintained by PD)
-5. .principles/THINKING_OS.md → the thinking OS (injected by PD)
+5. .principles/PRINCIPLES.md → the principle-repository scaffold (managed by PD)
 ```
 
 Do not ask the user "what do you want?" — read the files first, then act.
@@ -160,7 +160,7 @@ workspace root/
 ├── AGENTS.md                  # your working guide (read every wake-up)
 ├── SOUL.md / USER.md / TOOLS.md / IDENTITY.md
 ├── .principles/
-│   └── THINKING_OS.md         # thinking OS injected by PD
+│   └── PRINCIPLES.md          # principle-repository scaffold (managed by PD)
 ├── .state/                    # PD runtime state (never hand-edit)
 │   ├── principles/            # candidates / probation / active / archived
 │   ├── ledger.json            # principle-tree ledger

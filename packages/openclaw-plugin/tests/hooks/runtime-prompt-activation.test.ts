@@ -2062,7 +2062,7 @@ describe('Runtime V2 owner-approved behavior directives section', () => {
     expect(appendCtx).not.toContain(directiveMarker);
   });
 
-  it('directives appear after PD GOVERNANCE CONTEXT in prependSystemContext', async () => {
+  it('prependSystemContext exactly equals the shared Runtime behavior-directive block when activations exist', async () => {
     const artifactId = 'art-v2-directive-205';
     const principleId = 'princ-v2-directive-205';
 
@@ -2070,17 +2070,15 @@ describe('Runtime V2 owner-approved behavior directives section', () => {
     await insertPromptActivation({ artifactId, principleId });
 
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
-    const result = await handleBeforePromptBuild(makeMinimalEvent(),  makeCtx(), await buildSharedPrompt( makeCtx()));
+    const sharedPrompt = await buildSharedPrompt(makeCtx());
+    const result = await handleBeforePromptBuild(makeMinimalEvent(), makeCtx(), sharedPrompt);
 
     const ctx = result?.prependSystemContext ?? '';
-    // main (PRI-547) renamed AGENT IDENTITY → PD GOVERNANCE CONTEXT; this
-    // branch (P0-G) renamed OWNER-APPROVED → ACTIVE BEHAVIOR DIRECTIVES with
-    // authority= annotation. The merged runtime emits BOTH new names — the
-    // assertion must match the surviving pair, not main's pre-P0-G wording.
-    const identityIdx = ctx.indexOf('PD GOVERNANCE CONTEXT');
-    const directiveIdx = ctx.indexOf('ACTIVE BEHAVIOR DIRECTIVES');
-    expect(identityIdx).toBeGreaterThanOrEqual(0);
-    expect(directiveIdx).toBeGreaterThan(identityIdx);
+    expect(ctx).not.toContain('PD GOVERNANCE CONTEXT');
+    expect(ctx).not.toContain('<core_principles>');
+    expect(ctx).not.toContain('<thinking_os>');
+    expect(ctx).not.toContain('<heartbeat_checklist>');
+    expect(ctx).toBe(sharedPrompt.additionalContext);
   });
 
   it('confirm-first principle rendered as directive with id attribute', async () => {

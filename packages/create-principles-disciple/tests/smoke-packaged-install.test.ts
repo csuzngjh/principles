@@ -613,7 +613,7 @@ describe('Real packaged install smoke test', () => {
     expect(listing).not.toContain('package/plugin/templates/pain_settings.json');
     const templateDir = 'package/plugin/templates/workspace/.principles/';
     expect(listing).toContain(`${templateDir}PRINCIPLES.md`);
-    for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
+    for (const name of ['PROFILE.json', 'PROFILE.schema.json', 'THINKING_OS.md']) {
       expect(listing).not.toContain(`${templateDir}${name}`);
     }
   });
@@ -628,7 +628,6 @@ describe('Real packaged install smoke test', () => {
     const workspace = `${root}workspace/`;
     expect(entries.filter(entry => entry.startsWith(workspace) && !entry.endsWith('/')).sort()).toEqual([
       `${workspace}.principles/PRINCIPLES.md`,
-      `${workspace}.principles/THINKING_OS.md`,
     ]);
     for (const rel of ['pain_dictionary.json', 'langs/en/pain_dictionary.json', 'langs/zh/pain_dictionary.json']) {
       expect(entries).not.toContain(`${root}${rel}`);
@@ -668,7 +667,7 @@ describe('Real packaged install smoke test', () => {
     // The bundled plugin ships the approved set, per language.
     for (const lang of ['zh', 'en']) {
       const skillDirs = new Set<string>();
-      for (const line of listing.split('\n')) {
+      for (const line of listing.split(/\r?\n/)) {
         const m = line.match(/^package\/plugin\/templates\/langs\/([^/]+)\/skills\/([^/]+)\//);
         if (m && m[1] === lang) skillDirs.add(m[2]!);
       }
@@ -683,7 +682,7 @@ describe('Real packaged install smoke test', () => {
     // runtime reader (`agent-skill` subcommand). It must ship exactly one
     // host-neutral pd-setup skill — never a per-host copy set.
     const bootstrapSkills = new Set<string>();
-    for (const line of listing.split('\n')) {
+    for (const line of listing.split(/\r?\n/)) {
       const m = line.match(/^package\/agent-skill\/([^/]+)\/SKILL\.md$/);
       if (m) bootstrapSkills.add(m[1]!);
     }

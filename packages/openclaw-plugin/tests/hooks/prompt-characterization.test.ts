@@ -437,7 +437,7 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
     expect(totalSize).toBeLessThanOrEqual(11_000);
   });
 
-  it('size guard strips content to stay under the derived ceiling with a huge THINKING_OS file', async () => {
+  it('legacy huge THINKING_OS file is ignored and cannot pressure the size guard', async () => {
     mockGetPendingDiagnosticianTasks.mockReturnValue([]);
 
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-char-guard-'));
@@ -454,8 +454,7 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
       }),
       'utf-8',
     );
-    // Large background block (the retired focus path used to be the large
-    // input here; THINKING_OS now exercises the same guard).
+    // Large retired files remain on disk in legacy workspaces but must not be read.
     fs.writeFileSync(path.join(workspaceDir, 'THINKING_OS.md'), 'A'.repeat(5000), 'utf-8');
     // Principle Context file present — must stay out of the prompt entirely.
     fs.mkdirSync(path.join(workspaceDir, 'memory', 'okr'), { recursive: true });
@@ -488,11 +487,13 @@ describe('Size guard: never exceeds the derived total ceiling (11000)', () => {
       (result?.prependContext?.length ?? 0) +
       (result?.appendSystemContext?.length ?? 0);
     expect(totalSize).toBeLessThanOrEqual(11_000);
-    // The 10k focus content never entered the prompt.
+    // The retired large files never entered the prompt.
     expect(result?.appendSystemContext ?? '').not.toContain('X'.repeat(100));
+    expect(result?.appendSystemContext ?? '').not.toContain('A'.repeat(100));
+    expect(result?.appendSystemContext ?? '').toBe('');
   });
 
-  it('size guard does not throw — returns defined result even with huge content', async () => {
+  it('prompt build does not throw when retired legacy files contain huge content', async () => {
     mockGetPendingDiagnosticianTasks.mockReturnValue([]);
 
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-char-huge-'));

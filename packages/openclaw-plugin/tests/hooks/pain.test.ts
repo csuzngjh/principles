@@ -303,7 +303,7 @@ describe('Post-Write Checks & Pain Hook', () => {
       sessionId: 's-config-fallback',
     });
 
-    expect(loadPdConfigForPlugin).toHaveBeenCalledWith(workspaceDir);
+    expect(loadPdConfigForPlugin).toHaveBeenCalledWith(path.resolve(workspaceDir));
     expect(ioUtils.isRisky).toHaveBeenCalledWith('private/notes.md', []);
     expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's-config-fallback',

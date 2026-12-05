@@ -3,7 +3,7 @@
 启动时应执行的简短明确指令。
 
 宿主（OpenClaw）已经会加载它所需的工作区指南文件（AGENTS.md、SOUL.md、USER.md、
-IDENTITY.md、TOOLS.md、HEARTBEAT.md、memory）。PD 不需要重新读取它们，也不拥有
+IDENTITY.md、TOOLS.md、memory）。PD 不需要重新读取它们，也不拥有
 通用记忆或身份。
 
 ---
