@@ -679,7 +679,7 @@ actor: {
 | INJ-1 ~ INJ-4 | 提示词注入 | Validator 各实现 | ⚠️ 部分 |
 | NET-1 ~ NET-5 | 网络通信 | architecture-regression test | ❌ 待实现 |
 | ART-1 ~ ART-4 | 工件不可变 | PIArtifactStore | ⚠️ 部分 |
-| IMPL-1 ~ IMPL-4 | Implementation 不可变 | code-implementation-storage | ⚠️ 部分 |
+| IMPL-1 ~ IMPL-4 | 历史实现资产不可变 | 旧插件存储已退役；现役 RuleCode 资产约束独立验证 | 历史条目 |
 
 ---
 

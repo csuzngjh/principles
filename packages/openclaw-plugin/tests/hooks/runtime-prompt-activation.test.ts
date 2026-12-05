@@ -522,110 +522,7 @@ describe('Adaptive activation — actual local prompt entry', () => {
     }
   });
 
-  // ── Presence expectations against the REAL hook (no hand-built fallbacks) ──
-
-  function targetDirectiveSlice(assembled: string, principleId: string): string {
-    const start = assembled.indexOf(`<directive id="${principleId}"`);
-    const end = assembled.indexOf('</directive>', start);
-    if (start === -1 || end === -1) {
-      throw new Error(`directive for ${principleId} not found in assembly`);
-    }
-    return assembled.slice(start, end + '</directive>'.length);
-  }
-
-  it('presence expectations: the assembled target directive is frozen with bodyComplete=true', async () => {
-    const { target, packed } = await sharedPrepared();
-    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
-    const result = await handleBeforePromptBuild(admitted(), configured(target), packed);
-    const expectations = result?.injectedExpectations ?? [];
-    const targetEntry = expectations.find((e) => e.activationId === `act_prompt_${target}`);
-    expect(targetEntry).toBeDefined();
-    expect(targetEntry?.bodyComplete).toBe(true);
-    // The frozen body is exactly the assembled <directive> slice (single-escaped).
-    const assembled = result?.prependSystemContext ?? '';
-    const slice = targetDirectiveSlice(assembled, target);
-    expect(targetEntry?.bodyText).toBe(slice);
-    for (const entry of expectations) {
-      expect(assembled).toContain(entry.bodyText);
-      expect(entry.bodyComplete).toBe(true);
-    }
-  });
-
-  it('PRI-1150 end-to-end: real shared freeze → registry → unique llm_input handler → containment event', async () => {
-    const { target, packed } = await sharedPrepared();
-    const configuredCtx = configured(target);
-    const runId = 'e2e-run-1150';
-    const sessionId = 'e2e-session-1150';
-    const ctx = {
-      ...configuredCtx,
-      runId,
-      sessionId,
-    } as typeof configuredCtx;
-    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
-    const result = await handleBeforePromptBuild(admitted(), ctx, packed);
-    const assembled = result?.prependSystemContext ?? '';
-
-    // The freeze point registered the snapshot for this run (production side effect).
-    const { getPromptPresenceRegistry } = await import('../../src/hooks/prompt-presence-registry.js');
-    const registry = getPromptPresenceRegistry();
-    const binding = registry.resolveBinding({ runId, sessionId, workspaceDir: tempWorkspaceDir });
-    expect(binding.status).toBe('unique');
-
-    // The official llm_input callback (simulated event, real production handler
-    // and emission path — no hand-picked snapshot, no fabricated binding).
-    const { handleLlmInputPresence } = await import('../../src/hooks/llm-input-presence.js');
-    const recorded: Record<string, unknown>[] = [];
-    handleLlmInputPresence({
-      event: {
-        runId,
-        sessionId,
-        provider: 'test-provider',
-        model: 'test-model',
-        systemPrompt: assembled,
-        prompt: 'user prompt text',
-        historyMessages: [],
-        imagesCount: 0,
-      },
-      ctx: { runId, sessionId } as Parameters<typeof handleLlmInputPresence>[0]['ctx'],
-      workspaceDir: tempWorkspaceDir,
-      eventLog: { recordPromptPresenceObserved: (data: Record<string, unknown>) => recorded.push(data) } as unknown as EventLog,
-    });
-    expect(recorded).toHaveLength(1);
-    const event = recorded[0] as Record<string, unknown>;
-    expect(event).toMatchObject({
-      runId,
-      sessionId,
-      boundary: 'post_assembly_system_prompt_via_llm_input',
-      binding: 'unique',
-      checked: true,
-    });
-    const results = event.results as Array<Record<string, unknown>>;
-    expect(results.length).toBeGreaterThan(0);
-    const targetResult = results.find((r) => r.activationId === `act_prompt_${target}`);
-    expect(targetResult).toMatchObject({ outcome: 'full_hit' });
-    for (const entry of results) expect(entry.outcome).toBe('full_hit');
-    // Privacy: no body text in the emitted event.
-    expect(JSON.stringify(event)).not.toContain(`${target}-body-`);
-
-    // A second assembly in the SAME run makes the next callback ambiguous
-    // (owner constraint: no silent latest-snapshot binding).
-    const result2 = await handleBeforePromptBuild(admitted(), ctx, packed);
-    expect(result2?.prependSystemContext).toBe(assembled);
-    const recorded2: Record<string, unknown>[] = [];
-    handleLlmInputPresence({
-      event: {
-        runId, sessionId, provider: 'test-provider', model: 'test-model',
-        systemPrompt: assembled, prompt: '', historyMessages: [], imagesCount: 0,
-      },
-      ctx: { runId, sessionId } as Parameters<typeof handleLlmInputPresence>[0]['ctx'],
-      workspaceDir: tempWorkspaceDir,
-      eventLog: { recordPromptPresenceObserved: (data: Record<string, unknown>) => recorded2.push(data) } as unknown as EventLog,
-    });
-    // Two live snapshots (first + second assembly) → ambiguous_binding.
-    expect(recorded2[0]).toMatchObject({ binding: 'ambiguous', checked: false, reason: 'ambiguous_binding' });
-  });
-
-  it('presence expectations: a target failing final revalidation is excluded, not misreported', async () => {
+  it('final assembly excludes a target failing final revalidation', async () => {
     const { target, packed } = await sharedPrepared();
     // Mutate after packing, before the hook: the hook's own final revalidation
     // reads the changed artifact and fails → restore('target_changed').
@@ -634,11 +531,9 @@ describe('Adaptive activation — actual local prompt entry', () => {
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const result = await handleBeforePromptBuild(admitted(), configured(target), packed);
     expect(result?.prependSystemContext).not.toContain(`${target}-body-`);
-    const expectations = result?.injectedExpectations ?? [];
-    expect(expectations.find((e) => e.activationId === `act_prompt_${target}`)).toBeUndefined();
   });
 
-  it('presence expectations: the hook-final deadline fallback excludes the target', async () => {
+  it('hook-final deadline fallback excludes the target', async () => {
     const { target, packed } = await sharedPrepared();
     if (!packed.adaptivePacking) throw new Error('requires prepared packing');
     // Packing succeeded with a future deadline; the deadline passes before the
@@ -647,11 +542,9 @@ describe('Adaptive activation — actual local prompt entry', () => {
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const result = await handleBeforePromptBuild(admitted(), configured(target), packed);
     expect(result?.prependSystemContext).not.toContain(`${target}-body-`);
-    const expectations = result?.injectedExpectations ?? [];
-    expect(expectations.find((e) => e.activationId === `act_prompt_${target}`)).toBeUndefined();
   });
 
-  it('presence expectations: post-guard assemblies provably satisfy the final budget precondition (branch unreachable via real path)', async () => {
+  it('post-guard assemblies satisfy the final budget precondition (branch unreachable via real path)', async () => {
     // The hook-final budget branch fires only when the assembled lengths exceed
     // resolveTotalInjectionBudgetChars(budget). The guard runs with the SAME
     // budget and fits the sum by construction, and the prioritized selection is
@@ -688,13 +581,12 @@ describe('Adaptive activation — actual local prompt entry', () => {
     // The final budget branch requires assembledLength > this number; the guard
     // keeps the assembly within it, so the branch stays defensive-only here.
     expect(assembledLength).toBeLessThanOrEqual(resolveTotalInjectionBudgetChars(packed.budget));
-    // The target survives (the branch never fired) and stays frozen completely.
-    const expectations = result?.injectedExpectations ?? [];
-    const targetEntry = expectations.find((e) => e.activationId === `act_prompt_${target}`);
-    expect(targetEntry?.bodyComplete).toBe(true);
+    const targetBody = packed.adaptivePacking?.targetBody;
+    expect(targetBody).toContain(`<directive id="${target}"`);
+    expect(result?.prependSystemContext).toContain(targetBody);
   });
 
-  it('presence expectations: shared-route restore (hook-final revalidate fails) drops the removed target', async () => {
+  it('shared-route restore (hook-final revalidate fails) drops the removed target', async () => {
     // PRI-1137 merge: the plugin-local route is retired — the restore path is
     // exercised through the shared route, the only remaining authority.
     const { target, packed } = await sharedPrepared();
@@ -707,16 +599,6 @@ describe('Adaptive activation — actual local prompt entry', () => {
       const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
       const result = await handleBeforePromptBuild(admitted(), configured(target), packed);
       expect(result?.prependSystemContext).not.toContain(`${target}-body-`);
-      const expectations = result?.injectedExpectations ?? [];
-      expect(expectations.find((e) => e.activationId === `act_prompt_${target}`)).toBeUndefined();
-      // Post-PRI-1137 the plugin has no per-principle raw bodies for non-target
-      // principles (shared-route gap; Path A design covers it) — the restored
-      // baseline contributes no plugin-side expectations, and none may claim a
-      // body that is not in the final assembly.
-      const assembled = result?.prependSystemContext ?? '';
-      for (const entry of expectations) {
-        expect(assembled).toContain(entry.bodyText);
-      }
     } finally {
       spy.mockRestore();
     }

@@ -67,10 +67,10 @@ For an explicitly Owner-authorized correction in the current OpenClaw session, u
 | --- | --- |
 | Status or friction reset | Check health with `pd health`. There is no replacement for the old friction-reset operation. |
 | Reporting Pain in chat | Use the session-bound MCP tool described above. Review the result in PD Console. |
-| Context and focus | Use `/pd-init` to draft Principle Context; only the Owner edits the confirmed `CURRENT_FOCUS.md`. The draft does not change settings or restore a prior file version. |
+| Context and focus | Follow the [Principle Context guide](../../packages/website/docs/principle-context.md); only the Owner edits the confirmed `CURRENT_FOCUS.md`. |
 | Samples, exports, principle and implementation actions | Inspect evidence, review a pending Owner decision and manage existing activations where controls are available in PD Console. The historical OpenClaw commands do not have one-to-one replacements; do not assume old implementation or replay behavior still exists. |
 
-OpenClaw still offers `/pd-init`, `/pd-bootstrap`, `/pd-research`, and `/pd-help` with their short aliases. See the [OpenClaw command reference](../../packages/website/docs/slash-commands.md).
+The plugin no longer registers OpenClaw slash commands. See [current entry points](../../packages/website/docs/slash-commands.md).
 
 ## How To Read Internalization Routes
 

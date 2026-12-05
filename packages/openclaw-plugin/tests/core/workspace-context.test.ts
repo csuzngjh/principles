@@ -188,15 +188,6 @@ describe('WorkspaceContext', () => {
         });
     });
 
-    it('should lazy load Dictionary service', () => {
-        const mockCtx = { workspaceDir };
-        const wctx = WorkspaceContext.fromHookContext(mockCtx);
-        
-        const dictionary = wctx.dictionary;
-        expect(dictionary).toBeDefined();
-        expect(wctx.dictionary).toBe(dictionary);
-    });
-
     it('should cache a workspace-scoped principle tree ledger accessor', () => {
         const mockCtx = { workspaceDir };
         const wctx = WorkspaceContext.fromHookContext(mockCtx);

@@ -11,7 +11,6 @@ import type {
   PluginHookBeforeCompactionEvent,
   PluginHookAfterCompactionEvent,
   PluginHookLlmOutputEvent,
-  PluginHookLlmInputEvent,
   PluginHookBeforeMessageWriteEvent,
 } from './openclaw-sdk.js';
 import * as path from 'path';
@@ -29,7 +28,6 @@ export type { ConversationAccessCheckResult } from './core/config-health.js';
 // SAME experiment containment as the plugin hooks — the guard authority lives
 // here, so it is re-exported rather than reimplemented (no second truth).
 export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
-import { getCommandDescription } from './i18n/commands.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
 import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
@@ -40,10 +38,7 @@ import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } fro
 import { isPainSubmitOpenclawToolName, runAfterToolCallReceiptFallback } from './hooks/pain-receipt-fallback.js';
 import { handleBeforeReset, handleBeforeCompaction, handleAfterCompaction } from './hooks/lifecycle.js';
 import { handleLlmOutput } from './hooks/llm.js';
-import { makeLlmInputPresenceRegistration } from './hooks/llm-input-presence.js';
 import * as TrajectoryCollector from './hooks/trajectory-collector.js';
-import { handleInitStrategy } from './commands/strategy.js';
-import { handleBootstrapTools, handleResearchTools } from './commands/capabilities.js';
 import { CorrectionObserverService } from './service/correction-observer-service.js';
 import { persistOpenClawToolDeclaration } from './core/openclaw-tool-declaration.js';
 import { TrajectoryService } from './service/trajectory-service.js';
@@ -821,36 +816,6 @@ const plugin = {
       { timeoutMs: 5_000 },
     );
 
-    // ── Hook: llm_input presence observation (PRI-1150, PD-self Path A) ──
-    // Fact-only post-assembly observation on the official llm_input hook.
-    // Never blocks the caller; body text stays in memory; the emitted event
-    // carries containment facts only. Binding follows the owner-amended
-    // registry rules (unique + complete history, else unknown).
-    const llmInputPresence = makeLlmInputPresenceRegistration({
-      logger: api.logger,
-      getEventLog: (workspaceDir: string) => WorkspaceContext.fromHookContext({ workspaceDir }).eventLog,
-    });
-    hookRegistrations.register(
-      llmInputPresence.surfaceId,
-      llmInputPresence.event,
-      guardHook('hook:llm_input_presence', api.logger, (event: PluginHookLlmInputEvent, ctx: PluginHookAgentContext): void => {
-        const wsResult = resolveHookWorkspaceDir(ctx, api, 'llm_input');
-        if (!wsResult.ok) {
-          api.logger.warn(
-            `[PD:llm_input] workspaceDir resolution failed. ` +
-            `reason=${wsResult.reason} sessionId=${ctx.sessionId ?? '(missing)'}. Presence observation skipped.`,
-          );
-          return;
-        }
-        if (wsResult.consistencyWarning) {
-          api.logger.warn(`[PD:llm_input] ${wsResult.consistencyWarning}`);
-        }
-        llmInputPresence.onResolved(event, ctx, wsResult.workspaceDir);
-      }),
-      // No timeoutMs: the registration records a void handler; the official
-      // dispatch is already fire-and-forget on the host side.
-    );
-
     // ── Hook: Lifecycle ──
     hookRegistrations.register('hook:before_reset', 'before_reset', guardHook('hook:before_reset', api.logger, (event: PluginHookBeforeResetEvent, ctx: PluginHookAgentContext) => {
       const wsResult = resolveHookWorkspaceDir(ctx, api, 'before_reset');
@@ -949,44 +914,6 @@ const plugin = {
     } catch (err) {
       api.logger.error(`[PD] Failed to register services: ${String(err)}`);
     }
-
-    // ── Slash Commands ──
-    // Register command with optional short alias
-     
-    const registerCommandWithAlias = (name: string, alias: string | null, desc: string, handler: any, opts?: { acceptsArgs?: boolean }) => {
-      const base = {
-        name,
-        description: desc,
-        handler,
-        ...(opts?.acceptsArgs ? { acceptsArgs: true } : {}),
-      };
-      api.registerCommand(base);
-      if (alias) {
-        api.registerCommand({
-          ...base,
-          name: alias,
-          description: `${desc} (alias of /${name})`,
-        });
-      }
-    };
-
-     
-    registerCommandWithAlias('pd-init', 'pdi', getCommandDescription('pd-init', language), (ctx: any) => handleInitStrategy(ctx));
-     
-    registerCommandWithAlias('pd-bootstrap', 'pdb', getCommandDescription('pd-bootstrap', language), (ctx: any) => handleBootstrapTools(ctx));
-
-    registerCommandWithAlias('pd-research', 'pdr', getCommandDescription('pd-research', language), (ctx: any) => handleResearchTools(ctx));
-
-    registerCommandWithAlias('pd-help', 'pdh', getCommandDescription('pd-help', language), () => ({
-      text: language === 'zh'
-        ? 'OpenClaw 命令：/pd-init (/pdi)、/pd-bootstrap (/pdb)、/pd-research (/pdr)、/pd-help (/pdh)。'
-          + '\n查看健康状况用 pd health --json，打开 Console 用 pd console open。'
-          + ' Owner 明确要求登记有锚点的行为背离时，使用已配置的 MCP 工具 pd_submit_pain。'
-        : 'OpenClaw commands: /pd-init (/pdi), /pd-bootstrap (/pdb), /pd-research (/pdr), and /pd-help (/pdh).'
-          + '\nUse pd health --json for health and pd console open for the Console.'
-          + ' Use the configured MCP tool pd_submit_pain for an explicit Owner request to record an anchored deviation.',
-    }));
-
   }
 };
 

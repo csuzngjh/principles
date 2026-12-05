@@ -380,7 +380,6 @@ disabled（自动 deactivate）
 | Nocturnal Trinity Types | `packages/principles-core/src/runtime-v2/nocturnal/nocturnal-trinity-types.ts` | 删除（ADR-0005）| ⏳ 迁移中 |
 | Event Types | `packages/principles-core/src/runtime-v2/types/event-types.ts` | - | ✅ Done |
 | Principle Tree Data Structures | `packages/principles-core/src/runtime-v2/types/` | - | ✅ Done |
-| Code Implementation 文件 | `packages/openclaw-plugin/src/core/code-implementation-storage.ts` | - | 🔒 Keep in plugin（文件 IO）|
 | RuleHost | `packages/openclaw-plugin/src/core/rule-host.ts` | `@principles/core` | ⏳ Pending（ADR-0002 PRI-45）|
 | RuleHostInput / Result | `packages/principles-core/src/runtime-v2/internalization/rule-host-contracts.ts` | - | ✅ Done（PRI-42）|
 | RuleHost Helpers | `packages/principles-core/src/runtime-v2/internalization/rule-host-helpers.ts` | - | ✅ Done |

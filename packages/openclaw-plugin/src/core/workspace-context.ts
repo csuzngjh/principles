@@ -6,8 +6,6 @@ import { ConfigService } from './config-service.js';
 import type { PainConfig } from './config.js';
 import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
-import { DictionaryService } from './dictionary-service.js';
-import type { PainDictionary } from './dictionary.js';
 import type { TrajectoryDatabase, TrajectoryDatabaseOptions } from './trajectory.js';
 import { TrajectoryRegistry } from './trajectory.js';
 import {
@@ -71,7 +69,6 @@ export class WorkspaceContext {
 
     private _config?: PainConfig;
     private _eventLog?: EventLog;
-    private _dictionary?: PainDictionary;
     private _trajectory?: TrajectoryDatabase;
     private _principleTreeLedger?: PrincipleTreeLedgerAccessor;
 
@@ -98,16 +95,6 @@ export class WorkspaceContext {
             this._eventLog = EventLogService.get(this.stateDir);
         }
         return this._eventLog;
-    }
-
-    /**
-     * Pain dictionary service for this workspace.
-     */
-    get dictionary(): PainDictionary {
-        if (!this._dictionary) {
-            this._dictionary = DictionaryService.get(this.stateDir);
-        }
-        return this._dictionary;
     }
 
     /**
@@ -265,7 +252,6 @@ export class WorkspaceContext {
     invalidate(): void {
         this._config = undefined;
         this._eventLog = undefined;
-        this._dictionary = undefined;
         this._trajectory = undefined;
         this._principleTreeLedger = undefined;
     }

@@ -1,5 +1,7 @@
 # PRI-1122 单次通用模型选择 — 真实调用预算卡 v0.2
 
+> **Historical Path A:** the current OpenClaw plugin no longer registers the PRI-1150 presence observer. The Path A launch commands below describe the pinned experiment only, not a current validation route. A build without the observer fails the existing presence-surface preflight; the Core event ID and historical evidence remain compatible.
+
 状态：**未批准 / NOT RUN**
 生效范围：`docs/specs/PD-AA-PRI-1122-SINGLE-MODEL-RUN-MANIFEST-v0.1.json` 定义的 12 个冻结案例
 取代：`PD-AA-PRI-1122-SINGLE-MODEL-BUDGET-CARD-v0.1.md`（未批准、未执行）

@@ -7,7 +7,6 @@ import {
   getSurfacesByCategory,
   getSurfacesByKind,
 } from '@principles/core/runtime';
-import { makeLlmInputPresenceRegistration } from '../../src/hooks/llm-input-presence.js';
 
 function findRepoRoot(cwd: string): string {
   let dir = cwd;
@@ -42,8 +41,6 @@ interface ApiOnRegistration {
  * registration fails the guard until it is added to this table.
  */
 const VARIABLE_REGISTRATION_VALUES: Record<string, () => string> = {
-  'llmInputPresence.surfaceId': () => makeLlmInputPresenceRegistration({ getEventLog: () => undefined }).surfaceId,
-  'llmInputPresence.event': () => makeLlmInputPresenceRegistration({ getEventLog: () => undefined }).event,
 };
 
 const QUOTED_ARG = /^(['"])([^'"]+)\1$/;
@@ -60,7 +57,7 @@ function extractApiOnRegistrations(source: string): ApiOnRegistration[] {
   // actual registration for the AA config identity fingerprint. Accept both
   // forms; every registration must still be guardHook-wrapped and classified.
   // PRI-1152 B2: recorder arguments may be literals OR simple expressions
-  // (`llmInputPresence.surfaceId`). The former literal-only pattern skipped the
+  // The former literal-only pattern skipped the
   // expression form entirely, so an unclassified surface merged green.
   const pattern = /(?:api\.on\s*\(\s*['"]([^'"]+)['"]\s*,\s*)|(?:hookRegistrations\.register\s*\(\s*([^,()\s]+)\s*,\s*([^,()\s]+)\s*,\s*)/g;
   for (const match of source.matchAll(pattern)) {
@@ -209,7 +206,6 @@ describe('MVP Surface Registry Guard (PRI-289)', () => {
 
     it('variable-form registrations resolve at runtime to the surface their guardHook names', () => {
       const variable = registrations.filter((r) => r.variableArgs !== undefined);
-      expect(variable.length).toBeGreaterThan(0);
       for (const reg of variable) {
         const { surfaceExpr, eventExpr } = reg.variableArgs!;
         for (const expr of [surfaceExpr, eventExpr].filter((arg) => !QUOTED_ARG.test(arg))) {
@@ -218,8 +214,6 @@ describe('MVP Surface Registry Guard (PRI-289)', () => {
         const runtimeSurface = VARIABLE_REGISTRATION_VALUES[surfaceExpr]?.() ?? surfaceExpr.match(QUOTED_ARG)?.[2];
         expect(runtimeSurface).toBe(reg.surfaceId);
       }
-      expect(VARIABLE_REGISTRATION_VALUES['llmInputPresence.event']?.()).toBe('llm_input');
-      expect(variable.map((r) => r.event)).toContain('llm_input');
     });
 
     it('every hook handler is wrapped with guardHook()', () => {
@@ -265,10 +259,13 @@ describe('MVP Surface Registry Guard (PRI-289)', () => {
       expect(llmOutputRegs[0].surfaceId).toBe('hook:llm_output');
     });
 
-    it('total hook registrations with guardHook match registry hook count', () => {
-      const guarded = registrations.filter(r => r.surfaceId !== null);
-      const registryHookCount = PLUGIN_SURFACE_REGISTRY.filter(s => s.kind === 'hook').length;
-      expect(guarded.length).toBe(registryHookCount);
+    it('all registry hooks other than the retained PRI-1150 compatibility entry are registered', () => {
+      const actualIds = registrations.map(r => r.surfaceId).sort();
+      const expectedIds = PLUGIN_SURFACE_REGISTRY
+        .filter(s => s.kind === 'hook' && s.id !== 'hook:llm_input_presence')
+        .map(s => s.id).sort();
+      expect(actualIds).toEqual(expectedIds);
+      expect(PLUGIN_SURFACE_REGISTRY.some(s => s.id === 'hook:llm_input_presence')).toBe(true);
     });
 
     it('all guardHook calls pass api.logger as second argument', () => {

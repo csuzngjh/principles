@@ -113,23 +113,9 @@ RuleHost 会对每个变更工具调用进行已激活规则的评估：
 
 `risk_paths` 用于证据分诊和痛觉评分中的风险分类。拦截行为本身只来自你审批过的 RuleHost 规则。
 
-## 斜杠命令
+## OpenClaw 与终端入口
 
-PD 通过斜杠命令与 OpenClaw 集成。所有命令以 `/pd-` 开头(短别名如 `/pdi`、`/pdb` 等),不会与 OpenClaw 内置命令冲突。
-
-以下是最常用命令的快速概览:
-
-| 命令 | 缩写 | 用途 |
-|------|------|------|
-| `/pd-init` | `/pdi` | 访谈并整理 Principle Context 三节草案 |
-| Principle Context | — | Owner 手动维护的只读长期背景,供原则选择使用 — 见 [Principle Context](./principle-context.md) |
-| `/pd-help` | `/pdh` | 在会话中查看命令参考 |
-
-::: tip 完整参考
-完整的命令列表、详细参数说明、示例和常见工作流,请查看[斜杠命令参考](./slash-commands)。
-:::
-
-在工作区终端运行 `pd health --json` 检查健康状态。在当前对话中记录纠正时，先取得 Owner 明确授权，再通过 `pd-pain-signal` 技能使用会话绑定的 MCP 工具 `pd_submit_pain`。
+插件不再注册聊天斜杠命令。在对话中记录纠正时，先取得 Owner 明确授权，再通过 `pd-pain-signal` 技能使用会话绑定的 MCP 工具 `pd_submit_pain`。在工作区终端运行 `pd health --json` 检查健康状态，或运行 `pd console open` 查看证据。见[现行入口](./slash-commands)和 [Principle Context 指南](./principle-context.md)。
 
 ### 原则管理 (CLI)
 

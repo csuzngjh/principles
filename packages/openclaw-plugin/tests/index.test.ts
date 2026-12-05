@@ -13,8 +13,9 @@ import plugin from '../src/index';
 import { checkConversationAccessConfig } from '../src/index';
 import type { PluginCommandDefinition, OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
-function createMockApi(): { registeredCommands: PluginCommandDefinition[]; api: OpenClawPluginApi } {
+function createMockApi(): { registeredCommands: PluginCommandDefinition[]; registeredEvents: string[]; api: OpenClawPluginApi } {
   const registeredCommands: PluginCommandDefinition[] = [];
+  const registeredEvents: string[] = [];
   const api: OpenClawPluginApi = {
     rootDir: '/mock',
     pluginConfig: { language: 'en' },
@@ -31,9 +32,9 @@ function createMockApi(): { registeredCommands: PluginCommandDefinition[]; api: 
     registerService: () => {},
     registerTool: () => {},
     registerHttpRoute: () => {},
-    on: () => {},
+    on: (event) => { registeredEvents.push(event); },
   };
-  return { registeredCommands, api };
+  return { registeredCommands, registeredEvents, api };
 }
 
 describe('OpenClaw Plugin Scaffolding', () => {
@@ -43,17 +44,15 @@ describe('OpenClaw Plugin Scaffolding', () => {
   });
 });
 
-describe('live OpenClaw registration after slash-command retirement', () => {
-  it('retains the four unrelated commands and aliases, not the eleven retired commands', () => {
-    const { registeredCommands, api } = createMockApi();
+describe('live OpenClaw registration after legacy retirement', () => {
+  it('registers the live prompt, pain and gate hooks but not slash commands or PRI-1150 observation', () => {
+    const { registeredCommands, registeredEvents, api } = createMockApi();
     plugin.register(api);
-    expect(registeredCommands.map((c) => c.name).sort()).toEqual([
-      'pd-bootstrap', 'pd-help', 'pd-init', 'pd-research', 'pdb', 'pdh', 'pdi', 'pdr',
-    ]);
-    const help = registeredCommands.find((command) => command.name === 'pd-help');
-    expect(help?.handler({ args: '', sessionId: '', sessionKey: '' })).toMatchObject({
-      text: expect.stringContaining('pd_submit_pain'),
-    });
+    expect(registeredCommands).toEqual([]);
+    expect(registeredEvents).not.toContain('llm_input');
+    expect(registeredEvents).toEqual(expect.arrayContaining([
+      'before_prompt_build', 'before_tool_call', 'after_tool_call', 'llm_output',
+    ]));
   });
 });
 

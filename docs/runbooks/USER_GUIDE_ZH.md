@@ -64,10 +64,10 @@ pd console open --workspace "<path>"
 | --- | --- |
 | 查看状态或重置摩擦值 | 用 `pd health` 检查健康；旧的摩擦值重置没有替代操作。 |
 | 在聊天里报告 Pain | 使用上面的会话绑定 MCP 工具；在 PD Console 查结果。 |
-| 管理上下文和焦点 | 用 `/pd-init` 起草 Principle Context；由 Owner 手工编辑已核实的 `CURRENT_FOCUS.md`。起草不会更改设置或恢复历史文件。 |
+| 管理上下文和焦点 | 参照 [Principle Context 指南](../../packages/website/zh/docs/principle-context.md)，由 Owner 手工编辑已核实的 `CURRENT_FOCUS.md`。 |
 | 样本、导出、原则和实现操作 | 在 PD Console 查看证据、处理待审的 Owner 决定，或通过可用控件管理现有激活。旧命令并无一一对应替代，不应假定旧实现或回放流程仍存在。 |
 
-`/pd-init`、`/pd-bootstrap`、`/pd-research`、`/pd-help` 和对应短别名仍可使用，见 [OpenClaw 命令参考](../../packages/website/zh/docs/slash-commands.md)。
+OpenClaw 插件不再注册聊天斜杠命令。见[现行入口](../../packages/website/zh/docs/slash-commands.md)。
 
 ## 如何理解内化路线建议
 

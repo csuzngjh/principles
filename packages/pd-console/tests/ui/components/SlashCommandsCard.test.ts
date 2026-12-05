@@ -10,7 +10,7 @@
  *  - descriptions rendered via t(cmd.descriptionKey) (no hardcoded strings)
  *  - empty list fallback (rc-9: no silent fallback — show fallback text)
  *  - i18n key routing for the fallback string
- *  - ONBOARDING_SLASH_COMMANDS offers only supported OpenClaw and CLI entry points
+ *  - ONBOARDING_SLASH_COMMANDS offers only supported CLI entry points
  */
 
 import { describe, it, expect } from 'vitest';
@@ -63,10 +63,8 @@ describe('SlashCommandsCard: empty list fallback (rc-9)', () => {
 });
 
 describe('slashCommands.ts: command metadata module', () => {
-  it('offers supported OpenClaw chat and terminal entry points', () => {
+  it('offers only supported terminal entry points', () => {
     expect(ONBOARDING_SLASH_COMMANDS.map(({ name, alias }) => [name, alias])).toEqual([
-      ['/pd-init', '/pdi'],
-      ['/pd-help', '/pdh'],
       ['pd health --json', undefined],
       ['pd console open', undefined],
     ]);

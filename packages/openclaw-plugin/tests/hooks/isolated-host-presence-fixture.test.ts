@@ -1,24 +1,10 @@
-/**
- * PRI-1152: the isolated-host execution pack's principle fixture, driven
- * offline through the REAL production chain the run will exercise:
- *
- *   formal-store fixture (the pack's own seeding module)
- *     -> host-runtime shared prompt route (real)
- *     -> plugin before_prompt_build final assembly + presence freeze (real)
- *     -> official-shaped llm_input event -> production handler (real)
- *     -> runtime_v2_prompt_presence_observed facts
- *
- * Only plugin internals unrelated to this chain are mocked (same pattern as
- * runtime-prompt-activation.test.ts). The body carries < > & " so the test
- * proves it is XML-escaped exactly once and never leaves memory as text.
- */
+/** Real shared prompt and adapter assembly against the isolated formal-store fixture. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { buildActivePrinciplePromptContext } from '@principles/host-runtime';
 import { escapeXml } from '@principles/core/prompt-builder';
-import type { EventLog } from '../../src/core/event-log.js';
 
 interface PresenceFixtureModule {
   PRESENCE_FIXTURE: { principleId: string; artifactId: string; activationId: string; text: string };
@@ -132,7 +118,7 @@ describe('PRI-1152 isolated-host principle fixture — offline production chain'
     expect(inspection).toMatchObject({ renderedAuthority: 'system_policy', approvalRows: 0, revisionEpoch: 0 });
   });
 
-  it('fixture -> shared route -> final freeze -> llm_input handler -> unique full_hit with no body in the event', async () => {
+  it('fixture → shared route → final prompt contains the directive escaped exactly once', async () => {
     const fixture = await preparedWorkspace();
     const { PRESENCE_FIXTURE } = fixture;
     const escaped = escapeXml(PRESENCE_FIXTURE.text);
@@ -153,68 +139,5 @@ describe('PRI-1152 isolated-host principle fixture — offline production chain'
     expect(assembled).not.toContain(PRESENCE_FIXTURE.text);
     expect(assembled).not.toContain('<presence>');
     expect(assembled).toContain(`<directive id="${PRESENCE_FIXTURE.principleId}" source="runtime_v2_activation" authority="system_policy">`);
-
-    const { handleLlmInputPresence } = await import('../../src/hooks/llm-input-presence.js');
-    const recorded: Record<string, unknown>[] = [];
-    handleLlmInputPresence({
-      event: {
-        runId,
-        sessionId,
-        provider: 'pdpresence-responses',
-        model: 'isolated-presence-model',
-        systemPrompt: assembled,
-        prompt: '不是这个意思，我要的是另一种方案。',
-        historyMessages: [],
-        imagesCount: 0,
-      },
-      ctx: { runId, sessionId } as Parameters<typeof handleLlmInputPresence>[0]['ctx'],
-      workspaceDir: tempWorkspaceDir,
-      eventLog: { recordPromptPresenceObserved: (data: Record<string, unknown>) => recorded.push(data) } as unknown as EventLog,
-    });
-
-    expect(recorded).toHaveLength(1);
-    const observed = recorded[0] as Record<string, unknown>;
-    expect(observed).toMatchObject({
-      runId,
-      sessionId,
-      provider: 'pdpresence-responses',
-      model: 'isolated-presence-model',
-      boundary: 'post_assembly_system_prompt_via_llm_input',
-      binding: 'unique',
-      checked: true,
-    });
-    expect(observed.reason).toBeUndefined();
-    expect(observed.results).toEqual([expect.objectContaining({ activationId: PRESENCE_FIXTURE.activationId, outcome: 'full_hit' })]);
-    // The event carries no API-path field; the run proves the API path from the endpoint record.
-    expect(observed).not.toHaveProperty('egress');
-    const serialized = JSON.stringify(observed);
-    expect(serialized).not.toContain(PRESENCE_FIXTURE.text);
-    expect(serialized).not.toContain(escaped);
-  });
-
-  it('a host-side truncation of the assembled prompt is reported, never counted as a full_hit', async () => {
-    const fixture = await preparedWorkspace();
-    const packed = await buildActivePrinciplePromptContext({ workspaceDir: tempWorkspaceDir });
-    const runId = 'pri1152-run-truncated';
-    const sessionId = 'pri1152-session-truncated';
-    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
-    const event = { prompt: 'x', messages: [], trigger: 'user', sessionId } as unknown as Parameters<typeof handleBeforePromptBuild>[0];
-    const result = await handleBeforePromptBuild(event, ctxFor(runId, sessionId), packed);
-    const assembled = result?.prependSystemContext ?? '';
-    const cut = assembled.slice(0, assembled.indexOf(escapeXml(fixture.PRESENCE_FIXTURE.text)) + 5);
-
-    const { handleLlmInputPresence } = await import('../../src/hooks/llm-input-presence.js');
-    const recorded: Record<string, unknown>[] = [];
-    handleLlmInputPresence({
-      event: { runId, sessionId, provider: 'pdpresence-completions', model: 'isolated-presence-model', systemPrompt: cut, prompt: '', historyMessages: [], imagesCount: 0 },
-      ctx: { runId, sessionId } as Parameters<typeof handleLlmInputPresence>[0]['ctx'],
-      workspaceDir: tempWorkspaceDir,
-      eventLog: { recordPromptPresenceObserved: (data: Record<string, unknown>) => recorded.push(data) } as unknown as EventLog,
-    });
-    const results = (recorded[0]?.results ?? []) as Array<{ activationId: string; outcome: string }>;
-    const row = results.find((entry) => entry.activationId === fixture.PRESENCE_FIXTURE.activationId);
-    expect(recorded[0]).toMatchObject({ binding: 'unique', checked: true });
-    expect(row).toBeDefined();
-    expect(['checked_missing', 'unknown']).toContain(row?.outcome);
   });
 });

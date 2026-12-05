@@ -25,7 +25,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   const ZERO_IMPORT_CANDIDATES = [
     'trajectory-types.ts',
     'profile.ts',
-    'pd-task-types.ts',
     'evolution-types.ts',
     'correction-types.ts',
   ] as const;
@@ -55,7 +54,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     'rule-implementation-runtime.ts',
     // detection-service.ts removed (Pain Phase 0): the Semantic detection
     // execution path was retired with its only caller (llm.ts detect call).
-    'dictionary-service.ts',
     // I/O boundary
     'trajectory.ts',
     // PRI-482: Plugin I/O boundary — converts TrajectoryDatabase rows to
@@ -65,15 +63,11 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // Artificer by reading pain lineage + trajectory from TrajectoryDatabase.
     // Pure logic (type + validator) lives in @principles/core.
     'behavior-example-pack-assembler.ts',
-    'focus-history.ts',
-    'replay-engine.ts',
     'correction-cue-learner.ts',
   // MVP core-loop closure (P0-B): live correction-cue store projection — reads
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
     'config.ts',
-    'code-implementation-storage.ts',
-    'dictionary.ts',
     'system-logger.ts',
     // detection-funnel.ts removed (Pain Phase 0) with detection-service.ts.
     // Anonymous Product Telemetry v1 (PRI-595~603, ADR-0021): one-time-init
@@ -81,7 +75,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // @principles/host-runtime product-telemetry) into the plugin lifecycle.
     'product-telemetry-trigger.ts',
     'file-store.ts',
-    'pd-task-store.ts',
     // SignalCollector: unified signal collection I/O host (correction + empathy merge).
     'signal-collector-host.ts',
     'session-tracker.ts',
@@ -165,7 +158,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
 
   // Category 6: Test files
   const KNOWN_TEST_FILES = [
-    '__tests__/focus-history.test.ts',
   ] as const;
 
   const ALL_KNOWN = [

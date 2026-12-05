@@ -1,5 +1,5 @@
 /**
- * SlashCommandsCard — renders the core slash command list for onboarding Step 3.
+ * SlashCommandsCard — renders the terminal entry points for onboarding Step 3.
  *
  * Receives the commands array (with descriptionKey) as a prop from
  * ONBOARDING_SLASH_COMMANDS. Each command's description text is fetched via

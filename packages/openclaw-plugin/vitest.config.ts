@@ -22,7 +22,6 @@ import { defineConfig } from 'vitest/config';
 export const integrationTests = [
   // Core DB tests
   'tests/core/control-ui-db.test.ts',
-  'tests/core/replay-engine.test.ts',
   'tests/core/trajectory.test.ts',
   'tests/core/workspace-context.test.ts',
   // Service tests with DB dependencies

@@ -3147,11 +3147,9 @@
       },
       "step3": {
         "title": "PD Entry Points",
-        "description": "Use OpenClaw commands in chat and CLI commands in a terminal.",
+        "description": "Use the skill in chat, and run these CLI commands in your workspace terminal.",
         "commandsIntro": "To record a correction in chat, use pd-pain-signal with your agent.",
         "commandDescriptions": {
-          "pdInit": "In OpenClaw, draft the three-section Principle Context without writing files",
-          "pdHelp": "In OpenClaw, show available commands and operator guidance",
           "pdHealth": "In a terminal, check PD health for the current workspace",
           "pdConsole": "In a terminal, open PD Console for the current workspace"
         },

@@ -1,5 +1,5 @@
 /**
- * Child process for the presence-event durability regression (PRI-1152 B1).
+ * Child process for the immediate hook telemetry durability regression.
  *
  * Loads the REAL EventLog (bundled from src by the parent test), records the
  * events for its mode and then does nothing else: no flush(), no dispose(), no
@@ -17,24 +17,13 @@ const { bundlePath, stateDir, mode } = JSON.parse(input);
 const { EventLog } = await import(pathToFileURL(bundlePath).href);
 const eventLog = new EventLog(stateDir);
 
-const presence = {
-  runId: 'run-natural-exit',
-  sessionId: 'session-natural-exit',
-  boundary: 'post_assembly_system_prompt_via_llm_input',
-  binding: 'unique',
-  liveSnapshots: 1,
-  assemblySeqCandidates: [0],
-  checked: true,
-  results: [],
-};
-
-if (mode === 'presence') {
-  eventLog.recordPromptPresenceObserved(presence);
+if (mode === 'immediate') {
+  eventLog.recordHookExecution({ hook: 'after_tool_call' }, { flushImmediately: true });
 } else if (mode === 'buffered-control') {
   eventLog.recordToolCall('session-natural-exit', { toolName: 'read_file' });
 } else if (mode === 'mixed') {
   eventLog.recordToolCall('session-natural-exit', { toolName: 'read_file' });
-  eventLog.recordPromptPresenceObserved(presence);
+  eventLog.recordHookExecution({ hook: 'after_tool_call' }, { flushImmediately: true });
 } else {
   throw new Error(`unknown mode: ${mode}`);
 }
