@@ -971,6 +971,41 @@ export class TrajectoryDatabase {
     });
   }
 
+  /**
+   * SPEC-PD-RULE-POLICY-001 task 11.3: session activity rows (every tool kind)
+   * with `id < beforeId`, NEWEST first, at most `limit`; `truncated` says older
+   * rows exist. Read-only, no connection exposed. Same scope rules as
+   * `getSessionWriteRowsBefore` (no project filter: `project_dir` is mostly NULL
+   * on OpenClaw rows; `beforeId` is only an upper bound).
+   */
+  getSessionActivityRowsBefore(
+    sessionId: string,
+    beforeId: number,
+    limit: number,
+  ): { rows: { id: number; toolName: string; outcome: string; paramsJson: string; createdAt: string }[]; truncated: boolean } {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('session_activity_limit_invalid');
+    const fetched: unknown = this.db.prepare(`
+      SELECT id, tool_name, outcome, params_json, created_at
+      FROM tool_calls
+      WHERE session_id = ? AND id < ?
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(sessionId, beforeId, limit + 1);
+    if (!Array.isArray(fetched)) throw new Error('session_activity_query_invalid');
+    const rows = fetched.slice(0, limit).map((row: unknown) => {
+      if (!isStringRecord(row)
+        || typeof row.id !== 'number'
+        || typeof row.tool_name !== 'string'
+        || typeof row.outcome !== 'string'
+        || typeof row.params_json !== 'string'
+        || typeof row.created_at !== 'string') {
+        throw new Error('session_activity_row_malformed');
+      }
+      return { id: row.id, toolName: row.tool_name, outcome: row.outcome, paramsJson: row.params_json, createdAt: row.created_at };
+    });
+    return { rows, truncated: fetched.length > limit };
+  }
+
 
   /**
    * PRI-484 Phase 5 — Look up a single pain event by canonical_pain_id.
