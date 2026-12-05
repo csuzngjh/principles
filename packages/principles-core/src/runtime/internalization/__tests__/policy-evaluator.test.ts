@@ -15,6 +15,7 @@ import {
   type PolicyEnv,
   type PolicyEvaluationRequest,
   type PolicyMessageRenderer,
+  type PolicyRenderContext,
 } from '../rule-policy/policy-evaluator.js';
 import type { Expr, ExprFacts } from '../rule-policy/rule-expression.js';
 import type { PolicyEnforcement, RulePolicyV2 } from '../rule-policy/rule-policy.js';
@@ -722,8 +723,31 @@ describe('toRuleHostResult', () => {
         waiveHint: 'pd mode waive --reason "..."',
         suggestedFile: '.principles/modes/s1.json',
         waiversRemaining: 2,
+        ruleId: RULE_ID,
+        remindersUsed: 0,
+        scopeRevision: null,
       },
     ]);
+  });
+  it('hands the renderer the reminders already recorded since the base time and the scope revision', () => {
+    const seen: PolicyRenderContext[] = [];
+    const spy: PolicyMessageRenderer = {
+      ...MINIMAL_POLICY_MESSAGE_RENDERER,
+      remind: (_e, _policy, ctx) => {
+        seen.push(ctx);
+        return 'reminded';
+      },
+    };
+    mapped(
+      {
+        policy: makePolicy({ freshAfter: BASE_FACT }),
+        facts: { ...TRIGGERING, [BASE_FACT]: T0 },
+        modeState: makeModeState({ remindersByRule: { [RULE_ID]: [BEFORE, AFTER, AFTER] }, scopeRevision: 4, scopePaths: ['src/'] }),
+        enforcement: { start: 'remind', escalateAfterReminders: 5 },
+      },
+      spy,
+    );
+    expect(seen.map((ctx) => ({ used: ctx.remindersUsed, revision: ctx.scopeRevision }))).toEqual([{ used: 2, revision: 4 }]);
   });
 });
 
