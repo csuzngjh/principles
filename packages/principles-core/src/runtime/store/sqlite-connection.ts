@@ -235,6 +235,26 @@ CREATE TABLE IF NOT EXISTS intervention_evidence_scope (
     established_at TEXT NOT NULL
   );
 
+CREATE TABLE IF NOT EXISTS mode_declarations (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        record_kind TEXT NOT NULL CHECK (record_kind IN ('declaration','waiver')),
+        host_kind TEXT NOT NULL,
+        project_workspace_path TEXT NOT NULL,
+        host_session_id TEXT NOT NULL CHECK (length(trim(host_session_id)) > 0),
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        content_json TEXT NOT NULL,
+        content_digest TEXT NOT NULL,
+        act_ids_json TEXT,
+        scope_json TEXT,
+        situation_class TEXT,
+        waived_rule_id TEXT,
+        cross_check_json TEXT,
+        act_registry_version INTEGER NOT NULL,
+        actor_kind TEXT NOT NULL CHECK (actor_kind = 'host_agent'),
+        recorded_at TEXT NOT NULL,
+        UNIQUE (project_workspace_path, host_session_id, revision)
+      );
+
 CREATE TABLE IF NOT EXISTS pain_diagnoses (
         id TEXT PRIMARY KEY,
         pain_id TEXT NOT NULL,
@@ -417,6 +437,9 @@ CREATE INDEX IF NOT EXISTS idx_intent_decisions_task_id ON intent_decisions(task
 CREATE INDEX IF NOT EXISTS idx_intent_doc_versions_lang
         ON intent_doc_versions(lang, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_mode_declarations_session
+        ON mode_declarations(project_workspace_path, host_session_id, revision DESC);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pa_presence_dedup
         ON principle_applications(principle_id, session_id) WHERE kind = 'prompt_injected';
 
@@ -522,6 +545,22 @@ CREATE TRIGGER IF NOT EXISTS intervention_evidence_records_no_update
     BEGIN
       SELECT RAISE(ABORT, 'intervention evidence records are immutable except authorized source retention text redaction');
     END;
+
+CREATE TRIGGER IF NOT EXISTS mode_declarations_no_delete
+        BEFORE DELETE ON mode_declarations BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
+        BEFORE INSERT ON mode_declarations
+        WHEN EXISTS (
+          SELECT 1 FROM mode_declarations
+          WHERE project_workspace_path = NEW.project_workspace_path
+            AND host_session_id = NEW.host_session_id
+            AND revision = NEW.revision
+        )
+        BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS mode_declarations_no_update
+        BEFORE UPDATE ON mode_declarations BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
 
 CREATE TRIGGER IF NOT EXISTS tasks_lease_acquire_requires_generation
       BEFORE UPDATE OF status ON tasks

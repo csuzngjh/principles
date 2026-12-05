@@ -20,6 +20,7 @@
     "./runtime/internalization/evidence-readiness",
     "./runtime/internalization/rule-context-v2",
     "./runtime/internalization/rule-host-input-builder",
+    "./runtime/internalization/rule-policy-modes",
     "./runtime/internalization/rule-policy-paths",
     "./runtime/internalization/tool-semantic-registry",
     "./runtime/pain-recall",
@@ -2694,6 +2695,20 @@
         "isRuleHostEvaluableKind",
         "isSensitiveSystemPath",
         "normalizePathPure"
+      ]
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
+      "count": 7,
+      "symbols": [
+        "MODE_DECLARATION_MAX_BYTES",
+        "ModeDeclarationStoreError",
+        "SqliteModeDeclarationStore",
+        "checkHostSessionId",
+        "isDeclarationFilePath",
+        "validateModeDeclarationV1",
+        "validateWaiverV1"
       ]
     },
     {

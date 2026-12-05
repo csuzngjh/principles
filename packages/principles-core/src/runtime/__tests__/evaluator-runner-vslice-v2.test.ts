@@ -1340,7 +1340,7 @@ describe('PRI-1041 declared fact verification through the real Runner and sandbo
     // reachable through the host-owned action.recoveryControl marker, which the
     // system counterfactual official-pd_status / official-rulecode_deactivate
     // enforces.
-    if (kind === 'execute' && input.action && (input.action.recoveryControl === 'pd_status' || input.action.recoveryControl === 'rulecode_deactivate')) {
+    if (kind === 'execute' && input.action && ['pd_status', 'rulecode_deactivate', 'mode_declare', 'mode_waive'].includes(String(input.action.recoveryControl))) {
       return { decision: 'allow', matched: false, reason: 'official recovery control stays reachable' };
     }
     var fact = input.context && input.context.facts && input.context.facts.designGate;

@@ -43,6 +43,24 @@ describe('recovery-control registry ↔ real pd command registration (SPEC R1)',
     expect(registryCommand('rulecode_deactivate')).toBe('pd activation deactivate --activation-id recovery-probe');
   });
 
+  it('mode_declare / mode_waive: the registered `pd mode` commands accept exactly the options the host marker recognises', () => {
+    // The host recogniser (core bash-risk.ts) allows these options and no others; a drift in either
+    // direction would either leave a legal invocation unmarked or mark one the CLI rejects.
+    const recognised = {
+      declare: ['--workspace', '-w', '--project', '--session', '--file', '--host', '--json'],
+      waive: ['--workspace', '-w', '--project', '--session', '--rule', '--reason', '--host', '--lang', '--json'],
+    };
+    for (const [subcommand, options] of Object.entries(recognised)) {
+      const help = runPdHelp(['mode', subcommand, '--help']);
+      expect(help, `pd mode ${subcommand} --help`).not.toBeNull();
+      const listed = [...(help ?? '').matchAll(/^\s+(?:(-\w), )?(--[a-z-]+)(?=\s)/gm)]
+        .flatMap(match => [match[1], match[2]])
+        .filter((option): option is string => option !== undefined && option !== '--help' && option !== '-h');
+      expect(listed.sort(), `pd mode ${subcommand} options`).toEqual([...options].sort());
+    }
+    expect(registryCommand('mode_declare')).toBe('pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json');
+    expect(registryCommand('mode_waive')).toBe('pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"');
+  });
   it('the fabricated pre-review command `pd activation emergency-pause` is NOT a registered recovery entry', () => {
     // No --help here: help would render the PARENT activation help and exit 0
     // even for an unknown subcommand. Bare invocation of an unregistered

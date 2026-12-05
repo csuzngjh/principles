@@ -131,41 +131,6 @@ function tokenize(input: string): string[] | null {
   return tokens;
 }
 
-/** Host-owned recognition of the deliberately narrow registered CLI recovery surface.
- * This is not a read-only classification or a general PD command exemption.
- */
-export function identifyRecoveryControl(command: string): 'pd_status' | 'rulecode_deactivate' | undefined {
-  // Reject shell structure and expansion even inside quotes. A narrower literal
-  // subset is preferable to granting control authority to ambiguous shell input.
-  if (/[\\$`|;&<>()*?~{}]/.test(command)
-    || [...command].some((character) => character.charCodeAt(0) < 32)) return undefined;
-  const tokens = tokenize(command);
-  if (!tokens) return undefined;
-  const args = [...tokens];
-  const workspaceIndex = args.findIndex((arg) => arg === '-w' || arg === '--workspace');
-  if (workspaceIndex !== -1) {
-    const workspace = args[workspaceIndex + 1];
-    if (workspaceIndex !== args.length - 2 || !workspace || workspace.startsWith('-')) return undefined;
-    args.splice(workspaceIndex, 2);
-  }
-  for (const surface of RECOVERY_CONTROL_SURFACES) {
-    if (surface.channel !== 'cli' || !surface.cliCommand) continue;
-    if (surface.capabilityId !== 'pd_status' && surface.capabilityId !== 'rulecode_deactivate') continue;
-    const registered = tokenize(surface.cliCommand);
-    if (!registered || registered.length !== args.length) continue;
-    const matches = registered.every((token, index) => {
-      // The registry's recovery-probe value occupies the activation-id slot;
-      // only a literal, non-option ID may replace it.
-      if (surface.capabilityId === 'rulecode_deactivate' && registered[index - 1] === '--activation-id') {
-        return /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(args[index] ?? '');
-      }
-      return token === args[index];
-    });
-    if (matches) return surface.capabilityId;
-  }
-  return undefined;
-}
-
 /** 段（一条简单命令）的结构化视图。 */
 interface Segment {
   readonly command: string | null;
@@ -246,6 +211,159 @@ function splitSegments(tokens: readonly string[]): Segment[] | null {
   flush();
   return segments;
 }
+
+/** The two `pd activation ...` surfaces: exact registered grammar, bare `pd` only. */
+function identifyActivationRecoveryControl(command: string): 'pd_status' | 'rulecode_deactivate' | undefined {
+  // Reject shell structure and expansion even inside quotes. A narrower literal
+  // subset is preferable to granting control authority to ambiguous shell input.
+  if (/[\\$`|;&<>()*?~{}]/.test(command)
+    || [...command].some((character) => character.charCodeAt(0) < 32)) return undefined;
+  const tokens = tokenize(command);
+  if (!tokens) return undefined;
+  const args = [...tokens];
+  const workspaceIndex = args.findIndex((arg) => arg === '-w' || arg === '--workspace');
+  if (workspaceIndex !== -1) {
+    const workspace = args[workspaceIndex + 1];
+    if (workspaceIndex !== args.length - 2 || !workspace || workspace.startsWith('-')) return undefined;
+    args.splice(workspaceIndex, 2);
+  }
+  for (const surface of RECOVERY_CONTROL_SURFACES) {
+    if (surface.channel !== 'cli' || !surface.cliCommand) continue;
+    if (surface.capabilityId !== 'pd_status' && surface.capabilityId !== 'rulecode_deactivate') continue;
+    const registered = tokenize(surface.cliCommand);
+    if (!registered || registered.length !== args.length) continue;
+    const matches = registered.every((token, index) => {
+      // The registry's recovery-probe value occupies the activation-id slot;
+      // only a literal, non-option ID may replace it.
+      if (surface.capabilityId === 'rulecode_deactivate' && registered[index - 1] === '--activation-id') {
+        return /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(args[index] ?? '');
+      }
+      return token === args[index];
+    });
+    if (matches) return surface.capabilityId;
+  }
+  return undefined;
+}
+
+// ── `pd mode declare|waive` recovery surfaces (rule-policy Requirement 6) ────
+
+/** Options each `pd mode` subcommand registers in pd-cli (`mode.ts`); the value is the option's canonical key. */
+const MODE_VALUE_OPTIONS: Readonly<Record<'declare' | 'waive', ReadonlyMap<string, string>>> = {
+  declare: new Map([
+    ['--workspace', 'workspace'], ['-w', 'workspace'], ['--project', 'project'], ['--session', 'session'],
+    ['--file', 'file'], ['--host', 'host'],
+  ]),
+  waive: new Map([
+    ['--workspace', 'workspace'], ['-w', 'workspace'], ['--project', 'project'], ['--session', 'session'],
+    ['--rule', 'rule'], ['--reason', 'reason'], ['--host', 'host'], ['--lang', 'lang'],
+  ]),
+};
+const IS_WINDOWS_HOST = process.platform === 'win32';
+
+/**
+ * True when the shell would do anything to the command text beyond splitting it into the
+ * words the tokenizer sees: expansion (`$`, backtick, glob, brace, tilde), escapes, comments,
+ * history, control characters. Quoted text is literal for the shell, so operators and
+ * punctuation inside quotes are fine; `$` and backtick are not (double quotes expand them).
+ */
+function hasShellExpansionOrControl(command: string): boolean {
+  let quote: '"' | "'" | null = null;
+  for (const character of command) {
+    const code = character.charCodeAt(0);
+    if (code === 127 || (code < 32 && !(code === 9 && quote === null))) return true;
+    if (quote === "'") {
+      if (character === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (character === '"') quote = null;
+      else if (character === '$' || character === '`') return true;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      continue;
+    }
+    if ('\\$`*?~{}[]#!'.includes(character)) return true;
+  }
+  return false;
+}
+
+/** Comparison key for an executable path: `/` separators, case-insensitive on a win32 host. */
+function pdBinaryKey(path: string): string {
+  return IS_WINDOWS_HOST ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
+
+/**
+ * Bare `pd` resolves through PATH to the installed binary. An absolute path is accepted only
+ * when it equals an entry of `trustedPdBinaries` (already-resolved absolute paths supplied by
+ * the caller that owns the pd binary location). A file merely NAMED `pd` is not evidence of
+ * being the installed one: an agent could write its own script and run it to get the marker.
+ * Phase 3 (`mode-state-facts.ts`) passes the resolved pdBin here; until then no absolute path
+ * is recognised.
+ */
+function isModePdExecutable(word: string, trustedPdBinaries: readonly string[] | undefined): boolean {
+  if (word === 'pd') return true;
+  if (trustedPdBinaries === undefined || !/^(?:\/|[A-Za-z]:[\\/])/.test(word)) return false;
+  if (word.split(/[\\/]/).some((part) => part === '.' || part === '..')) return false;
+  const key = pdBinaryKey(word);
+  return trustedPdBinaries.some((trusted) => pdBinaryKey(trusted) === key);
+}
+
+/**
+ * Host-owned recognition of one `pd mode declare|waive` invocation. The whole command must be
+ * a single simple command made of the pd executable, `mode`, the subcommand and that
+ * subcommand's own options (any order, `--opt value` or `--opt=value`, quotes allowed).
+ * Chaining, redirection, substitution, expansion, unknown options, positional arguments,
+ * repeated options and options without a value all leave the marker unset.
+ */
+function identifyModeRecoveryControl(
+  command: string,
+  trustedPdBinaries: readonly string[] | undefined,
+): 'mode_declare' | 'mode_waive' | undefined {
+  if (hasShellExpansionOrControl(command)) return undefined;
+  const tokens = tokenize(command);
+  if (tokens === null) return undefined;
+  const segments = splitSegments(tokens);
+  const [segment, ...otherSegments] = segments ?? [];
+  if (segment === undefined || otherSegments.length > 0 || segment.unsupported
+    || segment.hasOutputRedirect || segment.hasInputRedirect || segment.substitutions.length > 0
+    || segment.command === null || !isModePdExecutable(segment.command, trustedPdBinaries)) return undefined;
+  const [mode, subcommand, ...rest] = segment.args;
+  if (mode !== 'mode' || (subcommand !== 'declare' && subcommand !== 'waive')) return undefined;
+  const valueOptions = MODE_VALUE_OPTIONS[subcommand];
+  const seen = new Set<string>();
+  for (let index = 0; index < rest.length; index += 1) {
+    const word = rest[index] ?? '';
+    let key: string | undefined;
+    if (word === '--json') {
+      key = 'json';
+    } else if (word.startsWith('--') && word.includes('=')) {
+      const equals = word.indexOf('=');
+      key = valueOptions.get(word.slice(0, equals));
+      if (key === undefined || equals === word.length - 1) return undefined;
+    } else {
+      key = valueOptions.get(word);
+      const value = rest[index + 1];
+      if (key === undefined || value === undefined || value.length === 0 || value.startsWith('-')) return undefined;
+      index += 1;
+    }
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+  }
+  return subcommand === 'declare' ? 'mode_declare' : 'mode_waive';
+}
+
+/** Host-owned recognition of the deliberately narrow registered CLI recovery surface.
+ * This is not a read-only classification or a general PD command exemption.
+ */
+export function identifyRecoveryControl(
+  command: string,
+  trustedPdBinaries?: readonly string[],
+): 'pd_status' | 'rulecode_deactivate' | 'mode_declare' | 'mode_waive' | undefined {
+  return identifyActivationRecoveryControl(command) ?? identifyModeRecoveryControl(command, trustedPdBinaries);
+}
+
 
 // ── 命令级白名单/已知集合 ────────────────────────────────────────────────────
 

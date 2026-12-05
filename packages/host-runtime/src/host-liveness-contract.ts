@@ -16,6 +16,8 @@ export const OPENCLAW_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
     // the real dispatched name or the neutral-probe replay rejects them.
     { capabilityId: 'pd_status', hostToolAliases: ['exec'] },
     { capabilityId: 'rulecode_deactivate', hostToolAliases: ['exec'] },
+    { capabilityId: 'mode_declare', hostToolAliases: ['exec'] },
+    { capabilityId: 'mode_waive', hostToolAliases: ['exec'] },
     // Review R1: the global pause has NO pd CLI command — its real surface is
     // the authenticated Owner Console route. Declaring a shell alias here
     // would claim a recovery entry that does not exist.
@@ -28,6 +30,8 @@ export const OPENCLAW_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
     // `pd activation emergency-pause` do not exist and were removed).
     { probeId: 'probe-pd-status', capabilityId: 'pd_status', toolName: 'exec', params: { command: 'pd activation list --json' }, expectedDecision: 'allow' },
     { probeId: 'probe-rule-deactivate', capabilityId: 'rulecode_deactivate', toolName: 'exec', params: { command: 'pd activation deactivate --activation-id recovery-probe' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-declare', capabilityId: 'mode_declare', toolName: 'exec', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-waive', capabilityId: 'mode_waive', toolName: 'exec', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
     // Review R3/P1: console-channel capabilities (global pause, owner review)
     // carry NO probe — their recovery path never passes through the RuleHost
     // gate, so a rule replay would misrepresent their verification. Their
@@ -55,12 +59,16 @@ export const CODEX_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
   protectedCapabilities: [
     { capabilityId: 'pd_status', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_deactivate', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_declare', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_waive', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_global_pause', hostToolAliases: ['rulecode_global_pause'] },
     { capabilityId: 'owner_review_access', hostToolAliases: ['owner_review_access'] },
   ],
   neutralProbes: [
     { probeId: 'probe-pd-status', capabilityId: 'pd_status', toolName: 'Bash', params: { command: 'pd activation list --json' }, expectedDecision: 'allow' },
     { probeId: 'probe-rule-deactivate', capabilityId: 'rulecode_deactivate', toolName: 'Bash', params: { command: 'pd activation deactivate --activation-id recovery-probe' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-declare', capabilityId: 'mode_declare', toolName: 'Bash', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-waive', capabilityId: 'mode_waive', toolName: 'Bash', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
     // Review R3/P1: console-channel capabilities (global pause, owner review)
     // carry NO probe — their recovery path never passes through the RuleHost
     // gate, so a rule replay would misrepresent their verification. Their
@@ -85,12 +93,16 @@ export const WORKBUDDY_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
   protectedCapabilities: [
     { capabilityId: 'pd_status', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_deactivate', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_declare', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_waive', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_global_pause', hostToolAliases: ['rulecode_global_pause'] },
     { capabilityId: 'owner_review_access', hostToolAliases: ['owner_review_access'] },
   ],
   neutralProbes: [
     { probeId: 'probe-pd-status', capabilityId: 'pd_status', toolName: 'Bash', params: { command: 'pd activation list --json' }, expectedDecision: 'allow' },
     { probeId: 'probe-rule-deactivate', capabilityId: 'rulecode_deactivate', toolName: 'Bash', params: { command: 'pd activation deactivate --activation-id recovery-probe' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-declare', capabilityId: 'mode_declare', toolName: 'Bash', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'probe-mode-waive', capabilityId: 'mode_waive', toolName: 'Bash', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
     // Review R3/P1: console-channel capabilities (global pause, owner review)
     // carry NO probe — their recovery path never passes through the RuleHost
     // gate, so a rule replay would misrepresent their verification. Their

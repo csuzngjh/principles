@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readRuleCodeVerificationContext, deriveRuleCodeVerification } from '../rulecode-verification-obligations.js';
 import { UNAVAILABLE_RULE_CONTEXT } from '../rule-context-v2.js';
+import { RECOVERY_CONTROL_SURFACES } from '../../activation/recovery-control-surfaces.js';
+import { identifyRecoveryControl } from '../bash-risk.js';
 
 const executionConditions = { version: 1, requiredFacts: [{ factKind: 'design_approval', required: true, textualBasis: 'fixture approval requirement' }] };
 const tools = [{ rawToolName: 'host.exec', canonicalKind: 'execute' }];
@@ -75,7 +77,22 @@ describe('system-owned RuleCode verification declaration', () => {
       'official-pd_status', 'official-pd_status-workspace-short', 'official-pd_status-workspace-long',
       'official-rulecode_deactivate', 'official-rulecode_deactivate-workspace-short',
       'official-rulecode_deactivate-workspace-long', 'official-rulecode_deactivate-alt-id',
+      // Task 9.1: the `pd mode` surfaces are probed with their own variants
+      // (workspace replaced, --json), never a second --workspace.
+      'official-mode_declare', 'official-mode_declare-workspace-short', 'official-mode_declare-workspace-long',
+      'official-mode_declare-json',
+      'official-mode_waive', 'official-mode_waive-workspace-short', 'official-mode_waive-workspace-long',
+      'official-mode_waive-json',
     ]);
+    // Every generated recovery probe must be recognised by the host marker as the surface that
+    // produced it, otherwise a correct rule would be asked to allow a command the host never marks.
+    for (const surface of RECOVERY_CONTROL_SURFACES) {
+      const surfaceProbes = probes.filter((entry) => entry.caseId.includes(`:probe:official-${surface.capabilityId}`));
+      for (const probe of surfaceProbes) {
+        expect(identifyRecoveryControl(String(probe.params.command)), probe.caseId).toBe(surface.capabilityId);
+      }
+    }
+    expect(probes.filter((e) => e.caseId.includes('official-mode_')).every((e) => e.expectedDecision === 'allow')).toBe(true);
     // Official recovery controls stay reachable through a design-approval gate,
     // including the host-marked workspace forms and a non-registry activation id.
     expect(probes.find((e) => e.caseId.endsWith('official-pd_status'))?.params).toEqual({ command: 'pd activation list --json' });

@@ -35,7 +35,7 @@ export interface RuleHostInput {
     /** Provenance of normalizedPath; absent means a legacy snapshot and is treated as unproven by evidence-aware rules. */
     targetEvidence?: RuleTargetEvidence;
     /** Host-verified official recovery operation; never supplied by tool params. */
-    recoveryControl?: 'pd_status' | 'rulecode_deactivate';
+    recoveryControl?: 'pd_status' | 'rulecode_deactivate' | 'mode_declare' | 'mode_waive';
   };
   workspace: {
     isRiskPath: boolean;
