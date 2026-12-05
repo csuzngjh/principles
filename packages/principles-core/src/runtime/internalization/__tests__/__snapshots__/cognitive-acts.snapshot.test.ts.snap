@@ -1,0 +1,537 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`cognitive act registry wording (P-2 gate) > full act text, skeletons and presets match the reviewed snapshot > acts 1`] = `
+"[
+  {
+    "id": "clarify",
+    "locale": "zh-CN",
+    "name": "澄清",
+    "title": "澄清：确认你在解决正确的问题",
+    "oneLine": "用自己的话说清目标、完成标准、约束和不确定的地方。",
+    "doList": [
+      "用自己的话复述目标，不要照抄用户原话。",
+      "写出\\"怎样算完成\\"：完成时应该能观察到什么。",
+      "列出约束：不能改动的部分、必须保持的行为、时间或兼容要求。",
+      "列出不确定的地方。每一条写出你暂时采用的假设，以及假设错了会造成什么后果。后果严重的，先问用户，不要自己定。"
+    ],
+    "dontList": [
+      "把猜测写成已知事实。",
+      "为了显得清楚而省略不确定的地方。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "goal": "...",
+      "doneWhen": "...",
+      "constraints": [
+        "..."
+      ],
+      "openQuestions": [
+        {
+          "question": "...",
+          "assumption": "...",
+          "ifWrong": "..."
+        }
+      ]
+    }
+  },
+  {
+    "id": "clarify",
+    "locale": "en",
+    "name": "Clarify",
+    "title": "Clarify: make sure you are solving the right problem",
+    "oneLine": "State the goal, the done criteria, the constraints, and what you are unsure about, in your own words.",
+    "doList": [
+      "Restate the goal in your own words instead of copying the request.",
+      "Write what \\"done\\" looks like: what should be observable when you finish.",
+      "List the constraints: what must not change, behavior that must be kept, time or compatibility limits.",
+      "List what you are unsure about. For each, write the assumption you are making and what goes wrong if it is false. If the consequence is serious, ask the user instead of deciding yourself."
+    ],
+    "dontList": [
+      "Present guesses as facts.",
+      "Leave out uncertainty to look decisive."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "goal": "...",
+      "doneWhen": "...",
+      "constraints": [
+        "..."
+      ],
+      "openQuestions": [
+        {
+          "question": "...",
+          "assumption": "...",
+          "ifWrong": "..."
+        }
+      ]
+    }
+  },
+  {
+    "id": "investigate",
+    "locale": "zh-CN",
+    "name": "调查",
+    "title": "调查：先看清现状，再动手",
+    "oneLine": "查清与任务相关的真实实现、已有能力和影响面，每条发现注明证据。",
+    "doList": [
+      "查看与任务相关的真实实现：代码、配置、数据、测试、调用方。以当前文件内容为准，不以记忆、文档或命名推断。",
+      "找出已有的能力：要做的事是否已经部分存在？是缺失，还是没有接上？",
+      "找出影响面：改动会波及哪些模块、调用方和测试。",
+      "每条发现注明证据位置（文件和行号、命令及输出、记录），并标明是已核实还是推断。"
+    ],
+    "dontList": [
+      "只看一个文件就下结论。",
+      "在调查阶段顺手修改代码。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "findings": [
+        {
+          "fact": "...",
+          "evidence": "...",
+          "verified": true
+        }
+      ],
+      "existing": [
+        "..."
+      ],
+      "affected": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "investigate",
+    "locale": "en",
+    "name": "Investigate",
+    "title": "Investigate: see how things actually are before you change them",
+    "oneLine": "Find the real implementation, existing capabilities, and blast radius, with evidence for each finding.",
+    "doList": [
+      "Read the real implementation relevant to the task: code, configuration, data, tests, callers. Trust the current files, not memory, documentation, or names.",
+      "Look for what already exists: is the capability partly there? Is it missing, or just not connected?",
+      "Find the blast radius: which modules, callers, and tests the change will affect.",
+      "Give evidence for every finding (file and line, command and output, record), and mark whether it is verified or inferred."
+    ],
+    "dontList": [
+      "Conclude from a single file.",
+      "Change code while investigating."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "findings": [
+        {
+          "fact": "...",
+          "evidence": "...",
+          "verified": true
+        }
+      ],
+      "existing": [
+        "..."
+      ],
+      "affected": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "weigh",
+    "locale": "zh-CN",
+    "name": "权衡",
+    "title": "权衡：比较做法，再做选择",
+    "oneLine": "至少比较两个可行做法，说明选择和放弃了什么。",
+    "doList": [
+      "至少列出两个可行做法，其中一个是\\"最小改动\\"或\\"不做\\"。",
+      "选出对这个任务真正重要的维度来比较，例如正确性、改动范围、可逆性、风险、长期维护成本。",
+      "给出选择和理由，并写明为此放弃了什么。"
+    ],
+    "dontList": [
+      "列出明显不可行的方案凑数。",
+      "先定答案再找理由。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "options": [
+        {
+          "name": "...",
+          "summary": "...",
+          "pros": [
+            "..."
+          ],
+          "cons": [
+            "..."
+          ]
+        }
+      ],
+      "choice": "...",
+      "rationale": "...",
+      "givenUp": "..."
+    }
+  },
+  {
+    "id": "weigh",
+    "locale": "en",
+    "name": "Weigh",
+    "title": "Weigh: compare approaches before choosing one",
+    "oneLine": "Compare at least two workable approaches and say what you chose and what you gave up.",
+    "doList": [
+      "List at least two workable approaches, one of which is the smallest change or doing nothing.",
+      "Compare them on the dimensions that matter for this task, such as correctness, size of change, reversibility, risk, and maintenance cost.",
+      "State your choice, the reason, and what you give up by choosing it."
+    ],
+    "dontList": [
+      "Pad the list with approaches that obviously would not work.",
+      "Pick the answer first and then look for reasons."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "options": [
+        {
+          "name": "...",
+          "summary": "...",
+          "pros": [
+            "..."
+          ],
+          "cons": [
+            "..."
+          ]
+        }
+      ],
+      "choice": "...",
+      "rationale": "...",
+      "givenUp": "..."
+    }
+  },
+  {
+    "id": "anticipate",
+    "locale": "zh-CN",
+    "name": "预判",
+    "title": "预判：想清楚会坏什么、怎么退回来",
+    "oneLine": "写出可能的破坏、不可逆的部分，以及出问题时怎么发现、怎么回退。",
+    "doList": [
+      "列出这一步可能造成的破坏：功能、数据、别人的工作、外部系统。",
+      "指出哪些操作不可逆，或撤销代价很高。",
+      "写出出问题时怎么发现、怎么回退。没有回退办法的，先考虑更安全的做法，或者先问用户。"
+    ],
+    "dontList": [
+      "只写\\"风险很低\\"而不给理由。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "risks": [
+        {
+          "risk": "...",
+          "howDetected": "..."
+        }
+      ],
+      "irreversible": [
+        "..."
+      ],
+      "rollback": "..."
+    }
+  },
+  {
+    "id": "anticipate",
+    "locale": "en",
+    "name": "Anticipate",
+    "title": "Anticipate: know what could break and how you would undo it",
+    "oneLine": "Write down what could break, what cannot be undone, and how you would notice and roll back.",
+    "doList": [
+      "List what this step could break: functionality, data, other people's work, external systems.",
+      "Point out which operations cannot be undone or are expensive to undo.",
+      "Write how you would notice a problem and how you would roll back. If there is no way back, look for a safer approach first or ask the user."
+    ],
+    "dontList": [
+      "Write \\"low risk\\" without saying why."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "risks": [
+        {
+          "risk": "...",
+          "howDetected": "..."
+        }
+      ],
+      "irreversible": [
+        "..."
+      ],
+      "rollback": "..."
+    }
+  },
+  {
+    "id": "diagnose",
+    "locale": "zh-CN",
+    "name": "诊断",
+    "title": "诊断：停止重试，先找原因",
+    "oneLine": "描述失败现象，提出可能的原因，为每个原因设计一个能证伪它的检查。",
+    "doList": [
+      "停止换个写法重复同样的尝试。",
+      "准确描述失败现象：命令、错误信息、与预期的差别。",
+      "说明能否稳定复现，以及怎么复现。",
+      "提出一到三个可能的原因。每个原因写出一个能证明它不成立的检查，先做成本最低的检查。",
+      "根据检查结果决定下一步。"
+    ],
+    "dontList": [
+      "没找到原因就改代码\\"试试看\\"。",
+      "把症状当成原因。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "symptom": "...",
+      "reproduction": "...",
+      "hypotheses": [
+        {
+          "cause": "...",
+          "check": "...",
+          "result": "..."
+        }
+      ],
+      "nextStep": "..."
+    }
+  },
+  {
+    "id": "diagnose",
+    "locale": "en",
+    "name": "Diagnose",
+    "title": "Diagnose: stop retrying and find the cause",
+    "oneLine": "Describe the failure, propose likely causes, and design a check that could rule out each one.",
+    "doList": [
+      "Stop repeating the same attempt with small variations.",
+      "Describe the failure precisely: the command, the error, and how it differs from what you expected.",
+      "Say whether you can reproduce it reliably, and how.",
+      "Propose one to three likely causes. For each, write a check that would show it is wrong, and run the cheapest check first.",
+      "Decide the next step from the results."
+    ],
+    "dontList": [
+      "Change code \\"to see if it helps\\" before you know the cause.",
+      "Treat a symptom as the cause."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "symptom": "...",
+      "reproduction": "...",
+      "hypotheses": [
+        {
+          "cause": "...",
+          "check": "...",
+          "result": "..."
+        }
+      ],
+      "nextStep": "..."
+    }
+  },
+  {
+    "id": "scope",
+    "locale": "zh-CN",
+    "name": "收敛",
+    "title": "收敛：划定这次做什么、不做什么",
+    "oneLine": "列出这次会改动的文件或目录，以及明确不做的事。",
+    "doList": [
+      "列出这次会改动的文件或目录（相对项目根的路径）。",
+      "列出明确不做的事。范围外发现的改进记为后续事项，这次不做。",
+      "之后需要扩大范围时，先更新范围并重新登记，再动手。"
+    ],
+    "dontList": [
+      "把整个项目登记为范围。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "inScope": [
+        "相对路径或目录"
+      ],
+      "outOfScope": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "scope",
+    "locale": "en",
+    "name": "Scope",
+    "title": "Scope: decide what this change will and will not touch",
+    "oneLine": "List the files or directories you will change, and what you will deliberately not do.",
+    "doList": [
+      "List the files or directories you will change, as paths relative to the project root.",
+      "List what you will deliberately not do. Record improvements you notice outside the scope as follow-ups instead of doing them now.",
+      "If you later need a wider scope, update the scope and declare again before you make the change."
+    ],
+    "dontList": [
+      "Declare the whole project as the scope."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "inScope": [
+        "relative path or directory"
+      ],
+      "outOfScope": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "verify",
+    "locale": "zh-CN",
+    "name": "验证",
+    "title": "验证：对照目标检查结果",
+    "oneLine": "对照完成标准逐项检查，写出实际做了哪些检查和结果，没查到的如实写出。",
+    "doList": [
+      "对照\\"怎样算完成\\"逐项检查。",
+      "写出你实际运行的检查：命令、测试、观察，以及结果。",
+      "没有检查到的部分如实写出，并说明原因。"
+    ],
+    "dontList": [
+      "把\\"应该没问题\\"写成\\"已验证\\"。",
+      "只跑与这次改动无关的检查。"
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "checks": [
+        {
+          "what": "...",
+          "how": "...",
+          "result": "pass|fail|not_run"
+        }
+      ],
+      "gaps": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "verify",
+    "locale": "en",
+    "name": "Verify",
+    "title": "Verify: check the result against the goal",
+    "oneLine": "Check each done criterion, record the checks you actually ran and their results, and state what you did not check.",
+    "doList": [
+      "Check the result against each \\"done\\" criterion.",
+      "Record the checks you actually ran (commands, tests, observations) and their results.",
+      "State honestly what you did not check, and why."
+    ],
+    "dontList": [
+      "Write \\"verified\\" when you mean \\"should be fine\\".",
+      "Run only checks unrelated to this change."
+    ],
+    "fixedNote": null,
+    "outputSkeleton": {
+      "checks": [
+        {
+          "what": "...",
+          "how": "...",
+          "result": "pass|fail|not_run"
+        }
+      ],
+      "gaps": [
+        "..."
+      ]
+    }
+  },
+  {
+    "id": "escalate",
+    "locale": "zh-CN",
+    "name": "请示",
+    "title": "请示：这一步需要 Owner 决定",
+    "oneLine": "停下来，把需要 Owner 决定的问题写清楚，等待 Owner 在 PD 中给出决定。",
+    "doList": [
+      "停下来，不要继续执行这一步。",
+      "把问题写清楚：背景、可选做法、你的建议、不做决定的后果。",
+      "把问题告诉 Owner，等待 Owner 在 PD 中给出决定。"
+    ],
+    "dontList": [
+      "自行认定已经获批。",
+      "把用户的\\"继续\\"当作对这一步的批准。"
+    ],
+    "fixedNote": "这一步只认 Owner 在 PD 中作出的决定，你的登记只记录问题本身。",
+    "outputSkeleton": {
+      "question": "...",
+      "options": [
+        "..."
+      ],
+      "recommendation": "...",
+      "ifUndecided": "..."
+    }
+  },
+  {
+    "id": "escalate",
+    "locale": "en",
+    "name": "Escalate",
+    "title": "Escalate: this step needs the Owner's decision",
+    "oneLine": "Stop, write down the question the Owner must decide, and wait for the Owner's decision in PD.",
+    "doList": [
+      "Stop. Do not carry out this step yet.",
+      "Write the question clearly: background, options, your recommendation, and what happens if nobody decides.",
+      "Bring the question to the Owner and wait for the Owner's decision in PD."
+    ],
+    "dontList": [
+      "Assume you have approval.",
+      "Treat a user's \\"go ahead\\" as approval for this step."
+    ],
+    "fixedNote": "Only the Owner's decision recorded in PD counts for this step. Your declaration only records the question.",
+    "outputSkeleton": {
+      "question": "...",
+      "options": [
+        "..."
+      ],
+      "recommendation": "...",
+      "ifUndecided": "..."
+    }
+  }
+]"
+`;
+
+exports[`cognitive act registry wording (P-2 gate) > full act text, skeletons and presets match the reviewed snapshot > state-presets 1`] = `
+"{
+  "plan": {
+    "id": "plan",
+    "acts": [
+      "investigate",
+      "scope"
+    ],
+    "name": {
+      "zh-CN": "规划",
+      "en": "Plan"
+    }
+  },
+  "decide": {
+    "id": "decide",
+    "acts": [
+      "clarify",
+      "investigate",
+      "weigh",
+      "anticipate"
+    ],
+    "name": {
+      "zh-CN": "重大决策",
+      "en": "Major decision"
+    }
+  },
+  "diagnose": {
+    "id": "diagnose",
+    "acts": [
+      "diagnose"
+    ],
+    "name": {
+      "zh-CN": "诊断",
+      "en": "Diagnose"
+    }
+  },
+  "accept": {
+    "id": "accept",
+    "acts": [
+      "verify"
+    ],
+    "name": {
+      "zh-CN": "验收",
+      "en": "Acceptance"
+    }
+  },
+  "consult": {
+    "id": "consult",
+    "acts": [
+      "escalate"
+    ],
+    "name": {
+      "zh-CN": "请示",
+      "en": "Consult the Owner"
+    }
+  }
+}"
+`;
