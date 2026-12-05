@@ -636,7 +636,6 @@ export * from './intent-doc-reader.js';
 export * from './auto-pain-authorization.js';
 
 // Host-neutral correction learning; adapters own timers and their confirmation queues.
-export { atomicWriteFileSync } from './atomic-write-file.js';
 export {
   CorrectionCueLearner,
   loadCorrectionKeywordStore,

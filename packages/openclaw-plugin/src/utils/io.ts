@@ -1,5 +1,6 @@
 import * as path from 'path';
-export { atomicWriteFileSync } from '@principles/host-runtime';
+// Read-only OpenClaw satellites also use this module; keep the import on the leaf.
+export { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
 
 export function normalizePath(filePath: string, projectDir: string): string {
   if (!filePath) return '';
