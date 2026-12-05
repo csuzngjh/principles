@@ -280,6 +280,31 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
       expect(inputs).toHaveLength(1);
       expect(buildProductionRuleContext).not.toHaveBeenCalled();
     });
+
+    it('task 3.8 lock: flag OFF yields no context and never opens the trajectory, even with write targets supplied', () => {
+      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());
+      const wctx = WorkspaceContext.fromHookContext({ workspaceDir: tempWorkspaceDir, sessionId: 's-flag-off' });
+      const trajectoryAccess = vi.spyOn(wctx, 'trajectory', 'get');
+
+      const context = buildRuleContextIfEnabled(wctx, 'src/a.ts', 's-flag-off', undefined, 'structured_path', ['src/a.ts']);
+
+      expect(context).toBeUndefined();
+      expect(trajectoryAccess).not.toHaveBeenCalled();
+      expect(buildProductionRuleContext).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('flag ON — current write targets', () => {
+    it('task 3.8: forwards the current call write targets to the assembler', () => {
+      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
+      const wctx = WorkspaceContext.fromHookContext({ workspaceDir: tempWorkspaceDir, sessionId: 's-on' });
+
+      buildRuleContextIfEnabled(wctx, 'src/a.ts', 's-on', undefined, 'structured_path', ['src/a.ts']);
+
+      expect(buildProductionRuleContext).toHaveBeenCalledWith(
+        's-on', 'src/a.ts', expect.anything(), tempWorkspaceDir, undefined, 'structured_path', ['src/a.ts'],
+      );
+    });
   });
 
   describe('flag ON — context assembly', () => {

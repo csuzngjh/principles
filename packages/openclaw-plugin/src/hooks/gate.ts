@@ -420,6 +420,7 @@ export function buildRuleContextIfEnabled(
   sessionId: string | undefined,
   logger: { warn?: (msg: string) => void } | undefined,
   targetEvidence?: RuleHostInput['action']['targetEvidence'],
+  currentWriteTargets?: readonly string[],
 ): RuleContextV2 | undefined {
   // Step 1: load PD config (flag-gated). If this throws, we can't safely
   // determine whether v2 context is required — fall back to v1 (undefined).
@@ -451,7 +452,7 @@ export function buildRuleContextIfEnabled(
   // buildProductionRuleContext is fail-soft internally (returns unavailable),
   // but wrap in try/catch as defense-in-depth (ERR-024).
   try {
-    return buildProductionRuleContext(sessionId, targetPath, wctx.trajectory, wctx.workspaceDir, undefined, targetEvidence);
+    return buildProductionRuleContext(sessionId, targetPath, wctx.trajectory, wctx.workspaceDir, undefined, targetEvidence, currentWriteTargets);
   } catch (err) {
     logger?.warn?.(`[PD_GATE] RuleContext v2: buildProductionRuleContext threw unexpectedly, using unavailable context: ${String(err)}`);
     return UNAVAILABLE_RULE_CONTEXT;

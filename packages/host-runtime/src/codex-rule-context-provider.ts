@@ -5,10 +5,12 @@ import {
   type RuleHistoryWindow,
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
+import type { SessionWriteTargets } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { ProductionRuleContextRequest, RuleContextProvider } from './production-rulehost-gate.js';
 import { extractFileHeaderPatchTargets } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from './behavior-history.js';
 import { readWorkspaceRuleContextRowsBefore } from './workspace-behavior-evidence.js';
+import { resolveWorkspaceSessionWriteTargets, unavailableSessionWriteTargets } from './session-write-targets.js';
 import { readLatestCodexDesignGateDeclaration, resolveCodexDesignGateFact } from './design-gate-facts.js';
 
 const HISTORY_LIMIT = 100;
@@ -39,17 +41,29 @@ function safeReadonlyCommand(params: Record<string, unknown> | null): boolean {
   return command !== null && APPROVED_READONLY_COMMANDS.has(command.trim());
 }
 
-function unavailable(reason: string, designGate?: RuleContextV2['facts']['designGate']): RuleContextV2 {
+function unavailable(
+  reason: string,
+  designGate?: RuleContextV2['facts']['designGate'],
+  sessionWriteTargets?: SessionWriteTargets,
+): RuleContextV2 {
+  const normalizedReason = reason.replace(/\s+/g, ' ').slice(0, MAX_REASON_LENGTH);
   const history: RuleHistoryWindow = {
     status: 'unavailable',
-    unavailableReason: reason.replace(/\s+/g, ' ').slice(0, MAX_REASON_LENGTH),
+    unavailableReason: normalizedReason,
     truncated: false,
     calls: [],
   };
   return {
     version: 2,
     history,
-    facts: { ...computeBehaviorFacts(history, null, null), ...(designGate !== undefined ? { designGate } : {}) },
+    facts: {
+      ...computeBehaviorFacts(history, null, null),
+      ...(designGate !== undefined ? { designGate } : {}),
+      // An early exit means session/project scope could not be located, so the
+      // session-wide bound is unavailable for the same structured reason. Only
+      // branches that DID locate scope pass a computed value.
+      sessionWriteTargets: sessionWriteTargets ?? unavailableSessionWriteTargets(normalizedReason),
+    },
   };
 }
 
@@ -130,6 +144,20 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
 
     const cutoff = options.cutoffAt;
     if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) return unavailable('history_cutoff_invalid', designGate);
+    // Session scope (session id, governance workspace, project cwd, cutoff, current
+    // tool_use_id) is proven by this point, so the session-wide lower bound is
+    // computed independently of the 100-row window: every later history verdict
+    // (scope incomplete, no prior history, failure) still carries it.
+    const sessionWriteTargets = resolveWorkspaceSessionWriteTargets({
+      workspaceDir,
+      projectDir,
+      hostKind: 'codex',
+      sessionId: request.sessionId,
+      cutoffAt: cutoff,
+      currentToolUseId: options.currentToolUseId,
+      request,
+      toolSemantics: options.toolSemantics,
+    });
     try {
       const historyRows = readWorkspaceRuleContextRowsBefore(
         workspaceDir,
@@ -141,8 +169,8 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
           limit: HISTORY_LIMIT,
         },
       );
-      if (historyRows.unscopedPriorRows) return unavailable('trajectory_project_scope_incomplete', designGate);
-      if (historyRows.rows.length === 0) return unavailable('no_prior_session_history', designGate);
+      if (historyRows.unscopedPriorRows) return unavailable('trajectory_project_scope_incomplete', designGate, sessionWriteTargets);
+      if (historyRows.rows.length === 0) return unavailable('no_prior_session_history', designGate, sessionWriteTargets);
       // Deliberately do not pass currentToolUseId here. Unlike WorkBuddy,
       // this reader does not yet prove strict same-host attribution for every
       // historical row, so Codex call identity conservatively remains
@@ -159,10 +187,10 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
       return {
         version: 2,
         history,
-        facts: { ...facts, designGate },
+        facts: { ...facts, designGate, sessionWriteTargets },
       } satisfies RuleContextV2;
     } catch (error: unknown) {
-      return unavailable(`trajectory_history_unavailable:${error instanceof Error ? error.message : String(error)}`, designGate);
+      return unavailable(`trajectory_history_unavailable:${error instanceof Error ? error.message : String(error)}`, designGate, sessionWriteTargets);
     }
   };
 }

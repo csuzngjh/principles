@@ -18,8 +18,11 @@
 import {
   UNAVAILABLE_RULE_CONTEXT,
   type RuleTargetEvidence,
+  type SessionWriteTargets,
 } from '@principles/core/runtime/internalization/rule-context-v2';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from '@principles/host-runtime/behavior-history';
+import { defaultExemptPrefixes } from '@principles/host-runtime/rule-policy-host-defaults';
+import { computeSessionWriteTargets, unavailableSessionWriteTargets } from '@principles/host-runtime/session-write-targets';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   RuleContextV2,
@@ -39,14 +42,56 @@ import type {
  */
 export interface RuleContextDataSource {
   getRuleHostContextRows(sessionId: string, limit: number): RuleHostContextResult;
+  /**
+   * Read-only, whole-session write rows with id < beforeId (no window limit).
+   * Optional so a source that cannot provide it degrades to an explicit
+   * session_write_rows_unsupported instead of breaking; TrajectoryDatabase has it.
+   */
+  getSessionWriteRowsBefore?(
+    sessionId: string,
+    beforeId: number,
+    isWriteTool: (toolName: string) => boolean,
+  ): readonly RuleHostContextRow[];
 }
 
 // ── internal constants ─────────────────────────────────────────────────────
 
 const DEFAULT_HISTORY_LIMIT = 20;
 
+/**
+ * Session ids the OpenClaw hook layer substitutes when the host gave none. They
+ * name no real session, so no per-session fact may be derived from them.
+ */
+const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'openclaw:session-unavailable']);
+
+/** OpenClaw stores a call at after_tool_call: at PreToolUse the current call is not stored, so no id bound is needed. */
+const NO_CURRENT_CALL_ID_BOUND = Number.MAX_SAFE_INTEGER;
+
 export function assembleHistoryFromRows(rows: readonly RuleHostContextRow[], truncated: boolean, projectDir: string): RuleHistoryWindow {
   return assembleBehaviorHistory(rows, truncated, { projectDir, toolSemantics: OPENCLAW_TOOL_SEMANTICS });
+}
+
+function computeOpenClawSessionWriteTargets(
+  sessionId: string,
+  source: RuleContextDataSource,
+  projectDir: string,
+  currentWriteTargets: readonly string[],
+): SessionWriteTargets {
+  if (PLACEHOLDER_SESSION_IDS.has(sessionId)) return unavailableSessionWriteTargets('session_id_unavailable');
+  const readRows = source.getSessionWriteRowsBefore?.bind(source);
+  if (readRows === undefined) return unavailableSessionWriteTargets('session_write_rows_unsupported');
+  return computeSessionWriteTargets({
+    readSessionWriteRows: (sid, beforeKey, isWriteTool) => {
+      if (typeof beforeKey !== 'number') throw new Error('history_cutoff_invalid');
+      return readRows(sid, beforeKey, isWriteTool);
+    },
+    sessionId,
+    beforeKey: NO_CURRENT_CALL_ID_BOUND,
+    currentTargets: currentWriteTargets,
+    exemptPrefixes: defaultExemptPrefixes('openclaw'),
+    toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+    projectRoot: projectDir,
+  });
 }
 
 // ── buildProductionRuleContext ─────────────────────────────────────────────
@@ -67,11 +112,16 @@ export function buildProductionRuleContext(
   projectDir: string,
   limit: number = DEFAULT_HISTORY_LIMIT,
   targetEvidence?: RuleTargetEvidence,
+  currentWriteTargets: readonly string[] = [],
 ): RuleContextV2 {
   // Guard: no session → no context
   if (!sessionId || typeof sessionId !== 'string' || sessionId.length === 0) {
     return UNAVAILABLE_RULE_CONTEXT;
   }
+
+  // Computed independently of the history window and BEFORE it, so the fail-soft
+  // unavailable context below carries it too (it never throws).
+  const sessionWriteTargets = computeOpenClawSessionWriteTargets(sessionId, source, projectDir, currentWriteTargets);
 
   try {
     const result = source.getRuleHostContextRows(sessionId, limit);
@@ -87,11 +137,11 @@ export function buildProductionRuleContext(
     return {
       version: 2,
       history,
-      facts,
+      facts: { ...facts, sessionWriteTargets },
     };
   } catch {
     // ERR-024: fail-soft — never let a DB error propagate to the rule host
-    return unavailableContext('query or assembly failed');
+    return unavailableContext('query or assembly failed', sessionWriteTargets);
   }
 }
 
@@ -106,7 +156,7 @@ function unavailable(reason: string): RuleHistoryWindow {
   };
 }
 
-function unavailableContext(reason: string): RuleContextV2 {
+function unavailableContext(reason: string, sessionWriteTargets: SessionWriteTargets): RuleContextV2 {
   return {
     version: 2,
     history: unavailable(reason),
@@ -116,6 +166,7 @@ function unavailableContext(reason: string): RuleContextV2 {
       writeCount: null,
       uniqueWritePathCount: null,
       sameActionBlockCount: null,
+      sessionWriteTargets,
     },
   };
 }
