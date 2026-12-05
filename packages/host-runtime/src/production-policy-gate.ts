@@ -379,6 +379,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
   const evaluate = (args: PolicyEvaluationArgs): PolicyRun => {
     const warnings: { reason: string; nextAction: string }[] = [];
     const needed = new Set(args.candidates.flatMap((candidate) => [...referencedFactIds(candidate.policy)]));
+    const firstLive = args.candidates.find((candidate) => candidate.mode === 'live');
     const modeState = loadModeStateFact({
       governanceDb: args.governanceDb,
       projectRoot: args.projectRoot,
@@ -387,7 +388,8 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       pdBin: resolvePdBinary().bin,
       locale,
       ruleIds: args.candidates.map((candidate) => candidate.ruleId),
-      ...(args.candidates[0] !== undefined ? { labelHint: args.candidates[0].policy.obligation.label } : {}),
+      // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.
+      ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),
       platform,
     });
     const targetPaths = args.canonicalKind === 'write'
