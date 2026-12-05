@@ -22,6 +22,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-facts';
 import type {
   CanonicalKind,
+  ModeStateFact,
   RuleHistoryWindow,
   SessionWriteTargets,
 } from '@principles/core/runtime/internalization/rule-context-v2';
@@ -67,21 +68,14 @@ export interface CurrentActionFacts {
   isSensitivePath?: boolean;
 }
 
-/**
- * Minimal mode-state input. Task 14.1 replaces this with `ModeStateFact`.
- * `latestSituationClass` is null when no declaration is registered.
- */
-export interface ModeStateInput {
-  latestSituationClass: string | null;
-}
-
 export interface FactQuery {
   needed: ReadonlySet<FactId>;
   current: CurrentActionFacts;
   sessionWriteTargets: SessionWriteTargets;
   readActivity: ReadSessionActivityRows;
   history: RuleHistoryWindow | undefined;
-  modeState: ModeStateInput | undefined;
+  /** undefined = the host did not provide mode state. */
+  modeState: ModeStateFact | undefined;
   designGate: DesignGateFact | undefined;
   toolSemantics: ToolSemanticRegistry;
   sessionId: string;
@@ -339,6 +333,8 @@ export function assembleFacts(q: FactQuery): AssembledFacts {
 
   if (wants('mode.latestSituationClass')) {
     if (q.modeState === undefined) out['mode.latestSituationClass'] = unknownFact('host_did_not_provide');
+    else if (q.modeState.status === 'unavailable') out['mode.latestSituationClass'] = unknownFact('mode_state_unavailable');
+    else if (q.modeState.status === 'absent') out['mode.latestSituationClass'] = unknownFact('no_declaration');
     else out['mode.latestSituationClass'] = q.modeState.latestSituationClass ?? unknownFact('no_declaration');
   }
   if (wants('designGate.resolution')) {

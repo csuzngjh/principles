@@ -984,7 +984,8 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/host-runtime/src/session-write-targets.ts"
+        "packages/host-runtime/src/session-write-targets.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "session-write-targets turns absolute and project-relative history targets into the project-relative key the policy compares; it must be the same function the compiler uses, not a host reimplementation (SPEC-PD-RULE-POLICY-001 Requirement 7.10). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "Reimplementing key normalization in host-runtime was rejected: two normalizers would disagree on case folding and separators on win32."
@@ -1140,7 +1141,8 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "The Mode_Store is the single writer of declarations and waivers (append-only, revision allocation, sanitization, digest); pd mode declare, waive and show must go through it rather than touch the table. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "Writing mode_declarations rows from pd-cli SQL was rejected as a second writer of the same table."
@@ -1164,10 +1166,36 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "The command must refuse empty, padded and placeholder session ids (`unknown`, `openclaw:session-unavailable`) with the exact rule the store enforces, before it opens any database (Requirement 5.5). SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "A pd-cli copy of the placeholder list was rejected: it would drift from the store's rule."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "ModeStateFact",
+      "kind": "type",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts",
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "host-runtime builds the session's mode state (declared acts, waivers, live reminders, recovery hints) and must hand core's validateRuleContextV2 and the policy evaluator exactly this closed shape; a local mirror would drift from the validator (SPEC-PD-RULE-POLICY-001 Requirement 8, design.md §8). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Declaring a structural copy in host-runtime was rejected (two definitions of one wire contract); widening the wide runtime barrel was rejected in favor of the existing narrow rule-context-v2 subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "SqliteDecisionLedgerStore",
+      "kind": "value",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts"
+      ],
+      "whyNotInternal": "The Decision_Ledger is the single owner of live reminder history; the gate-side mode-state loader must read a session's reminders through its listRemindersForSession (read validation included) rather than query policy_decisions itself (SPEC-PD-RULE-POLICY-001 Requirement 8.1). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Reading policy_decisions with SQL in host-runtime was rejected as a second reader with its own row validation; exposing a new subpath for one class was rejected in favour of the existing rule-policy-modes subpath that already carries the Mode_Store."
     }
   ],
   "removals": [
