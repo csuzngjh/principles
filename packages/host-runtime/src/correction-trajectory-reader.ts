@@ -1,3 +1,10 @@
+import fs from 'node:fs';
+import Database from 'better-sqlite3';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  createConsentLedgerSourceMaterialAuthorization,
+  type SourceMaterialAuthorizationPort,
+} from './source-material-authorization.js';
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
 
 export interface CorrectionTrajectoryReader {
@@ -8,6 +15,8 @@ export interface CorrectionTrajectoryReader {
     correctionCue: string | null;
     createdAt: string;
   }[];
+  /** Optional live authorization gate; the cycle also checks it on both sides of dispatch. */
+  isSourceAuthorized?(): boolean;
   /** Omit for a connection owned by the calling host. */
   close?(): void;
 }
@@ -43,5 +52,85 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
       });
     },
     close: () => { db.close(); },
+  };
+}
+
+export interface GovernanceCorrectionTrajectoryInput {
+  workspaceDir: string;
+  hostKind: 'codex' | 'workbuddy';
+  sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+}
+
+const ELIGIBLE_GOVERNANCE_TURNS = `
+  host_kind = ?
+  AND kind = 'user_turn'
+  AND completeness = 'complete'
+  AND retention_class IN ('operational', 'promoted')
+  AND visible_text IS NOT NULL AND TRIM(visible_text) <> ''
+`;
+
+const MAX_GOVERNANCE_SESSIONS = 20;
+const MAX_GOVERNANCE_TURNS_PER_SESSION = 40;
+const MAX_GOVERNANCE_EXCERPT_CHARS = 401;
+const READER_BUSY_TIMEOUT_MS = 250;
+
+/** Exact-host, exact-rollout reads. Every call checks current consent BEFORE
+ * opening SQLite; no fallback to the plugin tables or a parent rollout. */
+export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTrajectoryInput): CorrectionTrajectoryReader {
+  const { workspaceDir, hostKind } = input;
+  const auth = input.sourceMaterialAuthorization ?? createConsentLedgerSourceMaterialAuthorization(workspaceDir);
+  const isSourceAuthorized = () => auth.isHostSourceMaterialAuthorized(hostKind).authorized;
+
+  function readRows<T>(query: (db: Database.Database) => readonly T[]): readonly T[] {
+    if (!isSourceAuthorized()) return [];
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    if (!fs.existsSync(dbPath)) return [];
+    let db: Database.Database | undefined;
+    try {
+      db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: READER_BUSY_TIMEOUT_MS });
+      // A separate process could have withdrawn consent during open/lock wait.
+      return isSourceAuthorized() ? query(db) : [];
+    } catch (error) {
+      if ((!db && !fs.existsSync(dbPath))
+        || (error instanceof Error && /no such table: (?:main\.)?governance_observations\b/.test(error.message))) {
+        return [];
+      }
+      throw error;
+    } finally {
+      db?.close();
+    }
+  }
+
+  return {
+    isSourceAuthorized,
+    listRecentSessions({ limit }) {
+      if (!Number.isFinite(limit) || limit < 1) return [];
+      return readRows((db) => db.prepare(`
+        SELECT rollout_identity, MAX(observed_at) AS updated_at
+        FROM governance_observations WHERE ${ELIGIBLE_GOVERNANCE_TURNS}
+        GROUP BY rollout_identity ORDER BY updated_at DESC, rollout_identity ASC LIMIT ?
+      `).all(hostKind, Math.min(Math.trunc(limit), MAX_GOVERNANCE_SESSIONS)).flatMap((value) => {
+        const row = value as Record<string, unknown>;
+        return typeof row.rollout_identity === 'string' && typeof row.updated_at === 'string'
+          ? [{ sessionId: row.rollout_identity, updatedAt: row.updated_at }]
+          : [];
+      }));
+    },
+    listUserTurnsForSession(sessionId) {
+      return readRows((db) => db.prepare(`
+        SELECT excerpt, observed_at FROM (
+          SELECT substr(visible_text, 1, ?) AS excerpt, observed_at, source_order, id
+          FROM governance_observations WHERE ${ELIGIBLE_GOVERNANCE_TURNS} AND rollout_identity = ?
+          ORDER BY source_order DESC, id DESC LIMIT ?
+        ) ORDER BY source_order ASC, id ASC
+      `).all(MAX_GOVERNANCE_EXCERPT_CHARS, hostKind, sessionId, MAX_GOVERNANCE_TURNS_PER_SESSION).flatMap((value) => {
+        const row = value as Record<string, unknown>;
+        // Ingestion does not attest a plugin-style correction hit. Never
+        // give the model a fabricated hit, cue or FP evidence to learn from.
+        return typeof row.excerpt === 'string' && typeof row.observed_at === 'string'
+          ? [{ rawExcerpt: row.excerpt, createdAt: row.observed_at, correctionDetected: false, correctionCue: null }]
+          : [];
+      }));
+    },
   };
 }

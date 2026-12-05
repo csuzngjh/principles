@@ -48,6 +48,9 @@ import {
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
+  runCorrectionObserverOptimizationCycle,
+  openGovernanceCorrectionTrajectory,
+  updateSignalHealth,
   runIdleTurnAuditCycle,
   createIdleTurnAuditorForWorkspace,
   createSignalClassifierForWorkspace,
@@ -108,7 +111,7 @@ export interface CodexWorkerCycleStepReport {
    */
   readonly targetEvidenceReconcile?: TargetEvidenceReconcileReport;
   /**
-   * Phase B Stage-2 review step. Always the LAST step so it can never starve
+   * Phase B Stage-2 review step. Runs after downstream so it can never starve
    * the Diagnostician (bounded to ≤2 candidates / ≤60s aggregate).
    */
   readonly stage2?: Stage2CorrectionCycleReport;
@@ -139,6 +142,9 @@ export interface CodexWorkerCycleOptions {
    */
   readonly stage2Classifier?: SignalLlmClassifier | null;
   readonly stage2AggregateBudgetMs?: number;
+  /** Test seams for the bounded, consent-gated correction optimization tail. */
+  readonly correctionObserverMinIntervalMs?: number;
+  readonly correctionObserverTimeoutMs?: number;
   /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
@@ -367,6 +373,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     lastCycleDriver: codexWorkerCycleDriver(),
   });
 
+  const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   const consumerFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_auto_consumer', { info: (m) => logger.info(m), warn: (m) => logger.warn(m) });
 
   // PRI-638 P1-C: the Diagnostician capability gate is resolved from the same
@@ -452,7 +459,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
         targetEvidenceReconcile = await reconcileWaitingTargetEvidenceTasks({
           stateManager: handle.stateManager,
           readTargetTurnEvidence: (sessionId, turnId) => readCodexTargetTurnEvidence(path.resolve(workspaceDir), sessionId, turnId),
-          sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(path.resolve(workspaceDir)),
+          sourceMaterialAuthorization,
           hostKind: 'codex',
           nowIso: new Date().toISOString(),
         });
@@ -475,6 +482,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
             const hostDeps = resolveWorkspacePipelineHostDeps({
               workspaceDir,
               effectiveConfig: config.effective,
+              sourceMaterialAuthorization,
               telemetryPersistenceFailureHandler: (detail) => {
                 try {
                   emitEvent('CODEX_WORKER_CRITICAL_TELEMETRY_PERSIST_FAILED', detail);
@@ -588,6 +596,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
             const hostDeps = resolveWorkspacePipelineHostDeps({
               workspaceDir,
               effectiveConfig: config.effective,
+              sourceMaterialAuthorization,
               telemetryPersistenceFailureHandler: (detail) => {
                 try {
                   emitEvent('CODEX_WORKER_CRITICAL_TELEMETRY_PERSIST_FAILED', detail);
@@ -700,7 +709,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     // (OpenClaw) catalog would be worse than none (PRI-630 follow-up).
   });
 
-  // Step 8 (SPEC v0.3.1 §2) — bounded Stage-2 correction review, ALWAYS last:
+  // Step 8 (SPEC v0.3.1 §2) — bounded Stage-2 correction review, after downstream:
   // the Diagnostician has already run, so this step cannot starve it. ≤2
   // candidates, ≤60s aggregate, single 60s classification timeout.
   const stage2Resolution = options.stage2Classifier === undefined
@@ -767,6 +776,29 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     ...(degradedReason !== undefined ? { lastDegradedReason: degradedReason } : {}),
     ...invocationIdLivenessPatch(),
   });
+  // Optional optimization is outside the outcome/heartbeat calculation.
+  // An eligible one-shot worker awaits only its bounded tail, so a late model
+  // response cannot strand the main cycle or degrade liveness.
+  if (flags.correction_observer?.enabled === true) {
+    const stateDir = path.join(workspaceDir, '.state');
+    try {
+      await runCorrectionObserverOptimizationCycle({
+        workspaceDir,
+        stateDir,
+        logger,
+        openTrajectory: () => openGovernanceCorrectionTrajectory({
+          workspaceDir, hostKind: 'codex', sourceMaterialAuthorization,
+        }),
+        minIntervalMs: options.correctionObserverMinIntervalMs ?? 15 * 60_000,
+        timeoutMs: options.correctionObserverTimeoutMs ?? 10_000,
+        ...(options.now === undefined ? {} : { now: () => options.now ?? new Date() }),
+      });
+    } catch {
+      // Shared cycle owns ordinary failures; also isolate an unexpected
+      // exception (including a failed optional diagnostic logger).
+      updateSignalHealth(stateDir, (health) => { health.observerConsecutiveFailures += 1; });
+    }
+  }
   return {
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',

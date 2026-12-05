@@ -213,3 +213,56 @@ describe('shared correction observation cycle', () => {
     expect(readSignalHealth(ctx.stateDir)).toBeNull();
   });
 });
+
+describe('worker-only correction observer controls', () => {
+  it('checks cooldown before opening the trajectory and never refreshes the cooldown timestamp', async () => {
+    const ctx = workspace();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const openTrajectory = vi.fn(() => { throw new Error('cooldown must not open SQLite'); });
+    updateSignalHealth(ctx.stateDir, (s) => { s.observerLastSuccessAt = activityAt; });
+    const before = fs.readFileSync(path.join(ctx.stateDir, 'signal-health.json'));
+    await runCorrectionObserverOptimizationCycle({
+      ...ctx, openTrajectory, minIntervalMs: 15 * 60_000, now: () => new Date('2026-02-03T10:14:59.999Z'),
+    });
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(ctx.stateDir, 'signal-health.json'))).toEqual(before);
+  });
+
+  it('does not open the trajectory or spend a cooldown when the API key is not configured', async () => {
+    const ctx = workspace();
+    vi.stubEnv('PD_TEST_CORRECTION_CYCLE_KEY', '');
+    const openTrajectory = vi.fn(() => { throw new Error('unconfigured observer must not open SQLite'); });
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory, minIntervalMs: 10 });
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+
+  it('returns at the timeout and ignores the verdict even if the model subsequently resolves', async () => {
+    const ctx = workspace();
+    const learner = CorrectionCueLearner.get(ctx.stateDir);
+    let resolveModel: (result: CorrectionObserverOutputV1) => void = () => undefined;
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockImplementation(() => new Promise((resolve) => {
+      resolveModel = resolve;
+    }));
+    vi.useFakeTimers();
+    try {
+      const active = runCorrectionObserverOptimizationCycle({ ...ctx, timeoutMs: 7 });
+      await vi.advanceTimersByTimeAsync(7);
+      await active;
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
+      resolveModel({
+        updated: true, summary: 'late result',
+        updates: { 'late cue': { action: 'add', weight: 0.6, reasoning: 'too late' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(learner.find('late cue')).toBeUndefined();
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

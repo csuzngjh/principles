@@ -657,4 +657,8 @@ export {
   runCorrectionObserverOptimizationCycle,
   type CorrectionObserverCycleInput,
 } from './correction-observer-cycle.js';
-export type { CorrectionTrajectoryReader } from './correction-trajectory-reader.js';
+export {
+  openGovernanceCorrectionTrajectory,
+  type CorrectionTrajectoryReader,
+  type GovernanceCorrectionTrajectoryInput,
+} from './correction-trajectory-reader.js';
