@@ -335,11 +335,10 @@ describe('PRI-228: Plugin config resolution cutover', () => {
         workspaceDir: tmpDir,
         logger: noopLogger,
       });
-      const config = wctx.config;
+      const ledger = wctx.principleTreeLedger;
       wctx.invalidate();
-      const configAfter = wctx.config;
-      expect(config).toBeDefined();
-      expect(configAfter).toBeDefined();
+      expect(WorkspaceContext.fromHookContextExplicit({ workspaceDir: tmpDir })).toBe(wctx);
+      expect(wctx.principleTreeLedger).not.toBe(ledger);
     });
 
     it('dispose removes the instance from cache entirely', () => {

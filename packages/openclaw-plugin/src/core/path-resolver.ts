@@ -341,7 +341,6 @@ export class PathResolver {
             'PAIN_FLAG': workspacePath.join(state, '.pain_flag'),
             'WORKBOARD': workspacePath.join(state, 'WORKBOARD.json'),
             'SYSTEM_CAPABILITIES': workspacePath.join(state, 'SYSTEM_CAPABILITIES.json'),
-            'PAIN_SETTINGS': workspacePath.join(state, 'pain_settings.json'),
             'PAIN_CANDIDATES': workspacePath.join(state, 'pain_candidates.json'),
             'DICTIONARY': workspacePath.join(state, 'pain_dictionary.json'),
             'STATE_DIR': state,

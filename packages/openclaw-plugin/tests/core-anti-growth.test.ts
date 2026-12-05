@@ -33,7 +33,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // Thin adapter candidates
     // principle-tree-ledger-adapter.ts removed — orphan duplicate of the canonical
     // @principles/core/runtime adapter (PRI-459 consolidation completed).
-    'config-service.ts',
     // Do Not Move
     'event-log.ts',
     'path-resolver.ts',
@@ -66,7 +65,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // MVP core-loop closure (P0-B): live correction-cue store projection — reads
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
-    'config.ts',
     'system-logger.ts',
     // detection-funnel.ts removed (Pain Phase 0) with detection-service.ts.
     // Anonymous Product Telemetry v1 (PRI-595~603, ADR-0021): one-time-init

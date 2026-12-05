@@ -146,15 +146,6 @@ describe('WorkspaceContext', () => {
         expect(wctx.stateDir).toBe(path.join(workspaceDir, '.state'));
     });
 
-    it('should lazy load ConfigService', () => {
-        const mockCtx = { workspaceDir };
-        const wctx = WorkspaceContext.fromHookContext(mockCtx);
-        
-        const config = wctx.config;
-        expect(config).toBeDefined();
-        expect(wctx.config).toBe(config); // Should be cached
-    });
-
     it('should lazy load EventLog', () => {
         const mockCtx = { workspaceDir };
         const wctx = WorkspaceContext.fromHookContext(mockCtx);
@@ -164,28 +155,12 @@ describe('WorkspaceContext', () => {
         expect(wctx.eventLog).toBe(eventLog); // Should be cached
     });
 
-    it('should pass trajectory settings from config into the registry', async () => {
+    it('uses trajectory defaults without bootstrapping from a hook', async () => {
         const { TrajectoryRegistry } = await import('../../src/core/trajectory.js');
-        const mockCtx = { workspaceDir };
-        const wctx = WorkspaceContext.fromHookContext(mockCtx);
+        const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
 
-        (wctx as any)._config = {
-            get: vi.fn((key: string) => {
-                if (key === 'trajectory.blob_inline_threshold_bytes') return 2048;
-                if (key === 'trajectory.busy_timeout_ms') return 1500;
-                if (key === 'trajectory.orphan_blob_grace_days') return 2;
-                return undefined;
-            }),
-        };
-
-        const trajectory = wctx.trajectory;
-        expect(trajectory).toBeDefined();
-        expect(TrajectoryRegistry.get).toHaveBeenCalledWith(workspaceDir, {
-            blobInlineThresholdBytes: 2048,
-            busyTimeoutMs: 1500,
-            orphanBlobGraceDays: 2,
-            bootstrapIfMissing: false,
-        });
+        expect(wctx.trajectory).toBeDefined();
+        expect(TrajectoryRegistry.get).toHaveBeenCalledExactlyOnceWith(workspaceDir, { bootstrapIfMissing: false });
     });
 
     it('should cache a workspace-scoped principle tree ledger accessor', () => {

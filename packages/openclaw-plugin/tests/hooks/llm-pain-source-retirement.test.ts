@@ -1,3 +1,4 @@
+import { trackLlmOutput } from '../../src/core/session-tracker.js';
 /**
  * Pain Phase 0 — retired llm_output pain sources (behavioral regression).
  *
@@ -32,15 +33,6 @@ vi.mock('../../src/core/workspace-context.js', () => ({
     fromHookContext: vi.fn(() => ({
       workspaceDir: '/mock/workspace',
       stateDir: '/mock/workspace/.state',
-      config: {
-        get: (key: string) => {
-          const values: Record<string, number> = {
-            'thresholds.pain_trigger': 30,
-            'severity_thresholds.high': 70,
-          };
-          return values[key];
-        },
-      },
       eventLog: {
         recordPainSignal: mockRecordPainSignal,
         getLastEmpathyEventId: vi.fn(() => 4242),
@@ -141,6 +133,14 @@ describe('Pain Phase 0: Semantic Confusion text no longer creates Pain', () => {
     expect(mockRecordPainSignal).not.toHaveBeenCalled();
     expect(mockRecordPainEvent).not.toHaveBeenCalled();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+  });
+
+  it('passes workspace and session metadata without a config argument', () => {
+    const ctx = { ...makeCtx(), sessionKey: 'agent:main:cron:job' };
+    const event = { ...makeEvent('answer'), trigger: 'cron' };
+    handleLlmOutput(event, ctx);
+
+    expect(trackLlmOutput).toHaveBeenCalledExactlyOnceWith(ctx.sessionId, event.usage, ctx.workspaceDir, ctx.sessionKey, 'cron');
   });
 
   it('assistant turn + task outcome keep recording (trajectory decoupled)', () => {

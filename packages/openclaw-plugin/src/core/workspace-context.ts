@@ -2,8 +2,6 @@ import type { PD_FILES } from './paths.js';
 import { resolvePdPath } from './paths.js';
 import { PathResolver } from './path-resolver.js';
 import { validateWorkspaceDir } from './workspace-dir-validation.js';
-import { ConfigService } from './config-service.js';
-import type { PainConfig } from './config.js';
 import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
 import type { TrajectoryDatabase, TrajectoryDatabaseOptions } from './trajectory.js';
@@ -67,7 +65,6 @@ export class WorkspaceContext {
     public readonly workspaceDir: string;
     public readonly stateDir: string;
 
-    private _config?: PainConfig;
     private _eventLog?: EventLog;
     private _trajectory?: TrajectoryDatabase;
     private _principleTreeLedger?: PrincipleTreeLedgerAccessor;
@@ -75,16 +72,6 @@ export class WorkspaceContext {
     private constructor(workspaceDir: string, stateDir: string) {
         this.workspaceDir = workspaceDir;
         this.stateDir = stateDir;
-    }
-
-    /**
-     * Governance configuration for this workspace.
-     */
-    get config(): PainConfig {
-        if (!this._config) {
-            this._config = ConfigService.get(this.stateDir);
-        }
-        return this._config;
     }
 
     /**
@@ -131,16 +118,7 @@ export class WorkspaceContext {
     }
 
     private getTrajectoryOptions(): Omit<TrajectoryDatabaseOptions, 'workspaceDir'> {
-        const inlineThreshold = Number(this.config.get('trajectory.blob_inline_threshold_bytes'));
-        const busyTimeoutMs = Number(this.config.get('trajectory.busy_timeout_ms'));
-        const orphanBlobGraceDays = Number(this.config.get('trajectory.orphan_blob_grace_days'));
-
-        return {
-            blobInlineThresholdBytes: Number.isFinite(inlineThreshold) && inlineThreshold > 0 ? inlineThreshold : undefined,
-            busyTimeoutMs: Number.isFinite(busyTimeoutMs) && busyTimeoutMs >= 0 ? busyTimeoutMs : undefined,
-            orphanBlobGraceDays: Number.isFinite(orphanBlobGraceDays) && orphanBlobGraceDays >= 0 ? orphanBlobGraceDays : undefined,
-            bootstrapIfMissing: false,
-        };
+        return { bootstrapIfMissing: false };
     }
 
     /**
@@ -250,7 +228,6 @@ export class WorkspaceContext {
      * Resets internal caches for services and paths.
      */
     invalidate(): void {
-        this._config = undefined;
         this._eventLog = undefined;
         this._trajectory = undefined;
         this._principleTreeLedger = undefined;

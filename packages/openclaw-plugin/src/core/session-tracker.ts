@@ -4,7 +4,8 @@ import * as fs from 'fs';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { SystemLogger } from './system-logger.js';
 import { TWO_HOURS_MS } from '../config/defaults/runtime.js';
-import type { PainConfig } from './config.js';
+
+const DEFAULT_COGNITIVE_PARALYSIS_INPUT_THRESHOLD = 8000;
 
 export interface TokenUsage {
     input?: number;
@@ -216,7 +217,7 @@ export function trackToolRead(sessionId: string, filePath: string, workspaceDir?
 
  
      
-export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined, config?: PainConfig, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
+export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir, sessionKey, trigger);
     state.llmTurns += 1;
     touchActivity(state);
@@ -226,15 +227,13 @@ export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined,
         state.totalOutputTokens += usage.output || 0;
         state.cacheHits += usage.cacheRead || 0;
 
-        // Use thresholds from config or defaults
         const minTurns = 5; // Increased from 3 to 5 to prevent false positives on short tasks
         const outputThreshold = 30; // Decreased from 50. Only penalize truly stunted outputs.
-        const inputThreshold = config ? config.get('thresholds.cognitive_paralysis_input') : 8000; // Increased base to 8k
 
         // Very rough heuristic for empty/paralysis loops: high input context, tiny output, multiple turns
         if (state.llmTurns > minTurns) {
             const isTinyOutput = (usage.output || 0) < outputThreshold;
-            const isLargeInput = (usage.input || 0) > inputThreshold;
+            const isLargeInput = (usage.input || 0) > DEFAULT_COGNITIVE_PARALYSIS_INPUT_THRESHOLD;
             if (isTinyOutput && isLargeInput) {
                 state.stuckLoops += 1;
                 SystemLogger.log(state.workspaceDir, 'EFFICIENCY_ALARM', `Stuck loop detected (Turn ${state.llmTurns}). Input: ${usage.input}, Output: ${usage.output}. Consecutive: ${state.stuckLoops}`);
