@@ -21,6 +21,7 @@ import {
   type SessionWriteTargets,
 } from '@principles/core/runtime/internalization/rule-context-v2';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from '@principles/host-runtime/behavior-history';
+import type { ReadSessionActivityRows, SessionActivityRows } from '@principles/host-runtime/fact-assembler';
 import { defaultExemptPrefixes } from '@principles/host-runtime/rule-policy-host-defaults';
 import { computeSessionWriteTargets, unavailableSessionWriteTargets } from '@principles/host-runtime/session-write-targets';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
@@ -52,6 +53,31 @@ export interface RuleContextDataSource {
     beforeId: number,
     isWriteTool: (toolName: string) => boolean,
   ): readonly RuleHostContextRow[];
+  /**
+   * Read-only session activity rows with id < beforeId, newest first, at most
+   * `limit` (task 11.3). Optional for the same reason; TrajectoryDatabase has it.
+   */
+  getSessionActivityRowsBefore?(
+    sessionId: string,
+    beforeId: number,
+    limit: number,
+  ): SessionActivityRows;
+}
+
+/**
+ * Fact_Assembler reader over an OpenClaw data source. The id bound is the
+ * current call's upper bound (OpenClaw stores a call at after_tool_call, so
+ * `beforeKey` may be `NO_CURRENT_CALL_ID_BOUND`). A source without the optional
+ * method yields a reader that throws `session_activity_rows_unsupported`, which
+ * the assembler reports as unknown activity facts with that reason.
+ */
+export function createOpenClawSessionActivityRowReader(source: RuleContextDataSource): ReadSessionActivityRows {
+  const read = source.getSessionActivityRowsBefore?.bind(source);
+  return (sessionId, beforeKey, limit) => {
+    if (read === undefined) throw new Error('session_activity_rows_unsupported');
+    if (typeof beforeKey !== 'number') throw new Error('history_cutoff_invalid');
+    return read(sessionId, beforeKey, limit);
+  };
 }
 
 // ── internal constants ─────────────────────────────────────────────────────

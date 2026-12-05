@@ -1002,6 +1002,78 @@
       "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix and IS_WITHIN_PREFIX_SOURCE stay core-internal because they have no production consumer yet."
     },
     {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "./runtime/internalization/rule-policy-facts",
+      "kind": "subpath",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 阶段 3（Requirement 7.3-7.6）：host-runtime 的 Fact_Assembler 必须返回 core 表达式求值器接受的 FactAssignment / HistoryRow，并用 core 的命令分类器重算历史行的命令类别；host-runtime 是独立包，只能经公开子路径取得它们。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Adding the symbols to the wide ./runtime barrel was rejected (it already carries thousands of symbols); a structural copy of the fact value types in host-runtime was rejected as a second definition of the evaluator's input contract. FACT_CATALOG, the evaluator and the checker stay core-internal; the entry exports one value and four types."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "classifyCommand",
+      "kind": "value",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler classifies the command of every session-activity and history row with the SAME pure function the gate uses for `action.commandClasses` (Requirement 7.2, 7.5), so `session.previousHighImpactAt` and the history window cannot disagree with the live action about what counts as `vcs_rewrite`. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Reimplementing git/gh segment recognition in host-runtime was rejected: it would duplicate the shell-structure parser and drift on quoting and global options."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "CommandClass",
+      "kind": "type",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "`HistoryRow.commandClasses` and `action.commandClasses` are lists of this closed union; the assembler must emit exactly its members (Requirement 7.2). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "FactId",
+      "kind": "type",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler takes the set of fact ids the active rules reference and keys its output by them; the closed id union is the catalog identity (Requirement 7.3). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "FactValue",
+      "kind": "type",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler emits unknown values with a reason (Requirement 7.6); the union is the evaluator's input type. SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "HistoryRow",
+      "kind": "type",
+      "addedIn": "PRI-0",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The `history` fact is a list of these rows, newest first; the evaluator's countHistory filters read exactly these fields (Requirement 9). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "./runtime/internalization/rule-policy-modes",
       "kind": "subpath",

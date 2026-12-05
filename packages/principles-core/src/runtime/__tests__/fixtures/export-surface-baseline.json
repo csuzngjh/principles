@@ -20,6 +20,7 @@
     "./runtime/internalization/evidence-readiness",
     "./runtime/internalization/rule-context-v2",
     "./runtime/internalization/rule-host-input-builder",
+    "./runtime/internalization/rule-policy-facts",
     "./runtime/internalization/rule-policy-modes",
     "./runtime/internalization/rule-policy-paths",
     "./runtime/internalization/tool-semantic-registry",
@@ -2695,6 +2696,18 @@
         "isRuleHostEvaluableKind",
         "isSensitiveSystemPath",
         "normalizePathPure"
+      ]
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "source": "src/runtime/internalization/rule-policy/rule-policy-facts-entry.ts",
+      "count": 5,
+      "symbols": [
+        "CommandClass",
+        "FactId",
+        "FactValue",
+        "HistoryRow",
+        "classifyCommand"
       ]
     },
     {

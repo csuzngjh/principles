@@ -31,6 +31,10 @@
       "types": "./dist/rule-policy-paths-fs.d.ts",
       "default": "./dist/rule-policy-paths-fs.js"
     },
+    "./fact-assembler": {
+      "types": "./dist/fact-assembler.d.ts",
+      "default": "./dist/fact-assembler.js"
+    },
     "./session-write-targets": {
       "types": "./dist/session-write-targets.d.ts",
       "default": "./dist/session-write-targets.js"
