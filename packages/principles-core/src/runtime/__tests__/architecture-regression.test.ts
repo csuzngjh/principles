@@ -2006,3 +2006,101 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2B: production construction-point whi
   });
 
 });
+
+// ── SPEC-PD-RULE-POLICY-001 Requirement 22.1: no imports of the legacy code-execution path ──
+describe('RulePolicyV2 legacy import constraint (Requirement 22.1)', () => {
+  /** Module basenames of the Legacy_Code_Path; RulePolicyV2 files must never import them. */
+  const LEGACY_MODULES: readonly string[] = [
+    'rule-implementation-runtime',
+    'refiner-rulehost-gate',
+    'refiner-sandbox-wrapper',
+    'rule-code-validator',
+    'evidence-semantics-scanner',
+    'rulecode-verification-obligations',
+    'template-generator',
+    'rule-host-adapter',
+    'artificer-code-bearing',
+    'artificer-l2-tool-contract',
+  ];
+  const packagesDir = pathSync.resolve(__dirname, '..', '..', '..', '..');
+
+  /** Every module specifier a source file loads: static, type-only, re-export, dynamic and require. */
+  function moduleSpecifiers(src: string): string[] {
+    const patterns = [
+      /\bfrom\s+['"]([^'"]+)['"]/g,
+      /\bimport\s+['"]([^'"]+)['"]/g,
+      /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+      /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    ];
+    return patterns.flatMap((pattern) => [...src.matchAll(pattern)].map((match) => match[1] ?? ''));
+  }
+
+  function legacyModulesImportedBy(src: string): string[] {
+    const imported = moduleSpecifiers(src).map((specifier) => {
+      const base = specifier.split('/').pop() ?? '';
+      return base.replace(/\.(?:[cm]?[jt]s)$/, '');
+    });
+    return LEGACY_MODULES.filter((legacy) => imported.includes(legacy));
+  }
+
+  function listTs(dir: string, accept: (name: string) => boolean): string[] {
+    if (!fsSync.existsSync(dir)) return [];
+    return fsSync.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = pathSync.join(dir, entry.name);
+      if (entry.isDirectory()) return entry.name === 'node_modules' || entry.name === 'dist' ? [] : listTs(full, accept);
+      return entry.name.endsWith('.ts') && accept(entry.name) ? [full] : [];
+    });
+  }
+
+  function rulePolicyFiles(): string[] {
+    const core = pathSync.join(packagesDir, 'principles-core', 'src', 'runtime');
+    const hostRuntimeNames = /^(?:production-policy-gate|rule-policy-.*|fact-assembler|mode-state-facts|session-write-targets)(?:\..*)?\.ts$/;
+    return [
+      ...listTs(pathSync.join(core, 'internalization', 'rule-policy'), () => true),
+      ...listTs(pathSync.join(core, 'store', 'rule-policy'), () => true),
+      ...listTs(pathSync.join(packagesDir, 'host-runtime', 'src'), (name) => hostRuntimeNames.test(name)),
+      ...listTs(pathSync.join(packagesDir, 'pd-cli', 'src', 'commands'), (name) => /^mode[^/]*\.ts$/.test(name)),
+      ...listTs(pathSync.join(packagesDir, 'pd-console', 'src'), (name) => /^(?:mode|rule-?policy)/i.test(name)),
+    ];
+  }
+
+  it('recognises every import form of a legacy module and ignores unrelated ones', () => {
+    const src = [
+      "import { a } from './rule-implementation-runtime.js';",
+      "import type { B } from '../x/refiner-rulehost-gate';",
+      "export * from './rule-host-adapter.js';",
+      "const c = await import('./template-generator.js');",
+      "const d = require('./artificer-l2-tool-contract');",
+      "import './rule-code-validator.js';",
+      "import { ok } from './rule-policy-active.js';",
+    ].join('\n');
+    expect(legacyModulesImportedBy(src).sort()).toEqual([
+      'artificer-l2-tool-contract',
+      'refiner-rulehost-gate',
+      'rule-code-validator',
+      'rule-host-adapter',
+      'rule-implementation-runtime',
+      'template-generator',
+    ]);
+  });
+
+  it('scans the RulePolicyV2 files in core, host-runtime and pd-cli', () => {
+    const scanned = rulePolicyFiles().map((file) => pathSync.relative(packagesDir, file).replace(/\\/g, '/'));
+    expect(scanned.some((file) => file.startsWith('principles-core/src/runtime/internalization/rule-policy/'))).toBe(true);
+    expect(scanned.some((file) => file.startsWith('principles-core/src/runtime/store/rule-policy/'))).toBe(true);
+    expect(scanned).toEqual(expect.arrayContaining([
+      'host-runtime/src/production-policy-gate.ts',
+      'host-runtime/src/rule-policy-active.ts',
+      'host-runtime/src/fact-assembler.ts',
+      'host-runtime/src/mode-state-facts.ts',
+      'host-runtime/src/session-write-targets.ts',
+      'pd-cli/src/commands/mode.ts',
+    ]));
+  });
+
+  it('no RulePolicyV2 file imports a Legacy_Code_Path module', () => {
+    const violations = rulePolicyFiles().flatMap((file) => legacyModulesImportedBy(fsSync.readFileSync(file, 'utf-8'))
+      .map((legacy) => `${pathSync.relative(packagesDir, file).replace(/\\/g, '/')} imports ${legacy}`));
+    expect(violations).toEqual([]);
+  });
+});

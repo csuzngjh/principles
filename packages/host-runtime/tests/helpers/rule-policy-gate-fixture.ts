@@ -37,6 +37,10 @@ export interface PolicySeed {
   triggerKind?: 'write' | 'execute';
   factCatalogVersion?: number;
   customChecks?: readonly { id: string; act: string; question: string }[];
+  /** Rewrites the artifact content BEFORE the Owner's digest is taken, so the digest still verifies. */
+  rewriteContent?: (content: Record<string, unknown>) => Record<string, unknown>;
+  /** Skips the approving Owner decision: the policy has no digest binding at all. */
+  omitApproval?: boolean;
 }
 
 export interface Workspace {
@@ -151,9 +155,10 @@ export async function seedPolicy(connection: SqliteConnection, seed: PolicySeed)
     factCatalogVersion: seed.factCatalogVersion ?? 1,
     actRegistryVersion: 1,
   };
-  const row = artifactRow(artifactId, seed.ruleId, JSON.stringify(content));
+  const row = artifactRow(artifactId, seed.ruleId, JSON.stringify(seed.rewriteContent === undefined ? content : seed.rewriteContent(content)));
   insertArtifact(connection, row);
   await activate(connection, { activationId, artifactId, ruleId: seed.ruleId, action: seed.action });
+  if (seed.omitApproval === true) return { artifactId, activationId };
   insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: seed.enforcement });
   return { artifactId, activationId };
 }
@@ -212,4 +217,34 @@ export function waiveRule(workspace: Workspace, ruleId: string): void {
     waiver: { ruleId, reason: 'This rule does not apply because only documents change here.' },
     now: new Date(),
   });
+}
+
+function stringColumn(row: object, column: string): string {
+  const value: unknown = Reflect.get(row, column);
+  if (typeof value !== 'string') throw new Error(`artifact column ${column} is not a string`);
+  return value;
+}
+function readArtifactRow(connection: SqliteConnection, ruleId: string): PiArtifactRow {
+  const row: unknown = connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(`art-${ruleId}`);
+  if (typeof row !== 'object' || row === null) throw new Error(`no artifact for ${ruleId}`);
+  return {
+    artifact_id: stringColumn(row, 'artifact_id'),
+    artifact_kind: stringColumn(row, 'artifact_kind'),
+    source_task_id: stringColumn(row, 'source_task_id'),
+    source_principle_id: stringColumn(row, 'source_principle_id'),
+    source_rule_id: stringColumn(row, 'source_rule_id'),
+    lineage_artifact_ids: stringColumn(row, 'lineage_artifact_ids'),
+    validation_status: stringColumn(row, 'validation_status'),
+    content_json: stringColumn(row, 'content_json'),
+    created_at: stringColumn(row, 'created_at'),
+    updated_at: stringColumn(row, 'updated_at'),
+  };
+}
+/** Changes one byte of the stored artifact without re-approving it: a post-approval tamper. */
+export function tamperArtifactByte(connection: SqliteConnection, ruleId: string, edit: { position: number; replacement: string }): void {
+  const { position, replacement } = edit;
+  const content = readArtifactRow(connection, ruleId).content_json;
+  const index = position % content.length;
+  const next = replacement === content[index] ? String.fromCharCode(replacement.charCodeAt(0) + 1) : replacement;
+  connection.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(`${content.slice(0, index)}${next}${content.slice(index + 1)}`, `art-${ruleId}`);
 }
