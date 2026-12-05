@@ -57,7 +57,12 @@ export const SIZE_BUDGETS = {
     // measured 80,777 and development 740,816 (Windows local, inline
     // sourcemaps; CI Linux development measured 737,036). The +10% max follows
     // the governance-audit precedent.
-    production: { baseline: 80777, max: 88855 },
+    // Rebaselined 2026-12-05 (rule-policy 11.5): `buildRuleHostAction` now classifies
+    // execute commands (command-class / shell-structure parser) and derives policy path
+    // keys, and this satellite bundles that builder. Production measured 91,116 (the
+    // builder change alone is +6,407 over 84,709); development measured 810,394, still
+    // under its 814,898 max.
+    production: { baseline: 91116, max: 100228 },
     // Rebaselined 2026-11-02: Windows PowerShell read-only query cmdlets
     // (Get-Content / Get-ChildItem / Select-String / …) are classified by the
     // shared bash-risk classifier this satellite bundles. Production measured

@@ -401,10 +401,14 @@ export function createSyntheticRuleHostInput(
   // same builder call production makes, so hint derivation + canonicalKind
   // echo are identical on both paths.
   const canonicalKind = options.toolSemantics?.resolve(snapshot.toolName);
+  const writePayloadFormat = options.toolSemantics?.resolveWritePayloadFormat(snapshot.toolName);
   const builtAction =
     options.projectDir && overrides.normalizedPath === undefined
       ? buildRuleHostAction(snapshot.toolName, snapshot.params, options.projectDir,
-        canonicalKind !== undefined ? { canonicalKind } : {})
+        {
+          ...(canonicalKind !== undefined ? { canonicalKind } : {}),
+          ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
+        })
       : {
           toolName: snapshot.toolName,
           normalizedPath: overrides.normalizedPath ?? null,

@@ -354,7 +354,13 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       return { decision: 'allow', source: event.source, metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
     }
     const { isBashTool: isBash, isWriteTool: isWrite } = deriveToolHintsFromCanonicalKind(canonicalKind);
-    const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, { isBashTool: isBash, isWriteTool: isWrite, canonicalKind });
+    const writePayloadFormat = toolSemantics.resolveWritePayloadFormat(input.toolName);
+    const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, {
+      isBashTool: isBash,
+      isWriteTool: isWrite,
+      canonicalKind,
+      ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
+    });
     // F3': normalizePathPure returns '' when no path could be extracted, so the
     // old `=== null` guard never fired. Both null and '' mean "no action
     // target": a pathless tool is not evaluated rather than treating an empty

@@ -410,6 +410,9 @@ export function deriveAction(invocation: any, registry: ToolSemanticRegistry): R
   const projectDir = typeof invocation.projectDir === 'string' ? invocation.projectDir : '/repo';
   return buildRuleHostAction(invocation.toolName, invocation.params, projectDir, {
     canonicalKind: registry.resolve(invocation.toolName),
+    ...(registry.resolveWritePayloadFormat(invocation.toolName) !== undefined
+      ? { writePayloadFormat: registry.resolveWritePayloadFormat(invocation.toolName) }
+      : {}),
   });
 }
 
