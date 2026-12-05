@@ -63,6 +63,7 @@ export interface SignalClassifierLog {
 export interface CreateSignalClassifierOptions {
   readonly log?: SignalClassifierLog;
   readonly timeoutMs?: number;
+  readonly defaultTimeoutMs?: number;
 }
 
 /**
@@ -227,7 +228,7 @@ export function createSignalClassifierForWorkspace(
     provider: profile.provider,
     model: profile.model,
     apiKeyEnv: profile.apiKeyEnv,
-    timeoutMs: options.timeoutMs ?? profile.timeoutMs ?? 60_000,
+    timeoutMs: options.timeoutMs ?? profile.timeoutMs ?? options.defaultTimeoutMs ?? 60_000,
     ...(profile.maxTokens !== undefined ? { maxTokens: profile.maxTokens } : {}),
     ...(profile.baseUrl !== undefined ? { baseUrl: profile.baseUrl } : {}),
   };

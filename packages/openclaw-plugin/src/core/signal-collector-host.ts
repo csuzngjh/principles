@@ -31,14 +31,14 @@ import { isConversationCaptureAuthorized } from './conversation-capture-auth.js'
 import {
   GOVERNANCE_STRONG_PAIN_SCORE,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
-  createSignalLlmClassifier,
+  SignalRateLimiter,
+  createSignalClassifierForWorkspace,
   deriveProductionCorrectionPainIdentity,
 } from '@principles/host-runtime';
 import { createHash } from 'node:crypto';
 import { emitPainDetectedEvent } from '../hooks/pain.js';
 import { SystemLogger } from './system-logger.js';
 import { createTraceId } from '../utils/trace-id.js';
-import { resolveObserverConfig } from './pd-config-loader.js';
 import { updateSignalHealth } from './signal-health.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from './workspace-context.js';
@@ -114,15 +114,6 @@ export function buildDefaultKeywordStore(): UnifiedKeywordStore {
 // ── STRONG 信号 rate limit 门控 (spec §7.2) ──────────────────────────────────
 // 单个 session 每小时最多触发 N 次 STRONG → emitPainDetectedEvent (防泛滥,N 可配,默认 5)。
 // 纯内存计数,不引入新子系统。
-
-interface RateLimitBucket {
-  count: number;
-  windowStart: number;
-  /** Diagnostics only: the first refusal in this window is logged once. */
-  exhaustionLogged?: boolean;
-}
-
-const ONE_HOUR_MS = 60 * 60 * 1000;
 
 // ── 异步 LLM 候选队列 (来自 detectSync 入队) ─────────────────────────────────
 
@@ -235,8 +226,7 @@ export class SignalCollectorHost {
   private readonly cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
   private readonly isAutoPainAuthorized: () => boolean;
 
-  /** rate limit 状态:sessionId → STRONG 计数桶 */
-  private readonly rateLimit = new Map<string, RateLimitBucket>();
+  private readonly rateLimiter: SignalRateLimiter;
 
   /**
    * Same-run retry cache. A failed user_turn persistence may be retried, but
@@ -244,16 +234,6 @@ export class SignalCollectorHost {
    * are one-shot for that host run.
    */
   private readonly processedRuns = new Map<string, ProcessedSignalRun>();
-
-  /** Zero-hit discovery budget for this workspace's host process. */
-  private discoveryBucket: RateLimitBucket = { count: 0, windowStart: 0 };
-
-  /**
-   * Per-session discovery buckets. The global bucket alone lets one chatty
-   * session starve every other session's explicit corrections; the per-session
-   * dimension keeps ordinary conversation from exhausting the shared budget.
-   */
-  private readonly discoverySessionBuckets = new Map<string, RateLimitBucket>();
 
   constructor(wctx: WorkspaceContext, options: SignalCollectorHostOptions = {}) {
     this.wctx = wctx;
@@ -263,6 +243,23 @@ export class SignalCollectorHost {
     this.llmClassifier = options.llmClassifier ?? null;
     this.cueFeedbackRecorder = options.cueFeedbackRecorder;
     this.isAutoPainAuthorized = options.isAutoPainAuthorized ?? (() => false);
+    this.rateLimiter = new SignalRateLimiter({
+      strongRateLimitPerHour: this.config.strongRateLimitPerHour,
+      discoveryRateLimitPerHour: this.config.discoveryRateLimitPerHour ?? 0,
+      discoveryRateLimitPerSessionPerHour: this.config.discoveryRateLimitPerSessionPerHour ?? 0,
+      onDiscoveryExhausted: (event) => {
+        SystemLogger.log(
+          this.wctx.workspaceDir,
+          'SIGNAL_DISCOVERY_BUDGET_EXHAUSTED',
+          JSON.stringify({
+            scope: event.scope,
+            sessionDigest: event.sessionDigest,
+            limit: event.limit,
+            windowMs: event.windowMs,
+          }),
+        );
+      },
+    });
   }
 
   /**
@@ -409,8 +406,7 @@ export class SignalCollectorHost {
       // 分类器不可用时本来就不会发生 LLM 调用,不消耗配额(降级语义保持原样)。
       const willCallLlm = this.llmClassifier !== null && this.config.enableLlmStage;
       if (willCallLlm && output.matchedTerms.length === 0) {
-        const budget = this.takeDiscoveryBudget(sessionId);
-        if (!budget.allowed) {
+        if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
           this.countStage2DiscoverySkipped();
           return persistence;
         }
@@ -775,76 +771,6 @@ export class SignalCollectorHost {
     });
   }
 
-  /**
-   * 零命中发现调用的配额判定（纯内存,同步安全）。
-   * 全局每小时最多 discoveryRateLimitPerHour 次，且每个 session 最多
-   * discoveryRateLimitPerSessionPerHour 次；0/未设置 = 该维度不限制。
-   *
-   * 先判 session 再判全局：一个 session 达到自己的上限时不能继续消耗共享
-   * 预算，否则"某个会话聊得多"仍会间接饿死其它会话的明确纠正。
-   */
-  private takeDiscoveryBudget(sessionId: string): { allowed: boolean } {
-    const globalLimit = this.config.discoveryRateLimitPerHour ?? 0;
-    if (globalLimit <= 0) return { allowed: true };
-    const sessionLimit = this.config.discoveryRateLimitPerSessionPerHour ?? 0;
-    const now = Date.now();
-
-    if (now - this.discoveryBucket.windowStart >= ONE_HOUR_MS) {
-      this.discoveryBucket = { count: 0, windowStart: now };
-    }
-
-    if (sessionLimit > 0) {
-      const existing = this.discoverySessionBuckets.get(sessionId);
-      const bucket: RateLimitBucket = !existing || now - existing.windowStart >= ONE_HOUR_MS
-        ? { count: 0, windowStart: now }
-        : existing;
-      if (bucket.count >= sessionLimit) {
-        this.discoverySessionBuckets.set(sessionId, bucket);
-        this.reportDiscoveryExhaustion('session', sessionId, sessionLimit, bucket);
-        return { allowed: false };
-      }
-      bucket.count += 1;
-      this.discoverySessionBuckets.set(sessionId, bucket);
-      this.pruneDiscoverySessionBuckets(now);
-    }
-
-    if (this.discoveryBucket.count >= globalLimit) {
-      this.reportDiscoveryExhaustion('global', sessionId, globalLimit, this.discoveryBucket);
-      return { allowed: false };
-    }
-    this.discoveryBucket.count += 1;
-    return { allowed: true };
-  }
-
-  /**
-   * 预算耗尽的结构化诊断：每小时窗口内每个 scope 只记一次 SYSTEM log，
-   * 健康计数仍然逐次累加（stage2DiscoverySkipped）。既有"挡下了多少次"，
-   * 也有"为什么被挡、是哪个 scope、上限多少"。
-   */
-  private reportDiscoveryExhaustion(
-    scope: 'session' | 'global',
-    sessionId: string,
-    limit: number,
-    bucket: RateLimitBucket,
-  ): void {
-    if (bucket.exhaustionLogged) return;
-    bucket.exhaustionLogged = true;
-    const sessionDigest = createHash('sha256').update(sessionId, 'utf8').digest('hex').slice(0, 12);
-    SystemLogger.log(
-      this.wctx.workspaceDir,
-      'SIGNAL_DISCOVERY_BUDGET_EXHAUSTED',
-      JSON.stringify({ scope, sessionDigest, limit, windowMs: ONE_HOUR_MS }),
-    );
-  }
-
-  /** Expired session buckets carry no information; keep the map bounded. */
-  private pruneDiscoverySessionBuckets(now: number): void {
-    if (this.discoverySessionBuckets.size <= 64) return;
-    for (const [key, bucket] of this.discoverySessionBuckets) {
-      if (now - bucket.windowStart >= ONE_HOUR_MS) this.discoverySessionBuckets.delete(key);
-    }
-  }
-
   /** 被配额挡下的零命中发现计数（旁路，同 countStage2* 推迟到微任务）。 */
   private countStage2DiscoverySkipped(): void {
     const stateDir = this.wctx.stateDir;
@@ -1178,7 +1104,7 @@ export class SignalCollectorHost {
         'STRONG signal suppressed: features.automatic_pain_submission is not enabled for this workspace');
       return;
     }
-    if (!this.tryConsumeRateLimit(sessionId)) {
+    if (!this.rateLimiter.tryConsumeStrongSignal(sessionId)) {
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_STRONG_RATE_LIMITED',
         'STRONG signal suppressed by rate limit');  // 不记录 sessionId(隐私,CodeRabbit #2)
       return;
@@ -1237,25 +1163,6 @@ export class SignalCollectorHost {
         `emitPainDetectedEvent failed: ${String(e)}`);
     });
   }
-
-  /**
-   * STRONG rate limit 门控:成功消耗一个名额返回 true;超限返回 false。
-   * 窗口满一小时自动重置。
-   */
-  private tryConsumeRateLimit(sessionId: string): boolean {
-    const limit = this.config.strongRateLimitPerHour;
-    const now = Date.now();
-    let bucket = this.rateLimit.get(sessionId);
-    if (!bucket || now - bucket.windowStart >= ONE_HOUR_MS) {
-      bucket = { count: 0, windowStart: now };
-      this.rateLimit.set(sessionId, bucket);
-    }
-    if (bucket.count >= limit) {
-      return false;
-    }
-    bucket.count += 1;
-    return true;
-  }
 }
 
 /**
@@ -1285,22 +1192,20 @@ export function createSignalLlmClassifierFromConfig(
   logger?: Pick<PluginLogger, 'info' | 'warn' | 'error' | 'debug'>,
 ): SignalLlmClassifier | null {
   try {
-    const cfg = resolveObserverConfig(
-      wctx.workspaceDir,
-      'signal_collector',
-      'signalCollector',
-      logger,
-    );
+    const resolution = createSignalClassifierForWorkspace(wctx.workspaceDir, {
+      defaultTimeoutMs: 30_000,
+      log: (event, detail) => SystemLogger.log(wctx.workspaceDir, event, detail),
+    });
 
-    if (!cfg.enabled) {
-      logger?.debug?.(`[PD:Signal] LLM classifier disabled: ${cfg.reason}`);
-      return null;
-    }
-    if (cfg.readiness !== 'not_ready' && cfg.readiness !== 'ready') {
+    if (!resolution.ok) {
+      if (resolution.readiness === 'disabled') {
+        logger?.debug?.(`[PD:Signal] LLM classifier disabled: ${resolution.reason}`);
+        return null;
+      }
       // PRI-797: needs_setup / config_malformed = 配置不完整，语义确认链停摆——
       // 这是 Owner 必须看见的状态（ERR-101 静默失败家族），升 WARN 并去重。
-      const message = `[PD:Signal] 语义纠正检测降级为关键词-only (${cfg.readiness}): ${cfg.reason}. ${cfg.nextAction}`;
-      const warnKey = `${wctx.workspaceDir}:${cfg.readiness}`;
+      const message = `[PD:Signal] 语义纠正检测降级为关键词-only (${resolution.readiness}): ${resolution.reason}. ${resolution.nextAction}`;
+      const warnKey = `${wctx.workspaceDir}:${resolution.readiness}`;
       if (!signalClassifierWarnedWorkspaces.has(warnKey)) {
         signalClassifierWarnedWorkspaces.add(warnKey);
         logger?.warn?.(message);
@@ -1308,31 +1213,11 @@ export function createSignalLlmClassifierFromConfig(
       }
       return null;
     }
-    if (!cfg.provider || !cfg.model || !cfg.apiKeyEnv) {
-      logger?.debug?.(`[PD:Signal] LLM classifier missing provider/model/apiKeyEnv`);
-      return null;
-    }
 
-    // B4: the adapter call lives in @principles/host-runtime so Codex and
-    // WorkBuddy workers consume the SAME Stage-2 implementation.
-    const shared = createSignalLlmClassifier(
-      {
-        provider: cfg.provider,
-        model: cfg.model,
-        apiKeyEnv: cfg.apiKeyEnv,
-        timeoutMs: cfg.timeoutMs ?? 30_000,
-        // PRI-788 G3: profile 的 maxTokens 透传（思考型本地模型小 token 预算会返回空）
-        ...(cfg.maxTokens !== null && cfg.maxTokens !== undefined ? { maxTokens: cfg.maxTokens } : {}),
-        ...(cfg.baseUrl !== null && cfg.baseUrl !== undefined ? { baseUrl: cfg.baseUrl } : {}),
-      },
-      wctx.workspaceDir,
-      { log: (event, detail) => SystemLogger.log(wctx.workspaceDir, event, detail) },
-    );
     // Gate 3: forward the host-owned conversation facts into the ONE shared
     // Stage-2 implementation (no second classifier).
-    return async (text: string, context?: Stage2ConversationContext) => {
-      return shared(text, context ? { context } : undefined);
-    };
+    return (text: string, context?: Stage2ConversationContext) =>
+      resolution.classifier(text, context ? { context } : undefined);
   } catch (e) {
     logger?.warn?.(`[PD:Signal] createSignalLlmClassifierFromConfig failed: ${String(e)}`);
     return null;
