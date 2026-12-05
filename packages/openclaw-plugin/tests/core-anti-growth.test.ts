@@ -74,7 +74,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // trigger shell wiring the host-neutral telemetry service (logic lives in
     // @principles/host-runtime product-telemetry) into the plugin lifecycle.
     'product-telemetry-trigger.ts',
-    'file-store.ts',
     // SignalCollector: unified signal collection I/O host (correction + empathy merge).
     'signal-collector-host.ts',
     'session-tracker.ts',
