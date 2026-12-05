@@ -11,7 +11,8 @@
  * Tests import production validators (ERR-025: tests must cover real product paths, not copy implementation).
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { fetchPainInbox, snoozePainInboxItem, unsnoozePainInboxItem } from '../../src/ui/api.js';
 import {
   validateErrorResponse,
   validateHeaders,
@@ -1525,5 +1526,47 @@ describe('validateFeatureFlagUpdate', () => {
       enabled: true,
     });
     expect(validateFeatureFlagUpdate(obj)).toBeNull();
+  });
+});
+
+describe('Pain Inbox snooze transport', () => {
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }));
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('parses snooze metadata and defaults old responses to an unsnoozed item and zero count', async () => {
+    const item = {
+      id: 'oc:item', source: 'openclaw_confirmation', hostKind: 'openclaw', status: 'inbox_candidate',
+      signalKind: 'mid_confidence_correction', excerpt: 'Correction',
+      createdAt: '2026-12-05T00:00:00.000Z', expiresAt: '2026-12-12T00:00:00.000Z',
+    };
+    const snoozedUntil = '2026-12-08T00:00:00.000Z';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ items: [{ ...item, snoozedUntil }], snoozedCount: 1 }))
+      .mockResolvedValueOnce(response({ items: [item] }))
+      .mockResolvedValueOnce(response({ items: [{ ...item, snoozedUntil: 1 }], snoozedCount: -1 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await fetchPainInbox('openclaw', { includeSnoozed: true })).toMatchObject({
+      success: true, data: { items: [{ itemId: item.id, snoozedUntil }], snoozedCount: 1 },
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/pain-inbox?host=openclaw&includeSnoozed=true');
+    for (let i = 0; i < 2; i++) {
+      expect(await fetchPainInbox()).toMatchObject({
+        success: true, data: { items: [{ itemId: item.id, snoozedUntil: null }], snoozedCount: 0 },
+      });
+    }
+  });
+
+  it('validates both action dispositions and rejects bogus successful payloads', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ ok: true, disposition: 'snoozed', snoozedUntil: 'tomorrow' }))
+      .mockResolvedValueOnce(response({ ok: true, disposition: 'inbox_approved' }))
+      .mockResolvedValueOnce(response({ ok: true, disposition: 'unsnoozed' }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await snoozePainInboxItem('gsa:codex|turn', '3d')).toMatchObject({ success: false });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/pain-inbox/gsa%3Acodex%7Cturn/snooze');
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', body: '{"preset":"3d"}' });
+    expect(await unsnoozePainInboxItem('oc:item')).toMatchObject({ success: false });
+    expect(await unsnoozePainInboxItem('oc:item')).toMatchObject({ success: true, data: { disposition: 'unsnoozed' } });
   });
 });

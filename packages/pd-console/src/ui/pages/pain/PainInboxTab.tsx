@@ -14,7 +14,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Check, Eye, X, ArrowRight, RefreshCw, Inbox } from 'lucide-react';
+import { Check, Eye, X, ArrowRight, RefreshCw, Inbox, Clock3 } from 'lucide-react';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
@@ -24,12 +24,18 @@ import {
   fetchPainPerceptionConfig,
   approvePainInboxItem,
   dismissPainInboxItem,
+  snoozePainInboxItem,
+  unsnoozePainInboxItem,
+  type PainInboxSnoozePreset,
   type PainInboxItemData,
   type PainInboxHostKind,
 } from '../../api.js';
 import { formatDate } from '../../utils/format-date.js';
 
 const UNDO_DELAY_MS = 5000;
+const SNOOZE_PRESETS: readonly PainInboxSnoozePreset[] = ['24h', '3d', '7d'];
+const REFRESH_RETRY_MS = 60_000;
+const REFRESH_MAX_MS = 24 * 60 * 60 * 1000;
 
 const DATETIME_OPTS: Intl.DateTimeFormatOptions = {
   month: '2-digit',
@@ -55,6 +61,8 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const [items, setItems] = useState<PainInboxItemData[]>([]);
   const [workspaceName, setWorkspaceName] = useState<string>('');
   const [hostFilter, setHostFilter] = useState<HostFilter>('all');
+  const [snoozedView, setSnoozedView] = useState(false);
+  const [snoozeMenuId, setSnoozeMenuId] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [pendingDismissIds, setPendingDismissIds] = useState<Set<string>>(new Set());
@@ -62,29 +70,51 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
 
   const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  const loadInbox = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const [inboxRes, perceptionRes] = await Promise.all([
-      fetchPainInbox(hostFilter === 'all' ? undefined : hostFilter),
-      fetchPainPerceptionConfig(),
-    ]);
+  const inboxLoadId = useRef(0);
+  const loadInbox = useCallback(async (showLoading = true) => {
+    const loadId = ++inboxLoadId.current;
+    if (showLoading) setLoading(true);
+    const inboxRes = await fetchPainInbox(undefined, { includeSnoozed: true });
+    if (loadId !== inboxLoadId.current) return;
     if (!inboxRes.success) {
-      setError(inboxRes.error);
-      setLoading(false);
-      return;
+      if (showLoading) setError(inboxRes.error);
+    } else {
+      setItems(inboxRes.data.items);
+      setError(null);
     }
-    setItems(inboxRes.data.items);
-    if (perceptionRes.success) {
-      setWorkspaceName(perceptionRes.data.workspaceName);
-    }
-    setSelectedIndex(0);
     setLoading(false);
-  }, [hostFilter]);
+  }, []);
 
   useEffect(() => {
+    let active = true;
     void loadInbox();
+    void fetchPainPerceptionConfig().then((res) => {
+      if (active && res.success) setWorkspaceName(res.data.workspaceName);
+    });
+    return () => {
+      active = false;
+      inboxLoadId.current++;
+    };
   }, [loadInbox]);
+
+  useEffect(() => {
+    const deadlines = items.flatMap((item) => item.snoozedUntil ? [Date.parse(item.snoozedUntil)] : []);
+    if (deadlines.length === 0) return;
+    // The server classifies tabs; the browser only refreshes at the next
+    // deadline. Cap waits for the browser's timer range. Recheck after waking.
+    const next = deadlines.reduce((earliest, deadline) => Math.min(earliest, deadline), Infinity);
+    const refresh = () => { void loadInbox(false); };
+    const delay = Math.max(1000, Math.min(REFRESH_MAX_MS, next - Date.now()));
+    const timer = setTimeout(refresh, delay);
+    // Retry if a wake request failed while the laptop was offline.
+    const retryTimer = setInterval(refresh, REFRESH_RETRY_MS);
+    window.addEventListener('focus', refresh);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(retryTimer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [items, loadInbox]);
 
   useEffect(() => {
     const timers = dismissTimersRef.current;
@@ -96,7 +126,35 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     };
   }, []);
 
-  const visibleItems = items.filter((item) => !pendingDismissIds.has(item.itemId));
+  const hostItems = items.filter((item) => (hostFilter === 'all' || item.hostKind === hostFilter));
+  const snoozedCount = hostItems.filter((item) => item.snoozedUntil !== null).length;
+  const visibleItems = hostItems.filter((item) =>
+    (item.snoozedUntil !== null) === snoozedView && !pendingDismissIds.has(item.itemId),
+  );
+
+  const handleSnooze = useCallback(async (item: PainInboxItemData, preset?: PainInboxSnoozePreset) => {
+    setSnoozeMenuId(null);
+    setBusyIds((prev) => new Set(prev).add(item.itemId));
+    const res = preset ? await snoozePainInboxItem(item.itemId, preset) : await unsnoozePainInboxItem(item.itemId);
+    if (!res.success) {
+      toast.error(t(preset ? 'pages.painInbox.snoozeFailed' : 'pages.painInbox.unsnoozeFailed'));
+    } else {
+      const result = res.data;
+      if (result.disposition === 'already_resolved') {
+        toast.info(t('pages.painInbox.snoozeAlreadyResolved'));
+      } else {
+        setItems((prev) => prev.map((candidate) => candidate.itemId === item.itemId
+          ? { ...candidate, snoozedUntil: result.disposition === 'snoozed' ? result.snoozedUntil : null }
+          : candidate));
+      }
+      await loadInbox(false);
+    }
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      next.delete(item.itemId);
+      return next;
+    });
+  }, [loadInbox, t]);
 
   const handleApprove = useCallback(async (item: PainInboxItemData, acknowledgeOnly: boolean) => {
     setApprovedBanner(null);
@@ -116,7 +174,10 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       toast.error(t('pages.painInbox.approveFailed'));
       return;
     }
-    const removeItem = () => setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
+    const removeItem = () => {
+      inboxLoadId.current++;
+      setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
+    };
     switch (result.disposition) {
       case 'inbox_approved':
       case 'already_approved':
@@ -169,6 +230,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           toast.error(t('pages.painInbox.dismissFailed'), { description: res.error });
           return;
         }
+        inboxLoadId.current++;
         setItems((prev) => prev.filter((x) => x.itemId !== item.itemId));
         setPendingDismissIds((prev) => {
           const next = new Set(prev);
@@ -202,9 +264,9 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
 
   const handleBatchDismiss = useCallback(() => {
     for (const item of visibleItems) {
-      scheduleDismiss(item);
+      if (!busyIds.has(item.itemId)) scheduleDismiss(item);
     }
-  }, [visibleItems, scheduleDismiss]);
+  }, [visibleItems, busyIds, scheduleDismiss]);
 
   // Keyboard shortcuts: j/k navigate, a approve, d dismiss
   useEffect(() => {
@@ -262,7 +324,11 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                 type="button"
                 size="sm"
                 variant={hostFilter === opt ? 'default' : 'ghost'}
-                onClick={() => setHostFilter(opt)}
+                onClick={() => {
+                  setHostFilter(opt);
+                  setSelectedIndex(0);
+                  setSnoozeMenuId(null);
+                }}
               >
                 {t(`pages.painInbox.hosts.${opt}`)}
               </Button>
@@ -271,7 +337,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          {visibleItems.length > 0 && (
+          {!snoozedView && visibleItems.length > 0 && (
             <Button
               type="button"
               size="sm"
@@ -292,6 +358,17 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
             <span className="ml-1">{t('common.refresh')}</span>
           </Button>
         </div>
+      </div>
+
+      <div className="flex items-center gap-2" role="group" aria-label={t('pages.painInbox.filterByReminder')}>
+        <Button type="button" size="sm" variant={snoozedView ? 'ghost' : 'outline'} aria-pressed={!snoozedView}
+          onClick={() => { setSnoozedView(false); setSelectedIndex(0); setSnoozeMenuId(null); }}>
+          {t('pages.painInbox.pendingView')}
+        </Button>
+        <Button type="button" size="sm" variant={snoozedView ? 'outline' : 'ghost'} aria-pressed={snoozedView}
+          onClick={() => { setSnoozedView(true); setSelectedIndex(0); setSnoozeMenuId(null); }}>
+          {t('pages.painInbox.snoozedView', { count: snoozedCount })}
+        </Button>
       </div>
 
       {/* Post-approval progress jump banner */}
@@ -338,10 +415,10 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         <div className="p-6 bg-panel border border-line rounded-[var(--radius-md)] text-center space-y-2">
           <Inbox size={24} className="mx-auto text-ink-3" aria-hidden />
           <h3 className="text-base font-medium text-ink">
-            {t('pages.painInbox.emptyTitle')}
+            {t(snoozedView ? 'pages.painInbox.snoozedEmptyTitle' : 'pages.painInbox.emptyTitle')}
           </h3>
           <p className="text-sm text-ink-3 max-w-lg mx-auto">
-            {t('pages.painInbox.emptyDescription')}
+            {t(snoozedView ? 'pages.painInbox.snoozedEmptyDescription' : 'pages.painInbox.emptyDescription')}
           </p>
         </div>
       )}
@@ -354,6 +431,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           {visibleItems.map((item, idx) => {
             const isSelected = idx === selectedIndex;
             const isBusy = busyIds.has(item.itemId);
+            const isSnoozeMenuOpen = snoozeMenuId === item.itemId;
             const isNeutralCorrection =
               item.signalKind === 'mid_confidence_correction' &&
               item.emotionTone !== 'frustrated';
@@ -399,6 +477,14 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                   </p>
                 )}
 
+                {snoozedView && item.snoozedUntil && (
+                  <p className="text-xs text-ink-3">
+                    {t('pages.painInbox.remindAt', {
+                      date: formatDate(item.snoozedUntil, i18n.language, { ...DATETIME_OPTS, year: 'numeric' }),
+                    })}
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button
                     type="button"
@@ -433,7 +519,30 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                     <X size={14} className="mr-1" />
                     {t('pages.painInbox.dismiss')}
                   </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isBusy || item.status === 'inbox_approving'}
+                    aria-expanded={snoozedView ? undefined : isSnoozeMenuOpen}
+                    onClick={() => snoozedView
+                      ? void handleSnooze(item)
+                      : setSnoozeMenuId(isSnoozeMenuOpen ? null : item.itemId)}
+                  >
+                    <Clock3 size={14} className="mr-1" aria-hidden />
+                    {t(snoozedView ? 'pages.painInbox.unsnooze' : 'pages.painInbox.snooze')}
+                  </Button>
                 </div>
+                {!snoozedView && isSnoozeMenuOpen && (
+                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('pages.painInbox.snoozeOptions')}>
+                    {SNOOZE_PRESETS.map((preset) => (
+                      <Button key={preset} type="button" size="sm" variant="outline" disabled={isBusy}
+                        onClick={() => void handleSnooze(item, preset)}>
+                        {t(`pages.painInbox.snoozePresets.${preset}`)}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </article>
             );
           })}
