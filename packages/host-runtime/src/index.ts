@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   isHostEvent,
   isHostEventResult,
@@ -10,6 +9,7 @@ import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudg
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
+import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import type { RuleImplementationRuntime } from './rule-implementation-runtime.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
@@ -18,6 +18,7 @@ import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
 
 export * from './active-principle-prompt.js';
+export * from './prompt-activation-event.js';
 export * from './prompt-activation-authority.js';
 export * from './prompt-injection-projection.js';
 // SPEC PD_PROMPT_CAPACITY_V1: route-aware single-artifact deliverability
@@ -554,41 +555,13 @@ export function createProductionHostRuntime(
         emissionWarnings.push(`adaptive_assembly_unavailable:${prompt.adaptivePacking.reason}`);
       }
       try {
-        options.events?.recordRuntimeActivationsInjected({
+        options.events?.recordRuntimeActivationsInjected(buildRuntimeActivationsInjectedEvent({
+          prompt,
           sessionId: event.context.sessionId,
           workspaceDir: event.context.workspaceDir,
-          principleIds: prompt.principleIds,
-          activationIds: prompt.activationIds,
-          artifactIds: prompt.artifactIds,
-          injectedCount: prompt.principleIds.length,
-          skippedWarnings: prompt.warnings,
-          injectedCharCount: prompt.additionalContext.length,
-          budget: prompt.budget,
           ...(options.hostKind === 'openclaw' || options.hostKind === 'codex' || options.hostKind === 'workbuddy' ? { hostKind: options.hostKind } : {}),
-          eventId: randomUUID(),
-          ...(prompt.truncated !== undefined ? { v2Truncated: prompt.truncated } : {}),
           ...(event.context.turnId !== undefined ? { runId: event.context.turnId } : {}),
-          // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: budget provenance — the
-          // recorded budget is the one THIS injection actually ran under
-          // (prompt.budget), never a constant restated after the fact.
-          ...(prompt.budgetPolicyVersion !== undefined ? { budgetPolicyVersion: prompt.budgetPolicyVersion } : {}),
-          ...(prompt.budgetCapacitySource !== undefined ? { budgetCapacitySource: prompt.budgetCapacitySource } : {}),
-          ...(prompt.budgetCapacityStatus !== undefined ? { budgetCapacityStatus: prompt.budgetCapacityStatus } : {}),
-          ...(prompt.budgetContextWindowTokens != null ? { budgetContextWindowTokens: prompt.budgetContextWindowTokens } : {}),
-          // SPEC §7 v0.2: the bounded fallback reason code rides the event so
-          // operators can tell model-identity absence from catalog ambiguity
-          // etc. without touching logs. Detail stays out of events.
-          ...(prompt.budgetFallbackReason !== undefined ? { budgetFallbackReason: prompt.budgetFallbackReason } : {}),
-          // PRI-904/PRI-1137: selection diagnostics (bounded, optional).
-          // The policy reflects the real selection: `fair_rotation_v1` only
-          // when a trusted roundKey was supplied, `legacy_fifo_prefix_v1`
-          // otherwise — never a claim the selection did not make.
-          ...(prompt.selectionPolicy !== undefined ? { selectionPolicy: prompt.selectionPolicy } : {}),
-          ...(prompt.eligibleCount !== undefined ? { eligibleCount: prompt.eligibleCount } : {}),
-          ...(prompt.rotationStartIndex !== undefined ? { rotationStartIndex: prompt.rotationStartIndex } : {}),
-          ...(prompt.droppedActivationIds !== undefined && prompt.droppedActivationIds.length > 0 ? { droppedActivationIds: prompt.droppedActivationIds } : {}),
-          ...(prompt.oversizedActivationIds !== undefined && prompt.oversizedActivationIds.length > 0 ? { oversizedActivationIds: prompt.oversizedActivationIds } : {}),
-        });
+        }));
       } catch (err) {
         emissionWarnings.push(`receipt_event_write_failed:${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`);
       }
