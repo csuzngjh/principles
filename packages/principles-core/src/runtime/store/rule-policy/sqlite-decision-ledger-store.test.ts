@@ -1,0 +1,548 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { SqliteConnection } from '../sqlite-connection.js';
+import { SqliteModeDeclarationStore } from '../mode-declaration/sqlite-mode-declaration-store.js';
+import {
+  DECISION_FACTS_MAX_BYTES,
+  DECISION_TRACE_MAX_BYTES,
+  DecisionLedgerStoreError,
+  SqliteDecisionLedgerStore,
+  type AddLabelInput,
+  type RecordDecisionInput,
+} from './sqlite-decision-ledger-store.js';
+
+const NOW = new Date('2026-12-05T10:00:00.000Z');
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SECRET = 'sk-abcdefghijklmnopqrstuvwx';
+const EMPTY_TRACE = { conditions: [], unknownFacts: [], notes: [] };
+
+describe('SqliteDecisionLedgerStore', () => {
+  let workspaceDir = '';
+  let projectDir = '';
+  let connection: SqliteConnection;
+  let store: SqliteDecisionLedgerStore;
+
+  beforeEach(() => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-decision-ledger-'));
+    projectDir = path.join(workspaceDir, 'project');
+    connection = new SqliteConnection(workspaceDir);
+    connection.getDb();
+    store = new SqliteDecisionLedgerStore(connection);
+  });
+
+  afterEach(() => {
+    connection?.close();
+    if (workspaceDir) fs.rmSync(workspaceDir, { recursive: true, force: true });
+  });
+
+  function decisionInput(overrides: Partial<RecordDecisionInput> = {}): RecordDecisionInput {
+    return {
+      ruleId: 'policy_rule1',
+      ruleLineageId: 'artifact-first',
+      artifactId: 'artifact-1',
+      activationId: 'activation-1',
+      mode: 'live',
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: 'session-1',
+      exprResult: 'true',
+      conclusion: 'remind',
+      missing: { acts: ['investigate'], customChecks: ['check-a'] },
+      trace: EMPTY_TRACE,
+      facts: { 'action.tool': 'Write', 'session.hasWrites': true },
+      advisoryDelivered: true,
+      ...overrides,
+    };
+  }
+
+  function ownerLabel(overrides: Partial<AddLabelInput> = {}): AddLabelInput {
+    return {
+      ruleLineageId: 'artifact-first',
+      targetKind: 'session',
+      targetId: 'session-1',
+      label: 'missed',
+      actorKind: 'owner',
+      ownerId: 'owner-1',
+      ...overrides,
+    };
+  }
+
+  function selectOne(sql: string): Record<string, unknown> {
+    const row: unknown = connection.getDb().prepare(sql).get();
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) throw new Error(`no row for: ${sql}`);
+    return Object.fromEntries(Object.entries(row));
+  }
+
+  function countRows(table: string): number {
+    const { n } = selectOne(`SELECT COUNT(*) AS n FROM ${table}`);
+    return typeof n === 'number' ? n : -1;
+  }
+
+  function storeError(run: () => unknown): DecisionLedgerStoreError {
+    try {
+      run();
+    } catch (error) {
+      if (error instanceof DecisionLedgerStoreError) return error;
+      throw error;
+    }
+    throw new Error('Expected a DecisionLedgerStoreError.');
+  }
+
+  function allowTamper(): void {
+    connection.getDb().exec('DROP TRIGGER policy_decisions_no_update; DROP TRIGGER policy_labels_no_update;');
+  }
+
+  describe('decisions', () => {
+    it('round-trips a decision and keeps the row validated on read', () => {
+      const written = store.recordDecision(decisionInput(), NOW);
+      expect(written).toMatchObject({
+        ruleId: 'policy_rule1', ruleLineageId: 'artifact-first', artifactId: 'artifact-1', activationId: 'activation-1',
+        mode: 'live', hostKind: 'codex', hostSessionId: 'session-1', decidedAt: NOW.toISOString(),
+        exprResult: 'true', conclusion: 'remind', advisoryDelivered: true,
+        missing: { acts: ['investigate'], customChecks: ['check-a'] },
+        facts: { 'action.tool': 'Write', 'session.hasWrites': true },
+        trace: { conditions: [], unknownFacts: [], notes: [], truncated: false },
+      });
+      expect(written.decisionId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(store.getDecision(written.decisionId)).toEqual(written);
+      expect(store.getDecision('no-such-id')).toBeNull();
+    });
+
+    it('records an unknown verdict with unknown expression result', () => {
+      const record = store.recordDecision(decisionInput({ exprResult: 'unknown', conclusion: 'unknown', advisoryDelivered: false }), NOW);
+      expect(record.conclusion).toBe('unknown');
+      expect(record.advisoryDelivered).toBe(false);
+    });
+
+    it('lists decisions per rule lineage and per session, newest first, honoring since and limit', () => {
+      const t = (offset: number) => new Date(NOW.getTime() + offset * 1000);
+      store.recordDecision(decisionInput(), t(0));
+      store.recordDecision(decisionInput({ conclusion: 'block' }), t(10));
+      store.recordDecision(decisionInput({ ruleLineageId: 'other', hostSessionId: 'session-2' }), t(20));
+      expect(store.listDecisionsForRule('artifact-first', t(0), 10).map((d) => d.conclusion)).toEqual(['block', 'remind']);
+      expect(store.listDecisionsForRule('artifact-first', t(5), 10).map((d) => d.conclusion)).toEqual(['block']);
+      expect(store.listDecisionsForRule('artifact-first', t(0), 1)).toHaveLength(1);
+      expect(store.listDecisionsForSession(projectDir, 'session-2', 10).map((d) => d.ruleLineageId)).toEqual(['other']);
+      expect(storeError(() => store.listDecisionsForRule('artifact-first', t(0), 0)).code).toBe('invalid_input');
+    });
+
+    it('rejects invalid input with field-level issues and writes nothing', () => {
+      const bad = [
+        decisionInput({ exprResult: 'false' as never }),
+        decisionInput({ conclusion: 'block', exprResult: 'unknown' }),
+        decisionInput({ conclusion: 'unknown', exprResult: 'true' }),
+        decisionInput({ mode: 'other' as never }),
+        decisionInput({ ruleId: ' ' }),
+        decisionInput({ facts: { 'not.a.fact': 1 } }),
+        decisionInput({ missing: { acts: [1 as never], customChecks: [] } }),
+        decisionInput({ trace: { conditions: 'x' } as never }),
+      ];
+      for (const input of bad) {
+        const error = storeError(() => store.recordDecision(input, NOW));
+        expect(error.code).toBe('invalid_input');
+        expect(error.issues.length).toBeGreaterThan(0);
+        expect(error.nextAction.length).toBeGreaterThan(0);
+      }
+      expect(countRows('policy_decisions')).toBe(0);
+    });
+
+    it('refuses placeholder, padded and empty session ids', () => {
+      for (const sessionId of ['', ' ', 'unknown', 'openclaw:session-unavailable', ' padded ']) {
+        expect(storeError(() => store.recordDecision(decisionInput({ hostSessionId: sessionId }), NOW)).code).toBe('session_id_invalid');
+        expect(storeError(() => store.bumpApplicable({ ruleId: 'r', mode: 'live', hostSessionId: sessionId }, NOW)).code).toBe('session_id_invalid');
+        expect(storeError(() => store.listRemindersForSession(projectDir, sessionId)).code).toBe('session_id_invalid');
+      }
+      expect(countRows('policy_decisions')).toBe(0);
+    });
+  });
+
+  describe('append-only guarantees and CHECK constraints', () => {
+    it('refuses UPDATE, INSERT OR REPLACE and young DELETE on decisions', () => {
+      const record = store.recordDecision(decisionInput(), new Date());
+      const db = connection.getDb();
+      expect(() => db.exec("UPDATE policy_decisions SET conclusion = 'block'")).toThrow(/immutable/);
+      expect(() => db.exec('DELETE FROM policy_decisions')).toThrow(/retention floor/);
+      expect(() => db.prepare(`
+        INSERT OR REPLACE INTO policy_decisions
+        SELECT decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind, project_workspace_path,
+               host_session_id, decided_at, expr_result, 'block', missing_json, trace_json, facts_json, advisory_delivered
+        FROM policy_decisions
+      `).run()).toThrow(/immutable/);
+      expect(store.getDecision(record.decisionId)?.conclusion).toBe('remind');
+    });
+
+    it('refuses UPDATE, DELETE and INSERT OR REPLACE on labels and label cases', () => {
+      const label = store.addLabel(ownerLabel(), NOW);
+      const labelCase = store.addLabelCase({ ruleLineageId: 'artifact-first', labelId: label.labelId, facts: { 'action.tool': 'Write' }, expect: 'trigger', description: 'd' }, NOW);
+      const db = connection.getDb();
+      expect(() => db.exec("UPDATE policy_labels SET label = 'unclear'")).toThrow(/immutable/);
+      expect(() => db.exec('DELETE FROM policy_labels')).toThrow(/immutable/);
+      expect(() => db.exec("UPDATE policy_label_cases SET expect = 'no_trigger'")).toThrow(/immutable/);
+      expect(() => db.exec('DELETE FROM policy_label_cases')).toThrow(/immutable/);
+      expect(() => db.prepare(`
+        INSERT OR REPLACE INTO policy_labels
+        SELECT label_id, rule_lineage_id, target_kind, target_id, 'unclear', note, actor_kind, owner_id, created_at FROM policy_labels
+      `).run()).toThrow(/immutable/);
+      // Replacing through the UNIQUE label_id with a new case id would delete the old case without firing DELETE triggers.
+      expect(() => db.prepare(`
+        INSERT OR REPLACE INTO policy_label_cases (case_id, rule_lineage_id, label_id, facts_json, expect, description, created_at)
+        VALUES ('new-case', 'artifact-first', ?, '{}', 'no_trigger', 'x', ?)
+      `).run(label.labelId, NOW.toISOString())).toThrow(/immutable/);
+      expect(store.listLabelCases('artifact-first')).toEqual([labelCase]);
+      expect(store.getLabel(label.labelId)).toEqual(label);
+    });
+
+    it('rejects values outside the enumerations even when written around the store', () => {
+      const db = connection.getDb();
+      const decision = (mode: string, conclusion: string, expr: string) => db.prepare(`
+        INSERT INTO policy_decisions VALUES ('d-' || ?, 'r', 'l', 'a', 'x', ?, 'codex', 'p', 's', ?, ?, ?, '{}', '{}', '{}', 0)
+      `).run(`${mode}-${conclusion}-${expr}`, mode, NOW.toISOString(), expr, conclusion);
+      expect(() => decision('bogus', 'remind', 'true')).toThrow(/CHECK/);
+      expect(() => decision('live', 'bogus', 'true')).toThrow(/CHECK/);
+      expect(() => decision('live', 'remind', 'maybe')).toThrow(/CHECK/);
+      expect(() => decision('live', 'remind', 'true')).not.toThrow();
+      const label = (actor: string, owner: string | null, kind = 'session') => db.prepare(`
+        INSERT INTO policy_labels VALUES (?, 'l', ?, 't', 'missed', NULL, ?, ?, ?)
+      `).run(`label-${actor}-${owner}-${kind}`, kind, actor, owner, NOW.toISOString());
+      expect(() => label('robot', null)).toThrow(/CHECK/);
+      expect(() => label('owner', null)).toThrow(/CHECK/);
+      expect(() => label('offline_review', 'someone')).toThrow(/CHECK/);
+      expect(() => label('owner', 'o', 'galaxy')).toThrow(/CHECK/);
+      expect(() => db.prepare(`INSERT INTO policy_labels VALUES ('lb', 'l', 'session', 'target', 'bogus', NULL, 'owner', 'o', ?)`).run(NOW.toISOString())).toThrow(/CHECK/);
+      expect(() => db.prepare(`INSERT INTO policy_label_cases VALUES ('c', 'l', 'lb2', '{}', 'maybe', 'd', ?)`).run(NOW.toISOString())).toThrow(/CHECK/);
+      expect(() => db.prepare(`INSERT INTO policy_session_counters VALUES ('r', 'bogus', 's', 1, ?, ?)`).run(NOW.toISOString(), NOW.toISOString())).toThrow(/CHECK/);
+      expect(() => db.prepare(`INSERT INTO policy_session_counters VALUES ('r', 'live', 's', 0, ?, ?)`).run(NOW.toISOString(), NOW.toISOString())).toThrow(/CHECK/);
+    });
+  });
+
+  describe('session counters', () => {
+    it('counts applicable judgments per rule, mode and session', () => {
+      const bump = (overrides: Partial<{ ruleId: string; mode: 'live' | 'shadow'; hostSessionId: string }> = {}, at = NOW) =>
+        store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1', ...overrides }, at);
+      expect(bump()).toBe(1);
+      expect(bump({}, new Date(NOW.getTime() + 1000))).toBe(2);
+      expect(bump({}, new Date(NOW.getTime() + 2000))).toBe(3);
+      expect(bump({ mode: 'shadow' })).toBe(1);
+      expect(bump({ hostSessionId: 's2' })).toBe(1);
+      expect(bump({ ruleId: 'r2' })).toBe(1);
+      const row = selectOne("SELECT * FROM policy_session_counters WHERE rule_id = 'r1' AND mode = 'live' AND host_session_id = 's1'");
+      expect(row).toMatchObject({ applicable_count: 3, first_at: NOW.toISOString(), last_at: new Date(NOW.getTime() + 2000).toISOString() });
+    });
+
+    it('can only increase: decrease, key change, first_at change and replace are refused', () => {
+      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, NOW);
+      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, NOW);
+      const db = connection.getDb();
+      expect(() => db.exec('UPDATE policy_session_counters SET applicable_count = 1')).toThrow(/only increase/);
+      expect(() => db.exec('UPDATE policy_session_counters SET applicable_count = 2')).toThrow(/only increase/);
+      expect(() => db.exec("UPDATE policy_session_counters SET first_at = '2020-01-01T00:00:00.000Z', applicable_count = 9")).toThrow(/only increase/);
+      expect(() => db.exec("UPDATE policy_session_counters SET host_session_id = 'other', applicable_count = 9")).toThrow(/only increase/);
+      expect(() => db.prepare(`INSERT OR REPLACE INTO policy_session_counters VALUES ('r1', 'live', 's1', 1, ?, ?)`).run(NOW.toISOString(), NOW.toISOString())).toThrow(/only increase/);
+      expect(() => db.exec('UPDATE policy_session_counters SET applicable_count = 5')).not.toThrow();
+      expect(selectOne('SELECT applicable_count AS n FROM policy_session_counters').n).toBe(5);
+    });
+
+    it('counts applicable sessions by last activity and decision sessions by distinct session', () => {
+      const day = (n: number) => new Date(NOW.getTime() + n * DAY_MS);
+      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, day(0));
+      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's2' }, day(5));
+      store.bumpApplicable({ ruleId: 'r1', mode: 'shadow', hostSessionId: 's3' }, day(5));
+      expect(store.countApplicableSessions('r1', 'live', day(-1))).toBe(2);
+      expect(store.countApplicableSessions('r1', 'live', day(1))).toBe(1);
+      expect(store.countApplicableSessions('r1', 'shadow', day(-1))).toBe(1);
+      store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'remind' }), day(0));
+      store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'block' }), day(1));
+      store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'satisfied' }), day(2));
+      store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'block', hostSessionId: 's2' }), day(5));
+      expect(store.countDecisionSessions('r1', 'live', { since: day(-1), conclusions: ['remind', 'block'] })).toBe(2);
+      expect(store.countDecisionSessions('r1', 'live', { since: day(-1), conclusions: ['satisfied'] })).toBe(1);
+      expect(store.countDecisionSessions('r1', 'live', { since: day(3), conclusions: ['remind', 'block'] })).toBe(1);
+      expect(storeError(() => store.countDecisionSessions('r1', 'live', { since: day(0), conclusions: [] })).code).toBe('invalid_input');
+    });
+  });
+
+  describe('reminders', () => {
+    it('lists only live remind decisions of the session, oldest first, grouped by rule', () => {
+      const t = (offset: number) => new Date(NOW.getTime() + offset * 1000);
+      store.recordDecision(decisionInput({ ruleId: 'r1' }), t(30));
+      store.recordDecision(decisionInput({ ruleId: 'r1' }), t(10));
+      store.recordDecision(decisionInput({ ruleId: 'r2' }), t(20));
+      store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'block' }), t(5));
+      store.recordDecision(decisionInput({ ruleId: 'r1', mode: 'shadow' }), t(6));
+      store.recordDecision(decisionInput({ ruleId: 'r1', mode: 'challenger' }), t(7));
+      store.recordDecision(decisionInput({ ruleId: 'r1', hostSessionId: 'session-2' }), t(8));
+      store.recordDecision(decisionInput({ ruleId: 'r1', projectWorkspacePath: path.join(workspaceDir, 'other') }), t(9));
+      expect(store.listRemindersForSession(projectDir, 'session-1')).toEqual({
+        r1: [t(10).toISOString(), t(30).toISOString()],
+        r2: [t(20).toISOString()],
+      });
+      expect(store.listRemindersForSession(projectDir, 'never-seen')).toEqual({});
+    });
+  });
+
+  describe('snapshot hygiene', () => {
+    it('redacts secret-shaped strings in facts, trace and missing before storing', () => {
+      const trace = {
+        conditions: [{ leaf: 'cmp', facts: [{ fact: 'action.tool', value: `token ${SECRET}` }], detail: { kind: 'cmp' } }],
+        unknownFacts: [], notes: [`saw ${SECRET}`],
+      };
+      const record = store.recordDecision(decisionInput({
+        facts: { 'action.tool': `curl -H "x: ${SECRET}"`, 'action.targets': [`/${SECRET}/a`] },
+        missing: { acts: [], customChecks: [`id-${SECRET}`] },
+        trace: trace as never,
+      }), NOW);
+      const stored = JSON.stringify(connection.getDb().prepare('SELECT facts_json, trace_json, missing_json FROM policy_decisions').all());
+      expect(stored).not.toContain(SECRET);
+      expect(JSON.stringify(record)).not.toContain(SECRET);
+    });
+
+    it('refuses AWS keys, PEM blocks and Bearer tokens and writes nothing', () => {
+      const secrets = [
+        'AKIAABCDEFGHIJKLMNOP',
+        '-----BEGIN RSA PRIVATE KEY-----',
+        'Authorization: Bearer abcdefgh12345678',
+      ];
+      for (const secret of secrets) {
+        const inFacts = storeError(() => store.recordDecision(decisionInput({ facts: { 'action.tool': secret } }), NOW));
+        expect(inFacts.code).toBe('sanitization_invalid');
+        expect(inFacts.message).toContain('facts.action.tool');
+        expect(inFacts.message).not.toContain(secret);
+        expect(storeError(() => store.recordDecision(decisionInput({ trace: { ...EMPTY_TRACE, notes: [secret] } }), NOW)).code).toBe('sanitization_invalid');
+        expect(storeError(() => store.recordDecision(decisionInput({ missing: { acts: [], customChecks: [secret] } }), NOW)).code).toBe('sanitization_invalid');
+        expect(storeError(() => store.addLabel(ownerLabel({ note: secret }), NOW)).code).toBe('sanitization_invalid');
+      }
+      expect(countRows('policy_decisions')).toBe(0);
+      expect(countRows('policy_labels')).toBe(0);
+    });
+
+    it('shortens an oversized list fact to 10 items with a truncated marker and stays within 4096 bytes', () => {
+      const targets = Array.from({ length: 400 }, (_, index) => `src/very/long/path/segment/number-${index}/file.ts`);
+      const record = store.recordDecision(decisionInput({ facts: { 'action.targets': targets, 'action.tool': 'Write' } }), NOW);
+      const row = selectOne('SELECT facts_json FROM policy_decisions');
+      expect(Buffer.byteLength(String(row.facts_json), 'utf8')).toBeLessThanOrEqual(DECISION_FACTS_MAX_BYTES);
+      expect(record.facts['action.targets']).toEqual({ items: targets.slice(0, 10), total: 400, truncated: true });
+      expect(record.facts['action.tool']).toBe('Write');
+    });
+
+    it('replaces the largest facts with a bare marker when shortening lists is not enough', () => {
+      const wide = Array.from({ length: 10 }, (_, index) => `${index}: ${'word '.repeat(100)}`);
+      const record = store.recordDecision(decisionInput({
+        facts: { 'action.targets': wide, 'action.tool': 'word '.repeat(600), 'session.hasWrites': true },
+      }), NOW);
+      const row = selectOne('SELECT facts_json FROM policy_decisions');
+      expect(Buffer.byteLength(String(row.facts_json), 'utf8')).toBeLessThanOrEqual(DECISION_FACTS_MAX_BYTES);
+      expect(record.facts['session.hasWrites']).toBe(true);
+      expect(Object.values(record.facts).some((value) => JSON.stringify(value) === '{"truncated":true}')).toBe(true);
+    });
+
+    it('keeps a small snapshot untouched', () => {
+      const record = store.recordDecision(decisionInput({ facts: { 'action.targets': ['a.ts', 'b.ts'] } }), NOW);
+      expect(record.facts['action.targets']).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it('shortens an oversized trace, marks it truncated and stays within 8192 bytes', () => {
+      const leaf = (index: number) => ({ leaf: 'cmp', facts: [{ fact: 'action.tool', value: `${'word '.repeat(36)}${index}` }], detail: { kind: 'cmp', pad: 'pad '.repeat(75) } });
+      const trace = { conditions: Array.from({ length: 80 }, (_, i) => leaf(i)), unknownFacts: [], notes: ['step_budget_exceeded'] };
+      const record = store.recordDecision(decisionInput({ trace: trace as never }), NOW);
+      const row = selectOne('SELECT trace_json FROM policy_decisions');
+      expect(Buffer.byteLength(String(row.trace_json), 'utf8')).toBeLessThanOrEqual(DECISION_TRACE_MAX_BYTES);
+      expect(record.trace.truncated).toBe(true);
+      expect(record.trace.conditions.length).toBeGreaterThan(0);
+      expect(record.trace.conditions.length).toBeLessThan(80);
+      expect(record.trace.notes).toEqual(['step_budget_exceeded']);
+    });
+  });
+
+  describe('read validation (rc-3)', () => {
+    function tamper(sql: string, ...params: unknown[]): string {
+      const record = store.recordDecision(decisionInput(), NOW);
+      allowTamper();
+      connection.getDb().prepare(sql).run(...params);
+      return record.decisionId;
+    }
+
+    it('throws record_corrupt for malformed JSON columns', () => {
+      const id = tamper('UPDATE policy_decisions SET facts_json = ?', '{not json');
+      const error = storeError(() => store.getDecision(id));
+      expect(error.code).toBe('record_corrupt');
+      expect(error.nextAction).toMatch(/state\.db/);
+    });
+
+    it('throws record_corrupt when facts_json is not an object, holds a non-fact key, or exceeds 4096 bytes', () => {
+      const id = tamper("UPDATE policy_decisions SET facts_json = '[1]'");
+      expect(storeError(() => store.getDecision(id)).code).toBe('record_corrupt');
+      connection.getDb().exec(`UPDATE policy_decisions SET facts_json = '{"bogus":1}'`);
+      expect(storeError(() => store.getDecision(id)).message).toContain('not a catalog fact id');
+      connection.getDb().prepare('UPDATE policy_decisions SET facts_json = ?').run(JSON.stringify({ 'action.tool': 'x'.repeat(5000) }));
+      expect(storeError(() => store.getDecision(id)).message).toContain('4096');
+    });
+
+    it('throws record_corrupt when conclusion and expr_result disagree', () => {
+      const id = tamper("UPDATE policy_decisions SET conclusion = 'unknown'");
+      expect(storeError(() => store.getDecision(id)).message).toContain('unknown requires exprResult unknown');
+      connection.getDb().exec("UPDATE policy_decisions SET conclusion = 'block', expr_result = 'unknown'");
+      expect(storeError(() => store.getDecision(id)).message).toContain('requires exprResult true');
+      connection.getDb().exec("UPDATE policy_decisions SET conclusion = 'block', expr_result = 'false'");
+      expect(storeError(() => store.getDecision(id)).code).toBe('record_corrupt');
+    });
+
+    it('throws record_corrupt for a bad timestamp, session id, trace and missing list', () => {
+      const id = tamper("UPDATE policy_decisions SET decided_at = 'yesterday'");
+      expect(storeError(() => store.getDecision(id)).message).toContain('decided_at');
+      connection.getDb().exec("UPDATE policy_decisions SET decided_at = '2026-12-05T10:00:00.000Z', host_session_id = 'unknown'");
+      expect(storeError(() => store.getDecision(id)).message).toContain('host_session_id');
+      connection.getDb().exec("UPDATE policy_decisions SET host_session_id = 'session-1', trace_json = '{\"conditions\":1}'");
+      expect(storeError(() => store.getDecision(id)).message).toContain('trace_json.conditions');
+      connection.getDb().exec(`UPDATE policy_decisions SET trace_json = '{"conditions":[],"unknownFacts":[],"notes":[]}', missing_json = '{"acts":[1],"customChecks":[]}'`);
+      expect(storeError(() => store.getDecision(id)).message).toContain('missing_json.acts');
+    });
+
+    it('fails every list read that meets a damaged row instead of skipping it', () => {
+      store.recordDecision(decisionInput(), NOW);
+      tamper("UPDATE policy_decisions SET facts_json = 'nope' WHERE rowid = 1");
+      expect(storeError(() => store.listDecisionsForRule('artifact-first', new Date(0), 10)).code).toBe('record_corrupt');
+      expect(storeError(() => store.listDecisionsForSession(projectDir, 'session-1', 10)).code).toBe('record_corrupt');
+      connection.getDb().exec("UPDATE policy_decisions SET decided_at = 'bad'");
+      expect(storeError(() => store.listRemindersForSession(projectDir, 'session-1')).code).toBe('record_corrupt');
+    });
+
+    it('throws record_corrupt for a label with an inconsistent actor or note', () => {
+      const label = store.addLabel(ownerLabel(), NOW);
+      allowTamper();
+      connection.getDb().exec('PRAGMA ignore_check_constraints = ON');
+      connection.getDb().exec("UPDATE policy_labels SET owner_id = NULL");
+      expect(storeError(() => store.getLabel(label.labelId)).message).toContain('owner label has no owner_id');
+      connection.getDb().exec("UPDATE policy_labels SET owner_id = 'o', note = ''");
+      expect(storeError(() => store.getLabel(label.labelId)).message).toContain('note');
+    });
+  });
+
+  describe('retention purge', () => {
+    it('deletes only decisions older than the cutoff and never touches labels, cases or counters', () => {
+      const now = Date.now();
+      const old = store.recordDecision(decisionInput({ ruleId: 'old' }), new Date(now - 100 * DAY_MS));
+      const mid = store.recordDecision(decisionInput({ ruleId: 'mid' }), new Date(now - 30 * DAY_MS));
+      const fresh = store.recordDecision(decisionInput({ ruleId: 'fresh' }), new Date(now));
+      store.bumpApplicable({ ruleId: 'old', mode: 'live', hostSessionId: 'session-1' }, new Date(now - 100 * DAY_MS));
+      const label = store.addLabel(ownerLabel({ targetKind: 'decision', targetId: old.decisionId, label: 'correct_block' }), new Date(now - 100 * DAY_MS));
+      store.addLabelCase({ ruleLineageId: 'artifact-first', labelId: label.labelId, facts: old.facts, expect: 'trigger', description: 'from decision' }, new Date(now - 100 * DAY_MS));
+
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toBe(1);
+      expect(store.getDecision(old.decisionId)).toBeNull();
+      expect(store.getDecision(mid.decisionId)).not.toBeNull();
+      expect(store.getDecision(fresh.decisionId)).not.toBeNull();
+      expect(countRows('policy_labels')).toBe(1);
+      expect(countRows('policy_label_cases')).toBe(1);
+      expect(countRows('policy_session_counters')).toBe(1);
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toBe(0);
+    });
+
+    it('refuses a cutoff inside the 7-day floor and deletes nothing', () => {
+      const now = Date.now();
+      store.recordDecision(decisionInput(), new Date(now - 100 * DAY_MS));
+      store.recordDecision(decisionInput(), new Date(now - 2 * DAY_MS));
+      const error = storeError(() => store.purgeDecisionsOlderThan(new Date(now)));
+      expect(error.code).toBe('retention_floor');
+      expect(error.nextAction).toMatch(/7 days/);
+      expect(countRows('policy_decisions')).toBe(2);
+    });
+  });
+
+  describe('labels and label cases', () => {
+    it('writes owner and offline-review labels and reads them back', () => {
+      const owner = store.addLabel(ownerLabel({ note: 'should have asked first' }), NOW);
+      const offline = store.addLabel(ownerLabel({ actorKind: 'offline_review', ownerId: undefined, label: 'unclear' }), new Date(NOW.getTime() + 1000));
+      expect(owner).toMatchObject({ actorKind: 'owner', ownerId: 'owner-1', note: 'should have asked first', label: 'missed', targetKind: 'session' });
+      expect(offline).toMatchObject({ actorKind: 'offline_review', ownerId: null, note: null });
+      expect(store.listLabels('artifact-first', 10).map((l) => l.labelId)).toEqual([offline.labelId, owner.labelId]);
+      expect(store.getLabel('missing')).toBeNull();
+    });
+
+    it('enforces owner identity, note length, enumerations and non-empty targets', () => {
+      expect(storeError(() => store.addLabel(ownerLabel({ ownerId: undefined }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ ownerId: ' ' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ actorKind: 'offline_review' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ note: 'ab '.repeat(167) }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ note: '   ' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ label: 'nope' as never }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ targetKind: 'nope' as never }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ targetId: '' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabel(ownerLabel({ actorKind: 'agent' as never }), NOW)).code).toBe('invalid_input');
+      expect(store.addLabel(ownerLabel({ note: 'ab '.repeat(166) + 'ab' }), NOW).note).toHaveLength(500);
+      expect(countRows('policy_labels')).toBe(1);
+    });
+
+    it('accepts a decision label only for an existing decision of the same lineage', () => {
+      const decision = store.recordDecision(decisionInput(), NOW);
+      const ok = store.addLabel(ownerLabel({ targetKind: 'decision', targetId: decision.decisionId, label: 'false_positive' }), NOW);
+      expect(ok.targetId).toBe(decision.decisionId);
+      expect(storeError(() => store.addLabel(ownerLabel({ targetKind: 'decision', targetId: 'ghost' }), NOW)).message).toContain('does not exist');
+      expect(storeError(() => store.addLabel(ownerLabel({ targetKind: 'decision', targetId: decision.decisionId, ruleLineageId: 'other' }), NOW)).message).toContain('different rule lineage');
+    });
+
+    it('stores one case per label, with redacted facts, in lineage order', () => {
+      const first = store.addLabel(ownerLabel(), NOW);
+      const second = store.addLabel(ownerLabel({ label: 'false_positive', targetKind: 'session', targetId: 'session-2' }), NOW);
+      const caseInput = (labelId: string, overrides: Record<string, unknown> = {}) => ({
+        ruleLineageId: 'artifact-first', labelId, facts: { 'action.tool': `Write ${SECRET}` }, expect: 'trigger' as const, description: 'should trigger', ...overrides,
+      });
+      const a = store.addLabelCase(caseInput(first.labelId), NOW);
+      const b = store.addLabelCase(caseInput(second.labelId, { expect: 'no_trigger' }), new Date(NOW.getTime() + 1000));
+      expect(JSON.stringify(a)).not.toContain(SECRET);
+      expect(store.listLabelCases('artifact-first').map((c) => c.caseId)).toEqual([a.caseId, b.caseId]);
+      expect(store.listLabelCases('other')).toEqual([]);
+      expect(storeError(() => store.addLabelCase(caseInput(first.labelId), NOW)).code).toBe('duplicate_case');
+    });
+
+    it('rejects cases for unknown labels, other lineages, bad facts and oversized facts', () => {
+      const label = store.addLabel(ownerLabel(), NOW);
+      const base = { ruleLineageId: 'artifact-first', labelId: label.labelId, facts: { 'action.tool': 'Write' }, expect: 'trigger' as const, description: 'd' };
+      expect(storeError(() => store.addLabelCase({ ...base, labelId: 'ghost' }, NOW)).message).toContain('does not exist');
+      expect(storeError(() => store.addLabelCase({ ...base, ruleLineageId: 'other' }, NOW)).message).toContain('different rule lineage');
+      expect(storeError(() => store.addLabelCase({ ...base, facts: { bogus: 1 } }, NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabelCase({ ...base, expect: 'maybe' as never }, NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabelCase({ ...base, description: '' }, NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.addLabelCase({ ...base, facts: { 'action.tool': 'word '.repeat(1000) } }, NOW)).message).toContain('4096');
+      expect(storeError(() => store.addLabelCase({ ...base, facts: { 'action.tool': 'AKIAABCDEFGHIJKLMNOP' } }, NOW)).code).toBe('sanitization_invalid');
+      expect(countRows('policy_label_cases')).toBe(0);
+    });
+  });
+
+  describe('schema baseline', () => {
+    it.each(['policy_decisions', 'policy_label_cases', 'policy_labels', 'policy_session_counters'])(
+      'refuses to repair an existing database that lacks the %s table',
+      (table) => {
+        const triggers = connection.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?").all(table);
+        for (const trigger of triggers) {
+          if (typeof trigger === 'object' && trigger !== null && 'name' in trigger && typeof trigger.name === 'string') {
+            connection.getDb().exec(`DROP TRIGGER ${trigger.name}`);
+          }
+        }
+        connection.getDb().exec(`DROP TABLE ${table}`);
+        connection.close();
+        connection = new SqliteConnection(workspaceDir);
+        expect(() => connection.getDb()).toThrow(/schema baseline is incompatible/);
+      },
+    );
+
+    it('keeps the ledger tables next to mode_declarations in one state.db', () => {
+      const modes = new SqliteModeDeclarationStore(connection);
+      modes.waive({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', waiver: { ruleId: 'policy_rule1', reason: 'This rule does not apply to this change at all.' }, now: NOW });
+      store.recordDecision(decisionInput(), NOW);
+      const names = connection.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('mode_declarations','policy_decisions','policy_session_counters','policy_labels','policy_label_cases') ORDER BY name").all();
+      expect(names).toHaveLength(5);
+      expect(countRows('mode_declarations')).toBe(1);
+      expect(countRows('policy_decisions')).toBe(1);
+    });
+
+    it('reopens an existing database without drift', () => {
+      store.recordDecision(decisionInput(), NOW);
+      connection.close();
+      connection = new SqliteConnection(workspaceDir);
+      store = new SqliteDecisionLedgerStore(connection);
+      expect(store.listDecisionsForSession(projectDir, 'session-1', 5)).toHaveLength(1);
+    });
+  });
+});
