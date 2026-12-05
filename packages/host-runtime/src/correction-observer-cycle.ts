@@ -128,6 +128,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
     const { workspaceDir, stateDir, logger, confirmedCount = 0, isStale, minIntervalMs = 0 } = input;
     if (isStale?.()) return;
     const openTrajectory = input.openTrajectory ?? (() => openCorrectionTrajectory(workspaceDir));
+    let isSourceAuthorized: (() => boolean) | undefined;
     try {
         if (minIntervalMs > 0 && confirmedCount === 0) {
             const last = readSignalHealth(stateDir)?.observerLastSuccessAt;
@@ -155,7 +156,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         let recentSessionIds: string[];
         const recentMessages: string[] = [];
         const db = openTrajectory();
-        const isSourceAuthorized = db.isSourceAuthorized?.bind(db);
+        isSourceAuthorized = db.isSourceAuthorized?.bind(db);
         try {
             const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
             recentSessionIds = recentSessions.map(s => s.sessionId);
@@ -199,6 +200,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
                         }
                     }
                 } catch (turnErr) {
+                    // A partial authorized window is not evidence of silence.
+                    // OpenClaw keeps its existing per-session tolerance.
+                    if (isSourceAuthorized !== undefined) throw turnErr;
                     logger?.warn?.(`[PD:CorrectionObserver] Failed to load user turns for session ${sId}: ${String(turnErr)}`);
                 }
             }
@@ -252,17 +256,28 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         logger?.info?.(`[PD:CorrectionObserver] Dispatching with ${trajectoryHistory.length} trajectory events, ${recentMessages.length} recent messages.`);
         if (isSourceAuthorized?.() === false) return;
         const result = await withDispatchDeadline(() => scheduler.dispatch('correction-observer', payload), timeoutMs);
-        logger?.info?.(`[PD:CorrectionObserver] Completed: updated=${result.updated}, summary="${result.summary}"`);
+        if (isSourceAuthorized?.() === false) return;
+        // Do not copy a governed model summary (which can quote Owner text)
+        // into the host log; OpenClaw keeps its existing audit format.
+        const completion = `[PD:CorrectionObserver] Completed: updated=${result.updated}`;
+        logger?.info?.(isSourceAuthorized === undefined ? `${completion}, summary="${result.summary}"` : completion);
 
         // dispatch 期间可能被 stop/重启 ⇒ 不再写 keyword store / 健康度。
         if (isStale?.() || isSourceAuthorized?.() === false) return;
         // PRI-812: 无条件投递——FP-only 裁决（updated=false 但 fpTerms 非空）
         // 是 earned-high 降级闭环的唯一自动反证来源，applyResult 内部把
         // store mutations 与 FP 记录分开处理，空结果只记 info 不产生变更。
-        optimizationService.applyResult(result);
+        // A governed reader does not supply attested correction hits. A
+        // hallucinated FP verdict must not demote one of the shared terms.
+        // Preserve OpenClaw's existing FP-only feedback path.
+        const verdict = isSourceAuthorized !== undefined && trajectoryHistory.length === 0
+            ? { ...result, fpTerms: [], fpAnalysisStatus: 'skipped' as const }
+            : result;
+        optimizationService.applyResult(verdict);
         // PRI-788 G4: 整个周期成功（含 observer 未配置的 no-op 轮）
         recordObserverCycleOutcome(input, true);
     } catch (err) {
+        if (isSourceAuthorized?.() === false) return;
         const errMsg = `Correction observer cycle failed: ${String(err)}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         input.onCycleError?.(errMsg);

@@ -141,6 +141,20 @@ export function describeGovernedCorrectionWorker(
       expect(readSignalHealth(stateDir)).toBeNull();
     });
 
+    it('does not count a model-supplied FP with no attested trajectory hit', async () => {
+      const { workspaceDir, stateDir } = workspace();
+      setConsent(workspaceDir, host, 'granted');
+      const learner = CorrectionCueLearner.get(stateDir);
+      learner.add({ term: 'existing shared cue', weight: 0.8, source: 'llm' });
+      const before = learner.find('existing shared cue');
+      const model = spyModel().mockResolvedValue({
+        updated: false, summary: 'unattested FP', fpAnalysisStatus: 'completed', fpTerms: ['existing shared cue'],
+      });
+      expect((await cycle(workspaceDir, at(1))).mode).toBe('ready');
+      expect(model).toHaveBeenCalledTimes(1);
+      expect(learner.find('existing shared cue')).toEqual(before);
+    });
+
     it('does not apply a model verdict after the Owner revokes consent during dispatch', async () => {
       const { workspaceDir, stateDir } = workspace();
       setConsent(workspaceDir, host, 'granted');
