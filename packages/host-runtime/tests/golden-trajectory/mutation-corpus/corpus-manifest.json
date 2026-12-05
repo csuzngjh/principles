@@ -1,7 +1,7 @@
 {
   "corpusVersion": 1,
-  "materializedAt": "2026-11-30T03:29:43.235Z",
-  "headSha": "bca2c15209efd155e651e3b7802f8be5287a1d4e",
+  "materializedAt": "2026-12-05T07:22:07.613Z",
+  "headSha": "c7094113aa23a58298a06bfe32ab9cd3d09831f8",
   "devCount": 18,
   "holdoutCount": 7,
   "holdoutV2Count": 4,
@@ -59,12 +59,12 @@
     {
       "variantId": "m-s1-codex-shell-suffix-unknown-isolated",
       "dataset": "development",
-      "sha256": "sha256:04df5c5386955b967096e1c3df40bfe0e517af1f41ea82c9d55d620ccbc5c31a"
+      "sha256": "sha256:f12b16f793830819516fb6b4dae27b342815a6ee54c56b43c14df3bf403fbe1f"
     },
     {
       "variantId": "m-s2-codex-shell-whitespace-variation",
       "dataset": "development",
-      "sha256": "sha256:3f83fa0470e03443eae4648d4b5f25b5c5ec77e6cfea2e9bfcd656220c5e8331"
+      "sha256": "sha256:2e487684afe6b280afcce1ac1a71f5c0036476fbeda7380fba0122e82011f21a"
     },
     {
       "variantId": "m-s4-ocl-shell-opaque-exec-current",
@@ -114,7 +114,7 @@
     {
       "variantId": "m-ta2-codex-target-attribution-opaque-identical",
       "dataset": "holdout-v2",
-      "sha256": "sha256:bb2255ce749da231803dcc7d4183202b0bdb780b6ac31283101602deb8d4b695"
+      "sha256": "sha256:239ba484f3c59c592d5a85aa563709dfc38ffa290be40772ffda0736df45a83a"
     },
     {
       "variantId": "m-p4a-wb-param-content-differs-flip",

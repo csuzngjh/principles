@@ -110,13 +110,12 @@
   },
   "expectations": {
     "evidence": {
-      "historyStatus": "unavailable",
-      "factsPosture": "canonical-unavailable",
+      "historyStatus": "available",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
       "assembledPriorReadOfTarget": "unknown",
       "epistemicPriorReadOfTarget": "unknown",
-      "unavailableReasonClass": "row id=1: outcome \"unknown\" is not a valid RuleToolOutcome",
-      "notes": "Decision-time projection conservatively uses the pre-verification unknown Codex shell row because verified-update timing is not structured; production history assembly therefore fails closed instead of treating unknown as failure."
+      "notes": "Decision-time projection conservatively uses the pre-verification unknown Codex shell row because verified-update timing is not structured; production history assembly keeps the row with outcome unknown and does not treat it as failure."
     },
     "decision": {
       "ruleDecision": {
