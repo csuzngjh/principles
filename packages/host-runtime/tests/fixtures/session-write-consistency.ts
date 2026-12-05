@@ -15,7 +15,7 @@ export const CONSISTENCY_ROWS: readonly ConsistencyRow[] = [
   { kind: 'write', filePath: 'src/a.ts', outcome: 'failure' }, // duplicate target
   { kind: 'write', filePath: 'src/b.ts', outcome: 'unknown' }, // unknown outcome still counts
   { kind: 'write', filePath: '<path:c.ts>', outcome: 'success' }, // directory unprovable: not counted
-  { kind: 'write', filePath: '.principles/plans/p.json', outcome: 'success' }, // built-in exemption
+  { kind: 'write', filePath: '.principles/modes/p.json', outcome: 'success' }, // built-in exemption
   { kind: 'write', filePath: 'src/d.ts', outcome: 'blocked' }, // blocked: not counted
   { kind: 'read', filePath: 'src/r.ts', outcome: 'success' },
   { kind: 'execute', command: 'ls', outcome: 'success' },

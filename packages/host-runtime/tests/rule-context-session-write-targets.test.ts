@@ -162,10 +162,10 @@ describe.each(HOSTS)('$name provider: facts.sessionWriteTargets (task 3.8)', (ho
 
   it('reports lowerBound 0 when every history and current target is exempt', () => {
     const s = setup();
-    writeRow(s.db!, host, s.projectDir, '.principles/plans/a.json');
-    writeRow(s.db!, host, s.projectDir, '.principles/plans/b.json');
+    writeRow(s.db!, host, s.projectDir, '.principles/modes/a.json');
+    writeRow(s.db!, host, s.projectDir, '.principles/modes/b.json');
     s.db!.close();
-    const ctx = run(host, s, {}, '.principles/plans/c.json');
+    const ctx = run(host, s, {}, '.principles/modes/c.json');
     expect(ctx.facts.sessionWriteTargets).toEqual({ status: 'available', lowerBound: 0, includesCurrent: true });
   });
 
