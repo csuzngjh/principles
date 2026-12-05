@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.159.6
+
+### Patch Changes
+
+- 9ec6c8a: Add Pain Inbox reminders in PD Console for OpenClaw, Codex and WorkBuddy. Defer a candidate for 24 hours, 3 days or 7 days, or restore it early. Reminders reuse the existing workspace database without changing either source table.
+
 ## 1.159.5
 
 ### Patch Changes
