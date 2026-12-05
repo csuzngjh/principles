@@ -26,6 +26,7 @@ import { resolveOutputLanguage } from './language-directive.js';
 import type { OutputLanguage } from './language-directive.js';
 import { computeFeatureFlagsFromConfig, isFeatureEnabled, isIntentAnchoringEnabled } from './config/pd-config-feature-flags.js';
 import { resolveExecutionTiming } from './config/execution-timing.js';
+import { PDRuntimeError } from './error-categories.js';
 import { CandidateIntakeService, type CandidateIntakeServiceOptions, type ReuseRecommendationOutcome } from './candidate-intake-service.js';
 import { readReusablePrinciples } from './principle-reuse/reuse-retrieval.js';
 import { ReuseEvaluationError, ReuseEvaluationRunner } from './principle-reuse/reuse-evaluation-runner.js';
@@ -1141,7 +1142,10 @@ async function createPainSignalBridgeInner(
   // provider calls, so re-enabling the agent is enough to resume.
   const { effectiveConfig } = opts;
   if (!effectiveConfig) {
-    throw new Error('[PainSignalRuntimeFactory] Missing effective workspace config. nextAction: load .pd/config.yaml before creating the bridge.');
+    throw new PDRuntimeError(
+      'input_invalid',
+      '[PainSignalRuntimeFactory] Missing effective workspace config. nextAction: load .pd/config.yaml before creating the bridge.',
+    );
   }
   const capability = resolveDiagnosticianCapability(effectiveConfig);
   if (!capability.available) {

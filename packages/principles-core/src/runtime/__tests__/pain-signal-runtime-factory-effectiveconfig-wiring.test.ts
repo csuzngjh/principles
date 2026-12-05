@@ -52,6 +52,7 @@ vi.mock('../internalization/diag-distiller-runner.js', () => ({
 }));
 
 import { createPainSignalBridge, disposePainSignalBridgesForWorkspace } from '../pain-signal-runtime-factory.js';
+import { PainToPrincipleService } from '../index.js';
 import { computeEffectivePdConfig } from '../config/pd-config-effective.js';
 
 const OWNER = 'pri-818-wiring-test';
@@ -66,7 +67,7 @@ describe('PRI-818 R-08: createPainSignalBridge wiring passes effectiveConfig to 
     ctorCaptures.length = 0;
   });
 
-  it('refuses a legacy-only workspace before constructing adapters or writing state', async () => {
+  it('reports config_missing to SDK callers for a legacy-only workspace without constructing adapters or writing state', async () => {
     const { workspaceDir, stateDir } = makeWorkspace();
     mkdirSync(stateDir);
     writeFileSync(join(stateDir, 'workflows.yaml'), [
@@ -82,7 +83,7 @@ describe('PRI-818 R-08: createPainSignalBridge wiring passes effectiveConfig to 
     ].join('\n'));
     const getEnvVar = vi.fn(() => 'not-a-real-credential');
     try {
-      await expect(createPainSignalBridge({
+      const options: Parameters<typeof createPainSignalBridge>[0] = {
         workspaceDir,
         stateDir,
         ledgerAdapter: {} as never,
@@ -90,7 +91,20 @@ describe('PRI-818 R-08: createPainSignalBridge wiring passes effectiveConfig to 
         intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' as const, nextAction: 'test-only disabled intent reader' }) },
         trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
         sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'authorization_unavailable' as const }) },
-      })).rejects.toThrow(/Missing effective workspace config.*\.pd\/config\.yaml/);
+      };
+      await expect(createPainSignalBridge(options)).rejects.toThrow(/Missing effective workspace config.*\.pd\/config\.yaml/);
+
+      const result = await new PainToPrincipleService(options).recordPain({
+        painId: 'legacy-only-workspace',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'SDK error classification regression',
+      });
+      expect(result).toMatchObject({
+        status: 'failed',
+        failureCategory: 'config_missing',
+        message: expect.stringContaining('load .pd/config.yaml'),
+      });
       expect(getEnvVar).not.toHaveBeenCalled();
       expect(ctorCaptures).toHaveLength(0);
       expect(existsSync(join(workspaceDir, '.pd', 'state.db'))).toBe(false);
