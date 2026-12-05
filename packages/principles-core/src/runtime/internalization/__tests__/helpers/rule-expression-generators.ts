@@ -117,9 +117,16 @@ function slotArb(id: FactId): fc.Arbitrary<Slot> {
   return fc.oneof({ weight: 6, arbitrary: valueSlotArb(id) }, ...nonValue);
 }
 
+function hasEveryFactSlot(slots: Readonly<Record<string, Slot>>): slots is Slots {
+  return ALL_FACT_IDS.every((id) => Object.hasOwn(slots, id));
+}
+
 function recordOf(make: (id: FactId) => fc.Arbitrary<Slot>): fc.Arbitrary<Slots> {
   const model = Object.fromEntries(ALL_FACT_IDS.map((id) => [id, make(id)]));
-  return fc.record(model) as unknown as fc.Arbitrary<Slots>;
+  return fc.record(model).map((slots) => {
+    if (!hasEveryFactSlot(slots)) throw new Error('slot generator produced a record that misses a fact id');
+    return slots;
+  });
 }
 
 /** Every fact: a legal value, an unknown marker, missing, mistyped or (time) unparseable. */

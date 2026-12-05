@@ -805,3 +805,96 @@ describe('Requirement 1.7 sessionWriteTargets in facts validation', () => {
     expect(result.errors.join(' ')).toContain('sessionWriteTargets');
   });
 });
+
+describe('Requirement 8.2/8.3 modeState in facts validation', () => {
+  const availableFacts = { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: 0 };
+  const unavailableFacts = { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null };
+  const T1 = '2026-12-05T10:00:00.000Z';
+  const T2 = '2026-12-05T11:00:00.000Z';
+  const declared = {
+    version: 1,
+    status: 'declared',
+    acts: {
+      investigate: { recordedAt: T1, revision: 1, customAnswerIds: ['q1'], crossCheck: { kind: 'reference', score: 0.5 } },
+      verify: { recordedAt: T2, revision: 2, customAnswerIds: [], crossCheck: { kind: 'command', score: null } },
+    },
+    scopePaths: ['src/a'],
+    scopeRevision: 2,
+    latestSituationClass: 'substantial',
+    waiversByRule: { r1: [T1, T2] },
+    remindersByRule: { r1: [T1] },
+    declareHint: 'pd mode declare',
+    waiveHint: 'pd mode waive',
+    suggestedFile: '.principles/modes/mode-abcd1234.json',
+  };
+  const absent = { ...declared, status: 'absent', acts: {}, scopePaths: null, scopeRevision: null, latestSituationClass: null, waiversByRule: {}, remindersByRule: {} };
+  const unavailable = { ...absent, status: 'unavailable', declareHint: null, waiveHint: null, suggestedFile: null, unavailableReason: 'session_id_invalid' };
+  const check = (modeState: unknown) => validateRuleBehaviorFacts({ ...availableFacts, modeState });
+  const mutate = (patch: Record<string, unknown>) => ({ ...declared, ...patch });
+
+  it('accepts declared, absent and unavailable states and an omitted modeState', () => {
+    expect(check(declared).valid).toBe(true);
+    expect(check(absent).valid).toBe(true);
+    expect(check(unavailable).valid).toBe(true);
+    expect(validateRuleBehaviorFacts(availableFacts).valid).toBe(true);
+  });
+
+  it('does not let history unavailable constrain modeState', () => {
+    const ctx = { version: 2, history: { status: 'unavailable', unavailableReason: 'x', truncated: false, calls: [] }, facts: { ...unavailableFacts, modeState: declared } };
+    expect(validateRuleContextV2(ctx)).toEqual({ valid: true, errors: [] });
+  });
+
+  const invalidCases: readonly (readonly [string, unknown, string])[] = [
+    ['non-object', 'declared', 'modeState'],
+    ['null', null, 'modeState'],
+    ['array', [], 'modeState'],
+    ['bad version', mutate({ version: 2 }), 'modeState.version'],
+    ['bad status', mutate({ status: 'maybe' }), 'modeState.status'],
+    ['unknown field', mutate({ extra: 1 }), 'modeState.extra'],
+    ['unregistered act id', mutate({ acts: { dream: { recordedAt: T1, revision: 1, customAnswerIds: [] } } }), 'modeState.acts.dream'],
+    ['revision 0', mutate({ acts: { verify: { recordedAt: T1, revision: 0, customAnswerIds: [] } } }), 'revision'],
+    ['fractional revision', mutate({ acts: { verify: { recordedAt: T1, revision: 1.5, customAnswerIds: [] } } }), 'revision'],
+    ['bad recordedAt', mutate({ acts: { verify: { recordedAt: 'yesterday', revision: 1, customAnswerIds: [] } } }), 'recordedAt'],
+    ['empty custom answer id', mutate({ acts: { verify: { recordedAt: T1, revision: 1, customAnswerIds: [''] } } }), 'customAnswerIds'],
+    ['crossCheck score above 1', mutate({ acts: { verify: { recordedAt: T1, revision: 1, customAnswerIds: [], crossCheck: { kind: 'command', score: 1.5 } } } }), 'crossCheck.score'],
+    ['crossCheck score negative', mutate({ acts: { verify: { recordedAt: T1, revision: 1, customAnswerIds: [], crossCheck: { kind: 'command', score: -0.1 } } } }), 'crossCheck.score'],
+    ['crossCheck bad kind', mutate({ acts: { verify: { recordedAt: T1, revision: 1, customAnswerIds: [], crossCheck: { kind: 'guess', score: 0 } } } }), 'crossCheck.kind'],
+    ['act with extra field', mutate({ acts: { verify: { recordedAt: T1, revision: 1, customAnswerIds: [], extra: 1 } } }), 'extra'],
+    ['scopePaths without revision', mutate({ scopeRevision: null }), 'scopeRevision'],
+    ['revision without scopePaths', mutate({ scopePaths: null }), 'scopePaths'],
+    ['empty scope path', mutate({ scopePaths: [''] }), 'scopePaths'],
+    ['bad situation class', mutate({ latestSituationClass: 'chaos' }), 'latestSituationClass'],
+    ['descending waivers', mutate({ waiversByRule: { r1: [T2, T1] } }), 'waiversByRule'],
+    ['non-ISO reminder', mutate({ remindersByRule: { r1: ['nope'] } }), 'remindersByRule'],
+    ['non-array waiver value', mutate({ waiversByRule: { r1: T1 } }), 'waiversByRule'],
+    ['empty declareHint', mutate({ declareHint: '' }), 'declareHint'],
+    ['overlong waiveHint', mutate({ waiveHint: 'x'.repeat(2001) }), 'waiveHint'],
+    ['non-string suggestedFile', mutate({ suggestedFile: 3 }), 'suggestedFile'],
+    ['unavailable without reason', { ...unavailable, unavailableReason: undefined }, 'unavailableReason'],
+    ['unavailable with hint', { ...unavailable, declareHint: 'pd' }, 'declareHint'],
+    ['unavailable with acts', { ...unavailable, acts: declared.acts }, 'acts'],
+    ['absent with acts', { ...absent, acts: declared.acts }, 'acts'],
+    ['absent with scope', { ...absent, scopePaths: ['a'], scopeRevision: 1 }, 'scopePaths'],
+    ['declared with reason', mutate({ unavailableReason: 'x' }), 'unavailableReason'],
+  ];
+  for (const [label, value, field] of invalidCases) {
+    it(`rejects ${label} with an error naming the field`, () => {
+      const result = check(value);
+      expect(result.valid).toBe(false);
+      expect(result.errors.join(' ')).toContain(field);
+    });
+  }
+
+  it('rejects __proto__ own keys at every nesting level', () => {
+    const top = JSON.parse(JSON.stringify(declared).replace('{"version"', '{"__proto__":{"x":1},"version"'));
+    expect(check(top).valid).toBe(false);
+    const rules = JSON.parse('{"__proto__":["2026-12-05T10:00:00.000Z"]}');
+    expect(check(mutate({ waiversByRule: rules })).valid).toBe(false);
+    const acts = JSON.parse('{"constructor":{"recordedAt":"2026-12-05T10:00:00.000Z","revision":1,"customAnswerIds":[]}}');
+    expect(check(mutate({ acts })).valid).toBe(false);
+  });
+
+  it('treats an explicit undefined modeState as invalid (absent must be omitted)', () => {
+    expect(validateRuleBehaviorFacts({ ...availableFacts, modeState: undefined }).valid).toBe(false);
+  });
+});

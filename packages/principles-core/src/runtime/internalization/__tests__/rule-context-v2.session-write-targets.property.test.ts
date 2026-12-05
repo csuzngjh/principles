@@ -13,7 +13,10 @@ import {
   type SessionWriteTargets,
   type RuleToolCallRecord,
   type RuleToolOutcome,
+  type ModeStateFact,
 } from '../rule-context-v2.js';
+import type { CognitiveActId } from '../rule-policy/cognitive-acts.js';
+import type { SituationClass } from '../rule-policy/mode-declaration.js';
 
 const NUM_RUNS = 200;
 
@@ -66,7 +69,7 @@ const sessionWriteTargetsArb: fc.Arbitrary<SessionWriteTargets | undefined> = fc
 function buildUnavailableContext(
   h: { truncated: boolean; reason: string; calls: readonly { canonicalKind: CanonicalKind; normalizedPath: string | null; outcome: RuleToolOutcome }[] },
   facts: { readCount: number | null; writeCount: number | null; uniqueWritePathCount: number | null; sameActionBlockCount: number | null; priorReadOfTarget: EvidenceStateValue },
-  swt: SessionWriteTargets | undefined,
+  extras: { swt?: SessionWriteTargets; modeState?: ModeStateFact },
 ): RuleContextV2 {
   return {
     version: 2,
@@ -83,9 +86,67 @@ function buildUnavailableContext(
         outcome: r.outcome,
       })),
     },
-    facts: swt === undefined ? { ...facts } : { ...facts, sessionWriteTargets: swt },
+    facts: {
+      ...facts,
+      ...(extras.swt === undefined ? {} : { sessionWriteTargets: extras.swt }),
+      ...(extras.modeState === undefined ? {} : { modeState: extras.modeState }),
+    },
   };
 }
+
+const isoArb = fc.integer({ min: 0, max: 4_000_000_000_000 }).map((ms) => new Date(ms).toISOString());
+const sortedIsoArrayArb = fc.array(isoArb, { maxLength: 4 }).map((xs) => [...xs].sort());
+const ruleIdArb = fc.constantFrom('r1', 'r2', 'rule-x');
+const actIdArb = fc.constantFrom<CognitiveActId>('clarify', 'investigate', 'weigh', 'anticipate', 'diagnose', 'scope', 'verify', 'escalate');
+const actEntryArb = fc.record({
+  recordedAt: isoArb,
+  revision: fc.integer({ min: 1, max: 50 }),
+  customAnswerIds: fc.array(fc.constantFrom('q1', 'q2', 'q3'), { maxLength: 3 }),
+});
+const hintArb = fc.option(fc.string({ minLength: 1, maxLength: 200 }), { nil: null });
+
+const modeStateArb: fc.Arbitrary<ModeStateFact> = fc.oneof(
+  fc.record({
+    version: fc.constant(1 as const),
+    status: fc.constant('declared' as const),
+    acts: fc.dictionary(actIdArb, actEntryArb, { maxKeys: 4 }),
+    scopePaths: fc.constant(['src']),
+    scopeRevision: fc.integer({ min: 1, max: 9 }),
+    latestSituationClass: fc.constantFrom<SituationClass | null>('routine', 'substantial', 'high_stakes', 'blocked', 'closing', null),
+    waiversByRule: fc.dictionary(ruleIdArb, sortedIsoArrayArb, { maxKeys: 2 }),
+    remindersByRule: fc.dictionary(ruleIdArb, sortedIsoArrayArb, { maxKeys: 2 }),
+    declareHint: hintArb,
+    waiveHint: hintArb,
+    suggestedFile: hintArb,
+  }),
+  fc.record({
+    version: fc.constant(1 as const),
+    status: fc.constant('absent' as const),
+    acts: fc.constant({}),
+    scopePaths: fc.constant(null),
+    scopeRevision: fc.constant(null),
+    latestSituationClass: fc.constant(null),
+    waiversByRule: fc.constant({}),
+    remindersByRule: fc.constant({}),
+    declareHint: hintArb,
+    waiveHint: hintArb,
+    suggestedFile: hintArb,
+  }),
+  fc.record({
+    version: fc.constant(1 as const),
+    status: fc.constant('unavailable' as const),
+    acts: fc.constant({}),
+    scopePaths: fc.constant(null),
+    scopeRevision: fc.constant(null),
+    latestSituationClass: fc.constant(null),
+    waiversByRule: fc.constant({}),
+    remindersByRule: fc.constant({}),
+    declareHint: fc.constant(null),
+    waiveHint: fc.constant(null),
+    suggestedFile: hintArb,
+    unavailableReason: fc.string({ minLength: 1, maxLength: 300 }),
+  }),
+);
 
 const referenceValid = (f: { readCount: number | null; writeCount: number | null; uniqueWritePathCount: number | null; sameActionBlockCount: number | null; priorReadOfTarget: EvidenceStateValue }): boolean =>
   f.readCount === null && f.writeCount === null && f.uniqueWritePathCount === null
@@ -114,11 +175,46 @@ describe('Property 2: unavailable history invariant ignores sessionWriteTargets'
             a, b, c,
           ];
           for (const swt of variants) {
-            const result = validateRuleContextV2(buildUnavailableContext(h, facts, swt));
+            const result = validateRuleContextV2(buildUnavailableContext(h, facts, { swt }));
             expect(result.valid).toBe(expected);
           }
         },
       ),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  // Validates: Requirements 1.7, 8.2
+  it('Property 2c: verdict equals the reference assertion under every legal modeState value', () => {
+    fc.assert(
+      fc.property(historyUnavailableArb, factsBiasedArb, fc.tuple(sessionWriteTargetsArb, modeStateArb), (h, facts, [swt, modeState]) => {
+        const result = validateRuleContextV2(buildUnavailableContext(h, facts, { swt, modeState }));
+        expect(result.valid).toBe(referenceValid(facts));
+        expect(result.errors.some((e) => e.includes('modeState'))).toBe(false);
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  // Validates: Requirements 8.2, 8.3
+  it('Property 2d: an illegal modeState is rejected whatever the history posture', () => {
+    const canonical = { readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null, priorReadOfTarget: 'unknown' as EvidenceStateValue };
+    const breakArb = fc.constantFrom<(m: ModeStateFact) => unknown>(
+      (m) => ({ ...m, version: 2 }),
+      (m) => ({ ...m, status: 'other' }),
+      (m) => ({ ...m, extra: true }),
+      (m) => ({ ...m, acts: { bogus: { recordedAt: '2026-12-05T10:00:00.000Z', revision: 1, customAnswerIds: [] } } }),
+      (m) => ({ ...m, waiversByRule: { r1: ['not-a-date'] } }),
+      (m) => ({ ...m, remindersByRule: { r1: ['2026-12-05T11:00:00.000Z', '2026-12-05T10:00:00.000Z'] } }),
+      (m) => ({ ...m, suggestedFile: '' }),
+    );
+    fc.assert(
+      fc.property(historyUnavailableArb, modeStateArb, breakArb, (h, modeState, breakIt) => {
+        const ctx = buildUnavailableContext(h, canonical, {});
+        const result = validateRuleContextV2({ ...ctx, facts: { ...ctx.facts, modeState: breakIt(modeState) } });
+        expect(result.valid).toBe(false);
+        expect(result.errors.join(' ')).toContain('modeState');
+      }),
       { numRuns: NUM_RUNS },
     );
   });
@@ -144,7 +240,7 @@ describe('Property 2: unavailable history invariant ignores sessionWriteTargets'
         const facts = mutation.kind === 'count'
           ? { ...canonical, [mutation.field]: mutation.value }
           : { ...canonical, priorReadOfTarget: mutation.value };
-        const result = validateRuleContextV2(buildUnavailableContext(h, facts, swt));
+        const result = validateRuleContextV2(buildUnavailableContext(h, facts, { swt }));
         const field = mutation.kind === 'count' ? mutation.field : 'priorReadOfTarget';
         expect(result.valid).toBe(false);
         expect(result.errors.some((e) => e.includes(field))).toBe(true);

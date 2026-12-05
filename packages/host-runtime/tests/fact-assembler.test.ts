@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, buildToolSemanticRegistry } from '@principles/core/runtime';
-import type { RuleHistoryWindow } from '@principles/core/runtime/internalization/rule-context-v2';
+import type { ModeStateFact, RuleHistoryWindow } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { FactId } from '@principles/core/runtime/internalization/rule-policy-facts';
 import {
   MAX_ACTION_TARGETS,
@@ -144,8 +144,13 @@ describe('assembleFacts: session.writeTargets, mode, designGate', () => {
 
   it('mode.latestSituationClass: value, no declaration, or not provided', () => {
     const get = (modeState: FactQuery['modeState']) => assembleFacts(query(['mode.latestSituationClass'], { modeState }))['mode.latestSituationClass'];
-    expect(get({ latestSituationClass: 'high_stakes' })).toBe('high_stakes');
-    expect(get({ latestSituationClass: null })).toEqual(unknown('no_declaration'));
+    const base: ModeStateFact = {
+      version: 1, status: 'absent', acts: {}, scopePaths: null, scopeRevision: null, latestSituationClass: null,
+      waiversByRule: {}, remindersByRule: {}, declareHint: null, waiveHint: null, suggestedFile: null,
+    };
+    expect(get({ ...base, status: 'declared', latestSituationClass: 'high_stakes' })).toBe('high_stakes');
+    expect(get(base)).toEqual(unknown('no_declaration'));
+    expect(get({ ...base, status: 'unavailable', unavailableReason: 'session_id_invalid' })).toEqual(unknown('mode_state_unavailable'));
     expect(get(undefined)).toEqual(unknown('host_did_not_provide'));
   });
 

@@ -1,0 +1,360 @@
+/**
+ * Mode-state fact loader (SPEC-PD-RULE-POLICY-001 Requirement 8; design.md §8).
+ *
+ * Real temp state.db, real Mode_Store and Decision_Ledger writes. The pd binary
+ * resolution tests inject a fake environment pointing at a temp "home"; they
+ * never touch the real installation directory.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { SqliteConnection } from '@principles/core/runtime';
+import { validateRuleContextV2, UNAVAILABLE_RULE_CONTEXT } from '@principles/core/runtime/internalization/rule-context-v2';
+import {
+  SqliteDecisionLedgerStore,
+  SqliteModeDeclarationStore,
+} from '@principles/core/runtime/internalization/rule-policy-modes';
+import { loadModeStateFact, resolveTrustedPdBinary, toScopeKeys, type ModeStateQuery } from '../src/mode-state-facts.js';
+
+const SESSION = 'abcdef123456-s1';
+const T = (minute: number): Date => new Date(Date.UTC(2026, 11, 5, 10, minute, 0));
+
+let gov = '';
+let project = '';
+let connection: SqliteConnection;
+let modeStore: SqliteModeDeclarationStore;
+let ledger: SqliteDecisionLedgerStore;
+
+beforeEach(() => {
+  gov = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-mode-state-'));
+  project = path.join(gov, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  connection = new SqliteConnection(gov);
+  connection.getDb();
+  modeStore = new SqliteModeDeclarationStore(connection);
+  ledger = new SqliteDecisionLedgerStore(connection);
+});
+
+afterEach(() => {
+  connection.close();
+  fs.rmSync(gov, { recursive: true, force: true });
+});
+
+function query(overrides: Partial<ModeStateQuery> = {}): ModeStateQuery {
+  return {
+    governanceDb: connection,
+    projectRoot: project,
+    hostSessionId: SESSION,
+    governanceWorkspaceDir: gov,
+    pdBin: 'pd',
+    ruleIds: ['rule-a'],
+    ...overrides,
+  };
+}
+
+function verifyAct(result = 'pass'): Record<string, unknown> {
+  return { checks: [{ what: 'unit tests', how: 'vitest', result }], gaps: [] };
+}
+
+function declaration(acts: Record<string, unknown>, situation = 'substantial'): Record<string, unknown> {
+  return { version: 1, situation: { class: situation, reason: 'test' }, mode: 'plan', acts };
+}
+
+function declare(minute: number, acts: Record<string, unknown>, extra: { situation?: string; required?: Record<string, readonly string[]>; crossCheck?: Record<string, { kind: 'reference' | 'command'; score: number | null }> } = {}) {
+  return modeStore.declare({
+    hostKind: 'codex',
+    projectWorkspacePath: project,
+    hostSessionId: SESSION,
+    declaration: declaration(acts, extra.situation),
+    requiredCustomCheckIds: extra.required === undefined ? undefined : { clarify: [], investigate: [], weigh: [], anticipate: [], diagnose: [], scope: [], verify: [], escalate: [], ...extra.required },
+    crossCheck: extra.crossCheck,
+    now: T(minute),
+  });
+}
+
+function waive(minute: number, ruleId: string) {
+  return modeStore.waive({
+    hostKind: 'codex',
+    projectWorkspacePath: project,
+    hostSessionId: SESSION,
+    waiver: { ruleId, reason: 'This rule does not apply because only documents change here.' },
+    now: T(minute),
+  });
+}
+
+function remind(minute: number, ruleId: string, mode: 'live' | 'shadow' = 'live') {
+  return ledger.recordDecision({
+    ruleId,
+    ruleLineageId: `lineage-${ruleId}`,
+    artifactId: 'artifact-1',
+    activationId: 'activation-1',
+    mode,
+    hostKind: 'codex',
+    projectWorkspacePath: project,
+    hostSessionId: SESSION,
+    exprResult: 'true',
+    conclusion: 'remind',
+    missing: { acts: [], customChecks: [] },
+    trace: { conditions: [], unknownFacts: [], notes: [] },
+    facts: {},
+    advisoryDelivered: true,
+  }, T(minute));
+}
+
+function assertValid(modeState: unknown): void {
+  const result = validateRuleContextV2({ ...UNAVAILABLE_RULE_CONTEXT, facts: { ...UNAVAILABLE_RULE_CONTEXT.facts, modeState } });
+  expect(result).toEqual({ valid: true, errors: [] });
+}
+
+describe('loadModeStateFact', () => {
+  it('reports absent with hints when nothing is registered', () => {
+    const fact = loadModeStateFact(query());
+    expect(fact.status).toBe('absent');
+    expect(fact.acts).toEqual({});
+    expect(fact.scopePaths).toBeNull();
+    expect(fact.scopeRevision).toBeNull();
+    expect(fact.latestSituationClass).toBeNull();
+    expect(fact.declareHint).not.toBeNull();
+    expect(fact.waiveHint).not.toBeNull();
+    expect(fact.suggestedFile).toBe('.principles/modes/mode-abcdef12.json');
+    assertValid(fact);
+  });
+
+  it('reports declared with the latest registration of every act', () => {
+    declare(1, { scope: { inScope: ['src/a.ts'], outOfScope: ['rest'] }, verify: verifyAct('fail') }, { situation: 'routine' });
+    const second = declare(2, { verify: verifyAct('pass') }, { situation: 'high_stakes', crossCheck: { verify: { kind: 'command', score: 0.5 } } });
+    const fact = loadModeStateFact(query());
+    expect(fact.status).toBe('declared');
+    expect(Object.keys(fact.acts).sort()).toEqual(['scope', 'verify']);
+    expect(fact.acts.verify).toEqual({
+      recordedAt: second.recordedAt,
+      revision: 2,
+      customAnswerIds: [],
+      crossCheck: { kind: 'command', score: 0.5 },
+    });
+    expect(fact.acts.scope).toMatchObject({ revision: 1, recordedAt: T(1).toISOString() });
+    expect(fact.acts.scope).not.toHaveProperty('crossCheck');
+    expect(fact.latestSituationClass).toBe('high_stakes');
+    assertValid(fact);
+  });
+
+  it('collects the follow-up answer ids of the latest registration of an act', () => {
+    declare(1, { verify: { ...verifyAct(), customAnswers: { old: 'x' } } }, { required: { verify: ['old'] } });
+    declare(2, { verify: { ...verifyAct(), customAnswers: { c1: 'one', c2: 'two' } } }, { required: { verify: ['c1', 'c2'] } });
+    const fact = loadModeStateFact(query());
+    expect([...(fact.acts.verify?.customAnswerIds ?? [])].sort()).toEqual(['c1', 'c2']);
+    assertValid(fact);
+  });
+
+  it('takes the scope from the latest declaration that has one, as policy keys', () => {
+    declare(1, { scope: { inScope: ['src/a.ts', 'docs'], outOfScope: [] } });
+    declare(2, { scope: { inScope: ['.\\src\\b', 'lib/x.ts'], outOfScope: [] } });
+    declare(3, { verify: verifyAct() });
+    const fact = loadModeStateFact(query());
+    expect(fact.scopePaths).toEqual(['src/b', 'lib/x.ts']);
+    expect(fact.scopeRevision).toBe(2);
+    assertValid(fact);
+  });
+
+  it('lowercases scope keys only on a win32 host, like every other policy path key', () => {
+    declare(1, { scope: { inScope: ['Src/A.ts'], outOfScope: [] } });
+    expect(loadModeStateFact(query()).scopePaths).toEqual([process.platform === 'win32' ? 'src/a.ts' : 'Src/A.ts']);
+  });
+
+  it('treats a scope as untrusted (null) when any entry cannot be converted to a policy key', () => {
+    expect(toScopeKeys(['src/a.ts', 'lib'], '/p', 'linux')).toEqual(['src/a.ts', 'lib']);
+    expect(toScopeKeys(['src/a.ts', '../escape'], '/p', 'linux')).toBeNull();
+    expect(toScopeKeys(['src/a.ts', ''], '/p', 'linux')).toBeNull();
+    expect(toScopeKeys(['src/a.ts'], 'relative-root', 'linux')).toBeNull();
+    expect(toScopeKeys([], '/p', 'linux')).toBeNull();
+  });
+  it('groups waivers per rule, ascending, and keeps only live reminders of the requested rules', () => {
+    declare(1, { verify: verifyAct() });
+    waive(6, 'rule-a');
+    waive(4, 'rule-a');
+    waive(5, 'rule-b');
+    remind(9, 'rule-a');
+    remind(7, 'rule-a');
+    remind(8, 'rule-a', 'shadow');
+    remind(10, 'rule-other');
+    const fact = loadModeStateFact(query({ ruleIds: ['rule-a', 'rule-b'] }));
+    expect(fact.waiversByRule).toEqual({
+      'rule-a': [T(4).toISOString(), T(6).toISOString()],
+      'rule-b': [T(5).toISOString()],
+    });
+    expect(fact.remindersByRule).toEqual({ 'rule-a': [T(7).toISOString(), T(9).toISOString()] });
+    assertValid(fact);
+  });
+
+  it('reports absent (not declared) with waivers when only waivers exist', () => {
+    waive(1, 'rule-a');
+    const fact = loadModeStateFact(query());
+    expect(fact.status).toBe('absent');
+    expect(fact.waiversByRule).toEqual({ 'rule-a': [T(1).toISOString()] });
+    assertValid(fact);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['unknown', 'unknown'],
+    ['placeholder', 'openclaw:session-unavailable'],
+    ['padded', ' s1 '],
+  ])('is unavailable without hints for a %s session id', (_label, hostSessionId) => {
+    const fact = loadModeStateFact(query({ hostSessionId }));
+    expect(fact.status).toBe('unavailable');
+    expect(fact.unavailableReason).toContain('session_id_invalid');
+    expect(fact.declareHint).toBeNull();
+    expect(fact.waiveHint).toBeNull();
+    expect(fact.suggestedFile).toBeNull();
+    assertValid(fact);
+  });
+
+  it('is unavailable with a bounded reason when the store cannot be opened', () => {
+    declare(1, { verify: verifyAct() });
+    const missing = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-mode-state-missing-'));
+    const unreadable = new SqliteConnection({ workspaceDir: missing, readonly: true, bootstrapIfMissing: false });
+    try {
+      const fact = loadModeStateFact(query({ governanceDb: unreadable }));
+      expect(fact.status).toBe('unavailable');
+      expect(fact.unavailableReason?.startsWith('mode_state_read_failed')).toBe(true);
+      expect((fact.unavailableReason ?? '').length).toBeLessThanOrEqual(300);
+      expect(fact.declareHint).toBeNull();
+      expect(fact.waiveHint).toBeNull();
+      assertValid(fact);
+    } finally {
+      unreadable.close();
+      fs.rmSync(missing, { recursive: true, force: true });
+    }
+  });
+
+  it('is unavailable when a stored row is damaged instead of skipping it', () => {
+    declare(1, { verify: verifyAct() });
+    const db = connection.getDb();
+    // Simulate on-disk damage: the append-only triggers would (rightly) refuse this update.
+    const triggers: unknown[] = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'mode_declarations'").all();
+    for (const trigger of triggers) {
+      if (typeof trigger === 'object' && trigger !== null && 'name' in trigger && typeof trigger.name === 'string') db.exec('DROP TRIGGER "' + trigger.name + '"');
+    }
+    db.prepare('UPDATE mode_declarations SET content_digest = ?').run('0'.repeat(64));
+    const fact = loadModeStateFact(query());
+    expect(fact.status).toBe('unavailable');
+    expect(fact.unavailableReason).toContain('mode_state_read_failed');
+    assertValid(fact);
+  });
+  it('truncates a long failure reason to 300 characters', () => {
+    class ThrowingConnection extends SqliteConnection {
+      override getDb(): never {
+        throw new Error('x'.repeat(2000));
+      }
+    }
+    const throwing = new ThrowingConnection(gov);
+    const fact = loadModeStateFact(query({ governanceDb: throwing }));
+    expect(fact.status).toBe('unavailable');
+    expect(fact.unavailableReason?.length).toBe(300);
+    assertValid(fact);
+  });
+});
+
+describe('hints', () => {
+  it('builds the declare and waive commands from host values only', () => {
+    const fact = loadModeStateFact(query({ pdBin: 'pd', labelHint: 'Plan The Change!' }));
+    expect(fact.suggestedFile).toBe('.principles/modes/plan-the-change-abcdef12.json');
+    expect(fact.declareHint).toBe(`pd mode declare --workspace "${gov}" --project "${project}" --session "${SESSION}" --file "${fact.suggestedFile}"`);
+    expect(fact.waiveHint).toBe(`pd mode waive --workspace "${gov}" --project "${project}" --session "${SESSION}" --rule "{ruleId}" --reason "<写明为什么这次不适用>"`);
+  });
+
+  it('uses the english reason placeholder for the en locale', () => {
+    const fact = loadModeStateFact(query({ locale: 'en' }));
+    expect(fact.waiveHint).toContain('--reason "<say why this does not apply this time>"');
+  });
+
+  it('falls back to "mode" when the label has no usable characters', () => {
+    expect(loadModeStateFact(query({ labelHint: '先查证' })).suggestedFile).toMatch(/^\.principles\/modes\/mode-/);
+  });
+
+  it('quotes a pd binary path that contains spaces', () => {
+    const fact = loadModeStateFact(query({ pdBin: '"C:\\Program Files\\pd\\pd.cmd"' }));
+    expect(fact.declareHint?.startsWith('"C:\\Program Files\\pd\\pd.cmd" mode declare')).toBe(true);
+  });
+
+  it.each([
+    ['double quote in session id', { hostSessionId: 'a"b' }],
+    ['command substitution in project', { projectRoot: '/tmp/$(whoami)' }],
+    ['backtick in workspace', { governanceWorkspaceDir: '/tmp/`id`' }],
+    ['newline in project', { projectRoot: '/tmp/a\nb' }],
+    ['unsafe pd binary', { pdBin: 'pd; rm -rf /' }],
+  ] as const)('refuses %s with hint_unsafe_value', (_label, patch) => {
+    const fact = loadModeStateFact(query(patch));
+    expect(fact.status).toBe('unavailable');
+    expect(fact.unavailableReason).toContain('hint_unsafe_value');
+    expect(fact.declareHint).toBeNull();
+    expect(fact.waiveHint).toBeNull();
+    assertValid(fact);
+  });
+});
+
+describe('resolveTrustedPdBinary', () => {
+  let home = '';
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-home-'));
+  });
+  afterEach(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  function install(file: string): string {
+    const bin = path.join(home, '.pd', 'runtime', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const target = path.join(bin, file);
+    fs.writeFileSync(target, '#!/bin/sh\n', 'utf8');
+    return target;
+  }
+
+  it('returns the installed shim as bin and as the only trusted path', () => {
+    const shim = install('pd.cmd');
+    const resolved = resolveTrustedPdBinary({ HOME: home }, 'win32');
+    expect(resolved).toMatchObject({ source: 'installed_runtime', trusted: [path.resolve(shim)] });
+    expect(resolved.bin).toBe(path.resolve(shim));
+  });
+
+  it('uses the extensionless shim on posix hosts', () => {
+    const shim = install('pd');
+    expect(resolveTrustedPdBinary({ HOME: home }, 'linux')).toMatchObject({ bin: path.resolve(shim), trusted: [path.resolve(shim)] });
+  });
+
+  it('quotes a path with spaces in bin but keeps the raw path in trusted', () => {
+    const spaced = path.join(home, 'with space');
+    fs.mkdirSync(path.join(spaced, '.pd', 'runtime', 'bin'), { recursive: true });
+    const shim = path.join(spaced, '.pd', 'runtime', 'bin', 'pd');
+    fs.writeFileSync(shim, '', 'utf8');
+    const resolved = resolveTrustedPdBinary({ HOME: spaced }, 'linux');
+    expect(resolved.bin).toBe(`"${path.resolve(shim)}"`);
+    expect(resolved.trusted).toEqual([path.resolve(shim)]);
+  });
+
+  it('falls back to a bare pd (PATH lookup, nothing trusted) when no shim is installed, saying why', () => {
+    const resolved = resolveTrustedPdBinary({ HOME: home }, 'linux');
+    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
+    expect(resolved.reason).toContain('shim_not_found');
+  });
+
+  it('falls back when the PD home cannot be resolved', () => {
+    const resolved = resolveTrustedPdBinary({ HOME: home, PD_EXPERIMENT_ROOT: 'relative/root' }, 'linux');
+    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
+    expect(resolved.reason).toContain('pd_home_unresolved');
+  });
+
+  it('does not treat a directory named like the shim as the shim', () => {
+    fs.mkdirSync(path.join(home, '.pd', 'runtime', 'bin', 'pd'), { recursive: true });
+    expect(resolveTrustedPdBinary({ HOME: home }, 'linux').source).toBe('path_lookup');
+  });
+
+  it('writes nothing under the home it inspects', () => {
+    install('pd');
+    const before = fs.readdirSync(home, { recursive: true }).sort();
+    resolveTrustedPdBinary({ HOME: home }, 'linux');
+    expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
+  });
+});

@@ -13,6 +13,7 @@ export {
   isDeclarationFilePath,
   MODE_DECLARATION_MAX_BYTES,
 } from './mode-declaration.js';
+export { SqliteDecisionLedgerStore } from '../../store/rule-policy/sqlite-decision-ledger-store.js';
 export {
   SqliteModeDeclarationStore,
   ModeDeclarationStoreError,
