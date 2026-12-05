@@ -51,6 +51,11 @@ describe('convergePath', () => {
     expect(convergePath('C:\\Windows\\System32\\config', '/workspace/my-repo')).toBe('config');
   });
 
+  it('does not treat a sibling directory sharing the root prefix as inside the root', () => {
+    expect(convergePath('/workspace/repo-evil/src/file.ts', '/workspace/repo')).toBe('file.ts');
+    expect(convergePath('D:\\Code\\repo2\\a.ts', 'D:\\Code\\repo')).toBe('a.ts');
+  });
+
   it('handles trailing separators in workspaceDir', () => {
     expect(convergePath('/workspace/repo/src/file.ts', '/workspace/repo/')).toBe('src/file.ts');
   });
