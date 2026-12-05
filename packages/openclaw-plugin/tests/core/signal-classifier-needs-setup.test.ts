@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { createSignalClassifierForWorkspace } from '@principles/host-runtime';
 
 vi.mock('../../src/core/system-logger.js', () => ({
   SystemLogger: { log: vi.fn() },
@@ -26,6 +27,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -67,8 +69,7 @@ function configWithAgent(agentEnabled: boolean): Record<string, unknown> {
 describe('signalCollector needs_setup 显性提醒 (PRI-797)', () => {
   beforeEach(() => {
     _resetSignalClassifierWarnState();
-    process.env.PD_TEST_KEY_NOT_SET = undefined as unknown as string;
-    delete process.env.PD_TEST_KEY_NOT_SET;
+    vi.stubEnv('PD_TEST_KEY_NOT_SET', undefined);
   });
 
   it('agent 默认启用 + API 端点未配置 → WARN 显性提醒（含 nextAction），返回 null 降级', () => {
@@ -101,6 +102,29 @@ describe('signalCollector needs_setup 显性提醒 (PRI-797)', () => {
     createSignalLlmClassifierFromConfig(...args);
     createSignalLlmClassifierFromConfig(...args);
 
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps file-only credentials from enabling OpenClaw Stage 2 while retaining the shared default', () => {
+    const { workspaceDir, logger } = makeWorkspace(configWithAgent(true));
+    vi.stubEnv('PD_EXPERIMENT_ROOT', workspaceDir);
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'credentials.yaml'), yaml.dump({
+      schemaVersion: 1,
+      credentials: { PD_TEST_KEY_NOT_SET: { apiKey: 'test-file-key' } },
+    }), { mode: 0o600 });
+
+    // Confirm the fixture really enables the shared resolver used by other hosts.
+    expect(createSignalClassifierForWorkspace(workspaceDir).ok).toBe(true);
+
+    const wctx = { workspaceDir } as Parameters<typeof createSignalLlmClassifierFromConfig>[0];
+    expect(createSignalLlmClassifierFromConfig(wctx, logger)).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Environment variable 'PD_TEST_KEY_NOT_SET'"));
+    expect(SystemLogger.log).toHaveBeenCalledWith(
+      workspaceDir, 'SIGNAL_CLASSIFIER_NEEDS_SETUP', expect.stringContaining('needs_setup'),
+    );
+
+    vi.stubEnv('PD_TEST_KEY_NOT_SET', 'test-env-key');
+    expect(createSignalLlmClassifierFromConfig(wctx, logger)).toBeTypeOf('function');
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
