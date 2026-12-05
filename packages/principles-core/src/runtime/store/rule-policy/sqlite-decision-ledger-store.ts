@@ -1,0 +1,949 @@
+/**
+ * Decision_Ledger: what each rule-policy decided, the per-session applicability
+ * counters behind the trigger rate, and the Owner's labels with the test cases
+ * they produce (Requirement 13; design.md §14). Lives in the governance
+ * workspace state.db next to Mode_Store and reuses the existing SqliteConnection.
+ *
+ * Append-only: `policy_decisions`, `policy_labels` and `policy_label_cases` refuse
+ * UPDATE and `INSERT OR REPLACE`. Labels and cases refuse DELETE. Decisions may
+ * only be deleted once older than a 7-day floor, so the retention purge
+ * (`purgeDecisionsOlderThan`) is the only way a decision ever disappears.
+ * `policy_session_counters` is the one mutable table and can only increase.
+ *
+ * Write path: validate -> refuse unredactable secrets -> sanitize every string ->
+ * fit the size budget -> insert -> read the row back through the read validation.
+ * Read path: every row is re-validated; a damaged row throws `record_corrupt`,
+ * it is never skipped (rc-3).
+ *
+ * CALLERS MUST DEGRADE WRITE FAILURES TO A WARNING. A ledger write that fails
+ * (`store_busy`, `sanitization_invalid`, ...) must never change a gate verdict
+ * (Requirement 13.6); the gate logs a warn and carries on.
+ *
+ * Tool arguments are never stored (Requirement 13.3): the snapshot holds only the
+ * values of catalog facts the expression referenced, redacted, and size-capped.
+ */
+import { randomUUID } from 'node:crypto';
+import { isFactId } from '../../internalization/rule-policy/fact-catalog.js';
+import type { ExprTrace } from '../../internalization/rule-policy/rule-expression.js';
+import type { ValidationError } from '../../internalization/rule-policy/cognitive-acts.js';
+import type { SqliteConnection } from '../sqlite-connection.js';
+import {
+  checkHostSessionId,
+  isHostKind,
+  isIsoTimestamp,
+  type ModeHostKind,
+} from '../mode-declaration/sqlite-mode-declaration-store.js';
+import {
+  findUnredactableSecret,
+  isPlainRecord,
+  sanitizeJsonValue,
+  type JsonValue,
+} from '../store-json-sanitizer.js';
+
+export type PolicyDecisionMode = 'live' | 'shadow' | 'challenger';
+export type PolicyDecisionConclusion = 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
+/** `false` never appears on a stored decision: a `not_triggered` verdict is not recorded. */
+export type PolicyDecisionExprResult = 'true' | 'unknown';
+export type PolicyLabelTargetKind = 'decision' | 'session' | 'declaration';
+export type PolicyLabelValue = 'correct_block' | 'false_positive' | 'missed' | 'substantive' | 'perfunctory' | 'unclear';
+export type PolicyLabelActorKind = 'owner' | 'offline_review';
+export type PolicyCaseExpect = 'trigger' | 'no_trigger';
+
+export type DecisionLedgerErrorCode =
+  | 'invalid_input'
+  | 'session_id_invalid'
+  | 'sanitization_invalid'
+  | 'store_busy'
+  | 'retention_floor'
+  | 'duplicate_case'
+  | 'record_corrupt';
+
+/** Typed failure. `code` is the machine reason; `nextAction` tells the caller what to do about it. */
+export class DecisionLedgerStoreError extends Error {
+  private fieldIssues: readonly ValidationError[] = [];
+
+  constructor(
+    readonly code: DecisionLedgerErrorCode,
+    message: string,
+    readonly nextAction: string,
+  ) {
+    super(message);
+    this.name = 'DecisionLedgerStoreError';
+  }
+
+  /** Field-level problems behind a validation failure; empty for other failures. */
+  get issues(): readonly ValidationError[] {
+    return this.fieldIssues;
+  }
+
+  withIssues(issues: readonly ValidationError[]): this {
+    this.fieldIssues = issues;
+    return this;
+  }
+}
+
+/** Facts the expression referenced, keyed by catalog fact id. Values are plain JSON. */
+export type DecisionFactsSnapshot = Readonly<Record<string, unknown>>;
+
+export interface DecisionMissing {
+  /** Act ids the obligation still lacks. */
+  acts: readonly string[];
+  /** Ids of custom checks that were not answered. */
+  customChecks: readonly string[];
+}
+
+export interface RecordDecisionInput {
+  ruleId: string;
+  ruleLineageId: string;
+  artifactId: string;
+  activationId: string;
+  mode: PolicyDecisionMode;
+  hostKind: ModeHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+  exprResult: PolicyDecisionExprResult;
+  conclusion: PolicyDecisionConclusion;
+  missing: DecisionMissing;
+  trace: ExprTrace;
+  facts: DecisionFactsSnapshot;
+  advisoryDelivered: boolean;
+}
+
+/** An evaluation trace as stored: list parts may have been shortened, then `truncated` is true. */
+export interface StoredPolicyTrace {
+  conditions: readonly JsonValue[];
+  unknownFacts: readonly JsonValue[];
+  notes: readonly string[];
+  truncated: boolean;
+}
+
+export interface PolicyDecisionRecord {
+  decisionId: string;
+  ruleId: string;
+  ruleLineageId: string;
+  artifactId: string;
+  activationId: string;
+  mode: PolicyDecisionMode;
+  hostKind: ModeHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+  decidedAt: string;
+  exprResult: PolicyDecisionExprResult;
+  conclusion: PolicyDecisionConclusion;
+  missing: { acts: readonly string[]; customChecks: readonly string[] };
+  trace: StoredPolicyTrace;
+  facts: Readonly<Record<string, JsonValue>>;
+  advisoryDelivered: boolean;
+}
+
+export interface BumpApplicableInput {
+  ruleId: string;
+  mode: PolicyDecisionMode;
+  hostSessionId: string;
+}
+
+export interface DecisionSessionWindow {
+  /** Only decisions at or after this time count. */
+  since: Date;
+  /** Only decisions with one of these conclusions count; must not be empty. */
+  conclusions: readonly PolicyDecisionConclusion[];
+}
+
+export interface AddLabelInput {
+  ruleLineageId: string;
+  targetKind: PolicyLabelTargetKind;
+  targetId: string;
+  label: PolicyLabelValue;
+  /** 1 to 500 characters when present. */
+  note?: string;
+  actorKind: PolicyLabelActorKind;
+  /** Required for `owner`, forbidden for `offline_review`. */
+  ownerId?: string;
+}
+
+export interface PolicyLabelRecord {
+  labelId: string;
+  ruleLineageId: string;
+  targetKind: PolicyLabelTargetKind;
+  targetId: string;
+  label: PolicyLabelValue;
+  note: string | null;
+  actorKind: PolicyLabelActorKind;
+  ownerId: string | null;
+  createdAt: string;
+}
+
+export interface AddLabelCaseInput {
+  ruleLineageId: string;
+  labelId: string;
+  facts: DecisionFactsSnapshot;
+  expect: PolicyCaseExpect;
+  description: string;
+}
+
+export interface PolicyLabelCaseRecord {
+  caseId: string;
+  ruleLineageId: string;
+  labelId: string;
+  facts: Readonly<Record<string, JsonValue>>;
+  expect: PolicyCaseExpect;
+  description: string;
+  createdAt: string;
+}
+
+export const DECISION_FACTS_MAX_BYTES = 4096;
+export const DECISION_TRACE_MAX_BYTES = 8192;
+export const LABEL_NOTE_MAX_CHARS = 500;
+/** `policy_decisions` rows younger than this cannot be deleted (trigger floor; equals the trajectory retention minimum). */
+export const DECISION_RETENTION_FLOOR_DAYS = 7;
+
+const MODES: readonly PolicyDecisionMode[] = ['live', 'shadow', 'challenger'];
+const CONCLUSIONS: readonly PolicyDecisionConclusion[] = ['unknown', 'satisfied', 'waived', 'observe', 'remind', 'block'];
+const TARGET_KINDS: readonly PolicyLabelTargetKind[] = ['decision', 'session', 'declaration'];
+const LABELS: readonly PolicyLabelValue[] = ['correct_block', 'false_positive', 'missed', 'substantive', 'perfunctory', 'unclear'];
+const ACTOR_KINDS: readonly PolicyLabelActorKind[] = ['owner', 'offline_review'];
+const CASE_EXPECTS: readonly PolicyCaseExpect[] = ['trigger', 'no_trigger'];
+const LIST_MAX = 1000;
+const MISSING_MAX_ITEMS = 50;
+const MISSING_MAX_CHARS = 200;
+const TRUNCATED_LIST_ITEMS = 10;
+const TRACE_CAP_LADDER: readonly number[] = [10, 5, 2, 1, 0];
+const TRACE_NOTES_MAX = 10;
+const MAX_JSON_DEPTH = 40;
+
+function byteLength(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isOneOf<T extends string>(options: readonly T[], value: unknown): value is T {
+  return options.some((option) => option === value);
+}
+
+function isJsonValue(value: unknown, depth: number): value is JsonValue {
+  if (depth > MAX_JSON_DEPTH) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    const items: unknown[] = value;
+    return items.every((item) => isJsonValue(item, depth + 1));
+  }
+  if (isPlainRecord(value)) return Object.values(value).every((entry) => isJsonValue(entry, depth + 1));
+  return false;
+}
+
+function invalid(message: string, nextAction: string, issues: readonly ValidationError[] = []): DecisionLedgerStoreError {
+  return new DecisionLedgerStoreError('invalid_input', message, nextAction).withIssues(issues);
+}
+
+function formatIssues(issues: readonly ValidationError[]): string {
+  const shown = issues.slice(0, 5).map((issue) => `${issue.path}: ${issue.message}`);
+  const extra = issues.length - shown.length;
+  return extra > 0 ? `${shown.join('; ')}; and ${extra} more` : shown.join('; ');
+}
+
+function corrupt(detail: string, where: string): DecisionLedgerStoreError {
+  return new DecisionLedgerStoreError(
+    'record_corrupt',
+    `Stored policy ledger record is damaged (${where}): ${detail}`,
+    'Treat the ledger as unavailable for this read and ask the Owner to inspect state.db; do not edit the row by hand.',
+  );
+}
+
+function checkSession(projectWorkspacePath: unknown, hostSessionId: unknown): { projectWorkspacePath: string; hostSessionId: string } {
+  if (!isNonEmptyString(projectWorkspacePath)) {
+    throw invalid('projectWorkspacePath must be a non-empty string.', 'Pass the project directory of the session.');
+  }
+  const session = checkHostSessionId(hostSessionId);
+  if (!session.ok) {
+    throw new DecisionLedgerStoreError(
+      'session_id_invalid',
+      `Host session id refused: ${session.reason}.`,
+      'Use the session id the host reports for this session; do not guess one.',
+    );
+  }
+  return { projectWorkspacePath, hostSessionId: session.sessionId };
+}
+
+function checkClock(now: unknown): string {
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    throw invalid('now must be a valid Date.', 'Pass the current time.');
+  }
+  return now.toISOString();
+}
+
+function checkLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > LIST_MAX) {
+    throw invalid(`limit must be an integer from 1 to ${LIST_MAX}.`, 'Pass a limit in range.');
+  }
+  return limit;
+}
+
+function checkId(value: unknown, field: string): string {
+  if (!isNonEmptyString(value)) throw invalid(`${field} must be a non-empty string.`, `Pass ${field}.`);
+  return value;
+}
+
+// ─── Write-side shaping ──────────────────────────────────────────────────────
+
+function readMissing(value: unknown, issues: ValidationError[]): { acts: string[]; customChecks: string[] } {
+  const result: { acts: string[]; customChecks: string[] } = { acts: [], customChecks: [] };
+  if (!isPlainRecord(value)) {
+    issues.push({ path: 'missing', message: 'must be an object { acts, customChecks }' });
+    return result;
+  }
+  for (const key of ['acts', 'customChecks'] as const) {
+    const list = value[key];
+    if (!Array.isArray(list)) {
+      issues.push({ path: `missing.${key}`, message: 'must be an array of strings' });
+      continue;
+    }
+    const items: unknown[] = list;
+    if (items.length > MISSING_MAX_ITEMS) issues.push({ path: `missing.${key}`, message: `has more than ${MISSING_MAX_ITEMS} items` });
+    items.forEach((item, index) => {
+      if (!isNonEmptyString(item) || item.length > MISSING_MAX_CHARS) {
+        issues.push({ path: `missing.${key}[${index}]`, message: `must be a string of 1 to ${MISSING_MAX_CHARS} characters` });
+      } else {
+        result[key].push(item);
+      }
+    });
+  }
+  return result;
+}
+
+function checkFactKeys(facts: unknown, path: string, issues: ValidationError[]): void {
+  if (!isPlainRecord(facts)) {
+    issues.push({ path, message: 'must be an object keyed by catalog fact id' });
+    return;
+  }
+  for (const key of Object.keys(facts)) {
+    if (!isFactId(key)) issues.push({ path: `${path}.${key}`, message: 'is not a catalog fact id' });
+  }
+}
+
+function checkTraceShape(trace: unknown, issues: ValidationError[]): void {
+  if (!isPlainRecord(trace)) {
+    issues.push({ path: 'trace', message: 'must be an evaluation trace object' });
+    return;
+  }
+  for (const key of ['conditions', 'unknownFacts', 'notes'] as const) {
+    if (!Array.isArray(trace[key])) issues.push({ path: `trace.${key}`, message: 'must be an array' });
+  }
+}
+
+function exprConclusionIssue(exprResult: unknown, conclusion: unknown): string | null {
+  if (conclusion === 'unknown') return exprResult === 'unknown' ? null : 'conclusion unknown requires exprResult unknown';
+  if (isOneOf(CONCLUSIONS, conclusion)) return exprResult === 'true' ? null : `conclusion ${conclusion} requires exprResult true`;
+  return null;
+}
+
+function collectDecisionIssues(input: RecordDecisionInput): { issues: ValidationError[]; missing: { acts: string[]; customChecks: string[] } } {
+  const issues: ValidationError[] = [];
+  for (const field of ['ruleId', 'ruleLineageId', 'artifactId', 'activationId'] as const) {
+    if (!isNonEmptyString(input[field])) issues.push({ path: field, message: 'must be a non-empty string' });
+  }
+  if (!isOneOf(MODES, input.mode)) issues.push({ path: 'mode', message: `must be one of ${MODES.join(', ')}` });
+  if (!isHostKind(input.hostKind)) issues.push({ path: 'hostKind', message: 'must be openclaw, codex or workbuddy' });
+  if (!isOneOf(CONCLUSIONS, input.conclusion)) issues.push({ path: 'conclusion', message: `must be one of ${CONCLUSIONS.join(', ')}` });
+  if (input.exprResult !== 'true' && input.exprResult !== 'unknown') {
+    issues.push({ path: 'exprResult', message: 'must be true or unknown; a not_triggered verdict is not recorded' });
+  } else {
+    const mismatch = exprConclusionIssue(input.exprResult, input.conclusion);
+    if (mismatch !== null) issues.push({ path: 'conclusion', message: mismatch });
+  }
+  if (typeof input.advisoryDelivered !== 'boolean') issues.push({ path: 'advisoryDelivered', message: 'must be a boolean' });
+  checkFactKeys(input.facts, 'facts', issues);
+  checkTraceShape(input.trace, issues);
+  return { issues, missing: readMissing(input.missing, issues) };
+}
+
+/** Throws `sanitization_invalid` naming the field (never the value) when it holds a secret the sanitizer cannot redact. */
+function assertNoUnredactableSecret(value: unknown, field: string): void {
+  const finding = findUnredactableSecret(value, field, 0);
+  if (finding !== null) {
+    throw new DecisionLedgerStoreError(
+      'sanitization_invalid',
+      `${finding.fieldPath} contains ${finding.label}, which cannot be redacted and would stay in the ledger.`,
+      'Nothing was recorded. Remove the secret from the listed field before recording again.',
+    );
+  }
+}
+
+function sanitizeValue(value: unknown, field: string, projectRoot: string): JsonValue {
+  const outcome = sanitizeJsonValue(value, projectRoot, { skipUndefinedProperties: true });
+  if (outcome.ok) return outcome.value;
+  const why = outcome.reason === 'too_deep' ? 'is nested too deeply to be sanitized' : `holds a ${outcome.valueType}, which cannot be stored`;
+  throw new DecisionLedgerStoreError(
+    'sanitization_invalid',
+    `${field} ${why}.`,
+    'Nothing was recorded. Pass JSON-compatible values only.',
+  );
+}
+
+function sanitizeFacts(facts: unknown, field: string, projectRoot: string): Record<string, JsonValue> {
+  const sanitized = sanitizeValue(facts, field, projectRoot);
+  if (typeof sanitized !== 'object' || sanitized === null || Array.isArray(sanitized)) {
+    throw invalid(`${field} must be an object.`, 'Pass facts keyed by catalog fact id.');
+  }
+  return Object.fromEntries(Object.entries(sanitized));
+}
+
+function jsonBytes(value: unknown): number {
+  return byteLength(JSON.stringify(value));
+}
+
+/** Shortens one list fact to its first items and says so; leaves everything else alone. */
+function shortenListFact(value: JsonValue): JsonValue {
+  if (!Array.isArray(value) || value.length <= TRUNCATED_LIST_ITEMS) return value;
+  return { items: value.slice(0, TRUNCATED_LIST_ITEMS), total: value.length, truncated: true };
+}
+
+function isTruncationMarker(value: JsonValue): boolean {
+  return isPlainRecord(value) && value.truncated === true && Object.keys(value).length === 1;
+}
+
+/**
+ * Fits a facts snapshot into the byte budget. First pass: shorten list facts (largest first) to
+ * their first 10 items. Second pass: replace the largest remaining fact with `{ truncated: true }`.
+ */
+function fitFacts(facts: Record<string, JsonValue>): Record<string, JsonValue> {
+  const fitted: Record<string, JsonValue> = { ...facts };
+  const byLargest = (): [string, JsonValue][] => Object.entries(fitted).sort(([, a], [, b]) => jsonBytes(b) - jsonBytes(a));
+  for (const [key, value] of byLargest()) {
+    if (jsonBytes(fitted) <= DECISION_FACTS_MAX_BYTES) return fitted;
+    fitted[key] = shortenListFact(value);
+  }
+  while (jsonBytes(fitted) > DECISION_FACTS_MAX_BYTES) {
+    const target = byLargest().find(([, value]) => !isTruncationMarker(value));
+    if (target === undefined) {
+      throw invalid(
+        `facts snapshot is larger than ${DECISION_FACTS_MAX_BYTES} bytes even with every fact truncated.`,
+        'Record only the facts the expression referenced.',
+      );
+    }
+    fitted[target[0]] = { truncated: true };
+  }
+  return fitted;
+}
+
+function asJsonList(value: unknown): readonly JsonValue[] {
+  return Array.isArray(value) ? value.filter((item): item is JsonValue => isJsonValue(item, 0)) : [];
+}
+
+/** Fits a trace into the byte budget by shortening `conditions` and `unknownFacts` in steps; notes are kept as long as they fit. */
+function fitTrace(trace: JsonValue): StoredPolicyTrace {
+  const parts: Record<string, unknown> = isPlainRecord(trace) ? trace : {};
+  const conditions = asJsonList(parts.conditions);
+  const unknownFacts = asJsonList(parts.unknownFacts);
+  const notes = asJsonList(parts.notes).filter((note): note is string => typeof note === 'string');
+  const whole: StoredPolicyTrace = { conditions, unknownFacts, notes, truncated: false };
+  if (jsonBytes(whole) <= DECISION_TRACE_MAX_BYTES) return whole;
+  const candidates: StoredPolicyTrace[] = TRACE_CAP_LADDER.map((cap) => ({
+    conditions: conditions.slice(0, cap),
+    unknownFacts: unknownFacts.slice(0, cap),
+    notes: notes.slice(0, TRACE_NOTES_MAX),
+    truncated: true,
+  }));
+  candidates.push({ conditions: [], unknownFacts: [], notes: [], truncated: true });
+  const fits = candidates.find((candidate) => jsonBytes(candidate) <= DECISION_TRACE_MAX_BYTES);
+  if (fits === undefined) throw invalid('trace cannot be reduced to the size budget.', 'Pass a standard evaluation trace.');
+  return fits;
+}
+
+// ─── Read-side validation ────────────────────────────────────────────────────
+
+function parseJson(text: string, where: string, field: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw corrupt(`${field} is not valid JSON (${error instanceof Error ? error.message : String(error)})`, where);
+  }
+}
+
+function readFactsObject(text: string, where: string): Record<string, JsonValue> {
+  const field = 'facts_json';
+  if (byteLength(text) > DECISION_FACTS_MAX_BYTES) throw corrupt(`${field} is larger than ${DECISION_FACTS_MAX_BYTES} bytes`, where);
+  const parsed = parseJson(text, where, field);
+  if (!isPlainRecord(parsed)) throw corrupt(`${field} is not a JSON object`, where);
+  const result: Record<string, JsonValue> = {};
+  for (const [key, entry] of Object.entries(parsed)) {
+    if (!isFactId(key)) throw corrupt(`${field} key "${key}" is not a catalog fact id`, where);
+    if (!isJsonValue(entry, 0)) throw corrupt(`${field}.${key} is not a JSON value`, where);
+    result[key] = entry;
+  }
+  return result;
+}
+
+function readStringList(value: unknown, where: string, field: string): string[] {
+  if (!Array.isArray(value)) throw corrupt(`${field} is not an array`, where);
+  const items: unknown[] = value;
+  return items.map((item) => {
+    if (typeof item !== 'string') throw corrupt(`${field} holds a non-string`, where);
+    return item;
+  });
+}
+
+function readJsonList(value: unknown, where: string, field: string): JsonValue[] {
+  if (!Array.isArray(value)) throw corrupt(`${field} is not an array`, where);
+  const items: unknown[] = value;
+  return items.map((item) => {
+    if (!isJsonValue(item, 0)) throw corrupt(`${field} holds a non-JSON value`, where);
+    return item;
+  });
+}
+
+function readMissingJson(text: string, where: string): { acts: string[]; customChecks: string[] } {
+  const parsed = parseJson(text, where, 'missing_json');
+  if (!isPlainRecord(parsed)) throw corrupt('missing_json is not an object', where);
+  return {
+    acts: readStringList(parsed.acts, where, 'missing_json.acts'),
+    customChecks: readStringList(parsed.customChecks, where, 'missing_json.customChecks'),
+  };
+}
+
+function readTraceJson(text: string, where: string): StoredPolicyTrace {
+  if (byteLength(text) > DECISION_TRACE_MAX_BYTES) throw corrupt(`trace_json is larger than ${DECISION_TRACE_MAX_BYTES} bytes`, where);
+  const parsed = parseJson(text, where, 'trace_json');
+  if (!isPlainRecord(parsed)) throw corrupt('trace_json is not an object', where);
+  if (parsed.truncated !== undefined && typeof parsed.truncated !== 'boolean') throw corrupt('trace_json.truncated is not a boolean', where);
+  return {
+    conditions: readJsonList(parsed.conditions, where, 'trace_json.conditions'),
+    unknownFacts: readJsonList(parsed.unknownFacts, where, 'trace_json.unknownFacts'),
+    notes: readStringList(parsed.notes, where, 'trace_json.notes'),
+    truncated: parsed.truncated === true,
+  };
+}
+
+const DECISION_COLUMNS = [
+  'decision_id', 'rule_id', 'rule_lineage_id', 'artifact_id', 'activation_id', 'mode', 'host_kind',
+  'project_workspace_path', 'host_session_id', 'decided_at', 'expr_result', 'conclusion',
+  'missing_json', 'trace_json', 'facts_json', 'advisory_delivered',
+] as const;
+
+function parseDecisionRow(value: unknown): PolicyDecisionRecord {
+  if (!isPlainRecord(value)) throw corrupt('row is not an object', 'a decision row');
+  const where = `decision ${typeof value.decision_id === 'string' ? value.decision_id : '?'}`;
+  for (const column of DECISION_COLUMNS) {
+    if (value[column] === undefined || value[column] === null) throw corrupt(`column ${column} is missing`, where);
+  }
+  const { mode, host_kind: hostKind, expr_result: exprResult, conclusion } = value;
+  if (!isNonEmptyString(value.decision_id) || !isNonEmptyString(value.rule_id) || !isNonEmptyString(value.rule_lineage_id)
+    || !isNonEmptyString(value.artifact_id) || !isNonEmptyString(value.activation_id)
+    || !isNonEmptyString(value.project_workspace_path)) {
+    throw corrupt('an identifier column is empty or not text', where);
+  }
+  if (!isOneOf(MODES, mode)) throw corrupt(`mode "${String(mode)}" is unknown`, where);
+  if (!isHostKind(hostKind)) throw corrupt(`host_kind "${String(hostKind)}" is unknown`, where);
+  if (!checkHostSessionId(value.host_session_id).ok) throw corrupt('host_session_id is not a valid session id', where);
+  if (typeof value.host_session_id !== 'string') throw corrupt('host_session_id is not text', where);
+  if (typeof value.decided_at !== 'string' || !isIsoTimestamp(value.decided_at)) throw corrupt('decided_at is not an ISO timestamp', where);
+  if (exprResult !== 'true' && exprResult !== 'unknown') throw corrupt(`expr_result "${String(exprResult)}" is not recorded for decisions`, where);
+  if (!isOneOf(CONCLUSIONS, conclusion)) throw corrupt(`conclusion "${String(conclusion)}" is unknown`, where);
+  const mismatch = exprConclusionIssue(exprResult, conclusion);
+  if (mismatch !== null) throw corrupt(mismatch, where);
+  if (value.advisory_delivered !== 0 && value.advisory_delivered !== 1) throw corrupt('advisory_delivered is not 0 or 1', where);
+  if (typeof value.missing_json !== 'string' || typeof value.trace_json !== 'string' || typeof value.facts_json !== 'string') {
+    throw corrupt('a JSON column is not text', where);
+  }
+  return {
+    decisionId: value.decision_id,
+    ruleId: value.rule_id,
+    ruleLineageId: value.rule_lineage_id,
+    artifactId: value.artifact_id,
+    activationId: value.activation_id,
+    mode,
+    hostKind,
+    projectWorkspacePath: value.project_workspace_path,
+    hostSessionId: value.host_session_id,
+    decidedAt: value.decided_at,
+    exprResult,
+    conclusion,
+    missing: readMissingJson(value.missing_json, where),
+    trace: readTraceJson(value.trace_json, where),
+    facts: readFactsObject(value.facts_json, where),
+    advisoryDelivered: value.advisory_delivered === 1,
+  };
+}
+
+function parseLabelRow(value: unknown): PolicyLabelRecord {
+  if (!isPlainRecord(value)) throw corrupt('row is not an object', 'a label row');
+  const where = `label ${typeof value.label_id === 'string' ? value.label_id : '?'}`;
+  const { target_kind: targetKind, label, actor_kind: actorKind, owner_id: ownerId, note } = value;
+  if (!isNonEmptyString(value.label_id) || !isNonEmptyString(value.rule_lineage_id) || !isNonEmptyString(value.target_id)) {
+    throw corrupt('an identifier column is empty or not text', where);
+  }
+  if (!isOneOf(TARGET_KINDS, targetKind)) throw corrupt(`target_kind "${String(targetKind)}" is unknown`, where);
+  if (!isOneOf(LABELS, label)) throw corrupt(`label "${String(label)}" is unknown`, where);
+  if (!isOneOf(ACTOR_KINDS, actorKind)) throw corrupt(`actor_kind "${String(actorKind)}" is unknown`, where);
+  if (typeof value.created_at !== 'string' || !isIsoTimestamp(value.created_at)) throw corrupt('created_at is not an ISO timestamp', where);
+  if (note !== null && (typeof note !== 'string' || note.trim().length === 0 || note.length > LABEL_NOTE_MAX_CHARS)) {
+    throw corrupt(`note is not null or 1 to ${LABEL_NOTE_MAX_CHARS} characters`, where);
+  }
+  if (actorKind === 'owner' && !isNonEmptyString(ownerId)) throw corrupt('an owner label has no owner_id', where);
+  if (actorKind === 'offline_review' && ownerId !== null) throw corrupt('an offline_review label carries an owner_id', where);
+  return {
+    labelId: value.label_id,
+    ruleLineageId: value.rule_lineage_id,
+    targetKind,
+    targetId: value.target_id,
+    label,
+    note,
+    actorKind,
+    ownerId: typeof ownerId === 'string' ? ownerId : null,
+    createdAt: value.created_at,
+  };
+}
+
+function parseCaseRow(value: unknown): PolicyLabelCaseRecord {
+  if (!isPlainRecord(value)) throw corrupt('row is not an object', 'a label case row');
+  const where = `case ${typeof value.case_id === 'string' ? value.case_id : '?'}`;
+  if (!isNonEmptyString(value.case_id) || !isNonEmptyString(value.rule_lineage_id) || !isNonEmptyString(value.label_id)
+    || !isNonEmptyString(value.description)) {
+    throw corrupt('an identifier or description column is empty or not text', where);
+  }
+  if (!isOneOf(CASE_EXPECTS, value.expect)) throw corrupt(`expect "${String(value.expect)}" is unknown`, where);
+  if (typeof value.created_at !== 'string' || !isIsoTimestamp(value.created_at)) throw corrupt('created_at is not an ISO timestamp', where);
+  if (typeof value.facts_json !== 'string') throw corrupt('facts_json is not text', where);
+  return {
+    caseId: value.case_id,
+    ruleLineageId: value.rule_lineage_id,
+    labelId: value.label_id,
+    facts: readFactsObject(value.facts_json, where),
+    expect: value.expect,
+    description: value.description,
+    createdAt: value.created_at,
+  };
+}
+
+function readCount(row: unknown, column: string): number {
+  const count = isPlainRecord(row) ? row[column] : undefined;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+    throw corrupt(`${column} query returned an unexpected shape`, 'an aggregate query');
+  }
+  return count;
+}
+
+function sqliteErrorCode(error: unknown): string | null {
+  return isPlainRecord(error) && typeof error.code === 'string' ? error.code : null;
+}
+
+function translateWriteError(error: unknown): unknown {
+  if (error instanceof DecisionLedgerStoreError) return error;
+  const code = sqliteErrorCode(error);
+  if (code !== null && code.startsWith('SQLITE_BUSY')) {
+    return new DecisionLedgerStoreError(
+      'store_busy',
+      'state.db is locked by another writer; nothing was written.',
+      'Nothing was written; the same call can be retried. A gate must log a warning and keep its verdict.',
+    );
+  }
+  if (error instanceof Error && /retention floor/.test(error.message)) {
+    return new DecisionLedgerStoreError(
+      'retention_floor',
+      `Decisions younger than ${DECISION_RETENTION_FLOOR_DAYS} days cannot be purged; nothing was deleted.`,
+      `Use a cutoff at least ${DECISION_RETENTION_FLOOR_DAYS} days in the past.`,
+    );
+  }
+  return error;
+}
+
+function checkOwner(input: AddLabelInput): string | null {
+  if (input.actorKind === 'owner') {
+    if (!isNonEmptyString(input.ownerId)) throw invalid('An owner label needs ownerId.', 'Pass the Owner identity.');
+    return input.ownerId;
+  }
+  if (input.ownerId !== undefined) throw invalid('An offline_review label must not carry an ownerId.', 'Drop ownerId.');
+  return null;
+}
+
+/** A 1-to-500-character text (label note, case description): secrets refused, the rest redacted. */
+function cleanText(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > LABEL_NOTE_MAX_CHARS) {
+    throw invalid(`${field} must be 1 to ${LABEL_NOTE_MAX_CHARS} characters.`, `Pass a ${field} within the limit.`);
+  }
+  assertNoUnredactableSecret(value, field);
+  const clean = sanitizeValue(value, field, '');
+  if (typeof clean !== 'string' || clean.trim().length === 0 || clean.length > LABEL_NOTE_MAX_CHARS) {
+    throw new DecisionLedgerStoreError(
+      'sanitization_invalid',
+      `${field} is empty or too long once sensitive text is redacted.`,
+      'Nothing was recorded. Write the text without secrets or absolute paths.',
+    );
+  }
+  return clean;
+}
+/** Append-only decision history, session counters, labels and label cases over the existing state.db connection. */
+export class SqliteDecisionLedgerStore {
+  constructor(private readonly connection: SqliteConnection) {}
+
+  /** Records one verdict. Returns the stored row, read back through the same validation as every later reader. */
+  recordDecision(input: RecordDecisionInput, now: Date): PolicyDecisionRecord {
+    const decidedAt = checkClock(now);
+    const session = checkSession(input.projectWorkspacePath, input.hostSessionId);
+    const { issues, missing } = collectDecisionIssues(input);
+    if (issues.length > 0) {
+      throw invalid(`Decision is not valid: ${formatIssues(issues)}`, 'Fix the listed fields and record again.', issues);
+    }
+    assertNoUnredactableSecret(input.facts, 'facts');
+    assertNoUnredactableSecret(input.trace, 'trace');
+    assertNoUnredactableSecret(missing, 'missing');
+    const root = session.projectWorkspacePath;
+    const facts = fitFacts(sanitizeFacts(input.facts, 'facts', root));
+    const trace = fitTrace(sanitizeValue(input.trace, 'trace', root));
+    const cleanMissing = sanitizeValue(missing, 'missing', root);
+    const decisionId = randomUUID();
+    return this.write(() => {
+      const db = this.connection.getDb();
+      db.prepare(`
+        INSERT INTO policy_decisions (
+          decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind,
+          project_workspace_path, host_session_id, decided_at, expr_result, conclusion,
+          missing_json, trace_json, facts_json, advisory_delivered
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        decisionId, input.ruleId, input.ruleLineageId, input.artifactId, input.activationId, input.mode, input.hostKind,
+        session.projectWorkspacePath, session.hostSessionId, decidedAt, input.exprResult, input.conclusion,
+        JSON.stringify(cleanMissing), JSON.stringify(trace), JSON.stringify(facts), input.advisoryDelivered ? 1 : 0,
+      );
+      return parseDecisionRow(db.prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(decisionId));
+    });
+  }
+
+  /** Counts one applicable judgment of a rule in a session (trigger-rate denominator). Returns the new count. */
+  bumpApplicable(input: BumpApplicableInput, now: Date): number {
+    const at = checkClock(now);
+    const ruleId = checkId(input.ruleId, 'ruleId');
+    if (!isOneOf(MODES, input.mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
+    const session = checkHostSessionId(input.hostSessionId);
+    if (!session.ok) {
+      throw new DecisionLedgerStoreError(
+        'session_id_invalid',
+        `Host session id refused: ${session.reason}.`,
+        'Use the session id the host reports for this session; do not guess one.',
+      );
+    }
+    const db = this.connection.getDb();
+    const bump = db.transaction((): number => {
+      const updated = db.prepare(`
+        UPDATE policy_session_counters SET applicable_count = applicable_count + 1, last_at = ?
+        WHERE rule_id = ? AND mode = ? AND host_session_id = ?
+      `).run(at, ruleId, input.mode, session.sessionId);
+      if (updated.changes === 0) {
+        db.prepare(`
+          INSERT INTO policy_session_counters (rule_id, mode, host_session_id, applicable_count, first_at, last_at)
+          VALUES (?, ?, ?, 1, ?, ?)
+        `).run(ruleId, input.mode, session.sessionId, at, at);
+      }
+      return readCount(
+        db.prepare('SELECT applicable_count FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND host_session_id = ?')
+          .get(ruleId, input.mode, session.sessionId),
+        'applicable_count',
+      );
+    });
+    try {
+      return bump.immediate();
+    } catch (error) {
+      throw translateWriteError(error);
+    }
+  }
+
+  /** Live remind times per rule for one session, oldest first. Only `mode = live` and `conclusion = remind`. */
+  listRemindersForSession(projectWorkspacePath: string, hostSessionId: string): Record<string, string[]> {
+    const key = checkSession(projectWorkspacePath, hostSessionId);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT rule_id, decided_at FROM policy_decisions
+      WHERE project_workspace_path = ? AND host_session_id = ? AND mode = 'live' AND conclusion = 'remind'
+      ORDER BY decided_at ASC, rowid ASC
+    `).all(key.projectWorkspacePath, key.hostSessionId);
+    const reminders = new Map<string, string[]>();
+    for (const row of rows) {
+      if (!isPlainRecord(row) || !isNonEmptyString(row.rule_id) || typeof row.decided_at !== 'string' || !isIsoTimestamp(row.decided_at)) {
+        throw corrupt('reminder row has a missing or mistyped column', 'a reminder row');
+      }
+      const times = reminders.get(row.rule_id) ?? [];
+      times.push(row.decided_at);
+      reminders.set(row.rule_id, times);
+    }
+    return Object.fromEntries(reminders);
+  }
+
+  getDecision(decisionId: string): PolicyDecisionRecord | null {
+    const id = checkId(decisionId, 'decisionId');
+    const row: unknown = this.connection.getDb().prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(id);
+    return row === undefined ? null : parseDecisionRow(row);
+  }
+
+  /** Decisions of one rule lineage at or after `since`, newest first. */
+  listDecisionsForRule(ruleLineageId: string, since: Date, limit: number): PolicyDecisionRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const from = checkClock(since);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions WHERE rule_lineage_id = ? AND decided_at >= ?
+      ORDER BY decided_at DESC, rowid DESC LIMIT ?
+    `).all(lineage, from, checkLimit(limit));
+    return rows.map(parseDecisionRow);
+  }
+
+  /** Decisions of one session, newest first. */
+  listDecisionsForSession(projectWorkspacePath: string, hostSessionId: string, limit: number): PolicyDecisionRecord[] {
+    const key = checkSession(projectWorkspacePath, hostSessionId);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions WHERE project_workspace_path = ? AND host_session_id = ?
+      ORDER BY decided_at DESC, rowid DESC LIMIT ?
+    `).all(key.projectWorkspacePath, key.hostSessionId, checkLimit(limit));
+    return rows.map(parseDecisionRow);
+  }
+
+  /**
+   * Sessions in which the rule had applicable judgments at or after `since` (trigger-rate denominator).
+   * A session counts when its last applicable judgment is in the window, so every session with a decision
+   * in the window is also in this count and a rate cannot exceed 1.
+   */
+  countApplicableSessions(ruleId: string, mode: PolicyDecisionMode, since: Date): number {
+    const rule = checkId(ruleId, 'ruleId');
+    if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
+    const row: unknown = this.connection.getDb().prepare(`
+      SELECT COUNT(*) AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND last_at >= ?
+    `).get(rule, mode, checkClock(since));
+    return readCount(row, 'n');
+  }
+
+  /** Distinct sessions with at least one decision of the rule in the window (trigger-rate numerator). */
+  countDecisionSessions(ruleId: string, mode: PolicyDecisionMode, window: DecisionSessionWindow): number {
+    const { since, conclusions } = window;
+    const rule = checkId(ruleId, 'ruleId');
+    if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
+    if (conclusions.length === 0 || !conclusions.every((conclusion) => isOneOf(CONCLUSIONS, conclusion))) {
+      throw invalid('conclusions must be a non-empty list of known conclusions.', 'Pass the conclusions to count.');
+    }
+    const row: unknown = this.connection.getDb().prepare(`
+      SELECT COUNT(DISTINCT host_session_id) AS n FROM policy_decisions
+      WHERE rule_id = ? AND mode = ? AND decided_at >= ? AND conclusion IN (${conclusions.map(() => '?').join(', ')})
+    `).get(rule, mode, checkClock(since), ...conclusions);
+    return readCount(row, 'n');
+  }
+
+  /**
+   * Retention purge: deletes decisions decided before `cutoff` and returns how many. Touches only
+   * `policy_decisions`. The delete trigger refuses rows younger than the 7-day floor, so a cutoff
+   * inside the floor fails with `retention_floor` and deletes nothing.
+   */
+  purgeDecisionsOlderThan(cutoff: Date): number {
+    const before = checkClock(cutoff);
+    try {
+      return this.connection.getDb().prepare('DELETE FROM policy_decisions WHERE decided_at < ?').run(before).changes;
+    } catch (error) {
+      throw translateWriteError(error);
+    }
+  }
+
+  addLabel(input: AddLabelInput, now: Date): PolicyLabelRecord {
+    const createdAt = checkClock(now);
+    const lineage = checkId(input.ruleLineageId, 'ruleLineageId');
+    const targetId = checkId(input.targetId, 'targetId');
+    if (!isOneOf(TARGET_KINDS, input.targetKind)) throw invalid(`targetKind must be one of ${TARGET_KINDS.join(', ')}.`, 'Pass a known target kind.');
+    if (!isOneOf(LABELS, input.label)) throw invalid(`label must be one of ${LABELS.join(', ')}.`, 'Pass a known label.');
+    if (!isOneOf(ACTOR_KINDS, input.actorKind)) throw invalid(`actorKind must be one of ${ACTOR_KINDS.join(', ')}.`, 'Pass owner or offline_review.');
+    const ownerId = checkOwner(input);
+    const note = input.note === undefined ? null : cleanText(input.note, 'note');
+    const labelId = randomUUID();
+    return this.write(() => {
+      const db = this.connection.getDb();
+      if (input.targetKind === 'decision') this.assertDecisionTarget(targetId, lineage);
+      db.prepare(`
+        INSERT INTO policy_labels (label_id, rule_lineage_id, target_kind, target_id, label, note, actor_kind, owner_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(labelId, lineage, input.targetKind, targetId, input.label, note, input.actorKind, ownerId, createdAt);
+      return parseLabelRow(db.prepare('SELECT * FROM policy_labels WHERE label_id = ?').get(labelId));
+    });
+  }
+
+  /** Stores the test case a label produced. The case generator (task 25.1) decides what to store; this only validates and keeps it. */
+  addLabelCase(input: AddLabelCaseInput, now: Date): PolicyLabelCaseRecord {
+    const createdAt = checkClock(now);
+    const lineage = checkId(input.ruleLineageId, 'ruleLineageId');
+    const labelId = checkId(input.labelId, 'labelId');
+    if (!isOneOf(CASE_EXPECTS, input.expect)) throw invalid(`expect must be one of ${CASE_EXPECTS.join(', ')}.`, 'Pass trigger or no_trigger.');
+    const description = cleanText(input.description, 'description');
+    const factIssues: ValidationError[] = [];
+    checkFactKeys(input.facts, 'facts', factIssues);
+    if (factIssues.length > 0) {
+      throw invalid(`Case facts are not valid: ${formatIssues(factIssues)}`, 'Pass facts keyed by catalog fact id.', factIssues);
+    }
+    assertNoUnredactableSecret(input.facts, 'facts');
+    const facts = sanitizeFacts(input.facts, 'facts', '');
+    const factsJson = JSON.stringify(facts);
+    if (byteLength(factsJson) > DECISION_FACTS_MAX_BYTES) {
+      throw invalid(
+        `Case facts are larger than ${DECISION_FACTS_MAX_BYTES} bytes after redaction; a shortened case would test something else.`,
+        'Generate the case from only the facts the expression referenced.',
+      );
+    }
+    const caseId = randomUUID();
+    return this.write(() => {
+      const db = this.connection.getDb();
+      const labelRow: unknown = db.prepare('SELECT * FROM policy_labels WHERE label_id = ?').get(labelId);
+      if (labelRow === undefined) throw invalid(`Label ${labelId} does not exist.`, 'Write the label first, then its case.');
+      if (parseLabelRow(labelRow).ruleLineageId !== lineage) {
+        throw invalid('The label belongs to a different rule lineage than the case.', 'Use the lineage of the labeled rule.');
+      }
+      if (db.prepare('SELECT 1 FROM policy_label_cases WHERE label_id = ?').get(labelId) !== undefined) {
+        throw new DecisionLedgerStoreError(
+          'duplicate_case',
+          'That label already has a test case; nothing was written.',
+          'Use the existing case for this label.',
+        );
+      }
+      db.prepare(`
+        INSERT INTO policy_label_cases (case_id, rule_lineage_id, label_id, facts_json, expect, description, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(caseId, lineage, labelId, factsJson, input.expect, description, createdAt);
+      return parseCaseRow(db.prepare('SELECT * FROM policy_label_cases WHERE case_id = ?').get(caseId));
+    });
+  }
+
+  getLabel(labelId: string): PolicyLabelRecord | null {
+    const id = checkId(labelId, 'labelId');
+    const row: unknown = this.connection.getDb().prepare('SELECT * FROM policy_labels WHERE label_id = ?').get(id);
+    return row === undefined ? null : parseLabelRow(row);
+  }
+
+  /** Labels of one rule lineage, newest first. */
+  listLabels(ruleLineageId: string, limit: number): PolicyLabelRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_labels WHERE rule_lineage_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `).all(lineage, checkLimit(limit));
+    return rows.map(parseLabelRow);
+  }
+
+  /** Every label case of one rule lineage, oldest first (they feed the rule's test run). */
+  listLabelCases(ruleLineageId: string): PolicyLabelCaseRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_label_cases WHERE rule_lineage_id = ? ORDER BY created_at ASC, rowid ASC
+    `).all(lineage);
+    return rows.map(parseCaseRow);
+  }
+
+  private write<T>(body: () => T): T {
+    try {
+      return this.connection.getDb().transaction(body).immediate();
+    } catch (error) {
+      throw translateWriteError(error);
+    }
+  }
+
+  private assertDecisionTarget(decisionId: string, lineage: string): void {
+    const row: unknown = this.connection.getDb().prepare('SELECT rule_lineage_id FROM policy_decisions WHERE decision_id = ?').get(decisionId);
+    if (!isPlainRecord(row)) {
+      throw invalid(`Decision ${decisionId} does not exist (it may have been purged).`, 'Label a decision that is still listed.');
+    }
+    if (row.rule_lineage_id !== lineage) {
+      throw invalid('The decision belongs to a different rule lineage than the label.', 'Use the lineage of the labeled decision.');
+    }
+  }
+}

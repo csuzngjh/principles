@@ -290,6 +290,57 @@ CREATE TABLE IF NOT EXISTS pi_artifacts (
         updated_at TEXT NOT NULL
       , revision_epoch INTEGER NOT NULL DEFAULT 0 CHECK (revision_epoch >= 0));
 
+CREATE TABLE IF NOT EXISTS policy_decisions (
+        decision_id TEXT PRIMARY KEY CHECK (length(trim(decision_id)) > 0),
+        rule_id TEXT NOT NULL CHECK (length(trim(rule_id)) > 0),
+        rule_lineage_id TEXT NOT NULL CHECK (length(trim(rule_lineage_id)) > 0),
+        artifact_id TEXT NOT NULL CHECK (length(trim(artifact_id)) > 0),
+        activation_id TEXT NOT NULL CHECK (length(trim(activation_id)) > 0),
+        mode TEXT NOT NULL CHECK (mode IN ('live','shadow','challenger')),
+        host_kind TEXT NOT NULL CHECK (host_kind IN ('openclaw','codex','workbuddy')),
+        project_workspace_path TEXT NOT NULL CHECK (length(trim(project_workspace_path)) > 0),
+        host_session_id TEXT NOT NULL CHECK (length(trim(host_session_id)) > 0),
+        decided_at TEXT NOT NULL,
+        expr_result TEXT NOT NULL CHECK (expr_result IN ('true','false','unknown')),
+        conclusion TEXT NOT NULL CHECK (conclusion IN ('unknown','satisfied','waived','observe','remind','block')),
+        missing_json TEXT NOT NULL,
+        trace_json TEXT NOT NULL,
+        facts_json TEXT NOT NULL,
+        advisory_delivered INTEGER NOT NULL CHECK (advisory_delivered IN (0,1))
+      );
+
+CREATE TABLE IF NOT EXISTS policy_label_cases (
+        case_id TEXT PRIMARY KEY CHECK (length(trim(case_id)) > 0),
+        rule_lineage_id TEXT NOT NULL CHECK (length(trim(rule_lineage_id)) > 0),
+        label_id TEXT NOT NULL UNIQUE,
+        facts_json TEXT NOT NULL,
+        expect TEXT NOT NULL CHECK (expect IN ('trigger','no_trigger')),
+        description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+        created_at TEXT NOT NULL
+      );
+
+CREATE TABLE IF NOT EXISTS policy_labels (
+        label_id TEXT PRIMARY KEY CHECK (length(trim(label_id)) > 0),
+        rule_lineage_id TEXT NOT NULL CHECK (length(trim(rule_lineage_id)) > 0),
+        target_kind TEXT NOT NULL CHECK (target_kind IN ('decision','session','declaration')),
+        target_id TEXT NOT NULL CHECK (length(trim(target_id)) > 0),
+        label TEXT NOT NULL CHECK (label IN ('correct_block','false_positive','missed','substantive','perfunctory','unclear')),
+        note TEXT,
+        actor_kind TEXT NOT NULL CHECK (actor_kind IN ('owner','offline_review')),
+        owner_id TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((actor_kind = 'owner' AND owner_id IS NOT NULL AND length(trim(owner_id)) > 0) OR (actor_kind = 'offline_review' AND owner_id IS NULL))
+      );
+
+CREATE TABLE IF NOT EXISTS policy_session_counters (
+        rule_id TEXT NOT NULL CHECK (length(trim(rule_id)) > 0),
+        mode TEXT NOT NULL CHECK (mode IN ('live','shadow','challenger')),
+        host_session_id TEXT NOT NULL CHECK (length(trim(host_session_id)) > 0),
+        applicable_count INTEGER NOT NULL CHECK (applicable_count >= 1),
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL,
+        PRIMARY KEY (rule_id, mode, host_session_id)
+      );
 CREATE TABLE IF NOT EXISTS principle_applications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         principle_id TEXT NOT NULL,
@@ -465,6 +516,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_pi_artifacts_idempotency ON pi_artifacts(s
 
 CREATE INDEX IF NOT EXISTS idx_pi_artifacts_source_task_id ON pi_artifacts(source_task_id);
 
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_lineage_time ON policy_decisions (rule_lineage_id, decided_at);
+
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_rule_session ON policy_decisions (rule_id, host_session_id, decided_at);
+
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions (project_workspace_path, host_session_id, decided_at);
 CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(execution_status);
@@ -562,6 +618,55 @@ CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
 CREATE TRIGGER IF NOT EXISTS mode_declarations_no_update
         BEFORE UPDATE ON mode_declarations BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
 
+CREATE TRIGGER IF NOT EXISTS policy_decisions_no_delete
+        BEFORE DELETE ON policy_decisions
+        WHEN COALESCE(julianday(OLD.decided_at) > julianday('now', '-7 days'), 1)
+        BEGIN SELECT RAISE(ABORT, 'policy decisions are append-only and can only be purged after the 7-day retention floor'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_decisions_no_replace
+        BEFORE INSERT ON policy_decisions
+        WHEN EXISTS (SELECT 1 FROM policy_decisions WHERE decision_id = NEW.decision_id)
+        BEGIN SELECT RAISE(ABORT, 'policy decisions are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_decisions_no_update
+        BEFORE UPDATE ON policy_decisions BEGIN SELECT RAISE(ABORT, 'policy decisions are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_label_cases_no_delete
+        BEFORE DELETE ON policy_label_cases BEGIN SELECT RAISE(ABORT, 'policy label cases are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_label_cases_no_replace
+        BEFORE INSERT ON policy_label_cases
+        WHEN EXISTS (SELECT 1 FROM policy_label_cases WHERE case_id = NEW.case_id OR label_id = NEW.label_id)
+        BEGIN SELECT RAISE(ABORT, 'policy label cases are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_label_cases_no_update
+        BEFORE UPDATE ON policy_label_cases BEGIN SELECT RAISE(ABORT, 'policy label cases are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_labels_no_delete
+        BEFORE DELETE ON policy_labels BEGIN SELECT RAISE(ABORT, 'policy labels are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_labels_no_replace
+        BEFORE INSERT ON policy_labels
+        WHEN EXISTS (SELECT 1 FROM policy_labels WHERE label_id = NEW.label_id)
+        BEGIN SELECT RAISE(ABORT, 'policy labels are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_labels_no_update
+        BEFORE UPDATE ON policy_labels BEGIN SELECT RAISE(ABORT, 'policy labels are immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_session_counters_no_regress
+        BEFORE UPDATE ON policy_session_counters
+        WHEN NEW.rule_id IS NOT OLD.rule_id OR NEW.mode IS NOT OLD.mode
+          OR NEW.host_session_id IS NOT OLD.host_session_id OR NEW.first_at IS NOT OLD.first_at
+          OR NEW.applicable_count <= OLD.applicable_count
+        BEGIN SELECT RAISE(ABORT, 'policy session counters can only increase'); END;
+
+CREATE TRIGGER IF NOT EXISTS policy_session_counters_no_replace
+        BEFORE INSERT ON policy_session_counters
+        WHEN EXISTS (
+          SELECT 1 FROM policy_session_counters
+          WHERE rule_id = NEW.rule_id AND mode = NEW.mode AND host_session_id = NEW.host_session_id
+        )
+        BEGIN SELECT RAISE(ABORT, 'policy session counters can only increase'); END;
 CREATE TRIGGER IF NOT EXISTS tasks_lease_acquire_requires_generation
       BEFORE UPDATE OF status ON tasks
       WHEN NEW.status = 'leased' AND OLD.status <> 'leased'
