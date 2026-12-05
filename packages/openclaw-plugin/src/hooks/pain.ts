@@ -15,8 +15,6 @@
  * has a different control flow (early return, Owner-explicit admission).
  */
 
-import * as fs from 'fs';
-import { normalizeProfile } from '../core/profile.js';
 import { trackSessionControlActivity } from '../core/session-tracker.js';
 import { computeHash } from '../utils/hashing.js';
 import { SystemLogger } from '../core/system-logger.js';
@@ -25,7 +23,7 @@ import { createTraceId } from '../utils/trace-id.js';
 import type { EvolutionLoopEvent } from '../core/evolution-types.js';
 import type { PluginHookAfterToolCallEvent, PluginHookToolContext, OpenClawPluginApi } from '../openclaw-sdk.js';
 import { resolveWorkspaceDirForRuntime } from '../utils/workspace-resolver.js';
-import { SqliteConnection, SqliteDeadLetterStore, type PainDetectedData } from '@principles/core/runtime';
+import { computeEffectivePdConfig, SqliteConnection, SqliteDeadLetterStore, type EffectivePdConfig, type PainDetectedData } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '../core/pd-config-loader.js';
 import { createPluginPainToPrincipleService } from '../core/pain-service.js';
 import { evaluateTriggerController } from '@principles/core/runtime';
@@ -266,6 +264,19 @@ function createPainId(sessionId: string): string {
 // PRI-360 S1: classifyToolFailureSource is removed; source mapping is now unified
 // through resolveSourceKind in raw-observation-adapter.ts
 
+/** Resolve the canonical workspace profile without interrupting tool evidence recording. */
+function loadToolObservationProfile(workspaceDir: string): EffectivePdConfig['resolvedProfile'] {
+  try {
+    const result = loadPdConfigForPlugin(workspaceDir);
+    if (result.ok) return result.effective.resolvedProfile ?? computeEffectivePdConfig(null).resolvedProfile;
+  } catch {
+    // Keep the same fallback if the config loader fails unexpectedly.
+  }
+  // Do not log raw parser errors: config can contain credentials.
+  SystemLogger.log(workspaceDir, 'PROFILE_PARSE_WARN', 'Could not load .pd/config.yaml; using default profile. Run pd config doctor for details.');
+  return computeEffectivePdConfig(null).resolvedProfile;
+}
+
 // ── Main Hook ───────────────────────────────────────────────────────────────
 
 /**
@@ -303,22 +314,6 @@ export function handleAfterToolCall(
   const wctx = WorkspaceContext.fromHookContextExplicit({ ...ctx, workspaceDir: effectiveWorkspaceDir });
   const sessionId = ctx.sessionId || 'unknown';
 
-  // ── Profile Loading (once per call) ──
-  const profilePath = wctx.resolve('PROFILE');
-  let profile = normalizeProfile({});
-  if (fs.existsSync(profilePath)) {
-    try {
-      const content = fs.readFileSync(profilePath, 'utf8');
-      if (content.length > 1024 * 1024) {
-        SystemLogger.log(effectiveWorkspaceDir, 'PROFILE_PARSE_WARN', 'PROFILE.json exceeds 1 MB, skipping');
-      } else {
-        profile = normalizeProfile(JSON.parse(content));
-      }
-    } catch (e) {
-      SystemLogger.log(effectiveWorkspaceDir, 'PROFILE_PARSE_WARN', `Failed to parse PROFILE.json: ${String(e)}`);
-    }
-  }
-
   // ── Manual Pain Early Return ──
   if (event.toolName === 'pain' || event.toolName === 'skill:pain') {
     handleManualPain(event, ctx, wctx, effectiveWorkspaceDir, sessionId);
@@ -329,6 +324,7 @@ export function handleAfterToolCall(
   const outcome = classifyToolCallOutcome(event);
 
   // ── Stage 2: Build Observation ──
+  const profile = loadToolObservationProfile(effectiveWorkspaceDir);
   const observation = buildToolCallObservation(event, outcome, effectiveWorkspaceDir, profile);
 
   if (outcome.isFailure) {
@@ -346,7 +342,7 @@ export function handleAfterToolCall(
 
 /**
  * OpenClaw-owned enrichment for the shared ordinary after-tool kernel.
- * Session/event-log and PROFILE behavior stay here;
+ * Session/event-log and tool-observation profile handling stay here;
  * the shared runtime owns classification/admission and the atomic trajectory write.
  */
 export function prepareOrdinaryAfterToolCallForSharedRuntime(
@@ -356,17 +352,7 @@ export function prepareOrdinaryAfterToolCallForSharedRuntime(
   const wctx = WorkspaceContext.fromHookContextExplicit(ctx);
   const sessionId = ctx.sessionId || 'unknown';
 
-  const profilePath = wctx.resolve('PROFILE');
-  let profile = normalizeProfile({});
-  if (fs.existsSync(profilePath)) {
-    try {
-      const content = fs.readFileSync(profilePath, 'utf8');
-      if (content.length <= 1024 * 1024) profile = normalizeProfile(JSON.parse(content));
-      else SystemLogger.log(ctx.workspaceDir, 'PROFILE_PARSE_WARN', 'PROFILE.json exceeds 1 MB, skipping');
-    } catch (error) {
-      SystemLogger.log(ctx.workspaceDir, 'PROFILE_PARSE_WARN', `Failed to parse PROFILE.json: ${String(error)}`);
-    }
-  }
+  const profile = loadToolObservationProfile(ctx.workspaceDir);
   const outcome = classifyToolCallOutcome(event);
   const observation = buildToolCallObservation(event, outcome, ctx.workspaceDir, profile);
   const formalEventId = typeof event.toolCallId === 'string' && event.toolCallId.trim().length > 0 ? event.toolCallId : undefined;

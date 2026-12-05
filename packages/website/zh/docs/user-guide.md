@@ -103,15 +103,20 @@ RuleHost 会对每个变更工具调用进行已激活规则的评估：
 
 ### 配置风险路径
 
-编辑工作区的 `docs/PROFILE.json`：
+编辑工作区的 `.pd/config.yaml` 的 `profile:` 段：
 
-```json
-{
-  "risk_paths": ["SOUL.md", "USER.md", "AGENTS.md", "docs/plans/**"]
-}
+```yaml
+profile:
+  risk_paths:
+    - SOUL.md
+    - USER.md
+    - AGENTS.md
+    - docs/plans
 ```
 
-`risk_paths` 用于证据分诊和痛觉评分中的风险分类。拦截行为本身只来自你审批过的 RuleHost 规则。
+路径使用文件名或目录前缀，不是 glob。拦截行为本身只来自你审批过的 RuleHost 规则。
+
+如果旧工作区使用 `.principles/PROFILE.json`，请把需要保留的风险路径手动迁移到 `profile.risk_paths`。PD 不会再读取这个旧文件，也不会替你修改或删除它。
 
 ## OpenClaw 与终端入口
 

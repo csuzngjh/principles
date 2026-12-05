@@ -10,13 +10,19 @@
  * 3. Use independent Oracle: read files directly for verification
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 import { EventLog } from '../../src/core/event-log.js';
-import { safeRmDir } from '../test-utils.js';
+import * as yaml from 'js-yaml';
+import { getDefaultPdConfig } from '@principles/core/runtime';
+import { loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
+import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from '../../src/hooks/pain.js';
+import * as observations from '../../src/hooks/after-tool-call-helpers.js';
+import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { primeOpenclawTestDatabases, safeRmDir } from '../test-utils.js';
 
 // ─────────────────────────────────────────────────────────────────────
 // Helper functions
@@ -25,7 +31,7 @@ import { safeRmDir } from '../test-utils.js';
 interface TestWorkspace {
   workspaceDir: string;
   stateDir: string;
-  profilePath: string;
+  configPath: string;
   planPath: string;
   trajectory: TrajectoryDatabase;
   eventLog: EventLog;
@@ -34,26 +40,16 @@ interface TestWorkspace {
 function createTestWorkspace(): TestWorkspace {
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-e2e-gate-'));
   const stateDir = path.join(workspaceDir, '.state');
-  const principlesDir = path.join(workspaceDir, '.principles');
-
+  const configDir = path.join(workspaceDir, '.pd');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.mkdirSync(principlesDir, { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
 
-  const profilePath = path.join(principlesDir, 'PROFILE.json');
+  const configPath = path.join(configDir, 'config.yaml');
   const planPath = path.join(workspaceDir, 'PLAN.md');
 
-  // Create default PROFILE.json
-  const defaultProfile = {
-    risk_paths: ['/etc/', '/usr/', '~/.ssh/'],
-    edit_verification: {
-      enabled: true,
-      max_file_size_bytes: 10 * 1024 * 1024,
-      fuzzy_match_enabled: true,
-      fuzzy_match_threshold: 0.8,
-      skip_large_file_action: 'warn',
-    },
-  };
-  fs.writeFileSync(profilePath, JSON.stringify(defaultProfile, null, 2));
+  const config = getDefaultPdConfig();
+  config.profile = { risk_paths: ['private'] };
+  fs.writeFileSync(configPath, yaml.dump(config));
 
   // Create empty PLAN.md
   fs.writeFileSync(planPath, '# PLAN\n\nStatus: READY\n');
@@ -64,7 +60,7 @@ function createTestWorkspace(): TestWorkspace {
   // Create event log
   const eventLog = new EventLog(stateDir);
 
-  return { workspaceDir, stateDir, profilePath, planPath, trajectory, eventLog };
+  return { workspaceDir, stateDir, configPath, planPath, trajectory, eventLog };
 }
 
 function cleanupWorkspace(ws: TestWorkspace | null): void {
@@ -192,31 +188,49 @@ describe('Gate: Resilience', () => {
     ws = null;
   });
 
-  describe('RESILIENCE: Missing configuration', () => {
-    it('Profile file MUST be readable when valid JSON', () => {
-      const profileContent = fs.readFileSync(ws!.profilePath, 'utf-8');
-      const profile = JSON.parse(profileContent);
-
-      // INVARIANT: Valid profile must have expected structure
-      // (gate/progressive_gate/thinking_checkpoint retired — PRI-286 cleanup;
-      // risk_paths + edit_verification are the canonical profile fields.)
-      expect(profile).toBeDefined();
-      expect(profile.risk_paths).toBeDefined();
-      expect(profile.edit_verification).toBeDefined();
+  describe('RESILIENCE: Canonical workspace profile', () => {
+    it('loads the profile through the real config loader', () => {
+      const result = loadPdConfigForPlugin(ws!.workspaceDir);
+      expect(result).toMatchObject({
+        ok: true,
+        source: 'user_config',
+        effective: { resolvedProfile: { risk_paths: ['private'], edit_verification: { enabled: true } } },
+      });
     });
 
-    it('Gate MUST handle corrupted PROFILE.json gracefully', () => {
-      // Write invalid JSON
-      fs.writeFileSync(ws!.profilePath, 'not valid json {{{');
+    it.each([
+      { name: 'valid YAML overrides the legacy file', state: 'valid', expectedRisk: true },
+      { name: 'malformed YAML falls back without reading the legacy file', state: 'malformed', expectedRisk: false },
+      { name: 'missing YAML falls back without reading the legacy file', state: 'missing', expectedRisk: false },
+    ])('$name for both after-tool entry points', ({ state, expectedRisk }) => {
+      const { workspaceDir, configPath } = ws!;
+      const legacyPath = path.join(workspaceDir, '.principles', 'PROFILE.json');
+      const legacyContent = JSON.stringify({ risk_paths: [state === 'valid' ? 'legacy-only' : 'private'] });
+      fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+      fs.writeFileSync(legacyPath, legacyContent);
+      if (state === 'malformed') fs.writeFileSync(configPath, 'profile: [unterminated');
+      if (state === 'missing') fs.unlinkSync(configPath);
+      try {
+        vi.stubEnv('PD_WORKSPACE_DIR', workspaceDir);
+        primeOpenclawTestDatabases(workspaceDir);
+        const observe = vi.spyOn(observations, 'buildToolCallObservation');
+        const context = { workspaceDir, sessionId: 'profile-io-session' };
+        const event = { toolName: 'write', toolCallId: 'profile-io-call', params: { file_path: 'private/notes.md' }, result: 'ok' };
+        handleAfterToolCall(event, context);
+        const enrichment = prepareOrdinaryAfterToolCallForSharedRuntime(event, context);
 
-      // Attempt to parse should throw, but not crash
-      expect(() => {
-        try {
-          JSON.parse(fs.readFileSync(ws!.profilePath, 'utf-8'));
-        } catch {
-          // Expected
-        }
-      }).not.toThrow();
+        expect(observe).toHaveBeenCalledTimes(2);
+        expect(observe.mock.results.map(result => result.value)).toEqual([
+          expect.objectContaining({ relPath: 'private/notes.md', isRisk: expectedRisk }),
+          expect.objectContaining({ relPath: 'private/notes.md', isRisk: expectedRisk }),
+        ]);
+        expect(enrichment).toEqual({ eventId: 'openclaw:profile-io-call' });
+        expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
+      } finally {
+        WorkspaceContext.dispose(workspaceDir);
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
     });
   });
 

@@ -48,7 +48,7 @@ describe('init - Directory Refactor', () => {
             if (isWorkspaceTemplates) {
                 return ['.principles', '.state', 'PLAN.md'] as any;
             }
-            if (pathStr.includes('.principles')) return ['PROFILE.json', 'PRINCIPLES.md'] as any;
+            if (pathStr.includes('.principles')) return ['PRINCIPLES.md'] as any;
             if (pathStr.includes('.state')) return ['WORKBOARD.json'] as any;
             if (pathStr.includes('core')) return ['AGENTS.md', 'SOUL.md'] as any;
             return [] as any;
@@ -78,10 +78,10 @@ describe('init - Directory Refactor', () => {
             path.join(workspaceDir, 'PLAN.md')
         );
 
-        // Verify that PROFILE.json is copied to .principles
+        // Verify that the principle scaffold is copied to .principles
         expect(fs.copyFileSync).toHaveBeenCalledWith(
-            expect.stringMatching(/PROFILE\.json$/),
-            path.join(workspaceDir, '.principles', 'PROFILE.json')
+            expect.stringMatching(/PRINCIPLES\.md$/),
+            path.join(workspaceDir, '.principles', 'PRINCIPLES.md')
         );
     });
 });

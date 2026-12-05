@@ -24,7 +24,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
   // Category 2: Pure domain logic with zero I/O imports — should migrate to @principles/core
   const ZERO_IMPORT_CANDIDATES = [
     'trajectory-types.ts',
-    'profile.ts',
     'evolution-types.ts',
     'correction-types.ts',
   ] as const;

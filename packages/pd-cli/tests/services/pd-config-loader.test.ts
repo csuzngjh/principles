@@ -464,6 +464,26 @@ describe('Legacy file detection', () => {
     } finally { rmTmpDir(tmp); }
   });
 
+  it('detects the old profile without reading it or applying its settings', () => {
+    const tmp = mkTmpDir();
+    const legacyPath = path.join(tmp, '.principles', 'PROFILE.json');
+    const content = '{"risk_paths":["legacy-only"]}';
+    try {
+      fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+      fs.writeFileSync(legacyPath, content);
+      const result = loadPdConfig(tmp);
+      expect(result).toMatchObject({
+        ok: true,
+        source: 'defaults',
+        effective: { resolvedProfile: { risk_paths: [] } },
+        legacyFilesDetected: [legacyPath],
+        legacyFileNextActions: [expect.stringContaining('profile: section of .pd/config.yaml')],
+      });
+      expect(fs.readFileSync(legacyPath, 'utf8')).toBe(content);
+      expect(fs.existsSync(getPdConfigPath(tmp))).toBe(false);
+    } finally { rmTmpDir(tmp); }
+  });
+
   it('includes legacy warning when legacy files detected', () => {
     const tmp = mkTmpDir();
     const pdDir = path.join(tmp, '.pd');

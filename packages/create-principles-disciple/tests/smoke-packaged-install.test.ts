@@ -604,45 +604,18 @@ describe('Real packaged install smoke test', () => {
     expect(hits, `demo artifacts leaked into the install workspace:\n${hits.join('\n')}`).toEqual([]);
   }, 30_000);
 
-  it('bundled plugin PROFILE templates carry no retired PLAN-gate keys', () => {
-    // Distribution-layer guard: the bundle step copies the plugin tree at
-    // pack time, so a stale working tree could re-ship retired templates
-    // even after the source was cleaned. Inspect the actual tarball.
-    const retiredKeys = [
-      'require_plan_for_risk_paths',
-      'require_audit_before_write',
-      'require_reviewer_after_write',
-      'progressive_gate',
-      'plan_approvals',
-      'thinking_checkpoint',
-    ];
-    const extractRoot = path.resolve(fs.mkdtempSync(path.join(TMPDIR, 'pd-smoke-profile-')));
-    try {
-      for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
-        const rel = `package/plugin/templates/workspace/.principles/${name}`;
-        // cwd + relative tarball name: an absolute C:\… path makes GNU tar
-        // treat "C:" as a remote host on Windows — including inside -C, so
-        // the extraction root is entered via cwd instead of a flag.
-        const tarballArg = path
-          .relative(extractRoot, tarballPath)
-          .split(path.sep)
-          .join('/');
-        execFileSync('tar', ['-xzf', tarballArg, rel], {
-          stdio: 'pipe',
-          cwd: extractRoot,
-        });
-        const extracted = path.resolve(extractRoot, rel);
-        expect(extracted.startsWith(extractRoot + path.sep)).toBe(true);
-        const content = fs.readFileSync(extracted, 'utf8');
-        for (const key of retiredKeys) {
-          expect(content.includes(key), `tarball ${name} must not contain retired key "${key}"`).toBe(false);
-        }
-        expect(() => JSON.parse(content), `tarball ${name} must be valid JSON`).not.toThrow();
-      }
-    } finally {
-      cleanupDir(extractRoot);
+  it('bundled plugin does not ship the retired profile or schema', () => {
+    const listing = execFileSync('tar', ['-tf', path.basename(tarballPath)], {
+      cwd: path.dirname(tarballPath),
+      encoding: 'utf8',
+      timeout: 30_000,
+    }).split(/\r?\n/);
+    const templateDir = 'package/plugin/templates/workspace/.principles/';
+    expect(listing).toContain(`${templateDir}PRINCIPLES.md`);
+    for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
+      expect(listing).not.toContain(`${templateDir}${name}`);
     }
-  }, 60_000);
+  });
 
   it('tarball ships exactly the approved 5 skills and no legacy skill payload', () => {
     // P1-4: the installer package must not carry its own (historically

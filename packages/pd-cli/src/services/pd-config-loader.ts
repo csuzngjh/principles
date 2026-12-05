@@ -93,6 +93,7 @@ function detectLegacyFiles(workspaceDir: string): string[] {
   const legacyPaths = [
     resolvePdPath(workspaceDir, 'LEGACY_FEATURE_FLAGS'),
     resolvePdPath(workspaceDir, 'WORKFLOWS_YAML'),
+    resolvePdPath(workspaceDir, 'PROFILE'),
   ];
   for (const p of legacyPaths) {
     if (fs.existsSync(p)) {
@@ -105,6 +106,9 @@ function detectLegacyFiles(workspaceDir: string): string[] {
 /** PRI-404: Generate nextAction suggestions for removing legacy files. */
 function buildLegacyFileNextActions(legacyFiles: string[]): string[] {
   return legacyFiles.map(f => {
+    if (f.replace(/\\/g, '/').endsWith(`/${PD_FILES.PROFILE}`)) {
+      return `Legacy profile ${f} is no longer read. Manually migrate supported settings to the profile: section of .pd/config.yaml, then you can remove the old file.`;
+    }
     return `Run 'rm ${f}' to remove legacy config`;
   });
 }

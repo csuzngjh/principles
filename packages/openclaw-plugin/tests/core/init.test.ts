@@ -176,7 +176,6 @@ describe('init', () => {
                 if (normalizedPath.endsWith('/mock/workspace/AGENTS.md')) return true;
                 if (normalizedPath.endsWith('/mock/workspace/TOOLS.md')) return true;
                 if (normalizedPath.includes('pain')) return false;
-                if (normalizedPath.endsWith('/mock/workspace/.principles/PROFILE.json')) return false;
                 return false;
             });
 

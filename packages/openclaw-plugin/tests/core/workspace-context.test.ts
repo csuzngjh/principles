@@ -64,8 +64,8 @@ describe('WorkspaceContext', () => {
         const mockCtx = { workspaceDir };
         const wctx = WorkspaceContext.fromHookContext(mockCtx);
         
-        // PROFILE is at .principles/PROFILE.json
-        expect(wctx.resolve('PROFILE')).toBe(path.join(workspaceDir, '.principles', 'PROFILE.json'));
+        // PRINCIPLES is at .principles/PRINCIPLES.md
+        expect(wctx.resolve('PRINCIPLES')).toBe(path.join(workspaceDir, '.principles', 'PRINCIPLES.md'));
         // THINKING_OS is at .principles/THINKING_OS.md
         expect(wctx.resolve('THINKING_OS')).toBe(path.join(workspaceDir, '.principles', 'THINKING_OS.md'));
     });

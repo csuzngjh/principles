@@ -106,8 +106,6 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
   });
 
   it('PROFILE defaults no longer contain gate/progressive_gate/thinking_checkpoint', async () => {
-    // Core defaults are internal to the config modules (not re-exported from
-    // the runtime barrel), so verify the source plus the plugin runtime.
     const coreConstantsSource = fs.readFileSync(
       path.join(ROOT, 'packages/principles-core/src/runtime/config/pd-profile-constants.ts'),
       'utf8',
@@ -115,10 +113,11 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
     expect(coreConstantsSource).not.toContain('PROFILE_DEFAULT_GATE');
     expect(coreConstantsSource).not.toContain('PROFILE_DEFAULT_PROGRESSIVE_GATE');
     expect(coreConstantsSource).not.toContain('PROFILE_DEFAULT_THINKING_CHECKPOINT');
-    const pluginDefaults = (await import('../../src/core/profile.js')).PROFILE_DEFAULTS as Record<string, unknown>;
-    expect(pluginDefaults).not.toHaveProperty('gate');
-    expect(pluginDefaults).not.toHaveProperty('progressive_gate');
-    expect(pluginDefaults).not.toHaveProperty('thinking_checkpoint');
+    const { computeEffectivePdConfig } = await import('@principles/core/runtime');
+    const defaults = computeEffectivePdConfig(null).resolvedProfile;
+    expect(defaults).not.toHaveProperty('gate');
+    expect(defaults).not.toHaveProperty('progressive_gate');
+    expect(defaults).not.toHaveProperty('thinking_checkpoint');
   });
 
   it('event-log no longer exposes recordPlanApproval and the plan_approval event type is gone', async () => {
