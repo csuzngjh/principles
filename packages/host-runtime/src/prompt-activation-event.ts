@@ -15,6 +15,7 @@ export interface BuildRuntimeActivationsInjectedEventInput {
   injectedCount?: number;
   injectedCharCount?: number;
   skippedWarnings?: string[];
+  /** Round provenance is opt-in; the shared emitter did not record it. */
   selectionRoundOrdinal?: number;
   selectionRoundSource?: 'session_user_turn_ordinal';
   selectionOverrides?: {
@@ -44,7 +45,7 @@ export function buildRuntimeActivationsInjectedEvent(
     selectionPolicy: prompt.selectionPolicy,
     eligibleCount: prompt.eligibleCount,
     rotationStartIndex: prompt.rotationStartIndex,
-    selectionRoundOrdinal: input.selectionRoundOrdinal ?? prompt.selectionRoundOrdinal,
+    selectionRoundOrdinal: input.selectionRoundOrdinal,
     droppedActivationIds: prompt.droppedActivationIds,
     oversizedActivationIds: prompt.oversizedActivationIds,
   };

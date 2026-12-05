@@ -36,6 +36,7 @@ describe('buildRuntimeActivationsInjectedEvent', () => {
       runId: 'turn-1',
       hookInvocationId: 'hook-1',
       eventId: 'event-1',
+      selectionRoundOrdinal: 7,
       selectionRoundSource: 'session_user_turn_ordinal',
     });
 
@@ -119,6 +120,8 @@ describe('buildRuntimeActivationsInjectedEvent', () => {
       workspaceDir: 'D:/workspace',
       sessionId: 'session-1',
       eventId: 'event-cleared-selection',
+      selectionRoundOrdinal: 7,
+      selectionRoundSource: 'session_user_turn_ordinal',
       selectionOverrides: {
         selectionPolicy: undefined,
         rotationStartIndex: undefined,
@@ -129,6 +132,7 @@ describe('buildRuntimeActivationsInjectedEvent', () => {
     expect(Object.hasOwn(event, 'selectionPolicy')).toBe(false);
     expect(Object.hasOwn(event, 'rotationStartIndex')).toBe(false);
     expect(Object.hasOwn(event, 'selectionRoundOrdinal')).toBe(false);
+    expect(Object.hasOwn(event, 'selectionRoundSource')).toBe(false);
     expect(event.eligibleCount).toBe(4);
     expect(event.droppedActivationIds).toEqual(['A-dropped']);
   });

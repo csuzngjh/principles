@@ -736,6 +736,7 @@ export async function handleBeforePromptBuild(
   // PRI-1137: the plugin-local injection route is retired — the shared runtime
   // is the ONLY source of ordinary Runtime principles; there is no local fallback.
   let v2ResultWarnings: string[] = [];
+  let runtimeSelectionResolved = false;
   try {
     if (sharedActivePrinciplePrompt) {
       v2ResultWarnings = sharedActivePrinciplePrompt.warnings;
@@ -791,6 +792,7 @@ export async function handleBeforePromptBuild(
       v2RoundOrdinal = sharedActivePrinciplePrompt.selectionRoundOrdinal;
       v2DroppedActivationIds = sharedActivePrinciplePrompt.droppedActivationIds;
       v2OversizedActivationIds = sharedActivePrinciplePrompt.oversizedActivationIds;
+      runtimeSelectionResolved = true;
     }
 
   } catch (e) {
@@ -920,9 +922,10 @@ export async function handleBeforePromptBuild(
     v2OversizedActivationIds = undefined;
   }
 
-  // Commit only the final selection, including a late deadline/revision/budget fallback.
+  // Commit only a completed selection after any late fallback. A pre-render
+  // failure can leave the original shared candidate populated but unrendered.
   try {
-    commitOpenClawRuntimeEvidence({
+    if (runtimeSelectionResolved) commitOpenClawRuntimeEvidence({
       wctx,
       workspaceDir,
       sessionId,
