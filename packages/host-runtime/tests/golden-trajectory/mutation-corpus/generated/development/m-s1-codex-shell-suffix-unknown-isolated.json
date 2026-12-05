@@ -144,13 +144,12 @@
   },
   "expectations": {
     "evidence": {
-      "historyStatus": "unavailable",
-      "factsPosture": "canonical-unavailable",
+      "historyStatus": "available",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
       "truncated": false,
       "assembledPriorReadOfTarget": "unknown",
-      "epistemicPriorReadOfTarget": "unknown",
-      "unavailableReasonClass": "row id=100: outcome \"unknown\" is not a valid RuleToolOutcome"
+      "epistemicPriorReadOfTarget": "unknown"
     },
     "decision": {
       "ruleDecision": {

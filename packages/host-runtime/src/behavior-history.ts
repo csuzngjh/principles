@@ -15,7 +15,7 @@ export function computeConservativeBehaviorFacts(
   }
   return computeCoreConservativeBehaviorFacts(history, target, sameActionBlockCount);
 }
-const VALID_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
+const VALID_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked', 'unknown']);
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

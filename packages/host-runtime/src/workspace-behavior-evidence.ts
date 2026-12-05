@@ -183,6 +183,67 @@ export function readWorkspaceRuleContextRowsBefore(
 }
 
 /**
+ * Session-wide (no window, no LIMIT) write-tool rows before a pre-event cutoff.
+ *
+ * Unlike `readWorkspaceRuleContextRowsBefore` this never truncates: the caller
+ * counts distinct write targets over the whole session. Scope is the same
+ * proven scope as the window reader plus a mandatory host stamp: rows must
+ * carry `project_dir = projectDir` and `host_kind = hostKind`. Unscoped or
+ * unattributed rows are excluded, which can only lower a lower bound.
+ * Uses `idx_tool_calls_session_id`; the tool-name list is derived from the
+ * session's own distinct names, so no write-tool name table is duplicated here.
+ * Read-only; never creates or migrates trajectory state.
+ */
+export interface WorkspaceSessionWriteRowsInput {
+  sessionId: string;
+  projectDir: string;
+  hostKind: string;
+  beforeCreatedAt: string;
+  excludeToolUseId: string;
+  isWriteTool: (toolName: string) => boolean;
+}
+
+export function readWorkspaceSessionWriteRowsBefore(
+  workspaceDir: string,
+  input: WorkspaceSessionWriteRowsInput,
+): readonly { id: number; toolName: string; outcome: string; paramsJson: string }[] {
+  const { sessionId, projectDir, hostKind, beforeCreatedAt, excludeToolUseId } = input;
+  if (sessionId.trim().length === 0) throw new Error('history_session_id_invalid');
+  if (!path.isAbsolute(projectDir)) throw new Error('history_project_dir_invalid');
+  if (hostKind.trim().length === 0) throw new Error('history_host_kind_invalid');
+  if (excludeToolUseId.trim().length === 0) throw new Error('history_tool_use_id_invalid');
+  if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
+
+  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  try {
+    db.pragma('busy_timeout = 100');
+    return db.transaction(() => {
+      const scope = `session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?
+        AND (tool_use_id IS NULL OR tool_use_id <> ?)`;
+      const scopeArgs = [sessionId, projectDir, hostKind, beforeCreatedAt, excludeToolUseId];
+      const nameRows: unknown = db.prepare(`SELECT DISTINCT tool_name FROM tool_calls WHERE ${scope}`).all(...scopeArgs);
+      if (!Array.isArray(nameRows)) throw new Error('session_write_query_invalid');
+      const writeNames: string[] = [];
+      for (const row of nameRows) {
+        if (!record(row) || typeof row.tool_name !== 'string') throw new Error('Malformed trajectory tool name row');
+        if (input.isWriteTool(row.tool_name)) writeNames.push(row.tool_name);
+      }
+      if (writeNames.length === 0) return [];
+      const placeholders = writeNames.map(() => '?').join(', ');
+      const rows: unknown = db.prepare(`
+        SELECT id, tool_name, outcome, params_json FROM tool_calls
+        WHERE ${scope} AND tool_name IN (${placeholders})
+        ORDER BY created_at ASC, id ASC
+      `).all(...scopeArgs, ...writeNames);
+      if (!Array.isArray(rows)) throw new Error('session_write_query_invalid');
+      return rows.map(contextRow).map(({ id, toolName, outcome, paramsJson }) => ({ id, toolName, outcome, paramsJson }));
+    })();
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * List only Codex sessions proven by normalized host evidence and a matching
  * project-scoped trajectory row. The trajectory schema has no host_kind on
  * tool_calls, so that table alone is never used to infer the host.

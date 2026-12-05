@@ -206,7 +206,11 @@ export function convergePath(value: string, workspaceDir?: string): string {
     const compare = WINDOWS_DRIVE_RE.test(value)
       ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
       : (a: string, b: string) => a === b;
-    if (compare(normalizedValue.slice(0, normalizedWorkspace.length), normalizedWorkspace)) {
+    // The root must end at a path boundary: `/a/proj-evil/x.ts` is NOT inside
+    // `/a/proj` (a bare prefix match would leak "-evil/x.ts" as a relative path).
+    const boundaryChar = normalizedValue[normalizedWorkspace.length];
+    const atBoundary = boundaryChar === undefined || boundaryChar === '/' || boundaryChar === '\\';
+    if (atBoundary && compare(normalizedValue.slice(0, normalizedWorkspace.length), normalizedWorkspace)) {
       const relative = normalizedValue.slice(normalizedWorkspace.length).replace(/^[/\\]/, '');
       return relative || platformAgnosticBasename(value);
     }

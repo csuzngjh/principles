@@ -5,9 +5,11 @@ import {
   type RuleHistoryWindow,
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
+import type { SessionWriteTargets } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { ProductionRuleContextRequest, RuleContextProvider } from './production-rulehost-gate.js';
 import { assembleBehaviorHistory, computeConservativeBehaviorFacts } from './behavior-history.js';
 import { readWorkspaceRuleContextRowsBefore } from './workspace-behavior-evidence.js';
+import { resolveWorkspaceSessionWriteTargets, unavailableSessionWriteTargets } from './session-write-targets.js';
 
 const HISTORY_LIMIT = 100;
 const MAX_REASON_LENGTH = 240;
@@ -16,17 +18,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function unavailable(reason: string): RuleContextV2 {
+function unavailable(reason: string, sessionWriteTargets?: SessionWriteTargets): RuleContextV2 {
+  const normalizedReason = reason.replace(/\s+/g, ' ').slice(0, MAX_REASON_LENGTH);
   const history: RuleHistoryWindow = {
     status: 'unavailable',
-    unavailableReason: reason.replace(/\s+/g, ' ').slice(0, MAX_REASON_LENGTH),
+    unavailableReason: normalizedReason,
     truncated: false,
     calls: [],
   };
   return {
     version: 2,
     history,
-    facts: computeBehaviorFacts(history, null, null),
+    facts: {
+      ...computeBehaviorFacts(history, null, null),
+      // Early exits could not locate session/project scope: unavailable for the same
+      // structured reason. Only branches that DID locate scope pass a computed value.
+      sessionWriteTargets: sessionWriteTargets ?? unavailableSessionWriteTargets(normalizedReason),
+    },
   };
 }
 
@@ -84,6 +92,20 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
     }
     const cutoff = options.cutoffAt;
     if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) return unavailable('history_cutoff_invalid');
+    // Session/project scope is proven here, so the session-wide lower bound is computed
+    // independently of the 100-row window and rides on every later history verdict.
+    // Only rows proven to be WorkBuddy's (host_kind stamp) are read, so a foreign or
+    // unattributed row can only lower the bound.
+    const sessionWriteTargets = resolveWorkspaceSessionWriteTargets({
+      workspaceDir,
+      projectDir,
+      hostKind: 'workbuddy',
+      sessionId: request.sessionId,
+      cutoffAt: cutoff,
+      currentToolUseId: options.currentToolCallId,
+      request,
+      toolSemantics: options.toolSemantics,
+    });
     try {
       const historyRows = readWorkspaceRuleContextRowsBefore(
         workspaceDir,
@@ -100,21 +122,21 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
           hostKind: 'workbuddy',
         },
       );
-      if (historyRows.unscopedPriorRows) return unavailable('trajectory_project_scope_incomplete');
+      if (historyRows.unscopedPriorRows) return unavailable('trajectory_project_scope_incomplete', sessionWriteTargets);
       if ((historyRows.otherHostRows ?? 0) > 0) {
-        return unavailable('workbuddy_history_attribution_conflict');
+        return unavailable('workbuddy_history_attribution_conflict', sessionWriteTargets);
       }
       if (historyRows.rows.length === 0) {
         // Fail closed with the precise reason: legacy rows exist but cannot
         // be PROVEN WorkBuddy's (never back-filled, never assumed).
-        if ((historyRows.unattributedRows ?? 0) > 0) return unavailable('workbuddy_history_attribution_unprovable');
-        return unavailable('no_prior_session_history');
+        if ((historyRows.unattributedRows ?? 0) > 0) return unavailable('workbuddy_history_attribution_unprovable', sessionWriteTargets);
+        return unavailable('no_prior_session_history', sessionWriteTargets);
       }
       if ((historyRows.unattributedRows ?? 0) > 0) {
         // Mixed window: consuming only the proven subset could UNDERCOUNT
         // prior reads (a hidden foreign read would flip priorReadOfTarget),
         // so the window is unprovable as a whole — suspend precisely.
-        return unavailable('workbuddy_history_attribution_unprovable');
+        return unavailable('workbuddy_history_attribution_unprovable', sessionWriteTargets);
       }
       const history = assembleBehaviorHistory(historyRows.rows, historyRows.truncated, {
         projectDir,
@@ -130,10 +152,10 @@ export function createWorkbuddyRuleContextProvider(options: WorkbuddyRuleContext
       return {
         version: 2,
         history,
-        facts,
+        facts: { ...facts, sessionWriteTargets },
       } satisfies RuleContextV2;
     } catch (error: unknown) {
-      return unavailable(`trajectory_history_unavailable:${error instanceof Error ? error.message : String(error)}`);
+      return unavailable(`trajectory_history_unavailable:${error instanceof Error ? error.message : String(error)}`, sessionWriteTargets);
     }
   };
 }

@@ -94,7 +94,7 @@ describe('Codex live RuleContextV2 history path', () => {
     expect(context.facts.priorReadOfTarget).toBe('unknown');
   });
 
-  it('persists a text-only shell tool_response as unknown and the next provider window stays unavailable', async () => {
+  it('persists a text-only shell tool_response as unknown and the next provider window stays available with the unknown outcome', async () => {
     const { workspaceDir, projectDir } = workspace();
     const common = {
       session_id: 'native-codex-text-session',
@@ -156,15 +156,9 @@ describe('Codex live RuleContextV2 history path', () => {
       history: { status: string; unavailableReason?: string; calls: readonly unknown[] };
       facts: { priorReadOfTarget: string; readCount: number | null; writeCount: number | null; uniqueWritePathCount: number | null; sameActionBlockCount: number | null };
     };
-    expect(context.history.status).toBe('unavailable');
-    expect(context.history.unavailableReason).toContain('outcome "unknown" is not a valid RuleToolOutcome');
-    expect(context.history.calls).toEqual([]);
-    expect(context.facts).toMatchObject({
-      priorReadOfTarget: 'unknown',
-      readCount: null,
-      writeCount: null,
-      uniqueWritePathCount: null,
-      sameActionBlockCount: null,
-    });
+    expect(context.history.status).toBe('available');
+    expect(context.history.unavailableReason).toBeUndefined();
+    expect(context.history.calls).toHaveLength(1);
+    expect(context.history.calls[0]).toMatchObject({ toolName: 'Bash', outcome: 'unknown' });
   });
 });
