@@ -1,5 +1,21 @@
 # @principles/pd-cli
 
+## 4.0.0
+
+### Major Changes
+
+- ca7f260: Retire the deprecated workflow funnel loader, its runtime resolver exports, and the hidden pd runtime flow show command. Configure diagnostician runtime profiles in .pd/config.yaml; Doctor continues to flag the old file without loading it. Stop decoding retired OpenClaw assistant-output empathy markers without changing trajectory schema, consent checks, evidence sanitization, or signal collection.
+
+### Patch Changes
+
+- Updated dependencies [9ec6c8a]
+- Updated dependencies [ca7f260]
+  - @principles/host-runtime@5.2.0
+  - @principles/core@11.0.0
+  - principles-disciple@6.1.2
+  - @principles/workbuddy-adapter@0.11.4
+  - @principles/codex-adapter@0.17.4
+
 ## 3.0.0
 
 ### Major Changes

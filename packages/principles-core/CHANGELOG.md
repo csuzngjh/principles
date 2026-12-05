@@ -1,5 +1,11 @@
 # Changelog
 
+## 11.0.0
+
+### Major Changes
+
+- ca7f260: Retire the deprecated workflow funnel loader, its runtime resolver exports, and the hidden pd runtime flow show command. Configure diagnostician runtime profiles in .pd/config.yaml; Doctor continues to flag the old file without loading it. Stop decoding retired OpenClaw assistant-output empathy markers without changing trajectory schema, consent checks, evidence sanitization, or signal collection.
+
 ## 10.0.1
 
 ### Patch Changes
