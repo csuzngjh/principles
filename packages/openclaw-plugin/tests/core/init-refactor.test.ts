@@ -28,7 +28,7 @@ describe('init - Directory Refactor', () => {
         vi.resetAllMocks();
     });
 
-    it('should copy files to new directory structure (.principles and .state)', () => {
+    it('should preserve the .principles layout and flatten the host core templates', () => {
         vi.mocked(fs.existsSync).mockImplementation((p) => {
             const pathStr = p.toString();
             // Source templates exist
@@ -39,26 +39,18 @@ describe('init - Directory Refactor', () => {
 
         // Mock readdirSync for template directories
         vi.mocked(fs.readdirSync).mockImplementation((p) => {
-            const pathStr = p.toString();
-            // Only return items for the main workspace templates directory
-            const isWorkspaceTemplates = pathStr.includes('templates') && 
-                                          pathStr.includes('workspace') && 
-                                          !pathStr.includes('.principles') && 
-                                          !pathStr.includes('.state');
-            if (isWorkspaceTemplates) {
-                return ['.principles', '.state', 'PLAN.md'] as any;
-            }
-            if (pathStr.includes('.principles')) return ['PRINCIPLES.md'] as any;
-            if (pathStr.includes('.state')) return ['WORKBOARD.json'] as any;
-            if (pathStr.includes('core')) return ['AGENTS.md', 'SOUL.md'] as any;
+            const normalizedPath = p.toString().replace(/\\/g, '/');
+            if (normalizedPath.endsWith('/templates/workspace')) return ['.principles'] as any;
+            if (normalizedPath.endsWith('/templates/workspace/.principles')) return ['PRINCIPLES.md', 'THINKING_OS.md'] as any;
+            if (normalizedPath.endsWith('/templates/langs/en/core')) return ['AGENTS.md', 'SOUL.md'] as any;
             return [] as any;
         });
 
         vi.mocked(fs.statSync).mockImplementation((p) => {
             const pathStr = p.toString();
-            // Precisely match directory names - must end with .principles or .state
+            // Precisely match directory names - must end with .principles
             // Use regex that handles both forward and backward slashes
-            const isDir = /[\\\/]\.principles$/.test(pathStr) || /[\\\/]\.state$/.test(pathStr);
+            const isDir = /[\\\/]\.principles$/.test(pathStr);
             return {
                 isDirectory: () => isDir
             } as any;
@@ -68,14 +60,13 @@ describe('init - Directory Refactor', () => {
 
         ensureWorkspaceTemplates(mockApi, workspaceDir);
 
-        // Verify that it tried to create the new hidden directories
+        // Verify that it created the live shared scaffold directory
         expect(fs.mkdirSync).toHaveBeenCalledWith(expect.stringContaining('.principles'), expect.anything());
-        expect(fs.mkdirSync).toHaveBeenCalledWith(expect.stringContaining('.state'), expect.anything());
 
-        // Verify that PLAN.md is copied to root
+        // Verify that the language-specific host core template is flattened
         expect(fs.copyFileSync).toHaveBeenCalledWith(
-            expect.stringMatching(/PLAN\.md$/),
-            path.join(workspaceDir, 'PLAN.md')
+            expect.stringMatching(/AGENTS\.md$/),
+            path.join(workspaceDir, 'AGENTS.md')
         );
 
         // Verify that the principle scaffold is copied to .principles

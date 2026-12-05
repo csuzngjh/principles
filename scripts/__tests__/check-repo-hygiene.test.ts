@@ -73,8 +73,8 @@ describe('check-repo-hygiene', () => {
       expect(checkFile('CHANGELOG.md')).toBeNull();
     });
 
-    it('allows allowlisted template files (e.g. WORKBOARD.json)', () => {
-      expect(checkFile('packages/openclaw-plugin/templates/workspace/.state/WORKBOARD.json')).toBeNull();
+    it('rejects reintroduction of the retired WORKBOARD state template', () => {
+      expect(checkFile('packages/openclaw-plugin/templates/workspace/.state/WORKBOARD.json')).toBe('Runtime state directories must not be committed');
     });
   });
 
@@ -147,9 +147,8 @@ describe('check-repo-hygiene', () => {
       expect(ALLOWLIST).toBeInstanceOf(Set);
     });
 
-    it('contains known legitimate template fixtures', () => {
-      expect(ALLOWLIST.size).toBeGreaterThanOrEqual(1);
-      expect(ALLOWLIST.has('packages/openclaw-plugin/templates/workspace/.state/WORKBOARD.json')).toBe(true);
+    it('does not exempt the retired WORKBOARD template', () => {
+      expect(ALLOWLIST.has('packages/openclaw-plugin/templates/workspace/.state/WORKBOARD.json')).toBe(false);
     });
   });
 

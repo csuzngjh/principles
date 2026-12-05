@@ -58,12 +58,7 @@ export const DENYLIST = [
 
 // Allowlist for legitimate fixtures that match denylist patterns
 // REQUIRE: Comment explaining why this is allowed
-export const ALLOWLIST = new Set([
-  // Template seed file: empty WORKBOARD scaffolded by `pd init` into user workspace .state/.
-  // Referenced by paths.ts (WORKBOARD path constant), path-resolver.ts, and init-refactor.test.ts.
-  // Not a runtime artifact — this is the *template* that gets copied, not a live DB.
-  'packages/openclaw-plugin/templates/workspace/.state/WORKBOARD.json',
-]);
+export const ALLOWLIST = new Set();
 
 // Large file detection — files exceeding this size (in bytes) are rejected
 // unless they match LFS tracking patterns (see LFS_PATTERNS below).

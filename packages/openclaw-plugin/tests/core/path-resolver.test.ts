@@ -50,6 +50,12 @@ describe('Persistence Fix - Placeholder', () => {
         expect(true).toBe(true);
     });
 
+    it.each(['DICTIONARY', 'WORKBOARD', 'DECISION_POLICY'])('rejects retired plugin key %s', async (key) => {
+        const { PathResolver } = await import('../../src/core/path-resolver.js');
+        const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
+        expect(() => resolver.resolve(key)).toThrow(`Unknown path key: ${key}`);
+    });
+
     it('no longer resolves the plugin pain settings key', async () => {
         const { PathResolver } = await import('../../src/core/path-resolver.js');
         const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
