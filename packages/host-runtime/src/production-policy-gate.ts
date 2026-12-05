@@ -1,0 +1,488 @@
+/**
+ * In-process judgement of active RulePolicyV2 rules for the RuleHost gate
+ * (SPEC-PD-RULE-POLICY-001 Requirement 10.13, 10.14, 13.1, 13.2, 13.6; design.md §13).
+ *
+ * `production-rulehost-gate.ts` finds the policy candidates (digest, validation, catalog
+ * version, Owner enforcement: `rule-policy-active.ts`) and hands them here with the call's
+ * `RuleHostInput`. This module:
+ *   1. loads the session's `modeState` and assembles the facts ONCE for all candidates;
+ *   2. judges each candidate with core's `evaluatePolicy` and converts the verdict with the
+ *      real message renderer (`createPolicyMessageRenderer`, never the minimal default);
+ *   3. writes one Decision_Ledger row per verdict that is not `not_triggered` and bumps the
+ *      session counter of every applicable judgement. A failed write never changes a verdict
+ *      (Requirement 13.6): it becomes a warning and an observation;
+ *   4. reports observations, degradations and the live reminder text.
+ *
+ * Only `live` verdicts reach the gate's merge. `shadow` and `challenger` verdicts are written to
+ * the ledger and returned for telemetry but never contribute a decision or advisory text.
+ * Nothing here starts a child process or executes artifact-supplied code.
+ */
+import * as path from 'node:path';
+import {
+  SqliteConnection,
+  type GovernanceHostKind,
+  type RuleContextV2,
+  type RuleHostInput,
+  type RuleHostResult,
+  type ToolSemanticRegistry,
+} from '@principles/core/runtime';
+import type { BashRiskLevel } from '@principles/core/runtime/internalization/bash-risk';
+import type { CanonicalKind, ModeStateFact } from '@principles/core/runtime/internalization/rule-context-v2';
+import {
+  RULE_HOST_ADVISORY_MAX,
+  createPolicyMessageRenderer,
+  effectiveExemptPrefixes,
+  evaluatePolicy,
+  referencedFactIds,
+  toRuleHostResult,
+  type PdLocale,
+  type PolicyEvaluation,
+  type PolicyEvaluationRequest,
+} from '@principles/core/runtime/internalization/rule-policy-gate';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
+import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
+import {
+  assembleFacts,
+  type AssembledFacts,
+  type CurrentActionFacts,
+  type ReadSessionActivityRows,
+} from './fact-assembler.js';
+import { loadModeStateFact, resolveTrustedPdBinary, type TrustedPdBinary } from './mode-state-facts.js';
+import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-host-defaults.js';
+import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
+import type { ActivePolicy, PolicyMode } from './rule-policy-active.js';
+import { unavailableSessionWriteTargets } from './session-write-targets.js';
+
+type LedgerRecordInput = Parameters<SqliteDecisionLedgerStore['recordDecision']>[0];
+
+const MAX_OBSERVATIONS = 16;
+const MAX_REASON = 300;
+const ADVISORY_SEPARATOR = '\n\n';
+
+/** Why a judged rule counts as "applicable" is the negation of these `not_triggered` reasons. */
+const NOT_APPLICABLE_REASONS: ReadonlySet<string> = new Set(['recovery_control', 'action_kind_not_applicable', 'no_targets', 'exempt']);
+
+/** Unknown-fact reasons that mean "the data could not be had", as opposed to "nothing happened". */
+const AVAILABILITY_FAILURE_PREFIXES: readonly string[] = [
+  'host_did_not_provide',
+  'session_activity_',
+  'history_unavailable',
+  'history_conversion_failed',
+  'session_write_targets_failed',
+  'mode_state_unavailable',
+  'scan_limit_reached',
+  'created_at_unparseable',
+];
+
+export interface PolicyReaderRequest {
+  workspaceDir: string;
+  sessionId: string;
+  toolName: string;
+}
+
+export interface RulePolicyGateOptions {
+  /** Language of the texts shown to the host agent; defaults to `zh-CN`. */
+  locale?: PdLocale;
+  /** The installed pd binary used in recovery hints and recognised as a recovery control. Defaults to `resolveTrustedPdBinary()`. */
+  pdBinary?: TrustedPdBinary;
+  /**
+   * Per-call reader of the session's earlier tool calls, feeding the `session.*` facts. Absent
+   * means those facts are unknown (`session_activity_read_failed`), never zero.
+   */
+  createSessionActivityReader?: (request: PolicyReaderRequest) => ReadSessionActivityRows;
+  now?: () => Date;
+  /** Path key platform; defaults to `process.platform`. */
+  platform?: string;
+}
+
+/** One bounded, host-neutral signal about a judgement that did not simply allow or enforce. */
+export interface PolicyObservation {
+  kind:
+    | 'policy_unknown'
+    | 'policy_target_unproven'
+    | 'mode_self_assessment_mismatch'
+    | 'policy_render_fault'
+    | 'policy_ledger_write_failed'
+    | 'policy_degraded';
+  ruleId: string;
+  activationId: string;
+  mode: PolicyMode;
+  reason: string;
+  nextAction: string;
+}
+
+export interface PolicyRuleOutcome {
+  active: ActivePolicy;
+  evaluation: PolicyEvaluation;
+  /** The verdict in host-contract form. Only `live` outcomes may join the gate's merge. */
+  result: RuleHostResult;
+}
+
+export interface PolicyRun {
+  outcomes: readonly PolicyRuleOutcome[];
+  observations: readonly PolicyObservation[];
+  /** Human-readable problems for the host logger, with their next action. */
+  warnings: readonly { reason: string; nextAction: string }[];
+  /** Reminder text of the LIVE policies that reminded, ordered by rule id; undefined when none. */
+  advisory: string | undefined;
+}
+
+export interface PolicyEvaluationArgs {
+  candidates: readonly ActivePolicy[];
+  hostInput: RuleHostInput;
+  context: RuleContextV2 | undefined;
+  /** Read-only governance connection the gate already holds. */
+  governanceDb: SqliteConnection;
+  workspaceDir: string;
+  sessionId: string;
+  projectRoot: string;
+  toolName: string;
+  canonicalKind: CanonicalKind;
+  bashRisk: BashRiskLevel;
+  toolSemantics: ToolSemanticRegistry;
+  /** Gate start time; the cutoff for earlier-call facts. */
+  startedAt: number;
+}
+
+export interface PolicyRuntime {
+  /** Absolute pd binary paths recognised as a recovery control by the shared action builder. */
+  trustedPdBinaries(): readonly string[];
+  evaluate(args: PolicyEvaluationArgs): PolicyRun;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, MAX_REASON);
+}
+
+/**
+ * Re-derive write targets through realpath (Requirement 10.10): a symlink inside the project
+ * that points outside it, or a path that cannot be resolved, makes the whole set unproven
+ * (`undefined`), which the evaluator reports as `target_unproven` and never as a block.
+ */
+function canonicalTargetPaths(targetPaths: readonly string[] | undefined, projectRoot: string, platform: string): readonly string[] | undefined {
+  if (targetPaths === undefined) return undefined;
+  const root = realPathForPolicyTarget(path.resolve(projectRoot));
+  if (!root.ok) return undefined;
+  const keys: string[] = [];
+  for (const key of targetPaths) {
+    const real = realPathForPolicyTarget(path.resolve(projectRoot, ...key.split('/')));
+    if (!real.ok) return undefined;
+    const realKey = toPolicyPathKey(real.path, root.path, platform);
+    if (realKey === null || realKey === '') return undefined;
+    if (!keys.includes(realKey)) keys.push(realKey);
+  }
+  return keys;
+}
+
+function withTargetPaths(input: RuleHostInput, targetPaths: readonly string[] | undefined): RuleHostInput {
+  const { targetPaths: _discarded, ...action } = input.action;
+  return { ...input, action: targetPaths === undefined ? action : { ...action, targetPaths } };
+}
+
+function isApplicable(evaluation: PolicyEvaluation): boolean {
+  return evaluation.conclusion !== 'not_triggered' || !NOT_APPLICABLE_REASONS.has(evaluation.reason);
+}
+
+function isAvailabilityFailure(reason: string): boolean {
+  return AVAILABILITY_FAILURE_PREFIXES.some((prefix) => reason.startsWith(prefix));
+}
+
+/** The first reason a LIVE rule could not judge because data was unavailable, or null. */
+function degradationOf(live: readonly PolicyRuleOutcome[], modeState: ModeStateFact): string | null {
+  if (live.length === 0) return null;
+  if (modeState.status === 'unavailable') return `policy_mode_state_unavailable: ${modeState.unavailableReason ?? 'unknown'}`;
+  for (const { active, evaluation } of live) {
+    if (evaluation.conclusion !== 'unknown') continue;
+    if (evaluation.reason === 'evaluator_internal_error') return `policy_evaluator_internal_error: rule ${active.ruleId}`;
+    const lost = evaluation.trace.unknownFacts.find((fact) => isAvailabilityFailure(fact.reason));
+    if (lost !== undefined) return `policy_fact_unavailable: rule ${active.ruleId} fact ${lost.id} (${lost.reason})`;
+  }
+  return null;
+}
+
+function observationsOf(outcomes: readonly PolicyRuleOutcome[]): PolicyObservation[] {
+  const found: PolicyObservation[] = [];
+  for (const { active, evaluation, result } of outcomes) {
+    const base = { ruleId: active.ruleId, activationId: active.activationId, mode: active.mode };
+    if (evaluation.conclusion === 'unknown') {
+      const unproven = evaluation.reason === 'target_unproven';
+      found.push({
+        ...base,
+        kind: unproven ? 'policy_target_unproven' : 'policy_unknown',
+        reason: evaluation.reason,
+        nextAction: unproven
+          ? 'the write target could not be proven inside the project, so the rule did not judge this call; no action is needed unless it keeps happening'
+          : 'the rule could not decide because a fact was unknown; inspect the facts in the decision ledger if this repeats',
+      });
+    }
+    if (evaluation.selfAssessmentMismatch) {
+      found.push({
+        ...base,
+        kind: 'mode_self_assessment_mismatch',
+        reason: 'the host declared a routine situation but the rule still reminded or blocked',
+        nextAction: 'review the rule trigger and the situation guidance shown to the host agent',
+      });
+    }
+    const renderFault = isRecord(result.diagnostics) ? result.diagnostics.renderFault : undefined;
+    if (typeof renderFault === 'string') {
+      found.push({
+        ...base,
+        kind: 'policy_render_fault',
+        reason: renderFault.slice(0, MAX_REASON),
+        nextAction: 'the verdict was kept with a plain message; report the message renderer fault',
+      });
+    }
+  }
+  return found;
+}
+
+function collectAdvisory(live: readonly PolicyRuleOutcome[]): string | undefined {
+  const parts = live
+    .filter(({ result }) => result.decision === 'allow' && typeof result.advisory === 'string' && result.advisory.length > 0)
+    .sort((left, right) => (left.active.ruleId < right.active.ruleId ? -1 : left.active.ruleId > right.active.ruleId ? 1 : 0))
+    .map(({ result }) => result.advisory ?? '');
+  if (parts.length === 0) return undefined;
+  return parts.join(ADVISORY_SEPARATOR).slice(0, RULE_HOST_ADVISORY_MAX);
+}
+
+// ── ledger ───────────────────────────────────────────────────────────────────
+
+interface LedgerContext {
+  workspaceDir: string;
+  projectRoot: string;
+  sessionId: string;
+  hostKind: GovernanceHostKind | undefined;
+  facts: AssembledFacts;
+  now: Date;
+  advisoryRules: ReadonlySet<string>;
+}
+
+function factsSnapshot(active: ActivePolicy, facts: AssembledFacts): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
+  for (const id of referencedFactIds(active.policy)) {
+    if (Object.hasOwn(facts, id)) snapshot[id] = facts[id];
+  }
+  return snapshot;
+}
+
+function ledgerRecordOf(
+  outcome: PolicyRuleOutcome,
+  hostKind: GovernanceHostKind,
+  ctx: LedgerContext,
+): LedgerRecordInput | null {
+  const { active, evaluation } = outcome;
+  if (evaluation.conclusion === 'not_triggered') return null;
+  const unknown = evaluation.conclusion === 'unknown';
+  return {
+    ruleId: active.ruleId,
+    ruleLineageId: active.ruleLineageId,
+    artifactId: active.artifactId,
+    activationId: active.activationId,
+    mode: active.mode,
+    hostKind,
+    projectWorkspacePath: ctx.projectRoot,
+    hostSessionId: ctx.sessionId,
+    // The store keeps `unknown` conclusions with exprResult `unknown`; the real value stays in the trace notes.
+    exprResult: unknown ? 'unknown' : evaluation.exprResult,
+    conclusion: evaluation.conclusion,
+    missing: { acts: [...evaluation.missing.acts], customChecks: [...evaluation.missing.customChecks] },
+    trace: {
+      ...evaluation.trace,
+      notes: [...evaluation.trace.notes, `policy_reason:${evaluation.reason}`, ...(unknown ? [`policy_expr_result:${evaluation.exprResult}`] : [])],
+    },
+    facts: factsSnapshot(active, ctx.facts),
+    advisoryDelivered: active.mode === 'live' && ctx.advisoryRules.has(active.ruleId),
+  };
+}
+
+/** Writes ledger rows and counters. Returns one bounded message per failure; never throws. */
+function writeLedger(outcomes: readonly PolicyRuleOutcome[], ctx: LedgerContext): string[] {
+  const recordable = outcomes.filter((outcome) => isApplicable(outcome.evaluation));
+  if (recordable.length === 0) return [];
+  const { hostKind } = ctx;
+  if (hostKind === undefined) return ['policy_ledger_skipped: the gate was created without a host kind, so decisions cannot be attributed'];
+  const failures: string[] = [];
+  let connection: SqliteConnection | null = null;
+  try {
+    connection = new SqliteConnection({ workspaceDir: ctx.workspaceDir, readonly: false, bootstrapIfMissing: false });
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    for (const outcome of recordable) {
+      const { active } = outcome;
+      try {
+        const record = ledgerRecordOf(outcome, hostKind, ctx);
+        if (record !== null) ledger.recordDecision(record, ctx.now);
+        ledger.bumpApplicable({ ruleId: active.ruleId, mode: active.mode, hostSessionId: ctx.sessionId }, ctx.now);
+      } catch (error: unknown) {
+        failures.push(`rule ${active.ruleId} (${active.mode}): ${errorText(error)}`);
+      }
+    }
+  } catch (error: unknown) {
+    failures.push(`ledger unavailable: ${errorText(error)}`);
+  } finally {
+    try {
+      connection?.close();
+    } catch (error: unknown) {
+      failures.push(`ledger connection close failed: ${errorText(error)}`);
+    }
+  }
+  return failures;
+}
+
+// ── evaluation ───────────────────────────────────────────────────────────────
+
+function envOf(active: ActivePolicy, args: PolicyEvaluationArgs, settings: { locale: PdLocale; platform: string; hostKind: GovernanceHostKind | undefined }): PolicyEvaluationRequest['env'] {
+  return {
+    locale: settings.locale,
+    platform: settings.platform,
+    ruleId: active.ruleId,
+    effectiveExemptPrefixes: effectiveExemptPrefixes(active.policy, {
+      builtin: BUILTIN_EXEMPT_PREFIXES,
+      hostDefault: settings.hostKind === undefined ? [] : defaultExemptPrefixes(settings.hostKind),
+    }),
+    designGateResolution: args.context?.facts.designGate?.resolution,
+  };
+}
+
+function currentFacts(args: PolicyEvaluationArgs, targetPaths: readonly string[] | undefined): CurrentActionFacts {
+  const { commandClasses } = args.hostInput.action;
+  return {
+    kind: args.canonicalKind,
+    toolName: args.toolName,
+    ...(targetPaths !== undefined ? { targetPaths } : {}),
+    ...(commandClasses !== undefined ? { commandClasses } : {}),
+    bashRisk: args.bashRisk,
+    isSensitivePath: args.hostInput.workspace.isRiskPath,
+  };
+}
+
+function missingActivityReader(): ReadSessionActivityRows {
+  return () => {
+    throw new Error('session_activity_reader_not_provided');
+  };
+}
+
+export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, hostKind: GovernanceHostKind | undefined): PolicyRuntime {
+  const locale = options?.locale ?? 'zh-CN';
+  const platform = options?.platform ?? process.platform;
+  const renderer = createPolicyMessageRenderer();
+  let pdBinary: TrustedPdBinary | undefined = options?.pdBinary;
+  const resolvePdBinary = (): TrustedPdBinary => {
+    pdBinary ??= resolveTrustedPdBinary();
+    return pdBinary;
+  };
+
+  const evaluate = (args: PolicyEvaluationArgs): PolicyRun => {
+    const warnings: { reason: string; nextAction: string }[] = [];
+    const needed = new Set(args.candidates.flatMap((candidate) => [...referencedFactIds(candidate.policy)]));
+    const modeState = loadModeStateFact({
+      governanceDb: args.governanceDb,
+      projectRoot: args.projectRoot,
+      hostSessionId: args.sessionId,
+      governanceWorkspaceDir: args.workspaceDir,
+      pdBin: resolvePdBinary().bin,
+      locale,
+      ruleIds: args.candidates.map((candidate) => candidate.ruleId),
+      ...(args.candidates[0] !== undefined ? { labelHint: args.candidates[0].policy.obligation.label } : {}),
+      platform,
+    });
+    const targetPaths = args.canonicalKind === 'write'
+      ? canonicalTargetPaths(args.hostInput.action.targetPaths, args.projectRoot, platform)
+      : args.hostInput.action.targetPaths;
+    const policyInput = args.canonicalKind === 'write' ? withTargetPaths(args.hostInput, targetPaths) : args.hostInput;
+
+    let facts: AssembledFacts = {};
+    try {
+      facts = assembleFacts({
+        needed,
+        current: currentFacts(args, targetPaths),
+        sessionWriteTargets: args.context?.facts.sessionWriteTargets ?? unavailableSessionWriteTargets('host_did_not_provide'),
+        readActivity: options?.createSessionActivityReader?.({ workspaceDir: args.workspaceDir, sessionId: args.sessionId, toolName: args.toolName }) ?? missingActivityReader(),
+        history: args.context?.history,
+        modeState,
+        designGate: args.context?.facts.designGate,
+        toolSemantics: args.toolSemantics,
+        sessionId: args.sessionId,
+        beforeKey: new Date(args.startedAt).toISOString(),
+        projectRoot: args.projectRoot,
+        platform,
+      });
+    } catch (error: unknown) {
+      warnings.push({
+        reason: `policy_fact_assembly_failed: ${errorText(error)}`,
+        nextAction: 'every fact is unknown for this call, so rule policies could not judge it; inspect the fact assembler inputs',
+      });
+    }
+
+    const outcomes: PolicyRuleOutcome[] = [];
+    for (const active of args.candidates) {
+      try {
+        const request: PolicyEvaluationRequest = {
+          policy: active.policy,
+          enforcement: active.enforcement,
+          input: policyInput,
+          facts,
+          modeState,
+          env: envOf(active, args, { locale, platform, hostKind }),
+        };
+        const evaluation = evaluatePolicy(request);
+        outcomes.push({ active, evaluation, result: toRuleHostResult(evaluation, request, renderer) });
+      } catch (error: unknown) {
+        warnings.push({
+          reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${errorText(error)}`,
+          nextAction: 'the rule was not judged for this call; report the evaluator fault',
+        });
+      }
+    }
+
+    const live = outcomes.filter((outcome) => outcome.active.mode === 'live');
+    const advisory = collectAdvisory(live);
+    const advisoryRules = new Set(live.filter((outcome) => outcome.result.advisory !== undefined).map((outcome) => outcome.active.ruleId));
+    const observations = observationsOf(outcomes);
+
+    const degraded = degradationOf(live, modeState);
+    if (degraded !== null) {
+      warnings.push({ reason: degraded, nextAction: 'the affected live rule could not judge this call; the call was allowed. Check the host context wiring and the governance workspace' });
+      recordDegradedEnforcement(args.workspaceDir, degraded.slice(0, MAX_REASON));
+      const [first] = live;
+      if (first !== undefined) {
+        observations.push({
+          kind: 'policy_degraded',
+          ruleId: first.active.ruleId,
+          activationId: first.active.activationId,
+          mode: 'live',
+          reason: degraded.slice(0, MAX_REASON),
+          nextAction: 'check the host context wiring and the governance workspace',
+        });
+      }
+    }
+
+    const ledgerFailures = writeLedger(outcomes, {
+      workspaceDir: args.workspaceDir,
+      projectRoot: args.projectRoot,
+      sessionId: args.sessionId,
+      hostKind,
+      facts,
+      now: options?.now?.() ?? new Date(),
+      advisoryRules,
+    });
+    for (const failure of ledgerFailures) {
+      const nextAction = 'the verdict was applied without a ledger row; check that state.db of the governance workspace is writable';
+      warnings.push({ reason: `policy_ledger_write_failed: ${failure}`, nextAction });
+      const [subject] = outcomes;
+      if (subject !== undefined) {
+        observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
+      }
+    }
+    return { outcomes, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory };
+  };
+
+  return {
+    trustedPdBinaries: () => resolvePdBinary().trusted,
+    evaluate,
+  };
+}

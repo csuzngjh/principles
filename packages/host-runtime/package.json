@@ -23,6 +23,10 @@
       "types": "./dist/behavior-history.d.ts",
       "default": "./dist/behavior-history.js"
     },
+    "./rule-policy-active": {
+      "types": "./dist/rule-policy-active.d.ts",
+      "default": "./dist/rule-policy-active.js"
+    },
     "./rule-policy-host-defaults": {
       "types": "./dist/rule-policy-host-defaults.d.ts",
       "default": "./dist/rule-policy-host-defaults.js"

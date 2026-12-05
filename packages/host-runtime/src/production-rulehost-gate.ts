@@ -34,6 +34,17 @@ import {
   type RuleBatchEvaluation,
 } from './rule-implementation-runtime.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  createPolicyRuntime,
+  type PolicyRun,
+  type RulePolicyGateOptions,
+} from './production-policy-gate.js';
+import {
+  isPolicyArtifactContent,
+  parseActivePolicy,
+  policyModeOfAction,
+  type ActivePolicy,
+} from './rule-policy-active.js';
 
 const WARNING_LIMIT = 500;
 const MAX_WARNINGS = 16;
@@ -225,6 +236,11 @@ export interface ProductionRuleHostGateOptions {
    * try/catch and can never alter the decision.
    */
   affectedToolsObservability?: AffectedToolsObservabilityOptions;
+  /**
+   * RulePolicyV2 evaluation (SPEC-PD-RULE-POLICY-001 design §13). Policies are judged in-process
+   * by core's `evaluatePolicy`; nothing here starts a child process. Every field has a default.
+   */
+  rulePolicy?: RulePolicyGateOptions;
 }
 
 /** One observation-only "declared scope does not cover the action" record. */
@@ -299,6 +315,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
   const observabilityEnabled = options.affectedToolsObservability?.enabled
     ?? !affectedToolsObservabilityDisabledByEnv();
   const observabilitySink = options.affectedToolsObservability?.sink ?? defaultAffectedToolsSink;
+  const policyRuntime = createPolicyRuntime(options.rulePolicy, options.hostKind);
 
   /**
    * PRI-1187 observation-only: record that a declared scope did not cover the
@@ -355,11 +372,13 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
     }
     const { isBashTool: isBash, isWriteTool: isWrite } = deriveToolHintsFromCanonicalKind(canonicalKind);
     const writePayloadFormat = toolSemantics.resolveWritePayloadFormat(input.toolName);
+    const trustedPdBinaries = policyRuntime.trustedPdBinaries();
     const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, {
       isBashTool: isBash,
       isWriteTool: isWrite,
       canonicalKind,
       ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
+      ...(trustedPdBinaries.length > 0 ? { trustedPdBinaries } : {}),
     });
     // F3': normalizePathPure returns '' when no path could be extracted, so the
     // old `=== null` guard never fired. Both null and '' mean "no action
@@ -445,6 +464,8 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
 
     const connection = new SqliteConnection({ workspaceDir: event.context.workspaceDir, readonly: true, bootstrapIfMissing: false });
     const candidates: { implId: string; artifactId: string; ruleId: string; principleId: string; meta: RuleHostMeta; source: string; activationMode: 'live' | 'shadow'; declaredTools: string[] | null; declaredFamilies: string[] | null }[] = [];
+    // RulePolicyV2 candidates (live, shadow, challenger). Judged in-process; never sent to the RuleCode runtime.
+    const policyCandidates: ActivePolicy[] = [];
     try {
       const globalPause: unknown = connection.getDb().prepare(`
         SELECT pause_id FROM global_rulecode_pauses WHERE status = 'paused' LIMIT 1
@@ -505,7 +526,10 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
                length(CAST(p.content_json AS BLOB)) AS content_bytes,
                (SELECT d.artifact_digest FROM activation_decisions d
                 WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id
-                ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS approved_artifact_digest
+                ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS approved_artifact_digest,
+               (SELECT d.enforcement_json FROM activation_decisions d
+                WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id AND d.enforcement_json IS NOT NULL
+                ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS enforcement_json
         FROM activations a
         JOIN pi_artifacts p ON a.artifact_id = p.artifact_id
         LEFT JOIN activation_control_states c ON a.activation_id = c.activation_id
@@ -586,9 +610,8 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           // collected as observations only and never join mergeDecisions
           // (shadow observes, never enforces). The v2 qualification and context
           // checks below remain ahead of evaluation for both activation modes.
-          const activationMode: 'live' | 'shadow' | null = row.action === 'code_tool_hook_live_activate'
-            ? 'live'
-            : row.action === 'code_tool_hook_shadow_activate' ? 'shadow' : null;
+          // 'challenger' (RulePolicyV2 only) is judged and recorded like shadow but never joins a decision.
+          const activationMode = policyModeOfAction(row.action);
           if (activationMode === null) continue;
           const activationId = row.activation_id;
           const artifactId = row.artifact_id;
@@ -601,7 +624,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
             activationId,
             artifactId,
             ruleId: typeof row.source_rule_id === 'string' && row.source_rule_id.length > 0 ? row.source_rule_id : artifactId,
-            mode: activationMode,
+            ...(activationMode === 'challenger' ? {} : { mode: activationMode }),
           };
           const contentRow: unknown = connection.getDb().prepare(`
             SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
@@ -623,7 +646,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
             // the shadow observation — pre-PRI-813 this return was unreachable
             // for shadow rows, and letting it fire now would suppress live
             // enforcement (shadow may never influence the live outcome).
-            if (activationMode === 'shadow') {
+            if (activationMode !== 'live') {
               addWarning(warnings, `artifact_content_budget_exceeded: activation=${activationId} bytes=${Math.max(contentRow.content_bytes, returnedContentBytes)} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active shadow artifact envelope and reactivate the rule; live enforcement is unaffected');
               addFault(evaluationFaults, 'skipped', faultSource, `artifact_content_budget_exceeded: activation=${activationId}`, 'reduce the active shadow artifact envelope and reactivate the rule');
               continue;
@@ -631,7 +654,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
             return { decision: 'allow', source: event.source, warnings: [boundedWarning(`artifact_content_budget_exceeded: activation=${activationId} bytes=${Math.max(contentRow.content_bytes, returnedContentBytes)} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active artifact envelope and reactivate the rule')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
           }
           if (contentRow.content_bytes !== expectedContentBytes || returnedContentBytes !== contentRow.content_bytes) {
-            if (activationMode === 'shadow') {
+            if (activationMode !== 'live') {
               addWarning(warnings, `artifact_content_size_changed: activation=${activationId}`, 'retry after the active shadow artifact update completes; live enforcement is unaffected');
               addFault(evaluationFaults, 'skipped', faultSource, `artifact_content_size_changed: activation=${activationId}`, 'retry after the active shadow artifact update completes');
               continue;
@@ -660,7 +683,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           }
           if (digestCheck.outcome === 'tampered') {
             const digestNextAction = 'the artifact content no longer matches the Owner-approved digest — deactivate and re-approve the rule; execution was skipped';
-            if (activationMode === 'shadow') {
+            if (activationMode !== 'live') {
               addWarning(warnings, `artifact_digest_mismatch (shadow): activation=${activationId}`, `${digestNextAction}; live enforcement is unaffected`);
               addFault(evaluationFaults, 'skipped', faultSource, `artifact_digest_mismatch (shadow): activation=${activationId}`, digestNextAction);
               continue;
@@ -671,6 +694,34 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           }
           try {
             const content: unknown = JSON.parse(contentJson);
+            // RulePolicyV2 (SPEC-PD-RULE-POLICY-001 design §13): validated here, judged in-process below.
+            // A policy artifact is only ever enforced when its Owner-approved digest binding verified.
+            if (isPolicyArtifactContent(content)) {
+              if (digestCheck.outcome !== 'verified') {
+                const reason = `policy_digest_unbound: activation=${activationId}`;
+                const nextAction = 'the rule policy has no Owner-approved digest binding; approve the rule through the Owner decision flow; the policy was not evaluated';
+                addWarning(warnings, reason, nextAction);
+                addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
+                continue;
+              }
+              const parsedPolicy = parseActivePolicy(
+                { activationId, artifactId, sourceRuleId: typeof row.source_rule_id === 'string' && row.source_rule_id.length > 0 ? row.source_rule_id : null, mode: activationMode },
+                content,
+                row.enforcement_json,
+              );
+              if (!parsedPolicy.ok) {
+                addWarning(warnings, `${parsedPolicy.fault.reason} (activation=${activationId})`, parsedPolicy.fault.nextAction);
+                addFault(evaluationFaults, 'skipped', faultSource, parsedPolicy.fault.reason, parsedPolicy.fault.nextAction);
+                continue;
+              }
+              policyCandidates.push(parsedPolicy.active);
+              continue;
+            }
+            if (activationMode === 'challenger') {
+              addWarning(warnings, `challenger_requires_rule_policy: ${activationId}`, 'only a RulePolicyV2 can be armed as a challenger; deactivate this activation');
+              addFault(evaluationFaults, 'skipped', faultSource, `challenger_requires_rule_policy: ${activationId}`, 'only a RulePolicyV2 can be armed as a challenger; deactivate this activation');
+              continue;
+            }
             if (!isRecord(content) || typeof content.implementationCode !== 'string' || content.implementationCode.length === 0) {
               addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'regenerate the rule artifact with implementationCode');
               addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'regenerate the rule artifact with implementationCode');
@@ -944,6 +995,43 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         }
       }
 
+      // RulePolicyV2: judged in-process with ONE fact assembly for all candidates. Live verdicts join
+      // the merge below; shadow verdicts are telemetry only; challenger verdicts are ledger-only.
+      // A policy problem is a warning and an observation, never a thrown error: it must not take the
+      // RuleCode path down with it.
+      let policyRun: PolicyRun | undefined;
+      if (policyCandidates.length > 0) {
+        policyRun = policyRuntime.evaluate({
+          candidates: policyCandidates,
+          hostInput,
+          context,
+          governanceDb: connection,
+          workspaceDir: event.context.workspaceDir,
+          sessionId: event.context.sessionId,
+          projectRoot: options.projectDir ?? event.context.workspaceDir,
+          toolName: input.toolName,
+          canonicalKind,
+          bashRisk: enrichment.bashRisk,
+          toolSemantics,
+          startedAt,
+        });
+        for (const warning of policyRun.warnings) addWarning(warnings, warning.reason, warning.nextAction);
+        for (const outcome of policyRun.outcomes) {
+          if (outcome.active.mode !== 'shadow') continue;
+          shadowEvaluations.push({
+            toolName: input.toolName,
+            filePath: action.normalizedPath,
+            matched: outcome.result.matched,
+            decision: outcome.result.decision,
+            ruleId: outcome.active.ruleId,
+            activationId: outcome.active.activationId,
+            activationMode: 'shadow',
+            ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
+          });
+        }
+      }
+      const livePolicyOutcomes = (policyRun?.outcomes ?? []).filter((outcome) => outcome.active.mode === 'live');
+
       const implementations: LoadedImplementation[] = [];
       const liveEvaluatedResults: RuleHostResult[] = [];
       for (let index = 0; index < liveCandidates.length; index += 1) {
@@ -981,6 +1069,15 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         liveEvaluatedResults.push(validatedResult);
         emitAffectedToolsMismatch(candidate, { decision: validatedResult.decision, actionFamily: canonicalKind, toolName: input.toolName });
       }
+      for (const { active, result: policyResult } of livePolicyOutcomes) {
+        implementations.push({
+          implId: active.activationId,
+          ruleId: active.ruleId,
+          meta: { name: active.activationId, version: '2', ruleId: active.ruleId, coversCondition: 'all' },
+          evaluate: () => policyResult,
+        });
+        liveEvaluatedResults.push(policyResult);
+      }
       const result = mergeDecisions(implementations, hostInput, {
         warn(message) { addWarning(warnings, message, 'inspect the unhealthy activation and RuleCode output'); },
       });
@@ -1005,7 +1102,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           // not a live 'allow' — enforcement statistics must not read as if a
           // live rule evaluated (the legacy writer already distinguishes
           // this; the shared path now aligns).
-          decision: liveCandidates.length === 0 ? 'no_rules_armed' : result?.decision ?? 'allow',
+          decision: liveCandidates.length + livePolicyOutcomes.length === 0 ? 'no_rules_armed' : result?.decision ?? 'allow',
           ...(result?.ruleId !== undefined ? { ruleId: result.ruleId } : {}),
           ...(liveActivationId !== undefined ? { activationId: liveActivationId } : {}),
           activationMode: 'live',
@@ -1013,12 +1110,19 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         },
         ...shadowEvaluations,
       ];
+      // Policy facts for host adapters: policyEvaluated marks a verdict that came from a RulePolicyV2 (a block whose
+      // winner is a policy, or an allow while at least one live policy was judged); observations are bounded and host-neutral.
+      const policyWon = result !== undefined && isRecord(result.diagnostics) && result.diagnostics.policyEvaluated === true;
+      const policyMetadata: Record<string, unknown> = {
+        ...((result?.decision === 'block' ? policyWon : livePolicyOutcomes.length > 0) ? { policyEvaluated: true } : {}),
+        ...(policyRun !== undefined && policyRun.observations.length > 0 ? { policyObservations: policyRun.observations } : {}),
+      };
       if (result?.decision === 'block') {
         if (result.reason.trim().length === 0) {
           addWarning(warnings, 'deny_reason_missing', 'fix the RuleCode to return a non-empty block reason');
-          return { decision: 'allow', source: event.source, warnings, metadata: withFaults({ evaluatedLiveRules: implementations.length, evaluations }, evaluationFaults) };
+          return { decision: 'allow', source: event.source, warnings, metadata: withFaults({ evaluatedLiveRules: implementations.length, evaluations, ...policyMetadata }, evaluationFaults) };
         }
-        return { decision: 'deny', reason: result.reason, source: event.source, ...(warnings.length ? { warnings } : {}), metadata: withFaults({ evaluatedLiveRules: implementations.length, ruleId: result.ruleId, principleId: result.principleId, evaluations }, evaluationFaults) };
+        return { decision: 'deny', reason: result.reason, source: event.source, ...(warnings.length ? { warnings } : {}), metadata: withFaults({ evaluatedLiveRules: implementations.length, ruleId: result.ruleId, principleId: result.principleId, evaluations, ...policyMetadata }, evaluationFaults) };
       }
       // Task 1 (legacy fallback convergence): a non-block verdict now carries
       // the facts the OpenClaw adapter needs to record/apply it WITHOUT a
@@ -1039,6 +1143,9 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           ...(result?.reason !== undefined ? { ruleReason: result.reason } : {}),
           ...(result !== undefined && result.correctionProposal !== undefined ? { correctionProposal: result.correctionProposal } : {}),
           evaluations,
+          ...policyMetadata,
+          // Reminder text of the LIVE policies only (shadow and challenger never reach here; v1 code rules' advisory is not collected).
+          ...(policyRun?.advisory !== undefined ? { advisory: policyRun.advisory } : {}),
         }, evaluationFaults),
       };
     } catch (error: unknown) {

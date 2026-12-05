@@ -367,6 +367,13 @@ export interface BuildRuleHostActionOptions extends ExtractFilePathOptions {
   writePayloadFormat?: WritePayloadFormat;
   /** Platform used for policy path keys; defaults to `process.platform`. */
   platform?: string;
+  /**
+   * Absolute paths of the installed `pd` binary, already resolved by the host
+   * (never taken from tool params). A command whose first word equals one of
+   * them is recognised as a `pd mode` recovery control; absent means only bare
+   * `pd` is recognised.
+   */
+  trustedPdBinaries?: readonly string[];
 }
 
 /**
@@ -523,9 +530,7 @@ export function buildRuleHostAction(
     : extractedPath.value;
   const command = params.command ?? params.args;
   const recoveryControl = effectiveOptions.isBashTool && typeof command === 'string'
-    // No trustedPdBinaries yet: only bare `pd` is marked. Phase 3 passes the resolved pdBin
-    // from mode-state-facts so the installed absolute path is recognised too.
-    ? identifyRecoveryControl(command)
+    ? identifyRecoveryControl(command, effectiveOptions.trustedPdBinaries)
     : undefined;
   // Requirement 7.7: write-target and command-class evidence. Conditional spreads
   // keep every call that needs neither field byte-identical to before.

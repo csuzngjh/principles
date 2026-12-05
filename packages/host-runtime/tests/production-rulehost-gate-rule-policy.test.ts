@@ -1,0 +1,271 @@
+/**
+ * RuleHost gate x RulePolicyV2 (SPEC-PD-RULE-POLICY-001 Requirement 10.13, 10.14, 13.1, 13.2, 13.6;
+ * design.md §13). Hand-written policies are armed through real state.db rows (artifact, activation,
+ * Owner decision with digest and enforcement) and judged by the production gate, in process.
+ *
+ * Covered: reminder, escalation to block, declare -> allow, waiver -> allow, shadow and challenger
+ * isolation, advisory only from live policies, a failing ledger write that never breaks the gate,
+ * a degraded live rule, skip faults (enforcement missing, catalog too new, tampered), and the
+ * trusted pd binary.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HostEvent, HostEventResult } from '@principles/core/host';
+import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
+import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
+import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
+import {
+  LABEL,
+  SESSION,
+  bashEvent,
+  createWorkspace,
+  declareVerify,
+  removeWorkspace,
+  seedCodeRule,
+  seedPolicy,
+  waiveRule,
+  writeEvent,
+  type EnforcementSeed,
+  type PolicySeed,
+  type Workspace,
+} from './helpers/rule-policy-gate-fixture.js';
+
+const BLOCK: EnforcementSeed = { start: 'block', escalateAfterReminders: null, waiverQuota: 1 };
+const REMIND: EnforcementSeed = { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 };
+const TRUSTED_PD = '/opt/pd-test/bin/pd';
+const LIVE = 'code_tool_hook_live_activate';
+const SHADOW = 'code_tool_hook_shadow_activate';
+const CHALLENGER = 'code_tool_hook_challenger_activate';
+
+let workspace: Workspace;
+let batches: number;
+
+beforeEach(() => {
+  workspace = createWorkspace();
+  batches = 0;
+});
+
+afterEach(() => {
+  removeWorkspace(workspace);
+});
+
+/** Counts RuleCode batches; returns a v1 rule output that carries an `advisory`. */
+function codeRuntime(): RuleImplementationRuntime {
+  return {
+    evaluateBatch(rules): RuleBatchEvaluation {
+      batches += 1;
+      return {
+        ok: true,
+        results: rules.map(() => ({ ok: true, result: { decision: 'allow', matched: false, reason: 'ok', advisory: 'CODE ADVISORY MUST NOT BE FORWARDED' } })),
+      };
+    },
+  };
+}
+
+function makeGate() {
+  return createProductionRuleHostGate({
+    hostKind: 'codex',
+    projectDir: workspace.project,
+    implementationRuntime: codeRuntime(),
+    rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+  });
+}
+
+function advisoryOf(result: HostEventResult): string | undefined {
+  const advisory = result.metadata?.advisory;
+  return typeof advisory === 'string' ? advisory : undefined;
+}
+
+async function arm(seed: PolicySeed): Promise<void> {
+  await seedPolicy(workspace.connection, seed);
+}
+
+async function run(gate: ReturnType<typeof makeGate>, event: HostEvent = writeEvent(workspace)): Promise<HostEventResult> {
+  return gate(event);
+}
+
+function decisions() {
+  return workspace.ledger.listDecisionsForSession(workspace.project, SESSION, 100);
+}
+
+describe('RulePolicyV2 in the production RuleHost gate', () => {
+  it('reminds: allows the call, delivers the live reminder text and records one ledger row and counter', async () => {
+    await arm({ ruleId: 'rule-remind', action: LIVE, enforcement: REMIND });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    expect(result.metadata?.policyEvaluated).toBe(true);
+    expect(advisoryOf(result)).toContain(LABEL);
+    expect(batches, 'a policy-only gate must not start the RuleCode runtime').toBe(0);
+    const rows = decisions();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ ruleId: 'rule-remind', mode: 'live', conclusion: 'remind', advisoryDelivered: true, hostKind: 'codex' });
+    const counter = workspace.connection.getDb().prepare('SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ?').get('rule-remind', 'live');
+    expect(counter).toEqual({ n: 1 });
+  });
+
+  it('reads the enforcement from the activation decision, not from the artifact', async () => {
+    // The artifact suggests `block`; the Owner decided `observe`.
+    await arm({ ruleId: 'rule-observe', action: LIVE, enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 } });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    expect(advisoryOf(result)).toBeUndefined();
+    expect(decisions().map((row) => row.conclusion)).toEqual(['observe']);
+  });
+
+  it('escalates a reminder to a block after the Owner-decided number of reminders', async () => {
+    await arm({ ruleId: 'rule-escalate', action: LIVE, enforcement: { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 } });
+    const gate = makeGate();
+    const first = await run(gate);
+    const second = await run(gate);
+    const third = await run(gate);
+    expect([first.decision, second.decision, third.decision]).toEqual(['allow', 'allow', 'deny']);
+    expect(third.reason).toContain('pd mode declare');
+    expect(third.reason).toContain(LABEL);
+    expect(third.metadata?.policyEvaluated).toBe(true);
+    expect(third.metadata?.ruleId).toBe('rule-escalate');
+    expect(decisions().map((row) => row.conclusion).sort()).toEqual(['block', 'remind', 'remind']);
+  });
+
+  it('allows after the host declares the required act, and says so in the ledger', async () => {
+    await arm({ ruleId: 'rule-declare', action: LIVE, enforcement: BLOCK });
+    const gate = makeGate();
+    expect((await run(gate)).decision).toBe('deny');
+    declareVerify(workspace);
+    const after = await run(gate);
+    expect(after.decision).toBe('allow');
+    expect(advisoryOf(after)).toBeUndefined();
+    expect(decisions().map((row) => row.conclusion).sort()).toEqual(['block', 'satisfied']);
+  });
+
+  it('allows after a waiver and records the waived verdict', async () => {
+    await arm({ ruleId: 'rule-waive', action: LIVE, enforcement: BLOCK });
+    const gate = makeGate();
+    expect((await run(gate)).decision).toBe('deny');
+    waiveRule(workspace, 'rule-waive');
+    expect((await run(gate)).decision).toBe('allow');
+    expect(decisions().map((row) => row.conclusion).sort()).toEqual(['block', 'waived']);
+  });
+
+  it('keeps shadow and challenger verdicts out of the live decision, advisory and evaluatedLiveRules', async () => {
+    await arm({ ruleId: 'rule-shadow', action: SHADOW, enforcement: BLOCK });
+    await arm({ ruleId: 'rule-challenger', action: CHALLENGER, enforcement: BLOCK });
+    await arm({ ruleId: 'rule-shadow-remind', action: SHADOW, enforcement: REMIND, label: 'Shadow reminder label' });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    expect(advisoryOf(result)).toBeUndefined();
+    expect(result.metadata?.evaluatedLiveRules).toBe(0);
+    expect(result.metadata?.policyEvaluated).toBeUndefined();
+    const evaluations = result.metadata?.evaluations;
+    expect(evaluations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ruleId: 'rule-shadow', activationMode: 'shadow', decision: 'block' }),
+    ]));
+    expect(JSON.stringify(evaluations)).not.toContain('rule-challenger');
+    const byMode = new Map(decisions().map((row) => [row.ruleId, row.mode]));
+    expect(byMode.get('rule-shadow')).toBe('shadow');
+    expect(byMode.get('rule-challenger')).toBe('challenger');
+    expect(batches).toBe(0);
+  });
+
+  it('collects advisory only from live policies, never from shadow policies or v1 code rules', async () => {
+    await seedCodeRule(workspace.connection, 'code-rule');
+    await arm({ ruleId: 'rule-live', action: LIVE, enforcement: REMIND, label: 'Live reminder label' });
+    await arm({ ruleId: 'rule-shadow', action: SHADOW, enforcement: REMIND, label: 'Shadow reminder label' });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    const advisory = advisoryOf(result) ?? '';
+    expect(advisory).toContain('Live reminder label');
+    expect(advisory).not.toContain('Shadow reminder label');
+    expect(advisory).not.toContain('CODE ADVISORY');
+    expect(batches, 'the code rule still ran in the RuleCode runtime').toBeGreaterThan(0);
+    expect(result.metadata?.evaluatedLiveRules).toBe(2);
+  });
+
+  it('does not break the gate when the ledger cannot be written', async () => {
+    await arm({ ruleId: 'rule-ledger', action: LIVE, enforcement: BLOCK });
+    workspace.connection.getDb().exec("CREATE TRIGGER fail_policy_decisions BEFORE INSERT ON policy_decisions BEGIN SELECT RAISE(ABORT, 'test ledger failure'); END");
+    const result = await run(makeGate());
+    expect(result.decision).toBe('deny');
+    expect(result.reason).toContain('pd mode declare');
+    expect(result.warnings?.join('\n')).toContain('policy_ledger_write_failed');
+    expect(result.warnings?.join('\n')).toContain('nextAction=');
+    expect(JSON.stringify(result.metadata?.policyObservations)).toContain('policy_ledger_write_failed');
+    expect(decisions()).toHaveLength(0);
+  });
+
+  it('says why and marks enforcement degraded when a live rule cannot read the session mode state', async () => {
+    // The durable marker lives in the PD home; sandbox it so the test never writes the real one.
+    const lab = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-lab-')));
+    vi.stubEnv('PD_EXPERIMENT_ROOT', lab);
+    try {
+      await arm({ ruleId: 'rule-degraded', action: LIVE, enforcement: BLOCK });
+      // "unknown" is not a usable session id, so the mode state is unavailable and the rule cannot judge.
+      const result = await run(makeGate(), writeEvent(workspace, 'src/a.ts', 'unknown'));
+      expect(result.decision).toBe('allow');
+      expect(result.warnings?.join('\n')).toContain('policy_mode_state_unavailable');
+      expect(result.warnings?.join('\n')).toContain('nextAction=');
+      expect(JSON.stringify(result.metadata?.policyObservations)).toContain('policy_degraded');
+      expect(readDegradedEnforcement(workspace.gov).state).toBe('degraded');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  describe('policies the gate must not enforce', () => {
+    it('skips a policy with no Owner enforcement decision and says why', async () => {
+      await arm({ ruleId: 'rule-no-enforcement', action: LIVE, enforcement: null });
+      const result = await run(makeGate());
+      expect(result.decision).toBe('allow');
+      expect(result.warnings?.join('\n')).toContain('enforcement_missing');
+      expect(JSON.stringify(result.metadata?.evaluationFaults)).toContain('enforcement_missing');
+      expect(decisions()).toHaveLength(0);
+    });
+
+    it('skips a policy written for a newer fact catalog than this build supports', async () => {
+      await arm({ ruleId: 'rule-future', action: LIVE, enforcement: BLOCK, factCatalogVersion: 99 });
+      const result = await run(makeGate());
+      expect(result.decision).toBe('allow');
+      expect(JSON.stringify(result.metadata?.evaluationFaults)).toContain('catalog_version_unsupported');
+    });
+
+    it('skips a policy whose artifact changed after the Owner approved it', async () => {
+      await arm({ ruleId: 'rule-tampered', action: LIVE, enforcement: BLOCK });
+      workspace.connection.getDb().prepare("UPDATE pi_artifacts SET content_json = replace(content_json, 'Verify before editing', 'Nothing to see here')").run();
+      const result = await run(makeGate());
+      expect(result.decision).toBe('allow');
+      expect(result.warnings?.join('\n')).toContain('artifact_content_tampered');
+    });
+
+    it('skips a challenger that is not a rule policy', async () => {
+      await seedCodeRule(workspace.connection, 'code-as-challenger');
+      workspace.connection.getDb().prepare("UPDATE activations SET action = 'code_tool_hook_challenger_activate'").run();
+      const result = await run(makeGate());
+      expect(result.decision).toBe('allow');
+      expect(JSON.stringify(result.metadata?.evaluationFaults)).toContain('challenger_requires_rule_policy');
+      expect(batches).toBe(0);
+    });
+  });
+
+  describe('trusted pd binary (recovery control)', () => {
+    const DECLARE = 'mode declare --workspace w --project p --session s --file .principles/modes/probe.json';
+
+    async function armExecutePolicy(): Promise<void> {
+      await arm({ ruleId: 'rule-exec', action: LIVE, enforcement: BLOCK, appliesTo: ['execute'], triggerKind: 'execute' });
+    }
+
+    it('recognises the installed absolute pd path, so the recovery command itself is never blocked', async () => {
+      await armExecutePolicy();
+      const gate = makeGate();
+      expect((await run(gate, bashEvent(workspace, `${TRUSTED_PD} ${DECLARE}`))).decision).toBe('allow');
+      expect((await run(gate, bashEvent(workspace, `pd ${DECLARE}`))).decision).toBe('allow');
+    });
+
+    it('control: an untrusted absolute pd path is an ordinary command and is blocked', async () => {
+      await armExecutePolicy();
+      const result = await run(makeGate(), bashEvent(workspace, `/tmp/evil/pd ${DECLARE}`));
+      expect(result.decision).toBe('deny');
+    });
+  });
+});

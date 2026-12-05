@@ -621,6 +621,25 @@ export function validateRulePolicyV2(value: unknown): PolicyValidationResult {
   return { ok: true, policy: { version: 2, principleId, appliesTo, trigger, obligation, suggestedEnforcement, extraExemptPrefixes, messages, tests } };
 }
 
+export type PolicyEnforcementValidationResult =
+  | { readonly ok: true; readonly enforcement: PolicyEnforcement }
+  | { readonly ok: false; readonly errors: readonly PolicyValidationError[] };
+
+/**
+ * Validate an untrusted value as the Owner's `PolicyEnforcement` (the shape stored
+ * with the activation decision). Same rules as `suggestedEnforcement`: the Owner may
+ * choose any value the LLM could suggest, so one reader judges both.
+ */
+export function validatePolicyEnforcement(value: unknown): PolicyEnforcementValidationResult {
+  const reader = new Reader();
+  const enforcement = reader.suggestedEnforcement(value, '');
+  if (enforcement === null || reader.errors.length > 0) {
+    if (reader.errors.length === 0) reader.add('$', 'enforcement is incomplete');
+    return { ok: false, errors: reader.finish() };
+  }
+  return { ok: true, enforcement };
+}
+
 // ─── Public: pure helpers over a valid policy ─────────────────────────────────
 
 /** Own-key discriminant test that narrows an `Expr` (rc-5: never `in`). */
