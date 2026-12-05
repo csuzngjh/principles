@@ -150,7 +150,11 @@ export type SignalClassifierResolution =
  */
 export function createSignalClassifierForWorkspace(
   workspaceDir: string,
-  options: CreateSignalClassifierOptions & { readonly flagId?: string } = {},
+  options: CreateSignalClassifierOptions & {
+    readonly flagId?: string;
+    /** Preserve a host's env-only readiness gate without changing the adapter. */
+    readonly requireEnvCredential?: boolean;
+  } = {},
 ): SignalClassifierResolution {
   const configResult = loadPdConfigForPlugin(workspaceDir);
   if (!configResult.ok) {
@@ -216,7 +220,18 @@ export function createSignalClassifierForWorkspace(
       nextAction: `Set provider and model on runtime profile '${runtimeProfileId}'`,
     };
   }
-  if (pdProviderCredentials.resolve(profile.apiKeyEnv).value === null) {
+  if (options.requireEnvCredential) {
+    // OpenClaw previously required an explicitly injected environment key
+    // before enabling Stage 2. Do not let a file-only key activate it.
+    if (!Object.hasOwn(process.env, profile.apiKeyEnv) || !process.env[profile.apiKeyEnv]) {
+      return {
+        ok: false,
+        readiness: 'needs_setup',
+        reason: `Environment variable '${profile.apiKeyEnv}' is not set or empty`,
+        nextAction: `Set the environment variable '${profile.apiKeyEnv}' with a valid API key`,
+      };
+    }
+  } else if (pdProviderCredentials.resolve(profile.apiKeyEnv).value === null) {
     return {
       ok: false,
       readiness: 'needs_setup',

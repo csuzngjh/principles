@@ -1194,6 +1194,7 @@ export function createSignalLlmClassifierFromConfig(
   try {
     const resolution = createSignalClassifierForWorkspace(wctx.workspaceDir, {
       defaultTimeoutMs: 30_000,
+      requireEnvCredential: true,
       log: (event, detail) => SystemLogger.log(wctx.workspaceDir, event, detail),
     });
 
