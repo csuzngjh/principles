@@ -29,7 +29,6 @@ Confirm that the installed CLI supports a command before running it:
 
 - Health: `pd health{{host.optional.healthHostFlag}}{{host.optional.workspaceArg}} --json`
 - Runtime probe: `pd runtime probe --runtime pi-ai{{host.optional.workspaceArg}} --json`
-- Flow policy: `pd runtime flow show{{host.optional.workspaceArg}} --json`
 - Pain list and admission evidence: `pd pain list{{host.optional.workspaceArg}} --json`, `pd pain evidence{{host.optional.workspaceArg}} --json`
 - Pain-to-principle trace: `pd runtime trace show --pain-id "<painId>"{{host.optional.workspaceArg}} --json`
 - Task and run: `pd task show "<taskId>"{{host.optional.workspaceArg}} --json`, `pd run show "<runId>"{{host.optional.workspaceArg}}`

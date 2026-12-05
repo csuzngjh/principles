@@ -2,8 +2,7 @@
  * Unified runtime config resolver from .pd/config.yaml — PRI-393
  *
  * All MVP mainline execution paths (probe, run-once, diagnose, pain-retry)
- * MUST use this helper instead of the legacy resolveRuntimeConfig(stateDir)
- * which reads .state/workflows.yaml.
+ * MUST use this helper rather than reading legacy files.
  *
  * Canonical source: .pd/config.yaml via loadPdConfig → resolveRuntimeConfigFromPdConfig.
  * .state/workflows.yaml is reported as a legacy warning only.
@@ -102,8 +101,7 @@ export interface ResolveRuntimeFromPdConfigOptions {
  * Resolve runtime configuration exclusively from .pd/config.yaml.
  *
  * This is the ONLY production entry point for runtime config resolution
- * in pd-cli commands. Legacy resolveRuntimeConfig(stateDir) must NOT be
- * called by probe/run-once/diagnose/pain-retry.
+ * in pd-cli commands.
  *
  * @param workspaceDir - The resolved workspace directory.
  * @param options - Per-call resolution options (defaults = diagnostician

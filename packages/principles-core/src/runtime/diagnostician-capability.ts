@@ -43,10 +43,7 @@ export type DiagnosticianCapability =
 /**
  * Resolve whether the Owner allows the Diagnostician to run.
  *
- * @param effectiveConfig Effective PD config. When absent (legacy
- *   WorkflowFunnelLoader path with no config-driven binding) there is no Owner
- *   capability signal to read, so the capability is treated as available — the
- *   pre-PRI-306 default, deliberately unchanged.
+ * An absent config is not an Owner denial; runtime readiness is checked separately.
  */
 export function resolveDiagnosticianCapability(
   effectiveConfig: EffectivePdConfig | undefined,

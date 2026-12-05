@@ -55,7 +55,6 @@ import {
 } from '@principles/core/prompt-builder';
 import {
   buildGovernanceContext,
-  buildEmpathySilenceConstraint,
   resolveCurrentUserMessage,
   assembleHeartbeatChecklist,
   assembleAppendSystemContext,
@@ -834,9 +833,6 @@ export async function handleBeforePromptBuild(
   // not MVP-Core; agents discover what they need via tool calls.
   prependSystemContext = buildGovernanceContext();
 
-  // ──── 2. Behavioral constraints (structured-signal channel hygiene)
-  const empathySilenceConstraint = buildEmpathySilenceConstraint();
-
   // ─────────────────────────────────────────────────3. User message extraction
   // Extract actual user message from prompt (handles boot checks + Feishu wrappers)
   // and detect agent-to-agent messages.
@@ -851,15 +847,6 @@ export async function handleBeforePromptBuild(
     logger?.warn?.(`[PD:Prompt] post-selection user message resolution failed: ${String(error)} — message-scoped injection skipped`);
   }
 
-  // Track if we should inject behavioral constraints (will be added to appendSystemContext later)
-  // 注:原 empathy 检测门控(empathyEnabled)已移除,检测职责由 SignalCollectorHost 接管。
-  // behavioral 约束注入是独立职责,保留门控。
-  let shouldInjectBehavioralConstraints = false;
-  if (isUserInteraction && sessionId && api && !isAgentToAgent) {
-    shouldInjectBehavioralConstraints = true;
-  }
-
-  // SignalCollectorHost 统一接管 correction + empathy 检测(spec §3.3 决策1)。
   // 在 isAgentToAgent 解析之后调用,避免 agent-to-agent 流量被误当用户纠正(CodeRabbit #7)。
   if (currentUserMessage && sessionId && isUserInteraction && !isAgentToAgent) {
     // Fix-A: same unified capture authority as the pre-selection phase; the
@@ -1306,7 +1293,6 @@ export async function handleBeforePromptBuild(
   // Build appendSystemContext with recency effect
   // Content order (most important last): behavioral_constraints -> intent_block -> thinking_os -> principles
   appendSystemContext = assembleAppendSystemContext({
-    behavioralConstraints: shouldInjectBehavioralConstraints ? empathySilenceConstraint : undefined,
     intentBlock: intentBlockContent,
     thinkingOs: thinkingOsContent || undefined,
     corePrinciples: principlesContent || undefined,

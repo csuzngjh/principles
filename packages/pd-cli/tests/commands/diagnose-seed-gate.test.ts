@@ -168,9 +168,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       nextAction: 'none',
       evidenceStatus: 'unknown',
     }),
-    resolveRuntimeConfig: vi.fn().mockReturnValue({
-      runtimeKind: 'pi-ai', provider: 'test-provider', model: 'test-model', apiKeyEnv: 'TEST_KEY', timeoutMs: 300000, agentId: 'main',
-    }),
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     isFeatureEnabled: vi.fn().mockReturnValue(true),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),

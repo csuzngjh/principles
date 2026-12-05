@@ -14,7 +14,7 @@
  * options objects (cli-7-style: test the actual wiring, not a handler).
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -64,6 +64,40 @@ function makeWorkspace(): { workspaceDir: string; stateDir: string } {
 describe('PRI-818 R-08: createPainSignalBridge wiring passes effectiveConfig to all three diag runners', () => {
   afterEach(async () => {
     ctorCaptures.length = 0;
+  });
+
+  it('refuses a legacy-only workspace before constructing adapters or writing state', async () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    mkdirSync(stateDir);
+    writeFileSync(join(stateDir, 'workflows.yaml'), [
+      'version: "1"',
+      'funnels:',
+      '  - workflowId: pd-runtime-v2-diagnosis',
+      '    stages: []',
+      '    policy:',
+      '      runtimeKind: pi-ai',
+      '      provider: anthropic',
+      '      model: unused',
+      '      apiKeyEnv: TEST_KEY',
+    ].join('\n'));
+    const getEnvVar = vi.fn(() => 'not-a-real-credential');
+    try {
+      await expect(createPainSignalBridge({
+        workspaceDir,
+        stateDir,
+        ledgerAdapter: {} as never,
+        getEnvVar,
+        intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' as const, nextAction: 'test-only disabled intent reader' }) },
+        trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
+        sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'authorization_unavailable' as const }) },
+      })).rejects.toThrow(/Missing effective workspace config.*\.pd\/config\.yaml/);
+      expect(getEnvVar).not.toHaveBeenCalled();
+      expect(ctorCaptures).toHaveLength(0);
+      expect(existsSync(join(workspaceDir, '.pd', 'state.db'))).toBe(false);
+    } finally {
+      await disposePainSignalBridgesForWorkspace(workspaceDir).catch(() => undefined);
+      rmSync(join(workspaceDir, '..'), { recursive: true, force: true });
+    }
   });
 
   it('router runner options include effectiveConfig (same object as handed to the factory)', async () => {

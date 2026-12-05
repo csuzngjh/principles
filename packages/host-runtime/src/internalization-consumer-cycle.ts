@@ -184,7 +184,7 @@ function getNextActionForError(category?: string): string {
     return 'Retry later or check for concurrent worker processes.';
   }
   if (category === 'timeout') {
-    return 'Check model provider service status/latency, or increase timeout settings in workflows.yaml.';
+    return 'Check model provider service status/latency, or increase timeout settings in .pd/config.yaml.';
   }
   if (category === 'cancelled') {
     return 'Re-enqueue or restart the task if it was cancelled by mistake.';

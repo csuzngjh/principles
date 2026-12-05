@@ -8,7 +8,7 @@
  * one child process instead of one per test.
  */
 import { describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { getBuiltPdCliPath } from '../helpers/pd-cli-path.js';
 
 const helpCache = new Map<string, string>();
@@ -36,6 +36,16 @@ function runPdHelp(args: string[]): string {
 }
 
 describe('CLI command tree structure', () => {
+  it('rejects the retired hidden runtime flow command (not just hidden from help)', () => {
+    const result = spawnSync(process.execPath, [getBuiltPdCliPath(), 'runtime', 'flow', 'show', '--json'], {
+      encoding: 'utf8',
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/unknown command ['"]flow['"]/i);
+  });
+
   it('uat command exists under runtime (pd runtime uat --help)', () => {
     const output = runPdHelp(['runtime', 'uat', '--help']);
     expect(output).toContain('--workspace');

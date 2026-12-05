@@ -205,14 +205,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       nextAction: 'none',
       evidenceStatus: 'unknown',
     }),
-    resolveRuntimeConfig: vi.fn().mockReturnValue({
-      runtimeKind: 'pi-ai',
-      provider: 'test-provider',
-      model: 'test-model',
-      apiKeyEnv: 'TEST_KEY',
-      timeoutMs: 300000,
-      agentId: 'main',
-    }),
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     isFeatureEnabled: vi.fn().mockReturnValue(true),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
@@ -327,7 +319,6 @@ const DEFAULT_SUCCEEDED_RUN_RESULT = {
 
 
 describe('pd diagnose run --runtime routing', () => {
-  let mockResolveRuntimeConfig: ReturnType<typeof vi.fn>;
   let mockIsRuntimeConfigError: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
@@ -339,7 +330,6 @@ describe('pd diagnose run --runtime routing', () => {
       diagnosticJson: JSON.stringify({ sourcePainId: 'pain-test', reasonSummary: 'r', source: 'manual', severity: 'moderate', sessionIdHint: null, agentIdHint: null, provenance: 'owner_reported_no_host_trace', provenanceReason: 'seeded', evidence: [{ sourceRef: 's:1', note: 'n' }], workspaceDir: null }),
     });
     const coreRuntime = await import('@principles/core/runtime');
-    mockResolveRuntimeConfig = vi.mocked(coreRuntime.resolveRuntimeConfig);
     mockIsRuntimeConfigError = vi.mocked(coreRuntime.isRuntimeConfigError);
     const { run } = coreRuntime;
     vi.mocked(run).mockResolvedValue(SUCCEEDED_RESULT);

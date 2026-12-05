@@ -29,7 +29,6 @@ description: 当需要只读检查 PD 运行健康、查询痛苦/任务/运行/
 
 - 健康检查：`pd health{{host.optional.healthHostFlag}}{{host.optional.workspaceArg}} --json`
 - Runtime 探针：`pd runtime probe --runtime pi-ai{{host.optional.workspaceArg}} --json`
-- 流程策略：`pd runtime flow show{{host.optional.workspaceArg}} --json`
 - 痛苦列表与准入证据：`pd pain list{{host.optional.workspaceArg}} --json`、`pd pain evidence{{host.optional.workspaceArg}} --json`
 - 痛苦到原则的追踪：`pd runtime trace show --pain-id "<painId>"{{host.optional.workspaceArg}} --json`
 - 任务与运行：`pd task show "<taskId>"{{host.optional.workspaceArg}} --json`、`pd run show "<runId>"{{host.optional.workspaceArg}}`

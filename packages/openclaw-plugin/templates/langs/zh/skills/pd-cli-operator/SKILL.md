@@ -32,7 +32,6 @@ disable-model-invocation: false
 
 - 健康检查：`pd health --workspace "<workspace>" --json`
 - Runtime 探针：`pd runtime probe --runtime pi-ai --workspace "<workspace>" --json`
-- 流程策略：`pd runtime flow show --workspace "<workspace>" --json`
 - 痛苦列表与准入证据：`pd pain list --workspace "<workspace>" --json`、`pd pain evidence --workspace "<workspace>" --json`
 - 痛苦到原则的追踪：`pd runtime trace show --pain-id "<painId>" --workspace "<workspace>" --json`
 - 任务与运行：`pd task show "<taskId>" --workspace "<workspace>" --json`、`pd run show "<runId>" --workspace "<workspace>"`

@@ -360,7 +360,7 @@ describe('Golden fixture: prompt output', () => {
     expect(result.appendSystemContext).not.toContain('[P-001]');
   });
 
-  it('5. Section ordering: behavioral_constraints → thinking_os → core_principles (focus sections retired)', async () => {
+  it('5. Section ordering: thinking_os → core_principles (empathy and focus sections retired)', async () => {
     const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-order-'));
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
@@ -418,15 +418,14 @@ describe('Golden fixture: prompt output', () => {
     const toPos = assembled.indexOf('<thinking_os>');
     const cpPos = assembled.indexOf('<core_principles>\n');
 
-    expect(bcPos).toBeGreaterThan(-1);
+    expect(bcPos).toBe(-1);
     expect(toPos).toBeGreaterThan(-1);
     expect(cpPos).toBeGreaterThan(-1);
     // Retired: no focus-derived sections may appear even with the file present.
     expect(pcPos).toBe(-1);
     expect(wmPos).toBe(-1);
 
-    // Order: behavioral_constraints < thinking_os < core_principles.
-    expect(bcPos).toBeLessThan(toPos);
+    // Keep the ordering of the two live sections.
     expect(toPos).toBeLessThan(cpPos);
   });
 

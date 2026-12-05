@@ -97,39 +97,18 @@ describe('PRI-393: runtime config unification', () => {
         'packages/pd-cli/src/commands/runtime-internalization-run-once.ts',
         'packages/pd-cli/src/commands/diagnose.ts',
         'packages/pd-cli/src/commands/pain-retry.ts',
+        'packages/pd-cli/src/commands/pain-record.ts',
       ];
 
       for (const file of commandFiles) {
         // CWE-22: resolve against the repo root (this test file lives at
         // packages/pd-cli/tests/commands/) and refuse paths that escape it.
-        const repoRoot = path.resolve(__dirname, '../../..');
+        const repoRoot = path.resolve(__dirname, '../../../..');
         const fullPath = path.resolve(repoRoot, file);
         if (!fullPath.startsWith(repoRoot + path.sep)) continue;
-        if (!fs.existsSync(fullPath)) continue;
         const source = fs.readFileSync(fullPath, 'utf8');
+        expect(source, file).not.toMatch(/\bresolveRuntimeConfig\b/);
 
-        // Check that resolveRuntimeConfig is NOT imported from @principles/core/runtime
-        // (it may appear in comments or as resolveRuntimeConfigFromPdConfig)
-        // Match the full import block (handles multi-line imports)
-        const importPattern = /import\s*[\s\S]*?@principles\/core\/runtime['";]/g;
-        const importBlocks: string[] = [];
-        let match;
-        while ((match = importPattern.exec(source)) !== null) {
-          importBlocks.push(match[0]);
-        }
-
-        for (const block of importBlocks) {
-          // Allow the canonical resolver family — resolveRuntimeConfigFromPdConfig
-          // (shared diagnostician binding) and resolveRuntimeConfigForAgent (the
-          // PRI-719 per-agent variant) — but NOT bare legacy resolveRuntimeConfig
-          if (block.includes('resolveRuntimeConfig') && !block.includes('resolveRuntimeConfigFromPdConfig') && !block.includes('resolveRuntimeConfigForAgent')) {
-            // This is the legacy import — fail
-            expect.fail(
-              `${file} still imports legacy resolveRuntimeConfig from @principles/core/runtime. ` +
-              `Use resolveRuntimeFromPdConfig() from services/resolve-runtime-from-pd-config.ts instead.`,
-            );
-          }
-        }
       }
     });
   });

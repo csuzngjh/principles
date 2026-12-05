@@ -82,7 +82,7 @@ const CATEGORY_DEFINITIONS: Record<TriageCategoryName, Omit<TriageCategory, 'cat
     commandsToVerify: [
       'which pd || where pd',
       'pd --version',
-      'Check OpenClaw sync-plugin configuration in workflows.yaml.',
+      'Verify the CLI installation and OpenClaw host configuration. Runtime profiles live in .pd/config.yaml.',
     ],
     safeFirstRepair: 'Reinstall PD CLI globally. Verify sync-plugin entry in OpenClaw config points to correct binary.',
     escalationRule: 'If sync-plugin is correctly configured but CLI still not found, check PATH and Node.js installation.',
@@ -148,7 +148,7 @@ const CATEGORY_DEFINITIONS: Record<TriageCategoryName, Omit<TriageCategory, 'cat
     symptom: 'Task references a runner kind that is not available',
     likelyRootCause: 'Configuration change removed a runner, or task was created with a runner not in current config.',
     commandsToVerify: [
-      'Check workflows.yaml for available runners.',
+      'Check internal agent bindings and runtime profiles in .pd/config.yaml.',
     ],
     safeFirstRepair: 'Update task metadata to use a supported runner, or add the runner to configuration.',
     escalationRule: 'If this affects multiple tasks, review the runner configuration migration path.',

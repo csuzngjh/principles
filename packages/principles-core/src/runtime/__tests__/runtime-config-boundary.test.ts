@@ -1,15 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   validateRuntimeConfig,
   isRuntimeConfigError,
-  resolveRuntimeConfig,
 } from '../pain-signal-runtime-factory.js';
 import type { RuntimeConfig } from '../pain-signal-runtime-factory.js';
 import { RuntimeKindSchema } from '../runtime-protocol.js';
 import { Value } from '@sinclair/typebox/value';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
 
 // PRI-162 established the fail-loud boundary; ADR-0029 narrowed it to one
 // executable backend. These tests pin that boundary: pi-ai is accepted, every
@@ -145,13 +141,6 @@ describe('Runtime Config Boundary (PRI-162, pi-ai-only per ADR-0029)', () => {
       expect(parsed.nextAction).toBeTruthy();
     });
 
-    it('the retired-backend resolution error is itself a parseable machine result', () => {
-      const result = resolveRuntimeConfig('/nonexistent-state-dir', { requestedRuntimeKind: 'openclaw-cli' });
-      expect(isRuntimeConfigError(result)).toBe(true);
-      const parsed = JSON.parse(JSON.stringify(result));
-      expect(parsed.reason).toBe('retired_runtime_kind');
-      expect(parsed.nextAction).toBeTruthy();
-    });
   });
 
   describe('RuntimeConfig type contract', () => {
@@ -169,88 +158,4 @@ describe('Runtime Config Boundary (PRI-162, pi-ai-only per ADR-0029)', () => {
     });
   });
 
-  describe('resolveRuntimeConfig with requestedRuntimeKind', () => {
-    let tmpDir = '';
-
-    beforeEach(() => {
-      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-rt-cfg-'));
-    });
-
-    afterEach(() => {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    });
-
-    it('requestedRuntimeKind=openclaw-cli returns retired_runtime_kind', () => {
-      const result = resolveRuntimeConfig(tmpDir, { requestedRuntimeKind: 'openclaw-cli' });
-      expect(isRuntimeConfigError(result)).toBe(true);
-      if (isRuntimeConfigError(result)) {
-        expect(result.reason).toBe('retired_runtime_kind');
-        expect(result.message).toContain('ADR-0029');
-        expect(result.nextAction).toBeTruthy();
-      }
-    });
-
-    it('requestedRuntimeKind=config without policy returns explicit_config_missing error', () => {
-      const result = resolveRuntimeConfig(tmpDir, { requestedRuntimeKind: 'config' });
-      expect(isRuntimeConfigError(result)).toBe(true);
-      if (isRuntimeConfigError(result)) {
-        expect(result.reason).toBe('explicit_config_missing');
-        expect(result.nextAction).toBeTruthy();
-      }
-    });
-
-    it('no requestedRuntimeKind without policy returns pi-ai default', () => {
-      const result = resolveRuntimeConfig(tmpDir);
-      expect(isRuntimeConfigError(result)).toBe(false);
-      if (!isRuntimeConfigError(result)) {
-        expect(result.runtimeKind).toBe('pi-ai');
-      }
-    });
-
-    it('a legacy workflows.yaml policy that names openclaw-cli is refused, not migrated', () => {
-      const wsDir = path.join(tmpDir, 'legacy-policy-ws');
-      const stateDir = path.join(wsDir, '.state');
-      fs.mkdirSync(stateDir, { recursive: true });
-      const workflowsYaml = `version: '1'
-funnels:
-  - workflowId: pd-runtime-v2-diagnosis
-    stages: []
-    policy:
-      runtimeKind: openclaw-cli
-      openclawMode: local
-`;
-      fs.writeFileSync(path.join(stateDir, 'workflows.yaml'), workflowsYaml);
-
-      const result = resolveRuntimeConfig(stateDir);
-      expect(isRuntimeConfigError(result)).toBe(true);
-      if (isRuntimeConfigError(result)) {
-        expect(result.reason).toBe('retired_runtime_kind');
-        expect(result.message).toContain('workflows.yaml');
-      }
-    });
-
-    it('a pi-ai workflows.yaml policy still resolves', () => {
-      const wsDir = path.join(tmpDir, 'pi-ai-policy-ws');
-      const stateDir = path.join(wsDir, '.state');
-      fs.mkdirSync(stateDir, { recursive: true });
-      const workflowsYaml = `version: '1'
-funnels:
-  - workflowId: pd-runtime-v2-diagnosis
-    stages: []
-    policy:
-      runtimeKind: pi-ai
-      provider: openrouter
-      model: anthropic/claude-sonnet-4
-      apiKeyEnv: OPENROUTER_API_KEY
-`;
-      fs.writeFileSync(path.join(stateDir, 'workflows.yaml'), workflowsYaml);
-
-      const result = resolveRuntimeConfig(stateDir);
-      expect(isRuntimeConfigError(result)).toBe(false);
-      if (!isRuntimeConfigError(result)) {
-        expect(result.runtimeKind).toBe('pi-ai');
-        expect(result.provider).toBe('openrouter');
-      }
-    });
-  });
 });
