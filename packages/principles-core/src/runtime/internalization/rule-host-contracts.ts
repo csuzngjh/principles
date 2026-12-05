@@ -11,6 +11,7 @@
  *   - No filesystem, process, require, dynamic import, eval, or network access
  */
 
+import type { CommandClass } from './command-class.js';
 import type { CorrectionProposal } from './correction-proposal.js';
 import type { RuleContextV2, CanonicalKind, RuleTargetEvidence } from './rule-context-v2.js';
 
@@ -36,6 +37,20 @@ export interface RuleHostInput {
     targetEvidence?: RuleTargetEvidence;
     /** Host-verified official recovery operation; never supplied by tool params. */
     recoveryControl?: 'pd_status' | 'rulecode_deactivate' | 'mode_declare' | 'mode_waive';
+    /**
+     * Rule-policy Requirement 7.7: EVERY target of a write action as policy
+     * keys (project-relative, '/' separated, lowercased on win32). Present only
+     * when the complete set is proven; absent means "cannot prove all targets"
+     * (parse failure, oversized patch, a target outside the project root) and
+     * is never a partial list. Downstream reads absent as `target_unproven`.
+     */
+    targetPaths?: readonly string[];
+    /**
+     * Rule-policy Requirement 7.7: version-control effects of an execute
+     * action. `[]` means "classified, no class"; absent means "could not be
+     * classified" (unparsable structure). The two are not interchangeable.
+     */
+    commandClasses?: readonly CommandClass[];
   };
   workspace: {
     isRiskPath: boolean;

@@ -20,8 +20,11 @@
  */
 
 import { identifyRecoveryControl } from './bash-risk.js';
+import { classifyCommand } from './command-class.js';
 import type { RuleHostInput } from './rule-host-contracts.js';
 import type { CanonicalKind, RuleContextV2, RuleTargetEvidence } from './rule-context-v2.js';
+import { toPolicyPathKey } from './rule-policy/rule-policy-paths.js';
+import type { WritePayloadFormat } from './tool-semantic-registry.js';
 
 // ── Path normalization (pure, no node:path) ─────────────────────────────────
 
@@ -357,7 +360,64 @@ export function extractFilePathFromParams(
 
 // ── Action snapshot builder ──────────────────────────────────────────────────
 
-export type BuildRuleHostActionOptions = ExtractFilePathOptions;
+export interface BuildRuleHostActionOptions extends ExtractFilePathOptions {
+  /**
+   * Host-declared write payload format of the tool (registry
+   * `resolveWritePayloadFormat`). `'file-header-patch'` makes `targetPaths`
+   * come from every patch file header; absent means a single-file write tool.
+   */
+  writePayloadFormat?: WritePayloadFormat;
+  /** Platform used for policy path keys; defaults to `process.platform`. */
+  platform?: string;
+}
+
+/**
+ * Policy key of one raw write target, or null when the target cannot be proven
+ * to be a file inside `projectDir`: synthetic/redacted labels, drive-relative
+ * paths, anything resolving outside the project, and the project root itself.
+ */
+function provablePolicyKey(target: string, projectDir: string, platform: string): string | null {
+  if (target.length === 0 || target.includes('\0')) return null;
+  if (target.startsWith('<') && target.endsWith('>')) return null;
+  if (/^[A-Za-z]:(?![\\/])/.test(target)) return null;
+  const absolute = /^(?:[A-Za-z]:[\\/]|[\\/])/.test(target);
+  const key = toPolicyPathKey(absolute ? target : `${projectDir}/${target}`, projectDir, platform);
+  return key === null || key === '' ? null : key;
+}
+
+/**
+ * Complete write-target set as policy keys, or undefined when ANY target is
+ * unproven. All-or-nothing on purpose: a partial list would let a rule treat
+ * an unproven target as exempt.
+ */
+interface TargetPathsInput {
+  params: Record<string, unknown>;
+  rawTarget: string | null;
+  evidence: RuleTargetEvidence;
+  projectDir: string;
+  platform: string;
+  payloadFormat: WritePayloadFormat | undefined;
+}
+
+function resolveTargetPaths(input: TargetPathsInput): readonly string[] | undefined {
+  const { params, rawTarget, evidence, projectDir, platform, payloadFormat } = input;
+  let rawTargets: readonly string[];
+  if (payloadFormat === 'file-header-patch') {
+    const headers = extractFileHeaderPatchTargets(params);
+    if (headers === undefined) return undefined;
+    rawTargets = headers;
+  } else {
+    if (evidence !== 'structured_path' || rawTarget === null) return undefined;
+    rawTargets = [rawTarget];
+  }
+  const keys: string[] = [];
+  for (const target of rawTargets) {
+    const key = provablePolicyKey(target, projectDir, platform);
+    if (key === null) return undefined;
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
 
 /**
  * PRI-634-F Phase 2: derive extraction hints from a canonical kind.
@@ -428,7 +488,7 @@ export function buildRuleHostInput(draft: RuleHostInputDraft): RuleHostInput {
   };
 }
 
-function withDerivedHints(options: ExtractFilePathOptions): ExtractFilePathOptions {
+function withDerivedHints(options: BuildRuleHostActionOptions): BuildRuleHostActionOptions {
   if (options.canonicalKind === undefined) return options;
   // B2: the registry kind is the single authority. An explicit hint is the
   // coarse host-Set classification ("does this enter the gate at all"); when
@@ -468,11 +528,33 @@ export function buildRuleHostAction(
     // trustedPdBinaries is host/installer evidence: bare `pd` deliberately stays unmarked.
     ? identifyRecoveryControl(command, effectiveOptions.trustedPdBinaries)
     : undefined;
+  // Requirement 7.7: write-target and command-class evidence. Conditional spreads
+  // keep every call that needs neither field byte-identical to before.
+  const targetPaths = effectiveOptions.isWriteTool
+    ? resolveTargetPaths({
+      params,
+      rawTarget: extractedPath.value,
+      evidence: extractedPath.evidence,
+      projectDir,
+      platform: effectiveOptions.platform ?? process.platform,
+      payloadFormat: effectiveOptions.writePayloadFormat,
+    })
+    : undefined;
+  const classification = effectiveOptions.isBashTool && typeof command === 'string'
+    ? classifyCommand(command)
+    : undefined;
+  // Discriminated-union narrowing on a closed internal type, not untrusted-key membership.
+  // eslint-disable-next-line no-restricted-syntax
+  const commandClasses = classification !== undefined && 'classes' in classification
+    ? classification.classes
+    : undefined;
   return {
     toolName,
     normalizedPath,
     targetEvidence: extractedPath.evidence,
     ...(recoveryControl ? { recoveryControl } : {}),
+    ...(targetPaths !== undefined ? { targetPaths } : {}),
+    ...(commandClasses !== undefined ? { commandClasses } : {}),
     paramsSummary: { ...params },
     ...(effectiveOptions.canonicalKind !== undefined
       ? { canonicalKind: effectiveOptions.canonicalKind }
