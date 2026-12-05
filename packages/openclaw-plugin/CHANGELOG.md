@@ -1,5 +1,16 @@
 # principles-disciple
 
+## 7.0.0
+
+### Major Changes
+
+- fcf2e12: OpenClaw now reads tool-observation risk paths from the workspace's `.pd/config.yaml` (`profile.risk_paths`). The plugin and installer no longer ship or initialize `.principles/PROFILE.json` or its schema. If you want to keep settings from that legacy file, migrate the supported settings manually. `pd config doctor` detects the old file and shows the migration step without editing or deleting it.
+- d631b67: Retire the OpenClaw-only `.state/pain_settings.json` config and template. Trajectory storage uses the runtime defaults, and the session loop detector uses an 8,000-token input threshold (the retired template used 4,000). No YAML keys are added for these internal values. `pd config doctor` reports an existing legacy file without modifying it; no migration is required.
+
+### Patch Changes
+
+- 10f729f: Stop shipping retired OpenClaw dictionary, workboard, decision-policy, archived thinking and OKR templates. Keep the active principle and thinking scaffolds and localized host templates, without changing existing workspace files.
+
 ## 6.1.2
 
 ### Patch Changes
