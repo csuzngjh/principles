@@ -1462,6 +1462,44 @@ describe('Runtime V2 prompt activation injection', () => {
     expect(hasCoreFlagWarning || result?.prependSystemContext).toBeTruthy();
   });
 
+  it('does not emit delivery evidence if selection fails before rendering a nonempty shared prompt', async () => {
+    const principleId = 'princ-v2-selection-failed';
+    const artifactId = 'art-v2-selection-failed';
+    insertValidatedPrincipleArtifact({ artifactId, principleId });
+    await insertPromptActivation({ artifactId, principleId });
+
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const eventLog = (await import('../../src/core/event-log.js')).EventLogService.get(tempWorkspaceDir);
+    const recorder = await import('../../src/core/intervention-evidence-recorder.js');
+    const delivery = vi.spyOn(recorder, 'recordPromptDeliveryEvidence').mockImplementation(() => {});
+    try {
+      const ctx = makeCtx({ runId: 'selection-failure-run' });
+      const shared = await buildSharedPrompt(ctx);
+      expect(shared.principleIds).toEqual([principleId]);
+      expect(shared.additionalContext).toContain(TEST_PRINCIPLE_TEXT);
+      vi.mocked(ctx.api!.logger.info).mockImplementation((line: string) => {
+        if (line.startsWith('[PD:Runtime] Activation read warnings:')) throw new Error('logger unavailable');
+      });
+
+      const result = await handleBeforePromptBuild(makeMinimalEvent(), ctx, {
+        ...shared, warnings: ['non_integrity_warning'],
+      });
+
+      expect(result?.prependSystemContext).toBe('');
+      expect(ctx.api!.logger.warn).toHaveBeenCalledWith(expect.stringContaining('logger unavailable'));
+      expect(eventLog.recordRuntimeActivationsInjected).not.toHaveBeenCalled();
+      expect(delivery).not.toHaveBeenCalled();
+
+      // The same shared selection still emits genuine evidence on a normal round.
+      const healthy = await handleBeforePromptBuild(makeMinimalEvent(), makeCtx({ runId: 'selection-ok-run' }), shared);
+      expect(healthy?.prependSystemContext).toContain(TEST_PRINCIPLE_TEXT);
+      expect(eventLog.recordRuntimeActivationsInjected).toHaveBeenCalledTimes(1);
+      expect(delivery).toHaveBeenCalledTimes(1);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
   it('missing activated artifact fails loud without crashing', async () => {
     const artifactId = 'art-v2-missing-005';
     const principleId = 'princ-v2-missing-005';

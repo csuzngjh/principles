@@ -21,6 +21,12 @@ import type {
   AppendSystemContextParts,
 } from './prompt-types.js';
 
+/** Read an own property without collapsing an explicit undefined into a fallback. */
+export function getOwnValue(value: object, key: string): unknown {
+  if (!Object.hasOwn(value, key)) return undefined;
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
 /** Prefer the host's admitted request; explicit empty/invalid input must not revive prompt history. */
 export function resolveCurrentUserMessage(
   event: { prompt: string; currentUserMessage?: unknown },

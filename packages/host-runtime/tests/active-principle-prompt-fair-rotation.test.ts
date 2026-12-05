@@ -247,6 +247,33 @@ describe('buildActivePrinciplePromptContext — PRI-904 fair rotation (shared ro
     expect(data.selectionRoundOrdinal).toBeUndefined();
     expect(data.selectionRoundSource).toBeUndefined();
   });
+
+  it('keeps round fields out of the shared production event even with a trusted round provider', async () => {
+    const workspaceDir = tempWorkspace();
+    await seedPromptActivations(workspaceDir, [{ principleId: 'PROD_ROUND', text: 'shared production principle' }]);
+    const emitted: Parameters<HostEventEmitter['recordRuntimeActivationsInjected']>[0][] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'openclaw',
+      roundKeyProvider: () => 7,
+      events: {
+        recordRuntimeActivationsInjected: (data) => { emitted.push(data); },
+        recordToolCall: () => {},
+      },
+    });
+
+    const result = await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'openclaw:before_prompt_build',
+      rawPayload: {},
+      context: { sessionId: 'session-1', workspaceDir, turnId: 'turn-1' },
+    } as unknown as HostEvent);
+
+    expect(JSON.stringify(result)).toContain('PROD_ROUND');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({ selectionPolicy: 'fair_rotation_v1', runId: 'turn-1' });
+    expect(emitted[0]).not.toHaveProperty('selectionRoundOrdinal');
+    expect(emitted[0]).not.toHaveProperty('selectionRoundSource');
+  });
 });
 
 describe('PRI-904 route parity — plugin-local selector vs host-shared renderer (T10 / AT-09)', () => {

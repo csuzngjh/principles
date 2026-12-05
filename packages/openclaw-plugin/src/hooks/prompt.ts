@@ -1,8 +1,6 @@
  
  
-import { randomUUID, createHash } from 'node:crypto';
 import type { PluginHookBeforePromptBuildEvent, PluginHookAgentContext, PluginHookBeforePromptBuildResult, PluginLogger } from '../openclaw-sdk.js';
-import { setInjectedPrincipleIds } from '../core/session-tracker.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { describeExperimentWorkspaceViolation } from '../core/experiment-workspace-guard.js';
 import type { ContextInjectionConfig } from '../types.js';
@@ -13,48 +11,29 @@ import type { ContextInjectionConfig } from '../types.js';
 // Focus file I/O; CURRENT_FOCUS.md is now the Owner-maintained read-only
 // Principle Context source consumed (after explicit authorization) by the
 // shared Adaptive selector, never by the host prompt.
-import { RUNTIME_PRINCIPLE_BUDGET, resolveTotalInjectionBudgetChars, renderPrinciplesToDirectives } from '@principles/core/runtime';
+import { resolveTotalInjectionBudgetChars } from '@principles/core/runtime';
 // PRI-1137: the plugin-local injection route (activation list reader + budget
 // trimmer + adaptive intervention) is retired; the shared runtime is the only
 // ordinary Runtime principle authority.
-import type { PromptSelectionPolicy } from '@principles/core/runtime';
-import type { ActivatedPrinciple, AdaptiveInterventionResult, AdaptiveDeliveryRecord } from '@principles/core/runtime';
+import type { ActivatedPrinciple, AdaptiveInterventionResult, PromptSelectionPolicy } from '@principles/core/runtime';
+import type { ControlledAdmissionClaim } from './controlled-admission.js';
 import { nextSessionTurnOrdinal } from '@principles/core/trajectory-store';
 import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
-import { revalidateAdaptivePrinciple, type ActivePrinciplePromptResult } from '@principles/host-runtime';
+import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
 import { isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
 import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { readAdaptiveActivationConfig, isPrincipleIdentityMapping } from './adaptive-activation-config.js';
-import { takeAdaptivePrincipleResolution } from './adaptive-principle-resolution.js';
-import {
-  isControlledAdmissionConfigured,
-  takeControlledAdmissionHandoff,
-  type ControlledAdmissionClaim,
-} from './controlled-admission.js';
-import {
-  buildAdaptiveConfigIdentitySnapshot,
-  buildUnavailableAdaptiveConfigIdentity,
-  forgetAdaptiveConfigIdentity,
-  getRememberedAdaptiveConfigIdentity,
-  rememberAdaptiveConfigIdentity,
-  type AdaptiveConfigIdentitySnapshot,
-} from '../core/adaptive-config-identity.js';
 import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
-import { recordInjectionPresence } from '../core/principle-application-ledger.js';
-import { recordPromptDeliveryEvidence } from '../core/intervention-evidence-recorder.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
 import { resolveIntentLang } from '../core/intent-doc-reader-adapter.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
-import {
-  escapeXml,
-  isMinimalTrigger,
-} from '@principles/core/prompt-builder';
+import { isMinimalTrigger } from '@principles/core/prompt-builder';
 import {
   resolveCurrentUserMessage,
   assembleAppendSystemContext,
+  getOwnValue,
 } from './prompt-helpers.js';
 import { SignalCollectorHost, createSignalLlmClassifierFromConfig, isUserInteractionTrigger } from '../core/signal-collector-host.js';
 import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
@@ -63,6 +42,16 @@ import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import { CorrectionCueLearner } from '../core/correction-cue-learner.js';
 import type { PromptHookApi } from './prompt-types.js';
+import {
+  appliedPrincipleBudgetChars,
+  prepareAdaptiveDelivery,
+  resolveAdaptiveDeliveryState,
+  finalizeAdaptiveDelivery,
+  closeAdaptiveDeliveryJournal,
+} from './prompt-adaptive-delivery.js';
+import { commitOpenClawRuntimeEvidence } from './prompt-evidence-commit.js';
+
+export { beginAdaptivePromptInvocation } from './prompt-adaptive-delivery.js';
 
 // Match OpenClaw's bounded per-run prompt cache. The session identity is part of
 // the key because protocol run IDs may be reused after a run terminates.
@@ -78,16 +67,37 @@ const MAX_PROCESSED_SIGNAL_RUNS_PER_WORKSPACE = 256;
  */
 const _processedSignalRunKeys = new Map<string, Map<string, number | undefined>>();
 
-function getOwnValue(value: object, key: string): unknown {
-  if (!Object.hasOwn(value, key)) return undefined;
-  return Object.getOwnPropertyDescriptor(value, key)?.value;
-}
-
 function hasMessageRole(message: unknown, role: string): boolean {
   if (typeof message !== 'object' || message === null || !Object.hasOwn(message, 'role')) {
     return false;
   }
   return Object.getOwnPropertyDescriptor(message, 'role')?.value === role;
+}
+
+function resolveSessionCorrectionAnchor(input: {
+  wctx: WorkspaceContext;
+  sessionId: string;
+  messages: readonly unknown[];
+  userMessage: string;
+}): number | null {
+  if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return null;
+  const turns = input.wctx.trajectory?.listAssistantTurns?.(input.sessionId) ?? [];
+  const toolCalls = input.wctx.trajectory?.listToolCallsForSession?.(input.sessionId) ?? [];
+  // R3 attribution: never assume "most recent" is the turn the Owner is
+  // objecting to; a re-correction after an apology must skip back.
+  const anchor = resolveCorrectionAnchor(
+    input.userMessage,
+    turns.map((turn) => ({ id: turn.id, text: turn.sanitizedText, createdAt: turn.createdAt })),
+    toolCalls.map((call) => ({ toolName: call.toolName, createdAt: call.createdAt })),
+  );
+  if (anchor.reason === 'unresolved_back_reference') {
+    SystemLogger.log(input.wctx.workspaceDir, 'SIGNAL_CORRECTION_ANCHOR_UNRESOLVED', JSON.stringify({
+      sessionId: input.sessionId,
+      reason: anchor.reason,
+      nextAction: 'Ask the Owner which earlier answer the correction refers to; do not treat the latest turn as the target.',
+    }));
+  }
+  return anchor.turnId;
 }
 
 function resolveOriginalUserMessageForTargetEvidence(
@@ -215,16 +225,6 @@ function claimedSignalRunOrdinal(workspaceDir: string, sessionIdentity: string, 
 }
 
 /**
- * PRI-1065: the Runtime principle budget ACTUALLY applied to this build —
- * the shared route's own resolution, otherwise the legacy constant. The
- * injection event and the size guard both read this one derivation, so the
- * recorded budget and the enforced ceiling cannot drift.
- */
-function appliedPrincipleBudgetChars(shared: ActivePrinciplePromptResult | undefined): number {
-  return shared?.budget ?? RUNTIME_PRINCIPLE_BUDGET;
-}
-
-/**
  * Reset all module-level prompt state for a workspace.
  * Intended for test isolation — call in beforeEach().
  */
@@ -301,49 +301,6 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
 export function loadContextInjectionConfig(workspaceDir: string): ContextInjectionConfig {
   const result = loadPdConfigForPlugin(workspaceDir);
   return { ...result.effective.resolvedContextInjection };
-}
-
-function adaptiveJournalFacts(
-  ctx: PluginHookAgentContext,
-  target: { artifactId: string; activationId: string } | undefined,
-  identity: AdaptiveConfigIdentitySnapshot,
-) {
-  return target ? {
-    host: identity.host, hostVersion: identity.hostVersion, runtimeMode: identity.runtimeMode,
-    pluginVersion: identity.pluginVersion, effectiveHookSetFingerprint: identity.effectiveHookSetFingerprint,
-    evidenceCoverage: identity.evidenceCoverage, configIdentityCoverage: identity.configIdentityCoverage,
-    workspaceDir: ctx.workspaceDir,
-    ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}), ...(ctx.runId ? { runId: ctx.runId } : {}),
-    artifactId: target.artifactId, activationId: target.activationId,
-  } : {};
-}
-
-function collectAdaptiveConfigIdentity(
-  ctx: PluginHookAgentContext & { api?: PromptHookApi },
-  runtimeMode: string,
-): AdaptiveConfigIdentitySnapshot {
-  try {
-    return buildAdaptiveConfigIdentitySnapshot({ runtimeMode, pluginRootDir: ctx.api?.rootDir });
-  } catch (error) {
-    // Identity collection must never block or alter prompt assembly.
-    ctx.api?.logger?.warn?.(`[PD:AA] Config identity unavailable: ${String(error)}`);
-    return buildUnavailableAdaptiveConfigIdentity(runtimeMode, 'identity_collection_failed');
-  }
-}
-
-/** Called before shared priority packing, or at the local entry before its work begins. */
-export function beginAdaptivePromptInvocation(ctx: PluginHookAgentContext & { api?: PromptHookApi }, target: { artifactId: string; activationId: string }, runtimeMode: string, hookInvocationId: string = randomUUID()): string {
-  // One frozen snapshot per invocation: the terminal record must reuse it even
-  // if the environment changes while this invocation is in flight.
-  const identity = collectAdaptiveConfigIdentity(ctx, runtimeMode);
-  rememberAdaptiveConfigIdentity(hookInvocationId, identity);
-  try {
-    WorkspaceContext.fromHookContext(ctx).eventLog.recordAdaptiveDelivery(ctx.sessionId, {
-      ...adaptiveJournalFacts(ctx, target, identity), hookInvocationId,
-      receiptState: 'open', execution: 'unknown', payload: 'unknown', selection: 'unavailable', selectionPending: true, submission: 'unknown',
-    });
-  } catch (error) { ctx.api?.logger?.warn?.(`[PD:AA] Invocation journal unavailable: ${String(error)}`); }
-  return hookInvocationId;
 }
 
 /**
@@ -488,25 +445,12 @@ export function prepareOpenClawPromptRound(
   }
   let referencesAssistantTurnId: number | null = null;
   try {
-    if (event.messages.some((message) => hasMessageRole(message, 'assistant'))) {
-      const turns = wctx.trajectory?.listAssistantTurns?.(sessionId) ?? [];
-      const toolCalls = wctx.trajectory?.listToolCallsForSession?.(sessionId) ?? [];
-      // R3 attribution: see resolveCorrectionAnchor — the latest turn is not the
-      // target when the Owner re-corrects after an apology/explanation.
-      const anchor = resolveCorrectionAnchor(
-        currentUserMessage ?? '',
-        turns.map((turn) => ({ id: turn.id, text: turn.sanitizedText, createdAt: turn.createdAt })),
-        toolCalls.map((call) => ({ toolName: call.toolName, createdAt: call.createdAt })),
-      );
-      referencesAssistantTurnId = anchor.turnId;
-      if (anchor.reason === 'unresolved_back_reference') {
-        SystemLogger.log(wctx.workspaceDir, 'SIGNAL_CORRECTION_ANCHOR_UNRESOLVED', JSON.stringify({
-          sessionId,
-          reason: anchor.reason,
-          nextAction: 'Ask the Owner which earlier answer the correction refers to; do not treat the latest turn as the target.',
-        }));
-      }
-    }
+    referencesAssistantTurnId = resolveSessionCorrectionAnchor({
+      wctx,
+      sessionId,
+      messages: event.messages,
+      userMessage: currentUserMessage ?? '',
+    });
   } catch (error) {
     logger?.warn?.(`[PD:Prompt] pre-selection assistant-turn anchor unavailable: ${String(error)}`);
   }
@@ -594,61 +538,23 @@ export async function handleBeforePromptBuild(
   const wctx = WorkspaceContext.fromHookContext(ctx);
   const { runId, sessionKey, trigger, sessionId } = ctx;
   const isUserInteraction = isUserInteractionTrigger(trigger);
-  const api = ctx.api;
-  const adaptiveMapping = readAdaptiveActivationConfig(api?.pluginConfig, workspaceDir, adaptiveStartedAt);
-  // PRI-1140: a {principleId} mapping carries no local target identity — the
-  // provider resolved it against the CURRENT authorized set for THIS
-  // invocation. Consume that resolution exactly once, whatever the re-read
-  // mapping now says, so it never lingers; a replay or a duplicate callback
-  // that finds it gone degrades to the native baseline (same safety shape as a
-  // lost controlled-admission handoff).
-  const principleResolution = takeAdaptivePrincipleResolution(sharedActivePrinciplePrompt?.adaptivePacking?.hookInvocationId);
-  // PRI-1140 closeout: the mapping was just re-read. A principle mapping keeps
-  // this invocation's priority only while it still names the principle the
-  // provider resolved. Switched mid-flight to another principle → THIS round
-  // falls back to Native (the terminal record stays with the original
-  // invocation and target); the next request resolves the current mapping.
-  const principleMappingChanged = adaptiveMapping !== null && isPrincipleIdentityMapping(adaptiveMapping)
-    && principleResolution !== undefined && principleResolution.principleId !== adaptiveMapping.principleId;
-  // The concrete target identity this invocation may use: the pinned mapping
-  // itself, or the provider's principle resolution. Undefined = no verified
-  // identity, so nothing downstream may fabricate one.
-  const mappingTarget: { artifactId: string; activationId: string } | undefined = !adaptiveMapping
-    ? undefined
-    : isPrincipleIdentityMapping(adaptiveMapping)
-      ? (principleResolution && !principleMappingChanged
-        ? { artifactId: principleResolution.artifactId, activationId: principleResolution.activationId }
-        : undefined)
-      : adaptiveMapping;
-  // A mapping can expire or be disabled while the shared packer is running.
-  // In that case discard its additional contribution before assembling anything.
-  const preparedPacking = sharedActivePrinciplePrompt?.adaptivePacking;
-  if (preparedPacking?.nativeBaseline && (preparedPacking.source === 'native_gap'
-    ? adaptiveMapping !== null || !loadFeatureFlagFromConfig(workspaceDir, 'host.openclaw.adaptive_activation').enabled
-    : (!mappingTarget
-    || preparedPacking.targetActivationId !== mappingTarget.activationId
-    || preparedPacking.targetSnapshot?.artifactId !== mappingTarget.artifactId))) {
-    sharedActivePrinciplePrompt = preparedPacking.nativeBaseline;
+  const preparedAdaptive = prepareAdaptiveDelivery({
+    ctx,
+    wctx,
+    workspaceDir,
+    adaptiveStartedAt,
+    sharedActivePrinciplePrompt,
+  });
+  if (preparedAdaptive.sharedActivePrinciplePrompt) {
+    sharedActivePrinciplePrompt = preparedAdaptive.sharedActivePrinciplePrompt;
   }
-  const adaptiveInvocationId = preparedPacking?.hookInvocationId
-    ?? (mappingTarget ? beginAdaptivePromptInvocation(ctx, mappingTarget, sharedActivePrinciplePrompt ? 'shared' : 'plugin_local') : undefined);
-  const recordAdaptive = (record: AdaptiveDeliveryRecord) => {
-    try { wctx.eventLog.recordAdaptiveDelivery(sessionId, record); } catch (error) {
-      logger?.warn?.(`[PD:AA] Invocation journal unavailable: ${String(error)}`);
-    }
-  };
-  // A config reload may replace the mapping after packing. The terminal record
-  // still belongs to the invocation's original target, never the replacement.
-  const journalTarget = preparedPacking?.hookInvocationId && preparedPacking.targetArtifactId
-    ? { artifactId: preparedPacking.targetArtifactId, activationId: preparedPacking.targetActivationId } : mappingTarget ?? undefined;
-  // Reuse the snapshot taken when this invocation opened. A runtime/config
-  // change after that point must not rewrite the invocation's own evidence.
-  const journalRuntimeMode = sharedActivePrinciplePrompt ? 'shared' : 'plugin_local';
-  const journalIdentity = adaptiveInvocationId
-    ? getRememberedAdaptiveConfigIdentity(adaptiveInvocationId)
-      ?? buildUnavailableAdaptiveConfigIdentity(journalRuntimeMode, 'invocation_snapshot_unavailable')
-    : buildUnavailableAdaptiveConfigIdentity(journalRuntimeMode, 'no_invocation');
-  const adaptiveJournalContext = adaptiveJournalFacts(ctx, journalTarget, journalIdentity);
+  const adaptiveMapping = preparedAdaptive.adaptiveMapping;
+  const mappingTarget = preparedAdaptive.mappingTarget;
+  const principleMappingChanged = preparedAdaptive.principleMappingChanged;
+  const adaptiveInvocationId = preparedAdaptive.adaptiveInvocationId;
+  const recordAdaptive = preparedAdaptive.recordAdaptive;
+  const adaptiveJournalContext = preparedAdaptive.adaptiveJournalContext;
+
   // PRI-647: trajectory session recording and assistant-turn anchoring are
   // observability side-effects only. A closed/disposed trajectory connection
   // (plugin service stop during config hot-reload) must never abort the prompt
@@ -661,24 +567,13 @@ export async function handleBeforePromptBuild(
     if (sessionId) {
       wctx.trajectory?.recordSession?.({ sessionId });
     }
-    if (sessionId && isUserInteraction && event.messages.some((message) => hasMessageRole(message, 'assistant'))) {
-      const turns = wctx.trajectory?.listAssistantTurns?.(sessionId) ?? [];
-      const toolCalls = wctx.trajectory?.listToolCallsForSession?.(sessionId) ?? [];
-      // R3 attribution: never assume "most recent" is the turn the Owner is
-      // objecting to; a re-correction after an apology must skip back.
-      const anchor = resolveCorrectionAnchor(
-        event.prompt ?? '',
-        turns.map((turn) => ({ id: turn.id, text: turn.sanitizedText, createdAt: turn.createdAt })),
-        toolCalls.map((call) => ({ toolName: call.toolName, createdAt: call.createdAt })),
-      );
-      correctionReferencesAssistantTurnId = anchor.turnId;
-      if (anchor.reason === 'unresolved_back_reference') {
-        SystemLogger.log(wctx.workspaceDir, 'SIGNAL_CORRECTION_ANCHOR_UNRESOLVED', JSON.stringify({
-          sessionId,
-          reason: anchor.reason,
-          nextAction: 'Ask the Owner which earlier answer the correction refers to; do not treat the latest turn as the target.',
-        }));
-      }
+    if (sessionId && isUserInteraction) {
+      correctionReferencesAssistantTurnId = resolveSessionCorrectionAnchor({
+        wctx,
+        sessionId,
+        messages: event.messages,
+        userMessage: event.prompt ?? '',
+      });
     }
   } catch (trajectoryErr) {
     // PRI-647 observability: record the trajectory side-channel failure as a
@@ -817,7 +712,6 @@ export async function handleBeforePromptBuild(
   let adaptiveOutcome: AdaptiveInterventionResult | undefined;
   let adaptiveAdmissionId: string | undefined;
   let adaptiveOperatorAdmission: (ControlledAdmissionClaim['identity'] & { claimId: string; status: 'claimed' }) | undefined;
-  let admissionHandoffMissing = false;
   let adaptiveExpectedTarget: ActivatedPrinciple | undefined;
   let adaptiveDisplaced: ActivatedPrinciple | undefined;
   let adaptiveTargetBody: string | undefined;
@@ -825,9 +719,7 @@ export async function handleBeforePromptBuild(
   let adaptiveBaseline: { text: string; ids: string[] } | undefined;
   let adaptiveSafeFallback: { text: string; ids: string[] } | undefined;
   let adaptivePrefix = '';
-  let commitRuntimeEvidence: (() => void) | undefined;
   const runtimePrincipleIds = new Set<string>();
-  let v2Truncated: boolean | undefined;
   // PRI-904: fair-rotation selection diagnostics, hoisted for the event below.
   let v2SelectionPolicy: PromptSelectionPolicy | undefined;
   let v2EligibleCount: number | undefined;
@@ -844,6 +736,7 @@ export async function handleBeforePromptBuild(
   // PRI-1137: the plugin-local injection route is retired — the shared runtime
   // is the ONLY source of ordinary Runtime principles; there is no local fallback.
   let v2ResultWarnings: string[] = [];
+  let runtimeSelectionResolved = false;
   try {
     if (sharedActivePrinciplePrompt) {
       v2ResultWarnings = sharedActivePrinciplePrompt.warnings;
@@ -866,81 +759,31 @@ export async function handleBeforePromptBuild(
     }
 
     if (sharedActivePrinciplePrompt) {
-      const packing = sharedActivePrinciplePrompt.adaptivePacking;
-      // PRI-1140: the identity comparison uses the invocation's resolved
-      // target (pinned mapping or provider principle resolution) — never an
-      // unresolved principleId.
-      if (packing?.source === 'native_gap' && packing.status === 'prioritized'
-        && packing.targetSnapshot && packing.targetBody && packing.nativeBaseline && packing.deadlineAt !== undefined) {
-        const baseline = { text: packing.nativeBaseline.additionalContext, ids: packing.nativeBaseline.principleIds };
-        adaptiveDeadlineAt = packing.deadlineAt;
-        adaptiveExpectedTarget = packing.targetSnapshot;
-        adaptiveDisplaced = packing.displacedSnapshot;
-        adaptiveTargetBody = packing.targetBody;
-        adaptiveSafeFallback = baseline;
-        adaptiveBaseline = baseline;
-        adaptiveDirectiveText = sharedActivePrinciplePrompt.additionalContext;
-        adaptiveOutcome = {
-          text: adaptiveDirectiveText, reason: 'target_prioritized', addedTarget: true,
-          displacedActivationIds: packing.displacedActivationIds, selectedPrincipleIds: sharedActivePrinciplePrompt.principleIds,
-          targetBodySha256: createHash('sha256').update(packing.targetBody, 'utf8').digest('hex'),
-        };
-      } else if (adaptiveMapping && mappingTarget && packing?.targetSnapshot && packing.targetBody && packing.nativeBaseline
-        && packing.targetActivationId === mappingTarget.activationId
-        && packing.targetSnapshot.artifactId === mappingTarget.artifactId) {
-        const baseline = packing.nativeBaseline;
-        adaptiveDeadlineAt = Math.min(packing.deadlineAt ?? adaptiveStartedAt + adaptiveMapping.softTimeoutMs, adaptiveMapping.expiresAtMs);
-        const handedOff = takeControlledAdmissionHandoff(event, packing.hookInvocationId);
-        if (handedOff) {
-          adaptiveOperatorAdmission = { ...handedOff.identity, claimId: handedOff.claimId, status: 'claimed' };
-        } else {
-          const admitted = getOwnValue(event, 'currentUserMessageId');
-          if (typeof admitted === 'string') adaptiveAdmissionId = admitted;
-          // A replay, a duplicate callback or a lost handoff can never re-apply
-          // the priority target; the Native baseline is preserved instead.
-          else admissionHandoffMissing = isControlledAdmissionConfigured();
-        }
-        adaptiveSafeFallback = { text: baseline.principleIds.filter(id => id !== packing.targetSnapshot?.principleId).length
-          ? baseline.additionalContext.replace(packing.targetBody, '') : '', ids: baseline.principleIds.filter(id => id !== packing.targetSnapshot?.principleId) };
-        if (!admissionHandoffMissing) {
-          adaptiveExpectedTarget = packing.targetSnapshot;
-          adaptiveTargetBody = packing.targetBody;
-          if (packing.status === 'prioritized') adaptiveBaseline = { text: baseline.additionalContext, ids: baseline.principleIds };
-          adaptiveDirectiveText = sharedActivePrinciplePrompt.additionalContext;
-          adaptiveOutcome = { text: adaptiveDirectiveText, reason: packing.status === 'prioritized' ? 'target_prioritized' : 'native_already_contains_target',
-            addedTarget: packing.status === 'prioritized', displacedActivationIds: packing.displacedActivationIds,
-            selectedPrincipleIds: sharedActivePrinciplePrompt.principleIds,
-            targetBodySha256: createHash('sha256').update(packing.targetBody, 'utf8').digest('hex') };
-        } else {
-          adaptiveDirectiveText = baseline.additionalContext;
-          adaptiveOutcome = { text: baseline.additionalContext, reason: 'admission_handoff_missing',
-            addedTarget: false, displacedActivationIds: [], selectedPrincipleIds: baseline.principleIds };
-        }
-      } else if (adaptiveMapping && packing) {
-        adaptiveOutcome = { text: sharedActivePrinciplePrompt.additionalContext, reason: packing.reason ?? 'target_unavailable', addedTarget: false, displacedActivationIds: [], selectedPrincipleIds: sharedActivePrinciplePrompt.principleIds };
-      } else if (adaptiveMapping && isUserInteraction && !isAgentToAgent && !isMinimalMode) {
-        const text = getOwnValue(event, 'currentUserMessage');
-        const id = getOwnValue(event, 'currentUserMessageId');
-        if (typeof text === 'string' && typeof id === 'string' && id.trim() && sessionId) {
-          adaptiveAdmissionId = id;
-          adaptiveOutcome = { text: sharedActivePrinciplePrompt.additionalContext,
-            // PRI-1140 closeout: a mid-flight principle switch is recorded as
-            // such on the ORIGINAL invocation instead of a generic reason.
-            reason: principleMappingChanged ? 'adaptive_mapping_changed'
-              : text.split(/\r?\n/, 1)[0] === '[PD-AA:delivery-review:v1]' ? 'shared_priority_unavailable' : 'scene_not_matched',
-            addedTarget: false, displacedActivationIds: [], selectedPrincipleIds: sharedActivePrinciplePrompt.principleIds };
-        }
-      }
-      if (admissionHandoffMissing && sharedActivePrinciplePrompt.adaptivePacking?.nativeBaseline) {
-        // The Native fallback is the effective prompt, not just replacement
-        // text. Rebind the result before any evidence writer runs so content,
-        // principle/activation/artifact IDs, budget and selection metadata all
-        // describe the same prompt that will be returned to the host.
-        sharedActivePrinciplePrompt = sharedActivePrinciplePrompt.adaptivePacking.nativeBaseline;
-      }
+      const adaptiveState = resolveAdaptiveDeliveryState({
+        event,
+        sessionId,
+        adaptiveStartedAt,
+        isUserInteraction,
+        isAgentToAgent,
+        isMinimalMode,
+        sharedActivePrinciplePrompt,
+        adaptiveMapping,
+        mappingTarget,
+        principleMappingChanged,
+      });
+      sharedActivePrinciplePrompt = adaptiveState.sharedActivePrinciplePrompt;
+      adaptiveDirectiveText = adaptiveState.adaptiveDirectiveText;
+      adaptiveOutcome = adaptiveState.adaptiveOutcome;
+      adaptiveAdmissionId = adaptiveState.adaptiveAdmissionId;
+      adaptiveOperatorAdmission = adaptiveState.adaptiveOperatorAdmission;
+      adaptiveExpectedTarget = adaptiveState.adaptiveExpectedTarget;
+      adaptiveDisplaced = adaptiveState.adaptiveDisplaced;
+      adaptiveTargetBody = adaptiveState.adaptiveTargetBody;
+      adaptiveDeadlineAt = adaptiveState.adaptiveDeadlineAt;
+      adaptiveBaseline = adaptiveState.adaptiveBaseline;
+      adaptiveSafeFallback = adaptiveState.adaptiveSafeFallback;
       runtimePrinciplesContent = sharedActivePrinciplePrompt.additionalContext;
       for (const id of sharedActivePrinciplePrompt.principleIds) runtimePrincipleIds.add(id);
-      v2Truncated = sharedActivePrinciplePrompt.truncated;
       v2SelectionPolicy = sharedActivePrinciplePrompt.selectionPolicy;
       v2EligibleCount = sharedActivePrinciplePrompt.eligibleCount;
       v2RotationStartIndex = sharedActivePrinciplePrompt.rotationStartIndex;
@@ -949,139 +792,9 @@ export async function handleBeforePromptBuild(
       v2RoundOrdinal = sharedActivePrinciplePrompt.selectionRoundOrdinal;
       v2DroppedActivationIds = sharedActivePrinciplePrompt.droppedActivationIds;
       v2OversizedActivationIds = sharedActivePrinciplePrompt.oversizedActivationIds;
+      runtimeSelectionResolved = true;
     }
 
-    commitRuntimeEvidence = () => {
-    const sharedPrompt = sharedActivePrinciplePrompt;
-    // ── Emit structured observability event ──
-    // PRI-1137: the event describes the ONE shared selection that was actually
-    // rendered. No plugin-local fallback exists, so an absent shared result
-    // emits nothing (the wiring failure was already logged at warn).
-    if (!sharedPrompt) return;
-    try {
-      const eventLog = wctx.eventLog;
-      // PRI-537: pair the source arrays with the INJECTED subset — all three
-      // arrays come from the same shared selection, so index alignment cannot
-      // drift between them.
-      // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: the budget THIS injection ran
-      // under — the shared route's own resolution. Never a restated constant:
-      // a recorded budget that differs from the executed one is a silent lie.
-      const v2EventBudget = appliedPrincipleBudgetChars(sharedPrompt);
-      eventLog.recordRuntimeActivationsInjected({
-        hostKind: 'openclaw',
-        eventId: randomUUID(),
-        ...(adaptiveInvocationId ? { hookInvocationId: adaptiveInvocationId } : {}),
-        sessionId: sessionId ?? 'unknown',
-        workspaceDir: wctx.workspaceDir,
-        // PRI-750: host run/turn id from the OpenClaw hook context — DIRECT
-        // turn binding to assistant_turns.run_id. Absent when the host
-        // supplies none (event stays compatible; signal collection already
-        // warns on missing runId at prompt build).
-        ...(runId ? { runId } : {}),
-        principleIds: sharedPrompt.principleIds,
-        activationIds: sharedPrompt.activationIds,
-        artifactIds: sharedPrompt.artifactIds,
-        injectedCount: runtimePrincipleIds.size,
-        skippedWarnings: v2ResultWarnings,
-        injectedCharCount: runtimePrinciplesContent.length,
-        budget: v2EventBudget,
-        ...(v2Truncated !== undefined ? { v2Truncated } : {}),
-        // PRI-904: fair-rotation observability (bounded, optional — old
-        // readers ignore; SPEC §10/§INV-O01 make truncation explainable).
-        ...(v2SelectionPolicy !== undefined ? { selectionPolicy: v2SelectionPolicy } : {}),
-        ...(v2EligibleCount !== undefined ? { eligibleCount: v2EligibleCount } : {}),
-        ...(v2RotationStartIndex !== undefined ? { rotationStartIndex: v2RotationStartIndex } : {}),
-        ...(v2RoundOrdinal !== undefined ? { selectionRoundOrdinal: v2RoundOrdinal, selectionRoundSource: 'session_user_turn_ordinal' as const } : {}),
-        ...(v2DroppedActivationIds !== undefined && v2DroppedActivationIds.length > 0 ? { droppedActivationIds: v2DroppedActivationIds } : {}),
-        ...(v2OversizedActivationIds !== undefined && v2OversizedActivationIds.length > 0 ? { oversizedActivationIds: v2OversizedActivationIds } : {}),
-        // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: budget provenance travels
-        // with the event — the shared route carries its own resolution; absent
-        // resolution (aborted build) means policy unknown, which readers must
-        // treat as fixed-budget.
-        ...(sharedPrompt.budgetPolicyVersion !== undefined ? { budgetPolicyVersion: sharedPrompt.budgetPolicyVersion } : {}),
-        ...(sharedPrompt.budgetCapacitySource !== undefined ? { budgetCapacitySource: sharedPrompt.budgetCapacitySource } : {}),
-        ...(sharedPrompt.budgetCapacityStatus !== undefined ? { budgetCapacityStatus: sharedPrompt.budgetCapacityStatus } : {}),
-        ...(sharedPrompt.budgetContextWindowTokens != null ? { budgetContextWindowTokens: sharedPrompt.budgetContextWindowTokens } : {}),
-        // SPEC §7 v0.2: bounded fallback reason code.
-        ...(sharedPrompt.budgetFallbackReason !== undefined ? { budgetFallbackReason: sharedPrompt.budgetFallbackReason } : {}),
-        ...(runtimePrincipleIds.size === 0
-          ? {
-              skipReason: 'no_validated_activations',
-              nextAction: 'check activations table for prompt channel rows with validated artifacts',
-            }
-          : {}),
-      });
-    } catch (logErr) {
-      logger?.warn?.(`[PD:Runtime] Failed to emit activation observability event: ${String(logErr)}`);
-    }
-
-    // PRI-534: track injected principle ids for the /pd-context session
-    // receipt (independent of the ledger flag — the injection itself happened).
-    // PRI-755 (review fix): record the CURRENT set on EVERY build, empty
-    // included — the self-report capture validates against this set, so a
-    // stale non-empty set from an earlier turn would re-admit markers for
-    // principles no longer injected this turn.
-    // Review fix (rc-6-adjacent pairing): activation ids must align with the
-    // INJECTED subset. The shared selection already carries parallel arrays.
-    // PRI-899: the SAME aligned array now feeds BOTH the session tracker (the
-    // pairing the self_report effect row is written from) and the presence
-    // writer below, so the two receipt levels pair principles to activations
-    // identically — one pairing derivation, not two.
-    const alignedActivationIds = sharedPrompt.activationIds;
-    try {
-      if (sessionId) {
-        setInjectedPrincipleIds(sessionId, [...runtimePrincipleIds], workspaceDir, alignedActivationIds);
-      }
-    } catch (sessionErr) {
-      logger?.warn?.(`[PD:Runtime] Session receipt tracking failed: ${String(sessionErr)}`);
-    }
-
-    // PRI-531: receipt ledger presence rows — one per injected principle,
-    // deduped per session×principle (partial unique index). Flag-gated and
-    // failure-degrading; never affects the injection itself (rc-9).
-    try {
-      if (runtimePrincipleIds.size > 0
-          && loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_ledger', logger).enabled) {
-        const written = recordInjectionPresence(
-          workspaceDir,
-          [...runtimePrincipleIds],
-          sessionId,
-          alignedActivationIds,
-          logger,
-        );
-        if (written === 0) {
-          logger?.info?.('[PD:Runtime] Receipt ledger presence rows: all already recorded for this session');
-        }
-      }
-    } catch (ledgerErr) {
-      logger?.warn?.(`[PD:Runtime] Receipt ledger presence write failed: ${String(ledgerErr)}`);
-    }
-
-    // PD v2 Phase 1: normalized delivery evidence for this injection (one
-    // agent-context attempt per principle, confirmation 'submitted' — the
-    // host's consumption is NOT claimed). Best-effort: never affects the
-    // prompt being returned (ADR-0027 §2.4).
-    try {
-      const evidenceInjected = sharedPrompt.principleIds
-        .map((principleId, index) => ({
-          principleId,
-          activationId: sharedPrompt.activationIds[index] ?? '',
-          artifactId: sharedPrompt.artifactIds[index],
-        }))
-        .filter((entry) => entry.activationId.length > 0);
-      if (evidenceInjected.length > 0) {
-        recordPromptDeliveryEvidence({
-          workspaceDir,
-          sessionId,
-          ...(runId ? { runId } : {}),
-          injected: evidenceInjected,
-          logger,
-        });
-      }
-    } catch (evidenceErr) {
-      logger?.warn?.(`[PD:Runtime] Evidence delivery recording failed: ${String(evidenceErr)}`);
-    }
-    };
   } catch (e) {
     logger?.warn?.(`[PD:Runtime] Failed to read Runtime V2 prompt activations: ${String(e)}`);
   }
@@ -1172,63 +885,67 @@ export async function handleBeforePromptBuild(
     }
   }
 
-  if (adaptiveOutcome?.targetBodySha256 && adaptiveExpectedTarget && adaptiveSafeFallback) {
-    const restore = (fallback: { text: string; ids: string[] }, reason: string) => {
-      const guarded = truncateInjectionToBudget(adaptivePrefix + fallback.text, beforeSizeGuard.prependContext, beforeSizeGuard.appendSystemContext, {
-        totalBudgetChars: resolveTotalInjectionBudgetChars(appliedPrincipleBudgetChars(sharedActivePrinciplePrompt)),
-        blocks: { intentBlockContent },
-      });
-      prependSystemContext = guarded.prependSystemContext;
-      prependContext = guarded.prependContext;
-      appendSystemContext = guarded.appendSystemContext;
-      runtimePrincipleIds.clear();
-      for (const id of fallback.ids) runtimePrincipleIds.add(id);
-      runtimePrinciplesContent = fallback.text;
-      if (sharedActivePrinciplePrompt) {
-        const baseline = sharedActivePrinciplePrompt.adaptivePacking?.nativeBaseline;
-        const sources = [sharedActivePrinciplePrompt, ...(baseline ? [baseline] : [])];
-        const refs = new Map(sources.flatMap(source => source.principleIds.map((id, i) =>
-          [id, { activationId: source.activationIds[i]!, artifactId: source.artifactIds[i]! }] as const)));
-        sharedActivePrinciplePrompt = { ...sharedActivePrinciplePrompt, additionalContext: fallback.text,
-          principleIds: fallback.ids, activationIds: fallback.ids.map(id => refs.get(id)!.activationId), artifactIds: fallback.ids.map(id => refs.get(id)!.artifactId) };
-      }
-      v2SelectionPolicy = undefined;
-      v2RotationStartIndex = undefined;
-      v2RoundOrdinal = undefined;
-      v2DroppedActivationIds = undefined;
-      v2OversizedActivationIds = undefined;
-      adaptiveOutcome = { text: fallback.text, reason, addedTarget: false, displacedActivationIds: [], selectedPrincipleIds: fallback.ids };
-    };
-    const expected = renderPrinciplesToDirectives([adaptiveExpectedTarget], new Set([adaptiveExpectedTarget.principleId]), { escapeFn: escapeXml });
-    const body = adaptiveTargetBody ?? expected.slice(expected.indexOf('<directive '), expected.indexOf('</directive>') + '</directive>'.length);
-    if (!prependSystemContext.includes(body)) {
-      restore(adaptiveSafeFallback, 'final_target_incomplete');
-    } else if (Date.now() >= adaptiveDeadlineAt) {
-      restore(adaptiveSafeFallback, 'deadline');
-    } else {
-      const signal = AbortSignal.timeout(Math.max(1, Math.min(adaptiveDeadlineAt - Date.now(), 15000)));
-      const [valid, outgoingValid] = await Promise.all([
-        revalidateAdaptivePrinciple(workspaceDir, adaptiveExpectedTarget, signal),
-        adaptiveDisplaced ? revalidateAdaptivePrinciple(workspaceDir, adaptiveDisplaced, signal) : true,
-      ]);
-      const replacementConfig = adaptiveDisplaced ? loadPdConfigForPlugin(workspaceDir) : undefined;
-      if (!valid || Date.now() >= adaptiveDeadlineAt) {
-        restore(adaptiveSafeFallback, signal.aborted || Date.now() >= adaptiveDeadlineAt ? 'deadline' : 'target_changed');
-      } else if (!outgoingValid) {
-        restore(adaptiveSafeFallback, 'replacement_changed');
-      } else if (adaptiveDisplaced && (!replacementConfig?.ok
-        || !replacementConfig.effective.config.adaptiveActivation?.replaceableActivationIds?.includes(adaptiveDisplaced.activationId))) {
-        restore(adaptiveSafeFallback, 'replacement_permission_changed');
-      } else if (adaptiveOutcome?.addedTarget && adaptiveBaseline
-        && prependSystemContext.length + prependContext.length + appendSystemContext.length
-          > resolveTotalInjectionBudgetChars(appliedPrincipleBudgetChars(sharedActivePrinciplePrompt))) {
-        restore(adaptiveBaseline, 'final_budget_exceeded');
-      }
-    }
+  const finalizedAdaptive = await finalizeAdaptiveDelivery({
+    workspaceDir,
+    adaptiveOutcome,
+    adaptiveExpectedTarget,
+    adaptiveDisplaced,
+    adaptiveTargetBody,
+    adaptiveDeadlineAt,
+    adaptiveBaseline,
+    adaptiveSafeFallback,
+    adaptivePrefix,
+    sharedActivePrinciplePrompt,
+    runtimePrincipleIds: [...runtimePrincipleIds],
+    runtimePrinciplesContent,
+    prependSystemContext,
+    prependContext,
+    appendSystemContext,
+    beforeSizeGuard,
+    intentBlockContent,
+  });
+  if (finalizedAdaptive.sharedActivePrinciplePrompt) {
+    sharedActivePrinciplePrompt = finalizedAdaptive.sharedActivePrinciplePrompt;
+  }
+  adaptiveOutcome = finalizedAdaptive.adaptiveOutcome;
+  runtimePrincipleIds.clear();
+  for (const id of finalizedAdaptive.runtimePrincipleIds) runtimePrincipleIds.add(id);
+  runtimePrinciplesContent = finalizedAdaptive.runtimePrinciplesContent;
+  prependSystemContext = finalizedAdaptive.prependSystemContext;
+  prependContext = finalizedAdaptive.prependContext;
+  appendSystemContext = finalizedAdaptive.appendSystemContext;
+  if (finalizedAdaptive.selectionMetadataCleared) {
+    v2SelectionPolicy = undefined;
+    v2RotationStartIndex = undefined;
+    v2RoundOrdinal = undefined;
+    v2DroppedActivationIds = undefined;
+    v2OversizedActivationIds = undefined;
   }
 
-  // Commit only the final selection, including a late deadline/revision/budget fallback.
-  try { commitRuntimeEvidence?.(); } catch (error) {
+  // Commit only a completed selection after any late fallback. A pre-render
+  // failure can leave the original shared candidate populated but unrendered.
+  try {
+    if (runtimeSelectionResolved) commitOpenClawRuntimeEvidence({
+      wctx,
+      workspaceDir,
+      sessionId,
+      runId,
+      logger,
+      sharedPrompt: sharedActivePrinciplePrompt,
+      runtimePrincipleIds,
+      runtimePrinciplesContent,
+      skippedWarnings: v2ResultWarnings,
+      adaptiveInvocationId,
+      selection: {
+        selectionPolicy: v2SelectionPolicy,
+        eligibleCount: v2EligibleCount,
+        rotationStartIndex: v2RotationStartIndex,
+        selectionRoundOrdinal: v2RoundOrdinal,
+        droppedActivationIds: v2DroppedActivationIds,
+        oversizedActivationIds: v2OversizedActivationIds,
+      },
+    });
+  } catch (error) {
     logger?.warn?.(`[PD:Runtime] Final prompt evidence unavailable: ${String(error)}`);
   }
   if (adaptiveOutcome) {
@@ -1241,20 +958,14 @@ export async function handleBeforePromptBuild(
     })}`);
   }
 
-  if (adaptiveInvocationId) {
-    const selected = !!adaptiveOutcome?.targetBodySha256;
-    const notApplicable = adaptiveOutcome?.reason === 'scene_not_matched';
-    recordAdaptive({ ...adaptiveJournalContext, hookInvocationId: adaptiveInvocationId, receiptState: 'closed',
-      execution: !adaptiveOutcome || selected || notApplicable ? 'completed' : 'degraded',
-      payload: selected ? 'prepared' : 'none', selection: selected ? 'selected' : notApplicable ? 'none_applicable' : adaptiveOutcome ? 'unavailable' : 'skipped',
-      submission: 'unknown', reason: adaptiveOutcome?.reason ?? 'native_entry_preserved',
-      addedTarget: adaptiveOutcome?.addedTarget ?? false,
-      ...(adaptiveAdmissionId ? { nativeAdmissionId: adaptiveAdmissionId } : {}),
-      ...(adaptiveOperatorAdmission ? { operatorAdmission: adaptiveOperatorAdmission } : {}),
-      ...(adaptiveOutcome?.targetBodySha256 ? { targetBodySha256: adaptiveOutcome.targetBodySha256 } : {}),
-    });
-    forgetAdaptiveConfigIdentity(adaptiveInvocationId);
-  }
+  closeAdaptiveDeliveryJournal({
+    adaptiveInvocationId,
+    adaptiveOutcome,
+    adaptiveAdmissionId,
+    adaptiveOperatorAdmission,
+    adaptiveJournalContext,
+    recordAdaptive,
+  });
 
   return {
     prependSystemContext,
