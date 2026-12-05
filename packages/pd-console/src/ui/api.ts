@@ -2365,10 +2365,13 @@ export interface PainInboxItemData {
   readonly emotionTone: string | null;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly snoozedUntil: string | null;
+  readonly status: 'inbox_candidate' | 'inbox_approving';
 }
 
 export interface PainInboxListData {
   readonly items: PainInboxItemData[];
+  readonly snoozedCount: number;
 }
 
 export interface PainInboxApproveResultData {
@@ -2383,8 +2386,31 @@ export interface PainInboxDismissResultData {
   readonly disposition: string;
 }
 
+export type PainInboxSnoozePreset = '24h' | '3d' | '7d';
+
+type PainInboxSnoozeResult =
+  | { readonly disposition: 'snoozed'; readonly snoozedUntil: string }
+  | { readonly disposition: 'unsnoozed' | 'already_resolved' };
+
+function parseSnoozeTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? value : null;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseSnoozeResult(raw: unknown, action: 'snooze' | 'unsnooze'): PainInboxSnoozeResult | null {
+  if (!isPlainRecord(raw) || raw.ok !== true) return null;
+  if (raw.disposition === 'already_resolved') return { disposition: 'already_resolved' };
+  if (action === 'unsnooze' && raw.disposition === 'unsnoozed') return { disposition: 'unsnoozed' };
+  if (action === 'snooze' && raw.disposition === 'snoozed') {
+    const snoozedUntil = parseSnoozeTimestamp(raw.snoozedUntil);
+    if (snoozedUntil) return { disposition: 'snoozed', snoozedUntil };
+  }
+  return null;
 }
 
 function isInboxHostKind(value: unknown): value is PainInboxHostKind {
@@ -2531,6 +2557,8 @@ function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
     emotionTone: typeof raw.emotionTone === 'string' ? raw.emotionTone : null,
     createdAt: raw.createdAt,
     expiresAt: raw.expiresAt,
+    snoozedUntil: parseSnoozeTimestamp(raw.snoozedUntil),
+    status: raw.status === 'inbox_approving' ? 'inbox_approving' : 'inbox_candidate',
   };
 }
 
@@ -2541,7 +2569,8 @@ function parsePainInboxList(raw: unknown): PainInboxListData | null {
     const parsed = parsePainInboxItem(entry);
     if (parsed !== null) items.push(parsed);
   }
-  return { items };
+  const count = raw.snoozedCount;
+  return { items, snoozedCount: typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
 }
 
 export async function fetchPainPerceptionConfig(): Promise<ApiResponse<PainPerceptionData>> {
@@ -2585,9 +2614,29 @@ export async function fetchIngestionFlowStatus(): Promise<ApiResponse<IngestionF
 
 export async function fetchPainInbox(
   host?: PainInboxHostKind,
+  opts?: { readonly includeSnoozed?: boolean },
 ): Promise<ApiResponse<PainInboxListData>> {
-  const qs = host ? `?host=${encodeURIComponent(host)}` : '';
+  const params = new URLSearchParams();
+  if (host) params.set('host', host);
+  if (opts?.includeSnoozed) params.set('includeSnoozed', 'true');
+  const qs = params.size > 0 ? `?${params}` : '';
   return request<PainInboxListData>(`/api/pain-inbox${qs}`, undefined, parsePainInboxList);
+}
+
+export async function snoozePainInboxItem(itemId: string, preset: PainInboxSnoozePreset): Promise<ApiResponse<PainInboxSnoozeResult>> {
+  return request(
+    `/api/pain-inbox/${encodeURIComponent(itemId)}/snooze`,
+    { method: 'POST', body: JSON.stringify({ preset }) },
+    (raw) => parseSnoozeResult(raw, 'snooze'),
+  );
+}
+
+export async function unsnoozePainInboxItem(itemId: string): Promise<ApiResponse<PainInboxSnoozeResult>> {
+  return request(
+    `/api/pain-inbox/${encodeURIComponent(itemId)}/unsnooze`,
+    { method: 'POST' },
+    (raw) => parseSnoozeResult(raw, 'unsnooze'),
+  );
 }
 
 export async function approvePainInboxItem(

@@ -35,6 +35,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import {
   checkIngressTopLevelConsistency,
   createDiagnosticianTaskId,
@@ -53,6 +54,9 @@ import { ensureGovernanceDiagnosticianTask } from './governance-signal-admission
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 
 export const PAIN_INBOX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const SNOOZE_REVIEW_WINDOW_MS = 24 * HOUR_MS;
+
 export const PAIN_INBOX_APPROVING_TTL_MS = 10 * 60 * 1000;
 
 export type PainInboxSource = 'gsa' | 'openclaw_confirmation';
@@ -72,12 +76,14 @@ export interface PainInboxItem {
   readonly reason: string | null;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly snoozedUntil?: string | null;
 }
 
 export interface ListPainInboxResult {
   readonly ok: true;
   readonly items: readonly PainInboxItem[];
   readonly total: number;
+  readonly snoozedCount: number;
   readonly byHost: {
     readonly openclaw: number;
     readonly codex: number;
@@ -138,6 +144,18 @@ export type DismissInboxCandidateResult =
       readonly nextAction: string;
     };
 
+interface SetSnoozeInput {
+  readonly workspaceDir: string;
+  readonly itemId: string;
+  readonly nowIso?: string;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}
+
+type SetSnoozeResult =
+  | { readonly ok: true; readonly disposition: 'snoozed'; readonly itemId: string; readonly snoozedUntil: string }
+  | { readonly ok: true; readonly disposition: 'unsnoozed' | 'not_found' | 'already_resolved'; readonly itemId: string }
+  | { readonly ok: false; readonly reason: 'invalid_snooze_time' | 'inbox_snooze_schema_incompatible' | 'inbox_snooze_write_failed'; readonly nextAction: string };
+
 export interface ExpireStalePainInboxResult {
   readonly ok: boolean;
   readonly expiredGsa: number;
@@ -157,7 +175,7 @@ function isNullableString(value: unknown): value is string | null {
   return typeof value === 'string' || value === null;
 }
 
-interface GsaInboxListRow {
+interface GsaInboxListRow extends Partial<InboxSnooze> {
   readonly logical_observation_key: string;
   readonly host_kind: string;
   readonly root_session_id: string;
@@ -195,7 +213,7 @@ function isGsaAdmissionRow(value: unknown): value is GsaAdmissionRow {
     && isNullableString(own(value, 'diagnostician_task_id'));
 }
 
-interface OpenClawInboxRow {
+interface OpenClawInboxRow extends Partial<InboxSnooze> {
   readonly id: string;
   readonly session_id: string;
   readonly excerpt: string;
@@ -563,15 +581,153 @@ function parseItemId(
   return null;
 }
 
-function isExpired(createdAt: string, nowMs: number): boolean {
-  const ts = Date.parse(createdAt);
-  return Number.isFinite(ts) && nowMs - ts >= PAIN_INBOX_TTL_MS;
+interface InboxSnooze {
+  snoozed_until: string | null;
+  review_until: string | null;
 }
 
-function computeExpiresAt(createdAt: string): string {
-  const ts = Date.parse(createdAt);
-  if (!Number.isFinite(ts)) return new Date(Date.now() + PAIN_INBOX_TTL_MS).toISOString();
-  return new Date(ts + PAIN_INBOX_TTL_MS).toISOString();
+// signal_confirmations is part of an exact-DDL trajectory baseline: adding
+// columns to it would stop old and current runtime writers opening the DB.
+const SNOOZE_TABLE = 'pain_inbox_snoozes';
+
+function readSnooze(db: Database.Database, itemId: string, createdAt: string): InboxSnooze | undefined {
+  return tableExists(db, SNOOZE_TABLE)
+    ? db.prepare<[string, string], InboxSnooze>(
+      'SELECT snoozed_until, review_until FROM pain_inbox_snoozes WHERE item_id = ? AND inbox_created_at = ?',
+    ).get(itemId, createdAt)
+    : undefined;
+}
+
+function pruneExpiredSnoozes(db: Database.Database, nowIso: string): void {
+  if (tableExists(db, SNOOZE_TABLE)) {
+    db.prepare('DELETE FROM pain_inbox_snoozes WHERE review_until <= ?').run(nowIso);
+  }
+}
+
+function activeSnoozeUntil(row: Partial<InboxSnooze>, nowMs: number): string | null {
+  return row.snoozed_until != null && Date.parse(row.snoozed_until) > nowMs ? row.snoozed_until : null;
+}
+
+function isExpired(createdAt: string, nowMs: number, reviewUntil?: string | null): boolean {
+  return Date.parse(createdAt) + PAIN_INBOX_TTL_MS <= nowMs
+    && !(reviewUntil != null && Date.parse(reviewUntil) > nowMs);
+}
+
+function computeExpiresAt(createdAt: string, nowMs: number, reviewUntil?: string | null): string {
+  const createdMs = Date.parse(createdAt);
+  return new Date(Math.max(
+    (Number.isFinite(createdMs) ? createdMs : nowMs) + PAIN_INBOX_TTL_MS,
+    reviewUntil == null ? 0 : (Date.parse(reviewUntil) || 0),
+  )).toISOString();
+}
+
+function isInboxHostAuthorized(workspaceDir: string, hostKind: PainInboxHostKind): boolean {
+  const auth = readSourceMaterialAuthorization({ workspaceDir, hostKind });
+  return auth.status === 'authorized' || (hostKind === 'openclaw' && auth.reason === 'consent_missing');
+}
+
+function parseIsoMs(value: string): number {
+  const parts = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,3}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!parts) return NaN;
+  const local = `${parts[1]}.${(parts[2] ?? '').padEnd(3, '0')}Z`;
+  const localMs = Date.parse(local);
+  if (!Number.isFinite(localMs) || new Date(localMs).toISOString() !== local) return NaN;
+  return Date.parse(value);
+}
+
+function setInboxSnooze(input: SetSnoozeInput, nowMs: number, dueMs: number | null): SetSnoozeResult {
+  const { workspaceDir, itemId, databaseFactory } = input;
+  const notFound = { ok: true, disposition: 'not_found', itemId } as const;
+  const parsed = parseItemId(itemId);
+  if (!parsed) return notFound;
+  let opened: ReturnType<typeof openTrajectoryDb> = null;
+  try {
+    opened = openTrajectoryDb(workspaceDir, false, databaseFactory);
+    if (!opened) return notFound;
+    const { db } = opened;
+    // RESERVE the writer lock before reading the authoritative status.
+    // Approval, dismissal and expiry cannot interleave with this CAS.
+    return db.transaction((): SetSnoozeResult => {
+      const isGsa = parsed.source === 'gsa';
+      const table = isGsa ? 'governance_signal_admissions' : 'signal_confirmations';
+      if (!tableExists(db, table)) return notFound;
+      const row = db.prepare<[string], { host: PainInboxHostKind; created_at: string; active: 0 | 1 }>(isGsa
+        ? "SELECT host_kind AS host, created_at, decision = 'inbox_candidate' AS active FROM governance_signal_admissions WHERE logical_observation_key = ?"
+        : "SELECT 'openclaw' AS host, created_at, (status = 'pending' AND resolution = 'inbox_candidate') AS active FROM signal_confirmations WHERE id = ?",
+      ).get(parsed.rawKey);
+      if (!row) return notFound;
+      if (row.active !== 1) return { ok: true, disposition: 'already_resolved', itemId };
+      if ((row.host !== 'openclaw' && row.host !== 'codex' && row.host !== 'workbuddy')
+        || !isInboxHostAuthorized(workspaceDir, row.host)) return notFound;
+      const current = readSnooze(db, itemId, row.created_at);
+      if (isExpired(row.created_at, nowMs, current?.review_until)) {
+        return { ok: true, disposition: 'already_resolved', itemId };
+      }
+
+      // v3's explicit migration rejects undeclared tables. Validate the
+      // existing trajectory schema inside the writer lock before any DDL
+      // or metadata cleanup. List and the existing owner actions are unchanged.
+      try {
+        convergeTrajectorySchemaVersion(db);
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.startsWith('trajectory schema baseline incompatible:')) {
+          throw error;
+        }
+        return {
+          ok: false, reason: 'inbox_snooze_schema_incompatible',
+          nextAction: 'Upgrade or repair the workspace trajectory database before changing Pain Inbox reminders.',
+        };
+      }
+      pruneExpiredSnoozes(db, new Date(nowMs).toISOString());
+
+      if (dueMs === null) {
+        if (current?.snoozed_until) {
+          // An already surfaced item keeps its existing review deadline.
+          const reviewUntil = Date.parse(current.snoozed_until) > nowMs
+            ? new Date(nowMs + SNOOZE_REVIEW_WINDOW_MS).toISOString()
+            : current.review_until;
+          db.prepare(`UPDATE pain_inbox_snoozes SET snoozed_until = NULL, review_until = ?
+                      WHERE item_id = ? AND inbox_created_at = ?`).run(reviewUntil, itemId, row.created_at);
+        }
+        return { ok: true, disposition: 'unsnoozed', itemId };
+      }
+      const snoozedUntil = new Date(dueMs).toISOString();
+      db.exec(`CREATE TABLE IF NOT EXISTS pain_inbox_snoozes (
+        item_id TEXT PRIMARY KEY NOT NULL,
+        inbox_created_at TEXT NOT NULL,
+        snoozed_until TEXT,
+        review_until TEXT NOT NULL
+      )`);
+      db.prepare(`INSERT INTO pain_inbox_snoozes (item_id, inbox_created_at, snoozed_until, review_until)
+                  VALUES (?, ?, ?, ?) ON CONFLICT(item_id) DO UPDATE SET
+                    inbox_created_at = excluded.inbox_created_at,
+                    snoozed_until = excluded.snoozed_until, review_until = excluded.review_until`)
+        .run(itemId, row.created_at, snoozedUntil, new Date(dueMs + SNOOZE_REVIEW_WINDOW_MS).toISOString());
+      return { ok: true, disposition: 'snoozed', itemId, snoozedUntil };
+    }).immediate();
+  } catch {
+    return { ok: false, reason: 'inbox_snooze_write_failed', nextAction: 'Retry the Pain Inbox action; if it still fails, check workspace database access.' };
+  } finally {
+    opened?.close();
+  }
+}
+
+export function snoozePainInboxCandidate(input: SetSnoozeInput & { readonly snoozedUntilIso: string }): SetSnoozeResult {
+  const nowMs = input.nowIso === undefined ? Date.now() : parseIsoMs(input.nowIso);
+  const dueMs = parseIsoMs(input.snoozedUntilIso);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(dueMs)
+    || dueMs - nowMs < HOUR_MS || dueMs - nowMs > 30 * 24 * HOUR_MS) {
+    return { ok: false, reason: 'invalid_snooze_time', nextAction: 'Specify a valid ISO timestamp between 1 hour and 30 days from now.' };
+  }
+  return setInboxSnooze(input, nowMs, dueMs);
+}
+
+export function unsnoozePainInboxCandidate(input: SetSnoozeInput): SetSnoozeResult {
+  const nowMs = input.nowIso === undefined ? Date.now() : parseIsoMs(input.nowIso);
+  if (!Number.isFinite(nowMs)) {
+    return { ok: false, reason: 'invalid_snooze_time', nextAction: 'Specify a valid ISO timestamp for now.' };
+  }
+  return setInboxSnooze(input, nowMs, null);
 }
 
 /**
@@ -582,31 +738,35 @@ function computeExpiresAt(createdAt: string): string {
 export function listPainInboxItems(input: {
   readonly workspaceDir: string;
   readonly hostFilter?: PainInboxHostKind;
+  readonly includeSnoozed?: boolean;
   readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }): ListPainInboxResult {
   const nowMs = (input.now ?? new Date()).getTime();
   const opened = openTrajectoryDb(input.workspaceDir, true, input.databaseFactory);
   if (!opened) {
-    return { ok: true, items: [], total: 0, byHost: { openclaw: 0, codex: 0, workbuddy: 0 } };
+    return { ok: true, items: [], total: 0, snoozedCount: 0, byHost: { openclaw: 0, codex: 0, workbuddy: 0 } };
   }
   const { db, close } = opened;
   try {
     const items: PainInboxItem[] = [];
+    let snoozedCount = 0;
+    const hasSnoozes = tableExists(db, SNOOZE_TABLE);
+    const projectSnooze = hasSnoozes ? ', s.snoozed_until, s.review_until' : '';
+    const joinSnoozes = (idSql: string) => hasSnoozes
+      ? `LEFT JOIN pain_inbox_snoozes s ON s.item_id = ${idSql} AND s.inbox_created_at = i.created_at`
+      : '';
+    const visible = (row: { created_at: string } & Partial<InboxSnooze>): boolean => {
+      if (isExpired(row.created_at, nowMs, row.review_until)) return false;
+      const snoozed = activeSnoozeUntil(row, nowMs) !== null;
+      if (snoozed) snoozedCount++;
+      return input.includeSnoozed === true || !snoozed;
+    };
     const authCache = new Map<PainInboxHostKind, boolean>();
     const isHostAuthorized = (hostKind: PainInboxHostKind): boolean => {
       const cached = authCache.get(hostKind);
       if (cached !== undefined) return cached;
-      // OpenClaw operates in-process without a separate transcript-ingestion
-      // consent prerequisite unless explicitly revoked in the ledger.
-      const auth = readSourceMaterialAuthorization({
-        workspaceDir: input.workspaceDir,
-        hostKind,
-      });
-      const allowed =
-        hostKind === 'openclaw'
-          ? auth.status === 'authorized' || auth.reason === 'consent_missing'
-          : auth.status === 'authorized';
+      const allowed = isInboxHostAuthorized(input.workspaceDir, hostKind);
       authCache.set(hostKind, allowed);
       return allowed;
     };
@@ -616,8 +776,8 @@ export function listPainInboxItems(input: {
       const rows = db
         .prepare(
           `SELECT logical_observation_key, host_kind, root_session_id, signal_kind,
-                  decision, reason, task_payload_json, created_at
-           FROM governance_signal_admissions
+                  decision, reason, task_payload_json, i.created_at${projectSnooze}
+           FROM governance_signal_admissions i ${joinSnoozes("'gsa:' || i.logical_observation_key")}
            WHERE decision IN ('inbox_candidate', 'inbox_approving')
            ORDER BY created_at DESC`,
         )
@@ -633,7 +793,7 @@ export function listPainInboxItems(input: {
               : 'codex';
         if (input.hostFilter && input.hostFilter !== hostKind) continue;
         if (!isHostAuthorized(hostKind)) continue;
-        if (isExpired(row.created_at, nowMs)) continue;
+        if (!visible(row)) continue;
 
         const payload = parseJsonSafe(row.task_payload_json);
         const trigger = payload && isRecord(payload.trigger) ? payload.trigger : null;
@@ -660,7 +820,8 @@ export function listPainInboxItems(input: {
           confidence,
           reason: row.reason,
           createdAt: row.created_at,
-          expiresAt: computeExpiresAt(row.created_at),
+          expiresAt: computeExpiresAt(row.created_at, nowMs, row.review_until),
+          snoozedUntil: activeSnoozeUntil(row, nowMs),
         });
       }
     }
@@ -673,8 +834,8 @@ export function listPainInboxItems(input: {
     ) {
       const rows = db
         .prepare(
-          `SELECT id, session_id, excerpt, resolution, created_at
-           FROM signal_confirmations
+          `SELECT id, session_id, excerpt, resolution, i.created_at${projectSnooze}
+           FROM signal_confirmations i ${joinSnoozes("'oc:' || i.id")}
            WHERE status = 'pending'
              AND resolution IN ('inbox_candidate', 'inbox_approving')
            ORDER BY created_at DESC`,
@@ -683,7 +844,7 @@ export function listPainInboxItems(input: {
         .filter(isOpenClawInboxRow);
 
       for (const row of rows) {
-        if (isExpired(row.created_at, nowMs)) continue;
+        if (!visible(row)) continue;
         items.push({
           id: `oc:${row.id}`,
           source: 'openclaw_confirmation',
@@ -695,7 +856,8 @@ export function listPainInboxItems(input: {
           confidence: null,
           reason: row.resolution,
           createdAt: row.created_at,
-          expiresAt: computeExpiresAt(row.created_at),
+          expiresAt: computeExpiresAt(row.created_at, nowMs, row.review_until),
+          snoozedUntil: activeSnoozeUntil(row, nowMs),
         });
       }
     }
@@ -706,7 +868,7 @@ export function listPainInboxItems(input: {
       codex: items.filter((i) => i.hostKind === 'codex').length,
       workbuddy: items.filter((i) => i.hostKind === 'workbuddy').length,
     };
-    return { ok: true, items, total: items.length, byHost };
+    return { ok: true, items, total: items.length, snoozedCount, byHost };
   } finally {
     close();
   }
@@ -796,7 +958,7 @@ export async function admitOwnerApprovedInboxCandidate(
       if (hostKind !== 'openclaw' && auth.status !== 'authorized') {
         return { ok: true, disposition: 'source_revoked', itemId: input.itemId, reason: auth.reason };
       }
-      if (isExpired(row.created_at, nowMs)) {
+      if (isExpired(row.created_at, nowMs, readSnooze(db, input.itemId, row.created_at)?.review_until)) {
         return { ok: true, disposition: 'expired', itemId: input.itemId };
       }
 
@@ -1110,7 +1272,7 @@ export async function admitOwnerApprovedInboxCandidate(
     if (ocAuth.status !== 'authorized' && ocAuth.reason !== 'consent_missing') {
       return { ok: true, disposition: 'source_revoked', itemId: input.itemId, reason: ocAuth.reason };
     }
-    if (isExpired(ocRow.created_at, nowMs)) {
+    if (isExpired(ocRow.created_at, nowMs, readSnooze(db, input.itemId, ocRow.created_at)?.review_until)) {
       return { ok: true, disposition: 'expired', itemId: input.itemId };
     }
 
@@ -1391,27 +1553,38 @@ export function expireStalePainInboxItems(input: {
   if (!opened) return { ok: true, expiredGsa: 0, expiredOpenClaw: 0 };
   const { db, close } = opened;
   try {
-    let expiredGsa = 0;
-    let expiredOpenClaw = 0;
-    if (tableExists(db, 'governance_signal_admissions')) {
-      expiredGsa = db
-        .prepare(
-          `UPDATE governance_signal_admissions
-           SET decision = 'abandoned', reason = 'inbox_ttl_expired', updated_at = ?
-           WHERE decision = 'inbox_candidate' AND created_at <= ?`,
-        )
-        .run(nowIso, cutoffIso).changes;
-    }
-    if (tableExists(db, 'signal_confirmations')) {
-      expiredOpenClaw = db
-        .prepare(
-          `UPDATE signal_confirmations
-           SET status = 'abandoned', resolution = 'inbox_ttl_expired', resolved_at = ?
-           WHERE status = 'pending' AND resolution = 'inbox_candidate' AND created_at <= ?`,
-        )
-        .run(nowIso, cutoffIso).changes;
-    }
-    return { ok: true, expiredGsa, expiredOpenClaw };
+    return db.transaction(() => {
+      const hasSnoozes = tableExists(db, SNOOZE_TABLE);
+      const canExpire = (idSql: string, table: string) => hasSnoozes
+        ? `AND NOT EXISTS (SELECT 1 FROM pain_inbox_snoozes s
+             WHERE s.item_id = ${idSql} AND s.inbox_created_at = ${table}.created_at
+               AND s.review_until > @now)`
+        : '';
+      let expiredGsa = 0;
+      let expiredOpenClaw = 0;
+      if (tableExists(db, 'governance_signal_admissions')) {
+        expiredGsa = db
+          .prepare(
+            `UPDATE governance_signal_admissions
+             SET decision = 'abandoned', reason = 'inbox_ttl_expired', updated_at = @now
+             WHERE decision = 'inbox_candidate' AND created_at <= @cutoff
+               ${canExpire("'gsa:' || governance_signal_admissions.logical_observation_key", 'governance_signal_admissions')}`,
+          )
+          .run({ now: nowIso, cutoff: cutoffIso }).changes;
+      }
+      if (tableExists(db, 'signal_confirmations')) {
+        expiredOpenClaw = db
+          .prepare(
+            `UPDATE signal_confirmations
+             SET status = 'abandoned', resolution = 'inbox_ttl_expired', resolved_at = @now
+             WHERE status = 'pending' AND resolution = 'inbox_candidate' AND created_at <= @cutoff
+               ${canExpire("'oc:' || signal_confirmations.id", 'signal_confirmations')}`,
+          )
+          .run({ now: nowIso, cutoff: cutoffIso }).changes;
+      }
+      pruneExpiredSnoozes(db, nowIso);
+      return { ok: true, expiredGsa, expiredOpenClaw };
+    }).immediate();
   } catch (error) {
     return {
       ok: false,

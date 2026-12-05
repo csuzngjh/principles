@@ -10,6 +10,8 @@ import {
   invalidatePainSignalBridge,
   SqliteConnection,
 } from '@principles/core/runtime';
+import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime/trajectory-schema';
+import { TRAJECTORY_V3_BASELINE_SCHEMA_SQL } from '../../principles-core/src/runtime/trajectory-schema-v3-baseline.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import {
@@ -17,6 +19,8 @@ import {
   dismissPainInboxCandidate,
   expireStalePainInboxItems,
   listPainInboxItems,
+  snoozePainInboxCandidate,
+  unsnoozePainInboxCandidate,
 } from '../src/pain-inbox.js';
 import { runSourceRevocationSweep } from '../src/source-revocation-sweep.js';
 import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
@@ -459,4 +463,197 @@ describe('R2 Pain Inbox: confidence gate, unified listing, W3 CAS & W4 source_re
     const dismissed = dismissPainInboxCandidate({ workspaceDir: ws, itemId: 'gsa:missing', now });
     expect(dismissed.ok).toBe(true);
   });
+});
+
+describe('Pain Inbox snooze', () => {
+  const nowIso = '2026-12-08T12:00:00.000Z';
+  const createdAt = '2026-12-02T12:00:00.000Z';
+  const snoozedUntil = '2026-12-15T12:00:00.000Z';
+
+  function seedThreeHosts(workspaceDir: string): [string, string, string] {
+    recordConversationIngestionConsent(workspaceDir, 'codex', {
+      decision: 'granted', decidedVia: 'pd_codex_setup', disclosureVersion: 'g2b-2026-11-12',
+    });
+    recordConversationIngestionConsent(workspaceDir, 'workbuddy', {
+      decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'wb-v1-2026-12-02',
+    });
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir));
+    try {
+      const insertGsa = db.prepare(`
+        INSERT INTO governance_signal_admissions (
+          logical_observation_key, host_kind, rollout_identity, root_session_id,
+          signal_kind, decision, task_payload_json, created_at, updated_at
+        ) VALUES (?, ?, 'rollout', 'session', 'user_correction', 'inbox_candidate', '{}', ?, ?)
+      `);
+      const gsaIds = ['codex', 'workbuddy'].map((host) => {
+        const key = `${host}|rollout|turn`;
+        insertGsa.run(key, host, createdAt, createdAt);
+        return `gsa:${key}`;
+      });
+      db.prepare(`
+        INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id,
+          excerpt, terms_json, suggested_type, status, resolution, created_at)
+        VALUES ('oc-snooze', 's-oc', 1, 'occ-snooze', 'Correction', '[]', 'correction', 'pending', 'inbox_candidate', ?)
+      `).run(createdAt);
+      return ['oc:oc-snooze', gsaIds[0]!, gsaIds[1]!];
+    } finally {
+      db.close();
+    }
+  }
+
+  it('keeps legacy reads read-only and resurfaces all three sources at the exact due time, including after original TTL', () => {
+    const workspaceDir = makeWorkspace();
+    const ids = seedThreeHosts(workspaceDir);
+    const list = (at: string, includeSnoozed = false) =>
+      listPainInboxItems({ workspaceDir, now: new Date(at), includeSnoozed });
+    expect(list(nowIso)).toMatchObject({ total: 3, snoozedCount: 0, items: Array.from({ length: 3 }, () => expect.objectContaining({ snoozedUntil: null })) });
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true });
+    try {
+      const schema = () => db.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('signal_confirmations', 'governance_signal_admissions') ORDER BY name").all();
+      const originalSchema = schema();
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name='pain_inbox_snoozes'").get()).toBeUndefined();
+      for (const itemId of ids) {
+        expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+          .toEqual({ ok: true, disposition: 'snoozed', itemId, snoozedUntil });
+      }
+      expect(schema()).toEqual(originalSchema);
+      expect(() => applyTrajectorySchemaBase(db)).not.toThrow();
+    } finally {
+      db.close();
+    }
+    expect(list(nowIso)).toMatchObject({ items: [], total: 0, snoozedCount: 3 });
+    expect(list(nowIso, true)).toMatchObject({ total: 3, snoozedCount: 3 });
+    expect(listPainInboxItems({ workspaceDir, now: new Date(nowIso), hostFilter: 'codex' })).toMatchObject({ total: 0, snoozedCount: 1 });
+
+    for (const at of ['2026-12-10T12:00:00.000Z', snoozedUntil]) {
+      expect(expireStalePainInboxItems({ workspaceDir, now: new Date(at) }))
+        .toEqual({ ok: true, expiredGsa: 0, expiredOpenClaw: 0 });
+    }
+    expect(list(snoozedUntil)).toMatchObject({ total: 3, snoozedCount: 0, byHost: { openclaw: 1, codex: 1, workbuddy: 1 } });
+    for (const item of list(snoozedUntil).items) {
+      expect(item).toMatchObject({ snoozedUntil: null, createdAt, expiresAt: '2026-12-16T12:00:00.000Z' });
+    }
+    expect(expireStalePainInboxItems({ workspaceDir, now: new Date('2026-12-16T12:00:00.000Z') }))
+      .toEqual({ ok: true, expiredGsa: 2, expiredOpenClaw: 1 });
+    expect(list('2026-12-16T12:00:00.000Z', true)).toMatchObject({ items: [], snoozedCount: 0 });
+  });
+
+  it('keeps a genuine v3 inbox readable and preserves its official v4 migration', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-snooze-v3-'));
+    tempDirs.push(workspaceDir);
+    fs.mkdirSync(path.join(workspaceDir, '.state'));
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    const db = new Database(dbPath);
+    const itemId = 'oc:oc-v3';
+    try {
+      db.exec(TRAJECTORY_V3_BASELINE_SCHEMA_SQL);
+      db.prepare('INSERT INTO schema_version(version) VALUES (3)').run();
+      db.prepare(`INSERT INTO signal_confirmations (id, session_id, user_turn_rowid, occurrence_id,
+        excerpt, terms_json, suggested_type, status, resolution, created_at)
+        VALUES ('oc-v3', 's-oc', 1, 'occ-v3', 'Correction', '[]', 'correction', 'pending', 'inbox_candidate', ?)`)
+        .run(createdAt);
+      expect(listPainInboxItems({ workspaceDir, now: new Date(nowIso) }))
+        .toMatchObject({ total: 1, items: [{ id: itemId, snoozedUntil: null }] });
+      const bytesBefore = fs.readFileSync(dbPath);
+      for (const result of [
+        snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }),
+        unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso }),
+      ]) {
+        expect(result).toMatchObject({ ok: false, reason: 'inbox_snooze_schema_incompatible', nextAction: expect.any(String) });
+      }
+      expect(fs.readFileSync(dbPath)).toEqual(bytesBefore);
+      const backupPath = path.join(workspaceDir, 'trajectory-v3-backup.db');
+      fs.copyFileSync(dbPath, backupPath);
+      const backupDb = new Database(backupPath, { readonly: true });
+      try {
+        expect(migrateTrajectorySchemaV3ToV4(db, { backupDb })).toEqual({ status: 'migrated', from: 3, to: 4 });
+      } finally {
+        backupDb.close();
+      }
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+        .toMatchObject({ ok: true, disposition: 'snoozed' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('prunes old reminder metadata on an owner write but retains active and recently due reminders', () => {
+    const workspaceDir = makeWorkspace();
+    const [openclaw, codex, workbuddy] = seedThreeHosts(workspaceDir);
+    const soon = '2026-12-08T13:00:00.000Z';
+    const later = '2026-12-09T12:00:00.000Z';
+    for (const [itemId, snoozedUntilIso] of [[openclaw, soon], [codex, later], [workbuddy, snoozedUntil]] as const) {
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso }))
+        .toMatchObject({ ok: true, disposition: 'snoozed' });
+    }
+    // OpenClaw is past its reminder review window, Codex is due but still
+    // in its review window, and WorkBuddy is actively deferred.
+    const writeAt = '2026-12-09T13:00:00.000Z';
+    expect(unsnoozePainInboxCandidate({ workspaceDir, itemId: codex, nowIso: writeAt }))
+      .toMatchObject({ ok: true, disposition: 'unsnoozed' });
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true });
+    try {
+      expect(db.prepare('SELECT item_id AS id, snoozed_until AS until FROM pain_inbox_snoozes ORDER BY id').all())
+        .toEqual([{ id: codex, until: null }, { id: workbuddy, until: snoozedUntil }]);
+      expect(db.prepare("SELECT status, resolution FROM signal_confirmations WHERE id = 'oc-snooze'").get())
+        .toEqual({ status: 'pending', resolution: 'inbox_candidate' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('restores immediately after original TTL and does not move the deadline on a repeat unsnooze', () => {
+    const workspaceDir = makeWorkspace();
+    const [itemId] = seedThreeHosts(workspaceDir);
+    snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil });
+    const resumeAt = '2026-12-12T12:00:00.000Z';
+    expect(unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso: resumeAt }))
+      .toEqual({ ok: true, disposition: 'unsnoozed', itemId });
+    expect(unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso: '2026-12-12T18:00:00.000Z' }))
+      .toEqual({ ok: true, disposition: 'unsnoozed', itemId });
+    expect(listPainInboxItems({ workspaceDir, now: new Date(resumeAt) })).toMatchObject({
+      snoozedCount: 0, items: [expect.objectContaining({ id: itemId, snoozedUntil: null, expiresAt: '2026-12-13T12:00:00.000Z' })],
+    });
+  });
+
+  it('allows real approval and dismissal during snooze, then refuses further snooze or restore', async () => {
+    const workspaceDir = makeWorkspace();
+    const [approveId, dismissId] = seedThreeHosts(workspaceDir);
+    for (const itemId of [approveId, dismissId]) {
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+        .toMatchObject({ disposition: 'snoozed' });
+    }
+    const now = new Date('2026-12-10T12:00:00.000Z');
+    expect(await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: approveId, now }))
+      .toMatchObject({ disposition: 'inbox_approved', canonicalPainId: expect.any(String), diagnosticianTaskId: expect.any(String) });
+    expect(dismissPainInboxCandidate({ workspaceDir, itemId: dismissId, now }))
+      .toMatchObject({ disposition: 'inbox_dismissed' });
+    for (const itemId of [approveId, dismissId]) {
+      expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+        .toEqual({ ok: true, disposition: 'already_resolved', itemId });
+      expect(unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso }))
+        .toEqual({ ok: true, disposition: 'already_resolved', itemId });
+    }
+    expect(listPainInboxItems({ workspaceDir, now, includeSnoozed: true })).toMatchObject({ items: [], snoozedCount: 0 });
+  });
+
+  it('does not expose snoozed data after consent is revoked', () => {
+    const workspaceDir = makeWorkspace();
+    seedThreeHosts(workspaceDir);
+    const itemId = 'gsa:workbuddy|rollout|turn';
+    expect(snoozePainInboxCandidate({ workspaceDir, itemId, nowIso, snoozedUntilIso: snoozedUntil }))
+      .toMatchObject({ disposition: 'snoozed' });
+    recordConversationIngestionConsent(workspaceDir, 'workbuddy', {
+      decision: 'revoked', decidedVia: 'pd_console', disclosureVersion: 'wb-v1-2026-12-02',
+    });
+    expect(listPainInboxItems({ workspaceDir, hostFilter: 'workbuddy', now: new Date(nowIso), includeSnoozed: true }))
+      .toMatchObject({ total: 0, items: [], snoozedCount: 0 });
+    expect(unsnoozePainInboxCandidate({ workspaceDir, itemId, nowIso })).toMatchObject({ disposition: 'not_found' });
+  });
+
+  it.each(['2026-12-08', '2026-12-08T12:59:59Z', '2026-12-01T12:00:00Z', '2027-01-08T12:00:00Z', '2026-12-32T12:00:00Z'])
+    ('rejects an invalid or out-of-range deadline (%s)', (snoozedUntilIso) => {
+      expect(snoozePainInboxCandidate({ workspaceDir: makeWorkspace(), itemId: 'oc:missing', nowIso, snoozedUntilIso }))
+        .toMatchObject({ ok: false, reason: 'invalid_snooze_time' });
+    });
 });

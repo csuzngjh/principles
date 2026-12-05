@@ -4,6 +4,7 @@
  * - GET  /api/pain-inbox              — list active Owner-confirmable Pain Inbox candidates
  * - POST /api/pain-inbox/:id/approve  — approve via W3 CAS state machine (or acknowledgeOnly)
  * - POST /api/pain-inbox/:id/dismiss  — dismiss candidate to terminal inbox_dismissed
+ * - POST /api/pain-inbox/:id/snooze or /unsnooze — defer or restore a pending candidate
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -11,6 +12,8 @@ import {
   admitOwnerApprovedInboxCandidate,
   dismissPainInboxCandidate,
   listPainInboxItems,
+  snoozePainInboxCandidate,
+  unsnoozePainInboxCandidate,
   type PainInboxHostKind,
 } from '@principles/host-runtime';
 import {
@@ -54,14 +57,32 @@ function parseOptionalJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-function parseHostFilter(req: IncomingMessage): PainInboxHostKind | undefined {
+function parseListQuery(req: IncomingMessage): { hostFilter?: PainInboxHostKind; includeSnoozed?: boolean } {
   try {
-    const host = new URL(req.url ?? '/', 'http://localhost').searchParams.get('host');
-    if (host === 'openclaw' || host === 'codex' || host === 'workbuddy') return host;
+    const params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    const host = params.get('host');
+    return {
+      ...(host === 'openclaw' || host === 'codex' || host === 'workbuddy' ? { hostFilter: host } : {}),
+      ...(params.get('includeSnoozed') === 'true' ? { includeSnoozed: true } : {}),
+    };
   } catch {
     // ignore malformed URL
   }
-  return undefined;
+  return {};
+}
+
+function sendSnoozeResult(res: ServerResponse, result: ReturnType<typeof snoozePainInboxCandidate>): void {
+  if (!result.ok) {
+    const status = result.reason === 'invalid_snooze_time' ? 400
+      : result.reason === 'inbox_snooze_schema_incompatible' ? 409 : 500;
+    sendError(res, status, result.reason, result.nextAction, {
+      nextAction: result.nextAction,
+    });
+  } else if (result.disposition === 'not_found') {
+    sendNotFound(res, 'Pain Inbox item not found');
+  } else {
+    sendSuccess(res, result);
+  }
 }
 
 export async function handlePainInboxRoute(
@@ -78,12 +99,50 @@ export async function handlePainInboxRoute(
       sendMethodNotAllowed(res);
       return;
     }
-    const hostFilter = parseHostFilter(req);
-    const result = listPainInboxItems({
-      workspaceDir,
-      ...(hostFilter !== undefined ? { hostFilter } : {}),
-    });
+    const result = listPainInboxItems({ workspaceDir, ...parseListQuery(req) });
     sendSuccess(res, result);
+    return;
+  }
+
+  const snoozeMatch = /^\/([^/]+)\/(snooze|unsnooze)$/.exec(subPath);
+  if (snoozeMatch) {
+    if (method !== 'POST') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    let itemId: string;
+    try {
+      itemId = decodeURIComponent(snoozeMatch[1] ?? '');
+    } catch {
+      sendBadRequest(res, 'Invalid Pain Inbox item ID');
+      return;
+    }
+    if (snoozeMatch[2] === 'unsnooze') {
+      sendSnoozeResult(res, unsnoozePainInboxCandidate({ workspaceDir, itemId }));
+      return;
+    }
+    let bodyText: string;
+    try {
+      bodyText = await readBody(req);
+    } catch {
+      sendBadRequest(res, 'Request body exceeds maximum allowed size');
+      return;
+    }
+    const body = parseOptionalJsonObject(bodyText);
+    const hours = body?.preset === '24h' ? 24 : body?.preset === '3d' ? 72 : body?.preset === '7d' ? 168 : null;
+    if (hours === null || !body || Object.keys(body).length !== 1) {
+      sendBadRequest(res, 'Select a snooze preset: 24h, 3d, or 7d');
+      return;
+    }
+    // The outer request timeout can respond while we wait for the body.
+    if (res.writableEnded || res.destroyed) return;
+    const now = Date.now();
+    sendSnoozeResult(res, snoozePainInboxCandidate({
+      workspaceDir,
+      itemId,
+      nowIso: new Date(now).toISOString(),
+      snoozedUntilIso: new Date(now + hours * 60 * 60 * 1000).toISOString(),
+    }));
     return;
   }
 

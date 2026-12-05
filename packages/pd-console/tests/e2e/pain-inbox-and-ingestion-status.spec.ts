@@ -282,3 +282,124 @@ test.describe('approval on a stale Inbox card', () => {
     });
   }
 });
+
+test('snoozes an actual inbox card, preserves it across reload, and lets the Owner restore it', async ({ page, consoleFixture }) => {
+  const { url } = consoleFixture;
+  await page.goto(`${url}/#/pain`);
+  const card = page.getByRole('article').filter({ hasText: 'E2E: confirm this correction' });
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Snoozed (0)', exact: true })).toBeVisible();
+
+  await card.getByRole('button', { name: 'Snooze', exact: true }).click();
+  await expect(card.getByRole('button', { name: 'In 24 hours' })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'In 7 days' })).toBeVisible();
+  const snooze = waitForPost(page, inboxAction('approve', 'snooze'));
+  await card.getByRole('button', { name: 'In 3 days' }).click();
+  const result = await data(await snooze) as { snoozedUntil: string };
+  expect(result).toMatchObject({ disposition: 'snoozed', snoozedUntil: expect.any(String) });
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Snoozed (1)', exact: true })).toBeVisible();
+  expect(await data(await page.request.get(url + inboxUrl))).toMatchObject({ total: 2, snoozedCount: 1 });
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Snoozed (1)', exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await page.getByRole('button', { name: 'Snoozed (1)', exact: true }).click();
+  await expect(card.getByText(/Returns to To Review on/)).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Confirm as Pain' })).toBeVisible();
+  const restore = waitForPost(page, inboxAction('approve', 'unsnooze'));
+  await card.getByRole('button', { name: 'Unsnooze' }).click();
+  expect(await data(await restore)).toMatchObject({ disposition: 'unsnoozed' });
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Snoozed (0)', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'To Review', exact: true }).click();
+  await expect(card).toBeVisible();
+  expect(await data(await page.request.get(url + inboxUrl))).toMatchObject({ total: 3, snoozedCount: 0 });
+});
+
+test('refreshes an open pending view when a snoozed item becomes due', async ({ page, consoleFixture }) => {
+  const { url, workspace } = consoleFixture;
+  const snooze = await page.request.post(url + inboxAction('approve', 'snooze'), { data: { preset: '24h' } });
+  expect(await data(snooze)).toMatchObject({ disposition: 'snoozed' });
+
+  const now = Date.now();
+  const due = now + 30_000;
+  const db = new Database(join(workspace, '.state', 'trajectory.db'));
+  try {
+    const setDue = db.prepare("UPDATE pain_inbox_snoozes SET snoozed_until = ? WHERE item_id = 'oc:e2e-flow-approve'");
+    expect(setDue.run(new Date(due).toISOString()).changes).toBe(1);
+    await page.clock.install({ time: now });
+    await page.goto(`${url}/#/pain`);
+    const card = page.getByRole('article').filter({ hasText: 'E2E: confirm this correction' });
+    await expect(page.getByRole('button', { name: 'Snoozed (1)', exact: true })).toBeVisible();
+    await expect(card).toHaveCount(0);
+
+    // Advance the fixture's persisted deadline for the real server and drive
+    // the browser's already-armed timer to the prior deadline. No reload.
+    expect(setDue.run(new Date(now - 1000).toISOString()).changes).toBe(1);
+    await page.clock.fastForward(due - now + 1000);
+    await expect(card).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Snoozed (0)', exact: true })).toBeVisible();
+  } finally {
+    db.close();
+  }
+});
+
+function pauseResponse() {
+  let hold!: () => void;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { hold = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { held, hold, released, release };
+}
+
+for (const action of ['approve', 'dismiss'] as const) {
+  test(`keeps the inbox usable when ${action} completes during a manual refresh`, async ({ page, consoleFixture }) => {
+    const { url } = consoleFixture;
+    const mutation = pauseResponse();
+    const refresh = pauseResponse();
+    const card = (id: typeof action) => page.getByRole('article').filter({ hasText: `E2E: ${id === 'approve' ? 'confirm' : 'dismiss'} this correction` });
+    const remaining = card(action === 'approve' ? 'dismiss' : 'approve');
+    if (action === 'dismiss') await page.clock.install();
+    await page.goto(`${url}/#/pain`);
+    await expect(card(action)).toBeVisible();
+
+    await page.route((u) => u.pathname === inboxAction(action, action), async (route) => {
+      const response = await route.fetch();
+      mutation.hold();
+      await mutation.released;
+      await route.fulfill({ response });
+    });
+    await page.route((u) => u.pathname === inboxUrl, async (route) => {
+      const response = await route.fetch();
+      refresh.hold();
+      await refresh.released;
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    try {
+      await card(action).getByRole('button', {
+        name: action === 'approve' ? 'Confirm as Pain' : 'Dismiss', exact: true,
+      }).click();
+      if (action === 'dismiss') await page.clock.runFor(5001);
+      await mutation.held;
+      const button = page.getByRole('button', { name: 'Refresh', exact: true });
+      await button.click();
+      await refresh.held;
+      await expect(button).toBeDisabled();
+
+      const changed = waitForPost(page, inboxAction(action, action));
+      mutation.release();
+      expect(await data(await changed)).toMatchObject({ disposition: action === 'approve' ? 'inbox_approved' : 'inbox_dismissed' });
+      const loaded = page.waitForResponse((res) => new URL(res.url()).pathname === inboxUrl);
+      refresh.release();
+      expect(await data(await loaded)).toMatchObject({ total: 2 });
+      await expect(remaining).toBeVisible();
+      await expect(card(action)).toHaveCount(0);
+      await expect(button).toBeEnabled();
+    } finally {
+      mutation.release();
+      refresh.release();
+    }
+  });
+}
