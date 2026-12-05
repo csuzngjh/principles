@@ -128,9 +128,16 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(storeError(() => store.listDecisionsForRule('artifact-first', t(0), 0)).code).toBe('invalid_input');
     });
 
+    it('records a scope-drift verdict whose trigger was false (exprResult false with remind)', () => {
+      const record = store.recordDecision(decisionInput({ exprResult: 'false', conclusion: 'remind' }), NOW);
+      expect(record.exprResult).toBe('false');
+      expect(store.getDecision(record.decisionId)?.conclusion).toBe('remind');
+    });
+
     it('rejects invalid input with field-level issues and writes nothing', () => {
       const bad = [
-        decisionInput({ exprResult: 'false' as never }),
+        decisionInput({ conclusion: 'satisfied', exprResult: 'false' }),
+        decisionInput({ exprResult: 'maybe' as never }),
         decisionInput({ conclusion: 'block', exprResult: 'unknown' }),
         decisionInput({ conclusion: 'unknown', exprResult: 'true' }),
         decisionInput({ mode: 'other' as never }),
@@ -384,7 +391,7 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(storeError(() => store.getDecision(id)).message).toContain('unknown requires exprResult unknown');
       connection.getDb().exec("UPDATE policy_decisions SET conclusion = 'block', expr_result = 'unknown'");
       expect(storeError(() => store.getDecision(id)).message).toContain('requires exprResult true');
-      connection.getDb().exec("UPDATE policy_decisions SET conclusion = 'block', expr_result = 'false'");
+      connection.getDb().exec("UPDATE policy_decisions SET conclusion = 'satisfied', expr_result = 'false'");
       expect(storeError(() => store.getDecision(id)).code).toBe('record_corrupt');
     });
 

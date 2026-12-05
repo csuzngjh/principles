@@ -15,7 +15,7 @@
  * reason and nothing is written.
  *
  * Active rule policies are read through the seam in mode-rule-policy-seam.ts
- * (phase 2: none exist).
+ * (the live RulePolicyV2 set of the governance workspace).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -34,7 +34,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { realPathForPolicyTarget } from '@principles/host-runtime/rule-policy-paths-fs';
 import { parseLang } from './intent.js';
-import { PHASE2_NO_ACTIVE_POLICY, type ModePolicySeam } from './mode-rule-policy-seam.js';
+import { ACTIVE_POLICY_SEAM, type ModePolicySeam } from './mode-rule-policy-seam.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -430,7 +430,7 @@ function withStore<T>(
 
 export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps = {}): Promise<void> {
   const json = opts.json === true;
-  const seam = deps.seam ?? PHASE2_NO_ACTIVE_POLICY;
+  const seam = deps.seam ?? ACTIVE_POLICY_SEAM;
   const platform = deps.platform ?? process.platform;
 
   // 1. Arguments.
@@ -557,7 +557,7 @@ type WaiveOutcome =
 
 export async function handleModeWaive(opts: ModeWaiveOptions, deps: ModeDeps = {}): Promise<void> {
   const json = opts.json === true;
-  const seam = deps.seam ?? PHASE2_NO_ACTIVE_POLICY;
+  const seam = deps.seam ?? ACTIVE_POLICY_SEAM;
 
   // Arguments, language, session id.
   const { workspace, project, session, rule, reason } = opts;

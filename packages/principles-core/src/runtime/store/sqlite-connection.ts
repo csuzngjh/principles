@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS activation_decisions (
         evidence_snapshot_id TEXT,
         readiness_evaluation_id TEXT,
         evidence_snapshot_digest TEXT,
+        enforcement_json TEXT,
         decided_at TEXT NOT NULL,
         CHECK (
           (subject_kind = 'activation' AND activation_id IS NOT NULL AND artifact_id IS NOT NULL AND artifact_digest IS NOT NULL)

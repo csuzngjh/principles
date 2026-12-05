@@ -42,8 +42,11 @@ import {
 
 export type PolicyDecisionMode = 'live' | 'shadow' | 'challenger';
 export type PolicyDecisionConclusion = 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
-/** `false` never appears on a stored decision: a `not_triggered` verdict is not recorded. */
-export type PolicyDecisionExprResult = 'true' | 'unknown';
+/**
+ * Result of the trigger expression. `false` is stored only for observe/remind/block, which a scope
+ * check can produce while the trigger itself was false; a `not_triggered` verdict is not recorded.
+ */
+export type PolicyDecisionExprResult = 'true' | 'false' | 'unknown';
 export type PolicyLabelTargetKind = 'decision' | 'session' | 'declaration';
 export type PolicyLabelValue = 'correct_block' | 'false_positive' | 'missed' | 'substantive' | 'perfunctory' | 'unclear';
 export type PolicyLabelActorKind = 'owner' | 'offline_review';
@@ -336,6 +339,9 @@ function checkTraceShape(trace: unknown, issues: ValidationError[]): void {
 
 function exprConclusionIssue(exprResult: unknown, conclusion: unknown): string | null {
   if (conclusion === 'unknown') return exprResult === 'unknown' ? null : 'conclusion unknown requires exprResult unknown';
+  if (conclusion === 'observe' || conclusion === 'remind' || conclusion === 'block') {
+    return exprResult === 'true' || exprResult === 'false' ? null : `conclusion ${conclusion} requires exprResult true or false`;
+  }
   if (isOneOf(CONCLUSIONS, conclusion)) return exprResult === 'true' ? null : `conclusion ${conclusion} requires exprResult true`;
   return null;
 }
@@ -348,8 +354,8 @@ function collectDecisionIssues(input: RecordDecisionInput): { issues: Validation
   if (!isOneOf(MODES, input.mode)) issues.push({ path: 'mode', message: `must be one of ${MODES.join(', ')}` });
   if (!isHostKind(input.hostKind)) issues.push({ path: 'hostKind', message: 'must be openclaw, codex or workbuddy' });
   if (!isOneOf(CONCLUSIONS, input.conclusion)) issues.push({ path: 'conclusion', message: `must be one of ${CONCLUSIONS.join(', ')}` });
-  if (input.exprResult !== 'true' && input.exprResult !== 'unknown') {
-    issues.push({ path: 'exprResult', message: 'must be true or unknown; a not_triggered verdict is not recorded' });
+  if (input.exprResult !== 'true' && input.exprResult !== 'false' && input.exprResult !== 'unknown') {
+    issues.push({ path: 'exprResult', message: 'must be true, false or unknown' });
   } else {
     const mismatch = exprConclusionIssue(input.exprResult, input.conclusion);
     if (mismatch !== null) issues.push({ path: 'conclusion', message: mismatch });
@@ -540,7 +546,7 @@ function parseDecisionRow(value: unknown): PolicyDecisionRecord {
   if (!checkHostSessionId(value.host_session_id).ok) throw corrupt('host_session_id is not a valid session id', where);
   if (typeof value.host_session_id !== 'string') throw corrupt('host_session_id is not text', where);
   if (typeof value.decided_at !== 'string' || !isIsoTimestamp(value.decided_at)) throw corrupt('decided_at is not an ISO timestamp', where);
-  if (exprResult !== 'true' && exprResult !== 'unknown') throw corrupt(`expr_result "${String(exprResult)}" is not recorded for decisions`, where);
+  if (exprResult !== 'true' && exprResult !== 'false' && exprResult !== 'unknown') throw corrupt(`expr_result "${String(exprResult)}" is not recorded for decisions`, where);
   if (!isOneOf(CONCLUSIONS, conclusion)) throw corrupt(`conclusion "${String(conclusion)}" is unknown`, where);
   const mismatch = exprConclusionIssue(exprResult, conclusion);
   if (mismatch !== null) throw corrupt(mismatch, where);

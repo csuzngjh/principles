@@ -369,6 +369,13 @@ export interface BuildRuleHostActionOptions extends ExtractFilePathOptions {
   writePayloadFormat?: WritePayloadFormat;
   /** Platform used for policy path keys; defaults to `process.platform`. */
   platform?: string;
+  /**
+   * Absolute paths of the installed `pd` binary, already resolved by the host
+   * (never taken from tool params). A command whose first word equals one of
+   * them is recognised as a `pd mode` recovery control; absent means only bare
+   * `pd` is recognised.
+   */
+  trustedPdBinaries?: readonly string[];
 }
 
 /**
