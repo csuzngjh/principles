@@ -75,6 +75,16 @@ export interface RuleHistoryWindow {
   calls: readonly RuleToolCallRecord[];
 }
 
+/**
+ * Lower bound of distinct non-exempt project paths written in the whole
+ * session, independent of the bounded history window. "unavailable" means the
+ * host tried and could not compute it; an absent field means the host did not
+ * provide it at all. Consumers must keep the two apart.
+ */
+export type SessionWriteTargets =
+  | { status: 'available'; lowerBound: number; includesCurrent: boolean }
+  | { status: 'unavailable'; reason: string };
+
 export interface RuleBehaviorFacts {
   priorReadOfTarget: EvidenceState;
   readCount: number | null;
@@ -83,6 +93,8 @@ export interface RuleBehaviorFacts {
   sameActionBlockCount: number | null;
   /** Host-derived Owner declaration; never copied from tool parameters. */
   designGate?: DesignGateFact;
+  /** Absent = host did not provide it. Not constrained by the history-unavailable invariant. */
+  sessionWriteTargets?: SessionWriteTargets;
 }
 
 export interface RuleBehaviorFactsTarget {
@@ -150,6 +162,39 @@ function hasNoProtoKeys(value: Record<string, unknown>): boolean {
 
 function isFiniteNumber(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+const SESSION_WRITE_TARGETS_REASON_MAX = 300;
+
+function validateSessionWriteTargets(value: unknown): string[] {
+  if (!isPlainObjectLike(value)) return ['sessionWriteTargets must be a plain object'];
+  if (!hasNoProtoKeys(value)) return ['sessionWriteTargets must not carry prototype-pollution keys'];
+  const errors: string[] = [];
+  const allowed: ReadonlySet<string> = new Set(['status']);
+  let extraAllowed: readonly string[] = [];
+  const {status} = value;
+  if (status === 'available') {
+    extraAllowed = ['lowerBound', 'includesCurrent'];
+    const {lowerBound} = value;
+    if (typeof lowerBound !== 'number' || !Number.isInteger(lowerBound) || lowerBound < 0) {
+      errors.push('sessionWriteTargets.lowerBound must be a non-negative finite integer');
+    }
+    if (typeof value.includesCurrent !== 'boolean') {
+      errors.push('sessionWriteTargets.includesCurrent must be a boolean');
+    }
+  } else if (status === 'unavailable') {
+    extraAllowed = ['reason'];
+    const {reason} = value;
+    if (typeof reason !== 'string' || reason.length === 0 || reason.length > SESSION_WRITE_TARGETS_REASON_MAX) {
+      errors.push(`sessionWriteTargets.reason must be a non-empty string of at most ${SESSION_WRITE_TARGETS_REASON_MAX} characters`);
+    }
+  } else {
+    errors.push('sessionWriteTargets.status must be available | unavailable');
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key) && !extraAllowed.includes(key)) errors.push('sessionWriteTargets.' + key + ' is not allowed for this status');
+  }
+  return errors;
 }
 
 function isNullOrNonNegativeFinite(value: unknown): boolean {
@@ -293,6 +338,9 @@ export function validateRuleBehaviorFacts(value: unknown): ValidationResult {
   }
   if (Object.hasOwn(value, 'designGate') && !isDesignGateFact(value.designGate)) {
     errors.push('designGate must be a valid versioned host fact');
+  }
+  if (Object.hasOwn(value, 'sessionWriteTargets')) {
+    errors.push(...validateSessionWriteTargets(value.sessionWriteTargets));
   }
 
   return fail(errors);

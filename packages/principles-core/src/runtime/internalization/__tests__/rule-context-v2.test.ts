@@ -722,3 +722,86 @@ describe('Requirement 16.2 — outcome is not an input to behavior facts', () =>
     expect(computeBehaviorFacts(window, target, 2).sameActionBlockCount).toBe(2);
   });
 });
+
+describe('Requirement 1.7 sessionWriteTargets in facts validation', () => {
+  function ctx(history: 'available' | 'unavailable', facts: Record<string, unknown>): unknown {
+    return {
+      version: 2,
+      history: history === 'available'
+        ? { status: 'available', truncated: false, calls: [] }
+        : { status: 'unavailable', unavailableReason: 'x', truncated: false, calls: [] },
+      facts,
+    };
+  }
+  const availableFacts = { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: 0 };
+  const unavailableFacts = { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null };
+  const okTargets = { status: 'available', lowerBound: 5, includesCurrent: true };
+
+  it('accepts a context without sessionWriteTargets (host did not provide it)', () => {
+    expect(validateRuleContextV2(ctx('available', availableFacts)).valid).toBe(true);
+    expect(validateRuleContextV2(UNAVAILABLE_RULE_CONTEXT).valid).toBe(true);
+    expect(Object.hasOwn(UNAVAILABLE_RULE_CONTEXT.facts, 'sessionWriteTargets')).toBe(false);
+  });
+
+  it('accepts available and unavailable sessionWriteTargets', () => {
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: okTargets })).valid).toBe(true);
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: { status: 'unavailable', reason: 'db error' } })).valid).toBe(true);
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: { ...okTargets, lowerBound: 0, includesCurrent: false } })).valid).toBe(true);
+  });
+
+  it('history unavailable does not constrain sessionWriteTargets (available lowerBound>0 is legal)', () => {
+    const result = validateRuleContextV2(ctx('unavailable', { ...unavailableFacts, sessionWriteTargets: okTargets }));
+    expect(result).toEqual({ valid: true, errors: [] });
+  });
+
+  it('history unavailable still requires counts null / priorReadOfTarget unknown', () => {
+    const result = validateRuleContextV2(ctx('unavailable', { ...unavailableFacts, readCount: 3, sessionWriteTargets: okTargets }));
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('unavailable invariant: readCount must be null');
+  });
+
+  const invalidCases: readonly (readonly [string, unknown, string])[] = [
+    ['non-object', 'available', 'sessionWriteTargets'],
+    ['null', null, 'sessionWriteTargets'],
+    ['array', [], 'sessionWriteTargets'],
+    ['bad status', { status: 'maybe', lowerBound: 1, includesCurrent: true }, 'sessionWriteTargets.status'],
+    ['missing status', { lowerBound: 1, includesCurrent: true }, 'sessionWriteTargets.status'],
+    ['negative lowerBound', { ...okTargets, lowerBound: -1 }, 'sessionWriteTargets.lowerBound'],
+    ['fractional lowerBound', { ...okTargets, lowerBound: 1.5 }, 'sessionWriteTargets.lowerBound'],
+    ['NaN lowerBound', { ...okTargets, lowerBound: Number.NaN }, 'sessionWriteTargets.lowerBound'],
+    ['Infinity lowerBound', { ...okTargets, lowerBound: Number.POSITIVE_INFINITY }, 'sessionWriteTargets.lowerBound'],
+    ['string lowerBound', { ...okTargets, lowerBound: '5' }, 'sessionWriteTargets.lowerBound'],
+    ['missing includesCurrent', { status: 'available', lowerBound: 1 }, 'sessionWriteTargets.includesCurrent'],
+    ['non-boolean includesCurrent', { ...okTargets, includesCurrent: 'yes' }, 'sessionWriteTargets.includesCurrent'],
+    ['unavailable missing reason', { status: 'unavailable' }, 'sessionWriteTargets.reason'],
+    ['unavailable empty reason', { status: 'unavailable', reason: '' }, 'sessionWriteTargets.reason'],
+    ['unavailable reason over 300', { status: 'unavailable', reason: 'r'.repeat(301) }, 'sessionWriteTargets.reason'],
+    ['available with extra field', { ...okTargets, extra: 1 }, 'sessionWriteTargets.extra'],
+    ['available with reason', { ...okTargets, reason: 'x' }, 'sessionWriteTargets.reason'],
+    ['unavailable with lowerBound', { status: 'unavailable', reason: 'x', lowerBound: 1 }, 'sessionWriteTargets.lowerBound'],
+  ];
+  for (const [label, value, field] of invalidCases) {
+    it(`rejects ${label} with an error naming the field`, () => {
+      const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: value });
+      expect(result.valid).toBe(false);
+      expect(result.errors.join(' ')).toContain(field);
+    });
+  }
+
+  it('accepts a reason of exactly 300 characters', () => {
+    expect(validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: { status: 'unavailable', reason: 'r'.repeat(300) } }).valid).toBe(true);
+  });
+
+  it('rejects a __proto__ own key inside sessionWriteTargets', () => {
+    const polluted = JSON.parse('{"status":"available","lowerBound":1,"includesCurrent":true,"__proto__":{"x":1}}');
+    const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: polluted });
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('sessionWriteTargets');
+  });
+
+  it('treats an explicit undefined sessionWriteTargets as invalid (absent must be omitted, not undefined)', () => {
+    const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: undefined });
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('sessionWriteTargets');
+  });
+});

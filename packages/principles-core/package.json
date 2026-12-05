@@ -98,6 +98,10 @@
       "types": "./dist/runtime/internalization/rule-context-v2.d.ts",
       "default": "./dist/runtime/internalization/rule-context-v2.js"
     },
+    "./runtime/internalization/rule-policy-paths": {
+      "types": "./dist/runtime/internalization/rule-policy/rule-policy-paths-entry.d.ts",
+      "default": "./dist/runtime/internalization/rule-policy/rule-policy-paths-entry.js"
+    },
     "./runtime/internalization/behavior-example-pack": {
       "types": "./dist/runtime/internalization/behavior-example-pack.d.ts",
       "default": "./dist/runtime/internalization/behavior-example-pack.js"
