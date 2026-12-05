@@ -549,6 +549,16 @@ CREATE TRIGGER IF NOT EXISTS intervention_evidence_records_no_update
 CREATE TRIGGER IF NOT EXISTS mode_declarations_no_delete
         BEFORE DELETE ON mode_declarations BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
 
+CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
+        BEFORE INSERT ON mode_declarations
+        WHEN EXISTS (
+          SELECT 1 FROM mode_declarations
+          WHERE project_workspace_path = NEW.project_workspace_path
+            AND host_session_id = NEW.host_session_id
+            AND revision = NEW.revision
+        )
+        BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
+
 CREATE TRIGGER IF NOT EXISTS mode_declarations_no_update
         BEFORE UPDATE ON mode_declarations BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
 

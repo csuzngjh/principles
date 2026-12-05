@@ -124,14 +124,14 @@ describe('SqliteModeDeclarationStore', () => {
       expect(store.listForSession(projectDir, 'never-seen')).toEqual([]);
     });
 
-    it('lets the UNIQUE constraint refuse a duplicate revision written around the store', () => {
+    it('refuses a duplicate revision written around the store (no-replace trigger; UNIQUE remains the backstop)', () => {
       store.declare(declareInput());
       const insertDuplicate = () => connection.getDb().prepare(`
         INSERT INTO mode_declarations (record_kind, host_kind, project_workspace_path, host_session_id, revision,
           content_json, content_digest, act_registry_version, actor_kind, recorded_at)
         VALUES ('waiver', 'codex', ?, 'session-1', 1, '{}', 'x', 1, 'host_agent', ?)
       `).run(projectDir, NOW.toISOString());
-      expect(insertDuplicate).toThrow(/UNIQUE/);
+      expect(insertDuplicate).toThrow(/immutable|UNIQUE/);
     });
   });
 
@@ -236,6 +236,18 @@ describe('SqliteModeDeclarationStore', () => {
       expect(() => connection.getDb().exec('DELETE FROM mode_declarations')).toThrow(/immutable/);
       expect(rowCount()).toBe(1);
     });
+
+    it('refuses INSERT OR REPLACE over an existing revision (REPLACE deletes without firing the DELETE trigger)', () => {
+      store.declare(declareInput());
+      expect(() => connection.getDb().exec(`
+        INSERT OR REPLACE INTO mode_declarations
+          (record_kind, host_kind, project_workspace_path, host_session_id, revision, content_json, content_digest, act_registry_version, actor_kind, recorded_at)
+        SELECT record_kind, host_kind, project_workspace_path, host_session_id, revision, '{}', 'forged', act_registry_version, actor_kind, recorded_at
+        FROM mode_declarations
+      `)).toThrow(/immutable/);
+      expect(selectOne('SELECT content_digest AS d FROM mode_declarations').d).not.toBe('forged');
+      expect(rowCount()).toBe(1);
+    });
   });
 
   describe('content, digest and redaction', () => {
@@ -313,6 +325,39 @@ describe('SqliteModeDeclarationStore', () => {
       expect(error.code).toBe('sanitization_invalid');
       expect(error.message).toMatch(/rule id/);
       expect(rowCount()).toBe(0);
+    });
+
+    // The shared sanitizer does not recognise these three secret shapes, and the table is append-only
+    // (UPDATE/DELETE are blocked), so a value that slipped in could never be removed again.
+    const UNREDACTABLE_SECRETS: readonly (readonly [string, string])[] = [
+      ['an AWS access key id', 'key AKIAIOSFODNN7EXAMPLE was pasted'],
+      ['a PEM private key block', 'saw -----BEGIN RSA PRIVATE KEY----- in the log'],
+      ['a Bearer token', 'header was Authorization: Bearer abc123def456 in the log'],
+    ];
+
+    it.each(UNREDACTABLE_SECRETS)('refuses a declaration containing %s, names the field and writes nothing', (_label, text) => {
+      const error = storeError(() => store.declare(declareInput({
+        declaration: declaration({ situation: { class: 'routine', reason: text } }),
+      })));
+      expect(error.code).toBe('sanitization_invalid');
+      expect(error.message).toMatch(/situation\.reason/);
+      expect(error.message).not.toContain('AKIAIOSFODNN7EXAMPLE');
+      expect(error.nextAction).toMatch(/Remove/);
+      expect(rowCount()).toBe(0);
+    });
+
+    it.each(UNREDACTABLE_SECRETS)('refuses a waiver whose reason contains %s and writes nothing', (_label, text) => {
+      const error = storeError(() => store.waive(waiveInput({ waiver: { ruleId: 'rule-a', reason: `${REASON} ${text}` } })));
+      expect(error.code).toBe('sanitization_invalid');
+      expect(error.message).toMatch(/reason/);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('still accepts ordinary prose that merely mentions keys and tokens', () => {
+      const record = store.declare(declareInput({
+        declaration: declaration({ situation: { class: 'routine', reason: 'rotate the bearer scheme and the private key policy docs' } }),
+      }));
+      expect(record.revision).toBe(1);
     });
 
     it('rejects an invalid declaration and an invalid waiver with the offending paths', () => {
