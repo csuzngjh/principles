@@ -5,17 +5,7 @@ import type { OpenClawPluginApi, PluginLogger } from '../openclaw-sdk.js';
 import { PD_DIRS } from './paths.js';
 import { addPrincipleToLedger, loadLedger } from './principle-tree-ledger.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
-import { atomicWriteFileSync } from '../utils/io.js';
 import { CORE_PRINCIPLES } from '@principles/core/runtime';
-
-/**
- * Default PROFILE.json content
- * Note: contextInjection is migrated to .pd/config.yaml — not initialized here.
- */
-const DEFAULT_PROFILE = {
-  name: "Principles Disciple Agent",
-  version: "1.0.0",
-};
 
 const CORE_GUIDANCE_VERSION = 'pd-core-guidance-v2';
 const CORE_GUIDANCE_FILES = new Set(['AGENTS.md', 'TOOLS.md']);
@@ -93,19 +83,6 @@ export function ensureWorkspaceTemplates(api: OpenClawPluginApi, workspaceDir: s
              
              
             copyRecursiveSync(painTemplatesDir, painDestDir, api);
-        }
-
-        // 4. Initialize PROFILE.json with project identity metadata
-        const principlesDir = path.join(workspaceDir, PD_DIRS.IDENTITY);
-        const profilePath = path.join(principlesDir, 'PROFILE.json');
-        
-        if (!fs.existsSync(profilePath)) {
-            // Ensure .principles directory exists
-            if (!fs.existsSync(principlesDir)) {
-                fs.mkdirSync(principlesDir, { recursive: true });
-            }
-            atomicWriteFileSync(profilePath, JSON.stringify(DEFAULT_PROFILE, null, 2));
-            api.logger.info(`[PD] Initialized PROFILE.json with identity metadata (contextInjection migrated to .pd/config.yaml)`);
         }
     } catch (err) {
         api.logger.error(`[PD] Failed to initialize workspace templates: ${String(err)}`);

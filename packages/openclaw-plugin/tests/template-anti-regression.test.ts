@@ -16,12 +16,14 @@
  * allowed (that is the correct way to state PD's boundary); a banned term in a
  * prescriptive/affirmative sentence is a contract violation.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import os from 'os';
+import { ensureWorkspaceTemplates } from '../src/core/init.js';
+import type { OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,42 +158,38 @@ function assertTemplatesClean(label: string, files: { dir?: string; file: string
  * must never receive these — the runtime only warns about them, so shipping
  * them would tell every new user their config is retired on first boot.
  */
-const RETIRED_PROFILE_KEYS = [
-  'require_plan_for_risk_paths',
-  'require_audit_before_write',
-  'require_reviewer_after_write',
-  'progressive_gate',
-  'plan_approvals',
-  'thinking_checkpoint',
-  'mandatory gating',
-  'Interception Database',
-] as const;
-
-function assertProfileTemplateClean(label: string, content: string): void {
-  for (const key of RETIRED_PROFILE_KEYS) {
-    expect(content.includes(key), `${label}: retired PLAN-gate key "${key}" must not ship in templates`).toBe(false);
-  }
-  const parsed: unknown = JSON.parse(content);
-  expect(parsed, `${label}: template must be valid JSON`).not.toBeNull();
-}
-
-
 describe('core template anti-regression contract (Round 3)', () => {
   it('source templates: only neutral PD-scoped files, no retired semantics', () => {
     assertTemplatesClean('source', collectCoreFiles());
   });
 
-  it('source .principles/PROFILE templates carry no retired PLAN-gate keys', () => {
+  it('source workspace templates omit the retired profile and schema', () => {
     const profileDir = path.join(PACKAGE_ROOT, 'templates', 'workspace', '.principles');
     for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
-      const content = fs.readFileSync(path.join(profileDir, name), 'utf8');
-      assertProfileTemplateClean(`source ${name}`, content);
+      expect(fs.existsSync(path.join(profileDir, name)), `source ${name} must not ship`).toBe(false);
     }
-    // The schema's required list must not gate on retired blocks.
-    const schema = JSON.parse(fs.readFileSync(path.join(profileDir, 'PROFILE.schema.json'), 'utf8')) as { required?: unknown };
-    expect(Array.isArray(schema.required)).toBe(true);
-    const required = (schema.required as unknown[]).filter((v): v is string => typeof v === 'string');
-    expect(required).toEqual(['risk_paths', 'tests']);
+  });
+
+  it('workspace initialization omits the old profile and preserves it when already present', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-profile-init-'));
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const api = { logger } as OpenClawPluginApi;
+    const identityDir = path.join(workspace, '.principles');
+    const legacyPath = path.join(identityDir, 'PROFILE.json');
+    try {
+      ensureWorkspaceTemplates(api, workspace);
+      expect(fs.existsSync(path.join(identityDir, 'PRINCIPLES.md'))).toBe(true);
+      expect(fs.existsSync(legacyPath)).toBe(false);
+      expect(fs.existsSync(path.join(identityDir, 'PROFILE.schema.json'))).toBe(false);
+
+      const legacyContent = '{"risk_paths":["owner-settings"]}';
+      fs.writeFileSync(legacyPath, legacyContent);
+      ensureWorkspaceTemplates(api, workspace);
+      expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
+      expect(logger.error).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
   });
 
   it('source templates: PRINCIPLES.md is a neutral scaffold without author P-10', () => {
@@ -274,11 +272,10 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
     }
   });
 
-  it('tarball .principles/PROFILE templates carry no retired PLAN-gate keys', () => {
+  it('tarball omits the retired profile and schema', () => {
     const profileDir = path.join(extractedDir, 'package', 'templates', 'workspace', '.principles');
     for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
-      const content = fs.readFileSync(path.join(profileDir, name), 'utf8');
-      assertProfileTemplateClean(`tarball ${name}`, content);
+      expect(fs.existsSync(path.join(profileDir, name)), `tarball ${name} must not ship`).toBe(false);
     }
   });
 

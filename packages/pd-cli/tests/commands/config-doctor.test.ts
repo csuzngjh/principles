@@ -240,6 +240,27 @@ describe('Legacy file detection', () => {
     } finally { rmTmpDir(tmp); }
   });
 
+  it('reports manual profile migration without changing either config file', async () => {
+    const tmp = mkTmpDir();
+    const legacyPath = path.join(tmp, '.principles', 'PROFILE.json');
+    const legacyContent = '{"risk_paths":["legacy-only"]}';
+    const canonical = makeValidConfigYaml() + 'profile:\n  risk_paths: [canonical-only]\n';
+    try {
+      fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+      fs.writeFileSync(legacyPath, legacyContent);
+      writeConfig(tmp, canonical);
+      const output = await buildDoctorOutput({ workspaceDir: tmp });
+      expect(output.legacyFilesDetected).toEqual([legacyPath]);
+      expect(output.legacyFileNextActions).toEqual([
+        expect.stringMatching(/Manually migrate.+profile: section of \.pd\/config\.yaml.+then you can remove/),
+      ]);
+      expect(output.nextActions.join(' ')).not.toContain('PROFILE.json');
+      expect(JSON.stringify(output)).not.toContain('legacy-only');
+      expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
+      expect(fs.readFileSync(path.join(tmp, '.pd', 'config.yaml'), 'utf8')).toBe(canonical);
+    } finally { rmTmpDir(tmp); }
+  });
+
   it('PRI-404: legacyFileNextActions contains rm commands and does not pollute nextActions', async () => {
     const tmp = mkTmpDir();
     const stateDir = path.join(tmp, '.state');

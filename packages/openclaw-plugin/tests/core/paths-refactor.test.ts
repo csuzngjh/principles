@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { resolvePdPath } from '../../src/core/paths.js';
+import { PathResolver } from '../../src/core/path-resolver.js';
 
 describe('Path Anchoring Integration', () => {
     const workspaceDir = '/mock/workspace';
@@ -8,9 +9,8 @@ describe('Path Anchoring Integration', () => {
         vi.clearAllMocks();
     });
 
-    it('should resolve PROFILE.json inside .principles/', () => {
-        const expected = '/mock/workspace/.principles/PROFILE.json';
-        expect(resolvePdPath(workspaceDir, 'PROFILE')).toBe(expected);
+    it('should reject the retired plugin PROFILE key', () => {
+        expect(() => new PathResolver({ workspaceDir }).resolve('PROFILE')).toThrow();
     });
 
     it('should resolve AGENT_SCORECARD.json inside .state/', () => {

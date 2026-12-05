@@ -333,7 +333,6 @@ export class PathResolver {
         const extensionDist = extensionPath.join(extensionRoot, 'dist');
 
         const pathMap: Record<string, string> = {
-            'PROFILE': workspacePath.join(workspace, '.principles', 'PROFILE.json'),
             'PRINCIPLES': workspacePath.join(workspace, '.principles', 'PRINCIPLES.md'),
             'THINKING_OS': workspacePath.join(workspace, '.principles', 'THINKING_OS.md'),
             'DECISION_POLICY': workspacePath.join(workspace, '.principles', 'DECISION_POLICY.json'),

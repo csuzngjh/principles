@@ -41,10 +41,7 @@ function makeTestWctx() {
     principleTreeLedger: {
       updatePrincipleValueMetrics: mockUpdatePrincipleValueMetrics,
     },
-    resolve: vi.fn().mockImplementation((key: string) => {
-      if (key === 'PROFILE') return '/mock/workspace/PROFILE.json';
-      return '';
-    }),
+    resolve: vi.fn(() => ''),
   };
 }
 

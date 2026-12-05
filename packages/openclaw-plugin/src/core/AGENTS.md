@@ -6,7 +6,7 @@ Use the [active PD architecture overview](../../../../docs/architecture/PD_ARCHI
 | --- | --- | --- |
 | Workspace facade and paths | `workspace-context.ts`, `paths.ts`, `path-resolver.ts` | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
 | Workspace setup and ledger | `init.ts`, `principle-tree-ledger.ts` | Seed through the canonical Core ledger; no second ledger writer. |
-| OpenClaw config and profile | `config.ts`, `config-service.ts`, `profile.ts` | Live OpenClaw configuration; keep distinct from shared learning state. |
+| OpenClaw config | `config.ts`, `config-service.ts` | Live OpenClaw configuration; tool-observation profiles come from the canonical `.pd/config.yaml` `profile:` section. |
 | Pain and trajectory evidence | `pain-service.ts`, `../hooks/pain.ts`, `trajectory.ts` | Host facts and normal Pain ingress; keep the SQLite evidence and receipt paths intact. |
 | Workspace session and logs | `session-tracker.ts`, `event-log.ts` | Workspace-scoped session and evidence support. |
 | Correction keyword learning and health | `correction-cue-learner.ts`, `signal-health.ts` | Thin delegation to `@principles/host-runtime`; it owns the shared learner and health store. |

@@ -9,7 +9,7 @@ import { EventLogService } from '../../src/core/event-log.js';
 import { clearSession } from '../../src/core/session-tracker.js';
 import { resetSharedCooldownForTest } from '../../src/hooks/trigger-cooldown-tracker.js';
 import { buildToolFailureObservation, resolveSourceKind } from '../../src/hooks/raw-observation-adapter.js';
-import { loadFeatureFlagFromConfig } from '../../src/core/pd-config-loader.js';
+import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
 
 vi.mock('fs');
 vi.mock('../../src/utils/io.js');
@@ -139,10 +139,7 @@ describe('Post-Write Checks & Pain Hook', () => {
     principleTreeLedger: {
       updatePrincipleValueMetrics: mockUpdatePrincipleValueMetrics,
     },
-    resolve: vi.fn().mockImplementation((key) => {
-        if (key === 'PROFILE') return path.join(workspaceDir, '.principles', 'PROFILE.json');
-        return '';
-    }),
+    resolve: vi.fn(),
   };
 
   beforeEach(() => {
@@ -278,10 +275,6 @@ describe('Post-Write Checks & Pain Hook', () => {
     vi.mocked(ioUtils.normalizePath).mockReturnValue('src/main.ts');
     vi.mocked(ioUtils.isRisky).mockReturnValue(true);
     vi.mocked(ioUtils.serializeKvLines).mockReturnValue('mocked-pain-flag-content');
-    vi.mocked(fs.existsSync).mockImplementation((filePath: fs.PathLike) => {
-      const normalizedPath = String(filePath).replace(/\\/g, '/');
-      return normalizedPath.includes('.principles/PROFILE.json');
-    });
 
     handleAfterToolCall(mockEvent as any, mockCtx as any);
 
@@ -300,6 +293,22 @@ describe('Post-Write Checks & Pain Hook', () => {
       .filter(([targetPath]) => String(targetPath).includes('principle_training_state.json'));
 
     expect(trainingStateWrites).toEqual([]);
+  });
+
+  it('uses defaults and continues recording if the workspace config loader throws', () => {
+    vi.mocked(loadPdConfigForPlugin).mockImplementationOnce(() => { throw new Error('loader failure'); });
+    vi.mocked(ioUtils.normalizePath).mockReturnValue('private/notes.md');
+    handleAfterToolCall({ toolName: 'write', params: { file_path: 'private/notes.md' }, result: 'ok' }, {
+      workspaceDir,
+      sessionId: 's-config-fallback',
+    });
+
+    expect(loadPdConfigForPlugin).toHaveBeenCalledWith(workspaceDir);
+    expect(ioUtils.isRisky).toHaveBeenCalledWith('private/notes.md', []);
+    expect(mockWctx.trajectory.recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's-config-fallback',
+      outcome: 'success',
+    }));
   });
 
   it('should detect failure from nested details.exitCode (exec tool pattern)', () => {
