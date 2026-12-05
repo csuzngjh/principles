@@ -24,6 +24,8 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
     resolveCliRecoveryEntry: () => 'unused-mocked-cli-entry',
     probeCliActivationStatus: async () => ({ capabilityId: 'pd_status', channel: 'cli', ok: true, workspaceMatched: true }),
     probeCliDeactivateDryRun: async () => ({ capabilityId: 'rulecode_deactivate', channel: 'cli', ok: true, workspaceMatched: true }),
+    probeCliModeDeclare: async () => ({ capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true }),
+    probeCliModeWaive: async () => ({ capabilityId: 'mode_waive', channel: 'cli', ok: true, workspaceMatched: true }),
   };
 });
 

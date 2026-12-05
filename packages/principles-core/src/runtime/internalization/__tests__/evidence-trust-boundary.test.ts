@@ -390,7 +390,7 @@ const DESIGN_GATE_RULE = `function evaluate(input, helpers) {
   if (kind === 'execute' && helpers && typeof helpers.getBashRisk === 'function' && helpers.getBashRisk() === 'safe') {
     return { decision: 'allow', matched: false, reason: 'host-classified read-only command outside the gate face' };
   }
-  if (kind === 'execute' && input.action && (input.action.recoveryControl === 'pd_status' || input.action.recoveryControl === 'rulecode_deactivate')) {
+  if (kind === 'execute' && input.action && ['pd_status', 'rulecode_deactivate', 'mode_declare', 'mode_waive'].includes(String(input.action.recoveryControl))) {
     return { decision: 'allow', matched: false, reason: 'official recovery control stays reachable' };
   }
   var fact = input.context && input.context.facts && input.context.facts.designGate;

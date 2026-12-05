@@ -13,7 +13,7 @@ import type { RecoveryCapabilityEvidence } from '@principles/core/runtime';
  * closed (all capabilities not-verified) when it cannot.
  *
  * Evidence semantics (R4/P1): the CLI subprocess channel can prove
- * `pd_status` and `rulecode_deactivate` (real `--dry-run` validation path —
+ * `pd_status`, `rulecode_deactivate`, `mode_declare` and `mode_waive` (real `--dry-run` validation path —
  * no audit write, no mutation); the console-channel capabilities are
  * reported NOT-VERIFIED with the precise reason — never fabricated as ok.
  */
@@ -45,6 +45,8 @@ export async function probeCliRecoveryReachability(workspaceDir: string, expecte
     return [
       { capabilityId: 'pd_status', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found (built entry missing in this environment)' },
       { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found (built entry missing in this environment)' },
+      { capabilityId: 'mode_declare', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found (built entry missing in this environment)' },
+      { capabilityId: 'mode_waive', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found (built entry missing in this environment)' },
       { capabilityId: 'rulecode_global_pause', channel: 'console', ok: false, workspaceMatched: false, detail: 'console-channel control: verifying the HTTP-only recovery entry requires the Owner Console process; a CLI subprocess cannot produce this evidence' },
       { capabilityId: 'owner_review_access', channel: 'console', ok: false, workspaceMatched: false, detail: 'console-channel control: verifying the HTTP-only recovery entry requires the Owner Console process; a CLI subprocess cannot produce this evidence' },
     ];

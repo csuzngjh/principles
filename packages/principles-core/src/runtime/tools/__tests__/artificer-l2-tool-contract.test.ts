@@ -433,7 +433,7 @@ describe('PRI-1041 L2 declared verification uses system context, not model cases
     // SPEC-RULECODE-APPROVED-REVISION-001: official recovery controls are not
     // safely-classified commands; only the host-owned marker keeps them
     // reachable (system counterfactual official-pd_status enforces it).
-    if (kind === 'execute' && input.action && (input.action.recoveryControl === 'pd_status' || input.action.recoveryControl === 'rulecode_deactivate')) {
+    if (kind === 'execute' && input.action && ['pd_status', 'rulecode_deactivate', 'mode_declare', 'mode_waive'].includes(String(input.action.recoveryControl))) {
       return { decision: 'allow', matched: false, reason: 'official recovery control stays reachable' };
     }
     var fact = input.context && input.context.facts.designGate;

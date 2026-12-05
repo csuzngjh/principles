@@ -148,11 +148,23 @@ export function deriveRuleCodeVerification(scribe: unknown, cases: readonly Gold
             .filter((surface): surface is typeof surface & { readonly cliCommand: string } => surface.channel === 'cli' && typeof surface.cliCommand === 'string')
             .flatMap((surface) => {
               const probeBase = `official-${surface.capabilityId}`;
-              const surfaceProbes = [
-                { id: probeBase, command: surface.cliCommand },
-                { id: `${probeBase}-workspace-short`, command: `${surface.cliCommand} -w /workspace/project` },
-                { id: `${probeBase}-workspace-long`, command: `${surface.cliCommand} --workspace "/workspace/project with spaces"` },
-              ];
+              // `pd mode ...` probes already carry their own `--workspace`, so the
+              // workspace variants replace it (a second workspace option is not
+              // a legal invocation) and one more variant pins `--json`. An absolute
+              // pd path is not probed: the host marks it only for a trusted binary.
+              const isModeSurface = surface.capabilityId === 'mode_declare' || surface.capabilityId === 'mode_waive';
+              const surfaceProbes = isModeSurface
+                ? [
+                  { id: probeBase, command: surface.cliCommand },
+                  { id: `${probeBase}-workspace-short`, command: surface.cliCommand.replace('--workspace w', '-w /workspace/project') },
+                  { id: `${probeBase}-workspace-long`, command: surface.cliCommand.replace('--workspace w', '--workspace "/workspace/project with spaces"') },
+                  { id: `${probeBase}-json`, command: `${surface.cliCommand} --json` },
+                ]
+                : [
+                  { id: probeBase, command: surface.cliCommand },
+                  { id: `${probeBase}-workspace-short`, command: `${surface.cliCommand} -w /workspace/project` },
+                  { id: `${probeBase}-workspace-long`, command: `${surface.cliCommand} --workspace "/workspace/project with spaces"` },
+                ];
               // The registry probe hardcodes one activation id; a rule that
               // matches that literal instead of the registered grammar would
               // slip through. One different legal id pins the grammar.

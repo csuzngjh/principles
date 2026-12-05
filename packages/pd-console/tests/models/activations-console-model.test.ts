@@ -17,6 +17,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import Database from 'better-sqlite3';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { ActivationsConsoleModel } from '../../src/server/models/ActivationsConsoleModel.js';
 import { updateFeatureFlag } from '../../src/server/config/pd-config-store.js';
 import { SqliteConnection, collectOpenClawPromotionChecks } from '@principles/core/runtime';
@@ -528,6 +530,13 @@ describe('ActivationsConsoleModel — Owner review', () => {
       declaredAt: now,
     }).ok).toBe(true);
 
+    // Task 9.1: the pd mode recovery surfaces are evidenced by real refusals after the trajectory
+    // lookup, so the governance workspace needs the trajectory.db every host creates with its first tool call.
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(workspaceDir)), { recursive: true });
+    const trajectory = new Database(resolveTrajectoryDbPath(workspaceDir));
+    trajectory.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    trajectory.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, host_kind TEXT)');
+    trajectory.close();
     // SPEC R4/P1: the owner_review_access capability is evidenced by the
     // REAL authenticated Console route serving this evaluation — the test
     // passes the same route signal the GET/promote routes pass in production.

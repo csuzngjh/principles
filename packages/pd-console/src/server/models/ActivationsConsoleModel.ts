@@ -732,6 +732,9 @@ export class ActivationsConsoleModel {
       //   (shared host-runtime implementation; the status listing must
       //   contain this activation; deactivate runs its real --dry-run
       //   validation path — no audit write, no mutation);
+      // - mode_declare / mode_waive: the REAL pd mode entries, refused
+      //   with session_not_found after the trajectory lookup and before any
+      //   write (a session id that cannot exist; nothing is recorded);
       // - rulecode_global_pause: the durable pause substrate of THIS
       //   workspace is writable — a transaction-rollback probe inserts a
       //   probe pause row, verifies it, rolls back, and asserts the table is
@@ -745,24 +748,31 @@ export class ActivationsConsoleModel {
       //   right now.
       const recoveryCapabilities: RecoveryCapabilityEvidence[] = [];
       try {
-        const { resolveCliRecoveryEntry, probeCliActivationStatus, probeCliDeactivateDryRun } = await import('@principles/host-runtime');
+        const { resolveCliRecoveryEntry, probeCliActivationStatus, probeCliDeactivateDryRun, probeCliModeDeclare, probeCliModeWaive } = await import('@principles/host-runtime');
         const cliEntry = resolveCliRecoveryEntry();
         if (cliEntry === null) {
           recoveryCapabilities.push(
             { capabilityId: 'pd_status', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found in this environment' },
             { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found in this environment' },
+            { capabilityId: 'mode_declare', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found in this environment' },
+            { capabilityId: 'mode_waive', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd CLI entry not found in this environment' },
           );
         } else {
-          recoveryCapabilities.push(
-            await probeCliActivationStatus({ cliEntry, workspaceDir: this.workspaceDir, expectedActivationId: activationId }),
-            await probeCliDeactivateDryRun({ cliEntry, workspaceDir: this.workspaceDir }),
-          );
+          // Concurrent: four sequential subprocess probes would not fit one console request budget.
+          recoveryCapabilities.push(...await Promise.all([
+            probeCliActivationStatus({ cliEntry, workspaceDir: this.workspaceDir, expectedActivationId: activationId }),
+            probeCliDeactivateDryRun({ cliEntry, workspaceDir: this.workspaceDir }),
+            probeCliModeDeclare({ cliEntry, workspaceDir: this.workspaceDir }),
+            probeCliModeWaive({ cliEntry, workspaceDir: this.workspaceDir }),
+          ]));
         }
       } catch (error: unknown) {
         const detail = errorMessage(error);
         recoveryCapabilities.push(
           { capabilityId: 'pd_status', channel: 'cli', ok: false, workspaceMatched: false, detail: `cli probe failed: ${detail}` },
           { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: false, workspaceMatched: false, detail: `cli probe failed: ${detail}` },
+          { capabilityId: 'mode_declare', channel: 'cli', ok: false, workspaceMatched: false, detail: `cli probe failed: ${detail}` },
+          { capabilityId: 'mode_waive', channel: 'cli', ok: false, workspaceMatched: false, detail: `cli probe failed: ${detail}` },
         );
       }
       recoveryCapabilities.push(this.probePauseSubstrate());
