@@ -217,6 +217,10 @@ describe('PRI-480 validateRuleToolCallRecord', () => {
     ).toBe(false);
   });
 
+  it('accepts outcome unknown as a legitimate persisted value', () => {
+    expect(validateRuleToolCallRecord(makeCall({ outcome: 'unknown' })).valid).toBe(true);
+  });
+
   it.each(['distinct_from_current', 'unproven'] as const)(
     'accepts optional closed-set callIdentityRelation %s',
     (relation) => {
@@ -673,5 +677,48 @@ describe('PRI-480 computeBehaviorFacts — null-path calls', () => {
     ]);
     const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
+  });
+});
+
+// ── Requirement 16.2 — outcome "unknown" never changes behavior facts ──────
+// computeBehaviorFacts counts rows by canonicalKind/targetEvidence only and
+// takes sameActionBlockCount from the caller; no count reads `outcome`.
+// These tests lock that: facts must be identical whatever a row's outcome is.
+describe('Requirement 16.2 — outcome is not an input to behavior facts', () => {
+  const fixtureCalls = (): RuleToolCallRecord[] => [
+    makeCall({ sequenceId: 1, toolName: 'read', canonicalKind: 'read', normalizedPath: 'src/a.ts' }),
+    makeCall({ sequenceId: 2, toolName: 'grep', canonicalKind: 'search', normalizedPath: null, targetEvidence: 'no_target' }),
+    makeCall({ sequenceId: 3, toolName: 'write', canonicalKind: 'write', normalizedPath: 'src/a.ts' }),
+    makeCall({ sequenceId: 4, toolName: 'write', canonicalKind: 'write', normalizedPath: 'src/b.ts' }),
+  ];
+  const target = { path: 'src/a.ts', evidence: 'structured_path' } as const;
+  const outcomes = ['success', 'failure', 'blocked', 'unknown'] as const;
+
+  for (const sameActionBlockCount of [null, 0, 3]) {
+    for (const outcome of outcomes) {
+      it(`every row outcome="${outcome}" yields the same facts as success rows (sameActionBlockCount=${String(sameActionBlockCount)})`, () => {
+        const baseline = makeAvailableWindow(fixtureCalls());
+        const variant = makeAvailableWindow(fixtureCalls().map((call) => ({ ...call, outcome })));
+        expect(computeBehaviorFacts(variant, target, sameActionBlockCount))
+          .toEqual(computeBehaviorFacts(baseline, target, sameActionBlockCount));
+        expect(computeConservativeBehaviorFacts(variant, target, sameActionBlockCount))
+          .toEqual(computeConservativeBehaviorFacts(baseline, target, sameActionBlockCount));
+      });
+    }
+  }
+
+  it('inserting an outcome="unknown" row of a non-counting kind leaves computeBehaviorFacts unchanged', () => {
+    const baseline = makeAvailableWindow(fixtureCalls());
+    const withUnknown = makeAvailableWindow([
+      ...fixtureCalls(),
+      makeCall({ sequenceId: 5, toolName: 'bash', canonicalKind: 'other', normalizedPath: null, targetEvidence: 'no_target', outcome: 'unknown' }),
+    ]);
+    expect(computeBehaviorFacts(withUnknown, target, null)).toEqual(computeBehaviorFacts(baseline, target, null));
+  });
+
+  it('sameActionBlockCount is passed through verbatim and never derived from rows', () => {
+    const window = makeAvailableWindow(fixtureCalls().map((call) => ({ ...call, outcome: 'blocked' as const })));
+    expect(computeBehaviorFacts(window, target, null).sameActionBlockCount).toBeNull();
+    expect(computeBehaviorFacts(window, target, 2).sameActionBlockCount).toBe(2);
   });
 });

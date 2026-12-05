@@ -384,13 +384,13 @@ describe('Codex RuleContextV2 history provider', () => {
     });
   });
 
-  it.each(['maybe', 'unknown'] as const)('does not turn persisted outcome %s into a successful call', (persistedOutcome) => {
+  it('does not turn an unrecognized persisted outcome into a successful call', () => {
     const { workspaceDir, projectDir, db } = workspace();
     addCall(db, {
       sessionId: 'session-current',
       projectDir,
       toolName: 'Bash',
-      outcome: persistedOutcome,
+      outcome: 'maybe',
       params: { command: `cat ${path.join(projectDir, 'target.txt')}` },
       createdAt: '2026-10-18T11:00:00.000Z',
     });
@@ -401,7 +401,7 @@ describe('Codex RuleContextV2 history provider', () => {
       facts: { priorReadOfTarget: string; readCount: number | null; writeCount: number | null; uniqueWritePathCount: number | null; sameActionBlockCount: number | null };
     };
     expect(context.history.status).toBe('unavailable');
-    expect(context.history.unavailableReason).toContain(`outcome "${persistedOutcome}" is not a valid RuleToolOutcome`);
+    expect(context.history.unavailableReason).toContain('outcome "maybe" is not a valid RuleToolOutcome');
     expect(context.facts).toMatchObject({
       priorReadOfTarget: 'unknown',
       readCount: null,
@@ -411,6 +411,24 @@ describe('Codex RuleContextV2 history provider', () => {
     });
   });
 
+  it('keeps history available and preserves outcome unknown instead of reading it as success', () => {
+    const { workspaceDir, projectDir, db } = workspace();
+    addCall(db, {
+      sessionId: 'session-current',
+      projectDir,
+      toolName: 'Bash',
+      outcome: 'unknown',
+      params: { command: `cat ${path.join(projectDir, 'target.txt')}` },
+      createdAt: '2026-10-18T11:00:00.000Z',
+    });
+    db.close();
+
+    const context = provider(workspaceDir, projectDir)(request(workspaceDir, projectDir)) as {
+      history: { status: string; calls: readonly { outcome: string }[] };
+    };
+    expect(context.history.status).toBe('available');
+    expect(context.history.calls.map((call) => call.outcome)).toEqual(['unknown']);
+  });
   it('requires the existing context and ingestion gates plus matching workspace/project/session identity', () => {
     const { workspaceDir, projectDir, db } = workspace();
     addCall(db, { sessionId: 'session-current', projectDir, createdAt: '2026-10-18T11:00:00.000Z' });

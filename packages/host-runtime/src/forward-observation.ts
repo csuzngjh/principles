@@ -20,10 +20,17 @@ import { convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@pri
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
+import { resolveEvidenceProjectRoot } from './production-pain-evidence.js';
 
 export interface ForwardObservationOptions {
   hostKind?: string;
   environmentProvider?: (event: HostEvent) => AfterToolCallEnvironmentFacts;
+  /**
+   * Host project cwd. The opportunity's params are converged against it, the
+   * same root the Post row writer uses (K9); otherwise Pre and Post evidence
+   * for one call would disagree and quarantine the exact link.
+   */
+  projectDir?: string;
 }
 
 
@@ -100,7 +107,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
         toolCallId: event.context.toolCallId ?? null,
         toolName: event.context.toolName ?? 'unknown',
         params: event.context.toolInput ?? {},
-        workspaceDir: event.context.workspaceDir,
+        workspaceDir: resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir),
         preReceivedAt: capturedAt,
       });
       ({ opportunityId } = opportunity);

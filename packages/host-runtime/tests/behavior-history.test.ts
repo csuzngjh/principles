@@ -37,7 +37,7 @@ describe('assembleBehaviorHistory', () => {
     });
   });
 
-  it.each(['success', 'failure', 'blocked'] as const)('accepts the current RuleToolOutcome contract value %s', (outcome) => {
+  it.each(['success', 'failure', 'blocked', 'unknown'] as const)('accepts the current RuleToolOutcome contract value %s', (outcome) => {
     // `blocked` is characterized only as part of the current RuleContextV2
     // type contract; this test is not evidence that a production host writer
     // currently emits it.
@@ -53,31 +53,41 @@ describe('assembleBehaviorHistory', () => {
     ['at the beginning', [11, 10, 12]],
     ['in the middle', [10, 11, 12]],
     ['at the end', [10, 12, 11]],
-  ] as const)('makes the whole window unavailable when an exact production-writer unknown outcome is %s', (_label, ids) => {
+  ] as const)('keeps the window available when a Codex live-hook row with unknown outcome is %s', (_label, ids) => {
+    // Codex PostToolUse for Bash is text-only: the production writer stores
+    // outcome='unknown' (no exit code, no error). That row is legitimate history.
     const rows = ids.map((id) => makeRow(
       { command: `probe-${id}` },
       { id, outcome: id === 11 ? 'unknown' : id === 12 ? 'failure' : 'success' },
     ));
     const history = assembleBehaviorHistory(rows, false, options);
 
-    expect(history.status).toBe('unavailable');
-    expect(history.calls).toEqual([]);
-    expect(history.truncated).toBe(false);
-    expect(history.unavailableReason).toBe('row id=11: outcome "unknown" is not a valid RuleToolOutcome');
+    expect(history.status).toBe('available');
+    expect(history.calls.map((call) => [call.sequenceId, call.outcome])).toEqual(
+      ids.map((id) => [id, id === 11 ? 'unknown' : id === 12 ? 'failure' : 'success']),
+    );
   });
 
-  it('drops truncation metadata when an invalid outcome makes the window unavailable', () => {
+  it('preserves truncation metadata and the unknown outcome when the window contains an unknown row', () => {
     const history = assembleBehaviorHistory([
       makeRow({ command: 'before' }, { id: 10, outcome: 'success' }),
       makeRow({ command: 'unknown-result' }, { id: 11, outcome: 'unknown' }),
     ], true, options);
 
-    expect(history.status).toBe('unavailable');
-    expect(history.calls).toEqual([]);
-    expect(history.truncated).toBe(false);
-    expect(history.unavailableReason).toBe('row id=11: outcome "unknown" is not a valid RuleToolOutcome');
+    expect(history.status).toBe('available');
+    expect(history.truncated).toBe(true);
+    expect(history.calls.map((call) => call.outcome)).toEqual(['success', 'unknown']);
   });
 
+  it.each(['pending', '', 'SUCCESS'])('still makes the window unavailable, with reason, for an invalid outcome %j', (outcome) => {
+    const history = assembleBehaviorHistory([
+      makeRow({ command: 'bad' }, { id: 11, outcome }),
+    ], false, options);
+
+    expect(history.status).toBe('unavailable');
+    expect(history.calls).toEqual([]);
+    expect(history.unavailableReason).toBe('row id=11: outcome "' + outcome + '" is not a valid RuleToolOutcome');
+  });
   it('copies database row identity into sequenceId without turning it into causal ordering evidence', () => {
     // The assembler preserves the row order supplied by its caller and copies
     // row.id verbatim. These ids are SQLite insertion-row identities only;
@@ -95,7 +105,7 @@ describe('assembleBehaviorHistory', () => {
   it('keeps unavailable facts unknown/null instead of converting missing history to negative evidence', () => {
     const history = assembleBehaviorHistory([
       makeRow({ command: 'before' }, { id: 10, outcome: 'success' }),
-      makeRow({ command: 'unknown-result' }, { id: 11, outcome: 'unknown' }),
+      makeRow({ command: 'invalid-result' }, { id: 11, outcome: 'pending' }),
       makeRow({ command: 'after' }, { id: 12, outcome: 'failure' }),
     ], false, options);
     const facts = computeBehaviorFacts(history, 'target.txt', 2);

@@ -27,7 +27,12 @@ export type CanonicalKind = 'read' | 'search' | 'write' | 'execute' | 'agent' | 
 
 export type EvidenceState = 'yes' | 'no' | 'unknown';
 
-export type RuleToolOutcome = 'success' | 'failure' | 'blocked';
+/**
+ * `unknown` is a legitimate persisted value: Codex's text-only PostToolUse for
+ * Bash carries no exit code, so the production writer stores outcome='unknown'.
+ * It is history, not corruption; consumers must not read it as success or failure.
+ */
+export type RuleToolOutcome = 'success' | 'failure' | 'blocked' | 'unknown';
 
 export type RuleHistoryStatus = 'available' | 'unavailable';
 
@@ -109,7 +114,7 @@ const CANONICAL_KINDS: ReadonlySet<string> = new Set<CanonicalKind>([
 
 const EVIDENCE_STATES: ReadonlySet<string> = new Set<EvidenceState>(['yes', 'no', 'unknown']);
 
-const TOOL_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked']);
+const TOOL_OUTCOMES: ReadonlySet<string> = new Set<RuleToolOutcome>(['success', 'failure', 'blocked', 'unknown']);
 
 const CALL_IDENTITY_RELATIONS: ReadonlySet<string> = new Set<RuleCallIdentityRelation>(['distinct_from_current', 'unproven']);
 
@@ -201,7 +206,7 @@ export function validateRuleToolCallRecord(value: unknown): ValidationResult {
   }
   const {outcome} = value;
   if (typeof outcome !== 'string' || !TOOL_OUTCOMES.has(outcome)) {
-    errors.push('outcome must be success | failure | blocked');
+    errors.push('outcome must be success | failure | blocked | unknown');
   }
   const allowedKeys = new Set(['sequenceId', 'toolName', 'canonicalKind', 'normalizedPath', 'paramsSummary', 'outcome', 'callIdentityRelation', 'targetEvidence']);
   for (const key of Object.keys(value)) {
