@@ -102,15 +102,20 @@ For complex tasks, agents are encouraged to describe their plan and get owner co
 
 ### Configuring Risk Paths
 
-Edit your workspace's `docs/PROFILE.json`:
+Edit your workspace's `.pd/config.yaml` and set the `profile:` section:
 
-```json
-{
-  "risk_paths": ["SOUL.md", "USER.md", "AGENTS.md", "docs/plans/**"]
-}
+```yaml
+profile:
+  risk_paths:
+    - SOUL.md
+    - USER.md
+    - AGENTS.md
+    - docs/plans
 ```
 
-`risk_paths` feeds risk classification used by evidence triage and pain scoring. Blocking behavior itself comes only from the RuleHost rules you approved.
+Use filenames or directory prefixes, not glob patterns. Blocking behavior itself comes only from the RuleHost rules you approved.
+
+If your workspace used `.principles/PROFILE.json`, manually move any risk paths you want to keep to `profile.risk_paths`. PD no longer reads the old file and will not modify or delete it.
 
 ## OpenClaw and terminal entry points
 

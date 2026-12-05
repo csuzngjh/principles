@@ -87,7 +87,7 @@ vi.mock('../../src/core/workspace-context.js', () => ({
       eventLog: mockEventLog,
       trajectory: { recordGateBlock: vi.fn(), getRuleHostContextRows: vi.fn(() => ({ rows: [], truncated: false })) },
       config: { get: vi.fn().mockReturnValue(undefined) },
-      resolve: vi.fn(() => '/mock/PROFILE.json'),
+      resolve: vi.fn(),
     })),
     clearCache: vi.fn(),
   },

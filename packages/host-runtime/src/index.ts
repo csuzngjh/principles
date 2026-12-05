@@ -70,6 +70,7 @@ export * from './source-material-authorization.js';
 export * from './source-revocation-sweep.js';
 export * from './governance-signal-admission.js';
 export * from './signal-classifier.js';
+export * from './signal-rate-limiter.js';
 export * from './adaptive-selection.js';
 export * from './adaptive-priority-provider.js';
 // PRI-1196: background (async) Adaptive selection for the Codex host. Reuses

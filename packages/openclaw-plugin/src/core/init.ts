@@ -5,17 +5,7 @@ import type { OpenClawPluginApi, PluginLogger } from '../openclaw-sdk.js';
 import { PD_DIRS } from './paths.js';
 import { addPrincipleToLedger, loadLedger } from './principle-tree-ledger.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
-import { atomicWriteFileSync } from '../utils/io.js';
 import { CORE_PRINCIPLES } from '@principles/core/runtime';
-
-/**
- * Default PROFILE.json content
- * Note: contextInjection is migrated to .pd/config.yaml — not initialized here.
- */
-const DEFAULT_PROFILE = {
-  name: "Principles Disciple Agent",
-  version: "1.0.0",
-};
 
 const CORE_GUIDANCE_VERSION = 'pd-core-guidance-v2';
 const CORE_GUIDANCE_FILES = new Set(['AGENTS.md', 'TOOLS.md']);
@@ -43,7 +33,7 @@ export function ensureWorkspaceTemplates(api: OpenClawPluginApi, workspaceDir: s
         const __filename = fileURLToPath(import.meta.url);
         const __dirname = path.dirname(__filename);
         
-        // 1. Copy common workspace templates (e.g., docs/*)
+        // 1. Copy common workspace templates (principle and thinking scaffolds)
         const commonTemplatesDir = path.resolve(__dirname, '..', '..', 'templates', 'workspace');
         if (fs.existsSync(commonTemplatesDir)) {
             api.logger.info(`[PD] Syncing workspace templates: ${workspaceDir}...`);
@@ -94,19 +84,6 @@ export function ensureWorkspaceTemplates(api: OpenClawPluginApi, workspaceDir: s
              
             copyRecursiveSync(painTemplatesDir, painDestDir, api);
         }
-
-        // 4. Initialize PROFILE.json with project identity metadata
-        const principlesDir = path.join(workspaceDir, PD_DIRS.IDENTITY);
-        const profilePath = path.join(principlesDir, 'PROFILE.json');
-        
-        if (!fs.existsSync(profilePath)) {
-            // Ensure .principles directory exists
-            if (!fs.existsSync(principlesDir)) {
-                fs.mkdirSync(principlesDir, { recursive: true });
-            }
-            atomicWriteFileSync(profilePath, JSON.stringify(DEFAULT_PROFILE, null, 2));
-            api.logger.info(`[PD] Initialized PROFILE.json with identity metadata (contextInjection migrated to .pd/config.yaml)`);
-        }
     } catch (err) {
         api.logger.error(`[PD] Failed to initialize workspace templates: ${String(err)}`);
     }
@@ -114,7 +91,6 @@ export function ensureWorkspaceTemplates(api: OpenClawPluginApi, workspaceDir: s
 
 /**
  * Standard recursive copy that preserves directory structure.
- * Special handling: maps 'okr' directory to 'memory/okr' for runtime compatibility.
  */
  
 function copyRecursiveSync(srcDir: string, destDir: string, api: OpenClawPluginApi | { logger: PluginLogger }) {
@@ -122,9 +98,7 @@ function copyRecursiveSync(srcDir: string, destDir: string, api: OpenClawPluginA
 
     for (const item of items) {
         const srcPath = path.join(srcDir, item);
-        // Special mapping: okr -> memory/okr (runtime path expects memory/okr/)
-        const destItemName = item === 'okr' ? path.join('memory', 'okr') : item;
-        const destPath = path.join(destDir, destItemName);
+        const destPath = path.join(destDir, item);
         const stat = fs.statSync(srcPath);
 
         if (stat.isDirectory()) {
@@ -140,7 +114,7 @@ function copyRecursiveSync(srcDir: string, destDir: string, api: OpenClawPluginA
                     fs.mkdirSync(destParent, { recursive: true });
                 }
                 fs.copyFileSync(srcPath, destPath);
-                api.logger.info(`[PD] Copied: ${destItemName}`);
+                api.logger.info(`[PD] Copied: ${item}`);
             }
         }
     }
@@ -212,44 +186,4 @@ export function ensureCorePrinciples(stateDir: string, logger: PluginLogger): bo
     logger.error(`[PD] Failed to initialize core principles: ${String(err)}`);
     return false;
   }
-}
-
-/**
- * Ensures that the state directory has the necessary files (like pain_dictionary.json).
- */
-export function ensureStateTemplates(ctx: { logger: PluginLogger }, stateDir: string, language = 'en') {
-    try {
-        const __filename = fileURLToPath(import.meta.url);
-        const __dirname = path.dirname(__filename);
-        
-        if (!fs.existsSync(stateDir)) {
-            fs.mkdirSync(stateDir, { recursive: true });
-        }
-
-        // 1. Copy common state files
-        const commonFiles = ['pain_settings.json'];
-        for (const filename of commonFiles) {
-            const templatePath = path.resolve(__dirname, '..', '..', 'templates', filename);
-            const destPath = path.join(stateDir, filename);
-            if (!fs.existsSync(destPath) && fs.existsSync(templatePath)) {
-                fs.copyFileSync(templatePath, destPath);
-                ctx.logger.info(`[PD] Initialized ${filename} in stateDir: ${destPath}`);
-            }
-        }
-
-        // 2. Copy language-specific dictionary
-        let dictTemplate = path.resolve(__dirname, '..', '..', 'templates', 'langs', language, 'pain_dictionary.json');
-        if (!fs.existsSync(dictTemplate)) {
-            dictTemplate = path.resolve(__dirname, '..', '..', 'templates', 'langs', 'en', 'pain_dictionary.json');
-        }
-        
-        const dictDest = path.join(stateDir, 'pain_dictionary.json');
-        if (!fs.existsSync(dictDest) && fs.existsSync(dictTemplate)) {
-            fs.copyFileSync(dictTemplate, dictDest);
-            ctx.logger.info(`[PD] Initialized pain dictionary in stateDir: ${dictDest} (Lang: ${language})`);
-        }
-
-    } catch (err) {
-        ctx.logger.error(`[PD] Failed to initialize state templates: ${String(err)}`);
-    }
 }

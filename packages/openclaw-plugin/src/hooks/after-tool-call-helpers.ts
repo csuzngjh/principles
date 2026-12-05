@@ -14,7 +14,6 @@
  */
 
 import { isRisky, normalizePath } from '../utils/io.js';
-import { normalizeProfile } from '../core/profile.js';
 import { trackSessionControlActivity, type SessionState } from '../core/session-tracker.js';
 import { denoiseError, computeHash } from '../utils/hashing.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
@@ -176,7 +175,7 @@ export function buildToolCallObservation(
   event: PluginHookAfterToolCallEvent,
   outcome: ToolCallOutcome,
   workspaceDir: string,
-  profile: ReturnType<typeof normalizeProfile>,
+  profile: { risk_paths: string[] },
 ): ToolCallObservation {
   const rawParams = event.params;
   const params: ToolParams = (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams))

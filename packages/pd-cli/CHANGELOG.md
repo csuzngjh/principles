@@ -1,5 +1,32 @@
 # @principles/pd-cli
 
+## 4.0.1
+
+### Patch Changes
+
+- fcf2e12: OpenClaw now reads tool-observation risk paths from the workspace's `.pd/config.yaml` (`profile.risk_paths`). The plugin and installer no longer ship or initialize `.principles/PROFILE.json` or its schema. If you want to keep settings from that legacy file, migrate the supported settings manually. `pd config doctor` detects the old file and shows the migration step without editing or deleting it.
+- d631b67: Retire the OpenClaw-only `.state/pain_settings.json` config and template. Trajectory storage uses the runtime defaults, and the session loop detector uses an 8,000-token input threshold (the retired template used 4,000). No YAML keys are added for these internal values. `pd config doctor` reports an existing legacy file without modifying it; no migration is required.
+- Updated dependencies [fcf2e12]
+- Updated dependencies [10f729f]
+- Updated dependencies [d631b67]
+  - principles-disciple@7.0.0
+
+## 4.0.0
+
+### Major Changes
+
+- ca7f260: Retire the deprecated workflow funnel loader, its runtime resolver exports, and the hidden pd runtime flow show command. Configure diagnostician runtime profiles in .pd/config.yaml; Doctor continues to flag the old file without loading it. Stop decoding retired OpenClaw assistant-output empathy markers without changing trajectory schema, consent checks, evidence sanitization, or signal collection.
+
+### Patch Changes
+
+- Updated dependencies [9ec6c8a]
+- Updated dependencies [ca7f260]
+  - @principles/host-runtime@5.2.0
+  - @principles/core@11.0.0
+  - principles-disciple@6.1.2
+  - @principles/workbuddy-adapter@0.11.4
+  - @principles/codex-adapter@0.17.4
+
 ## 3.0.0
 
 ### Major Changes

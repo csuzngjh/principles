@@ -61,6 +61,7 @@ function apiForWorkspace(): OpenClawPluginApi {
 function writeConfig(): void {
   const config = getDefaultPdConfig();
   config.features.abstraction_layer_v1.enabled = true;
+  config.profile = { risk_paths: ['/etc'] };
   config.features.correction_observer.enabled = false;
   config.features.internalization_auto_consumer.enabled = false;
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
@@ -104,7 +105,6 @@ registry.given('an isolated OpenClaw workspace with abstraction_layer_v1 enabled
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   writeConfig();
   fs.mkdirSync(path.join(workspaceDir, '.principles'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.principles', 'PROFILE.json'), JSON.stringify({ risk_paths: ['/etc'] }), 'utf8');
   connection = new SqliteConnection(workspaceDir);
   connection.getDb();
   // Production startup owns workspace initialization; the after-tool kernel

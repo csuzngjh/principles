@@ -211,10 +211,10 @@ describe('Batch 1 retirement: prompt path zero Focus side-effects', () => {
     const { ensureWorkspaceTemplates } = await import('../../src/core/init.js');
     ensureWorkspaceTemplates(api as never, workspaceDir, 'en');
 
-    // The old working-memory template must not be placed by the ordinary
-    // prompt-startup path; the remaining okr templates still are.
+    // A fresh workspace does not get old working-memory or recovery templates.
+    // The read-only Principle Context reader for an owner-authored file remains.
     expect(fs.existsSync(path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md'))).toBe(false);
-    expect(fs.existsSync(path.join(workspaceDir, 'memory', 'okr', 'RECOVERY_PROTOCOL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(workspaceDir, 'memory', 'okr', 'RECOVERY_PROTOCOL.md'))).toBe(false);
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 });

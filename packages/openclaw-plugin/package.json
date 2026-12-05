@@ -1,6 +1,6 @@
 {
   "name": "principles-disciple",
-  "version": "6.1.1",
+  "version": "7.0.0",
   "description": "Principles Disciple is an AI Agent Governance System. Stop correcting the same AI behavior across sessions. Turn repeated Agent corrections into Owner-approved, observable, reversible behavior principles.",
   "type": "module",
   "main": "./dist/index.js",
@@ -78,8 +78,8 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "devDependencies": {
-    "@principles/core": "^10.0.1",
-    "@principles/host-runtime": "^5.1.0",
+    "@principles/core": "^11.0.0",
+    "@principles/host-runtime": "^5.2.0",
     "@principles/install-layout": "^0.12.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/js-yaml": "^4.0.9",

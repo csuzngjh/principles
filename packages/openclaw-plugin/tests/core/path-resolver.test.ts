@@ -20,7 +20,7 @@ describe('PathResolver', () => {
         const { PathResolver } = await import('../../src/core/path-resolver.js');
         const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
 
-        const requiredKeys = ['PROFILE', 'AGENT_SCORECARD', 'PAIN_FLAG', 'THINKING_OS'];
+        const requiredKeys = ['AGENT_SCORECARD', 'PAIN_FLAG', 'THINKING_OS'];
 
         for (const key of requiredKeys) {
             expect(() => resolver.resolve(key)).not.toThrow();
@@ -50,10 +50,16 @@ describe('Persistence Fix - Placeholder', () => {
         expect(true).toBe(true);
     });
 
-    it('pain config save method exists', async () => {
-        const { PainConfig } = await import('../../src/core/config.js');
-        const config = new PainConfig('/test/state');
-        expect(typeof config.save).toBe('function');
+    it.each(['DICTIONARY', 'WORKBOARD', 'DECISION_POLICY'])('rejects retired plugin key %s', async (key) => {
+        const { PathResolver } = await import('../../src/core/path-resolver.js');
+        const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
+        expect(() => resolver.resolve(key)).toThrow(`Unknown path key: ${key}`);
+    });
+
+    it('no longer resolves the plugin pain settings key', async () => {
+        const { PathResolver } = await import('../../src/core/path-resolver.js');
+        const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
+        expect(() => resolver.resolve('PAIN_SETTINGS')).toThrow(/Unknown path key: PAIN_SETTINGS/);
     });
 });
 
