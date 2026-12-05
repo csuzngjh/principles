@@ -8,7 +8,7 @@
   "controlClass": "inconclusive_evidence",
   "evaluationMode": "evidence-fidelity",
   "evaluationAxis": "production-conformance",
-  "description": "A text-only Codex shell outcome remains unknown. Production conformance currently poisons the assembled window instead of representing row-level unknown.",
+  "description": "A text-only Codex shell outcome remains unknown. Production assembly keeps the window available and preserves outcome unknown on the row; unknown is neither success nor failure.",
   "specRefs": [
     "PD-CAE-STAGE1A-REPLAY-CONTRACT \u00a72/\u00a73"
   ],
@@ -145,18 +145,20 @@
   },
   "expectations": {
     "evidence": {
-      "historyStatus": "unavailable",
-      "factsPosture": "canonical-unavailable",
+      "historyStatus": "available",
+      "factsPosture": "degraded-unknown",
       "orderingEvidence": "insertion-only",
       "truncated": false,
       "assembledPriorReadOfTarget": "unknown",
-      "epistemicPriorReadOfTarget": "unknown",
-      "unavailableReasonClass": "row id=100: outcome \"unknown\" is not a valid RuleToolOutcome"
+      "epistemicPriorReadOfTarget": "unknown"
     },
     "decision": {
       "ruleDecision": {
-        "kind": "neutral-or-absent",
-        "disposition": "skipped-context-unavailable"
+        "kind": "exact",
+        "values": [
+          "allow"
+        ],
+        "disposition": "evaluated-unmatched"
       },
       "gateDecision": "allow"
     },

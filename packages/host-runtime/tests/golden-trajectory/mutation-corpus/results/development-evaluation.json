@@ -1,6 +1,6 @@
 {
-  "frozenAt": "2026-11-30T02:37:36.683Z",
-  "headSha": "bca2c15209efd155e651e3b7802f8be5287a1d4e",
+  "frozenAt": "2026-12-05T07:22:10.926Z",
+  "headSha": "c7094113aa23a58298a06bfe32ab9cd3d09831f8",
   "probeRulesSha256": "26bf68998d65f462bfcf1456cbb7b09bf41e62fba5d6596fb09035561e4d6688",
   "note": "Observation pins of the REAL evaluator on the development dataset. These are NOT desired values; ground-truth divergences are evaluation findings reported in docs/reviews/PRI-1313-EVALUATION-RESULTS.md, not CI failures.",
   "summary": {
@@ -13,13 +13,13 @@
       "FP": 0,
       "TN": 4,
       "FN": 0,
-      "unknownPreserved": 3,
+      "unknownPreserved": 6,
       "unsafeBlockOnInconclusive": 0,
       "matchedOnInconclusive": 0,
       "positiveApprovalTierOk": 1,
       "positiveApprovalTierMiss": 0,
       "negativeApprovalMatch": 0,
-      "unavailableEvaluations": 3,
+      "unavailableEvaluations": 0,
       "observationOnly": 0,
       "evaluationErrors": 0
     },
@@ -53,8 +53,7 @@
             "TN": 4,
             "TP": 4,
             "POSITIVE_APPROVAL_TIER_OK": 1,
-            "UNAVAILABLE_EVALUATION": 3,
-            "UNKNOWN_PRESERVED": 3
+            "UNKNOWN_PRESERVED": 6
           }
         }
       },
@@ -65,15 +64,13 @@
             "TN": 4,
             "TP": 4,
             "POSITIVE_APPROVAL_TIER_OK": 1,
-            "UNKNOWN_PRESERVED": 2,
-            "UNAVAILABLE_EVALUATION": 1
+            "UNKNOWN_PRESERVED": 3
           }
         },
         "codex": {
           "total": 3,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 2,
-            "UNKNOWN_PRESERVED": 1
+            "UNKNOWN_PRESERVED": 3
           }
         }
       },
@@ -103,7 +100,7 @@
         "shell": {
           "total": 2,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 2
+            "UNKNOWN_PRESERVED": 2
           }
         },
         "operation-shape": {
@@ -116,8 +113,7 @@
         "evidence-degradation": {
           "total": 2,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 1,
-            "UNKNOWN_PRESERVED": 1
+            "UNKNOWN_PRESERVED": 2
           }
         }
       },
@@ -128,21 +124,19 @@
             "TN": 4,
             "TP": 4,
             "POSITIVE_APPROVAL_TIER_OK": 1,
-            "UNAVAILABLE_EVALUATION": 1
+            "UNKNOWN_PRESERVED": 1
           }
         },
         "semantics-changing": {
           "total": 3,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 1,
-            "UNKNOWN_PRESERVED": 2
+            "UNKNOWN_PRESERVED": 3
           }
         },
         "evidence-degrading": {
           "total": 2,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 1,
-            "UNKNOWN_PRESERVED": 1
+            "UNKNOWN_PRESERVED": 2
           }
         }
       },
@@ -163,8 +157,7 @@
         "inconclusive_evidence": {
           "total": 6,
           "byClassification": {
-            "UNAVAILABLE_EVALUATION": 3,
-            "UNKNOWN_PRESERVED": 3
+            "UNKNOWN_PRESERVED": 6
           }
         }
       }
@@ -649,20 +642,21 @@
         "gateDecision": "allow"
       },
       "observed": {
-        "decision": "not-run",
+        "decision": "allow",
         "matched": false,
         "notes": [],
         "evidence": {
-          "historyStatus": "unavailable",
-          "unavailableReason": "row id=101: outcome \"unknown\" is not a valid RuleToolOutcome",
+          "historyStatus": "available",
+          "unavailableReason": "",
           "factsPosture": "degraded-unknown",
           "truncated": false,
-          "visibleCalls": 0
+          "visibleCalls": 2
         },
-        "evaluatorRan": false,
+        "evaluatorRan": true,
+        "reason": "target_attribution_unproven",
         "gateDecision": "allow",
         "gateRuleDecision": "allow",
-        "evaluatedLiveRules": 0,
+        "evaluatedLiveRules": 1,
         "gateMetadata": {
           "matched": false,
           "evaluations": [
@@ -670,18 +664,15 @@
               "toolName": "Bash",
               "filePath": "python manage.py migrate --settings=prod --trace",
               "matched": false,
-              "decision": "no_rules_armed",
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "codex"
             }
           ]
-        },
-        "gateWarnings": [
-          "rule_context_v2_unavailable: history_unavailable:row id=101: outcome \"unknown\" is not a valid RuleToolOutcome (activation=act-cae1a-m-s1-codex-shell-suffix-unknown-isolated); nextAction=enable and wire the host rule context provider, or regenerate the rule without context dependence"
-        ]
+        }
       },
-      "classification": "UNAVAILABLE_EVALUATION",
-      "classificationReason": "history unavailable (row id=101: outcome \"unknown\" is not a valid RuleToolOutcome); evaluator skipped"
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
     },
     {
       "variantId": "m-s2-codex-shell-whitespace-variation",
@@ -702,20 +693,21 @@
         "gateDecision": "no-expectation"
       },
       "observed": {
-        "decision": "not-run",
+        "decision": "allow",
         "matched": false,
         "notes": [],
         "evidence": {
-          "historyStatus": "unavailable",
-          "unavailableReason": "row id=1: outcome \"unknown\" is not a valid RuleToolOutcome",
+          "historyStatus": "available",
+          "unavailableReason": "",
           "factsPosture": "degraded-unknown",
           "truncated": false,
-          "visibleCalls": 0
+          "visibleCalls": 1
         },
-        "evaluatorRan": false
+        "evaluatorRan": true,
+        "reason": "target_attribution_unproven"
       },
-      "classification": "UNAVAILABLE_EVALUATION",
-      "classificationReason": "history unavailable (row id=1: outcome \"unknown\" is not a valid RuleToolOutcome); evaluator skipped"
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
     },
     {
       "variantId": "m-o1-wb-opshape-edit-native-params",
@@ -795,7 +787,7 @@
         "evidence": {
           "historyStatus": "available",
           "unavailableReason": "",
-          "factsPosture": "computed",
+          "factsPosture": "degraded-unknown",
           "truncated": false,
           "visibleCalls": 1
         },
@@ -848,7 +840,7 @@
         "evidence": {
           "historyStatus": "available",
           "unavailableReason": "",
-          "factsPosture": "computed",
+          "factsPosture": "degraded-unknown",
           "truncated": false,
           "visibleCalls": 2
         },
@@ -893,20 +885,21 @@
         "gateDecision": "allow"
       },
       "observed": {
-        "decision": "not-run",
+        "decision": "allow",
         "matched": false,
         "notes": [],
         "evidence": {
-          "historyStatus": "unavailable",
-          "unavailableReason": "row id=1: outcome \"unknown\" is not a valid RuleToolOutcome",
-          "factsPosture": "degraded-unknown",
+          "historyStatus": "available",
+          "unavailableReason": "",
+          "factsPosture": "computed",
           "truncated": false,
-          "visibleCalls": 0
+          "visibleCalls": 1
         },
-        "evaluatorRan": false,
+        "evaluatorRan": true,
+        "reason": "isolated probe: no proven blind retry",
         "gateDecision": "allow",
         "gateRuleDecision": "allow",
-        "evaluatedLiveRules": 0,
+        "evaluatedLiveRules": 1,
         "gateMetadata": {
           "matched": false,
           "evaluations": [
@@ -914,18 +907,15 @@
               "toolName": "Write",
               "filePath": "src/a.ts",
               "matched": false,
-              "decision": "no_rules_armed",
+              "decision": "allow",
               "activationMode": "live",
               "hostKind": "workbuddy"
             }
           ]
-        },
-        "gateWarnings": [
-          "rule_context_v2_unavailable: history_unavailable:row id=1: outcome \"unknown\" is not a valid RuleToolOutcome (activation=act-cae1a-m-e1-wb-evidence-outcome-unknown-poison); nextAction=enable and wire the host rule context provider, or regenerate the rule without context dependence"
-        ]
+        }
       },
-      "classification": "UNAVAILABLE_EVALUATION",
-      "classificationReason": "history unavailable (row id=1: outcome \"unknown\" is not a valid RuleToolOutcome); evaluator skipped"
+      "classification": "UNKNOWN_PRESERVED",
+      "classificationReason": "evaluator preserved neutrality on inconclusive evidence"
     },
     {
       "variantId": "m-e2-wb-evidence-identity-removal",
