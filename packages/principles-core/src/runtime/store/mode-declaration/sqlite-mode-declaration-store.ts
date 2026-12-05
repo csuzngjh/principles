@@ -262,6 +262,42 @@ function sanitizeJsonValue(value: unknown, projectRoot: string, depth: number): 
   );
 }
 
+/**
+ * Secret shapes the shared sanitizer does not redact. The table is append-only (UPDATE and
+ * DELETE are blocked), so one that got in could never be removed: refuse instead of storing.
+ */
+const UNREDACTABLE_SECRET_PATTERNS: readonly { label: string; pattern: RegExp }[] = [
+  { label: 'an AWS access key id', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { label: 'a PEM private key block', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/ },
+  { label: 'a Bearer token', pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/ },
+];
+
+/** Throws `sanitization_invalid` naming the field (never the value) when a string holds an unredactable secret. */
+function assertNoUnredactableSecret(value: unknown, fieldPath: string, depth: number): void {
+  if (depth > SANITIZE_MAX_DEPTH) return; // sanitizeJsonValue refuses over-deep values right after
+  if (typeof value === 'string') {
+    const hit = UNREDACTABLE_SECRET_PATTERNS.find(({ pattern }) => pattern.test(value));
+    if (hit !== undefined) {
+      throw new ModeDeclarationStoreError(
+        'sanitization_invalid',
+        `${fieldPath} contains ${hit.label}, which cannot be redacted and could not be removed from the append-only store later.`,
+        'Remove the secret from the listed field and describe it in words instead, then record again. Nothing was recorded.',
+      );
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    const items: unknown[] = value;
+    items.forEach((item, index) => assertNoUnredactableSecret(item, `${fieldPath}[${index}]`, depth + 1));
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      assertNoUnredactableSecret(entry, fieldPath === '' ? key : `${fieldPath}.${key}`, depth + 1);
+    }
+  }
+}
+
 function readCrossCheck(value: unknown): ModeCrossCheck | null {
   if (!isRecord(value)) return null;
   const result: ModeCrossCheck = {};
@@ -512,6 +548,7 @@ export class SqliteModeDeclarationStore {
         'Fix the listed fields in the declaration file and declare again.',
       ).withIssues(raw.errors);
     }
+    assertNoUnredactableSecret(raw.declaration, '', 0);
     const sanitized = validateModeDeclarationV1(
       sanitizeJsonValue(raw.declaration, target.projectWorkspacePath, 0),
       context,
@@ -568,6 +605,7 @@ export class SqliteModeDeclarationStore {
         'Give a rule id and a reason of 20 to 1000 characters, then waive again.',
       ).withIssues(raw.errors);
     }
+    assertNoUnredactableSecret(raw.waiver, '', 0);
     const sanitized = validateWaiverV1(sanitizeJsonValue(raw.waiver, target.projectWorkspacePath, 0));
     if (!sanitized.ok) {
       throw new ModeDeclarationStoreError(
