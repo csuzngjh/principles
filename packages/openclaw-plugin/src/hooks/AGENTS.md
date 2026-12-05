@@ -6,7 +6,7 @@ Hook handlers and helper modules for intercepting agent behavior at key moments:
 
 | Hook Event | File | What It Does |
 |------------|------|--------------|
-| `before_prompt_build` | `prompt.ts` | Multi-layer context injection: identity, trust, evolution, principles, thinking OS |
+| `before_prompt_build` | `prompt.ts` | Prompt context assembly: the shared cross-host Runtime `ACTIVE BEHAVIOR DIRECTIVES` block and explicit Intent Engineering context |
 | `before_tool_call` | `gate.ts` | Security gate: trust stage checks, risk path blocking, bash security (Cyrillic de-obfuscation, command tokenization) |
 | `after_tool_call` | `pain.ts` | Pain detection: failure → pain score → Runtime V2 `PainSignalBridge` |
 | `before_compaction` | `lifecycle.ts` | Checkpoints state before context loss |

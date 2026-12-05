@@ -31,7 +31,7 @@ describe('Core Principle Registry', () => {
       .toEqual(CORE_PRINCIPLES.map(p => p.id).sort());
   });
 
-  it('foundational set is exactly the <core_principles> injection set', () => {
+  it('foundational helper returns exactly the registry foundational layer', () => {
     expect(getFoundationalPrinciples().map(p => p.id).sort())
       .toEqual(['T-01', 'T-02', 'T-03', 'T-04', 'T-06', 'T-08']);
   });

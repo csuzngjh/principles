@@ -38,7 +38,6 @@ const CORE_DIRS = [
 const EXPECTED_CORE_FILES = [
   'AGENTS.md',
   'BOOT.md',
-  'HEARTBEAT.md',
   'IDENTITY.md',
   'PRINCIPLES.md',
   'SOUL.md',
@@ -165,8 +164,9 @@ describe('core template anti-regression contract (Round 3)', () => {
 
   it('source workspace templates omit the retired profile and schema', () => {
     const profileDir = path.join(PACKAGE_ROOT, 'templates', 'workspace', '.principles');
-    for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
-      expect(fs.existsSync(path.join(profileDir, name)), `source ${name} must not ship`).toBe(false);
+    const shipped = fs.readdirSync(profileDir);
+    for (const name of ['PROFILE.json', 'PROFILE.schema.json', 'THINKING_OS.md']) {
+      expect(shipped, `source ${name} must not ship`).not.toContain(name);
     }
   });
 
@@ -198,7 +198,7 @@ describe('core template anti-regression contract (Round 3)', () => {
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     try {
       ensureWorkspaceTemplates({ logger } as OpenClawPluginApi, workspace);
-      expect(fs.readdirSync(path.join(workspace, '.principles')).sort()).toEqual(['PRINCIPLES.md', 'THINKING_OS.md']);
+      expect(fs.readdirSync(path.join(workspace, '.principles')).sort()).toEqual(['PRINCIPLES.md']);
       expect(fs.readdirSync(workspace)).toContain('AGENTS.md');
       for (const retired of ['.state/WORKBOARD.json', '.state/pain_dictionary.json', 'AUDIT.md', 'okr/RECOVERY_PROTOCOL.md', 'memory/okr/RECOVERY_PROTOCOL.md']) {
         expect(fs.existsSync(path.join(workspace, retired)), retired).toBe(false);
@@ -291,8 +291,9 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
 
   it('tarball omits the retired profile and schema', () => {
     const profileDir = path.join(extractedDir, 'package', 'templates', 'workspace', '.principles');
-    for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
-      expect(fs.existsSync(path.join(profileDir, name)), `tarball ${name} must not ship`).toBe(false);
+    const shipped = fs.readdirSync(profileDir);
+    for (const name of ['PROFILE.json', 'PROFILE.schema.json', 'THINKING_OS.md']) {
+      expect(shipped, `tarball ${name} must not ship`).not.toContain(name);
     }
   });
 
@@ -305,12 +306,12 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
     const templatesDir = path.join(extractedDir, 'package', 'templates');
     const workspaceDir = path.join(templatesDir, 'workspace');
     expect(fs.readdirSync(workspaceDir)).toEqual(['.principles']);
-    expect(fs.readdirSync(path.join(workspaceDir, '.principles')).sort()).toEqual(['PRINCIPLES.md', 'THINKING_OS.md']);
+    expect(fs.readdirSync(path.join(workspaceDir, '.principles')).sort()).toEqual(['PRINCIPLES.md']);
     expect(fs.readdirSync(templatesDir)).not.toContain('pain_dictionary.json');
     for (const lang of ['en', 'zh']) {
       const languageDir = path.join(templatesDir, 'langs', lang);
       expect(fs.readdirSync(languageDir)).not.toContain('pain_dictionary.json');
-      for (const group of ['core', 'pain', 'principles', 'skills']) {
+      for (const group of ['core', 'pain', 'skills']) {
         expect(fs.readdirSync(path.join(languageDir, group)).length, `${lang}/${group}`).toBeGreaterThan(0);
       }
     }

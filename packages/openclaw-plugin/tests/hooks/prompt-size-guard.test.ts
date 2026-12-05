@@ -136,7 +136,7 @@ describe('Size guard: fail-closed', () => {
     expect(totalSize).toBeLessThanOrEqual(11_000);
   });
 
-  it('strips project_context and thinking_os when inDiagMode and over limit', async () => {
+  it('keeps the total injection within budget when diagnostic content is large', async () => {
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
 
     // A long reason string in the task so prependContext itself is large

@@ -2,18 +2,18 @@
  * Core Principle Registry — T-01..T-10
  *
  * Canonical source of truth for the 10 built-in core principles.
- * The shipped THINKING_OS.md templates carry the same T-NN ids; the drift
- * test in openclaw-plugin validates template ↔ registry alignment
- * (id + name + layer + canonical statement anchor).
+ * Historical THINKING_OS.md templates carried the same T-NN ids, but those
+ * templates are retired: they are no longer shipped or injected into host
+ * prompts. This registry remains frozen runtime data for internal grounding
+ * and lifecycle initialization.
  *
  * ## Layer model (PRI-606/PRI-607)
  *
  * The registry is exactly 10 principles in two layers:
  * - 6 Foundational Axioms (`layer: 'foundational'`) — high-abstraction,
- *   tool-agnostic, generative decision rules. Injected via
- *   `<core_principles>`.
+ *   tool-agnostic, generative decision rules.
  * - 4 Operating Principles (`layer: 'operating'`) — how an agent puts the
- *   axioms into practice. Surfaced via THINKING_OS directives.
+ *   axioms into practice.
  *
  * ## Pre-release reset policy (Owner decision, PR #1421 round 3)
  *
@@ -36,7 +36,7 @@ import { Type } from '@sinclair/typebox';
 export type CorePrincipleLayer = 'foundational' | 'operating';
 
 export interface CorePrinciple {
-  /** Canonical id — also the directive id in THINKING_OS.md templates (e.g. 'T-01') */
+  /** Canonical id (e.g. 'T-01') */
   id: string;
   /** Semantic layer: foundational axiom vs operating principle. */
   layer: CorePrincipleLayer;
@@ -44,7 +44,7 @@ export interface CorePrinciple {
   name: string;
   /** Human-readable name (ZH) — bilingual counterpart */
   nameZh: string;
-  /** One-line axiom statement for prompt injection and routing (EN) */
+  /** One-line axiom statement for internal grounding and routing (EN) */
   statement: string;
   /** One-line axiom statement (ZH) */
   statementZh: string;
@@ -156,12 +156,12 @@ export const CORE_PRINCIPLE_IDS: readonly string[] = Object.freeze(
   CORE_PRINCIPLE_DATA.map(p => p.id)
 );
 
-/** Active foundational axioms — the `<core_principles>` injection set. */
+/** Foundational axioms in the frozen registry. */
 export function getFoundationalPrinciples(): readonly CorePrinciple[] {
   return CORE_PRINCIPLES.filter(p => p.layer === 'foundational');
 }
 
-/** Active operating principles — surfaced via THINKING_OS directives. */
+/** Operating principles in the frozen registry. */
 export function getOperatingPrinciples(): readonly CorePrinciple[] {
   return CORE_PRINCIPLES.filter(p => p.layer === 'operating');
 }

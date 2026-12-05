@@ -34,7 +34,7 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
     }
   });
 
-  it('no mandatory PLAN.md STATUS:READY in THINKING_OS templates', () => {
+  it('retired THINKING_OS templates are absent from shipped template trees', () => {
     const templateDirs = [
       path.join(ROOT, 'packages/openclaw-plugin/templates'),
       path.join(ROOT, 'packages/create-principles-disciple/templates'),
@@ -43,12 +43,7 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
 
     for (const dir of templateDirs) {
       if (!fs.existsSync(dir)) continue;
-      const thinkingFiles = findFiles(dir, 'THINKING_OS.md');
-      for (const file of thinkingFiles) {
-        const content = fs.readFileSync(file, 'utf8');
-        expect(content, `${file} should not require PLAN.md status: READY`).not.toContain('PLAN.md` (status: READY)');
-        expect(content, `${file} should not require PLAN.md（状态：READY）`).not.toContain('PLAN.md`（状态：READY）');
-      }
+      expect(findFiles(dir, 'THINKING_OS.md'), `${dir} must not ship THINKING_OS.md`).toEqual([]);
     }
   });
 

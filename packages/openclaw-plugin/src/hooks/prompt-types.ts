@@ -12,13 +12,6 @@
 
 import type { PluginLogger, OpenClawPluginApi } from '../openclaw-sdk.js';
 
-/** Cached file entry for TTL-based file reading. */
-export interface CachedFile {
-  content: string;
-  mtime: number;   // file modification time at read
-  loadedAt: number; // when we cached it
-}
-
 /** API surface exposed to the prompt hook by the plugin runtime. */
 export interface PromptHookApi {
   pluginConfig?: Record<string, unknown>;
@@ -46,12 +39,6 @@ export interface ExtractedUserMessage {
   isAgentToAgent: boolean;
 }
 
-/** Input for formatting core principles into prompt text. */
-export interface CorePrincipleEntry {
-  id: string;
-  text: string;
-}
-
 /** Parts assembled into appendSystemContext. Order = priority (low → high). */
 export interface AppendSystemContextParts {
   behavioralConstraints?: string;
@@ -65,11 +52,4 @@ export interface AppendSystemContextParts {
    * were retired with the legacy CURRENT_FOCUS injection chain.
    */
   intentBlock?: string;
-  thinkingOs?: string;
-  corePrinciples?: string;
-}
-
-/** Input for the heartbeat checklist wrapper. */
-export interface HeartbeatChecklistInput {
-  content: string;
 }

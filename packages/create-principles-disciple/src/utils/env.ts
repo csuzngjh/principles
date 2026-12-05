@@ -59,7 +59,11 @@ export function inspectWorkspaceDir(dir: string): WorkspaceInspection {
   if (!fs.existsSync(dir)) {
     return { exists: false, hasPrinciples: false, isFirstInstall: true, coreFiles: [] };
   }
-  const hasPrinciples = fs.existsSync(path.join(dir, '.principles', 'THINKING_OS.md'));
+  const principlesDir = path.join(dir, '.principles');
+  // PRINCIPLES.md is the current marker; THINKING_OS.md remains a read-only
+  // legacy probe so pre-retirement workspaces are still recognized.
+  const hasPrinciples = fs.existsSync(path.join(principlesDir, 'PRINCIPLES.md'))
+    || fs.existsSync(path.join(principlesDir, 'THINKING_OS.md'));
   const coreFiles = CORE_WORKSPACE_FILES.filter((file) => fs.existsSync(path.join(dir, file)));
   return {
     exists: true,

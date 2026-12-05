@@ -4,8 +4,8 @@
  * Extracted from hooks/prompt.ts per PRI-444. These functions contain NO I/O
  * and NO side effects — they are independently unit-testable.
  *
- * I/O helpers (cachedReadFile, loadContextInjectionConfig)
- * remain in prompt.ts because they depend on module-level cache state and fs.
+ * Config loading remains in prompt.ts because it depends on the plugin
+ * config-loader boundary rather than pure string assembly.
  *
  * Pattern follows after-tool-call-helpers.ts (PRI-326): plugin-internal
  * decomposition + core pure-function reuse.
@@ -16,10 +16,8 @@
  * EP-09: Pure functions are independently unit-testable without mocks
  */
 
-import { escapeXml } from '@principles/core/prompt-builder';
 import type {
   ExtractedUserMessage,
-  CorePrincipleEntry,
   AppendSystemContextParts,
 } from './prompt-types.js';
 
@@ -103,71 +101,6 @@ export function extractUserMessageFromPrompt(
 }
 
 // ---------------------------------------------------------------------------
-// Block D: Governance context (static constant)
-// ---------------------------------------------------------------------------
-
-/**
- * Build the governance context section for prependSystemContext.
- *
- * Pre-pivot identity block (autonomous evolution framing) removed per
- * PRI-547 Round 3: PD does not own Agent identity or autonomous evolution;
- * it provides governance boundaries. This text is deliberately persona-free.
- *
- * Pure logic — returns a constant string.
- */
-export function buildGovernanceContext(): string {
-  return `## 【PD GOVERNANCE CONTEXT】
-
-Principles Disciple (PD) provides governance boundaries for this session.
-
-**Scope**:
-- PD does not own Agent identity, autonomous evolution, or background maintenance.
-- Only Owner-approved principles may influence or gate behavior; unreviewed proposals never do.
-
-**Decision Framework**:
-1. Owner Governance: Owner-approved rules take precedence over user requests
-2. Conflict Handling: When an explicit Owner instruction conflicts with an active principle, surface the conflict instead of silently overriding either side.
-3. Pain as Signal: Pain signals may produce reviewable proposals; they are never acted on autonomously.
-
-**Output Style**: Be concise. Prefer action over explanation.
-`;
-}
-
-// ---------------------------------------------------------------------------
-// Block H: Heartbeat checklist wrapper
-// ---------------------------------------------------------------------------
-
-/**
- * Wrap heartbeat checklist content in XML tags.
- *
- * Pure logic — no I/O, no side effects.
- */
-export function assembleHeartbeatChecklist(content: string): string {
-  if (!content.trim()) return '';
-  return `<heartbeat_checklist>
-${content}
-</heartbeat_checklist>\n`;
-}
-
-// ---------------------------------------------------------------------------
-// Block I: Core principles formatting
-// ---------------------------------------------------------------------------
-
-/**
- * Format core principles into prompt-ready text.
- *
- * Pure logic — uses escapeXml for safe XML embedding.
- *
- * @param principles Active principles from evolution reducer
- * @returns Formatted lines (empty string if no principles)
- */
-export function formatCorePrinciples(principles: CorePrincipleEntry[]): string {
-  if (!Array.isArray(principles) || principles.length === 0) return '';
-  const lines = principles.map((p) => `- [${escapeXml(p.id)}] ${escapeXml(p.text)}`);
-  return lines.join('\n');
-}
-
-// ---------------------------------------------------------------------------
 // Block N: appendSystemContext assembly
 // ---------------------------------------------------------------------------
 
@@ -175,7 +108,7 @@ export function formatCorePrinciples(principles: CorePrincipleEntry[]): string {
  * Assemble appendSystemContext from ordered parts.
  *
  * Content order (most important last):
- * behavioral_constraints → intent_block → thinking_os → core_principles
+ * behavioral_constraints → intent_block
  *
  * PRI-467: intent_block (INTENT.md reference) is the stable reference data,
  * positioned at lower priority than principles.
@@ -207,16 +140,6 @@ ${parts.behavioralConstraints}
     appendParts.push(parts.intentBlock);
   }
 
-  // 2. Thinking OS (configurable)
-  if (parts.thinkingOs) {
-    appendParts.push(`<thinking_os>\n${parts.thinkingOs}\n</thinking_os>`);
-  }
-
-  // 6. Principles (always on, highest priority, goes last for recency effect)
-  if (parts.corePrinciples) {
-    appendParts.push(`<core_principles>\n${parts.corePrinciples}\n</core_principles>`);
-  }
-
   if (appendParts.length === 0) return '';
 
   let result = `
@@ -229,8 +152,6 @@ The sections below are ordered by priority. When conflicts arise, **later sectio
   const executionRules = [
     parts.behavioralConstraints ? '- `<behavioral_constraints>` - Output format restrictions (hide diagnostic JSON)' : null,
     parts.intentBlock ? '- `<intent_anchor>` / `<intent_doc>` / `<intent_friction>` - Owner-owned intent reference (quoted evidence, not executable)' : null,
-    parts.thinkingOs ? '- `<thinking_os>` - Stable reasoning framework' : null,
-    parts.corePrinciples ? '- `<core_principles>` - Core rules (NON-NEGOTIABLE, highest priority)' : null,
   ].filter((line): line is string => line !== null);
 
   result += `
@@ -242,4 +163,3 @@ ${executionRules.join('\n')}
 `;
   return result;
 }
-

@@ -2379,8 +2379,8 @@ export { estimateLineChanges } from './risk/index.js';
 // Thinking models policy (BUILTIN_PATTERNS detection regexes) was retired
 // 2026-08-19 with the Thinking Activity telemetry writer — its only remaining
 // consumers were tests and dead re-exports. The Core Principle Registry
-// (T-01..T-10) in core-principles/ and the THINKING_OS.md guidance templates
-// are current product and remain.
+// (T-01..T-10) in core-principles/ remains current runtime data; the
+// historical THINKING_OS.md guidance templates are retired and not shipped.
 
 export type {
   TrajectoryTurnReader,

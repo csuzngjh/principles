@@ -106,7 +106,7 @@ describe('assertInsideSandbox', () => {
   it('rejects a path whose deepest existing ancestor is an outside link', () => {
     const parent = outsideDir('pd-wb-nest-');
     const outside = outsideDir();
-    fs.symlinkSync(outside, path.join(parent, 'entry'), 'dir');
+    fs.symlinkSync(outside, path.join(parent, 'entry'), 'junction');
     const root = sandboxRoot();
     expect(() => assertInsideSandbox(path.join(root, 'ok'))).not.toThrow();
     expect(() => assertInsideSandbox(path.join(parent, 'entry', 'config.yaml'))).toThrow(/outside the test sandbox/);

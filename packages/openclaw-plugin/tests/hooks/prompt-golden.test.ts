@@ -206,7 +206,7 @@ describe('Golden fixture: prompt output', () => {
     return result ?? { prependSystemContext: '', prependContext: '', appendSystemContext: '' };
   }
 
-  it('1. Default empty state (heartbeat, no principles)', async () => {
+  it('1. Default empty state (heartbeat, no principles) renders no prompt injection', async () => {
     const result = await getPromptOutput({ trigger: 'heartbeat' });
     const output = formatResult(result as Record<string, string>);
 
@@ -214,47 +214,28 @@ describe('Golden fixture: prompt output', () => {
       writeFixture('prompt-default.txt', output);
     }
 
-    // Verify key structural elements even without fixture file
-    expect(result.prependSystemContext).toContain('## 【PD GOVERNANCE CONTEXT】');
-    expect(result.appendSystemContext ?? '').not.toContain('<project_context>');
-    // PRI-606: canonical T-01..T-10 axioms are ALWAYS injected from the registry,
-    // even in the empty state (evolution reducer has zero principles).
-    expect(result.appendSystemContext ?? '').toContain('<core_principles>');
-    expect(result.appendSystemContext ?? '').toContain('T-01');
+    expect(result.prependSystemContext ?? '').toBe('');
+    expect(result.prependContext ?? '').toBe('');
+    expect(result.appendSystemContext ?? '').toBe('');
+    expect(output).toBe('');
 
     if (!UPDATE_GOLDEN && fs.existsSync(fixturePath('prompt-default.txt'))) {
       expect(output).toBe(readFixture('prompt-default.txt'));
     }
   });
 
-  it('2. Legacy evolution principles are NOT injected (Runtime V2 is the single authority)', async () => {
-    const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
-    const mockWctx = {
-      workspaceDir: '/fake/workspace',
-      stateDir: '/fake/state',
-      resolve: (key: string) => `/fake/${key}`,
-      trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
-      config: { get: vi.fn() },
-      eventLog: {
-        recordPainSignal: vi.fn(),
-        recordRuntimeActivationsInjected: vi.fn(),
-      },
-    };
-    (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
-
+  it('2. Legacy evolution principles and static core axioms are NOT injected (Runtime V2 is the single authority)', async () => {
     const result = await getPromptOutput({ trigger: 'user' });
 
-    // The legacy evolution ledger no longer reaches the prompt: only the
-    // registry-backed core_principles block is rendered.
-    expect(result.prependSystemContext).toContain('## 【PD GOVERNANCE CONTEXT】');
-    expect(result.appendSystemContext).not.toContain('<evolution_principles>');
-    expect(result.appendSystemContext).not.toContain('Probation principles');
-    expect(result.appendSystemContext).not.toContain('[P-001]');
-    expect(result.appendSystemContext).not.toContain('[PB-001]');
-    expect(result.appendSystemContext).toContain('<core_principles>');
+    expect(result.prependSystemContext ?? '').toBe('');
+    expect(result.appendSystemContext ?? '').not.toContain('<evolution_principles>');
+    expect(result.appendSystemContext ?? '').not.toContain('Probation principles');
+    expect(result.appendSystemContext ?? '').not.toContain('[P-001]');
+    expect(result.appendSystemContext ?? '').not.toContain('[PB-001]');
+    expect(result.appendSystemContext ?? '').not.toContain('<core_principles>');
   });
 
-  it('3. Minimal heartbeat (no project context)', async () => {
+  it('3. Minimal heartbeat has no project context or legacy static sections', async () => {
     const result = await getPromptOutput({ trigger: 'heartbeat' });
     const output = formatResult(result as Record<string, string>);
 
@@ -262,8 +243,10 @@ describe('Golden fixture: prompt output', () => {
       writeFixture('prompt-minimal-heartbeat.txt', output);
     }
 
-    // Heartbeat is minimal mode — no project context
     expect(result.appendSystemContext ?? '').not.toContain('<project_context>');
+    expect(result.appendSystemContext ?? '').not.toContain('<thinking_os>');
+    expect(result.appendSystemContext ?? '').not.toContain('<core_principles>');
+    expect(result.prependSystemContext ?? '').not.toContain('PD GOVERNANCE CONTEXT');
 
     if (!UPDATE_GOLDEN && fs.existsSync(fixturePath('prompt-minimal-heartbeat.txt'))) {
       expect(output).toBe(readFixture('prompt-minimal-heartbeat.txt'));
@@ -272,167 +255,99 @@ describe('Golden fixture: prompt output', () => {
 
   it('rejects malformed contextInjection fields from .pd/config.yaml', async () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-profile-'));
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    const yaml = await import('js-yaml');
-    fs.writeFileSync(
-      path.join(workspaceDir, '.pd', 'config.yaml'),
-      yaml.dump({
-        contextInjection: {
-          thinkingOs: 'true',
-          projectFocus: 'full',
-        },
-      }),
-      'utf-8',
-    );
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+      const yaml = await import('js-yaml');
+      fs.writeFileSync(
+        path.join(workspaceDir, '.pd', 'config.yaml'),
+        yaml.dump({
+          contextInjection: {
+            thinkingOs: 'true',
+            projectFocus: 'full',
+          },
+        }),
+        'utf-8',
+      );
 
-    const { loadContextInjectionConfig, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
-    resetPromptStateForTest(workspaceDir);
-    const config = loadContextInjectionConfig(workspaceDir);
+      const { loadContextInjectionConfig, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
+      resetPromptStateForTest(workspaceDir);
+      const config = loadContextInjectionConfig(workspaceDir);
 
-    expect(config.thinkingOs).toBe(false);
-    expect(config.projectFocus).toBe('off');
+      expect(config.thinkingOs).toBe(false);
+      expect(config.projectFocus).toBe('off');
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 
-  it('4. projectFocus=full config: no project context injected (Principle Context retirement)', async () => {
+  it('4. deprecated thinkingOs/projectFocus config plus real files produce zero legacy injection', async () => {
     const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-golden-'));
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    const yaml = await import('js-yaml');
-    fs.writeFileSync(
-      path.join(workspaceDir, '.pd', 'config.yaml'),
-      yaml.dump({
-        version: 1,
-        features: {},
-        runtimeProfiles: { default: { type: 'openclaw' } },
-        internalAgents: { defaultRuntime: 'default', agents: {} },
-        contextInjection: { thinkingOs: true, projectFocus: 'full' },
-      }),
-      'utf-8',
-    );
-    fs.writeFileSync(
-      path.join(workspaceDir, 'THINKING_OS.md'),
-      'Think step by step before acting.',
-      'utf-8',
-    );
-    // A REAL Principle Context source file sits in the workspace. Under the
-    // retired contract it was read and injected here; now the prompt path must
-    // perform zero Focus reads — the content must not appear anywhere.
-    fs.mkdirSync(path.join(workspaceDir, 'memory', 'okr'), { recursive: true });
-    fs.writeFileSync(
-      path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md'),
-      '# Principle Context\n\n## Long-term Background\n- Fix authentication bug\n- Update API docs',
-      'utf-8',
-    );
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+      fs.mkdirSync(path.join(workspaceDir, '.principles'), { recursive: true });
+      const yaml = await import('js-yaml');
+      fs.writeFileSync(
+        path.join(workspaceDir, '.pd', 'config.yaml'),
+        yaml.dump({
+          version: 1,
+          features: {},
+          runtimeProfiles: { default: { type: 'openclaw' } },
+          internalAgents: { defaultRuntime: 'default', agents: {} },
+          contextInjection: { thinkingOs: true, projectFocus: 'full' },
+        }),
+        'utf-8',
+      );
+      fs.writeFileSync(path.join(workspaceDir, '.principles', 'THINKING_OS.md'), 'Think step by step before acting.', 'utf-8');
+      fs.mkdirSync(path.join(workspaceDir, 'memory', 'okr'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md'),
+        '# Principle Context\n\n## Long-term Background\n- Fix authentication bug\n- Update API docs',
+        'utf-8',
+      );
 
-    const mockWctx = {
-      workspaceDir,
-      stateDir: '/fake/state',
-      resolve: (key: string) => {
-        if (key === 'THINKING_OS') return path.join(workspaceDir, 'THINKING_OS.md');
-        if (key === 'CURRENT_FOCUS') return path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md');
-        return path.join(workspaceDir, key);
-      },
-      trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
-      config: { get: vi.fn().mockImplementation((key: string) => {
-        if (key === 'empathy_engine.enabled') return true;
-        return undefined;
-      }) },
-      eventLog: {
-        recordPainSignal: vi.fn(),
-        recordRuntimeActivationsInjected: vi.fn(),
-      },
-    };
-    (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
+      const mockWctx = {
+        workspaceDir,
+        stateDir: '/fake/state',
+        resolve: (key: string) => {
+          if (key === 'THINKING_OS') return path.join(workspaceDir, '.principles', 'THINKING_OS.md');
+          if (key === 'CURRENT_FOCUS') return path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md');
+          return path.join(workspaceDir, key);
+        },
+        trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
+        config: { get: vi.fn() },
+        eventLog: {
+          recordPainSignal: vi.fn(),
+          recordRuntimeActivationsInjected: vi.fn(),
+        },
+      };
+      (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
 
-    const result = await getPromptOutput(
-      { trigger: 'user' },
-      { workspaceDir, trigger: 'user' },
-    );
+      const result = await getPromptOutput(
+        { trigger: 'user' },
+        { workspaceDir, trigger: 'user' },
+      );
 
-    // The legacy projectFocus=full injection is retired: no section, no content.
-    expect(result.appendSystemContext).not.toContain('<project_context>');
-    expect(result.appendSystemContext).not.toContain('Fix authentication bug');
-    expect(result.appendSystemContext).not.toContain('<working_memory');
-    expect(result.appendSystemContext).toContain('<thinking_os>');
-    expect(result.appendSystemContext).toContain('Think step by step before acting.');
-    expect(result.appendSystemContext).toContain('<core_principles>');
-    // Legacy evolution principles from the reducer are no longer injected.
-    expect(result.appendSystemContext).not.toContain('[P-001]');
+      const combined = [result.prependSystemContext, result.prependContext, result.appendSystemContext].join('\n');
+      for (const forbidden of [
+        '<project_context>',
+        'Fix authentication bug',
+        '<working_memory',
+        '<thinking_os>',
+        'Think step by step before acting.',
+        '<core_principles>',
+        'PD GOVERNANCE CONTEXT',
+      ]) {
+        expect(combined, forbidden).not.toContain(forbidden);
+      }
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 
-  it('5. Section ordering: thinking_os → core_principles (empathy and focus sections retired)', async () => {
-    const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-order-'));
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    const yaml = await import('js-yaml');
-    fs.writeFileSync(
-      path.join(workspaceDir, '.pd', 'config.yaml'),
-      yaml.dump({
-        version: 1,
-        features: {},
-        runtimeProfiles: { default: { type: 'openclaw' } },
-        internalAgents: { defaultRuntime: 'default', agents: {} },
-        contextInjection: { thinkingOs: true, projectFocus: 'full' },
-      }),
-      'utf-8',
-    );
-    fs.writeFileSync(path.join(workspaceDir, 'THINKING_OS.md'), 'Think step by step before acting', 'utf-8');
-    // Real Principle Context file present but never injected.
-    fs.mkdirSync(path.join(workspaceDir, 'memory', 'okr'), { recursive: true });
-    fs.writeFileSync(
-      path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md'),
-      '# Principle Context\n\nCurrent priorities and focus areas',
-      'utf-8',
-    );
-
-    const mockWctx = {
-      workspaceDir,
-      stateDir: '/fake/state',
-      resolve: (key: string) => {
-        if (key === 'THINKING_OS') return path.join(workspaceDir, 'THINKING_OS.md');
-        if (key === 'CURRENT_FOCUS') return path.join(workspaceDir, 'memory', 'okr', 'CURRENT_FOCUS.md');
-        return path.join(workspaceDir, key);
-      },
-      trajectory: { recordSession: vi.fn(), recordUserTurn: vi.fn() },
-      config: { get: vi.fn().mockImplementation((key: string) => {
-        if (key === 'empathy_engine.enabled') return true;
-        return undefined;
-      }) },
-      eventLog: {
-        recordPainSignal: vi.fn(),
-        recordRuntimeActivationsInjected: vi.fn(),
-      },
-    };
-    (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
-
-    const result = await getPromptOutput(
-      { trigger: 'user', prompt: 'I am frustrated by this failure' },
-      { workspaceDir, trigger: 'user' },
-    );
-    const assembled = result.appendSystemContext ?? '';
-
-    // Verify present sections and retired sections
-    const bcPos = assembled.indexOf('<behavioral_constraints>');
-    const pcPos = assembled.indexOf('<project_context>');
-    const wmPos = assembled.indexOf('<working_memory');
-    const toPos = assembled.indexOf('<thinking_os>');
-    const cpPos = assembled.indexOf('<core_principles>\n');
-
-    expect(bcPos).toBe(-1);
-    expect(toPos).toBeGreaterThan(-1);
-    expect(cpPos).toBeGreaterThan(-1);
-    // Retired: no focus-derived sections may appear even with the file present.
-    expect(pcPos).toBe(-1);
-    expect(wmPos).toBe(-1);
-
-    // Keep the ordering of the two live sections.
-    expect(toPos).toBeLessThan(cpPos);
-  });
-
-  it('6. Idempotency: PD GOVERNANCE CONTEXT not duplicated on repeated calls', async () => {
+  it('5. Idempotency: repeated empty prompt builds do not accumulate static context', async () => {
     const { handleBeforePromptBuild, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
 
-    // Use the default mock (no principles) — just verify no accumulation
     resetPromptStateForTest('/fake/workspace');
 
     const result1 = await handleBeforePromptBuild(
@@ -445,13 +360,9 @@ describe('Golden fixture: prompt output', () => {
       makeCtx({ trigger: 'heartbeat' }),
     );
 
-    // PD GOVERNANCE CONTEXT should appear exactly once in each call
-    const identity1 = (result1?.prependSystemContext ?? '').match(/## 【PD GOVERNANCE CONTEXT】/g);
-    const identity2 = (result2?.prependSystemContext ?? '').match(/## 【PD GOVERNANCE CONTEXT】/g);
-    expect(identity1?.length ?? 0).toBe(1);
-    expect(identity2?.length ?? 0).toBe(1);
-
-    // prependSystemContext should be identical across calls (no accumulation)
+    expect(result1?.prependSystemContext ?? '').toBe('');
+    expect(result2?.prependSystemContext ?? '').toBe('');
     expect(result1?.prependSystemContext).toBe(result2?.prependSystemContext);
+    expect(result1?.appendSystemContext).toBe(result2?.appendSystemContext);
   });
 });

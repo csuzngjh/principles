@@ -279,7 +279,7 @@ Correction-Learning（signal-collector 关键词/LLM 分级 + correction-observe
 | adapter/{pi-ai-runtime-adapter,pi-ai-http-transport,pd-stream-simple} | unit | Diagnosis | pi-ai 适配能力/健康/流（vi.mock pi-ai） |
 | adapter/openclaw-cli-runtime-adapter*(3) | unit | Diagnosis | CLI 参数构造/systemprompt 折叠（mock cli-process-runner） |
 | adapter/{l2-agent-loop,artificer-l2,test-double-runtime-adapter} | unit | Diagnosis | L2 代理捕获/maxTurns/白名单 |
-| core-principles/{registry,core-axiom-block,strip-fabricated-ids} | static/unit | Cross-cutting/Candidate | 恰好 T-01..T-10 注册锁/`<core_principles>` 块/剥离伪造 pri-unknown |
+| core-principles/{registry,core-axiom-block,strip-fabricated-ids} | static/unit | Cross-cutting/Candidate | 恰好 T-01..T-10 注册锁/internal CORE AXIOMS grounding 块/剥离伪造 pri-unknown |
 | prompt-builder/{correction-cue,empathy-keyword-matching,principle-selection,prompt-builder-core,attitude-directive} | unit | Correction/Pain-Ingress | 修正线索中英检测/共情关键词/P0>P1>P2 注入+4000 字符预算/GFI 态度阈值（core 与 attitude-directive 互重复） |
 | principle-tree-ledger.{crud,roundtrip,lock,atomic-write,atomic-write-security,lifecycle} | integration/static | Cross-cutting | 账本 CRUD/防丢写/锁/原子写无残留×2（PRI-459 与 PRI-1179 重复族） |
 | ledger-schema-diff.test.ts | static-guard | Cross-cutting | 插件账本=纯 re-export；类型/编解码单源 |

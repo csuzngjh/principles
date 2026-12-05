@@ -41,7 +41,7 @@ describe('init - Directory Refactor', () => {
         vi.mocked(fs.readdirSync).mockImplementation((p) => {
             const normalizedPath = p.toString().replace(/\\/g, '/');
             if (normalizedPath.endsWith('/templates/workspace')) return ['.principles'] as any;
-            if (normalizedPath.endsWith('/templates/workspace/.principles')) return ['PRINCIPLES.md', 'THINKING_OS.md'] as any;
+            if (normalizedPath.endsWith('/templates/workspace/.principles')) return ['PRINCIPLES.md'] as any;
             if (normalizedPath.endsWith('/templates/langs/en/core')) return ['AGENTS.md', 'SOUL.md'] as any;
             return [] as any;
         });
