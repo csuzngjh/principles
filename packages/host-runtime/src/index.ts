@@ -634,3 +634,28 @@ export * from './adaptive-behavior-linkage.js';
 // admission. Business semantics stay in Core; this is the I/O adapter only.
 export * from './intent-doc-reader.js';
 export * from './auto-pain-authorization.js';
+
+// Host-neutral correction learning; adapters own timers and their confirmation queues.
+export { atomicWriteFileSync } from './atomic-write-file.js';
+export {
+  CorrectionCueLearner,
+  loadCorrectionKeywordStore,
+  saveCorrectionKeywordStore,
+  _resetCorrectionCueCache,
+  _resetCorrectionCueLearnerInstance,
+} from './correction-cue-learner.js';
+export { readSignalHealth, updateSignalHealth, type SignalHealthState, type SignalHealthWriteError } from './signal-health.js';
+export {
+  KeywordOptimizationService,
+  type CorrectionObserverLogger,
+  type KeywordOptimizationPorts,
+  type TrajectoryHistoryEntry,
+  type CorrectionObserverPayload,
+} from './keyword-optimization-service.js';
+export { resolveObserverConfig, type ObserverConfigResult, type ObserverReadiness } from './correction-observer-config.js';
+export {
+  resolveCorrectionObserver,
+  runCorrectionObserverOptimizationCycle,
+  type CorrectionObserverCycleInput,
+} from './correction-observer-cycle.js';
+export type { CorrectionTrajectoryReader } from './correction-trajectory-reader.js';

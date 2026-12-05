@@ -1,14 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CorrectionCueLearner, KeywordOptimizationService } from '@principles/host-runtime';
 import type { CorrectionObserverResult } from '@principles/core/runtime';
 
 // Shared mock objects so tests can mutate them after vi.mock runs
 const mockLearner = { add: vi.fn(() => []), updateWeight: vi.fn(() => true), remove: vi.fn(() => true), recordFalsePositive: vi.fn(() => true), recordTruePositive: vi.fn(() => true), find: vi.fn(() => undefined), getStore: vi.fn(() => ({ keywords: [] })) };
 const mockDb = { listUserTurnsForSession: vi.fn(() => []), listRecentSessions: vi.fn(() => []) };
-
-// Mock the CorrectionCueLearner dependency
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
-  CorrectionCueLearner: { get: vi.fn(() => mockLearner) },
-}));
 
 // Mock the trajectory dependency — return shared mock objects so tests can configure them
 vi.mock('../../src/core/trajectory.js', () => ({
@@ -21,25 +17,26 @@ vi.mock('../../src/core/system-logger.js', () => ({
   SystemLogger: { log: (...args: unknown[]) => mockSystemLog(...args) },
 }));
 
-import { KeywordOptimizationService } from '../../src/service/keyword-optimization-service.js';
+import { openClawKeywordOptimizationPorts } from '../../src/service/keyword-optimization-service.js';
+
+const dirs = ['/tmp/test-state', '/tmp/test-state'] as const;
+const ports = openClawKeywordOptimizationPorts(dirs[1]);
 
 describe('KeywordOptimizationService', () => {
   let service: KeywordOptimizationService;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(CorrectionCueLearner, 'get').mockReturnValue(mockLearner as unknown as CorrectionCueLearner);
     KeywordOptimizationService.reset();
     mockLearner.add.mockReturnValue([]);
     mockLearner.updateWeight.mockReturnValue(true);
     mockLearner.remove.mockReturnValue(true);
     mockLearner.recordFalsePositive.mockReturnValue(true);
     mockLearner.find.mockReturnValue(undefined);
-    service = KeywordOptimizationService.get('/tmp/test-state', '/tmp/test-state', {
-      info: vi.fn(),
-      debug: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-    } as any);
+    service = KeywordOptimizationService.get(...dirs, {
+      ...ports, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
   });
 
   describe('applyResult()', () => {
@@ -194,7 +191,7 @@ describe('KeywordOptimizationService', () => {
     function svcWithLogger() {
       const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
       return {
-        svc: new KeywordOptimizationService('/tmp/test-state', '/tmp/test-state', logger as any),
+        svc: new KeywordOptimizationService(...dirs, { ...ports, logger }),
         logger,
       };
     }
@@ -332,7 +329,7 @@ describe('KeywordOptimizationService', () => {
       mockLearner.find.mockReturnValue(undefined);
       const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } as any;
       // 直接构造：单例 get() 仍返回 beforeEach 建好的实例，其 logger 不是这里要断言的
-      const svc = new KeywordOptimizationService('/tmp/test-state', '/tmp/test-state', logger);
+      const svc = new KeywordOptimizationService(...dirs, { ...ports, logger });
       svc.applyResult({
         updated: true,
         updates: { '优化来优化去': { action: 'remove', reasoning: 'paraphrase' } },
@@ -377,7 +374,7 @@ describe('KeywordOptimizationService', () => {
     it('refuses to ADD a joined multi-term cue as if it were one term', () => {
       mockLearner.find.mockReturnValue(undefined);
       const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } as any;
-      const svc = new KeywordOptimizationService('/tmp/test-state', '/tmp/test-state', logger);
+      const svc = new KeywordOptimizationService(...dirs, { ...ports, logger });
       svc.applyResult({
         updated: true,
         updates: { '又错了, 改回去': { action: 'add', weight: 0.6, reasoning: 'r' } },
@@ -429,7 +426,7 @@ describe('KeywordOptimizationService', () => {
     it('reports a session it could not read instead of failing the whole history', async () => {
       const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
       KeywordOptimizationService.reset();
-      const svc = KeywordOptimizationService.get('/tmp/test-state', '/tmp/test-state', logger as any);
+      const svc = KeywordOptimizationService.get(...dirs, { ...ports, logger });
       mockDb.listUserTurnsForSession.mockImplementation(() => {
         throw new Error('database is locked');
       });

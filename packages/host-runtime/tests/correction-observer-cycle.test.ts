@@ -1,0 +1,215 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  CorrectionCueLearner,
+  KeywordOptimizationService,
+  readSignalHealth,
+  loadCorrectionKeywordStore,
+  saveCorrectionKeywordStore,
+  resolveObserverConfig,
+  runCorrectionObserverOptimizationCycle,
+  updateSignalHealth,
+  _resetCorrectionCueCache,
+  _resetCorrectionCueLearnerInstance,
+} from '../src/index.js';
+
+const roots: string[] = [];
+const activityAt = '2026-02-03T10:00:00.000Z';
+const noChanges: CorrectionObserverOutputV1 = { updated: false, summary: 'no changes' };
+
+function workspace({ withTrajectory = true } = {}) {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-shared-observer-'));
+  roots.push(workspaceDir);
+  const stateDir = path.join(workspaceDir, '.state');
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), `
+version: 1
+features:
+  prompt: { category: core, enabled: true }
+  code_tool_hook: { category: core, enabled: true }
+  defer_archive: { category: core, enabled: true }
+  correction_observer: { category: quiet, enabled: true }
+runtimeProfiles:
+  openclaw.default: { type: openclaw, source: default }
+  fake:
+    type: pi-ai
+    provider: anthropic
+    model: claude-3-5-sonnet
+    apiKeyEnv: PD_TEST_CORRECTION_CYCLE_KEY
+    baseUrl: http://127.0.0.1:9/v1
+internalAgents:
+  defaultRuntime: openclaw.default
+  agents:
+    diagnostician: { enabled: true }
+    dreamer: { enabled: true }
+    scribe: { enabled: true }
+    artificer: { enabled: true }
+    philosopher: { enabled: false }
+    evaluator: { enabled: false }
+    rolloutReviewer: { enabled: false }
+    correctionObserver: { enabled: true, runtimeProfile: fake }
+`);
+  vi.stubEnv('PD_TEST_CORRECTION_CYCLE_KEY', 'fixture-not-a-real-key');
+  const config = resolveObserverConfig(workspaceDir, 'correction_observer', 'correctionObserver');
+  expect(config.readiness, config.reason).toBe('not_ready');
+  if (withTrajectory) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    try {
+      applyTrajectorySchemaBase(db);
+      db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run('s1', activityAt, activityAt);
+      const insert = db.prepare(`
+        INSERT INTO user_turns(session_id, turn_index, raw_text, raw_excerpt, correction_detected, correction_cue, created_at)
+        VALUES ('s1', ?, 'full text must not be transmitted', ?, ?, ?, ?)
+      `);
+      insert.run(2, 'second', 1, 'llm: explanation, not a keyword', activityAt);
+      insert.run(1, 'first', 1, 'wrong, retry', activityAt);
+    } finally {
+      db.close();
+    }
+  }
+  return { workspaceDir, stateDir, dbPath };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  KeywordOptimizationService.reset();
+  _resetCorrectionCueCache();
+  _resetCorrectionCueLearnerInstance();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('shared correction observation cycle', () => {
+  it('uses canonical config/SQLite, dispatches bounded excerpts, and flushes a real learner mutation', async () => {
+    const ctx = workspace();
+    const sourceBefore = fs.readFileSync(ctx.dbPath);
+    const audit = vi.fn();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({
+      updated: true,
+      summary: 'one learned cue',
+      updates: {
+        ADD: { action: 'add', weight: 0.6, reasoning: 'wrong key slot' },
+        ' test cue ': { action: 'add', weight: 0.6, reasoning: 'fixture' },
+      },
+    });
+
+    await runCorrectionObserverOptimizationCycle({ ...ctx, audit });
+
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workspaceDir: ctx.workspaceDir,
+      parentSessionId: 'correction-observer-service',
+      recentMessages: ['first', 'second'],
+      trajectoryHistory: [
+        { sessionId: 's1', timestamp: activityAt, term: 'wrong', userMessage: 'first' },
+        { sessionId: 's1', timestamp: activityAt, term: 'retry', userMessage: 'first' },
+        { sessionId: 's1', timestamp: activityAt, term: '', userMessage: 'second' },
+      ],
+    }));
+    const file = path.join(ctx.stateDir, 'correction_keywords.json');
+    const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(store.keywords).toContainEqual(expect.objectContaining({ term: 'test cue', weight: 0.6, source: 'llm' }));
+    expect(store.keywords).not.toContainEqual(expect.objectContaining({ term: 'add' }));
+    expect(audit).toHaveBeenCalledExactlyOnceWith('ADD term="test cue" weight=0.6');
+    expect(readSignalHealth(ctx.stateDir)).toMatchObject({
+      observerLastSuccessAt: expect.any(String),
+      observerConsecutiveFailures: 0,
+    });
+    expect(fs.readFileSync(ctx.dbPath)).toEqual(sourceBefore);
+  });
+
+  it('skips dispatch and turn reads when up-to-date, but accepts newly confirmed evidence', async () => {
+    const ctx = workspace();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const reader = {
+      listRecentSessions: vi.fn(() => [{ sessionId: 's1', updatedAt: activityAt }]),
+      listUserTurnsForSession: vi.fn(() => []),
+    };
+    const openTrajectory = () => reader;
+    updateSignalHealth(ctx.stateDir, (state) => { state.observerLastSuccessAt = activityAt; });
+    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory });
+    expect(run).not.toHaveBeenCalled();
+    expect(reader.listUserTurnsForSession).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)?.observerLastSuccessAt).not.toBe(activityAt);
+
+    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory, confirmedCount: 1 });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not mutate the dictionary or health if the host stops during dispatch', async () => {
+    const ctx = workspace();
+    const dictionaryPath = path.join(ctx.stateDir, 'correction_keywords.json');
+    const learner = CorrectionCueLearner.get(ctx.stateDir);
+    learner.add({ term: 'existing', weight: 0.4, source: 'user' });
+    const before = fs.readFileSync(dictionaryPath);
+    let stale = false;
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockImplementation(async () => {
+      stale = true;
+      return {
+        updated: true,
+        summary: 'this must not persist',
+        updates: { 'test cue': { action: 'add', weight: 0.6, reasoning: 'fixture' } },
+      };
+    });
+    await runCorrectionObserverOptimizationCycle({ ...ctx, isStale: () => stale });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+    expect(fs.readFileSync(dictionaryPath)).toEqual(before);
+    expect(learner.find('test cue')).toBeUndefined();
+  });
+
+  it('does not initialize a missing trajectory; records one failed cycle without dispatch', async () => {
+    const ctx = workspace({ withTrajectory: false });
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const onCycleError = vi.fn();
+    await runCorrectionObserverOptimizationCycle({ ...ctx, onCycleError });
+    expect(run).not.toHaveBeenCalled();
+    expect(onCycleError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('database file does not exist'));
+    expect(readSignalHealth(ctx.stateDir)).toMatchObject({
+      observerLastSuccessAt: null,
+      observerConsecutiveFailures: 1,
+    });
+    expect(fs.existsSync(ctx.dbPath)).toBe(false);
+  });
+
+  it('converges a legacy over-cap store on disk without evicting Owner terms or leaking into another workspace', () => {
+    const a = workspace({ withTrajectory: false });
+    const b = workspace({ withTrajectory: false });
+    const owner = [
+      { term: 'seed cue', source: 'seed', weight: 0.1, addedAt: activityAt },
+      { term: 'owner cue', source: 'user', weight: 0.1, addedAt: activityAt },
+    ] as const;
+    const learned = Array.from({ length: MAX_CORRECTION_KEYWORDS + 7 }, (_, i) => ({
+      term: `learned-${i}`,
+      source: 'llm' as const,
+      weight: i < 5 ? 0.2 : 0.7,
+      addedAt: activityAt,
+    }));
+    saveCorrectionKeywordStore(a.stateDir, { keywords: [...owner, ...learned], version: 1, lastOptimizedAt: activityAt });
+    const bBefore = loadCorrectionKeywordStore(b.stateDir);
+    const learner = CorrectionCueLearner.get(a.stateDir);
+
+    expect(learner.add({ term: 'new cue', source: 'llm', weight: 0.6 })).toEqual(learned.slice(0, 5).map((entry) => entry.term));
+    const saved = loadCorrectionKeywordStore(a.stateDir);
+    expect(saved.keywords).toHaveLength(MAX_CORRECTION_KEYWORDS + 5);
+    expect(saved.keywords).toEqual(expect.arrayContaining([...owner]));
+    expect(saved.keywords).toContainEqual(expect.objectContaining({ term: 'new cue' }));
+    expect(loadCorrectionKeywordStore(b.stateDir)).toEqual(bBefore);
+    expect(CorrectionCueLearner.get(b.stateDir).find('new cue')).toBeUndefined();
+    expect(fs.readdirSync(a.stateDir)).toEqual(['correction_keywords.json']);
+  });
+
+  it('does not throw or write when the health callback also fails', () => {
+    const ctx = workspace({ withTrajectory: false });
+    const onError = vi.fn(() => { throw new Error('audit failed'); });
+    expect(() => updateSignalHealth(ctx.stateDir, () => { throw new Error('mutation failed'); }, onError)).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(ctx.workspaceDir, expect.objectContaining({ message: 'mutation failed' }));
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+});
