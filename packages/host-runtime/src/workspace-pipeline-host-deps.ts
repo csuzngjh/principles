@@ -59,6 +59,8 @@ export interface ResolveWorkspacePipelineHostDepsInput {
   readonly workspaceDir: string;
   /** The CURRENT entry's effective config — the intent reader's flag authority (SPEC §13.1). */
   readonly effectiveConfig: EffectivePdConfig;
+  /** Reuse the worker cycle's workspace-scoped, live consent port. */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
   /**
    * OpenClaw Gateway hook / command processes already hold
    * `WorkspaceContext.trajectory`; pass it here to replace the default
@@ -113,7 +115,7 @@ export function resolveWorkspacePipelineHostDeps(
   // trajectory reader and every gate consumer returned to the caller observe
   // the SAME latest-consent state (the double-instance defect this module
   // exists to remove).
-  const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(input.workspaceDir);
+  const sourceMaterialAuthorization = input.sourceMaterialAuthorization ?? createConsentLedgerSourceMaterialAuthorization(input.workspaceDir);
   const overrideHostKind = input.trajectoryTurnReaderOverrideHostKind;
   if (input.trajectoryTurnReaderOverride !== undefined && overrideHostKind === undefined) {
     throw new Error('trajectoryTurnReaderOverrideHostKind is required when trajectoryTurnReaderOverride is provided');

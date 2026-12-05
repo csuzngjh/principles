@@ -24,6 +24,22 @@ import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-lea
 
 const SIGNAL_HEALTH_FILE = 'signal-health.json';
 
+const CORRECTION_OBSERVER_HOSTS = ['openclaw', 'codex', 'workbuddy'] as const;
+export type CorrectionObserverHostKind = typeof CORRECTION_OBSERVER_HOSTS[number];
+type ObserverInputDigests = Partial<Record<CorrectionObserverHostKind, string>>;
+
+function parseObserverInputDigests(value: unknown): ObserverInputDigests | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const state = value as Record<string, unknown>;
+  const digests: ObserverInputDigests = {};
+  for (const hostKind of CORRECTION_OBSERVER_HOSTS) {
+    const digest = Object.hasOwn(state, hostKind) ? state[hostKind] : undefined;
+    if (typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)) digests[hostKind] = digest;
+  }
+  return Object.keys(digests).length > 0 ? digests : undefined;
+}
+
+
 export interface SignalHealthState {
   /** 当日计数：跨日首写归零 */
   stage1Strong: number;
@@ -53,7 +69,10 @@ export interface SignalHealthState {
   /** 最近一次刷新的队列深度（非计数） */
   pendingCount: number;
   lastStage2SuccessAt: string | null;
+  /** The shared cooldown clock, not an input watermark. */
   observerLastSuccessAt: string | null;
+  /** One digest per host of its last successfully processed, bounded input. No transcript text. */
+  observerInputDigests?: ObserverInputDigests;
   /** observer 周期连续失败次数（成功即归零） */
   observerConsecutiveFailures: number;
   /** 归零基准日（YYYY-MM-DD） */
@@ -130,6 +149,7 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
   if (Object.hasOwn(obj, 'stage2Invocations') && typeof obj.stage2Invocations !== 'number') return null;
   if (Object.hasOwn(obj, 'stage2BatchSkipped') && typeof obj.stage2BatchSkipped !== 'number') return null;
   if (Object.hasOwn(obj, 'stage2DiscoverySkipped') && typeof obj.stage2DiscoverySkipped !== 'number') return null;
+  const digests = parseObserverInputDigests(obj.observerInputDigests);
   return {
     stage1Strong,
     stage2Confirmed,
@@ -141,6 +161,7 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
     pendingCount,
     lastStage2SuccessAt: optionalStr('lastStage2SuccessAt'),
     observerLastSuccessAt: optionalStr('observerLastSuccessAt'),
+    ...(digests === undefined ? {} : { observerInputDigests: digests }),
     observerConsecutiveFailures,
     day,
     updatedAt,

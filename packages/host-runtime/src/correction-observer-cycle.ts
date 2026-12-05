@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import { resolveObserverConfig } from './correction-observer-config.js';
@@ -7,7 +8,7 @@ import {
     type CorrectionObserverLogger,
     type KeywordOptimizationPorts,
 } from './keyword-optimization-service.js';
-import { readSignalHealth, updateSignalHealth, type SignalHealthWriteError } from './signal-health.js';
+import { readSignalHealth, updateSignalHealth, type CorrectionObserverHostKind, type SignalHealthWriteError } from './signal-health.js';
 
 const CORRECTION_OBSERVER_MAX_RECENT_SESSIONS = 20;
 // PRI-823: aligned with buildTrajectoryHistory's 10-session window — the FP
@@ -73,57 +74,93 @@ export function resolveCorrectionObserver(workspaceDir: string, logger?: Correct
             workspace: workspaceDir,
         });
         return new CorrectionObserver({ runtimeAdapter: adapter }, { timeoutMs: observerConfig.timeoutMs ?? undefined });
-    } catch (err) {
-        logger?.warn?.(`[PD:CorrectionObserver] Failed to resolve CorrectionObserver: ${String(err)}`);
+    } catch {
+        logger?.warn?.('[PD:CorrectionObserver] Failed to resolve CorrectionObserver: configuration_error');
         return null;
     }
 }
 
-/** PRI-788 G4: 周期成功/失败计数（旁路；成功归零连续失败计数）。 */
-function recordObserverCycleOutcome(stateDir: string, ok: boolean, onError?: SignalHealthWriteError): void {
-    updateSignalHealth(stateDir, (s) => {
-        if (ok) {
-            s.observerLastSuccessAt = new Date().toISOString();
-            s.observerConsecutiveFailures = 0;
-        } else {
-            s.observerConsecutiveFailures += 1;
-        }
-    }, onError);
+/** Store the cooldown clock and host-specific consumed input atomically. */
+function recordObserverCycleSuccess(input: CorrectionObserverCycleInput, digest: string): void {
+    updateSignalHealth(input.stateDir, (state) => {
+        state.observerLastSuccessAt = (input.now?.() ?? new Date()).toISOString();
+        state.observerInputDigests = { ...state.observerInputDigests, [input.hostKind ?? 'openclaw']: digest };
+        state.observerConsecutiveFailures = 0;
+    }, input.onHealthWriteError);
 }
 
 export interface CorrectionObserverCycleInput extends KeywordOptimizationPorts {
     workspaceDir: string;
     stateDir: string;
+    /** Identity for the input snapshot; independent from the shared workspace cooldown. */
+    hostKind?: CorrectionObserverHostKind;
     /** New evidence from a host-owned confirmation queue bypasses the no-new-turn gate. */
     confirmedCount?: number;
     /** Stop/restart invalidates writes after the model await. */
     isStale?: () => boolean;
     onHealthWriteError?: SignalHealthWriteError;
+    minIntervalMs?: number;
+    now?: () => Date;
+    /** Optional bound on model dispatch. Omit to preserve OpenClaw's profile-only budget. */
+    timeoutMs?: number;
     onCycleError?: (message: string) => void;
     /** Same shared loader by default; adapters may supply their config-resolution facade. */
     resolveConfig?: typeof resolveObserverConfig;
 }
 
+class CorrectionObserverDispatchTimeout extends Error {}
+
+/** Real adapter timeout uses the same cap as this tail's independent deadline.
+ * A late resolution is observed by Promise.race but cannot commit any state. */
+async function withDispatchDeadline<T>(operation: () => Promise<T>, timeoutMs?: number): Promise<T> {
+    if (timeoutMs === undefined) return operation();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const deadline = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new CorrectionObserverDispatchTimeout()), timeoutMs);
+        });
+        return await Promise.race([operation(), deadline]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Run one optimization cycle. Hosts own scheduling and any confirmation queue. */
 export async function runCorrectionObserverOptimizationCycle(input: CorrectionObserverCycleInput): Promise<void> {
-    const { workspaceDir, stateDir, logger, confirmedCount = 0, isStale, onHealthWriteError } = input;
+    const { workspaceDir, stateDir, logger, confirmedCount = 0, isStale, minIntervalMs = 0 } = input;
     if (isStale?.()) return;
     const openTrajectory = input.openTrajectory ?? (() => openCorrectionTrajectory(workspaceDir));
+    let isSourceAuthorized: (() => boolean) | undefined;
+    // Stable, safe diagnostic categories; never stringify exception messages.
+    let phase = 'configuration_error';
     try {
-        const observer = resolveCorrectionObserver(workspaceDir, logger, input.resolveConfig);
+        if (minIntervalMs > 0 && confirmedCount === 0) {
+            const last = readSignalHealth(stateDir)?.observerLastSuccessAt;
+            const elapsed = last ? (input.now?.() ?? new Date()).getTime() - Date.parse(last) : NaN;
+            if (elapsed >= 0 && elapsed < minIntervalMs) return;
+        }
+        const timeoutMs = input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+            ? Math.max(1, Math.min(Math.trunc(input.timeoutMs), 2_147_483_647))
+            : undefined;
+        const resolveConfig = input.resolveConfig ?? resolveObserverConfig;
+        const observer = resolveCorrectionObserver(workspaceDir, logger, timeoutMs === undefined ? resolveConfig : (...args) => {
+            const config = resolveConfig(...args);
+            return { ...config, timeoutMs: Math.min(config.timeoutMs ?? timeoutMs, timeoutMs) };
+        });
         if (!observer) {
             // PRI-307: No noisy "no API key" cycling. Only log at debug level.
             logger?.debug?.(`[PD:CorrectionObserver] Observer not resolved. Skipping cycle.`);
-            // G4: 周期正常完成（observer 未配置不是失败）
-            recordObserverCycleOutcome(stateDir, true, onHealthWriteError);
             return;
         }
 
         logger?.info?.('[PD:CorrectionObserver] Observer resolved. Initiating periodic optimization...');
 
+        phase = 'trajectory_read_failed';
         let recentSessionIds: string[];
-        const recentMessages: string[] = [];
+        const recentTurns: { sessionId: string; observedAt: string; excerpt: string }[] = [];
         const db = openTrajectory();
+        const governanceSource = db.sourceKind === 'governance-observations';
+        isSourceAuthorized = db.isSourceAuthorized?.bind(db);
         try {
             const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
             recentSessionIds = recentSessions.map(s => s.sessionId);
@@ -133,50 +170,39 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
                 return;
             }
 
-            // 无新增回合就跳过：observer 只看最近的 user 回合，若最新会话的
-            // updated_at 不晚于上次成功的周期，本轮输入与上轮完全相同，重跑只会
-            // 重复消耗一次调用。`updated_at` 由 recordUserTurn / recordAssistantTurn
-            // 在同一把写锁内刷新，因此这是"有没有新内容"的可靠判据。
-            // 例外：本轮刚确认了队列里的候选信号 ⇒ payload 里的 TP/FP 计数变了，
-            // 必须投递一次让 observer 看到新证据。
-            const health = readSignalHealth(stateDir);
-            const newestActivity = recentSessions[0]?.updatedAt ?? null;
-            if (
-                confirmedCount === 0 &&
-                health?.observerLastSuccessAt &&
-                newestActivity &&
-                newestActivity <= health.observerLastSuccessAt
-            ) {
-                logger?.debug?.(
-                    `[PD:CorrectionObserver] No new turns since ${health.observerLastSuccessAt}. Skipping optimization cycle.`,
-                );
-                recordObserverCycleOutcome(stateDir, true, onHealthWriteError);
-                return;
-            }
-
             for (const sId of recentSessionIds.slice(0, CORRECTION_OBSERVER_MAX_PAYLOAD_SESSIONS)) {
                 try {
                     const turns = db.listUserTurnsForSession(sId);
                     for (const t of turns) {
                         if (t.rawExcerpt) {
-                            recentMessages.push(
-                                t.rawExcerpt.length > CORRECTION_OBSERVER_MAX_MESSAGE_CHARS
+                            recentTurns.push({
+                                sessionId: sId,
+                                observedAt: t.createdAt,
+                                excerpt: t.rawExcerpt.length > CORRECTION_OBSERVER_MAX_MESSAGE_CHARS
                                     ? `${t.rawExcerpt.slice(0, CORRECTION_OBSERVER_MAX_MESSAGE_CHARS)}…`
                                     : t.rawExcerpt,
-                            );
+                            });
                         }
                     }
                 } catch (turnErr) {
-                    logger?.warn?.(`[PD:CorrectionObserver] Failed to load user turns for session ${sId}: ${String(turnErr)}`);
+                    // A partial authorized window is not evidence of silence.
+                    // OpenClaw keeps its existing per-session tolerance.
+                    if (governanceSource) throw turnErr;
+                    logger?.warn?.('[PD:CorrectionObserver] Failed to load user turns: trajectory_read_failed');
                 }
             }
-            if (recentMessages.length > CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES) {
-                recentMessages.splice(0, recentMessages.length - CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES);
+            if (recentTurns.length > CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES) {
+                recentTurns.splice(0, recentTurns.length - CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES);
             }
         } finally {
             db.close?.();
         }
 
+        const recentMessages = recentTurns.map((turn) => turn.excerpt);
+        // A retention sweep can remove the rows between the session list and
+        // the per-session read. Do not send a governed store-only prompt.
+        if (isSourceAuthorized !== undefined && (!isSourceAuthorized() || recentMessages.length === 0)) return;
+        phase = 'keyword_store_failed';
         const learner = CorrectionCueLearner.get(stateDir);
         const {keywords} = learner.getStore();
         // PRI-812: hitCount 不再投影——recordHits 已删除（死写者），该字段在
@@ -191,8 +217,22 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             })),
         };
 
-        const optimizationService = KeywordOptimizationService.get(stateDir, workspaceDir, { logger, openTrajectory, audit: input.audit });
+        const ports = { logger, openTrajectory, audit: input.audit };
+        // A singleton captures its reader. Sharing a captured Codex reader
+        // with WorkBuddy in the same process would defeat exact-host consent.
+        const optimizationService = governanceSource
+            ? new KeywordOptimizationService(stateDir, workspaceDir, ports)
+            : KeywordOptimizationService.get(stateDir, workspaceDir, ports);
+        phase = 'trajectory_read_failed';
         const trajectoryHistory = await optimizationService.buildTrajectoryHistory(recentSessionIds);
+        // Use the actual bounded input, not a completion time. This includes
+        // rows arriving during dispatch and late/same-timestamp backfills on
+        // the next cycle, but never repeats a successful unchanged snapshot.
+        const digest = createHash('sha256').update(JSON.stringify([recentTurns, trajectoryHistory])).digest('hex');
+        if (confirmedCount === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
+            logger?.debug?.('[PD:CorrectionObserver] No new turns: input snapshot unchanged.');
+            return;
+        }
 
         const payload = {
             parentSessionId: 'correction-observer-service',
@@ -210,25 +250,37 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         });
 
         logger?.info?.(`[PD:CorrectionObserver] Dispatching with ${trajectoryHistory.length} trajectory events, ${recentMessages.length} recent messages.`);
-        const result = await scheduler.dispatch('correction-observer', payload);
-        logger?.info?.(`[PD:CorrectionObserver] Completed: updated=${result.updated}, summary="${result.summary}"`);
+        if (isSourceAuthorized?.() === false) return;
+        phase = 'model_dispatch_failed';
+        const result = await withDispatchDeadline(() => scheduler.dispatch('correction-observer', payload), timeoutMs);
+        if (isSourceAuthorized?.() === false) return;
+        // A model summary can quote Owner text. Only report the outcome flag.
+        logger?.info?.(`[PD:CorrectionObserver] Completed: updated=${result.updated}`);
 
         // dispatch 期间可能被 stop/重启 ⇒ 不再写 keyword store / 健康度。
-        if (isStale?.()) return;
+        if (isStale?.() || isSourceAuthorized?.() === false) return;
         // PRI-812: 无条件投递——FP-only 裁决（updated=false 但 fpTerms 非空）
         // 是 earned-high 降级闭环的唯一自动反证来源，applyResult 内部把
         // store mutations 与 FP 记录分开处理，空结果只记 info 不产生变更。
-        optimizationService.applyResult(result);
-        // PRI-788 G4: 整个周期成功（含 observer 未配置的 no-op 轮）
-        recordObserverCycleOutcome(stateDir, true, onHealthWriteError);
+        // A governed reader does not supply attested correction hits. A
+        // hallucinated FP verdict must not demote one of the shared terms.
+        // Preserve OpenClaw's existing FP-only feedback path.
+        const verdict = governanceSource && trajectoryHistory.length === 0
+            ? { ...result, fpTerms: [], fpAnalysisStatus: 'skipped' as const }
+            : result;
+        phase = 'keyword_store_failed';
+        optimizationService.applyResult(verdict);
+        recordObserverCycleSuccess(input, digest);
     } catch (err) {
-        const errMsg = `Correction observer cycle failed: ${String(err)}`;
+        if (isSourceAuthorized?.() === false) return;
+        const category = err instanceof CorrectionObserverDispatchTimeout ? 'model_timeout' : phase;
+        const errMsg = `Correction observer cycle failed: ${category}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         input.onCycleError?.(errMsg);
         // PRI-788 G4: 失败计数上浮到健康产物（doctor 呈现 degraded）。
         // 若本轮已因 stop/重启失效，则不再把失败记到新一代的计数上。
         if (!isStale?.()) {
-            recordObserverCycleOutcome(stateDir, false, onHealthWriteError);
+            updateSignalHealth(stateDir, (state) => { state.observerConsecutiveFailures += 1; }, input.onHealthWriteError);
         }
     }
 }

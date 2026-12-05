@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
@@ -124,22 +124,79 @@ describe('shared correction observation cycle', () => {
     expect(fs.readFileSync(ctx.dbPath)).toEqual(sourceBefore);
   });
 
-  it('skips dispatch and turn reads when up-to-date, but accepts newly confirmed evidence', async () => {
+  it('skips unchanged input without extending cooldown, but accepts newly confirmed evidence', async () => {
     const ctx = workspace();
     const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
-    const reader = {
-      listRecentSessions: vi.fn(() => [{ sessionId: 's1', updatedAt: activityAt }]),
-      listUserTurnsForSession: vi.fn(() => []),
-    };
-    const openTrajectory = () => reader;
-    updateSignalHealth(ctx.stateDir, (state) => { state.observerLastSuccessAt = activityAt; });
-    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory });
-    expect(run).not.toHaveBeenCalled();
-    expect(reader.listUserTurnsForSession).not.toHaveBeenCalled();
-    expect(readSignalHealth(ctx.stateDir)?.observerLastSuccessAt).not.toBe(activityAt);
-
-    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory, confirmedCount: 1 });
+    await runCorrectionObserverOptimizationCycle({ ...ctx, now: () => new Date(activityAt) });
+    const before = readSignalHealth(ctx.stateDir);
+    expect(before?.observerInputDigests?.openclaw).toMatch(/^[a-f0-9]{64}$/);
     expect(run).toHaveBeenCalledTimes(1);
+
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(readSignalHealth(ctx.stateDir)).toEqual(before);
+
+    await runCorrectionObserverOptimizationCycle({ ...ctx, confirmedCount: 1 });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares cooldown without consuming another host’s earlier turns; catches late input with an unchanged timestamp', async () => {
+    const ctx = workspace();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const minute = (value: number) => new Date(Date.UTC(2026, 1, 3, 10, value));
+    const workbuddyTurns = [{ rawExcerpt: 'WorkBuddy older input', createdAt: '2026-02-03T09:59:00.000Z', correctionDetected: false, correctionCue: null }];
+    const openWorkbuddy = vi.fn(() => ({
+      listRecentSessions: () => [{ sessionId: 's1', updatedAt: '2026-02-03T09:59:00.000Z' }],
+      listUserTurnsForSession: () => workbuddyTurns,
+      isSourceAuthorized: () => true,
+    }));
+    const cycle = (value: number) => runCorrectionObserverOptimizationCycle({
+      ...ctx, hostKind: 'workbuddy', openTrajectory: openWorkbuddy,
+      now: () => minute(value), minIntervalMs: 15 * 60_000,
+    });
+    await runCorrectionObserverOptimizationCycle({ ...ctx, hostKind: 'codex', now: () => minute(0) });
+    await cycle(14);
+    expect(openWorkbuddy).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+
+    await cycle(16);
+    expect(run).toHaveBeenNthCalledWith(2, expect.objectContaining({ recentMessages: ['WorkBuddy older input'] }));
+    const receipt = readSignalHealth(ctx.stateDir);
+    expect(receipt?.observerInputDigests).toEqual({
+      codex: expect.stringMatching(/^[a-f0-9]{64}$/),
+      workbuddy: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    const file = path.join(ctx.stateDir, 'signal-health.json');
+    expect(fs.readFileSync(file, 'utf8')).not.toContain('WorkBuddy older input');
+    await cycle(31);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(readSignalHealth(ctx.stateDir)).toEqual(receipt);
+
+    workbuddyTurns.push({ ...workbuddyTurns[0]!, rawExcerpt: 'Late input, same stored timestamp' });
+    await cycle(32);
+    expect(run).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      recentMessages: ['WorkBuddy older input', 'Late input, same stored timestamp'],
+    }));
+    expect(readSignalHealth(ctx.stateDir)?.observerInputDigests?.codex).toBe(receipt?.observerInputDigests?.codex);
+  });
+
+  it('logs only an error category even when a model exception quotes a private response', async () => {
+    const ctx = workspace();
+    // Exercise the real Core validator, stubbing only the provider adapter.
+    const fake = new TestDoubleRuntimeAdapter({
+      onFetchOutput: (runId) => ({ runId, payload: { updated: 'invalid', summary: 'NEVER_LOG_PRIVATE_TURN' } }),
+    });
+    vi.spyOn(PiAiRuntimeAdapter.prototype, 'startRun').mockImplementation((input) => fake.startRun(input));
+    vi.spyOn(PiAiRuntimeAdapter.prototype, 'pollRun').mockImplementation((runId) => fake.pollRun(runId));
+    const respond = vi.spyOn(PiAiRuntimeAdapter.prototype, 'fetchOutput').mockImplementation((runId) => fake.fetchOutput(runId));
+    const warn = vi.fn();
+    const onCycleError = vi.fn();
+    await runCorrectionObserverOptimizationCycle({ ...ctx, hostKind: 'codex', logger: { warn }, onCycleError });
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[PD:CorrectionObserver] Correction observer cycle failed: model_dispatch_failed');
+    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_dispatch_failed');
+    expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
+    expect(readSignalHealth(ctx.stateDir)?.observerInputDigests).toBeUndefined();
   });
 
   it('does not mutate the dictionary or health if the host stops during dispatch', async () => {
@@ -170,7 +227,7 @@ describe('shared correction observation cycle', () => {
     const onCycleError = vi.fn();
     await runCorrectionObserverOptimizationCycle({ ...ctx, onCycleError });
     expect(run).not.toHaveBeenCalled();
-    expect(onCycleError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('database file does not exist'));
+    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: trajectory_read_failed');
     expect(readSignalHealth(ctx.stateDir)).toMatchObject({
       observerLastSuccessAt: null,
       observerConsecutiveFailures: 1,
@@ -211,5 +268,60 @@ describe('shared correction observation cycle', () => {
     expect(() => updateSignalHealth(ctx.stateDir, () => { throw new Error('mutation failed'); }, onError)).not.toThrow();
     expect(onError).toHaveBeenCalledExactlyOnceWith(ctx.workspaceDir, expect.objectContaining({ message: 'mutation failed' }));
     expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+});
+
+describe('worker-only correction observer controls', () => {
+  it('checks cooldown before opening the trajectory and never refreshes the cooldown timestamp', async () => {
+    const ctx = workspace();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const openTrajectory = vi.fn(() => { throw new Error('cooldown must not open SQLite'); });
+    updateSignalHealth(ctx.stateDir, (s) => { s.observerLastSuccessAt = activityAt; });
+    const before = fs.readFileSync(path.join(ctx.stateDir, 'signal-health.json'));
+    await runCorrectionObserverOptimizationCycle({
+      ...ctx, openTrajectory, minIntervalMs: 15 * 60_000, now: () => new Date('2026-02-03T10:14:59.999Z'),
+    });
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(ctx.stateDir, 'signal-health.json'))).toEqual(before);
+  });
+
+  it('does not open the trajectory or spend a cooldown when the API key is not configured', async () => {
+    const ctx = workspace();
+    vi.stubEnv('PD_TEST_CORRECTION_CYCLE_KEY', '');
+    const openTrajectory = vi.fn(() => { throw new Error('unconfigured observer must not open SQLite'); });
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle({ ...ctx, openTrajectory, minIntervalMs: 10 });
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+
+  it('returns at the timeout and ignores the verdict even if the model subsequently resolves', async () => {
+    const ctx = workspace();
+    const learner = CorrectionCueLearner.get(ctx.stateDir);
+    let resolveModel: (result: CorrectionObserverOutputV1) => void = () => undefined;
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockImplementation(() => new Promise((resolve) => {
+      resolveModel = resolve;
+    }));
+    vi.useFakeTimers();
+    try {
+      const onCycleError = vi.fn();
+      const active = runCorrectionObserverOptimizationCycle({ ...ctx, timeoutMs: 7, onCycleError });
+      await vi.advanceTimersByTimeAsync(7);
+      await active;
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_timeout');
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
+      resolveModel({
+        updated: true, summary: 'late result',
+        updates: { 'late cue': { action: 'add', weight: 0.6, reasoning: 'too late' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(learner.find('late cue')).toBeUndefined();
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

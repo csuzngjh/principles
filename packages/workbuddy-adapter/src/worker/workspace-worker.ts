@@ -51,9 +51,13 @@ import {
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
+  runCorrectionObserverOptimizationCycle,
+  openGovernanceCorrectionTrajectory,
+  updateSignalHealth,
   runIdleTurnAuditCycle,
   createIdleTurnAuditorForWorkspace,
   createSignalClassifierForWorkspace,
+  createConsentLedgerSourceMaterialAuthorization,
   resolveWorkspacePipelineHostDeps,
   saveHostToolDeclaration,
   HOST_TOOL_DECLARATION_VERSION,
@@ -86,7 +90,7 @@ export interface WorkbuddyWorkerCycleStepReport {
   readonly downstream: InternalizationConsumerCycleOutcome | null;
   /** PRI-1296: bounded exact-target evidence reconcile, before candidate picking. */
   readonly targetEvidenceReconcile?: TargetEvidenceReconcileReport;
-  /** Phase B Stage-2 review step (always last, ≤2 candidates / ≤60s aggregate). */
+  /** Phase B Stage-2 review step (after downstream, ≤2 candidates / ≤60s aggregate). */
   readonly stage2?: Stage2CorrectionCycleReport;
   readonly idleAudit?: RunIdleTurnAuditCycleReport;
 }
@@ -115,6 +119,9 @@ export interface WorkbuddyWorkerCycleOptions {
   /** Stage-2 classifier injection (tests); undefined = resolve from config. */
   readonly stage2Classifier?: SignalLlmClassifier | null;
   readonly stage2AggregateBudgetMs?: number;
+  /** Test seams for the bounded, consent-gated correction optimization tail. */
+  readonly correctionObserverMinIntervalMs?: number;
+  readonly correctionObserverTimeoutMs?: number;
   /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
@@ -315,6 +322,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     lastCycleDriver: workbuddyWorkerCycleDriver(),
   });
 
+  const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   const consumerFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_auto_consumer', { info: (m) => logger.info(m), warn: (m) => logger.warn(m) });
 
   // The Diagnostician capability gate resolves from the same canonical
@@ -411,6 +419,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
         const hostDeps = resolveWorkspacePipelineHostDeps({
           workspaceDir,
           effectiveConfig: config.effective,
+          sourceMaterialAuthorization,
           telemetryPersistenceFailureHandler: (detail) => {
             try {
               emitEvent('WORKBUDDY_WORKER_CRITICAL_TELEMETRY_PERSIST_FAILED', detail);
@@ -532,7 +541,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     hostKinds: ['workbuddy'],
   });
 
-  // Step 7 (SPEC v0.3.1 §2) — Stage-2 correction review, ALWAYS last.
+  // Step 7 (SPEC v0.3.1 §2) — Stage-2 correction review, after downstream.
   const stage2Resolution = options.stage2Classifier === undefined
     ? createSignalClassifierForWorkspace(workspaceDir)
     : null;
@@ -590,6 +599,30 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     ...(degradedReason !== undefined ? { lastDegradedReason: degradedReason } : {}),
     ...invocationIdLivenessPatch(),
   });
+  // Optional optimization is outside the outcome/heartbeat calculation.
+  // An eligible one-shot worker awaits only its bounded tail, so a late model
+  // response cannot strand the main cycle or degrade liveness.
+  if (flags.correction_observer?.enabled === true) {
+    const stateDir = path.join(workspaceDir, '.state');
+    try {
+      await runCorrectionObserverOptimizationCycle({
+        workspaceDir,
+        stateDir,
+        hostKind: 'workbuddy',
+        logger,
+        openTrajectory: () => openGovernanceCorrectionTrajectory({
+          workspaceDir, hostKind: 'workbuddy', sourceMaterialAuthorization,
+        }),
+        minIntervalMs: options.correctionObserverMinIntervalMs ?? 15 * 60_000,
+        timeoutMs: options.correctionObserverTimeoutMs ?? 10_000,
+        ...(options.now === undefined ? {} : { now: () => options.now ?? new Date() }),
+      });
+    } catch {
+      // Shared cycle owns ordinary failures; also isolate an unexpected
+      // exception (including a failed optional diagnostic logger).
+      updateSignalHealth(stateDir, (health) => { health.observerConsecutiveFailures += 1; });
+    }
+  }
   return {
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
