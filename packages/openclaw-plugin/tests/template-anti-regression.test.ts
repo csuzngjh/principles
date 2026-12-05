@@ -179,11 +179,12 @@ describe('core template anti-regression contract (Round 3)', () => {
     try {
       ensureWorkspaceTemplates(api, workspace);
       expect(fs.existsSync(path.join(identityDir, 'PRINCIPLES.md'))).toBe(true);
-      expect(fs.existsSync(legacyPath)).toBe(false);
-      expect(fs.existsSync(path.join(identityDir, 'PROFILE.schema.json'))).toBe(false);
+      const identityFiles = fs.readdirSync(identityDir);
+      expect(identityFiles).not.toContain('PROFILE.json');
+      expect(identityFiles).not.toContain('PROFILE.schema.json');
 
       const legacyContent = '{"risk_paths":["owner-settings"]}';
-      fs.writeFileSync(legacyPath, legacyContent);
+      fs.writeFileSync(legacyPath, legacyContent, { flag: 'wx' });
       ensureWorkspaceTemplates(api, workspace);
       expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
       expect(logger.error).not.toHaveBeenCalled();
