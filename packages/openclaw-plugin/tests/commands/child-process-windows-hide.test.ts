@@ -4,9 +4,8 @@
  * Same rule and same scanner as the installer, CLI and Companion guards
  * (scripts/lib/child-process-window-scan.mjs — its own sensitivity is proven by
  * the installer's test file). The plugin runs inside the host process, which on
- * Windows has no console of its own: without `windowsHide: true` each tool
- * probe in `capabilities` opened a visible terminal window, whether the tool
- * was installed or not. The plugin needs no exception.
+ * Windows has no console of its own. RuleCode still launches child processes;
+ * the retired capability scanner no longer does. The plugin needs no exception.
  */
 import { describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
@@ -21,8 +20,8 @@ describe('the plugin hides every child console window', () => {
     expect(scanned.findings.map((finding) => `${finding.file}:${finding.line} ${finding.fn} — ${finding.verdict}: ${finding.detail}`)).toEqual([]);
   });
 
-  it('the scan reached live tool probes and the RuleCode runtime (the guard is not vacuous)', () => {
-    expect(scanned.files).toEqual(expect.arrayContaining(['commands/capabilities.ts', 'core/rule-implementation-runtime.ts']));
-    expect(scanned.callSites).toBeGreaterThanOrEqual(6);
+  it('the scan reached the live RuleCode runtime (the guard is not vacuous)', () => {
+    expect(scanned.files).toEqual(expect.arrayContaining(['core/rule-implementation-runtime.ts']));
+    expect(scanned.callSites).toBeGreaterThanOrEqual(1);
   });
 });
