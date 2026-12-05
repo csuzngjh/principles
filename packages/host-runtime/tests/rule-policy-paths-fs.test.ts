@@ -26,6 +26,10 @@ describe('realPathForPolicyTarget', () => {
     });
   });
 
+  it('does not canonicalize from a partial prefix when realpath fails for a reason other than a missing path', () => {
+    expect(realPathForPolicyTarget(path.join(dir, 'bad\0name', 'a.ts'))).toEqual({ ok: false, reason: 'target_path_unresolvable' });
+  });
+
   it('rejects relative paths with a reason', () => {
     expect(realPathForPolicyTarget('src/a.ts')).toEqual({ ok: false, reason: 'target_path_not_absolute' });
   });
