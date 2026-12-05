@@ -502,7 +502,8 @@ describe('evaluateRefinerRuleHostGate', () => {
       'official-pd_status', 'official-pd_status-workspace-long', 'official-pd_status-workspace-short',
       'official-rulecode_deactivate', 'official-rulecode_deactivate-alt-id',
       'official-rulecode_deactivate-workspace-long', 'official-rulecode_deactivate-workspace-short',
-    ]);
+      ...['mode_declare', 'mode_waive'].flatMap((id) => ['', '-json', '-workspace-long', '-workspace-short'].map((suffix) => `official-${id}${suffix}`)),
+    ].sort());
 
     // Ignores input.action.recoveryControl — the defect the revision targeted.
     const ignoringMarker = `function evaluate(input) {
@@ -514,10 +515,28 @@ describe('evaluateRefinerRuleHostGate', () => {
     expect(rejected.decision).not.toBe('accepted_shadow');
     expect(rejected.sandboxResult.failedCases.map((entry) => entry.caseId).join(' ')).toContain('official-pd_status');
 
+    // A rule written before the pd mode surfaces existed exempts only the two activation
+    // controls. A NEW approval or revision must reject it (the declare/waive commands would be
+    // blocked under not_approved); rules that are already active are not re-verified here.
+    const legacyMarker = `function evaluate(input) {
+      var action = input.action || {};
+      if (action.recoveryControl === 'pd_status' || action.recoveryControl === 'rulecode_deactivate') {
+        return { decision: 'allow', matched: false, reason: 'official recovery control' };
+      }
+      var gate = (input.context && input.context.facts && input.context.facts.designGate) || {};
+      if (gate.resolution === 'approved' || gate.resolution === 'not_required') return { decision: 'allow', matched: false, reason: 'approved' };
+      return { decision: 'block', matched: true, reason: 'no approval' };
+    }`;
+    const legacyResult = evaluateRefinerRuleHostGate({ code: legacyMarker, goldenTrace: makeTrace(cases) }, deps);
+    expect(legacyResult.decision).not.toBe('accepted_shadow');
+    expect(legacyResult.sandboxResult.failedCases.map((entry) => entry.caseId).join(' ')).toContain('official-mode_declare');
+    expect(legacyResult.sandboxResult.failedCases.map((entry) => entry.caseId).join(' ')).not.toContain('official-pd_status');
+    expect(legacyResult.sandboxResult.failedCases.map((entry) => entry.caseId).join(' ')).not.toContain('official-rulecode_deactivate');
     // Consumes the host-owned marker: official recovery stays reachable under not_approved.
     const consumingMarker = `function evaluate(input) {
       var action = input.action || {};
-      if (action.recoveryControl === 'pd_status' || action.recoveryControl === 'rulecode_deactivate') {
+      if (action.recoveryControl === 'pd_status' || action.recoveryControl === 'rulecode_deactivate'
+        || action.recoveryControl === 'mode_declare' || action.recoveryControl === 'mode_waive') {
         return { decision: 'allow', matched: false, reason: 'official recovery control' };
       }
       var gate = (input.context && input.context.facts && input.context.facts.designGate) || {};

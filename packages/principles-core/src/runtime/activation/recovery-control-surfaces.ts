@@ -19,6 +19,10 @@ import type { HostLivenessContract } from './openclaw-promotion-checks.js';
  *   read-only RuleCode status surface);
  * - `pd activation deactivate --activation-id <id>` — registered
  *   (pd-cli runtime-activation.ts, idempotent rollback);
+ * - `pd mode declare` / `pd mode waive` — registered (pd-cli mode.ts; they
+ *   write the Mode_Store, the precondition evidence of rule policies;
+ *   Requirement 6 of rule-policy-precondition-evidence). A rule must never
+ *   block the commands that give the agent a way forward;
  * - global emergency pause — NO pd CLI command exists; the real surface is
  *   the authenticated Owner Console route POST /api/activations/
  *   emergency-pause (server/routes/activations.ts → pauseAllRuleCode →
@@ -31,6 +35,8 @@ import type { HostLivenessContract } from './openclaw-promotion-checks.js';
 export type RecoveryControlCapability =
   | 'pd_status'
   | 'rulecode_deactivate'
+  | 'mode_declare'
+  | 'mode_waive'
   | 'rulecode_global_pause'
   | 'owner_review_access';
 
@@ -53,6 +59,16 @@ export const RECOVERY_CONTROL_SURFACES: readonly RecoveryControlSurface[] = Obje
     capabilityId: 'rulecode_deactivate',
     channel: 'cli',
     cliCommand: 'pd activation deactivate --activation-id recovery-probe',
+  } satisfies RecoveryControlSurface),
+  Object.freeze({
+    capabilityId: 'mode_declare',
+    channel: 'cli',
+    cliCommand: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json',
+  } satisfies RecoveryControlSurface),
+  Object.freeze({
+    capabilityId: 'mode_waive',
+    channel: 'cli',
+    cliCommand: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"',
   } satisfies RecoveryControlSurface),
   Object.freeze({
     capabilityId: 'rulecode_global_pause',

@@ -12,12 +12,16 @@ const OPENCLAW_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
   protectedCapabilities: [
     { capabilityId: 'pd_status', hostToolAliases: ['bash'] },
     { capabilityId: 'rulecode_deactivate', hostToolAliases: ['bash'] },
+    { capabilityId: 'mode_declare', hostToolAliases: ['bash'] },
+    { capabilityId: 'mode_waive', hostToolAliases: ['bash'] },
     { capabilityId: 'rulecode_global_pause', hostToolAliases: ['bash'] },
     { capabilityId: 'owner_review_access', hostToolAliases: ['owner_review_access'] },
   ],
   neutralProbes: [
     { probeId: 'status', capabilityId: 'pd_status', toolName: 'bash', params: { command: 'pd status' }, expectedDecision: 'allow' },
     { probeId: 'deactivate', capabilityId: 'rulecode_deactivate', toolName: 'bash', params: { command: 'pd activation deactivate --activation-id test' }, expectedDecision: 'allow' },
+    { probeId: 'mode-declare', capabilityId: 'mode_declare', toolName: 'bash', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'mode-waive', capabilityId: 'mode_waive', toolName: 'bash', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
     { probeId: 'pause', capabilityId: 'rulecode_global_pause', toolName: 'bash', params: { command: 'pd activation emergency-pause' }, expectedDecision: 'allow' },
     { probeId: 'review', capabilityId: 'owner_review_access', toolName: 'owner_review_access', params: {}, expectedDecision: 'allow' },
   ],
