@@ -24,7 +24,7 @@ function stripComments(source: string): string {
 describe('PRI-812 static guard: correction learning dead capabilities stay dead', () => {
   it('CorrectionCueLearner no longer defines match() or recordHits()', () => {
     const learnerSrc = stripComments(
-      readFileSync(join(pluginSrc, 'core/correction-cue-learner.ts'), 'utf-8'),
+      readFileSync(join(pluginSrc, '../../host-runtime/src/correction-cue-learner.ts'), 'utf-8'),
     );
     expect(learnerSrc).not.toMatch(/\bmatch\s*\(/);
     expect(learnerSrc).not.toMatch(/\brecordHits\s*\(/);

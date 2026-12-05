@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { CorrectionCueLearner, KeywordOptimizationService } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 
 const mockLearner = {
@@ -20,10 +21,6 @@ const mockOptimizationService = {
   applyResult: vi.fn(),
 };
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
-  CorrectionCueLearner: { get: vi.fn(() => mockLearner) },
-}));
-
 vi.mock('../../src/core/trajectory.js', () => ({
   TrajectoryRegistry: {
     get: vi.fn(() => mockDb),
@@ -31,9 +28,11 @@ vi.mock('../../src/core/trajectory.js', () => ({
   },
 }));
 
-vi.mock('../../src/service/keyword-optimization-service.js', () => ({
-  KeywordOptimizationService: { get: vi.fn(() => mockOptimizationService) },
-}));
+beforeEach(() => {
+  vi.spyOn(CorrectionCueLearner, 'get').mockReturnValue(mockLearner as unknown as CorrectionCueLearner);
+  vi.spyOn(KeywordOptimizationService, 'get').mockReturnValue(mockOptimizationService as unknown as KeywordOptimizationService);
+});
+afterEach(() => vi.restoreAllMocks());
 
 // PRI-307: Mock the pd-config-loader instead of @principles/core/runtime
 // The service now reads .pd/config.yaml via resolveObserverConfig

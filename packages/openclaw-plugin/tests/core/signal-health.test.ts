@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { SystemLogger } from '../../src/core/system-logger.js';
 import { readSignalHealth, updateSignalHealth } from '../../src/core/signal-health.js';
 
 const tempDirs: string[] = [];
@@ -77,14 +78,21 @@ describe('signal-health (PRI-788 G4)', () => {
     expect(readSignalHealth(stateDir)?.stage2Confirmed).toBe(7);
   });
 
-  it('write failures never throw (旁路观测不阻塞检测管线)', async () => {
-    const io = await import('../../src/utils/io.js');
-    const spy = vi.spyOn(io, 'atomicWriteFileSync').mockImplementation(() => {
-      throw new Error('disk full');
-    });
-    const stateDir = path.join(makeStateDir(), 'not-a-dir', 'deeper');
-    expect(() => updateSignalHealth(stateDir, (s) => { s.stage1Strong += 1; })).not.toThrow();
-    spy.mockRestore();
+  it('write failures never throw (旁路观测不阻塞检测管线)', () => {
+    const stateDir = makeStateDir();
+    // A directory at the target makes the real atomic rename fail.
+    const target = path.join(stateDir, 'signal-health.json');
+    fs.mkdirSync(target);
+    const log = vi.spyOn(SystemLogger, 'log').mockImplementation(() => {});
+    try {
+      expect(() => updateSignalHealth(stateDir, (s) => { s.stage1Strong += 1; })).not.toThrow();
+      expect(log).toHaveBeenCalledExactlyOnceWith(path.dirname(stateDir), 'SIGNAL_HEALTH_WRITE_FAIL', expect.any(String));
+      expect(fs.readdirSync(stateDir)).toEqual(['signal-health.json']);
+      expect(fs.statSync(target).isDirectory()).toBe(true);
+      expect(readSignalHealth(stateDir)).toBeNull();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('mock-leak stateDirs never write to the filesystem root', () => {

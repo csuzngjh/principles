@@ -1,18 +1,15 @@
 import type { OpenClawPluginServiceContext, PluginLogger } from '../openclaw-sdk.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
-import { TrajectoryRegistry } from '../core/trajectory.js';
-import { CorrectionCueLearner } from '../core/correction-cue-learner.js';
 import {
-    PiAiRuntimeAdapter,
-    CorrectionObserver,
-    AgentScheduler,
-} from '@principles/core/runtime';
-import { KeywordOptimizationService } from './keyword-optimization-service.js';
+    resolveCorrectionObserver as resolveSharedCorrectionObserver,
+    runCorrectionObserverOptimizationCycle,
+} from '@principles/host-runtime';
+import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { resolveObserverConfig } from '../core/pd-config-loader.js';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
-import { readSignalHealth, updateSignalHealth } from '../core/signal-health.js';
+import { reportSignalHealthWriteError, updateSignalHealth } from '../core/signal-health.js';
 import { describeExperimentWorkspaceViolation } from '../core/experiment-workspace-guard.js';
 
 export interface CorrectionObserverServiceShape {
@@ -50,21 +47,6 @@ const startedWorkspaces = new Set<string>();
 
 const CORRECTION_OBSERVER_INTERVAL_MS = 15 * 60 * 1000;
 const CORRECTION_OBSERVER_INITIAL_DELAY_MS = 10_000;
-const CORRECTION_OBSERVER_MAX_RECENT_SESSIONS = 20;
-// PRI-823: aligned with buildTrajectoryHistory's 10-session window — the FP
-// counter-evidence surface (recentMessages excerpts) must cover the same
-// sessions the correction-hit history (trajectoryHistory) reports on,
-// otherwise hits outside the text window are unjudgeable for the observer.
-const CORRECTION_OBSERVER_MAX_PAYLOAD_SESSIONS = 10;
-/**
- * payload 体积上限：recentMessages 是"反证素材"，不是全量审计。观测到的真实
- * 语料里 10 个会话可拼出 25KB（最坏 48KB）的 user 回合正文；这些文本全部塞进
- * prompt 只换来更强的上下文，代价是每次调用都变慢。封顶保留最近的 40 条，每条
- * 截断到 400 字符（足够判断是否同一主题）。
- */
-const CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES = 40;
-const CORRECTION_OBSERVER_MAX_MESSAGE_CHARS = 400;
-
 /** PRI-788 G2: 每周期批量确认的待确认信号条数上限。 */
 const SIGNAL_CONFIRM_BATCH_LIMIT = 20;
 /** PRI-788 G2: 单条候选确认失败次数上限，超过转 abandoned（不再重试）。 */
@@ -193,72 +175,11 @@ export async function batchConfirmPendingSignals(
     return resolved;
 }
 
-/**
- * PRI-307: Resolve CorrectionObserver from .pd/config.yaml.
- *
- * States:
- * - disabled: feature flag off → return null, no noisy logs
- * - needs_setup: enabled but missing API key or profile → return null with structured reason
- * - ready/not_ready: enabled and configured → return observer instance
- */
-export function resolveCorrectionObserver(wctx: WorkspaceContext, logger?: Pick<PluginLogger, 'info' | 'warn' | 'error' | 'debug'>): CorrectionObserver | null {
-    try {
-        const observerConfig = resolveObserverConfig(
-            wctx.workspaceDir,
-            'correction_observer',
-            'correctionObserver',
-            logger,
-        );
-
-        if (!observerConfig.enabled) {
-            if (observerConfig.readiness === 'config_malformed') {
-                logger?.warn?.(`[PD:CorrectionObserver] Config malformed: ${observerConfig.reason}. ${observerConfig.nextAction}`);
-            } else {
-                logger?.debug?.(`[PD:CorrectionObserver] ${observerConfig.reason}`);
-            }
-            return null;
-        }
-
-        if (observerConfig.readiness === 'needs_setup') {
-            logger?.info?.(`[PD:CorrectionObserver] ${observerConfig.reason}. ${observerConfig.nextAction}`);
-            return null;
-        }
-
-        // ADR-0029: pi-ai is the only internal-agent backend. The loader already
-        // reports needs_setup for a retired profile; fail closed here too so no
-        // future loader change can silently route an observer through anything else.
-        if (observerConfig.runtimeProfileType !== 'pi-ai') {
-            logger?.warn?.(`[PD:CorrectionObserver] Runtime profile type '${String(observerConfig.runtimeProfileType)}' is not supported (ADR-0029: pi-ai only). Skipping.`);
-            return null;
-        }
-
-        const adapter = new PiAiRuntimeAdapter({
-            provider: observerConfig.provider ?? 'anthropic',
-            model: observerConfig.model ?? 'anthropic/claude-3-5-sonnet',
-            apiKeyEnv: observerConfig.apiKeyEnv ?? 'ANTHROPIC_API_KEY',
-            timeoutMs: observerConfig.timeoutMs ?? undefined,
-            // PRI-788 G3: profile 的 maxTokens 透传（思考型本地模型小 token 预算会返回空）
-            maxTokens: observerConfig.maxTokens ?? undefined,
-            baseUrl: observerConfig.baseUrl ?? undefined,
-            workspace: wctx.workspaceDir,
-        });
-        return new CorrectionObserver({ runtimeAdapter: adapter }, { timeoutMs: observerConfig.timeoutMs ?? undefined });
-    } catch (err) {
-        logger?.warn?.(`[PD:CorrectionObserver] Failed to resolve CorrectionObserver: ${String(err)}`);
-        return null;
-    }
-}
-
-/** PRI-788 G4: 周期成功/失败计数（旁路；成功归零连续失败计数）。 */
-function recordObserverCycleOutcome(wctx: WorkspaceContext, ok: boolean): void {
-    updateSignalHealth(wctx.stateDir, (s) => {
-        if (ok) {
-            s.observerLastSuccessAt = new Date().toISOString();
-            s.observerConsecutiveFailures = 0;
-        } else {
-            s.observerConsecutiveFailures += 1;
-        }
-    });
+export function resolveCorrectionObserver(
+    wctx: WorkspaceContext,
+    logger?: Pick<PluginLogger, 'info' | 'warn' | 'error' | 'debug'>,
+) {
+    return resolveSharedCorrectionObserver(wctx.workspaceDir, logger, resolveObserverConfig);
 }
 
 export async function runCorrectionObserverCycle(
@@ -281,120 +202,23 @@ export async function runCorrectionObserverCycle(
             s.pendingCount = wctx.trajectory?.countPendingSignalConfirmations?.() ?? s.pendingCount;
         });
 
-        const observer = resolveCorrectionObserver(wctx, logger);
-        if (!observer) {
-            // PRI-307: No noisy "no API key" cycling. Only log at debug level.
-            logger?.debug?.(`[PD:CorrectionObserver] Observer not resolved. Skipping cycle.`);
-            // G4: 周期正常完成（observer 未配置不是失败）
-            recordObserverCycleOutcome(wctx, true);
-            return;
-        }
-
-        logger?.info?.('[PD:CorrectionObserver] Observer resolved. Initiating periodic optimization...');
-
-        const db = TrajectoryRegistry.get(wctx.workspaceDir, { bootstrapIfMissing: false });
-        const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
-        const recentSessionIds = recentSessions.map(s => s.sessionId);
-
-        if (recentSessionIds.length === 0) {
-            logger?.info?.('[PD:CorrectionObserver] No recent sessions found. Skipping correction optimization.');
-            return;
-        }
-
-        // 无新增回合就跳过：observer 只看最近的 user 回合，若最新会话的
-        // updated_at 不晚于上次成功的周期，本轮输入与上轮完全相同，重跑只会
-        // 重复消耗一次调用。`updated_at` 由 recordUserTurn / recordAssistantTurn
-        // 在同一把写锁内刷新，因此这是"有没有新内容"的可靠判据。
-        // 例外：本轮刚确认了队列里的候选信号 ⇒ payload 里的 TP/FP 计数变了，
-        // 必须投递一次让 observer 看到新证据。
-        const health = readSignalHealth(wctx.stateDir);
-        const newestActivity = recentSessions[0]?.updatedAt ?? null;
-        if (
-            confirmedCount === 0 &&
-            health?.observerLastSuccessAt &&
-            newestActivity &&
-            newestActivity <= health.observerLastSuccessAt
-        ) {
-            logger?.debug?.(
-                `[PD:CorrectionObserver] No new turns since ${health.observerLastSuccessAt}. Skipping optimization cycle.`,
-            );
-            recordObserverCycleOutcome(wctx, true);
-            return;
-        }
-
-        const recentMessages: string[] = [];
-        for (const sId of recentSessionIds.slice(0, CORRECTION_OBSERVER_MAX_PAYLOAD_SESSIONS)) {
-            try {
-                const turns = db.listUserTurnsForSession(sId);
-                for (const t of turns) {
-                    if (t.rawExcerpt) {
-                        recentMessages.push(
-                            t.rawExcerpt.length > CORRECTION_OBSERVER_MAX_MESSAGE_CHARS
-                                ? `${t.rawExcerpt.slice(0, CORRECTION_OBSERVER_MAX_MESSAGE_CHARS)}…`
-                                : t.rawExcerpt,
-                        );
-                    }
-                }
-            } catch (turnErr) {
-                logger?.warn?.(`[PD:CorrectionObserver] Failed to load user turns for session ${sId}: ${String(turnErr)}`);
-            }
-        }
-        if (recentMessages.length > CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES) {
-            recentMessages.splice(0, recentMessages.length - CORRECTION_OBSERVER_MAX_PAYLOAD_MESSAGES);
-        }
-
-        const learner = CorrectionCueLearner.get(wctx.stateDir);
-        const keywords = learner.getStore().keywords;
-        // PRI-812: hitCount 不再投影——recordHits 已删除（死写者），该字段在
-        // payload 里结构性恒 0，只会喂养 prompt 里失真的 REMOVE 判据。
-        const keywordStoreSummary = {
-            totalKeywords: keywords.length,
-            terms: keywords.map(k => ({
-                term: k.term,
-                weight: k.weight,
-                truePositiveCount: k.truePositiveCount ?? 0,
-                falsePositiveCount: k.falsePositiveCount ?? 0,
-            })),
-        };
-
-        const optimizationService = KeywordOptimizationService.get(wctx.stateDir, wctx.workspaceDir, logger);
-        const trajectoryHistory = await optimizationService.buildTrajectoryHistory(recentSessionIds);
-
-        const payload = {
-            parentSessionId: 'correction-observer-service',
+        await runCorrectionObserverOptimizationCycle({
             workspaceDir: wctx.workspaceDir,
-            keywordStoreSummary,
-            recentMessages,
-            trajectoryHistory,
-        };
-
-        const scheduler = new AgentScheduler();
-        scheduler.register({
-            agentId: 'correction-observer',
-            mode: 'realtime',
-            runner: observer,
+            stateDir: wctx.stateDir,
+            logger,
+            confirmedCount,
+            isStale,
+            ...openClawKeywordOptimizationPorts(wctx.workspaceDir),
+            resolveConfig: resolveObserverConfig,
+            onHealthWriteError: reportSignalHealthWriteError,
+            onCycleError: (message) => SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', message),
         });
-
-        logger?.info?.(`[PD:CorrectionObserver] Dispatching with ${trajectoryHistory.length} trajectory events, ${recentMessages.length} recent messages.`);
-        const result = await scheduler.dispatch('correction-observer', payload);
-        logger?.info?.(`[PD:CorrectionObserver] Completed: updated=${result.updated}, summary="${result.summary}"`);
-
-        // dispatch 期间可能被 stop/重启 ⇒ 不再写 keyword store / 健康度。
-        if (isStale?.()) return;
-        // PRI-812: 无条件投递——FP-only 裁决（updated=false 但 fpTerms 非空）
-        // 是 earned-high 降级闭环的唯一自动反证来源，applyResult 内部把
-        // store mutations 与 FP 记录分开处理，空结果只记 info 不产生变更。
-        optimizationService.applyResult(result);
-        // PRI-788 G4: 整个周期成功（含 observer 未配置的 no-op 轮）
-        recordObserverCycleOutcome(wctx, true);
     } catch (err) {
         const errMsg = `Correction observer cycle failed: ${String(err)}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', errMsg);
-        // PRI-788 G4: 失败计数上浮到健康产物（doctor 呈现 degraded）。
-        // 若本轮已因 stop/重启失效，则不再把失败记到新一代的计数上。
         if (!isStale?.()) {
-            recordObserverCycleOutcome(wctx, false);
+            updateSignalHealth(wctx.stateDir, (s) => { s.observerConsecutiveFailures += 1; });
         }
     }
 }

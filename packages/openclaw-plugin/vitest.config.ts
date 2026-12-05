@@ -36,6 +36,9 @@ export const integrationTests = [
 export default defineConfig({
   test: {
     environment: 'node',
+    // Keep workspace modules in Vitest's graph so existing filesystem and
+    // scheduler mocks also reach the code moved behind the shared package.
+    server: { deps: { inline: [/@principles\/host-runtime/] } },
     globalSetup: ['../../scripts/test/temp-lifecycle.mjs'],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     // Use forks pool to avoid threads pool issues

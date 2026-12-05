@@ -11,6 +11,10 @@
       "default": "./dist/index.js"
     },
     "./package.json": "./package.json",
+    "./atomic-write-file": {
+      "types": "./dist/atomic-write-file.d.ts",
+      "default": "./dist/atomic-write-file.js"
+    },
     "./behavior-example-pack-assembler": {
       "types": "./dist/behavior-example-pack-assembler.d.ts",
       "default": "./dist/behavior-example-pack-assembler.js"
