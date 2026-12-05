@@ -7,8 +7,7 @@ import type {
   PrincipleLifecycleEvidence,
   RuleLifecycleEvidence,
 } from '@principles/core/runtime';
-import type { ReplayReport } from '../../../src/core/replay-engine.js';
-import type { ArtifactLineageRecord } from '@principles/core/runtime';
+import type { ArtifactLineageRecord, ReplayReport } from '@principles/core/runtime';
 
 function createReplayReport(
   implementationId: string,

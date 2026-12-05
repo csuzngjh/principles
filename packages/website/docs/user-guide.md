@@ -112,23 +112,9 @@ Edit your workspace's `docs/PROFILE.json`:
 
 `risk_paths` feeds risk classification used by evidence triage and pain scoring. Blocking behavior itself comes only from the RuleHost rules you approved.
 
-## Slash Commands
+## OpenClaw and terminal entry points
 
-PD integrates with OpenClaw through slash commands. All commands start with `/pd-` (with short aliases like `/pdi`, `/pdb`, etc.) and never conflict with OpenClaw's built-in commands.
-
-Here's a quick overview of the most-used commands:
-
-| Command | Short | Purpose |
-|---------|-------|---------|
-| `/pd-init` | `/pdi` | Interview and draft the Principle Context sections |
-| Principle Context | — | Owner-maintained read-only background for principle selection — see [Principle Context](./principle-context.md) |
-| `/pd-help` | `/pdh` | Show command reference in-session |
-
-::: tip Full Reference
-For the complete list of commands with detailed parameters, examples, and common workflows, see the [Slash Commands Reference](./slash-commands).
-:::
-
-For health, run `pd health --json` from the workspace. For a correction in chat, use the `pd-pain-signal` skill and its session-bound `pd_submit_pain` MCP tool with explicit Owner authorization.
+The plugin no longer registers chat slash commands. In chat, use the `pd-pain-signal` skill and its session-bound `pd_submit_pain` MCP tool with explicit Owner authorization. From the workspace terminal, run `pd health --json` to check health or `pd console open` to review evidence. See [current entry points](./slash-commands) and [Principle Context](./principle-context.md).
 
 ### Principle Management (CLI)
 

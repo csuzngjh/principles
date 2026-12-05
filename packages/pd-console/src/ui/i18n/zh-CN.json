@@ -3147,11 +3147,9 @@
       },
       "step3": {
         "title": "PD 使用入口",
-        "description": "在 OpenClaw 对话中使用斜杠命令，在终端运行 CLI 命令。",
+        "description": "在聊天中使用技能，在工作区终端运行以下 CLI 命令。",
         "commandsIntro": "要在对话中记录纠正，请让智能体使用 pd-pain-signal。",
         "commandDescriptions": {
-          "pdInit": "在 OpenClaw 中访谈并起草 Principle Context 的三个部分，不写入文件",
-          "pdHelp": "在 OpenClaw 中查看可用命令与操作指南",
           "pdHealth": "在终端检查当前工作区的 PD 健康状态",
           "pdConsole": "在终端打开当前工作区的 PD 控制台"
         },

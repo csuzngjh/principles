@@ -4,14 +4,9 @@
 
 ---
 
-## 核心命令
+## 现行入口
 
-| 命令 | 用途 | 当前口径 |
-|---|---|---|
-| `/pd-help` | 显示帮助 | |
-
----
-
+OpenClaw 插件不再注册聊天斜杠命令。请参阅[现行入口](../../website/zh/docs/slash-commands.md)，使用 Skills、CLI 或 PD Console。
 
 ## EP 等级说明
 

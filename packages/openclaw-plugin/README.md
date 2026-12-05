@@ -102,27 +102,19 @@ Requires OpenClaw `>=2026.4.4` as a peer dependency.
 
 ## Quick start
 
-1. Run `/pd-init` to interview and draft your Principle Context sections.
+1. Review [Principle Context](../../packages/website/docs/principle-context.md) if you want to set long-term Owner guidance.
 2. Work with your agent as usual — correct it as usual.
 3. With explicit Owner authorization, use `pd-pain-signal` and its
    session-bound `pd_submit_pain` MCP tool to record a correction.
 4. Run `pd health --json` and `pd console open` from the workspace to inspect
    health and review evidence.
 
-## Commands
+## Entry points
 
-All commands support **short aliases** for easier input:
-
-| Short | Full Command | Description |
-|-------|--------------|-------------|
-| `/pdi` | `/pd-init` | Interview and draft the 3-section Principle Context (no file writes) |
-| `/pdb` | `/pd-bootstrap` | Scan environment tools and suggest upgrades |
-| `/pdr` | `/pd-research` | Research tool upgrade solutions |
-| `/pdh` | `/pd-help` | Show all commands and usage guide |
-
-Health, evidence review, and activation management use the CLI or PD Console;
-manual correction intake uses the session-bound MCP tool. The former
-OpenClaw slash commands for these operations are no longer registered.
+The plugin no longer registers OpenClaw chat slash commands. For health and
+evidence review, run `pd health --json` and `pd console open` from the workspace.
+For other terminal commands, use `pd --help`. In chat, use the `pd-pain-signal`
+skill and the session-bound `pd_submit_pain` MCP tool with explicit Owner authorization.
 
 ### Configuration
 
@@ -190,9 +182,7 @@ trajectory collector) instead of failing.
 The plugin reads and writes PD workspace state (memory files, `.state/`,
 `.principles/`, SQLite databases) and observes tool-call activity through
 OpenClaw hooks — these capabilities are its stated behavior-governance
-function. The `/pd-bootstrap` command runs `<tool> --version` probes (rg,
-fd, shellcheck, …) to scan your local development environment; it only runs
-when you invoke it.
+function.
 
 ### Network access
 

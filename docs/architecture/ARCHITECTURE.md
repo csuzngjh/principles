@@ -175,7 +175,6 @@ packages/openclaw-plugin/src/
 │   ├── promotion-gate.ts        # Checkpoint deployment control
 │   ├── trajectory.ts            # Behavior trajectory storage
 │   ├── shadow-observation-registry.ts
-│   ├── focus-history.ts         # File edit history
 │   ├── model-deployment-registry.ts
 │   └── model-training-registry.ts
 ├── hooks/             # OpenClaw lifecycle hooks

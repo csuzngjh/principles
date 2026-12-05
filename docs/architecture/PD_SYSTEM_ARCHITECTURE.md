@@ -272,18 +272,15 @@ packages/openclaw-plugin/src/
 │   ├── workspace-context.ts
 │   ├── path-resolver.ts
 │   ├── paths.ts
-│   ├── focus-history.ts
 │   ├── empathy-keyword-matcher.ts
 │   ├── correction-cue-learner.ts
 │   ├── evolution-engine.ts          ← EP 系统
 │   ├── evolution-reducer.ts
 │   ├── evolution-types.ts
 │   ├── principle-tree-ledger.ts     ← 旧版本，应删除（已迁移到 core）
-│   ├── code-implementation-storage.ts
 │   ├── rule-host.ts                 ← 适配器化（PRI-45）
 │   ├── rule-implementation-runtime.ts
 │   ├── nocturnal-*.ts               ← 计划删除
-│   ├── replay-engine.ts
 │   ├── pd-task-*.ts                 ← 后台任务（已部分弃用）
 │   ├── init.ts
 │   ├── migration.ts

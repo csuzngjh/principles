@@ -392,18 +392,9 @@ PD 系统有 5 类组件：
 | `nocturnal-executability` | plugin | `core/nocturnal-executability.ts` | 部分迁入 core |
 | `nocturnal-trajectory-extractor` | plugin | `core/nocturnal-trajectory-extractor.ts` | 部分迁入 core 的 ContextAssembler |
 
-### 4.4 Plugin Commands（现行 OpenClaw 聊天入口）
+### 4.4 OpenClaw 用户入口
 
-注册以 `packages/openclaw-plugin/src/index.ts` 为准。
-
-| 命令 | 短别名 | 实现 |
-| --- | --- | --- |
-| `/pd-init` | `/pdi` | `commands/strategy.ts`（仅起草，不写文件） |
-| `/pd-bootstrap` | `/pdb` | `commands/capabilities.ts`（环境工具扫描，不是历史规则冷启动） |
-| `/pd-research` | `/pdr` | `commands/capabilities.ts` |
-| `/pd-help` | `/pdh` | `src/index.ts` |
-
-健康检查、证据审查和手动 Pain 不再依赖历史聊天命令；现行入口见[用户操作手册](../runbooks/USER_GUIDE_ZH.md)。
+插件不再注册聊天斜杠命令。健康检查与证据审查使用 CLI 或 PD Console，手动 Pain 使用现行 Skill 和会话绑定的 MCP 工具。见[用户操作手册](../runbooks/USER_GUIDE_ZH.md)。
 
 ---
 
