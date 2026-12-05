@@ -1,5 +1,15 @@
 # Changelog
 
+## 10.0.1
+
+### Patch Changes
+
+- ae8729b: Use the existing correction observer in Codex and WorkBuddy workers for retained user turns after workspace consent, with bounded optimization and a workspace cooldown. No new feature flag, process or storage migration.
+  
+  Correction optimization defaults on for all three hosts, but only with explicit conversation consent and a configured model. Existing explicit opt-outs, including values saved by older installers, are not rewritten.
+  
+  Correction-observer failures log only safe error categories. Hosts share a cooldown without treating another host’s completion as their own processed input.
+
 ## 10.0.0
 
 ### Major Changes

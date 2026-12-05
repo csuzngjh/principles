@@ -1,5 +1,21 @@
 # @principles/host-runtime
 
+## 5.1.0
+
+### Minor Changes
+
+- ae8729b: Use the existing correction observer in Codex and WorkBuddy workers for retained user turns after workspace consent, with bounded optimization and a workspace cooldown. No new feature flag, process or storage migration.
+  
+  Correction optimization defaults on for all three hosts, but only with explicit conversation consent and a configured model. Existing explicit opt-outs, including values saved by older installers, are not rewritten.
+  
+  Correction-observer failures log only safe error categories. Hosts share a cooldown without treating another host’s completion as their own processed input.
+
+### Patch Changes
+
+- ed9a1d6: Share correction keyword learning, health tracking, and the observer optimization cycle while preserving OpenClaw's existing schedule, configuration, and workspace data.
+- Updated dependencies [ae8729b]
+  - @principles/core@10.0.1
+
 ## 5.0.0
 
 ### Major Changes
