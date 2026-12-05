@@ -191,7 +191,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     evaluator: 'evaluator',
     rollout_reviewer: 'rolloutReviewer',
   },
-  resolveRuntimeConfig: vi.fn().mockReturnValue({ runtimeKind: 'pi-ai', timeoutMs: 300_000, agentId: 'main', provider: 'test-provider', model: 'test-model', apiKeyEnv: 'TEST_API_KEY' }),
   validateRuntimeConfig: vi.fn(),
   isRuntimeConfigError: vi.fn().mockImplementation((result: unknown) => result != null && typeof result === 'object' && Object.hasOwn(result, 'reason') && !Object.hasOwn(result, 'runtimeKind')),
   // Minimal faithful re-implementation: the real resolver's behavior on the

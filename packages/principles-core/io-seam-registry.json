@@ -15,10 +15,9 @@
     },
     {
       "name": "sdk-store",
-      "description": "Standalone SDK store primitives exposed as package subpaths (trajectory-store, workflow-funnel-loader). Each reads SQLite or YAML directly so SDK consumers do not need the full openclaw-plugin runtime.",
+      "description": "Standalone trajectory store exposed as a package subpath (trajectory-store). It reads SQLite directly so SDK consumers do not need the full openclaw-plugin runtime.",
       "files": [
-        "trajectory-store.ts",
-        "workflow-funnel-loader.ts"
+        "trajectory-store.ts"
       ]
     },
     {

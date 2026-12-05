@@ -52,14 +52,6 @@ vi.mock('@principles/core/runtime', () => ({
       supportsStreaming: false,
     },
   }),
-  resolveRuntimeConfig: vi.fn().mockReturnValue({
-    runtimeKind: 'pi-ai',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_KEY',
-    timeoutMs: 300000,
-    agentId: 'main',
-  }),
   isRuntimeConfigError: vi.fn().mockReturnValue(false),
   // PRI-1213: the probe preflight resolves the key through the shared resolver.
   // Mirror its env-first contract so the existing success/missing cases still

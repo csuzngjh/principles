@@ -197,15 +197,6 @@ export type { RecoverySweep, RecoveryResult } from './runtime/index.js';
 // Event emitter
 export { StoreEventEmitter, storeEmitter } from './runtime/index.js';
 
-// Workflow funnel loader
-export { WorkflowFunnelLoader } from './workflow-funnel-loader.js';
-export type {
-  WorkflowStage,
-  WorkflowFunnel,
-  FunnelPolicy,
-  WorkflowFunnelConfig,
-} from './workflow-funnel-loader.js';
-
 // PD Config — context injection types re-exported for openclaw-plugin consumers
 export type { ContextInjectionConfig, ProjectFocusMode } from './runtime/config/index.js';
 export { DEFAULT_CONTEXT_INJECTION } from './runtime/config/index.js';

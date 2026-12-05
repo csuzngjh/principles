@@ -193,7 +193,7 @@ type OutputPathLabel = 'tool_call' | 'json_object_mode' | 'free_form_with_repair
 /**
  * Configuration for PiAiRuntimeAdapter.
  *
- * provider, model, apiKeyEnv — required, consumed from workflows.yaml policy.
+ * provider, model, apiKeyEnv — required, resolved from .pd/config.yaml runtimeProfiles.
  * maxRetries, timeoutMs — optional overrides with sensible defaults.
  */
 export interface PiAiRuntimeAdapterConfig {
@@ -291,7 +291,7 @@ export function resolveModel(provider: string, modelId: string, baseUrl?: string
     throw new PDRuntimeError(
       'runtime_unavailable',
       `Provider '${provider}' is not a built-in pi-ai provider and requires a custom baseUrl. ` +
-      `Pass --baseUrl <url> or add 'baseUrl' to your workflows.yaml policy.`,
+      `Pass --baseUrl <url> or add 'baseUrl' to your runtime profile in .pd/config.yaml.`,
     );
   }
 
@@ -832,7 +832,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
    * One-shot run: call LLM via pi-ai complete(), parse and validate output.
    * Blocks until LLM responds (or times out). Run is terminal on return.
    *
-   * Timeout priority: input.timeoutMs (from runner) > this.config.timeoutMs (from workflows.yaml) > 300_000 (default)
+   * Timeout priority: input.timeoutMs (from runner) > this.config.timeoutMs (from .pd/config.yaml) > 300_000 (default)
    * The resolved effectiveTimeoutMs is passed through to completeWithRetry and pi-ai complete()
    * so that the provider request timeout always matches the runner's intent.
    */
@@ -868,7 +868,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
     const repairRequestReserve: RunRequestBudget = { requestsLeft: REPAIR_REQUEST_RESERVE };
 
     // AbortSignal.timeout for clean timeout control
-    // Priority: input.timeoutMs (runner) > config.timeoutMs (workflows.yaml) > 300_000 (default)
+    // Priority: input.timeoutMs (runner) > config.timeoutMs (.pd/config.yaml) > 300_000 (default)
     const effectiveTimeoutMs = input.timeoutMs ?? this.config.timeoutMs ?? 300_000;
     const timeoutSource: 'runner_input' | 'adapter_config' | 'default' =
       input.timeoutMs !== undefined ? 'runner_input'

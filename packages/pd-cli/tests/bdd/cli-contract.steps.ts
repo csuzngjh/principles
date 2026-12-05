@@ -68,20 +68,12 @@ const { MockPrincipleTreeLedgerAdapter } = vi.hoisted(() => {
   return { MockPrincipleTreeLedgerAdapter };
 });
 
-const { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
+const { mockRun, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
   const mockRun = vi.fn().mockResolvedValue({
     status: 'succeeded',
     taskId: 'diagnosis_test-pain-1',
     runId: 'run-retry-1',
     contextHash: 'abc123',
-  });
-  const mockResolveRuntimeConfig = vi.fn().mockReturnValue({
-    runtimeKind: 'pi-ai',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_KEY',
-    timeoutMs: 300000,
-    agentId: 'main',
   });
   const mockResolveRuntimeFromPdConfig = vi.fn().mockReturnValue({
     result: {
@@ -96,7 +88,7 @@ const { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig } = vi
     configSource: '.pd/config.yaml',
     configLoadResult: { ok: true, effective: {}, defaults: {}, legacyFilesDetected: [] },
   });
-  return { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig };
+  return { mockRun, mockResolveRuntimeFromPdConfig };
 });
 
 vi.mock('../../src/resolve-workspace.js', () => ({
@@ -142,7 +134,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       }
     },
     CandidateIntakeService: MockCandidateIntakeService,
-    resolveRuntimeConfig: mockResolveRuntimeConfig,
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     isFeatureEnabled: vi.fn().mockReturnValue(true),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
@@ -188,14 +179,6 @@ const RETRY_WAIT_TASK = {
 function resetMocksForScenario(painId: string): void {
   vi.clearAllMocks();
 
-  mockResolveRuntimeConfig.mockReturnValue({
-    runtimeKind: 'pi-ai',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_KEY',
-    timeoutMs: 300000,
-    agentId: 'main',
-  });
   mockResolveRuntimeFromPdConfig.mockReturnValue({
     result: {
       runtimeKind: 'pi-ai',

@@ -957,6 +957,54 @@
   "removals": [
     {
       "entry": ".",
+      "symbol": "FunnelPolicy",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "WorkflowFunnel",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "WorkflowFunnelConfig",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "WorkflowFunnelLoader",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "WorkflowStage",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ResolveRuntimeConfigOptions",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "WorkflowFunnelLoader",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "resolveRuntimeConfig",
+      "removedIn": "PRI-393",
+      "changeset": ".changeset/retire-empathy-and-workflow-loader.md"
+    },
+    {
+      "entry": ".",
       "symbol": "DEFAULT_FOCUS_COMPRESSION_OPTIONS",
       "removedIn": "PRI-1269",
       "changeset": ".changeset/pri-1270-merge-window-removals.md"

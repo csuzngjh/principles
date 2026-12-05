@@ -11,7 +11,6 @@ import {
   extractUserMessageFromPrompt,
   resolveCurrentUserMessage,
   buildGovernanceContext,
-  buildEmpathySilenceConstraint,
   assembleHeartbeatChecklist,
   formatCorePrinciples,
   assembleAppendSystemContext,
@@ -125,27 +124,6 @@ describe('buildGovernanceContext', () => {
 
   it('is deterministic (same output every call)', () => {
     expect(buildGovernanceContext()).toBe(buildGovernanceContext());
-  });
-});
-
-// ─── buildEmpathySilenceConstraint ──────────────────────────────────────────
-
-describe('buildEmpathySilenceConstraint', () => {
-  it('returns EMPATHY OUTPUT RESTRICTION header', () => {
-    const result = buildEmpathySilenceConstraint();
-    expect(result).toContain('### 【EMPATHY OUTPUT RESTRICTION】');
-    expect(result).toContain('Do NOT output empathy diagnostic text');
-    expect(result).toContain('damageDetected');
-  });
-
-  it('PRI-819: no longer credits the retired empathy observer subagent', () => {
-    const result = buildEmpathySilenceConstraint();
-    expect(result).not.toContain('empathy observer subagent');
-  });
-
-  it('is trimmed (no leading/trailing whitespace)', () => {
-    const result = buildEmpathySilenceConstraint();
-    expect(result).toBe(result.trim());
   });
 });
 

@@ -130,8 +130,13 @@ describe('Pain Phase 0: Semantic Confusion text no longer creates Pain', () => {
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
-  it('empathy structured-tag text produces zero pain writes (detection path gone)', () => {
-    handleLlmOutput(makeEvent('[EMOTIONAL_DAMAGE_DETECTED:severe]'), makeCtx());
+  it.each([
+    '[EMOTIONAL_DAMAGE_DETECTED:severe]',
+    '<empathy signal="damage" severity="severe" />',
+    '{"empathy":{"damageDetected":true,"severity":"severe"}}',
+  ])('retired marker %s produces no evidence signal or pain writes', (marker) => {
+    handleLlmOutput(makeEvent(marker), makeCtx());
+    expect(mockRecordAssistantTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ empathySignalJson: {} }));
 
     expect(mockRecordPainSignal).not.toHaveBeenCalled();
     expect(mockRecordPainEvent).not.toHaveBeenCalled();
@@ -143,9 +148,7 @@ describe('Pain Phase 0: Semantic Confusion text no longer creates Pain', () => {
 
     expect(mockRecordAssistantTurn).toHaveBeenCalledTimes(1);
     expect(mockRecordTaskOutcome).toHaveBeenCalledTimes(1);
-    expect(mockRecordAssistantTurn.mock.calls[0][0].empathySignalJson).toEqual(
-      expect.objectContaining({ detected: false }),
-    );
+    expect(mockRecordAssistantTurn.mock.calls[0][0].empathySignalJson).toEqual({});
   });
 });
 

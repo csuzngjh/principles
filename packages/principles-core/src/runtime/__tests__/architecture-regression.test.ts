@@ -333,7 +333,7 @@ describe('runtime public API (index.ts barrel)', () => {
     // PRI-15
     'PruningReadModel',
     // PRI-13 → factory
-    'resolveRuntimeConfig',
+    'resolveRuntimeConfigFromPdConfig',
     'validateRuntimeConfig',
     // PRI-28
     'OperatorHealthReadModel',

@@ -37,7 +37,6 @@ description: 当需要只读检查 PD 运行健康、查询痛苦/任务/运行/
 
 - 健康检查：`pd health --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`
 - Runtime 探针：`pd runtime probe --runtime pi-ai --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`
-- 流程策略：`pd runtime flow show --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`
 - 痛苦列表与准入证据：`pd pain list --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`、`pd pain evidence --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`
 - 痛苦到原则的追踪：`pd runtime trace show --pain-id "<painId>" --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`
 - 任务与运行：`pd task show "<taskId>" --workspace "<用户主目录>/.workbuddy/pd-workspace" --json`、`pd run show "<runId>" --workspace "<用户主目录>/.workbuddy/pd-workspace"`

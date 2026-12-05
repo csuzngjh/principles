@@ -7,7 +7,7 @@
  *
  * Usage:
  *   import { createPainSignalBridge } from '@principles/core/runtime';
- *   const bridge = await createPainSignalBridge({ workspaceDir, stateDir, ledgerAdapter });
+ *   const bridge = await createPainSignalBridge(options);
  *   await bridge.onPainDetected(data);
  */
 
@@ -26,6 +26,7 @@ import { resolveOutputLanguage } from './language-directive.js';
 import type { OutputLanguage } from './language-directive.js';
 import { computeFeatureFlagsFromConfig, isFeatureEnabled, isIntentAnchoringEnabled } from './config/pd-config-feature-flags.js';
 import { resolveExecutionTiming } from './config/execution-timing.js';
+import { PDRuntimeError } from './error-categories.js';
 import { CandidateIntakeService, type CandidateIntakeServiceOptions, type ReuseRecommendationOutcome } from './candidate-intake-service.js';
 import { readReusablePrinciples } from './principle-reuse/reuse-retrieval.js';
 import { ReuseEvaluationError, ReuseEvaluationRunner } from './principle-reuse/reuse-evaluation-runner.js';
@@ -39,7 +40,6 @@ import { PiAiRuntimeAdapter } from './adapter/pi-ai-runtime-adapter.js';
 import { isBuiltinPiAiProvider } from './adapter/pi-ai-catalog.js';
 import { storeEmitter } from './store/event-emitter.js';
 import type { TelemetryEvent } from '../telemetry-event.js';
-import { WorkflowFunnelLoader } from '../workflow-funnel-loader.js';
 import type { RuntimeKind, PDRuntimeAdapter } from './runtime-protocol.js';
 import type { LedgerAdapter } from './candidate-intake.js';
 import type { IntentDocReader } from './intent/intent-doc-reader-port.js';
@@ -64,8 +64,7 @@ export interface PainSignalRuntimeFactoryOptions {
   ledgerAdapter: LedgerAdapter;
   owner?: string;
   autoIntakeEnabled?: boolean;
-  /** PRI-306: Effective PD config for config-driven runtime binding.
-   *  When provided, takes precedence over WorkflowFunnelLoader. */
+  /** Effective workspace config. Bridge creation fails closed when it is absent. */
   effectiveConfig?: EffectivePdConfig;
   /** PRI-306: Env var accessor for readiness checks. Defaults to process.env. */
   getEnvVar?: (name: string) => string | undefined;
@@ -102,9 +101,6 @@ export interface PainSignalRuntimeFactoryOptions {
   sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 }
 
-/** Funnel name for the Runtime v2 diagnosis path. */
-const DIAGNOSTIC_FUNNEL_ID = 'pd-runtime-v2-diagnosis';
-
 /** Default per-stage timeout (5 min). Same for monolith and split-per-stage. */
 const DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -125,7 +121,6 @@ export const SPLIT_PIPELINE_TOTAL_TIMEOUT_MS = 3_600_000;
  */
 export const DIAG_ROUTER_STAGE_TIMEOUT_MULTIPLIER = 1.5;
 
-/** Resolved runtime configuration from funnel policy. */
 /**
  * ADR-0029: 'pi-ai' is the only kind PD can build a bridge for. The field stays
  * the full RuntimeKind union because persisted run/task rows still carry the
@@ -170,98 +165,6 @@ export function isRuntimeConfigError(result: RuntimeConfigResult): result is Run
   return 'ok' in result && result.ok === false;
 }
 
-export interface ResolveRuntimeConfigOptions {
-  requestedRuntimeKind?: string;
-}
-
-/** ADR-0029: the single fail-loud shape for a request that names the retired backend. */
-function retiredRuntimeKindError(source: string): RuntimeConfigError {
-  return {
-    ok: false,
-    reason: 'retired_runtime_kind',
-    message: `The 'openclaw-cli' runtime backend is retired (ADR-0029): ${source}. PD runs internal agents only on its own pi-ai runtime, never through a host CLI agent session.`,
-    nextAction: 'Use runtimeKind pi-ai with provider + model + apiKeyEnv in .pd/config.yaml runtimeProfiles',
-  };
-}
-
-/**
- * Resolve runtime configuration from the pd-runtime-v2-diagnosis funnel policy.
- * Falls back to defaults if no funnel is found.
- *
- * @deprecated PRI-393: This function reads .state/workflows.yaml and MUST NOT be
- * called by production execution paths (probe, run-once, diagnose, pain-retry).
- * Use resolveRuntimeConfigFromPdConfig() with loadPdConfig() instead.
- * Retained only for legacy warning / migration detection.
- *
- * ADR-0029 retired the 'openclaw-cli' backend: requesting it, or finding it in a
- * legacy workflows.yaml policy, fails loud with `retired_runtime_kind` — there is
- * no host CLI agent session left to pick a mode for.
- *
- * When `requestedRuntimeKind === 'config'` (explicit config):
- *   - Config load failure, missing config, or schema error must fail loud.
- *   - Only non-explicit config compatibility paths allow fallback.
- */
-export function resolveRuntimeConfig(stateDir: string, explicitConfig?: ResolveRuntimeConfigOptions): RuntimeConfigResult {
-  const requestedRuntimeKind = explicitConfig?.requestedRuntimeKind;
-
-  try {
-    const loader = new WorkflowFunnelLoader(stateDir);
-    const funnel = loader.getFunnel(DIAGNOSTIC_FUNNEL_ID);
-    if (!funnel || !funnel.policy) {
-      if (requestedRuntimeKind === 'config') {
-        return {
-          ok: false,
-          reason: 'explicit_config_missing',
-          message: 'runtime=config requested but no workflows.yaml funnel policy found',
-          nextAction: 'Create a pd-runtime-v2-diagnosis funnel policy in workflows.yaml, or configure a pi-ai runtime profile in .pd/config.yaml',
-        };
-      }
-
-      if (requestedRuntimeKind === 'openclaw-cli') {
-        return retiredRuntimeKindError('it was requested explicitly (--runtime openclaw-cli)');
-      }
-
-      return {
-        runtimeKind: 'pi-ai',
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-        agentId: 'main',
-      };
-    }
-    const {policy} = funnel;
-    if (policy.runtimeKind === 'openclaw-cli') {
-      return retiredRuntimeKindError('the workflows.yaml pd-runtime-v2-diagnosis policy sets runtimeKind: openclaw-cli');
-    }
-    const config: RuntimeConfig = {
-      runtimeKind: policy.runtimeKind ?? 'pi-ai',
-      timeoutMs: policy.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      agentId: 'main',
-      provider: policy.provider,
-      model: policy.model,
-      apiKeyEnv: policy.apiKeyEnv,
-      maxRetries: policy.maxRetries,
-      baseUrl: policy.baseUrl,
-    };
-
-    return config;
-  } catch (err) {
-    if (requestedRuntimeKind === 'config') {
-      return {
-        ok: false,
-        reason: 'explicit_config_load_failed',
-        message: `runtime=config requested but config load failed: ${err instanceof Error ? err.message : String(err)}`,
-        nextAction: 'Fix the workflows.yaml funnel policy, or configure a pi-ai runtime profile in .pd/config.yaml',
-      };
-    }
-
-    console.warn(`[PainSignalRuntimeFactory] Funnel loading failed for ${DIAGNOSTIC_FUNNEL_ID}, using defaults: ${String(err)}`);
-    return {
-      runtimeKind: 'pi-ai',
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      agentId: 'main',
-    };
-  }
-}
-
 /**
  * Validate runtime configuration before adapter creation (D-02).
  * Throws plain Error (not PDRuntimeError) for config issues (D-06).
@@ -295,15 +198,7 @@ export function validateRuntimeConfig(config: RuntimeConfig): void {
     if (missing.length > 0) {
       throw new Error(
         `[PainSignalRuntimeFactory] Missing required fields for runtimeKind 'pi-ai': ${missing.join(', ')}. ` +
-        `Add these fields to your workflows.yaml pd-runtime-v2-diagnosis funnel policy. ` +
-        `Example:\n` +
-        `  policy:\n` +
-        `    runtimeKind: pi-ai\n` +
-        `    provider: xiaomi-coding\n` +
-        `    model: mimo-v2.5-pro\n` +
-        `    apiKeyEnv: ANTHROPIC_AUTH_TOKEN\n` +
-        `    baseUrl: https://token-plan-cn.xiaomimimo.com/v1\n` +
-        `\nnextAction: fill these fields in .pd/config.yaml runtimeProfiles (or Console -> Control Center). pi-ai is the only runtime backend PD runs internal agents on (ADR-0029).`,
+        `nextAction: fill these fields in .pd/config.yaml runtimeProfiles (or Console → Control Center), and bind the profile to the diagnostician. PD uses only pi-ai (ADR-0029).`,
       );
     }
   }
@@ -550,9 +445,6 @@ export function createReuseRecommendationHook(args: {
  *
  * Uses resolveAgentRuntimeBinding() to determine which profile the diagnostician
  * should use, then checks readiness and produces adapter config.
- *
- * This is the new config-driven path that replaces WorkflowFunnelLoader.
- * When effectiveConfig is provided, this path takes precedence.
  */
 export function resolveRuntimeConfigFromPdConfig(
   effectiveConfig: EffectivePdConfig,
@@ -1248,19 +1140,20 @@ async function createPainSignalBridgeInner(
   //
   // The disabled bridge keeps the durable path alive while guaranteeing zero
   // provider calls, so re-enabling the agent is enough to resume.
-  const capability = resolveDiagnosticianCapability(opts.effectiveConfig);
+  const { effectiveConfig } = opts;
+  if (!effectiveConfig) {
+    throw new PDRuntimeError(
+      'input_invalid',
+      '[PainSignalRuntimeFactory] Missing effective workspace config. nextAction: load .pd/config.yaml before creating the bridge.',
+    );
+  }
+  const capability = resolveDiagnosticianCapability(effectiveConfig);
   if (!capability.available) {
     return createDisabledBridge(opts, capability, registerBorrow);
   }
 
-  // PRI-306: Prefer config-driven binding when effectiveConfig is provided
-  let runtimeConfig: RuntimeConfigResult;
-  if (opts.effectiveConfig) {
-    const getEnv = opts.getEnvVar ?? ((name: string) => process.env[name]);
-    runtimeConfig = resolveRuntimeConfigFromPdConfig(opts.effectiveConfig, getEnv);
-  } else {
-    runtimeConfig = resolveRuntimeConfig(opts.stateDir);
-  }
+  const getEnv = opts.getEnvVar ?? ((name: string) => process.env[name]);
+  const runtimeConfig = resolveRuntimeConfigFromPdConfig(effectiveConfig, getEnv);
 
   if (isRuntimeConfigError(runtimeConfig)) {
     throw new Error(

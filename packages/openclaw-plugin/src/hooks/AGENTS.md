@@ -12,7 +12,7 @@ Hook handlers and helper modules for intercepting agent behavior at key moments:
 | `before_compaction` | `lifecycle.ts` | Checkpoints state before context loss |
 | `after_compaction` | `lifecycle.ts` | State recovery |
 | `before_reset` / `session_*` | `lifecycle.ts` | Session lifecycle management |
-| `llm_output` | `llm.ts` | Analyzes LLM responses for pain signals |
+| `llm_output` | `llm.ts` | Tracks usage and self-report receipts, and records consent-gated assistant turns and outcomes; no legacy tag detection |
 | `before_message_write` | `message-sanitize.ts` | Strips sensitive data from messages |
 | — | `trajectory-collector.ts` | Collects tool call trajectories for SQLite analytics |
 

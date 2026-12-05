@@ -59,7 +59,7 @@ export interface PainToPrincipleServiceBaseOptions {
   autoIntakeEnabled?: boolean;
   /** PRI-306: Effective PD config for config-driven runtime binding.
    *  When provided, createPainSignalBridge uses config-based binding resolution
-   *  instead of the legacy WorkflowFunnelLoader path. */
+   *  against the canonical workspace configuration. */
   effectiveConfig?: EffectivePdConfig;
   /** PRI-306: Env var accessor for readiness checks. Defaults to process.env. */
   getEnvVar?: (name: string) => string | undefined;

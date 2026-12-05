@@ -178,14 +178,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
   }),
   // ADR-0029 retired the openclaw-cli backend: the barrel no longer exports
   // OpenClawCliRuntimeAdapter, so the factory mock dies with it.
-  resolveRuntimeConfig: vi.fn().mockReturnValue({
-    runtimeKind: 'pi-ai',
-    timeoutMs: 300_000,
-    agentId: 'main',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_API_KEY',
-  }),
   isRuntimeConfigError: vi.fn().mockImplementation((result: unknown) => result != null && typeof result === 'object' && Object.hasOwn(result, 'reason') && !Object.hasOwn(result, 'runtimeKind')),
   validateRuntimeConfig: vi.fn(),
   resolveRuntimeConfigFromPdConfig: vi.fn().mockReturnValue({ runtimeKind: 'pi-ai', provider: 'test-provider', model: 'test-model', apiKeyEnv: 'TEST_API_KEY', timeoutMs: 300_000, agentId: 'main' }),

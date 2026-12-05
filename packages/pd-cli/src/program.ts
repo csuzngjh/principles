@@ -30,7 +30,6 @@ import { handleHistoryQuery } from './commands/history.js';
 import { handleContextBuild } from './commands/context.js';
 import { handleDiagnoseStatus, handleDiagnoseRun } from './commands/diagnose.js';
 import { registerRuntimeProbeCommand } from './commands/runtime.js';
-import { handleFlowShow } from './commands/flow.js';
 import { handleTraceShow } from './commands/trace.js';
 import { handlePruningReport, handlePruningExplain, handlePruningOrphans } from './commands/runtime-pruning.js';
 import { registerRuntimeUsageCommand } from './commands/runtime-usage.js';
@@ -573,19 +572,6 @@ demoCmd
 
 registerRuntimeProbeCommand(runtimeCmd);
 
-const flowCmd = runtimeCmd
-  .command('flow', { hidden: true })
-  .description('Workflow funnel inspection');
-
-flowCmd
-  .command('show')
-  .description('Show all workflow funnel definitions from workflows.yaml')
-  .option('-w, --workspace <path>', 'Workspace directory')
-  .option('--json', 'Output raw JSON')
-  .action(async (opts) => {
-    await handleFlowShow(opts);
-  });
-
 const traceCmd = runtimeCmd
   .command('trace', { hidden: true })
   .description('Trace full pain-to-ledger chain (hidden alias — use pd trace show)');
@@ -996,7 +982,7 @@ internalizationCmd
   .option('--runtime <kind>', 'Runtime adapter kind: config (from .pd/config.yaml), pi-ai, test-double (default: config)', 'config')
   .option('--allow-test-double', 'Acknowledge that test-double runtime will mutate real queue state')
   .option('--no-enqueue-next', 'Skip successor enqueue after successful runner (default: auto-enqueue)')
-  .option('--timeout-ms <ms>', 'Runner timeout in milliseconds (default: 300000, overrides workflows.yaml)', parseInt)
+  .option('--timeout-ms <ms>', 'Runner timeout in milliseconds (default: 300000, overrides the configured timeout in .pd/config.yaml)', parseInt)
   .option('--only-candidates <ids>', 'Comma-separated candidate ids: only lease tasks belonging to these candidate chains (experiment shard isolation)')
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {

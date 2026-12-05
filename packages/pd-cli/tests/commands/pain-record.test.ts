@@ -62,20 +62,15 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     language: 'zh-CN',
     warnings: [],
   }),
-  resolveRuntimeConfig: vi.fn().mockReturnValue({
-    runtimeKind: 'pi-ai',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_KEY',
-    timeoutMs: 300000,
-    agentId: 'main',
-  }),
   isRuntimeConfigError: vi.fn().mockReturnValue(false),
-  isBuiltinPiAiProvider: vi.fn().mockReturnValue(true),
   resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
   isFeatureEnabled: vi.fn().mockReturnValue(false),
   };
 });
+
+vi.mock('../../src/services/resolve-runtime-from-pd-config.js', () => ({
+  resolveRuntimeFromPdConfig: vi.fn().mockReturnValue({ result: { runtimeKind: 'pi-ai' } }),
+}));
 
 vi.mock('../../src/services/pd-config-loader.js', () => ({
   loadPdConfig: vi.fn().mockReturnValue({
@@ -94,7 +89,7 @@ vi.mock('../../src/services/pd-config-loader.js', () => ({
 }));
 
 import { handlePainRecord } from '../../src/commands/pain-record.js';
-import { isBuiltinPiAiProvider, type PainToPrincipleOutput, type PainToPrincipleInput } from '@principles/core/runtime';
+import { type PainToPrincipleOutput, type PainToPrincipleInput } from '@principles/core/runtime';
 import type { FailureCategory } from '@principles/core/runtime';
 import { acquireCodexToolFailureEvidenceFromDb, acquireTrajectoryEvidenceFromDb } from '../../src/commands/build-trajectory-evidence.js';
 
@@ -278,14 +273,15 @@ describe('pd pain record', () => {
       failureCategory: 'config_missing' as FailureCategory,
       message: 'API key not found in env',
     });
-    const { isRuntimeConfigError, resolveRuntimeConfig } = await import('@principles/core/runtime');
+    const { isRuntimeConfigError } = await import('@principles/core/runtime');
+    const { resolveRuntimeFromPdConfig } = await import('../../src/services/resolve-runtime-from-pd-config.js');
     vi.mocked(isRuntimeConfigError).mockReturnValueOnce(true);
-    vi.mocked(resolveRuntimeConfig).mockReturnValueOnce({
+    vi.mocked(resolveRuntimeFromPdConfig).mockReturnValueOnce({ result: {
       ok: false,
-      reason: 'missing_openclaw_mode',
-      message: 'runtimeKind is openclaw-cli but no mode specified',
-      nextAction: 'Provide exactly one mode',
-    });
+      reason: 'api_key_missing',
+      message: 'The configured runtime credential is missing',
+      nextAction: 'Check apiKeyEnv in .pd/config.yaml',
+    } } as ReturnType<typeof resolveRuntimeFromPdConfig>);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
@@ -303,14 +299,15 @@ describe('pd pain record', () => {
       failureCategory: 'config_missing' as FailureCategory,
       message: 'API key not found in env',
     });
-    const { isRuntimeConfigError, resolveRuntimeConfig } = await import('@principles/core/runtime');
+    const { isRuntimeConfigError } = await import('@principles/core/runtime');
+    const { resolveRuntimeFromPdConfig } = await import('../../src/services/resolve-runtime-from-pd-config.js');
     vi.mocked(isRuntimeConfigError).mockReturnValueOnce(true);
-    vi.mocked(resolveRuntimeConfig).mockReturnValueOnce({
+    vi.mocked(resolveRuntimeFromPdConfig).mockReturnValueOnce({ result: {
       ok: false,
-      reason: 'missing_openclaw_mode',
-      message: 'runtimeKind is openclaw-cli but no mode specified',
-      nextAction: 'Provide exactly one mode',
-    });
+      reason: 'api_key_missing',
+      message: 'The configured runtime credential is missing',
+      nextAction: 'Check apiKeyEnv in .pd/config.yaml',
+    } } as ReturnType<typeof resolveRuntimeFromPdConfig>);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
@@ -320,8 +317,8 @@ describe('pd pain record', () => {
     expect(jsonOutput.status).toBe('failed');
     expect(jsonOutput.failureCategory).toBe('config_missing');
     expect(jsonOutput.configError).toBeDefined();
-    expect(jsonOutput.configError.reason).toBe('missing_openclaw_mode');
-    expect(jsonOutput.configError.nextAction).toBe('Provide exactly one mode');
+    expect(jsonOutput.configError.reason).toBe('api_key_missing');
+    expect(jsonOutput.configError.nextAction).toBe('Check apiKeyEnv in .pd/config.yaml');
     expect(exitSpy).toHaveBeenCalledWith(1);
 
     logSpy.mockRestore();
@@ -860,26 +857,32 @@ describe('pd pain record', () => {
     exitSpy.mockRestore();
   });
 
-  // 9. PRI-621 PR2: the provider catalog is queried through @principles/core.
-  // A provider outside the builtin pi-ai catalog without baseUrl is reported
-  // as missing configuration — it must not be silently accepted.
+  // Preserve the next action from the canonical resolver rather than re-reading a legacy policy.
   it('reports baseUrl as missing configuration for a non-builtin provider', async () => {
     mockRecordPainResult = makeFailedResult({
       failureCategory: 'config_missing' as FailureCategory,
       message: 'provider not in builtin catalog',
     });
-    vi.mocked(isBuiltinPiAiProvider).mockReturnValue(false);
+    const { isRuntimeConfigError } = await import('@principles/core/runtime');
+    const { resolveRuntimeFromPdConfig } = await import('../../src/services/resolve-runtime-from-pd-config.js');
+    vi.mocked(isRuntimeConfigError).mockReturnValueOnce(true);
+    vi.mocked(resolveRuntimeFromPdConfig).mockReturnValueOnce({ result: {
+      ok: false,
+      reason: 'config_malformed',
+      message: 'custom provider requires baseUrl',
+      nextAction: 'Set baseUrl in .pd/config.yaml runtimeProfiles',
+    } } as ReturnType<typeof resolveRuntimeFromPdConfig>);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
     await handlePainRecord({ reason: 'test pain' });
 
     const printed = errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
-    expect(printed).toContain('Missing configuration:');
-    expect(printed).toContain('- baseUrl');
+    expect(printed).toContain('custom provider requires baseUrl');
+    expect(printed).toContain('Set baseUrl in .pd/config.yaml runtimeProfiles');
+    expect(resolveRuntimeFromPdConfig).toHaveBeenCalledWith('/tmp/fake-workspace');
     expect(exitSpy).toHaveBeenCalledWith(1);
 
-    vi.mocked(isBuiltinPiAiProvider).mockReturnValue(true);
     errorSpy.mockRestore();
     exitSpy.mockRestore();
   });

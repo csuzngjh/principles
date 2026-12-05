@@ -42,7 +42,6 @@ Confirm that the installed CLI supports a command before running it:
 
 - Health: `pd health --host codex --workspace "<workspace>" --json`
 - Runtime probe: `pd runtime probe --runtime pi-ai --workspace "<workspace>" --json`
-- Flow policy: `pd runtime flow show --workspace "<workspace>" --json`
 - Pain list and admission evidence: `pd pain list --workspace "<workspace>" --json`, `pd pain evidence --workspace "<workspace>" --json`
 - Pain-to-principle trace: `pd runtime trace show --pain-id "<painId>" --workspace "<workspace>" --json`
 - Task and run: `pd task show "<taskId>" --workspace "<workspace>" --json`, `pd run show "<runId>" --workspace "<workspace>"`

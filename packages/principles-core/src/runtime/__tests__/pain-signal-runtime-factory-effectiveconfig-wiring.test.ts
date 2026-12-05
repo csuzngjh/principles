@@ -14,7 +14,7 @@
  * options objects (cli-7-style: test the actual wiring, not a handler).
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -52,6 +52,7 @@ vi.mock('../internalization/diag-distiller-runner.js', () => ({
 }));
 
 import { createPainSignalBridge, disposePainSignalBridgesForWorkspace } from '../pain-signal-runtime-factory.js';
+import { PainToPrincipleService } from '../index.js';
 import { computeEffectivePdConfig } from '../config/pd-config-effective.js';
 
 const OWNER = 'pri-818-wiring-test';
@@ -64,6 +65,53 @@ function makeWorkspace(): { workspaceDir: string; stateDir: string } {
 describe('PRI-818 R-08: createPainSignalBridge wiring passes effectiveConfig to all three diag runners', () => {
   afterEach(async () => {
     ctorCaptures.length = 0;
+  });
+
+  it('reports config_missing to SDK callers for a legacy-only workspace without constructing adapters or writing state', async () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    mkdirSync(stateDir);
+    writeFileSync(join(stateDir, 'workflows.yaml'), [
+      'version: "1"',
+      'funnels:',
+      '  - workflowId: pd-runtime-v2-diagnosis',
+      '    stages: []',
+      '    policy:',
+      '      runtimeKind: pi-ai',
+      '      provider: anthropic',
+      '      model: unused',
+      '      apiKeyEnv: TEST_KEY',
+    ].join('\n'));
+    const getEnvVar = vi.fn(() => 'not-a-real-credential');
+    try {
+      const options: Parameters<typeof createPainSignalBridge>[0] = {
+        workspaceDir,
+        stateDir,
+        ledgerAdapter: {} as never,
+        getEnvVar,
+        intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' as const, nextAction: 'test-only disabled intent reader' }) },
+        trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
+        sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'authorization_unavailable' as const }) },
+      };
+      await expect(createPainSignalBridge(options)).rejects.toThrow(/Missing effective workspace config.*\.pd\/config\.yaml/);
+
+      const result = await new PainToPrincipleService(options).recordPain({
+        painId: 'legacy-only-workspace',
+        painType: 'user_frustration',
+        source: 'manual',
+        reason: 'SDK error classification regression',
+      });
+      expect(result).toMatchObject({
+        status: 'failed',
+        failureCategory: 'config_missing',
+        message: expect.stringContaining('load .pd/config.yaml'),
+      });
+      expect(getEnvVar).not.toHaveBeenCalled();
+      expect(ctorCaptures).toHaveLength(0);
+      expect(existsSync(join(workspaceDir, '.pd', 'state.db'))).toBe(false);
+    } finally {
+      await disposePainSignalBridgesForWorkspace(workspaceDir).catch(() => undefined);
+      rmSync(join(workspaceDir, '..'), { recursive: true, force: true });
+    }
   });
 
   it('router runner options include effectiveConfig (same object as handed to the factory)', async () => {

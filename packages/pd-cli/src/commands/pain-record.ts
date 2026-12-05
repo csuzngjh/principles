@@ -29,16 +29,15 @@
 import {
   PainToPrincipleService,
   PrincipleTreeLedgerAdapter,
-  resolveRuntimeConfig,
   isRuntimeConfigError,
   isFeatureEnabled,
-  isBuiltinPiAiProvider,
   evaluatePainIngress,
   DEFAULT_PAIN_SCORE,
 } from '@principles/core/runtime';
 import type { PainIngressDecision, IngressEvidenceEntry, PainEvidenceEntry, PainCorrelation, PainEvidenceBundle } from '@principles/core/runtime';
 import { resolveWorkspacePipelineHostDeps } from '@principles/host-runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
+import { resolveRuntimeFromPdConfig } from '../services/resolve-runtime-from-pd-config.js';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
 import { acquireTrajectoryEvidenceFromDb, acquireCodexToolFailureEvidenceFromDb } from './build-trajectory-evidence.js';
 
@@ -497,74 +496,34 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
     painIngress: binding.painIngress,
   });
 
-  // Show diagnostic info for config failures
-  if (result.failureCategory === 'config_missing') {
-    const legacyConfig = resolveRuntimeConfig(stateDir);
-    if (isRuntimeConfigError(legacyConfig)) {
-      if (opts.json) {
-        console.log(JSON.stringify({
-          status: 'failed',
-          painId: result.painId,
-          taskId: result.taskId,
-          failureCategory: result.failureCategory,
-          message: result.message,
-          configError: {
-            reason: legacyConfig.reason,
-            message: legacyConfig.message,
-            nextAction: legacyConfig.nextAction,
-          },
-        }, null, 2));
-      } else {
-        console.error(`  Config resolution failed: ${legacyConfig.reason}`);
-        console.error(`  ${legacyConfig.message}`);
-        console.error(`  nextAction: ${legacyConfig.nextAction}`);
-      }
-      process.exit(1);
-      return;
-    }
-    const config = legacyConfig;
-    const missing: string[] = [];
-    if (!config.provider) missing.push('provider');
-    if (!config.model) missing.push('model');
-    if (!config.apiKeyEnv) missing.push('apiKeyEnv');
-    if (config.provider) {
-      // PRI-621 PR2 review: the pi-ai catalog lookup is a core capability —
-      // the CLI queries it through @principles/core and must not depend on
-      // pi-ai directly (EP-06).
-      if (!isBuiltinPiAiProvider(config.provider) && !config.baseUrl) {
-        missing.push('baseUrl');
-      }
-    }
+  if (result.status === 'failed' && result.failureCategory === 'config_missing') {
+    const { result: config } = resolveRuntimeFromPdConfig(workspaceDir);
+    const configError = isRuntimeConfigError(config)
+      ? { reason: config.reason, message: config.message, nextAction: config.nextAction }
+      : {
+          reason: 'config_missing',
+          message: 'The current diagnostician profile resolves, but the diagnosis failed configuration checks.',
+          nextAction: 'Check the workspace .pd/config.yaml and run pd runtime probe for this workspace.',
+        };
 
-    if (missing.length > 0 || config.provider || config.apiKeyEnv) {
-      console.error('Error: Pain signal failed\n');
-
-      if (missing.length > 0) {
-        console.error('  Missing configuration:');
-        for (const m of missing) {
-          console.error(`    - ${m}`);
-        }
-        console.error('');
-      }
-
-      if (config.provider || config.model || config.apiKeyEnv || config.baseUrl) {
-        console.error('  Current workflow policy (pd-runtime-v2-diagnosis):');
-        console.error(`    runtimeKind: ${config.runtimeKind}`);
-        if (config.provider) console.error(`    provider:    ${config.provider}`);
-        if (config.model) console.error(`    model:       ${config.model}`);
-        if (config.apiKeyEnv) console.error(`    apiKeyEnv:   ${config.apiKeyEnv}`);
-        if (config.baseUrl) console.error(`    baseUrl:     ${config.baseUrl}`);
-        console.error('');
-      }
-
-      console.error('  To diagnose and configure your runtime, run:');
-      console.error('    pd runtime probe --runtime pi-ai --provider <name> --model <id> --apiKeyEnv <name>');
-      console.error('');
-
+    if (opts.json) {
+      console.log(JSON.stringify({
+        status: 'failed',
+        painId: result.painId,
+        taskId: result.taskId,
+        failureCategory: result.failureCategory,
+        message: result.message,
+        configError,
+      }, null, 2));
+    } else {
+      console.error('Error: Pain signal failed');
       if (result.message) console.error(`  Details: ${result.message}`);
-      process.exit(1);
-      return;
+      console.error(`  Config resolution: ${configError.reason}`);
+      console.error(`  ${configError.message}`);
+      console.error(`  nextAction: ${configError.nextAction}`);
     }
+    process.exit(1);
+    return;
   }
 
   // PRI-642 (SPEC §12.1.6): generated-but-unadmitted candidates must never

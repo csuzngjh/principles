@@ -134,32 +134,6 @@ Principles Disciple (PD) provides governance boundaries for this session.
 }
 
 // ---------------------------------------------------------------------------
-// Block E: Empathy output restriction (static constant)
-// ---------------------------------------------------------------------------
-
-/**
- * Build the empathy output restriction constraint text.
- *
- * Still live after PRI-819: PD's signal pipeline parses structured empathy
- * markers (damageDetected / <empathy> tags) out of agent output as evidence.
- * A main agent emitting them itself would corrupt that evidence channel, so
- * normal output must keep them out. (PRI-819: the stale claim that "the
- * empathy observer subagent" handles detection was removed — detection is
- * owned by signal-collector-host; the DetectionService funnel was retired in
- * Pain Phase 0.)
- *
- * Pure logic — returns a constant string.
- */
-export function buildEmpathySilenceConstraint(): string {
-  return `
-### 【EMPATHY OUTPUT RESTRICTION】
-Do NOT output empathy diagnostic text in JSON, XML, or tag format.
-Do NOT include "damageDetected", "severity", "confidence", or "empathy" fields in your output.
-Pain detection is handled independently by PD's signal pipeline.
-`.trim();
-}
-
-// ---------------------------------------------------------------------------
 // Block H: Heartbeat checklist wrapper
 // ---------------------------------------------------------------------------
 

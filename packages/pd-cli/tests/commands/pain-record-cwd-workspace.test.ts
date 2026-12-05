@@ -100,14 +100,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       return { ctor: options };
     }),
     computeEffectivePdConfig: vi.fn().mockReturnValue({}),
-    resolveRuntimeConfig: vi.fn().mockReturnValue({
-      runtimeKind: 'pi-ai',
-      provider: 'test-provider',
-      model: 'test-model',
-      apiKeyEnv: 'TEST_KEY',
-      timeoutMs: 300000,
-      agentId: 'main',
-    }),
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     isBuiltinPiAiProvider: vi.fn().mockReturnValue(true),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),

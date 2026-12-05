@@ -113,20 +113,12 @@ const { MockPainSignalBridge, painSignalBridgeCtorCalls } = vi.hoisted(() => {
   return { MockPainSignalBridge, painSignalBridgeCtorCalls };
 });
 
-const { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
+const { mockRun, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
   const mockRun = vi.fn().mockResolvedValue({
     status: 'succeeded',
     taskId: 'diagnosis_test-pain-1',
     runId: 'run-retry-1',
     contextHash: 'abc123',
-  });
-  const mockResolveRuntimeConfig = vi.fn().mockReturnValue({
-    runtimeKind: 'pi-ai',
-    provider: 'test-provider',
-    model: 'test-model',
-    apiKeyEnv: 'TEST_KEY',
-    timeoutMs: 300000,
-    agentId: 'main',
   });
   const mockResolveRuntimeFromPdConfig = vi.fn().mockReturnValue({
     result: {
@@ -141,7 +133,7 @@ const { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig } = vi
     configSource: '.pd/config.yaml',
     configLoadResult: { ok: true, effective: {}, defaults: {}, legacyFilesDetected: [] },
   });
-  return { mockRun, mockResolveRuntimeConfig, mockResolveRuntimeFromPdConfig };
+  return { mockRun, mockResolveRuntimeFromPdConfig };
 });
 
 vi.mock('../../src/resolve-workspace.js', () => ({
@@ -238,7 +230,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       nextAction: 'none',
       evidenceStatus: 'unknown',
     }),
-    resolveRuntimeConfig: mockResolveRuntimeConfig,
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     isFeatureEnabled: vi.fn().mockReturnValue(true),
     // PRI-934/935: recovery + ledger single authorities (see hoisted mocks).
@@ -357,14 +348,6 @@ describe('pd pain retry — validation and error paths', () => {
       runId: 'run-underlying', status: 'succeeded',
       outputPayload: JSON.stringify({ valid: true, diagnosisId: 'd', summary: 's', rootCause: 'rc', violatedPrinciples: [], evidence: [{ sourceRef: 's:1', note: 'n' }], recommendations: [{ kind: 'principle', description: 'd', abstractedPrinciple: 'd', recommendationRef: 'principle-1' }], confidence: 0.95, schemaVersion: 'diagnostician-output-v2' }),
     }]);
-    mockResolveRuntimeConfig.mockReturnValue({
-      runtimeKind: 'pi-ai',
-      provider: 'test-provider',
-      model: 'test-model',
-      apiKeyEnv: 'TEST_KEY',
-      timeoutMs: 300000,
-      agentId: 'main',
-    });
     mockResolveRuntimeFromPdConfig.mockReturnValue({
       result: {
         runtimeKind: 'pi-ai',
