@@ -76,6 +76,15 @@ describe('Session Tracker', () => {
         expect(state?.stuckLoops).toBe(1); // decrements
     });
 
+    it('uses a strict 8,000 input-token boundary after five turns', () => {
+        for (let turn = 0; turn < 5; turn++) {
+            trackLlmOutput(sessionId, { input: 9000, output: 10 });
+        }
+        expect(trackLlmOutput(sessionId, { input: 8000, output: 10 }).stuckLoops).toBe(0);
+        expect(trackLlmOutput(sessionId, { input: 8001, output: 10 }).stuckLoops).toBe(1);
+        expect(trackLlmOutput(sessionId, { input: 8001, output: 30 }).stuckLoops).toBe(0);
+    });
+
     it('should persist multiple sessions independently instead of overwriting the previous debounce timer', () => {
         vi.useFakeTimers();
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-session-persist-'));

@@ -22,7 +22,7 @@ import * as path from 'path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import os from 'os';
-import { ensureWorkspaceTemplates } from '../src/core/init.js';
+import { ensureStateTemplates, ensureWorkspaceTemplates } from '../src/core/init.js';
 import type { OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -193,6 +193,24 @@ describe('core template anti-regression contract (Round 3)', () => {
     }
   });
 
+  it('state initialization does not create or modify the retired settings file', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-state-init-'));
+    const stateDir = path.join(workspace, '.state');
+    const legacyPath = path.join(stateDir, 'pain_settings.json');
+    const legacyContent = '{"thresholds":{"cognitive_paralysis_input":1}}';
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    try {
+      ensureStateTemplates({ logger }, stateDir);
+      expect(fs.readdirSync(stateDir)).not.toContain('pain_settings.json');
+      fs.writeFileSync(legacyPath, legacyContent, { flag: 'wx' });
+      ensureStateTemplates({ logger }, stateDir);
+      expect(fs.readFileSync(legacyPath, 'utf8')).toBe(legacyContent);
+      expect(logger.error).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   it('source templates: PRINCIPLES.md is a neutral scaffold without author P-10', () => {
     for (const dir of CORE_DIRS) {
       const p = path.join(dir, 'PRINCIPLES.md');
@@ -278,6 +296,11 @@ describe('packaged tarball anti-regression contract (Round 3)', () => {
     for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
       expect(fs.existsSync(path.join(profileDir, name)), `tarball ${name} must not ship`).toBe(false);
     }
+  });
+
+  it('tarball does not include the retired settings template', () => {
+    const templatesDir = path.join(extractedDir, 'package', 'templates');
+    expect(fs.readdirSync(templatesDir)).not.toContain('pain_settings.json');
   });
 
   it('tarball core template content has no retired semantics', () => {

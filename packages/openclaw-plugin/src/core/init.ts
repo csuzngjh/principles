@@ -203,18 +203,7 @@ export function ensureStateTemplates(ctx: { logger: PluginLogger }, stateDir: st
             fs.mkdirSync(stateDir, { recursive: true });
         }
 
-        // 1. Copy common state files
-        const commonFiles = ['pain_settings.json'];
-        for (const filename of commonFiles) {
-            const templatePath = path.resolve(__dirname, '..', '..', 'templates', filename);
-            const destPath = path.join(stateDir, filename);
-            if (!fs.existsSync(destPath) && fs.existsSync(templatePath)) {
-                fs.copyFileSync(templatePath, destPath);
-                ctx.logger.info(`[PD] Initialized ${filename} in stateDir: ${destPath}`);
-            }
-        }
-
-        // 2. Copy language-specific dictionary
+        // Copy the language-specific dictionary.
         let dictTemplate = path.resolve(__dirname, '..', '..', 'templates', 'langs', language, 'pain_dictionary.json');
         if (!fs.existsSync(dictTemplate)) {
             dictTemplate = path.resolve(__dirname, '..', '..', 'templates', 'langs', 'en', 'pain_dictionary.json');

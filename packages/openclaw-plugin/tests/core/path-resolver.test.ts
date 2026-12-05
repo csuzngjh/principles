@@ -50,10 +50,10 @@ describe('Persistence Fix - Placeholder', () => {
         expect(true).toBe(true);
     });
 
-    it('pain config save method exists', async () => {
-        const { PainConfig } = await import('../../src/core/config.js');
-        const config = new PainConfig('/test/state');
-        expect(typeof config.save).toBe('function');
+    it('no longer resolves the plugin pain settings key', async () => {
+        const { PathResolver } = await import('../../src/core/path-resolver.js');
+        const resolver = new PathResolver({ workspaceDir: '/test/workspace' });
+        expect(() => resolver.resolve('PAIN_SETTINGS')).toThrow(/Unknown path key: PAIN_SETTINGS/);
     });
 });
 

@@ -55,7 +55,6 @@ export function handleLlmOutput(
     const captureAuth = isConversationCaptureAuthorized(ctx.workspaceDir, ctx.pluginConfig);
 
     const wctx = WorkspaceContext.fromHookContext(ctx);
-    const {config} = wctx;
 
     // Track this turn in the core session memory
     const trigger = (event as { trigger?: string }).trigger ?? undefined;
@@ -63,7 +62,7 @@ export function handleLlmOutput(
     const sessionId = (ctx as { sessionId?: string }).sessionId ?? 'unknown';
     const workspaceDir = (ctx as { workspaceDir?: string }).workspaceDir;
     const sessionKey = (ctx as { sessionKey?: string }).sessionKey ?? 'unknown';
-    trackLlmOutput(sessionId, usage, config, workspaceDir, sessionKey, trigger);
+    trackLlmOutput(sessionId, usage, workspaceDir, sessionKey, trigger);
 
     // We need actual assistant text to analyze
     if (!event.assistantTexts || event.assistantTexts.length === 0) return;

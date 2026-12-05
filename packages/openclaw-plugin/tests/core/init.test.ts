@@ -54,33 +54,6 @@ describe('init', () => {
             expect(fs.mkdirSync).not.toHaveBeenCalled();
         });
 
-        it('should copy pain_settings.json if missing', () => {
-            let existsPaths = new Set<string>();
-            
-            vi.mocked(fs.existsSync).mockImplementation((p) => {
-                const pathStr = p.toString();
-                const normalizedPath = pathStr.replace(/\\/g, '/');
-                // Template exists, but destination does not
-                if (normalizedPath.includes('templates/pain_settings.json')) return true;
-                if (normalizedPath.endsWith('pain_settings.json')) return false;
-                if (normalizedPath.endsWith('stateDir')) return false;
-                return existsPaths.has(pathStr);
-            });
-
-            ensureStateTemplates({ logger: mockLogger }, '/mock/state');
-
-            expect(fs.copyFileSync).toHaveBeenCalled();
-        });
-
-        it('should not copy pain_settings.json if already exists', () => {
-            vi.mocked(fs.existsSync).mockReturnValue(true);
-
-            ensureStateTemplates({ logger: mockLogger }, '/mock/state');
-
-            // Should not copy since files already exist
-            expect(fs.copyFileSync).not.toHaveBeenCalled();
-        });
-
         it('should log error on failure', () => {
             vi.mocked(fs.existsSync).mockImplementation(() => {
                 throw new Error('Test error');
@@ -101,12 +74,9 @@ describe('init', () => {
                 const normalizedPath = pathStr.replace(/\\/g, '/');
                 // State dir exists
                 if (normalizedPath === stateDir) return true;
-                // pain_settings.json template exists
-                if (normalizedPath.includes('templates/pain_settings.json')) return true;
                 // zh-CN dictionary template exists
                 if (normalizedPath.includes('templates/langs/zh-CN/pain_dictionary.json')) return true;
                 // Destination files don't exist
-                if (normalizedPath.endsWith('pain_settings.json')) return false;
                 if (normalizedPath.endsWith('pain_dictionary.json')) return false;
                 return false;
             });

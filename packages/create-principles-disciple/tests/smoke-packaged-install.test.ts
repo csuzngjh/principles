@@ -604,12 +604,13 @@ describe('Real packaged install smoke test', () => {
     expect(hits, `demo artifacts leaked into the install workspace:\n${hits.join('\n')}`).toEqual([]);
   }, 30_000);
 
-  it('bundled plugin does not ship the retired profile or schema', () => {
+  it('bundled plugin does not ship the retired workspace config templates', () => {
     const listing = execFileSync('tar', ['-tf', path.basename(tarballPath)], {
       cwd: path.dirname(tarballPath),
       encoding: 'utf8',
       timeout: 30_000,
     }).split(/\r?\n/);
+    expect(listing).not.toContain('package/plugin/templates/pain_settings.json');
     const templateDir = 'package/plugin/templates/workspace/.principles/';
     expect(listing).toContain(`${templateDir}PRINCIPLES.md`);
     for (const name of ['PROFILE.json', 'PROFILE.schema.json']) {
