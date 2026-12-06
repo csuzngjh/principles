@@ -390,7 +390,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["reason", "anchorType", "anchorRef"],
+  "required": ["reason", "anchorType", "anchorRef", "painType"],
   "properties": {
     "reason": {
       "type": "string",
@@ -401,7 +401,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
     "anchorType": {
       "type": "string",
       "enum": ["owner_expectation", "established_principle", "agent_instruction"],
-      "description": "锚点类型。无法归类时不要提交。"
+      "description": "锚点类型。established_principle 只能与 painType=principle_deviation 一起提交；无法归类时不要提交。"
     },
     "anchorRef": {
       "type": "string",
@@ -412,7 +412,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
     "painType": {
       "type": "string",
       "enum": ["principle_deviation", "tool_failure", "subagent_error", "user_frustration", "unclassified"],
-      "description": "可选。锚点式 Pain 默认是 principle_deviation；只有你能明确归类时才填写其他值，不要猜测。"
+      "description": "必填。按证据选择分类；没有隐藏默认。established_principle 锚点只能与 principle_deviation 一起提交；其他证据分类都不适用但 Owner 确认仍值得记录时使用 unclassified。"
     }
   }
 }

@@ -250,7 +250,7 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 | `reason` | 是 | string | 1–2000 字符 | 按 §5.3 六项内容结构组织 |
 | `anchorType` | **是** | enum | `owner_expectation` / `established_principle` / `agent_instruction` | 没有锚点就不是 Pain（§1.3 D1），见 §3.3 |
 | `anchorRef` | **是** | string | 1–300 字符 | 原则 id+version、Instructions 路径+章节、或 Owner 期望出处 |
-| `painType` | **是** | enum | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` / `unclassified` | 分类提示，不是严重度。Agent 必须在 Owner 确认中说明拟用分类及证据，不得为绕过校验硬填；无论取值如何都走同一个 v1 payload（§6.3） |
+| `painType` | **是** | enum | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` / `unclassified` | 分类提示，不是严重度。Agent 必须在 Owner 确认中说明拟用分类及证据，不得为绕过校验硬填；`established_principle` 锚点只能与 `principle_deviation` 一起提交，其他分类必须使用 `owner_expectation` 或 `agent_instruction`；无论取值如何都走同一个 v1 payload（§6.3） |
 
 **禁止的参数**（不得出现在 schema 中）：
 

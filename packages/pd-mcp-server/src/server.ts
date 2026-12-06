@@ -107,7 +107,7 @@ export const SUBMIT_TOOL_DESCRIPTION = `记录一条"相对锚点的显著行为
 
 Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显著背离。
 
-painType 是分类提示，不影响 Pain 是否成立。按证据选择：Owner 明确失望/不满/纠正，或 Owner 确认该分类时用 user_frustration；工具/命令/外部执行失败用 tool_failure；子代理或委派代理做错用 subagent_error；只有违反已登记原则才用 principle_deviation；以上都不适用但 Owner 确认仍值得记录时用 unclassified。不要把无证据的推测当成分类；不确定时先把拟用 painType 和依据交给 Owner 确认。
+painType 是分类提示，不影响 Pain 是否成立。按证据选择：Owner 明确失望/不满/纠正，或 Owner 确认该分类时用 user_frustration；工具/命令/外部执行失败用 tool_failure；子代理或委派代理做错用 subagent_error；只有违反已登记原则才用 principle_deviation；以上都不适用但 Owner 确认仍值得记录时用 unclassified。established_principle 锚点只能与 principle_deviation 一起提交；其他分类必须使用 owner_expectation 或 agent_instruction 锚点。不要把无证据的推测当成分类；不确定时先把拟用 painType 和依据交给 Owner 确认。
 
 不要提交：分数、严重度、优先级、会话 ID、审批令牌、或任何你无法给出出处的"锚点"。
 
@@ -152,7 +152,7 @@ export const submitToolInputJsonSchema = {
     anchorType: {
       type: 'string',
       enum: ['owner_expectation', 'established_principle', 'agent_instruction'],
-      description: '锚点类型。无法归类时不要提交。',
+      description: '锚点类型。established_principle 只能与 painType=principle_deviation 一起提交；无法归类时不要提交。',
     },
     anchorRef: {
       type: 'string',

@@ -101,16 +101,20 @@ const { MockPrincipleTreeLedgerAdapter } = vi.hoisted(() => {
 
 // PRI-935: capture PainSignalBridge constructor args so the dead-letter
 // replay branch can be asserted to receive the persistence flag + emitter.
-const { MockPainSignalBridge, painSignalBridgeCtorCalls } = vi.hoisted(() => {
+const { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs } = vi.hoisted(() => {
   const painSignalBridgeCtorCalls: Record<string, unknown>[] = [];
+  const painSignalBridgePainInputs: unknown[] = [];
   function MockPainSignalBridge(this: any, opts: Record<string, unknown>) {
     painSignalBridgeCtorCalls.push(opts);
     return {
-      onPainDetected: vi.fn().mockResolvedValue({ status: 'succeeded', candidateIds: [], ledgerEntryIds: [] }),
+      onPainDetected: vi.fn().mockImplementation(async (data: unknown) => {
+        painSignalBridgePainInputs.push(data);
+        return { status: 'succeeded', candidateIds: [], ledgerEntryIds: [] };
+      }),
     };
   }
   MockPainSignalBridge.prototype = {};
-  return { MockPainSignalBridge, painSignalBridgeCtorCalls };
+  return { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs };
 });
 
 const { mockRun, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
@@ -1691,6 +1695,7 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     mockRecoverFailedTask.mockResolvedValue(null);
     mockPersistPainDiagnosis.mockResolvedValue(undefined);
     painSignalBridgeCtorCalls.length = 0;
+    painSignalBridgePainInputs.length = 0;
     mockRun.mockResolvedValue({
       status: 'succeeded',
       taskId: 'diagnosis_test-pain-1',
@@ -1821,6 +1826,78 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     expect(output.source).toBe('dead_letter');
     // mvp-q-2: the dead-letter branch must also OBSERVE the ledger dispatch.
     expect(output.painDiagnosisLedgerWrite).toBe('attempted');
+
+    logSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
+
+  it('dead-letter replay preserves a valid principle deviation anchor', async () => {
+    mockGetTask.mockResolvedValue(null);
+    mockDeadLetterGetByPainId.mockReturnValue({
+      id: 'dl-principle',
+      painId: 'test-pain-principle',
+      painData: {
+        painId: 'test-pain-principle',
+        painType: 'principle_deviation',
+        source: 'openclaw',
+        reason: 'registered principle was violated',
+        deviationAnchor: { principleId: 'P-42', principleVersion: '1' },
+      },
+      failedAt: '2026-09-27T00:00:00.000Z',
+      retryCount: 0,
+      retriedAt: null,
+    });
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as () => never);
+
+    await handlePainRetry({
+      painId: 'test-pain-principle',
+      workspace: '/tmp/fake-workspace',
+      runtime: 'test-double',
+      json: true,
+    });
+
+    expect(painSignalBridgePainInputs).toHaveLength(1);
+    expect(painSignalBridgePainInputs[0]).toMatchObject({
+      painType: 'principle_deviation',
+      deviationAnchor: { principleId: 'P-42', principleVersion: '1' },
+    });
+
+    logSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
+
+  it('dead-letter replay refuses principle_deviation when the anchor is missing', async () => {
+    mockGetTask.mockResolvedValue(null);
+    mockDeadLetterGetByPainId.mockReturnValue({
+      id: 'dl-principle-missing-anchor',
+      painId: 'test-pain-missing-anchor',
+      painData: {
+        painId: 'test-pain-missing-anchor',
+        painType: 'principle_deviation',
+        source: 'openclaw',
+        reason: 'registered principle was violated',
+      },
+      failedAt: '2026-09-27T00:00:00.000Z',
+      retryCount: 0,
+      retriedAt: null,
+    });
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as () => never);
+
+    await handlePainRetry({
+      painId: 'test-pain-missing-anchor',
+      workspace: '/tmp/fake-workspace',
+      runtime: 'test-double',
+      json: true,
+    });
+
+    expect(painSignalBridgePainInputs).toHaveLength(0);
+    const output = JSON.parse(logSpy.mock.calls[0][0]);
+    expect(output.reason).toBe('dead_letter_corrupt');
+    expect(output.message).toContain('anchor_invalid');
 
     logSpy.mockRestore();
     exitSpy.mockRestore();

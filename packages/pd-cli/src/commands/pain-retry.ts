@@ -154,12 +154,37 @@ function parsePainDetectedData(value: unknown):
   // After the narrowing check above, TypeScript infers painTypeRaw as the literal union.
   const painType: PainDetectedData['painType'] = painTypeRaw === 'dispatch_error' ? 'tool_failure' : painTypeRaw;
 
+  // Keep the same anchor invariant as the ingress parser: a principle deviation
+  // must retain its principle reference, and no other pain type may carry one.
+  let deviationAnchor: PainDetectedData['deviationAnchor'];
+  if (Object.hasOwn(obj, 'deviationAnchor')) {
+    if (painType !== 'principle_deviation') {
+      return { valid: false, error: 'anchor_invalid: deviationAnchor is only allowed when painType is principle_deviation' };
+    }
+    const anchor = obj.deviationAnchor;
+    if (anchor === null || typeof anchor !== 'object' || Array.isArray(anchor)) {
+      return { valid: false, error: 'anchor_invalid: deviationAnchor must be an object' };
+    }
+    const anchorRecord = anchor as Record<string, unknown>;
+    if (typeof anchorRecord.principleId !== 'string' || anchorRecord.principleId.length === 0
+      || typeof anchorRecord.principleVersion !== 'string' || anchorRecord.principleVersion.length === 0) {
+      return { valid: false, error: 'anchor_invalid: deviationAnchor requires non-empty principleId and principleVersion' };
+    }
+    deviationAnchor = {
+      principleId: anchorRecord.principleId,
+      principleVersion: anchorRecord.principleVersion,
+    };
+  } else if (painType === 'principle_deviation') {
+    return { valid: false, error: 'anchor_invalid: principle_deviation requires deviationAnchor{principleId, principleVersion}' };
+  }
+
   // Build the typed object field-by-field. Optional fields are added only when present and valid.
   const data: PainDetectedData = {
     painId: obj.painId,
     painType,
     source: obj.source,
     reason: obj.reason,
+    ...(deviationAnchor ? { deviationAnchor } : {}),
   };
 
   if (Object.hasOwn(obj, 'score')) {
