@@ -360,3 +360,18 @@ describe('resolveTrustedPdBinary', () => {
     expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
   });
 });
+
+describe('toScopeKeys realpath canonicalization', () => {
+  it('resolves a directory symlink/junction in inScope to match canonical target keys', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-scope-alias-'));
+    try {
+      const realSrc = path.join(dir, 'src');
+      fs.mkdirSync(realSrc, { recursive: true });
+      fs.writeFileSync(path.join(realSrc, 'a.ts'), 'export const a = 1;\n');
+      fs.symlinkSync(realSrc, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+      expect(toScopeKeys(['linked'], dir, process.platform)).toEqual(['src']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

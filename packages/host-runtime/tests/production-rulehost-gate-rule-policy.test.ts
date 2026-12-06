@@ -388,4 +388,42 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       expect(result.decision).toBe('deny');
     });
   });
+
+  describe('RuleCode batch isolation & Owner decision binding', () => {
+    it('still enforces an independent live RulePolicyV2 when legacy RuleCode batch fails', async () => {
+      await arm({ ruleId: 'rule-live-policy', action: LIVE, enforcement: BLOCK });
+      await seedCodeRule(workspace.connection, 'rule-legacy-code');
+      const failingGate = createProductionRuleHostGate({
+        hostKind: 'codex',
+        projectDir: workspace.project,
+        implementationRuntime: {
+          evaluateBatch: () => {
+            batches += 1;
+            return { ok: false, reason: 'rule_batch_failed', detail: 'simulated child crash' };
+          },
+        },
+        now: () => now,
+      });
+      const result = await run(failingGate);
+      expect(result.decision).toBe('deny');
+      expect(result.reason).toContain('Verify before editing');
+      expect(result.warnings?.some((w) => w.includes('rule_batch_failed'))).toBe(true);
+    });
+
+    it('binds approved_artifact_digest and enforcement_json to the same latest configured_owner decision', async () => {
+      await arm({ ruleId: 'rule-owner-bound', action: LIVE, enforcement: BLOCK });
+      const activationId = 'act-rule-owner-bound';
+      const artifactId = 'art-rule-owner-bound';
+      // Insert a newer non-owner system_safety row with a bogus digest and null enforcement_json.
+      workspace.connection.getDb().prepare(`
+        INSERT INTO activation_decisions (
+          decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+          decision, principal_kind, owner_id, policy_version, authentication_method, credential_id, reason_code, decided_at
+        ) VALUES (?, 'activation', ?, ?, ?, NULL, 'safety_isolate', 'system_safety', NULL, 'safety-v1', 'system', NULL, 'test_sys', ?)
+      `).run('dec-sys-later', activationId, artifactId, 'sha256:bogus-system-digest', '2026-12-06T09:00:00.000Z');
+      const result = await run(makeGate());
+      expect(result.decision).toBe('deny');
+      expect(result.reason).toContain('Verify before editing');
+    });
+  });
 });

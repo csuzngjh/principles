@@ -24,6 +24,7 @@ import {
   checkHostSessionId,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
+import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
 
 const REASON_MAX = 300;
 const LABEL_SLUG_MAX = 40;
@@ -152,13 +153,27 @@ function buildHints(q: ModeStateQuery, sessionId: string): Hints | null {
 export function toScopeKeys(inScope: readonly string[], projectRoot: string, platform: string): readonly string[] | null {
   if (inScope.length === 0) return null;
   const root = projectRoot.replace(/[\\/]+$/, '');
+  let realRoot: string | null = null;
+  if (platform === process.platform && path.isAbsolute(projectRoot) && fs.existsSync(projectRoot)) {
+    const resolvedRoot = realPathForPolicyTarget(path.resolve(projectRoot));
+    if (!resolvedRoot.ok) return null;
+    realRoot = resolvedRoot.path;
+  }
   const keys: string[] = [];
   for (const entry of inScope) {
     const kept = entry.split(/[\\/]/).filter((segment) => segment !== '' && segment !== '.');
     if (kept.length === 0 || kept.includes('..')) return null;
     const key = toPolicyPathKey(`${root}/${kept.join('/')}`, projectRoot, platform);
     if (key === null || key === '') return null;
-    keys.push(key);
+    if (realRoot !== null) {
+      const resolvedEntry = realPathForPolicyTarget(path.resolve(projectRoot, ...kept));
+      if (!resolvedEntry.ok) return null;
+      const realKey = toPolicyPathKey(resolvedEntry.path, realRoot, platform);
+      if (realKey === null || realKey === '') return null;
+      keys.push(realKey);
+    } else {
+      keys.push(key);
+    }
   }
   return keys;
 }

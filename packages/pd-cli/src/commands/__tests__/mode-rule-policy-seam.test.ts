@@ -88,13 +88,15 @@ describe('ACTIVE_POLICY_SEAM', () => {
     expect(ACTIVE_POLICY_SEAM.loadWaiverPolicy({ governanceWorkspace: gov, ruleId: 'nope' })).toBeNull();
   });
 
-  it('returns the union of the active policies\' follow-up questions per act', async () => {
+  it('returns the union of LIVE policies\' follow-up questions per act and ignores shadow rules', async () => {
     await seed({ ruleId: 'rule-a', customChecks: [{ id: 'callers_checked', act: 'investigate', question: 'Which callers did you look at?' }] });
-    await seed({ ruleId: 'rule-b', action: 'code_tool_hook_shadow_activate', customChecks: [{ id: 'tests_named', act: 'verify', question: 'Which tests did you run?' }, { id: 'callers_checked', act: 'investigate', question: 'Same id, other rule.' }] });
+    await seed({ ruleId: 'rule-b', action: 'code_tool_hook_shadow_activate', customChecks: [{ id: 'shadow_only_check', act: 'verify', question: 'Shadow check must not become required.' }] });
+    await seed({ ruleId: 'rule-c', customChecks: [{ id: 'tests_named', act: 'verify', question: 'Which tests did you run?' }, { id: 'callers_checked', act: 'investigate', question: 'Same id, other live rule.' }] });
     const required = ACTIVE_POLICY_SEAM.loadRequiredCustomCheckIds(scope());
     expect(required?.investigate).toEqual(['callers_checked']);
     expect(required?.verify).toEqual(['tests_named']);
     expect(required?.clarify).toEqual([]);
+    expect(ACTIVE_POLICY_SEAM.loadWaiverPolicy({ governanceWorkspace: gov, ruleId: 'rule-b' })).toBeNull();
   });
 
   it('accepts a waiver for a live rule with the Owner-decided quota, and nothing else', async () => {

@@ -50,9 +50,9 @@ function readActivePolicies(governanceWorkspace: string): readonly ActivePolicy[
   }
 }
 
-/** Live rules first: when a challenger shares a rule id, the live Owner decision is the one that counts. */
-function liveFirst(policies: readonly ActivePolicy[]): ActivePolicy[] {
-  return [...policies].sort((left, right) => Number(right.mode === 'live') - Number(left.mode === 'live'));
+/** Only live policies may impose mandatory declaration checks or accept waivers; shadow/challenger never affect live CLI behavior. */
+function livePolicies(policies: readonly ActivePolicy[]): ActivePolicy[] {
+  return policies.filter((policy) => policy.mode === 'live');
 }
 
 export const ACTIVE_POLICY_SEAM: ModePolicySeam = {
@@ -61,7 +61,7 @@ export const ACTIVE_POLICY_SEAM: ModePolicySeam = {
       clarify: [], investigate: [], weigh: [], anticipate: [], diagnose: [], scope: [], verify: [], escalate: [],
     };
     let any = false;
-    for (const { policy } of readActivePolicies(governanceWorkspace)) {
+    for (const { policy } of livePolicies(readActivePolicies(governanceWorkspace))) {
       for (const check of policy.obligation.customChecks) {
         const { [check.act]: ids } = required;
         if (!ids.includes(check.id)) ids.push(check.id);
@@ -71,7 +71,7 @@ export const ACTIVE_POLICY_SEAM: ModePolicySeam = {
     return any ? required : undefined;
   },
   loadWaiverPolicy({ governanceWorkspace, ruleId }): WaiverPolicy | null {
-    const match = liveFirst(readActivePolicies(governanceWorkspace)).find((active) => active.ruleId === ruleId);
+    const match = livePolicies(readActivePolicies(governanceWorkspace)).find((active) => active.ruleId === ruleId);
     if (match === undefined || match.enforcement.waiverQuota < 1) return null;
     const { label } = match.policy.obligation;
     return { obligationLabel: { 'zh-CN': label, en: label }, quota: match.enforcement.waiverQuota };

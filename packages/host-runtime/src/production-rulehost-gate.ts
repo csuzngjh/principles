@@ -542,15 +542,19 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
                EXISTS (SELECT 1 FROM approvals ap WHERE ap.artifact_id = a.artifact_id
                  AND ap.channel = 'code_tool_hook' AND ap.status = 'approved') AS owner_approved,
                length(CAST(p.content_json AS BLOB)) AS content_bytes,
-               (SELECT d.artifact_digest FROM activation_decisions d
-                WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id
-                ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS approved_artifact_digest,
-               (SELECT d.enforcement_json FROM activation_decisions d
-                WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id AND d.enforcement_json IS NOT NULL
-                ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS enforcement_json
+               d.artifact_digest AS approved_artifact_digest,
+               d.enforcement_json AS enforcement_json
         FROM activations a
         JOIN pi_artifacts p ON a.artifact_id = p.artifact_id
         LEFT JOIN activation_control_states c ON a.activation_id = c.activation_id
+        LEFT JOIN activation_decisions d ON d.rowid = (
+          SELECT d2.rowid FROM activation_decisions d2
+          WHERE d2.subject_kind = 'activation'
+            AND d2.activation_id = a.activation_id
+            AND d2.principal_kind = 'configured_owner'
+            AND d2.decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
+          ORDER BY d2.decided_at DESC, d2.rowid DESC LIMIT 1
+        )
         WHERE a.channel = 'code_tool_hook' AND a.deactivated_at IS NULL
         ORDER BY a.activated_at ASC
         LIMIT ?
@@ -922,26 +926,39 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       const liveCandidates = candidates.filter((candidate) => candidate.activationMode === 'live');
       const shadowCandidates = candidates.filter((candidate) => candidate.activationMode === 'shadow');
       const liveBatchBytes = liveCandidates.reduce((sum, candidate) => sum + Buffer.byteLength(candidate.source, 'utf8'), 0);
-      if (liveBatchBytes > RULE_BATCH_SOURCE_BYTES) {
-        return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_source_budget_exceeded: batchBytes=${liveBatchBytes}`, `reduce total active RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes`)], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-      }
+      let liveRuleCodeSkipped = false;
+      let liveBatch: RuleBatchEvaluation = { ok: true, results: [] };
       let remaining = remainingGateMs(startedAt);
-      if (remaining <= 0) {
+      if (liveBatchBytes > RULE_BATCH_SOURCE_BYTES) {
+        if (policyCandidates.length === 0) {
+          return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_source_budget_exceeded: batchBytes=${liveBatchBytes}`, `reduce total active RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes`)], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
+        }
+        addWarning(warnings, `rule_source_budget_exceeded: batchBytes=${liveBatchBytes}`, `reduce total active RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes; live RuleCode was skipped while RulePolicyV2 still evaluated`);
+        liveRuleCodeSkipped = true;
+      } else if (remaining <= 0) {
         return { decision: 'allow', source: event.source, warnings: [boundedWarning('gate_deadline_exceeded', 'reduce active RuleCode count or source size and retry')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-      }
-      const liveBatch: RuleBatchEvaluation = liveCandidates.length === 0
-        ? { ok: true, results: [] }
-        : implementationRuntime.evaluateBatch(
-        liveCandidates.map((candidate) => ({ source: candidate.source, filename: `activation-${candidate.implId}` })),
-        hostInput,
-        remaining,
-      );
-      if (!liveBatch.ok || !liveBatch.results) {
-        return { decision: 'allow', source: event.source, warnings: [boundedWarning(`${liveBatch.reason ?? 'rule_batch_failed'}: ${liveBatch.detail ?? 'unknown failure'}`, 'inspect active RuleCode resource use and repair or deactivate the unhealthy rule')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-      }
-      const timedOutChild = liveBatch.results.find((candidate) => !candidate.ok && candidate.error?.includes('timed out'));
-      if (timedOutChild) {
-        return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_batch_timeout: ${timedOutChild.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy RuleCode and retry')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
+      } else if (liveCandidates.length > 0) {
+        liveBatch = implementationRuntime.evaluateBatch(
+          liveCandidates.map((candidate) => ({ source: candidate.source, filename: `activation-${candidate.implId}` })),
+          hostInput,
+          remaining,
+        );
+        if (!liveBatch.ok || !liveBatch.results) {
+          if (policyCandidates.length === 0) {
+            return { decision: 'allow', source: event.source, warnings: [boundedWarning(`${liveBatch.reason ?? 'rule_batch_failed'}: ${liveBatch.detail ?? 'unknown failure'}`, 'inspect active RuleCode resource use and repair or deactivate the unhealthy rule')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
+          }
+          addWarning(warnings, `${liveBatch.reason ?? 'rule_batch_failed'}: ${liveBatch.detail ?? 'unknown failure'}`, 'inspect active RuleCode resource use and repair or deactivate the unhealthy rule; live RuleCode was skipped while RulePolicyV2 still evaluated');
+          liveRuleCodeSkipped = true;
+        } else {
+          const timedOutChild = liveBatch.results.find((candidate) => !candidate.ok && candidate.error?.includes('timed out'));
+          if (timedOutChild) {
+            if (policyCandidates.length === 0) {
+              return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_batch_timeout: ${timedOutChild.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy RuleCode and retry')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
+            }
+            addWarning(warnings, `rule_batch_timeout: ${timedOutChild.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy RuleCode and retry; live RuleCode was skipped while RulePolicyV2 still evaluated');
+            liveRuleCodeSkipped = true;
+          }
+        }
       }
 
       // PRI-813: one canonical evaluation fact per shadow activation —
@@ -1053,9 +1070,9 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
 
       const implementations: LoadedImplementation[] = [];
       const liveEvaluatedResults: RuleHostResult[] = [];
-      for (let index = 0; index < liveCandidates.length; index += 1) {
+      for (let index = 0; !liveRuleCodeSkipped && index < liveCandidates.length; index += 1) {
         const candidate = liveCandidates[index];
-        const batchResult = liveBatch.results[index];
+        const batchResult = liveBatch.results?.[index];
         if (!candidate || !batchResult) {
           addWarning(warnings, 'rule_batch_result_missing', 'inspect the RuleCode runtime result contract');
           continue;

@@ -192,14 +192,18 @@ export interface ActivePolicyLoad {
 const ACTIVE_POLICY_ROWS_SQL = `
   SELECT a.activation_id, a.artifact_id, a.action,
          c.enforcement AS control_enforcement,
-         (SELECT d.artifact_digest FROM activation_decisions d
-          WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id
-          ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS approved_artifact_digest,
-         (SELECT d.enforcement_json FROM activation_decisions d
-          WHERE d.subject_kind = 'activation' AND d.activation_id = a.activation_id AND d.enforcement_json IS NOT NULL
-          ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 1) AS enforcement_json
+         d.artifact_digest AS approved_artifact_digest,
+         d.enforcement_json AS enforcement_json
   FROM activations a
   LEFT JOIN activation_control_states c ON a.activation_id = c.activation_id
+  LEFT JOIN activation_decisions d ON d.rowid = (
+    SELECT d2.rowid FROM activation_decisions d2
+    WHERE d2.subject_kind = 'activation'
+      AND d2.activation_id = a.activation_id
+      AND d2.principal_kind = 'configured_owner'
+      AND d2.decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
+    ORDER BY d2.decided_at DESC, d2.rowid DESC LIMIT 1
+  )
   WHERE a.channel = 'code_tool_hook' AND a.deactivated_at IS NULL
   ORDER BY a.activated_at ASC
 `;

@@ -134,9 +134,14 @@ export function provableWriteTargetKeys(
   const { registry, projectRoot } = scope;
   const platform = scope.platform ?? process.platform;
   if (registry.resolve(toolName) !== 'write') return [];
+  let realProjectRoot: string | null = null;
+  if (platform === process.platform && path.isAbsolute(projectRoot) && fs.existsSync(projectRoot)) {
+    const resolvedRoot = realPathForPolicyTarget(path.resolve(projectRoot));
+    if (resolvedRoot.ok) realProjectRoot = resolvedRoot.path;
+  }
   const keys = new Set<string>();
   for (const target of writeParamsTargets(toolName, params, registry)) {
-    const key = provableKey(target, projectRoot, platform);
+    const key = provableKey(target, { projectRoot, platform, realProjectRoot });
     if (key !== null) keys.add(key);
   }
   return [...keys];
