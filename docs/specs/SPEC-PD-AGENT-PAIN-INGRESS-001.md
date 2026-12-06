@@ -250,7 +250,7 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 | `reason` | 是 | string | 1–2000 字符 | 按 §5.3 六项内容结构组织 |
 | `anchorType` | **是** | enum | `owner_expectation` / `established_principle` / `agent_instruction` | 没有锚点就不是 Pain（§1.3 D1），见 §3.3 |
 | `anchorRef` | **是** | string | 1–300 字符 | 原则 id+version、Instructions 路径+章节、或 Owner 期望出处 |
-| `painType` | 否 | enum | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` | 省略 → 由 Handler 写入中性默认 `principle_deviation`；**禁止**回填 `user_frustration`；无论是否传值都走同一个 v1 payload（§6.3） |
+| `painType` | **是** | enum | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` | 分类提示，不是严重度。Agent 必须在 Owner 确认中说明拟用分类及证据，不得为绕过校验硬填；无论取值如何都走同一个 v1 payload（§6.3） |
 
 **禁止的参数**（不得出现在 schema 中）：
 
@@ -279,10 +279,10 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 
 ## 4.1 授权只发生在宿主对话
 
-1. Agent 必须先向 Owner 说明：锚点是什么（引用原文或明确出处）、观察到的行为、背离在哪里、为什么值得记录。
+1. Agent 必须先向 Owner 说明：锚点是什么（引用原文或明确出处）、观察到的行为、背离在哪里、拟提交的 `painType` 及分类依据、为什么值得记录。
 2. 必须取得 Owner 的**明确同意**后才可调用 Tool。
-3. 优先使用宿主原生交互能力（如 `askme` / `ask_user` / `request_user_input` 等等价工具）；宿主没有时，用普通对话提问。
-4. Owner 回复"可以 / 记录吧 / 提交"等明确同意 → 可提交；"不行 / 不用 / 算了" → 不提交；**未回复或回答不明确 → 不提交**。
+3. 优先使用宿主原生结构化确认能力（OpenClaw `ask_user`、Codex `request_user_input`、WorkBuddy `AskUserQuestion`，或后续等价工具）；该能力不可用或未暴露时，用普通对话提问。PD/MCP 只规定确认义务，不能代替宿主 Agent 弹窗。
+4. Owner 回复"可以 / 记录吧 / 提交"等明确同意 → 可提交；"不行 / 不用 / 算了" → 不提交；**未回复、跳过、`no_answer` 或回答不明确 → 不提交**。
 5. 授权**只针对本次提交**，不得复用于后续 Pain。
 6. Owner 修改了要记录的内容 → 提交前必须再次确认最终版本。
 7. 没有交互能力的后台 Agent（cron、自动任务、无人值守 worker）**不得自行提交**。
@@ -426,9 +426,9 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 | 项 | 目标 |
 |---|---|
 | 提交路径 | **唯一一条**：MCP 路径始终构造 `painIngress.v1` → `evaluatePainIngress()` → `recordPain()`，不新增 legacy 写入分支 |
-| `painType`（MCP） | Handler 侧可选；省略时写入**中性默认 `principle_deviation`**（明示的默认，不是原因猜测） |
+| `painType`（MCP） | **必填，无隐藏默认**。Agent 必须在 Owner 确认中说明拟用分类及证据；只有 Owner 明确失望、纠正或确认该分类时才使用 `user_frustration` |
 | `painType`（CLI） | **本轮不改**：`pd pain record` 继续保持既有 `user_frustration` 行为；CLI 产品语义不在本 SPEC 修订范围 |
-| 枚举 | 最小必要扩展：新增 `principle_deviation`。既有三个值保留用于真实工具失败 / 子代理错误 / Owner 挫败，**不得**把 Agent 观察归为 `user_frustration` |
+| 枚举 | 最小必要扩展：新增 `principle_deviation`。既有三个值保留用于真实工具失败 / 子代理错误 / Owner 挫败；`user_frustration` 只在 Owner 明确失望、纠正或确认该分类时使用，不得仅为绕过校验回填 |
 | legacy 数据 | 只保留**读取兼容**：旧记录仍可读；本轮不改既有 legacy 归一逻辑；新 MCP 写入不得产生 legacy-only 记录 |
 | 下游 | `diagnostic_json` 现状与目标都**不含** `painType`，因此新增值不会改变诊断器读到的材料；`painType` 只作 Observability（`evolution.jsonl`）与后续统计的分类提示 |
 
@@ -736,7 +736,7 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 | T06 | 冲突披露 | 双锚点冲突时诊断材料保留双方 |
 | T07 | 默认严重度 | MCP 省略 `score` 与 CLI 省略 `--score` 均落 `moderate`；必须真实读回 `tasks.diagnostic_json`、`pain_events`、events JSONL 三处，任何一处都不得是 80 或 `severe`；显式 `--score` 仍按既有阈值生效 |
 | T08 | 提级禁止 | 任何参数都无法让 Agent 提级 |
-| T09 | `painType` 省略（MCP） | MCP 省略时写 `principle_deviation`；**不得**出现 `user_frustration`；带/不带 `painType` 走同一条 v1 准入路径，准入结论一致。CLI 手动报告行为不变（仍为 `user_frustration`），不在本测试断言范围 |
+| T09 | `painType` 必填（MCP） | MCP 省略时被 schema 拒绝且零写入，不得由 Handler 猜测默认；合法显式值仍走同一条 v1 准入路径。CLI 手动报告行为不变（仍为 `user_frustration`），不在本测试断言范围 |
 | T10 | 落库 | `tasks` 1 行 pending，`input_ref=painId` |
 | T11 | 回执最小集 | 含 painId / taskId / workspaceDir / status |
 | T12 | `mode` 可证 | 可证明时才出现；不可证明时字段缺失 |
@@ -826,6 +826,6 @@ state.db tasks 1 行（task_kind='diagnostician', status='pending', input_ref=pa
 
 SPEC / REVIEW / TECHNICAL-DESIGN 三份必须一致，重点对账项：
 
-Pain 定义、锚点三类、**有效锚点判定（当前有效 + 场景适用 + 版本匹配）**、引用等级、六项内容结构、`score` 语义、`severity=moderate`、**CLI 默认严重度与 MCP 同口径（四处默认值统一为 40）**、**`painType` 单一路径与 `principle_deviation`**、`diagnosis.mode` 可选、原生确认推荐、授权仅对话、**`submit_unconfirmed` 与超时回查身份**、**Origin/Provenance 与作者归属**、**Observability 可见性**、**OG-4 系统层授权门槛**、StateDir 两个路径、L2/L2b/L3 边界、**WorkBuddy Skill 由安装器分发且旧文件被废弃**、**`diagnostician_async_cli` 保持默认关**、文件清单真实性、测试编号、回执字段、禁止事项、版本号。
+Pain 定义、锚点三类、**有效锚点判定（当前有效 + 场景适用 + 版本匹配）**、引用等级、六项内容结构、`score` 语义、`severity=moderate`、**CLI 默认严重度与 MCP 同口径（四处默认值统一为 40）**、**`painType` 必填分类与单一准入路径**、`diagnosis.mode` 可选、原生确认推荐、授权仅对话、**`submit_unconfirmed` 与超时回查身份**、**Origin/Provenance 与作者归属**、**Observability 可见性**、**OG-4 系统层授权门槛**、StateDir 两个路径、L2/L2b/L3 边界、**WorkBuddy Skill 由安装器分发且旧文件被废弃**、**`diagnostician_async_cli` 保持默认关**、文件清单真实性、测试编号、回执字段、禁止事项、版本号。
 
 发现不一致时：以本 SPEC 为准，并在另两份文档中修正；若 REVIEW 指出的代码事实与本 SPEC 冲突，以代码事实为准并回改本 SPEC。

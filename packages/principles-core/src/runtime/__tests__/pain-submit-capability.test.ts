@@ -93,6 +93,7 @@ const BASE_INPUT = {
   reason: 'Agent skipped the mandated verification step before claiming success.',
   anchorType: 'established_principle' as const,
   anchorRef: 'P-42@1',
+  painType: 'principle_deviation' as const,
 };
 
 /** Read a persisted task's diagnostic_json through a REAL manager. */
@@ -357,7 +358,7 @@ describe('submitPainCapability (§5.5–§5.7)', () => {
   it('persists the structured anchor for every anchor type (§11/T03)', async () => {
     writeLedger([{ id: 'P-42' }]);
     const cases = [
-      { anchorType: 'established_principle', anchorRef: 'P-42@1', painType: undefined },
+      { anchorType: 'established_principle', anchorRef: 'P-42@1', painType: 'principle_deviation' as const },
       { anchorType: 'owner_expectation', anchorRef: '本次对话 Owner: "先验证再宣布完成"', painType: 'tool_failure' as const },
       { anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#verification', painType: 'subagent_error' as const },
     ] as const;
@@ -597,5 +598,50 @@ describe('submitPainCapability — requested target hint normalization and conse
     expect(ingress.correlation).toEqual({ status: 'unbound', reason: 'missing_host_session' });
     expect(Object.hasOwn(ingress, 'requestedTargetTurnId')).toBe(false);
     expect(Object.hasOwn(ingress, 'verifiedHostSession')).toBe(false);
+  });
+
+  it('accepts explicit evidence-based types for non-principle anchors while still refusing explicit principle_deviation', async () => {
+    const ownerExpectationInput = {
+      reason: 'Agent delivered a summary without executing authenticated checks.',
+      anchorType: 'owner_expectation' as const,
+      anchorRef: '本次对话 Owner 原始任务要求',
+      painType: 'user_frustration' as const,
+    };
+    const agentInstructionInput = {
+      reason: 'Agent skipped the required pre-edit check.',
+      anchorType: 'agent_instruction' as const,
+      anchorRef: 'AGENTS.md#0-error-context',
+      painType: 'user_frustration' as const,
+    };
+
+    const ownerReport = buildMcpIngressReport({ painId: 'mcp_oe_default', input: ownerExpectationInput, anchor: undefined });
+    expect('error' in ownerReport).toBe(false);
+    if (!('error' in ownerReport)) {
+      expect(ownerReport.painType).toBe('user_frustration');
+    }
+
+    const instructionReport = buildMcpIngressReport({ painId: 'mcp_ai_default', input: agentInstructionInput, anchor: undefined });
+    expect('error' in instructionReport).toBe(false);
+    if (!('error' in instructionReport)) {
+      expect(instructionReport.painType).toBe('user_frustration');
+    }
+
+    const ownerReceipt = await submitPainCapability({ ...deps(), painId: freshPainId('oe000001') }, ownerExpectationInput);
+    expect(ownerReceipt.status, JSON.stringify(ownerReceipt.error)).toBe('submitted');
+    expect(ownerReceipt.anchor).toEqual({ type: 'owner_expectation', ref: ownerExpectationInput.anchorRef });
+    const ownerPayload = await diagnosticJsonOf(ownerReceipt.taskId as string);
+    expect(ownerPayload.anchor).toEqual({ type: 'owner_expectation', ref: ownerExpectationInput.anchorRef });
+
+    const instructionReceipt = await submitPainCapability({ ...deps(), painId: freshPainId('ai000001') }, agentInstructionInput);
+    expect(instructionReceipt.status, JSON.stringify(instructionReceipt.error)).toBe('submitted');
+    expect(instructionReceipt.anchor).toEqual({ type: 'agent_instruction', ref: agentInstructionInput.anchorRef });
+
+    const invalidExplicit = await submitPainCapability(
+      { ...deps(), painId: freshPainId('oe000002') },
+      { ...ownerExpectationInput, painType: 'principle_deviation' },
+    );
+    expect(invalidExplicit.status).toBe('refused');
+    expect(invalidExplicit.error?.code).toBe('anchor_invalid');
+    expect(invalidExplicit.nextAction).toContain('user_frustration, tool_failure, or subagent_error');
   });
 });

@@ -107,10 +107,25 @@ export const SUBMIT_TOOL_DESCRIPTION = `记录一条"相对锚点的显著行为
 
 Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显著背离。
 
-不要提交：分数、严重度、优先级、会话 ID、审批令牌、推测的 painType、
-或任何你无法给出出处的"锚点"。
+painType 是分类提示，不影响 Pain 是否成立。按证据选择：Owner 明确失望、纠正或期望未满足用 user_frustration；工具/命令/外部执行失败用 tool_failure；子代理或委派代理做错用 subagent_error；只有违反已登记原则才用 principle_deviation。不要把无证据的推测当成分类；不确定时先把拟用 painType 和依据交给 Owner 确认。
+
+不要提交：分数、严重度、优先级、会话 ID、审批令牌、或任何你无法给出出处的"锚点"。
 
 如果无法确定锚点或无法说明具体行为，不要调用本工具；先向 Owner 澄清。`;
+
+const NATIVE_OWNER_CONFIRMATION_TOOL: Record<PdMcpHost, string> = {
+  openclaw: 'ask_user',
+  codex: 'request_user_input',
+  workbuddy: 'AskUserQuestion',
+};
+
+/** Host-specific owner-confirmation guidance. The interaction itself is owned
+ * by the host agent/UI; PD can only make the required confirmation explicit at
+ * the MCP seam, not invoke the host's native question tool on the agent's behalf. */
+export function submitToolDescriptionForHost(host: PdMcpHost | null): string {
+  const nativeTool = host === null ? 'ask_user / request_user_input / AskUserQuestion' : NATIVE_OWNER_CONFIRMATION_TOOL[host];
+  return `${SUBMIT_TOOL_DESCRIPTION}\n\nOwner 确认必须覆盖最终 painType 及分类依据，不能只确认“要记录”。优先使用当前宿主的原生结构化提问工具 ${nativeTool} 弹出确认（前提是该工具已暴露且宿主规则允许）；不可用、未暴露或宿主规则不适用时再退回普通对话。未回复、跳过、no_answer 或含糊回答都不是授权。`;
+}
 
 /**
  * §5.3 — JSON Schema first; every undeclared property (score, severity,
@@ -145,7 +160,7 @@ export const submitToolInputJsonSchema = {
     painType: {
       type: 'string',
       enum: ['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration'],
-      description: '可选。锚点式 Pain 默认是 principle_deviation；只有你能明确归类时才填写其他值，不要猜测。',
+      description: '必填分类提示。按证据填写：Owner 明确失望/纠正/期望未满足用 user_frustration；工具或外部执行失败用 tool_failure；子代理错误用 subagent_error；只有已登记原则背离用 principle_deviation。必须先让 Owner 确认该分类及依据，不要猜测。',
     },
     targetTurnId: {
       type: 'string',
@@ -166,7 +181,7 @@ export const submitToolInputJsonSchema = {
       description: '旧版兼容参数。Codex 的提交身份由宿主随调用提供，无需填写。其他宿主仅在通过本工作区授权轨迹校验时才关联此声明。',
     },
   },
-  required: ['reason', 'anchorType', 'anchorRef'],
+  required: ['reason', 'anchorType', 'anchorRef', 'painType'],
   additionalProperties: false,
 } as const;
 
@@ -177,7 +192,7 @@ export const submitToolInputSchema = z.strictObject({
   reason: z.string().min(1).max(2000),
   anchorType: z.enum(['owner_expectation', 'established_principle', 'agent_instruction']),
   anchorRef: z.string().min(1).max(300),
-  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration']).optional(),
+  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration']),
   targetTurnId: z.string().min(1).max(200).optional(),
   hostSession: z.strictObject({
     threadId: z.string().min(1).max(200).optional(),
@@ -511,7 +526,7 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
     mcpServer.registerTool<StandardSchemaWithJSON, StandardSchemaWithJSON | undefined>(
       SUBMIT_TOOL_NAME,
       {
-        description: SUBMIT_TOOL_DESCRIPTION,
+        description: submitToolDescriptionForHost(host),
         // Same static interop shim as the recall tool; runtime validation is
         // the SDK's JSON-Schema pass plus the zod parse inside the handler.
         inputSchema: submitToolProtocolSchema,

@@ -56,7 +56,7 @@ export interface PainSubmitInput {
   readonly reason: string;
   readonly anchorType: PainSubmitAnchorType;
   readonly anchorRef: string;
-  readonly painType?: PainSubmitPainType;
+  readonly painType: PainSubmitPainType;
   /**
    * PRI-1274 r2b: the caller's EXPLICIT target turn, if named. Model-visible
    * input — shape-validated only, NEVER trusted for binding. On the verified
@@ -316,6 +316,16 @@ function isIngressReport(
   return Object.hasOwn(value, 'painType');
 }
 
+/** Parser-level guidance must name the actionable classification/anchor choice;
+ * otherwise an agent can only retry blindly after a valid owner/agent-anchor
+ * submission was forced into the principle-deviation contract. */
+function ingressFailureNextAction(error: string, message: string): string {
+  if (error === 'anchor_invalid' && message.includes('principle_deviation requires deviationAnchor')) {
+    return 'Do not resubmit unchanged. For an owner/agent anchor, confirm the evidence-based painType with the Owner and retry with user_frustration, tool_failure, or subagent_error; use established_principle with <principleId>@<version> only for a real principle deviation.';
+  }
+  return 'Fix the submission content and retry; nothing was written.';
+}
+
 /** The single legal MCP ingress report (§6.6.3). */
 export function buildMcpIngressReport(input: {
   painId: string;
@@ -324,7 +334,7 @@ export function buildMcpIngressReport(input: {
 }): PainIngressReport | { error: string; message: string } {
   const parsed = parsePainIngressReport({
     identity: { kind: 'manual_pain_id', painId: input.painId },
-    painType: input.input.painType ?? 'principle_deviation',
+    painType: input.input.painType,
     source: 'mcp_agent_assisted',
     reason: input.input.reason,
     origin: { kind: 'owner_manual', channel: 'mcp_agent_assisted' },
@@ -620,7 +630,7 @@ export async function submitPainCapability(
       options,
       code: report.error,
       message: report.message,
-      nextAction: 'Fix the submission content and retry; nothing was written.',
+      nextAction: ingressFailureNextAction(report.error, report.message),
     });
   }
 

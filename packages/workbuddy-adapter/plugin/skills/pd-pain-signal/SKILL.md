@@ -46,7 +46,7 @@ Owner 在自己的消息开头输入：
 | `reason` | 是 | 1–2000 字符，按下面六项组织 |
 | `anchorType` | 是 | `owner_expectation` / `established_principle` / `agent_instruction` |
 | `anchorRef` | 是 | 1–300 字符，格式随锚点类型 |
-| `painType` | 否 | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` |
+| `painType` | 是 | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` |
 
 schema 是严格的：`score`、`severity`、`priority`、`sessionId`、`approved`、文件路径、metadata 都会在写入前被协议层拒绝。
 
@@ -100,11 +100,12 @@ Owner 说过 —— 本次对话、Owner 文档或已批准的决定。`anchorRe
 1. 锚点是什么、出自哪里；
 2. 你观察到的具体行为；
 3. 两者之间的背离；
-4. 可选：为什么可能重要。
+4. 拟提交的 `painType` 及分类依据；
+5. 可选：为什么可能重要。
 
-然后在**当前对话**取得 Owner 的明确同意。
+然后在**当前对话**取得 Owner 的明确同意。优先使用当前宿主原生结构化提问工具（OpenClaw `ask_user`、Codex `request_user_input`、WorkBuddy `AskUserQuestion`）；不可用、未暴露或宿主规则不适用时再退回普通对话。
 
-- 没有回复、回答含糊、或一句"随便"都**不是**授权。
+- 没有回复、跳过、`no_answer`、回答含糊、或一句"随便"都**不是**授权。
 - Owner 修改了内容，就按最终版本重新确认后再提交。
 - 授权只覆盖这一次提交。不得复用于另一条 Pain、另一个会话，或内容已变化的"重试"。
 - 后台、定时、hook 驱动、无人值守的运行**不得**自行提交。
@@ -112,9 +113,9 @@ Owner 说过 —— 本次对话、Owner 文档或已批准的决定。`anchorRe
 ## 严重度与 `painType`
 
 - 不要传分数或严重度。工具没有这个参数，系统会把省略的严重度记为**中等**。你不能自提；如果你认为很严重，就写进 `reason` 让 Owner 判断。
-- 除非你确有把握，否则省略 `painType`。默认是 `principle_deviation`。
-- 默认值只对 `established_principle` 锚点成立：没有原则引用的 `principle_deviation` 会被拒绝（`anchor_invalid`，"principle_deviation requires deviationAnchor{...}"）。锚点是 `owner_expectation` / `agent_instruction` 时必须显式给出如实匹配的类型（如 `tool_failure`）；没有合适的类型就向 Owner 说明，不要硬填。
-- 不得为了看起来更紧急而回填 `user_frustration`（或任何其它类型）。
+- `painType` 只是分类提示，不是受理条件。按证据选择：Owner 明确失望、纠正或期望未满足用 `user_frustration`；工具/命令/外部执行失败用 `tool_failure`；子代理或委派代理做错用 `subagent_error`；只有违反已登记原则才用 `principle_deviation`。
+- `painType` 必填，没有隐藏默认。显式传 `principle_deviation` 但不能提供已登记原则引用会被拒绝。
+- 不确定时先把拟用 `painType` 和依据交给 Owner 确认；不得为了绕过校验或显得更紧急而硬填任何类型。
 
 ## 阅读回执
 
