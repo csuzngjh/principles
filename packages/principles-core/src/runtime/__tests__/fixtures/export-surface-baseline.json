@@ -20,6 +20,7 @@
     "./runtime/internalization/evidence-readiness",
     "./runtime/internalization/rule-context-v2",
     "./runtime/internalization/rule-host-input-builder",
+    "./runtime/internalization/rule-policy-paths",
     "./runtime/internalization/tool-semantic-registry",
     "./runtime/pain-recall",
     "./runtime/pain-recall-capability",
@@ -2653,7 +2654,7 @@
     {
       "entry": "./runtime/internalization/rule-context-v2",
       "source": "src/runtime/internalization/rule-context-v2.ts",
-      "count": 20,
+      "count": 21,
       "symbols": [
         "CanonicalKind",
         "EvidenceState",
@@ -2666,6 +2667,7 @@
         "RuleTargetEvidence",
         "RuleToolCallRecord",
         "RuleToolOutcome",
+        "SessionWriteTargets",
         "UNAVAILABLE_RULE_CONTEXT",
         "ValidationResult",
         "canonicalizeToolKind",
@@ -2692,6 +2694,15 @@
         "isRuleHostEvaluableKind",
         "isSensitiveSystemPath",
         "normalizePathPure"
+      ]
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-paths",
+      "source": "src/runtime/internalization/rule-policy/rule-policy-paths-entry.ts",
+      "count": 2,
+      "symbols": [
+        "matchesAnyPrefix",
+        "toPolicyPathKey"
       ]
     },
     {

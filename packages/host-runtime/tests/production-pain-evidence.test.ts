@@ -97,7 +97,9 @@ describe('production after-tool evidence kernel — Phase A (no automatic Pain)'
     event.context.toolInput = { file_path: path.join(projectDir, 'src', 'a.ts'), content: 'blocked' };
     const runtime = createProductionHostRuntime({ projectDir });
     await runtime.dispatch(event);
-    expect((await createProductionHostRuntime().dispatch(event)).metadata?.duplicate).toBe(true);
+    // K9: redelivery from the same host adapter carries the same projectDir;
+    // params converge against it, so identity input is stable across deliveries.
+    expect((await createProductionHostRuntime({ projectDir }).dispatch(event)).metadata?.duplicate).toBe(true);
     expect(counts(workspaceDir, 'tool_calls')).toBe(1);
     expect(counts(workspaceDir, 'pain_events')).toBe(0);
   });

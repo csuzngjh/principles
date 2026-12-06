@@ -952,6 +952,54 @@
       ],
       "whyNotInternal": "The PD-Lab admission probe must recompute the exact first-writer provenance digest written by core; keeping the canonical digest internal would force the operator probe to maintain a second hash implementation that can drift silently.",
       "alternativeConsidered": "Leaving the probe-local canonical hash implementation was rejected because provenance verification must consume the same digest authority as the evidence writer."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "SessionWriteTargets",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/session-write-targets.ts"
+      ],
+      "whyNotInternal": "host-runtime computes the session-wide write-target lower bound and must return exactly the closed union that core's RuleContextV2.facts.sessionWriteTargets and validateRuleContextV2 accept; a local mirror would drift from the validator (SPEC-PD-RULE-POLICY-001 Requirement 1). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Declaring a structural copy in host-runtime was rejected (two definitions of one wire contract); widening the wide runtime barrel was rejected in favor of the existing narrow rule-context-v2 subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-paths",
+      "symbol": "./runtime/internalization/rule-policy-paths",
+      "kind": "subpath",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/session-write-targets.ts"
+      ],
+      "whyNotInternal": "host-runtime must normalize project paths and test exempt prefixes with the SAME pure functions core's policy compiler will inline into compiled rule code; a host-local copy would let the counted set and the enforced set diverge (SPEC-PD-RULE-POLICY-001 Requirements 7.10, 7.11). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Adding the two functions to an existing subpath or the wide ./runtime barrel was rejected (the barrel already carries thousands of symbols); a host-runtime copy was rejected as a second implementation of one path-key contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-paths",
+      "symbol": "toPolicyPathKey",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/session-write-targets.ts"
+      ],
+      "whyNotInternal": "session-write-targets turns absolute and project-relative history targets into the project-relative key the policy compares; it must be the same function the compiler uses, not a host reimplementation (SPEC-PD-RULE-POLICY-001 Requirement 7.10). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Reimplementing key normalization in host-runtime was rejected: two normalizers would disagree on case folding and separators on win32."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-paths",
+      "symbol": "matchesAnyPrefix",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/session-write-targets.ts"
+      ],
+      "whyNotInternal": "session-write-targets must skip exempt targets with the same whole-segment prefix rule the compiled rule applies, otherwise the lower bound would count paths the rule exempts (SPEC-PD-RULE-POLICY-001 Requirement 7.11). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix and IS_WITHIN_PREFIX_SOURCE stay core-internal because they have no production consumer yet."
     }
   ],
   "removals": [

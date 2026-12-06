@@ -122,7 +122,14 @@ describe('BehaviorExamplePackAssembler — Owner-labelled examples', () => {
       getRuleHostContextRows: () => db.getRuleHostContextRowsBefore(sessionId, negativeId, 100),
     };
     const productionContext = buildProductionRuleContext(sessionId, 'src/a.ts', source, projectDir, undefined, 'structured_path');
-    expect(productionContext.facts).toEqual(sampleFacts);
+    // Parity is over the history-derived behavior facts. `sessionWriteTargets`
+    // (SPEC-PD-RULE-POLICY-001 task 3.8) comes from a separate whole-session read
+    // that the Owner-labelled example pack does not replay yet; production always
+    // reports it, here as an explicit unsupported reason because this stub source
+    // has no write-row reader. Replay support is a follow-up candidate.
+    const { sessionWriteTargets, ...productionBehaviorFacts } = productionContext.facts;
+    expect(productionBehaviorFacts).toEqual(sampleFacts);
+    expect(sessionWriteTargets).toEqual({ status: 'unavailable', reason: 'session_write_rows_unsupported' });
   });
 
   it('fails loud when a selected call belongs to another session', () => {

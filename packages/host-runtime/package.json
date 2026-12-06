@@ -23,6 +23,14 @@
       "types": "./dist/behavior-history.d.ts",
       "default": "./dist/behavior-history.js"
     },
+    "./rule-policy-host-defaults": {
+      "types": "./dist/rule-policy-host-defaults.d.ts",
+      "default": "./dist/rule-policy-host-defaults.js"
+    },
+    "./session-write-targets": {
+      "types": "./dist/session-write-targets.d.ts",
+      "default": "./dist/session-write-targets.js"
+    },
     "./pd-config": {
       "types": "./dist/pd-config.d.ts",
       "default": "./dist/pd-config.js"

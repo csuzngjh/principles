@@ -24,6 +24,7 @@ import type {
   TrajectorySessionInput,
   AssistantTurnRecord,
   TrajectoryDatabaseOptions,
+  RuleHostContextRow,
   RuleHostContextResult,
   RuleHostEvidenceRow,
 } from './trajectory-types.js';
@@ -921,6 +922,53 @@ export class TrajectoryDatabase {
       })),
       truncated,
     };
+  }
+
+  /**
+   * SPEC-PD-RULE-POLICY-001 task 3.8: every write-tool row of one session with
+   * `id < beforeId`, oldest first, with NO window limit. Read-only; the caller
+   * counts distinct targets over the whole session.
+   *
+   * The write-tool name list comes from the session's own distinct names
+   * filtered by `isWriteTool`, so no write-tool name table is duplicated here.
+   * Uses `idx_tool_calls_session_id`. OpenClaw writes a row at after_tool_call,
+   * so at PreToolUse the current call is not stored yet and `beforeId` is only
+   * an upper bound. `project_dir` is mostly NULL on OpenClaw rows, so no
+   * project filter is applied. No connection is exposed to the caller.
+   */
+  getSessionWriteRowsBefore(
+    sessionId: string,
+    beforeId: number,
+    isWriteTool: (toolName: string) => boolean,
+  ): RuleHostContextRow[] {
+    const nameRows: unknown = this.db.prepare(
+      'SELECT DISTINCT tool_name FROM tool_calls WHERE session_id = ? AND id < ?',
+    ).all(sessionId, beforeId);
+    if (!Array.isArray(nameRows)) throw new Error('session_write_query_invalid');
+    const writeNames: string[] = [];
+    for (const row of nameRows) {
+      if (!isStringRecord(row) || typeof row.tool_name !== 'string') throw new Error('session_write_tool_name_malformed');
+      if (isWriteTool(row.tool_name)) writeNames.push(row.tool_name);
+    }
+    if (writeNames.length === 0) return [];
+    const placeholders = writeNames.map(() => '?').join(', ');
+    const rows: unknown = this.db.prepare(`
+      SELECT id, tool_name, outcome, params_json
+      FROM tool_calls
+      WHERE session_id = ? AND id < ? AND tool_name IN (${placeholders})
+      ORDER BY id ASC
+    `).all(sessionId, beforeId, ...writeNames);
+    if (!Array.isArray(rows)) throw new Error('session_write_query_invalid');
+    return rows.map((row) => {
+      if (!isStringRecord(row)
+        || typeof row.id !== 'number'
+        || typeof row.tool_name !== 'string'
+        || typeof row.outcome !== 'string'
+        || typeof row.params_json !== 'string') {
+        throw new Error('session_write_row_malformed');
+      }
+      return { id: row.id, toolName: row.tool_name, outcome: row.outcome, paramsJson: row.params_json };
+    });
   }
 
 

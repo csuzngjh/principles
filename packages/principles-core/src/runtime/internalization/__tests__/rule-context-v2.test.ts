@@ -217,6 +217,10 @@ describe('PRI-480 validateRuleToolCallRecord', () => {
     ).toBe(false);
   });
 
+  it('accepts outcome unknown as a legitimate persisted value', () => {
+    expect(validateRuleToolCallRecord(makeCall({ outcome: 'unknown' })).valid).toBe(true);
+  });
+
   it.each(['distinct_from_current', 'unproven'] as const)(
     'accepts optional closed-set callIdentityRelation %s',
     (relation) => {
@@ -673,5 +677,131 @@ describe('PRI-480 computeBehaviorFacts — null-path calls', () => {
     ]);
     const facts = computeBehaviorFacts(window, { path: 'src/a.ts', evidence: 'structured_path' }, 0);
     expect(facts.priorReadOfTarget).toBe('no');
+  });
+});
+
+// ── Requirement 16.2 — outcome "unknown" never changes behavior facts ──────
+// computeBehaviorFacts counts rows by canonicalKind/targetEvidence only and
+// takes sameActionBlockCount from the caller; no count reads `outcome`.
+// These tests lock that: facts must be identical whatever a row's outcome is.
+describe('Requirement 16.2 — outcome is not an input to behavior facts', () => {
+  const fixtureCalls = (): RuleToolCallRecord[] => [
+    makeCall({ sequenceId: 1, toolName: 'read', canonicalKind: 'read', normalizedPath: 'src/a.ts' }),
+    makeCall({ sequenceId: 2, toolName: 'grep', canonicalKind: 'search', normalizedPath: null, targetEvidence: 'no_target' }),
+    makeCall({ sequenceId: 3, toolName: 'write', canonicalKind: 'write', normalizedPath: 'src/a.ts' }),
+    makeCall({ sequenceId: 4, toolName: 'write', canonicalKind: 'write', normalizedPath: 'src/b.ts' }),
+  ];
+  const target = { path: 'src/a.ts', evidence: 'structured_path' } as const;
+  const outcomes = ['success', 'failure', 'blocked', 'unknown'] as const;
+
+  for (const sameActionBlockCount of [null, 0, 3]) {
+    for (const outcome of outcomes) {
+      it(`every row outcome="${outcome}" yields the same facts as success rows (sameActionBlockCount=${String(sameActionBlockCount)})`, () => {
+        const baseline = makeAvailableWindow(fixtureCalls());
+        const variant = makeAvailableWindow(fixtureCalls().map((call) => ({ ...call, outcome })));
+        expect(computeBehaviorFacts(variant, target, sameActionBlockCount))
+          .toEqual(computeBehaviorFacts(baseline, target, sameActionBlockCount));
+        expect(computeConservativeBehaviorFacts(variant, target, sameActionBlockCount))
+          .toEqual(computeConservativeBehaviorFacts(baseline, target, sameActionBlockCount));
+      });
+    }
+  }
+
+  it('inserting an outcome="unknown" row of a non-counting kind leaves computeBehaviorFacts unchanged', () => {
+    const baseline = makeAvailableWindow(fixtureCalls());
+    const withUnknown = makeAvailableWindow([
+      ...fixtureCalls(),
+      makeCall({ sequenceId: 5, toolName: 'bash', canonicalKind: 'other', normalizedPath: null, targetEvidence: 'no_target', outcome: 'unknown' }),
+    ]);
+    expect(computeBehaviorFacts(withUnknown, target, null)).toEqual(computeBehaviorFacts(baseline, target, null));
+  });
+
+  it('sameActionBlockCount is passed through verbatim and never derived from rows', () => {
+    const window = makeAvailableWindow(fixtureCalls().map((call) => ({ ...call, outcome: 'blocked' as const })));
+    expect(computeBehaviorFacts(window, target, null).sameActionBlockCount).toBeNull();
+    expect(computeBehaviorFacts(window, target, 2).sameActionBlockCount).toBe(2);
+  });
+});
+
+describe('Requirement 1.7 sessionWriteTargets in facts validation', () => {
+  function ctx(history: 'available' | 'unavailable', facts: Record<string, unknown>): unknown {
+    return {
+      version: 2,
+      history: history === 'available'
+        ? { status: 'available', truncated: false, calls: [] }
+        : { status: 'unavailable', unavailableReason: 'x', truncated: false, calls: [] },
+      facts,
+    };
+  }
+  const availableFacts = { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: 0 };
+  const unavailableFacts = { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null };
+  const okTargets = { status: 'available', lowerBound: 5, includesCurrent: true };
+
+  it('accepts a context without sessionWriteTargets (host did not provide it)', () => {
+    expect(validateRuleContextV2(ctx('available', availableFacts)).valid).toBe(true);
+    expect(validateRuleContextV2(UNAVAILABLE_RULE_CONTEXT).valid).toBe(true);
+    expect(Object.hasOwn(UNAVAILABLE_RULE_CONTEXT.facts, 'sessionWriteTargets')).toBe(false);
+  });
+
+  it('accepts available and unavailable sessionWriteTargets', () => {
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: okTargets })).valid).toBe(true);
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: { status: 'unavailable', reason: 'db error' } })).valid).toBe(true);
+    expect(validateRuleContextV2(ctx('available', { ...availableFacts, sessionWriteTargets: { ...okTargets, lowerBound: 0, includesCurrent: false } })).valid).toBe(true);
+  });
+
+  it('history unavailable does not constrain sessionWriteTargets (available lowerBound>0 is legal)', () => {
+    const result = validateRuleContextV2(ctx('unavailable', { ...unavailableFacts, sessionWriteTargets: okTargets }));
+    expect(result).toEqual({ valid: true, errors: [] });
+  });
+
+  it('history unavailable still requires counts null / priorReadOfTarget unknown', () => {
+    const result = validateRuleContextV2(ctx('unavailable', { ...unavailableFacts, readCount: 3, sessionWriteTargets: okTargets }));
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('unavailable invariant: readCount must be null');
+  });
+
+  const invalidCases: readonly (readonly [string, unknown, string])[] = [
+    ['non-object', 'available', 'sessionWriteTargets'],
+    ['null', null, 'sessionWriteTargets'],
+    ['array', [], 'sessionWriteTargets'],
+    ['bad status', { status: 'maybe', lowerBound: 1, includesCurrent: true }, 'sessionWriteTargets.status'],
+    ['missing status', { lowerBound: 1, includesCurrent: true }, 'sessionWriteTargets.status'],
+    ['negative lowerBound', { ...okTargets, lowerBound: -1 }, 'sessionWriteTargets.lowerBound'],
+    ['fractional lowerBound', { ...okTargets, lowerBound: 1.5 }, 'sessionWriteTargets.lowerBound'],
+    ['NaN lowerBound', { ...okTargets, lowerBound: Number.NaN }, 'sessionWriteTargets.lowerBound'],
+    ['Infinity lowerBound', { ...okTargets, lowerBound: Number.POSITIVE_INFINITY }, 'sessionWriteTargets.lowerBound'],
+    ['string lowerBound', { ...okTargets, lowerBound: '5' }, 'sessionWriteTargets.lowerBound'],
+    ['missing includesCurrent', { status: 'available', lowerBound: 1 }, 'sessionWriteTargets.includesCurrent'],
+    ['non-boolean includesCurrent', { ...okTargets, includesCurrent: 'yes' }, 'sessionWriteTargets.includesCurrent'],
+    ['unavailable missing reason', { status: 'unavailable' }, 'sessionWriteTargets.reason'],
+    ['unavailable empty reason', { status: 'unavailable', reason: '' }, 'sessionWriteTargets.reason'],
+    ['unavailable reason over 300', { status: 'unavailable', reason: 'r'.repeat(301) }, 'sessionWriteTargets.reason'],
+    ['available with extra field', { ...okTargets, extra: 1 }, 'sessionWriteTargets.extra'],
+    ['available with reason', { ...okTargets, reason: 'x' }, 'sessionWriteTargets.reason'],
+    ['unavailable with lowerBound', { status: 'unavailable', reason: 'x', lowerBound: 1 }, 'sessionWriteTargets.lowerBound'],
+  ];
+  for (const [label, value, field] of invalidCases) {
+    it(`rejects ${label} with an error naming the field`, () => {
+      const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: value });
+      expect(result.valid).toBe(false);
+      expect(result.errors.join(' ')).toContain(field);
+    });
+  }
+
+  it('accepts a reason of exactly 300 characters', () => {
+    expect(validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: { status: 'unavailable', reason: 'r'.repeat(300) } }).valid).toBe(true);
+  });
+
+  it('rejects a __proto__ own key inside sessionWriteTargets', () => {
+    const polluted = JSON.parse('{"status":"available","lowerBound":1,"includesCurrent":true,"__proto__":{"x":1}}');
+    const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: polluted });
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('sessionWriteTargets');
+  });
+
+  it('treats an explicit undefined sessionWriteTargets as invalid (absent must be omitted, not undefined)', () => {
+    const result = validateRuleBehaviorFacts({ ...availableFacts, sessionWriteTargets: undefined });
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('sessionWriteTargets');
   });
 });

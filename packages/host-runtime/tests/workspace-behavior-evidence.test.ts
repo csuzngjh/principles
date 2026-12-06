@@ -285,8 +285,8 @@ describe('PRI-1308 ordering and verified-backfill characterization', () => {
       projectDir,
       toolSemantics: semantics,
     });
-    expect(beforeUpgradeHistory.status).toBe('unavailable');
-    expect(beforeUpgradeHistory.unavailableReason).toContain('outcome "unknown" is not a valid RuleToolOutcome');
+    expect(beforeUpgradeHistory.status).toBe('available');
+    expect(beforeUpgradeHistory.calls.map((call) => call.outcome)).toContain('unknown');
 
     const persistedBefore = readToolCalls(root, "SELECT * FROM tool_calls WHERE tool_use_id = 'call-A'")[0];
     vi.setSystemTime(new Date('2026-03-03T10:10:00.000Z'));

@@ -420,6 +420,7 @@ export function createProductionHostRuntime(
         const capture = capturePreGateOpportunity(event, {
           ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
           ...(environmentProvider !== undefined ? { environmentProvider } : {}),
+          ...(options.projectDir ? { projectDir: options.projectDir } : {}),
         });
         const result = await gate(event);
         const decisionWarnings = capture.opportunityId === null

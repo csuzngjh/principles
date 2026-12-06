@@ -510,6 +510,18 @@ export function recordVerifiedToolOutcomes(args: {
  * this shared handler (OpenClaw / Codex adapters) — never guessed inside the
  * writer. Omitted -> NULL (unknown).
  */
+/**
+ * K9: the single project-root authority for evidence writes. Shared by the
+ * after-tool row writer (`project_dir` + `params_json` convergence) and the
+ * pre-gate opportunity writer so both sanitize against the same root; a
+ * mismatch would make Pre/Post evidence look contradictory. An empty
+ * projectDir counts as absent (`path.resolve('')` would silently pick the hook
+ * process cwd).
+ */
+export function resolveEvidenceProjectRoot(projectDir: string | undefined, workspaceDir: string): string {
+  return path.resolve(projectDir !== undefined && projectDir.trim().length > 0 ? projectDir : workspaceDir);
+}
+
 export function createProductionPainEvidenceHandler(options: { painEnrichmentProvider?: PainEnrichmentProvider; painDatabaseFactory?: PainDatabaseFactory; hostKind?: GovernanceHostKind; projectDir?: string; events?: HostEventEmitter } = {}) {
   return async (event: HostEvent): Promise<HostEventResult> => {
     // PRI-750: shared-path tool event with the host's natural turn/tool ids
@@ -581,7 +593,16 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     }
 
     const outcome = normalizeOutcome(event);
-    const sanitizedParams = sanitizeToolParams(outcome.params, event.context.workspaceDir);
+    // K9: params are converged against the PROJECT directory (the value stored
+    // in tool_calls.project_dir) so project-internal targets survive as
+    // project-relative paths. Hosts whose governance workspace differs from the
+    // project (Codex, WorkBuddy) must supply projectDir; without it the root
+    // degrades to the governance workspace observably (rc-9), never silently.
+    const projectRoot = resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir);
+    if ((options.hostKind === 'codex' || options.hostKind === 'workbuddy') && (options.projectDir === undefined || options.projectDir.trim().length === 0)) {
+      warnings.push('project_dir_unavailable:host adapter supplied no projectDir; project_dir and path convergence fell back to the governance workspace, so project-internal paths are stored as <path:basename>. nextAction: pass the host cwd as projectDir when constructing the host runtime');
+    }
+    const sanitizedParams = sanitizeToolParams(outcome.params, projectRoot);
     const toolName = event.context.toolName ?? '';
     const { eventId } = ids({
       workspaceDir: event.context.workspaceDir,
@@ -756,7 +777,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         }
         db.prepare(`INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at`).run(event.context.sessionId, createdAt, createdAt);
         const insertedToolCall = db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message, params_json, result_preview, created_at, tool_use_id, project_dir, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, path.resolve(options.projectDir ?? event.context.workspaceDir), options.hostKind ?? null, event.context.turnId ?? null);
+          .run(event.context.sessionId, toolName, outcome.outcome, outcome.durationMs ?? null, outcome.exitCode, outcome.error ? outcome.error.split(/[\s:]/, 1)[0] : null, outcome.error ?? null, paramsJson, resultPreview, createdAt, event.context.toolCallId ?? null, projectRoot, options.hostKind ?? null, event.context.turnId ?? null);
         const toolCallRowid = Number(insertedToolCall.lastInsertRowid);
         if (options.hostKind !== undefined && forwardAuthorizedAtWrite && event.context.sessionId !== 'openclaw:session-unavailable') {
           claimFirstWriterProvenance(db, {

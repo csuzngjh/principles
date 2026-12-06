@@ -34,6 +34,8 @@ import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolve
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
+import { currentWriteTargetsOf } from '@principles/host-runtime/session-write-targets';
+import { OPENCLAW_TOOL_SEMANTICS } from './constants/tool-semantics.js';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from './hooks/pain.js';
 import { isPainSubmitOpenclawToolName, runAfterToolCallReceiptFallback } from './hooks/pain-receipt-fallback.js';
 import { handleBeforeReset, handleBeforeCompaction, handleAfterCompaction } from './hooks/lifecycle.js';
@@ -491,6 +493,9 @@ const plugin = {
         context.sessionId,
         api.logger,
         request.targetEvidence,
+        // SPEC-PD-RULE-POLICY-001 task 3.8: the current call's own write targets
+        // (empty unless it is a write tool) join the session write lower bound.
+        currentWriteTargetsOf(request, OPENCLAW_TOOL_SEMANTICS),
       ),
       ruleInputEnrichmentProvider: (event) => buildOpenClawRuleInputEnrichment(event),
       onBeforeToolResult: (event, context, result) => {
