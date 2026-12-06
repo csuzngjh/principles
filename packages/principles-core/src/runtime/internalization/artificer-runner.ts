@@ -39,7 +39,8 @@ import type { BehaviorExamplePack } from './behavior-example-pack.js';
 import { validateBehaviorExamplePack } from './behavior-example-pack.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
-import { hydratePITaskRecord, type RepairPayload, type LastValidatorErrors, parseLastValidatorErrors, parseSeedSourcePainId, isFreshForNextAttempt } from './pitask-metadata.js';
+import { computeFeatureFlagsFromConfig, isFeatureEnabled } from '../config/pd-config-feature-flags.js';
+import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, type HumanReviewContext, type RepairPayload, type LastValidatorErrors, parseLastValidatorErrors, parseSeedSourcePainId, isFreshForNextAttempt } from './pitask-metadata.js';
 import { extractIntentContract } from './intent-contract.js';
 import { extractExecutionConditions } from './intent-contract.js';
 import { assessIntentBasis, collectUpstreamNormalisedText, type ArtificerTrustedFactsPort } from './artificer-intent-preflight.js';
@@ -1506,11 +1507,28 @@ ${context.revisionFeedback}
       if (state === undefined) {
         throw new PDRuntimeError('output_invalid', 'unsupported policy output missing its generation state');
       }
-      await this.stateManager.applyFencedDiagnosticJson(this.requireLeaseFence(), (current) => (
-        mergePolicyFactRequestIntoDiagnostic(current, output, state.principleId)
-      ));
-      const failureReason = `unsupported:${output.reasonCode}: ${output.explanation}`;
-      await this.markFailedFenced({ taskId, errorCategory: 'input_invalid', failureReason, runId });
+      const rawTask = await this.stateManager.getTask(taskId);
+      const piTask = rawTask === null ? null : hydratePITaskRecord(rawTask);
+      if (piTask === null) {
+        throw new PDRuntimeError('storage_unavailable', `unsupported policy review context unavailable for task ${taskId}`);
+      }
+      const reviewContext: HumanReviewContext = {
+        reasonCode: `unsupported:${output.reasonCode}`,
+        sourceRunId: runId,
+        revisionEpoch: piTask.revisionCount ?? 0,
+        detail: output.explanation,
+        createdAt: new Date().toISOString(),
+      };
+      const piDiagnosticJson = createPITaskDiagnosticJson(mergePITaskMetadata(piTask, { humanReviewContext: reviewContext }));
+      const diagnosticJson = mergePolicyFactRequestIntoDiagnostic(piDiagnosticJson, output, state.principleId);
+      const failureReason = `unsupported:${output.reasonCode}`;
+      await this.stateManager.markTaskNeedsHumanReview({
+        taskId,
+        fence: this.requireLeaseFence(),
+        runId,
+        failureReason,
+        diagnosticJson,
+      });
       this.emitEvent('policy_generation_unsupported', taskId, {
         reasonCode: output.reasonCode,
         hasFactRequest: output.factRequest !== undefined,
@@ -1519,7 +1537,6 @@ ${context.revisionFeedback}
         status: 'failed',
         taskId,
         runId,
-        errorCategory: 'input_invalid',
         failureReason,
         attemptCount: task.attemptCount,
       };

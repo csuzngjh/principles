@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { ArtificerRunner, type ArtificerRunnerDeps } from '../artificer-runner.js';
 import { DefaultArtificerValidator } from '../artificer-output.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { validateArtificerPolicyArtifactContent } from '../artificer-policy-generation.js';
+import { renderArtificerPolicyPrompt, validateArtificerPolicyArtifactContent } from '../artificer-policy-generation.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
+import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
+import { COGNITIVE_ACTS } from '../rule-policy/cognitive-acts.js';
 import type { ReplayTimelineCall } from '../rule-policy/policy-replay.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
@@ -69,7 +73,7 @@ function call(sequence: number, kind: string): ReplayTimelineCall {
 }
 
 function evidenceProvider(): PolicyGenerationEvidenceProvider {
-  const sourceCase = call(1, 'write');
+  const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: facts('write'), expect: 'trigger' as const };
   return {
     prepareSource: () => Promise.resolve({ sourceCase }),
     prepare: () => Promise.resolve({
@@ -132,6 +136,7 @@ function stateManager(): RuntimeStateManager {
     markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
     markTaskFailed: vi.fn().mockResolvedValue(undefined),
     markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+    markTaskNeedsHumanReview: vi.fn().mockResolvedValue(undefined),
     getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
   }) as unknown as RuntimeStateManager;
 }
@@ -162,8 +167,9 @@ async function makeRunner(outputs: readonly unknown[]) {
     },
     onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
   });
+  const manager = stateManager();
   const deps: ArtificerRunnerDeps = {
-    stateManager: stateManager(),
+    stateManager: manager,
     runtimeAdapter,
     eventEmitter: { emitTelemetry: vi.fn() },
     artifactStore,
@@ -174,9 +180,27 @@ async function makeRunner(outputs: readonly unknown[]) {
   return {
     artifactStore,
     starts,
+    manager,
     runner: new ArtificerRunner(deps, { owner: 'test', runtimeKind: 'artificer', pollIntervalMs: 1, timeoutMs: 1000 }),
   };
 }
+
+
+describe('P-5 prompt rendering', () => {
+  it('matches the verbatim template after only the two registry placeholders are rendered', () => {
+    const template = fs.readFileSync(path.resolve(process.cwd(), 'src/runtime/internalization/__tests__/fixtures/artificer-p5-template.txt'), 'utf8');
+    const renderedFacts = Object.values(FACT_CATALOG).map((fact) => `- ${fact.id} (${fact.type}): ${fact.label.en}${fact.enumValues === undefined ? '' : `; values: ${fact.enumValues.join(', ')}`}`).join(String.fromCharCode(10));
+    const acts = Object.values(COGNITIVE_ACTS).map((act) => `- ${act.id}: ${act.text.en.oneLine}`).join(String.fromCharCode(10));
+    const expected = template
+      .replace('{for each fact: - {id} ({type}): {en label}{; values: ... if enum}}', renderedFacts)
+      .replace('{for each act: - {id}: {en.oneLine}}', acts);
+    const rendered = renderArtificerPolicyPrompt();
+    expect(rendered).toBe(expected);
+    expect(rendered).not.toContain('function evaluate');
+    for (const fact of Object.values(FACT_CATALOG)) expect(rendered).toContain(`- ${fact.id} (${fact.type}):`);
+    for (const act of Object.values(COGNITIVE_ACTS)) expect(rendered).toContain(`- ${act.id}:`);
+  });
+});
 
 describe('Artificer RulePolicy generation loop', () => {
   it('accepts a valid policy, overrides model source facts, and writes the artifact envelope', async () => {
@@ -220,11 +244,29 @@ describe('Artificer RulePolicy generation loop', () => {
   });
 
   it('records fact_unavailable as an interim Fact_Request and reaches terminal failed without artifact', async () => {
-    const { runner, artifactStore } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
+    const { runner, artifactStore, manager } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
     expect(result.status).toBe('failed');
-    expect(result.errorCategory).toBe('input_invalid');
-    expect(result.failureReason).toContain('unsupported:fact_unavailable');
+    expect(result.errorCategory).toBeUndefined();
+    expect(result.failureReason).toBe('unsupported:fact_unavailable');
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+    const markReview = manager.markTaskNeedsHumanReview as unknown as ReturnType<typeof vi.fn>;
+    expect(markReview).toHaveBeenCalledTimes(1);
+    const reviewCall = markReview.mock.calls[0]?.[0] as { diagnosticJson?: string; failureReason?: string };
+    expect(reviewCall.failureReason).toBe('unsupported:fact_unavailable');
+    const diagnostic = JSON.parse(reviewCall.diagnosticJson ?? '{}') as {
+      pi_metadata?: { humanReviewContext?: { reasonCode?: string; detail?: string } };
+      policy_fact_requests?: readonly Record<string, unknown>[];
+    };
+    expect(diagnostic.pi_metadata?.humanReviewContext?.reasonCode).toBe('unsupported:fact_unavailable');
+    expect(diagnostic.pi_metadata?.humanReviewContext?.detail).toBe('Need command exit state.');
+    expect(diagnostic.policy_fact_requests).toHaveLength(1);
+    expect(diagnostic.policy_fact_requests?.[0]).toMatchObject({
+      principleId: 'principle-001',
+      observe: 'exit state',
+      why: 'needed for trigger',
+      possibleSource: 'tool result',
+      requestCount: 1,
+    });
   });
 });

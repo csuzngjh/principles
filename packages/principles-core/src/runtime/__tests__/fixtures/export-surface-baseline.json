@@ -2716,7 +2716,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-gate",
       "source": "src/runtime/internalization/rule-policy/rule-policy-gate-entry.ts",
-      "count": 37,
+      "count": 41,
       "symbols": [
         "COGNITIVE_ACT_REGISTRY_VERSION",
         "FACT_CATALOG_VERSION",
@@ -2754,7 +2754,11 @@
         "toRuleHostResult",
         "validatePolicyEnforcement",
         "validateRulePolicyArtifactContent",
-        "validateRulePolicyV2"
+        "validateRulePolicyV2",
+        "FACT_CATALOG",
+        "PolicyGenerationEvidence",
+        "PolicyGenerationEvidenceProvider",
+        "PolicyGenerationSourceEvidence"
       ]
     },
     {

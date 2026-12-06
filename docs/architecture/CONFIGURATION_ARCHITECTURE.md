@@ -48,6 +48,14 @@ Level 1: Code defaults（pd-config-defaults.ts）
 Level 2: {workspace}/.pd/config.yaml（唯一用户配置文件）
 ```
 
+当前 `workspace` 段的已知键只有：
+
+- `default`：可选工作区声明路径；如存在必须是非空绝对路径。
+- `environment`：可选 `production|development|demo|test`；缺省表示未知。
+- `strictness`：可选 `loose|medium|strict`，控制 RulePolicy 生成回放的触发份额预算（loose 0.10 / medium 0.25 / strict 0.50）；缺省按 `medium` 处理。
+
+除上述键外，`workspace` 段不接受其他键；校验失败必须 fail loud，不得静默丢弃。
+
 ### 2.2 历史设计：五级合并（⚠️ 未实施，代码中不存在）
 
 ```

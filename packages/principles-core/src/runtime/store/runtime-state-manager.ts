@@ -379,13 +379,34 @@ export class RuntimeStateManager {
     });
   }
 
-  // eslint-disable-next-line @typescript-eslint/max-params -- private fan-in for the three fenced terminal writers; the shape mirrors their positional contract
+
+  /**
+   * Mark a task as needs_human_review (fenced). Status and the caller-supplied
+   * diagnostic payload are one atomic task-row write; the caller's run is closed
+   * in the same transaction. This is terminal until an explicit Owner recovery
+   * command requeues it — it is outside the pending/retry_wait wake scan.
+   */
+  async markTaskNeedsHumanReview(input: {
+    readonly taskId: string;
+    readonly fence: LeaseFence;
+    readonly runId: string;
+    readonly failureReason?: string;
+    readonly diagnosticJson?: string;
+  }): Promise<TaskRecord> {
+    this.assertInitialized();
+    return this.finalizeFenced(input.taskId, input.fence, input.runId, 'needs_human_review', {
+      ...(input.failureReason !== undefined ? { failureReason: input.failureReason } : {}),
+      ...(input.diagnosticJson !== undefined ? { diagnosticJson: input.diagnosticJson } : {}),
+    });
+  }
+
+  // eslint-disable-next-line @typescript-eslint/max-params -- private fan-in for the fenced terminal writers; the shape mirrors their positional contract
   private async finalizeFenced(
     taskId: string,
     fence: LeaseFence,
     runId: string,
-    terminal: 'succeeded' | 'failed' | 'retry_wait',
-    outcome: { resultRef?: string; errorCategory?: PDErrorCategory | null; failureReason?: string; retryAfterIso?: string },
+    terminal: 'succeeded' | 'failed' | 'retry_wait' | 'needs_human_review',
+    outcome: { resultRef?: string; errorCategory?: PDErrorCategory | null; failureReason?: string; retryAfterIso?: string; diagnosticJson?: string },
   ): Promise<TaskRecord> {
     if (fence.taskId !== taskId) {
       throw new PDRuntimeError('input_invalid', `Lease fence taskId ${fence.taskId} does not match ${taskId}`, {
@@ -399,15 +420,24 @@ export class RuntimeStateManager {
       ...(outcome.failureReason !== undefined ? { failureReason: outcome.failureReason } : {}),
       ...(outcome.resultRef !== undefined ? { resultRef: outcome.resultRef } : {}),
       ...(outcome.retryAfterIso !== undefined ? { retryAfterIso: outcome.retryAfterIso } : {}),
+      ...(outcome.diagnosticJson !== undefined ? { diagnosticJson: outcome.diagnosticJson } : {}),
     };
     const updated = terminal === 'succeeded'
       ? await this.fencedLifecycle.markSucceeded(input)
       : terminal === 'failed'
         ? await this.fencedLifecycle.markFailed(input)
-        : await this.fencedLifecycle.markRetryWait(input);
+        : terminal === 'needs_human_review'
+          ? await this.fencedLifecycle.markNeedsHumanReview(input)
+          : await this.fencedLifecycle.markRetryWait(input);
 
     this.emitter.emitTelemetry({
-      eventType: terminal === 'succeeded' ? 'task_succeeded' : terminal === 'failed' ? 'task_failed' : 'task_retried',
+      eventType: terminal === 'succeeded'
+        ? 'task_succeeded'
+        : terminal === 'failed'
+          ? 'task_failed'
+          : terminal === 'needs_human_review'
+            ? 'task_needs_human_review'
+            : 'task_retried',
       traceId: taskId,
       timestamp: new Date().toISOString(),
       sessionId: fence.owner,
@@ -418,6 +448,7 @@ export class RuntimeStateManager {
         ...(terminal === 'succeeded' ? { resultRef: updated.resultRef } : {}),
         ...(terminal === 'failed' ? { lastError: outcome.errorCategory ?? null, attemptCount: updated.attemptCount } : {}),
         ...(terminal === 'retry_wait' ? { errorCategory: outcome.errorCategory ?? null, attemptCount: updated.attemptCount } : {}),
+        ...(terminal === 'needs_human_review' ? { reason: outcome.failureReason ?? 'needs_human_review' } : {}),
       },
     });
 

@@ -138,6 +138,7 @@ export * from './host-tool-semantic-resolver.js';
 // SPEC-PD-RULE-POLICY-001 Requirement 14: read-only trajectory timelines and
 // production-parity fact reconstruction for offline RulePolicy replay.
 export * from './rule-policy-replay-evidence.js';
+export { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 // PRI-661: ONE evaluator replay-context builder for host-neutral CLI entries.
 export * from './evaluator-runtime-context.js';
 // PRI-634 A3: workspace-scoped critical telemetry — canonical implementation

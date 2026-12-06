@@ -168,7 +168,6 @@ You receive:
 - the cognitive acts and presets;
 - the workspace strictness and its trigger budget.
 
-
 Fact catalog:
 ${renderFactCatalog()}
 
@@ -216,7 +215,8 @@ or
 
 Revision round (only when PD returns a report):
 PD ran your rule. The report lists validation errors, failed tests with the facts used, whether the source case triggered, the replay trigger share against the budget, and sample triggers explained in plain words.
-Fix the cause, not the symptom. If the trigger fires too often, find what the over-triggered samples have in common that the source case does not, and exclude that. If the source case does not trigger, find which condition was false or unknown at that moment. Do not delete or weaken tests to make them pass. Return the full revised policy in the same format.`;
+Fix the cause, not the symptom. If the trigger fires too often, find what the over-triggered samples have in common that the source case does not, and exclude that. If the source case does not trigger, find which condition was false or unknown at that moment. Do not delete or weaken tests to make them pass. Return the full revised policy in the same format.
+`;
 }
 
 

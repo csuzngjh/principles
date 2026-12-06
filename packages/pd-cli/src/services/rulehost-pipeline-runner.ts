@@ -83,6 +83,7 @@ import { loadPdConfig } from './pd-config-loader.js';
 import {
   createConsentLedgerSourceMaterialAuthorization,
   createEvaluatorRuntimeContext,
+  createRulePolicyGenerationEvidenceProvider,
 } from '@principles/host-runtime';
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after main, matching codebase convention */
 import { compileDemoRule } from './demo-rule-compiler.js';
@@ -559,6 +560,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
               return new PrincipleTreeLedgerAdapter({ stateDir: `${opts.workspaceDir}/.state` }).resolveCandidatePrincipleIdentity(candidateId, candidate?.rawRecommendationKind);
             } },
         behaviorExamplePack: opts.behaviorExamplePack,
+        policyEvidence: createRulePolicyGenerationEvidenceProvider(opts.workspaceDir),
       },
       {
         ...runnerOptsFor(capability.artificerAdapter),

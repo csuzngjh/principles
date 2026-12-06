@@ -66,6 +66,7 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('context_budget_exceeded'),
   Type.Literal('task_retried'),
   Type.Literal('task_failed'),
+  Type.Literal('task_needs_human_review'),
   Type.Literal('task_succeeded'),
   Type.Literal('run_completed'),
 // M3: Degradation events
