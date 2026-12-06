@@ -105,7 +105,7 @@ describe('SqliteModeDeclarationStore', () => {
       expect(store.waive(waiveInput()).revision).toBe(2);
       expect(store.declare(declareInput()).revision).toBe(3);
       expect(store.waive(waiveInput({ waiver: { ruleId: 'rule-b', reason: REASON } })).revision).toBe(4);
-      const records = store.listForSession(projectDir, 'session-1');
+      const records = store.listForSession('codex', projectDir, 'session-1');
       expect(records.map((record) => [record.revision, record.recordKind])).toEqual([
         [1, 'declaration'], [2, 'waiver'], [3, 'declaration'], [4, 'waiver'],
       ]);
@@ -116,12 +116,12 @@ describe('SqliteModeDeclarationStore', () => {
       store.declare(declareInput());
       expect(store.declare(declareInput({ hostSessionId: 'session-2' })).revision).toBe(1);
       expect(store.declare(declareInput({ projectWorkspacePath: path.join(workspaceDir, 'other') })).revision).toBe(1);
-      expect(store.listForSession(projectDir, 'session-1')).toHaveLength(2);
-      expect(store.listForSession(projectDir, 'session-2')).toHaveLength(1);
+      expect(store.listForSession('codex', projectDir, 'session-1')).toHaveLength(2);
+      expect(store.listForSession('codex', projectDir, 'session-2')).toHaveLength(1);
     });
 
     it('returns an empty list, not an error, for a session with no records', () => {
-      expect(store.listForSession(projectDir, 'never-seen')).toEqual([]);
+      expect(store.listForSession('codex', projectDir, 'never-seen')).toEqual([]);
     });
 
     it('refuses a duplicate revision written around the store (no-replace trigger; UNIQUE remains the backstop)', () => {
@@ -163,7 +163,7 @@ describe('SqliteModeDeclarationStore', () => {
           otherStore.declare(declareInput()).revision,
         ];
         expect(revisions).toEqual([1, 2, 3, 4]);
-        expect(store.listForSession(projectDir, 'session-1')).toHaveLength(4);
+        expect(store.listForSession('codex', projectDir, 'session-1')).toHaveLength(4);
       } finally {
         other.close();
       }
@@ -180,8 +180,8 @@ describe('SqliteModeDeclarationStore', () => {
     ])('refuses a %s session id on every entry point and writes nothing', (_label, sessionId) => {
       expect(storeError(() => store.declare(declareInput({ hostSessionId: sessionId }))).code).toBe('session_id_invalid');
       expect(storeError(() => store.waive(waiveInput({ hostSessionId: sessionId }))).code).toBe('session_id_invalid');
-      expect(storeError(() => store.listForSession(projectDir, sessionId)).code).toBe('session_id_invalid');
-      expect(storeError(() => store.countWaiversForRule(projectDir, sessionId, 'rule-a')).code).toBe('session_id_invalid');
+      expect(storeError(() => store.listForSession('codex', projectDir, sessionId)).code).toBe('session_id_invalid');
+      expect(storeError(() => store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: sessionId, ruleId: 'rule-a' })).code).toBe('session_id_invalid');
       expect(rowCount()).toBe(0);
     });
 
@@ -284,7 +284,7 @@ describe('SqliteModeDeclarationStore', () => {
       expect(record.declaration.situation.reason).toContain('___REDACTED___');
       const row = connection.getDb().prepare('SELECT content_json FROM mode_declarations').get();
       expect(JSON.stringify(row)).not.toContain(SECRET);
-      expect(JSON.stringify(store.listForSession(projectDir, 'session-1'))).not.toContain(SECRET);
+      expect(JSON.stringify(store.listForSession('codex', projectDir, 'session-1'))).not.toContain(SECRET);
     });
 
     it('computes the digest from the redacted content, not the submitted content', () => {
@@ -379,7 +379,7 @@ describe('SqliteModeDeclarationStore', () => {
       const record = store.declare(declareInput({ declaration: answered, requiredCustomCheckIds: required }));
       expect(record.actIds).toEqual(['investigate']);
       // Read-time validation needs no rule knowledge: the stored answers define what was required.
-      expect(store.listForSession(projectDir, 'session-1')[0]).toMatchObject({ revision: 1 });
+      expect(store.listForSession('codex', projectDir, 'session-1')[0]).toMatchObject({ revision: 1 });
     });
 
     it('records the registry version and the injected clock', () => {
@@ -391,10 +391,10 @@ describe('SqliteModeDeclarationStore', () => {
 
   describe('record shape', () => {
     it('exposes derived fields of a declaration and of a waiver', () => {
-      const declared = store.declare(declareInput({ hostKind: 'openclaw' }));
+      const declared = store.declare(declareInput());
       expect(declared).toMatchObject({
         recordKind: 'declaration',
-        hostKind: 'openclaw',
+        hostKind: 'codex',
         situationClass: 'substantial',
         mode: 'plan',
         actIds: ['investigate', 'scope'],
@@ -403,7 +403,7 @@ describe('SqliteModeDeclarationStore', () => {
       });
       const waived = store.waive(waiveInput());
       expect(waived).toMatchObject({ recordKind: 'waiver', ruleId: 'rule-a', waiver: { ruleId: 'rule-a', reason: REASON } });
-      expect(store.listForSession(projectDir, 'session-1')).toEqual([declared, waived]);
+      expect(store.listForSession('codex', projectDir, 'session-1')).toEqual([declared, waived]);
     });
 
     it('stores scopePaths as null when the declaration has no scope act', () => {
@@ -417,7 +417,7 @@ describe('SqliteModeDeclarationStore', () => {
       const record = store.declare(declareInput({
         crossCheck: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
       }));
-      expect(store.listForSession(projectDir, 'session-1')[0]).toMatchObject({
+      expect(store.listForSession('codex', projectDir, 'session-1')[0]).toMatchObject({
         crossCheck: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
       });
       expect(record.revision).toBe(1);
@@ -429,7 +429,7 @@ describe('SqliteModeDeclarationStore', () => {
 
   describe('damaged rows are never skipped (rc-3)', () => {
     function expectCorrupt(detail: RegExp): void {
-      const error = storeError(() => store.listForSession(projectDir, 'session-1'));
+      const error = storeError(() => store.listForSession('codex', projectDir, 'session-1'));
       expect(error.code).toBe('record_corrupt');
       expect(error.message).toMatch(detail);
       expect(error.nextAction).toMatch(/unavailable/);
@@ -470,7 +470,6 @@ describe('SqliteModeDeclarationStore', () => {
       ['act_ids_json', "act_ids_json = '[\"scope\"]'", /act_ids_json disagrees/],
       ['situation_class', "situation_class = 'routine'", /situation_class disagrees/],
       ['waived_rule_id on a declaration', "waived_rule_id = 'rule-a'", /waived_rule_id/],
-      ['host_kind', "host_kind = 'vim'", /host_kind/],
       ['recorded_at', "recorded_at = 'yesterday'", /recorded_at/],
       ['cross_check_json', "cross_check_json = '{\"nope\":1}'", /cross_check_json/],
     ])('throws when %s disagrees with the content', (_label, assignment, detail) => {
@@ -478,6 +477,16 @@ describe('SqliteModeDeclarationStore', () => {
       allowTamper();
       connection.getDb().exec(`UPDATE mode_declarations SET ${assignment}`);
       expectCorrupt(detail);
+    });
+
+    it('an invalid host_kind outside the queried host scope still fails loud through scope discovery', () => {
+      store.declare(declareInput());
+      allowTamper();
+      connection.getDb().exec("UPDATE mode_declarations SET host_kind = 'vim'");
+      expect(store.listForSession('codex', projectDir, 'session-1')).toEqual([]);
+      const error = storeError(() => store.listScopesForSession('session-1'));
+      expect(error.code).toBe('record_corrupt');
+      expect(error.message).toMatch(/session scope row/);
     });
 
     it('throws when a waiver row names a different rule than its content', () => {
@@ -512,15 +521,36 @@ describe('SqliteModeDeclarationStore', () => {
       store.waive(waiveInput());
       store.waive(waiveInput({ waiver: { ruleId: 'rule-b', reason: REASON } }));
       store.waive(waiveInput({ hostSessionId: 'session-2' }));
-      expect(store.countWaiversForRule(projectDir, 'session-1', 'rule-a')).toBe(2);
-      expect(store.countWaiversForRule(projectDir, 'session-1', 'rule-b')).toBe(1);
-      expect(store.countWaiversForRule(projectDir, 'session-1', 'rule-c')).toBe(0);
-      expect(store.countWaiversForRule(projectDir, 'session-2', 'rule-a')).toBe(1);
-      expect(store.countWaiversForRule(path.join(workspaceDir, 'other'), 'session-1', 'rule-a')).toBe(0);
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: 'rule-a' })).toBe(2);
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: 'rule-b' })).toBe(1);
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: 'rule-c' })).toBe(0);
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-2', ruleId: 'rule-a' })).toBe(1);
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: path.join(workspaceDir, 'other'), hostSessionId: 'session-1', ruleId: 'rule-a' })).toBe(0);
     });
 
     it('refuses an empty rule id', () => {
-      expect(storeError(() => store.countWaiversForRule(projectDir, 'session-1', ' ')).code).toBe('invalid_input');
+      expect(storeError(() => store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: ' ' })).code).toBe('invalid_input');
+    });
+
+    it('isolates revisions and waiver counts for the same host_session_id across hosts', () => {
+      const codexDeclaration = store.declare(declareInput({ hostKind: 'codex' }));
+      const openclawDeclaration = store.declare(declareInput({ hostKind: 'openclaw' }));
+      expect(codexDeclaration.revision).toBe(1);
+      expect(openclawDeclaration.revision).toBe(1);
+      store.waive(waiveInput({ hostKind: 'codex' }));
+      expect(store.countWaiversForRule({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: 'rule-a' })).toBe(1);
+      expect(store.countWaiversForRule({ hostKind: 'openclaw', projectWorkspacePath: projectDir, hostSessionId: 'session-1', ruleId: 'rule-a' })).toBe(0);
+      expect(store.listForSession('codex', projectDir, 'session-1')).toHaveLength(2);
+      expect(store.listForSession('openclaw', projectDir, 'session-1')).toHaveLength(1);
+    });
+
+    it('waiveWithQuota writes while quota remains and atomically refuses without a row once exhausted', () => {
+      const first = store.waiveWithQuota(waiveInput(), 1);
+      expect(first).toMatchObject({ used: 0 });
+      expect(first?.record.revision).toBe(1);
+      const before = rowCount();
+      expect(store.waiveWithQuota(waiveInput(), 1)).toBeNull();
+      expect(rowCount()).toBe(before);
     });
   });
 

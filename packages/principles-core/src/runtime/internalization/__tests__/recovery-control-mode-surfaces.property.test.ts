@@ -35,6 +35,11 @@ const WAIVE_OPTIONS: readonly OptionSpec[] = [
 ];
 const OPTIONS_BY_SUBCOMMAND = { declare: DECLARE_OPTIONS, waive: WAIVE_OPTIONS } as const;
 const CAPABILITY = { declare: 'mode_declare', waive: 'mode_waive' } as const;
+const PROPERTY_TRUSTED_PD = '/opt/principles-disciple/bin/pd';
+const trustedInvocation = (text: string): { readonly command: string; readonly trusted: readonly string[] } => ({
+  command: text.replace(/^pd/, `"${PROPERTY_TRUSTED_PD}"`),
+  trusted: [PROPERTY_TRUSTED_PD],
+});
 
 // ── generators ────────────────────────────────────────────────────────────────
 
@@ -130,14 +135,17 @@ describe('Property 7: generator option sets match the options pd-cli registers',
 describe('Property 7: recovery control mode command recognition (Validates: Requirements 6.2, 6.3)', () => {
   it('Property 7a: any legal pd mode declare/waive command is recognised as its own capability', () => {
     fc.assert(fc.property(legalCommandArb, (legal) => {
-      expect(identifyRecoveryControl(legal.text), legal.text).toBe(CAPABILITY[legal.subcommand]);
+      const trusted = trustedInvocation(legal.text);
+      expect(identifyRecoveryControl(legal.text), legal.text).toBeUndefined();
+      expect(identifyRecoveryControl(trusted.command, trusted.trusted), trusted.command).toBe(CAPABILITY[legal.subcommand]);
     }), { numRuns: NUM_RUNS });
   });
 
   it('Property 7a: a legal command is recognised in the exact same way with any amount of unquoted blanks between words', () => {
     fc.assert(fc.property(legalCommandArb, fc.constantFrom('  ', '\t', ' \t '), (legal, blank) => {
-      const spaced = legal.text.replace(/ (?=(?:[^"']*["'][^"']*["'])*[^"']*$)/g, blank);
-      expect(identifyRecoveryControl(spaced), spaced).toBe(CAPABILITY[legal.subcommand]);
+      const trusted = trustedInvocation(legal.text);
+      const spaced = trusted.command.replace(/ (?=(?:[^"']*["'][^"']*["'])*[^"']*$)/g, blank);
+      expect(identifyRecoveryControl(spaced, trusted.trusted), spaced).toBe(CAPABILITY[legal.subcommand]);
     }), { numRuns: NUM_RUNS });
   });
 
@@ -224,8 +232,10 @@ describe('Property 7: recovery control mode command recognition (Validates: Requ
       expect(identifyRecoveryControl('pd activation list --json', trusted)).toBe('pd_status');
       expect(identifyRecoveryControl(`pd activation list --json${workspace}`, trusted)).toBe('pd_status');
       expect(identifyRecoveryControl(`pd activation deactivate --activation-id ${id}${workspace}`, trusted)).toBe('rulecode_deactivate');
-      const mode = identifyRecoveryControl(legal.text, trusted);
+      const trustedMode = trustedInvocation(legal.text);
+      const mode = identifyRecoveryControl(trustedMode.command, trustedMode.trusted);
       expect(mode).toBe(CAPABILITY[legal.subcommand]);
+      expect(identifyRecoveryControl(legal.text, trusted)).toBeUndefined();
       // a mode command is never confused with the old surfaces, and the old ones never with the new
       expect(['pd_status', 'rulecode_deactivate']).not.toContain(mode);
       expect(identifyRecoveryControl(`pd activation list --json; ${legal.text}`, trusted)).toBeUndefined();

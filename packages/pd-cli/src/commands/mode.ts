@@ -46,6 +46,7 @@ export type ModeRefusalReason =
   | 'missing_argument'
   | 'host_invalid'
   | 'host_ambiguous'
+  | 'host_unattributed'
   | 'lang_invalid'
   | 'declaration_file_outside_modes_dir'
   | 'declaration_file_unreadable'
@@ -115,7 +116,6 @@ export interface ModeShowOptions {
 
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
 /** Host used when neither --host nor the trajectory says which host the session belongs to. */
-const DEFAULT_HOST_KIND: ModeHostKind = 'openclaw';
 const RECENT_SESSIONS_LIMIT = 20;
 const MAX_ISSUE_LINES = 10;
 /** Project-relative declaration file name offered in waiver hints (design.md §8 uses the state name). */
@@ -284,7 +284,7 @@ function hostInvalidRefusal(value: string): ModeRefusal {
 }
 
 type HostResolution =
-  | { ok: true; hostKind: ModeHostKind; source: 'flag' | 'trajectory' | 'default' }
+  | { ok: true; hostKind: ModeHostKind; source: 'flag' | 'trajectory' }
   | { ok: false; refusal: ModeRefusal };
 
 function resolveHostKind(flag: string | undefined, observed: readonly string[]): HostResolution {
@@ -306,7 +306,15 @@ function resolveHostKind(flag: string | undefined, observed: readonly string[]):
   }
   const [only] = kinds;
   if (only !== undefined) return { ok: true, hostKind: only, source: 'trajectory' };
-  return { ok: true, hostKind: DEFAULT_HOST_KIND, source: 'default' };
+  return {
+    ok: false,
+    refusal: {
+      status: 'refused',
+      reason: 'host_unattributed',
+      detail: "the session's trajectory does not attribute it to exactly one host",
+      nextAction: `Pass --host ${HOST_KINDS.join('|')} explicitly; do not guess a host for an append-only mode record.`,
+    },
+  };
 }
 
 // ── Declaration file ─────────────────────────────────────────────────────────
@@ -602,18 +610,24 @@ export async function handleModeWaive(opts: ModeWaiveOptions, deps: ModeDeps = {
     return;
   }
 
-  // Quota, then reason, then write.
+  // Quota, then reason, then write. The first quota read only preserves the
+  // documented refusal ordering; waiveWithQuota repeats count+insert atomically.
   const write = (store: SqliteModeDeclarationStore): WaiveOutcome => {
-    const used = store.countWaiversForRule(projectRoot, sessionCheck.sessionId, rule);
-    if (used >= policy.quota) {
-      return { ok: false, refusal: { status: 'refused', reason: 'waiver_quota_exhausted', detail: `${used} of ${policy.quota} waiver(s) used for rule ${rule}`, nextAction: WAIVE_TEXT[lang].exhausted(hint) } };
-    }
     const waiver = { ruleId: rule, reason };
+    const usedBeforeValidation = store.countWaiversForRule({ hostKind: host.hostKind, projectWorkspacePath: projectRoot, hostSessionId: sessionCheck.sessionId, ruleId: rule });
+    if (usedBeforeValidation >= policy.quota) {
+      return { ok: false, refusal: { status: 'refused', reason: 'waiver_quota_exhausted', detail: `${usedBeforeValidation} of ${policy.quota} waiver(s) used for rule ${rule}`, nextAction: WAIVE_TEXT[lang].exhausted(hint) } };
+    }
     const checked = validateWaiverV1(waiver);
     if (!checked.ok) {
       return { ok: false, refusal: { status: 'refused', reason: waiverIssuesToReason(checked.errors), detail: `${checked.errors.length} problem(s) in the waiver`, errors: checked.errors, nextAction: 'Give the exact rule id and a reason of 20 to 1000 characters that says why this step does not apply this time, then waive again.' } };
     }
-    return { ok: true, record: store.waive({ hostKind: host.hostKind, projectWorkspacePath: projectRoot, hostSessionId: sessionCheck.sessionId, waiver, now: (deps.now ?? (() => new Date()))() }), used };
+    const result = store.waiveWithQuota({ hostKind: host.hostKind, projectWorkspacePath: projectRoot, hostSessionId: sessionCheck.sessionId, waiver, now: (deps.now ?? (() => new Date()))() }, policy.quota);
+    if (result === null) {
+      const used = store.countWaiversForRule({ hostKind: host.hostKind, projectWorkspacePath: projectRoot, hostSessionId: sessionCheck.sessionId, ruleId: rule });
+      return { ok: false, refusal: { status: 'refused', reason: 'waiver_quota_exhausted', detail: `${used} of ${policy.quota} waiver(s) used for rule ${rule}`, nextAction: WAIVE_TEXT[lang].exhausted(hint) } };
+    }
+    return { ok: true, record: result.record, used: result.used };
   };
   let outcome: ReturnType<typeof write>;
   try {
@@ -671,10 +685,10 @@ function buildShowView(store: SqliteModeDeclarationStore, session: string | unde
   }
   const sessions: object[] = [];
   const text: string[] = [];
-  for (const project of store.listProjectsForSession(session)) {
-    const records = store.listForSession(project, session);
-    sessions.push({ projectWorkspacePath: project, hostSessionId: session, records: records.map(describeRecord) });
-    text.push(`${session}  ${project}`);
+  for (const scope of store.listScopesForSession(session)) {
+    const records = store.listForSession(scope.hostKind, scope.projectWorkspacePath, session);
+    sessions.push({ projectWorkspacePath: scope.projectWorkspacePath, hostKind: scope.hostKind, hostSessionId: session, records: records.map(describeRecord) });
+    text.push(`${session}  ${scope.hostKind}  ${scope.projectWorkspacePath}`);
     for (const record of records) {
       text.push(record.recordKind === 'waiver'
         ? `  r${record.revision} ${record.recordedAt} waiver ${record.ruleId}: ${record.waiver.reason}`
@@ -731,7 +745,7 @@ export function registerModeCommand(parentCmd: Command): Command {
     .option('--project <path>', 'Project directory the session works in')
     .option('--session <id>', 'Host session id, as the host reports it')
     .option('--file <path>', 'Declaration file (relative paths are relative to --project)')
-    .option('--host <kind>', `Host kind: ${HOST_KINDS.join(' | ')} (default: from the session's trajectory, else ${DEFAULT_HOST_KIND})`)
+    .option('--host <kind>', `Host kind: ${HOST_KINDS.join(' | ')} (default: from the session's trajectory; required when unattributed)`)
     .option('--json', 'Output raw JSON')
     .action(async (opts) => {
       await handleModeDeclare({
@@ -752,7 +766,7 @@ export function registerModeCommand(parentCmd: Command): Command {
     .option('--session <id>', 'Host session id, as the host reports it')
     .option('--rule <ruleId>', 'Id of the rule to waive')
     .option('--reason <text>', 'Why the rule does not apply this time (20-1000 characters)')
-    .option('--host <kind>', `Host kind: ${HOST_KINDS.join(' | ')} (default: from the session's trajectory, else ${DEFAULT_HOST_KIND})`)
+    .option('--host <kind>', `Host kind: ${HOST_KINDS.join(' | ')} (default: from the session's trajectory; required when unattributed)`)
     .option('--lang <lang>', 'Language of the result text: zh-CN or en (default: zh-CN)')
     .option('--json', 'Output raw JSON')
     .action(async (opts) => {
@@ -784,3 +798,4 @@ export function registerModeCommand(parentCmd: Command): Command {
 
   return modeCmd;
 }
+

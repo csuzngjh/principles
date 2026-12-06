@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS mode_declarations (
         act_registry_version INTEGER NOT NULL,
         actor_kind TEXT NOT NULL CHECK (actor_kind = 'host_agent'),
         recorded_at TEXT NOT NULL,
-        UNIQUE (project_workspace_path, host_session_id, revision)
+        UNIQUE (host_kind, project_workspace_path, host_session_id, revision)
       );
 
 CREATE TABLE IF NOT EXISTS pain_diagnoses (
@@ -438,7 +438,7 @@ CREATE INDEX IF NOT EXISTS idx_intent_doc_versions_lang
         ON intent_doc_versions(lang, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_mode_declarations_session
-        ON mode_declarations(project_workspace_path, host_session_id, revision DESC);
+        ON mode_declarations(host_kind, project_workspace_path, host_session_id, revision DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pa_presence_dedup
         ON principle_applications(principle_id, session_id) WHERE kind = 'prompt_injected';
@@ -553,7 +553,8 @@ CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
         BEFORE INSERT ON mode_declarations
         WHEN EXISTS (
           SELECT 1 FROM mode_declarations
-          WHERE project_workspace_path = NEW.project_workspace_path
+          WHERE host_kind = NEW.host_kind
+            AND project_workspace_path = NEW.project_workspace_path
             AND host_session_id = NEW.host_session_id
             AND revision = NEW.revision
         )

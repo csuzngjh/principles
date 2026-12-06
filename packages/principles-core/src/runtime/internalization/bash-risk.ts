@@ -295,15 +295,13 @@ function pdBinaryKey(path: string): string {
 }
 
 /**
- * Bare `pd` resolves through PATH to the installed binary. An absolute path is accepted only
- * when it equals an entry of `trustedPdBinaries` (already-resolved absolute paths supplied by
- * the caller that owns the pd binary location). A file merely NAMED `pd` is not evidence of
- * being the installed one: an agent could write its own script and run it to get the marker.
- * Phase 3 (`mode-state-facts.ts`) passes the resolved pdBin here; until then no absolute path
+ * Only an absolute path exactly matching `trustedPdBinaries` is accepted. Bare `pd` is
+ * deliberately NOT trusted: shell resolution can pick a same-named script in the current
+ * directory or a manipulated PATH, so the text `pd mode ...` is not proof of the installed binary.
+ * Phase 3 (`mode-state-facts.ts`) passes the resolved pdBin here; until then no mode command
  * is recognised.
  */
 function isModePdExecutable(word: string, trustedPdBinaries: readonly string[] | undefined): boolean {
-  if (word === 'pd') return true;
   if (trustedPdBinaries === undefined || !/^(?:\/|[A-Za-z]:[\\/])/.test(word)) return false;
   if (word.split(/[\\/]/).some((part) => part === '.' || part === '..')) return false;
   const key = pdBinaryKey(word);

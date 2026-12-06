@@ -463,7 +463,7 @@ export function buildRuleHostAction(
     : extractedPath.value;
   const command = params.command ?? params.args;
   const recoveryControl = effectiveOptions.isBashTool && typeof command === 'string'
-    // No trustedPdBinaries yet: only bare `pd` is marked. Phase 3 passes the resolved pdBin
+    // No trustedPdBinaries yet: mode recovery controls stay unmarked. Phase 3 passes the resolved pdBin
     // from mode-state-facts so the installed absolute path is recognised too.
     ? identifyRecoveryControl(command)
     : undefined;

@@ -493,6 +493,21 @@ function checkSessionKey(projectWorkspacePath: unknown, hostSessionId: unknown):
   return { projectWorkspacePath, hostSessionId: session.sessionId };
 }
 
+function checkScopedSessionKey(hostKind: unknown, projectWorkspacePath: unknown, hostSessionId: unknown): {
+  hostKind: ModeHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+} {
+  if (!isHostKind(hostKind)) {
+    throw new ModeDeclarationStoreError(
+      'invalid_input',
+      `hostKind must be one of ${HOST_KINDS.join(', ')}.`,
+      'Pass the host that produced this session.',
+    );
+  }
+  return { hostKind, ...checkSessionKey(projectWorkspacePath, hostSessionId) };
+}
+
 function checkTarget(input: { hostKind: unknown; projectWorkspacePath: unknown; hostSessionId: unknown; now: unknown }): {
   hostKind: ModeHostKind;
   projectWorkspacePath: string;
@@ -636,14 +651,37 @@ export class SqliteModeDeclarationStore {
     }, 'waiver');
   }
 
-  /** All records of one session, oldest revision first. Throws on any damaged row. */
-  listForSession(projectWorkspacePath: string, hostSessionId: string): ModeRecord[] {
-    const key = checkSessionKey(projectWorkspacePath, hostSessionId);
+  /**
+   * Validate quota and append one waiver in ONE immediate SQLite transaction. The outer
+   * immediate transaction serializes concurrent writers before the count is read; the nested
+   * append becomes a savepoint, so count+insert either both commit or neither does.
+   */
+  waiveWithQuota(input: WaiveModeInput, quota: number): { readonly record: ModeWaiverRecord; readonly used: number } | null {
+    if (!Number.isSafeInteger(quota) || quota < 0) {
+      throw new ModeDeclarationStoreError('invalid_input', 'quota must be a non-negative safe integer.', 'Pass the waiver quota from the active policy.');
+    }
+    const db = this.connection.getDb();
+    const write = db.transaction(() => {
+      const ruleId = isRecord(input.waiver) && typeof input.waiver.ruleId === 'string' ? input.waiver.ruleId : '';
+      const used = this.countWaiversForRule({ hostKind: input.hostKind, projectWorkspacePath: input.projectWorkspacePath, hostSessionId: input.hostSessionId, ruleId });
+      if (used >= quota) return null;
+      return { record: this.waive(input), used };
+    });
+    try {
+      return write.immediate();
+    } catch (error) {
+      throw translateWriteError(error);
+    }
+  }
+
+  /** All records of one host-scoped session, oldest revision first. Throws on any damaged row. */
+  listForSession(hostKind: unknown, projectWorkspacePath: string, hostSessionId: string): ModeRecord[] {
+    const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT * FROM mode_declarations
-      WHERE project_workspace_path = ? AND host_session_id = ?
+      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
       ORDER BY revision ASC
-    `).all(key.projectWorkspacePath, key.hostSessionId);
+    `).all(key.hostKind, key.projectWorkspacePath, key.hostSessionId);
     const records = rows.map((row) => parseRow(row, this.platform));
     records.forEach((record, index) => {
       if (record.revision !== index + 1) {
@@ -682,6 +720,31 @@ export class SqliteModeDeclarationStore {
     });
   }
 
+  /** Host+project scopes that hold records for one host session id, in first-recorded order. */
+  listScopesForSession(hostSessionId: string): { projectWorkspacePath: string; hostKind: ModeHostKind }[] {
+    const session = checkHostSessionId(hostSessionId);
+    if (!session.ok) {
+      throw new ModeDeclarationStoreError(
+        'session_id_invalid',
+        `Host session id refused: ${session.reason}.`,
+        'Use the session id the host reports for this session; do not guess one.',
+      );
+    }
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT host_kind, project_workspace_path, MIN(sequence) AS first_sequence
+      FROM mode_declarations
+      WHERE host_session_id = ?
+      GROUP BY host_kind, project_workspace_path
+      ORDER BY first_sequence ASC
+    `).all(session.sessionId);
+    return rows.map((row) => {
+      if (!isRecord(row) || !isNonEmptyString(row.project_workspace_path) || !isHostKind(row.host_kind)) {
+        throw corrupt({}, 'session scope row has a missing or mistyped column');
+      }
+      return { projectWorkspacePath: row.project_workspace_path, hostKind: row.host_kind };
+    });
+  }
+
   /** Sessions with the most recent activity first. */
   listRecentSessions(limit: number): ModeSessionSummary[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > LIST_RECENT_MAX) {
@@ -697,7 +760,7 @@ export class SqliteModeDeclarationStore {
              COUNT(*) AS record_count, MAX(revision) AS latest_revision,
              recorded_at AS last_recorded_at, MAX(sequence) AS latest_sequence
       FROM mode_declarations
-      GROUP BY project_workspace_path, host_session_id
+      GROUP BY host_kind, project_workspace_path, host_session_id
       ORDER BY latest_sequence DESC
       LIMIT ?
     `).all(limit);
@@ -717,15 +780,15 @@ export class SqliteModeDeclarationStore {
     });
   }
 
-  countWaiversForRule(projectWorkspacePath: string, hostSessionId: string, ruleId: string): number {
-    const key = checkSessionKey(projectWorkspacePath, hostSessionId);
+  countWaiversForRule({ hostKind, projectWorkspacePath, hostSessionId, ruleId }: { hostKind: unknown; projectWorkspacePath: string; hostSessionId: string; ruleId: string }): number {
+    const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
     if (!isNonEmptyString(ruleId)) {
       throw new ModeDeclarationStoreError('invalid_input', 'ruleId must be a non-empty string.', 'Pass the rule id being waived.');
     }
     const row = this.connection.getDb().prepare(`
       SELECT COUNT(*) AS waiver_count FROM mode_declarations
-      WHERE project_workspace_path = ? AND host_session_id = ? AND record_kind = 'waiver' AND waived_rule_id = ?
-    `).get(key.projectWorkspacePath, key.hostSessionId, ruleId);
+      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND record_kind = 'waiver' AND waived_rule_id = ?
+    `).get(key.hostKind, key.projectWorkspacePath, key.hostSessionId, ruleId);
     if (!isRecord(row) || typeof row.waiver_count !== 'number' || !Number.isSafeInteger(row.waiver_count)) {
       throw corrupt({}, 'waiver count query returned an unexpected shape');
     }
@@ -739,8 +802,8 @@ export class SqliteModeDeclarationStore {
     const write = db.transaction((): ModeRecord => {
       const next = db.prepare(`
         SELECT COALESCE(MAX(revision), 0) + 1 AS next_revision FROM mode_declarations
-        WHERE project_workspace_path = ? AND host_session_id = ?
-      `).get(row.projectWorkspacePath, row.hostSessionId);
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      `).get(row.hostKind, row.projectWorkspacePath, row.hostSessionId);
       if (!isRecord(next) || !isPositiveInteger(next.next_revision)) {
         throw corrupt({}, 'next revision query returned an unexpected shape');
       }

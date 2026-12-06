@@ -150,7 +150,7 @@ beforeEach(() => {
   const connection = new SqliteConnection(gov);
   connection.getDb();
   connection.close();
-  seedTrajectory([{ id: SESSION }]);
+  seedTrajectory([{ id: SESSION, hostKind: 'codex' }]);
   stdout = [];
   stderr = [];
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { stdout.push(args.map(String).join(' ')); });
@@ -216,15 +216,15 @@ describe('pd mode declare', () => {
     expect(result.stdout.join('\n')).toContain('Declared revision 1');
   });
 
-  it('applies the host from --host, then the trajectory, then the openclaw default, and says which', async () => {
-    seedTrajectory([{ id: 'codex-session', hostKind: 'codex' }]);
+  it('applies the host from --host, then the trajectory, and refuses an unattributed session', async () => {
+    seedTrajectory([{ id: 'codex-session', hostKind: 'codex' }, { id: 'blank-session' }]);
     const file = writeDeclaration('plan.json', scopeDeclaration());
     const fromTrajectory = parseOnly(await run(['declare', '--workspace', gov, '--project', project, '--session', 'codex-session', '--file', file, '--json']));
     expect(fromTrajectory).toMatchObject({ hostKind: 'codex', hostKindSource: 'trajectory' });
     const fromFlag = parseOnly(await run(declareArgs(file, ['--host', 'workbuddy', '--json'])));
     expect(fromFlag).toMatchObject({ hostKind: 'workbuddy', hostKindSource: 'flag' });
-    const fromDefault = parseOnly(await run(declareArgs(file, ['--json'])));
-    expect(fromDefault).toMatchObject({ hostKind: 'openclaw', hostKindSource: 'default' });
+    const unattributed = parseOnly(await run(['declare', '--workspace', gov, '--project', project, '--session', 'blank-session', '--file', file, '--json']));
+    expect(unattributed).toMatchObject({ status: 'refused', reason: 'host_unattributed' });
   });
 
   it('refuses an unknown --host and an ambiguous trajectory host without writing', async () => {
@@ -374,7 +374,7 @@ describe('pd mode declare', () => {
       try {
         seedTrajectory([{ id: SESSION }], bare);
         const file = writeDeclaration('plan.json', scopeDeclaration());
-        const out = parseOnly(await run(['declare', '--workspace', bare, '--project', project, '--session', SESSION, '--file', file, '--json']));
+        const out = parseOnly(await run(['declare', '--workspace', bare, '--project', project, '--session', SESSION, '--file', file, '--host', 'codex', '--json']));
         expect(out).toMatchObject({ status: 'refused', reason: 'store_unavailable' });
         expect(String(out.nextAction)).toContain('pd runtime init');
         expect(fs.existsSync(resolveStateDbPath(bare))).toBe(false);

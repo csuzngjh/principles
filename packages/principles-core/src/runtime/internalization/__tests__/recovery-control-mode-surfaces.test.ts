@@ -26,7 +26,11 @@ describe('recovery control registry: mode surfaces (Requirement 6.1)', () => {
   it('every registered CLI probe is recognised as exactly its own capability (replay parity with the gate self-check)', () => {
     for (const surface of RECOVERY_CONTROL_SURFACES) {
       if (surface.channel !== 'cli' || surface.cliCommand === undefined) continue;
-      expect(identifyRecoveryControl(surface.cliCommand), surface.capabilityId).toBe(surface.capabilityId);
+      if (surface.capabilityId === 'mode_declare' || surface.capabilityId === 'mode_waive') {
+        expect(identifyRecoveryControl(surface.cliCommand), surface.capabilityId).toBeUndefined();
+      } else {
+        expect(identifyRecoveryControl(surface.cliCommand), surface.capabilityId).toBe(surface.capabilityId);
+      }
     }
   });
 });
@@ -47,10 +51,20 @@ describe('identifyRecoveryControl: legal pd mode variants (Requirement 6.2)', ()
     ['pd mode waive --reason="a; b | c && d (e) <f> > g" --rule r --session s --project /p -w /g', 'mode_waive'],
     ['pd mode waive --reason \'it costs $5 `x`\' --rule r', 'mode_waive'],
     ['pd mode waive --reason="-leading dash is fine in an attached value" --rule r', 'mode_waive'],
-  ])('recognises %s', (command, expected) => {
-    expect(identifyRecoveryControl(command)).toBe(expected);
-    expect(buildRuleHostAction('Bash', { command }, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBe(expected);
+  ])('recognises the grammar only behind a trusted absolute pd path: %s', (command, expected) => {
+    const trusted = '/opt/principles-disciple/bin/pd';
+    const trustedCommand = command.replace(/^pd/, `"${trusted}"`);
+    expect(identifyRecoveryControl(command)).toBeUndefined();
+    expect(identifyRecoveryControl(trustedCommand, [trusted])).toBe(expected);
+    expect(buildRuleHostAction('Bash', { command }, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBeUndefined();
     expect(classifyCommandRisk(command)).not.toBe('safe');
+  });
+
+  it('does not trust bare pd or a same-named Windows .cmd shim spelling', () => {
+    expect(identifyRecoveryControl(DECLARE)).toBeUndefined();
+    expect(identifyRecoveryControl('pd.cmd mode declare --workspace /gov --project /proj')).toBeUndefined();
+    expect(identifyRecoveryControl('.\\pd.cmd mode declare --workspace /gov --project /proj')).toBeUndefined();
+    expect(identifyRecoveryControl('./pd mode declare --workspace /gov --project /proj')).toBeUndefined();
   });
 
   it('keeps recognising the two pre-existing surfaces unchanged', () => {
@@ -87,8 +101,8 @@ describe('identifyRecoveryControl: an absolute pd path is trusted only when the 
     const command = `"c:/users/me/.pd/bin/PD.EXE" ${REST}`;
     expect(identifyRecoveryControl(command, [trusted])).toBe(process.platform === 'win32' ? 'mode_declare' : undefined);
   });
-  it('bare pd and the activation surfaces are unaffected by the trusted list', () => {
-    expect(identifyRecoveryControl(`pd ${REST}`, ['/usr/local/bin/pd'])).toBe('mode_declare');
+  it('bare pd remains untrusted even when a trusted absolute path is supplied', () => {
+    expect(identifyRecoveryControl(`pd ${REST}`, ['/usr/local/bin/pd'])).toBeUndefined();
     expect(identifyRecoveryControl('pd activation list --json', [])).toBe('pd_status');
   });
 });
@@ -123,8 +137,10 @@ describe('stock rules written before the mode surfaces existed', () => {
     expect(result.ok === false && ['mode_declare', 'mode_waive'].includes(result.probeId)).toBe(true);
   });
 
-  it('a rule that also consumes the new markers composes cleanly on all four CLI surfaces', () => {
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'current', implementationCode: CURRENT_CODE }], probes, projectDir: '/workspace', toolSemantics })).toEqual({ ok: true });
+  it('a mode probe written as unproven bare pd fails closed instead of being trusted implicitly', () => {
+    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'current', implementationCode: CURRENT_CODE }], probes, projectDir: '/workspace', toolSemantics });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.probeId).toBe('mode_declare');
   });
 });
 
@@ -172,6 +188,6 @@ describe('identifyRecoveryControl: commands that must NOT carry the marker (Requ
   it('never takes the marker from params, and not for non-shell tools', () => {
     const params = { command: DECLARE, recoveryControl: 'mode_waive' };
     expect(buildRuleHostAction('read', params, '/workspace', { canonicalKind: 'read' }).recoveryControl).toBeUndefined();
-    expect(buildRuleHostAction('Bash', params, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBe('mode_declare');
+    expect(buildRuleHostAction('Bash', params, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBeUndefined();
   });
 });

@@ -410,7 +410,7 @@ describe('Property 6: sanitize first, digest second (Mode_Store)', () => {
         expect(second?.contentJson).toBe(first?.contentJson);
 
         if (inserted.length === 0) {
-          const records = store.listForSession(projectDir, sessionId);
+          const records = store.listForSession('codex', projectDir, sessionId);
           expect(records[0]?.recordKind === 'declaration' ? records[0].declaration : null).toEqual(declaration);
         }
       }),
@@ -443,7 +443,7 @@ describe('Property 6: sanitize first, digest second (Mode_Store)', () => {
         expect(second?.contentDigest).toBe(first?.contentDigest);
 
         if (inserted.length === 0) {
-          const records = store.listForSession(projectDir, sessionId);
+          const records = store.listForSession('codex', projectDir, sessionId);
           expect(records[0]?.recordKind === 'waiver' ? records[0].waiver : null).toEqual(waiver);
         }
       }),
