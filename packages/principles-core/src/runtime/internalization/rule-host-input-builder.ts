@@ -275,6 +275,8 @@ export interface ExtractFilePathOptions {
    * host Set override the registry made production disagree with replay (B2).
    */
   canonicalKind?: CanonicalKind;
+  /** Absolute pd binaries the host/installer has already resolved as trusted recovery-entry shims. */
+  trustedPdBinaries?: readonly string[];
 }
 
 interface ExtractedFilePathInput {
@@ -463,9 +465,8 @@ export function buildRuleHostAction(
     : extractedPath.value;
   const command = params.command ?? params.args;
   const recoveryControl = effectiveOptions.isBashTool && typeof command === 'string'
-    // No trustedPdBinaries yet: mode recovery controls stay unmarked. Phase 3 passes the resolved pdBin
-    // from mode-state-facts so the installed absolute path is recognised too.
-    ? identifyRecoveryControl(command)
+    // trustedPdBinaries is host/installer evidence: bare `pd` deliberately stays unmarked.
+    ? identifyRecoveryControl(command, effectiveOptions.trustedPdBinaries)
     : undefined;
   return {
     toolName,

@@ -83,6 +83,7 @@ import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
 // alias/path/combination) to defend against false-positive blocks.
 import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialMatrix, type TargetEvidenceMatrixSkippedDimension } from './v2-adversarial-cases.js';
 import { deriveRuleCodeVerification } from './rulecode-verification-obligations.js';
+import { SYNTHETIC_TRUSTED_PD_BINARY } from '../activation/recovery-control-surfaces.js';
 import { extractFileHeaderPatchTargets } from './rule-host-input-builder.js';
 import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
 import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
@@ -3425,7 +3426,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     let gateResult;
     try {
       gateResult = evaluateRefinerRuleHostGate(
-        { code: implementationCode, goldenTrace: mergedTrace },
+        { code: implementationCode, goldenTrace: mergedTrace, trustedPdBinaries: [SYNTHETIC_TRUSTED_PD_BINARY] },
         gateDeps,
       );
     } catch (gateErr) {

@@ -34,6 +34,7 @@ import {
   type RuleBatchEvaluation,
 } from './rule-implementation-runtime.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { resolveTrustedPdBinary } from './trusted-pd-binary.js';
 
 const WARNING_LIMIT = 500;
 const MAX_WARNINGS = 16;
@@ -64,11 +65,22 @@ const AFFECTED_TOOLS_OBSERVABILITY_ENV = 'PD_AFFECTED_TOOLS_OBSERVABILITY';
 
 // Check the actual imported builder, not an installed-package version string:
 // a mixed host-runtime/core deployment must not claim input-v2 support.
+// Capability self-check only: the arbitrary absolute path is trusted by the
+// test input itself, proving this core/host-runtime pair can mark the mode
+// grammar without ever trusting bare `pd`. It is not environment evidence.
+const RECOVERY_CAPABILITY_PD = '/recovery-capability-probe/pd';
 const RECOVERY_INPUT_V2_AVAILABLE = RECOVERY_CONTROL_SURFACES
   .filter(surface => surface.channel === 'cli')
-  .every(surface => typeof surface.cliCommand === 'string'
-    && buildRuleHostAction('recovery-contract-probe', { command: surface.cliCommand }, '/', { canonicalKind: 'execute' })
-      .recoveryControl === surface.capabilityId);
+  .every(surface => {
+    if (typeof surface.cliCommand !== 'string') return false;
+    const command = surface.cliCommand.startsWith('pd mode ')
+      ? `${RECOVERY_CAPABILITY_PD}${surface.cliCommand.slice(2)}`
+      : surface.cliCommand;
+    return buildRuleHostAction('recovery-contract-probe', { command }, '/', {
+      canonicalKind: 'execute',
+      trustedPdBinaries: [RECOVERY_CAPABILITY_PD],
+    }).recoveryControl === surface.capabilityId;
+  });
 
 function boundedWarning(reason: string, nextAction: string): string {
   return `${reason}; nextAction=${nextAction}`.replace(/\s+/g, ' ').slice(0, WARNING_LIMIT);
@@ -225,6 +237,12 @@ export interface ProductionRuleHostGateOptions {
    * try/catch and can never alter the decision.
    */
   affectedToolsObservability?: AffectedToolsObservabilityOptions;
+  /**
+   * Installer/host-proven absolute pd shim paths. Tests and hosts that already
+   * resolved the shim may pass it here; default resolution reads the install
+   * layout read-only. Bare `pd` is never added by this gate.
+   */
+  trustedPdBinaries?: readonly string[];
 }
 
 /** One observation-only "declared scope does not cover the action" record. */
@@ -299,6 +317,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
   const observabilityEnabled = options.affectedToolsObservability?.enabled
     ?? !affectedToolsObservabilityDisabledByEnv();
   const observabilitySink = options.affectedToolsObservability?.sink ?? defaultAffectedToolsSink;
+  const trustedPdBinaries = options.trustedPdBinaries ?? resolveTrustedPdBinary().trusted;
 
   /**
    * PRI-1187 observation-only: record that a declared scope did not cover the
@@ -354,7 +373,12 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       return { decision: 'allow', source: event.source, metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
     }
     const { isBashTool: isBash, isWriteTool: isWrite } = deriveToolHintsFromCanonicalKind(canonicalKind);
-    const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, { isBashTool: isBash, isWriteTool: isWrite, canonicalKind });
+    const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, {
+      isBashTool: isBash,
+      isWriteTool: isWrite,
+      canonicalKind,
+      ...(trustedPdBinaries.length > 0 ? { trustedPdBinaries } : {}),
+    });
     // F3': normalizePathPure returns '' when no path could be extracted, so the
     // old `=== null` guard never fired. Both null and '' mean "no action
     // target": a pathless tool is not evaluated rather than treating an empty

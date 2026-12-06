@@ -29,6 +29,7 @@ export interface RefinerRuleHostGateInput {
    * normalizedPath=null replay inputs.
    */
   projectDir?: string;
+  trustedPdBinaries?: readonly string[];
 }
 
 export interface RefinerRuleHostGateResult {
@@ -137,6 +138,7 @@ export function evaluateRefinerRuleHostGate(
     ...(input.softTimeoutMs !== undefined ? { softTimeoutMs: input.softTimeoutMs } : {}),
     ...(input.toolSemantics !== undefined ? { toolSemantics: input.toolSemantics } : {}),
     ...(input.projectDir !== undefined ? { projectDir: input.projectDir } : {}),
+    ...(input.trustedPdBinaries !== undefined ? { trustedPdBinaries: input.trustedPdBinaries } : {}),
   };
 
   const sandboxOutcome = invokeSandboxSafe(deps, { code: input.code, goldenTrace: input.goldenTrace, opts: sandboxOpts });

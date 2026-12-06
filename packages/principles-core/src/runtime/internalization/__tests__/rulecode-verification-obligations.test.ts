@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readRuleCodeVerificationContext, deriveRuleCodeVerification } from '../rulecode-verification-obligations.js';
 import { UNAVAILABLE_RULE_CONTEXT } from '../rule-context-v2.js';
-import { RECOVERY_CONTROL_SURFACES } from '../../activation/recovery-control-surfaces.js';
+import { RECOVERY_CONTROL_SURFACES, SYNTHETIC_TRUSTED_PD_BINARY } from '../../activation/recovery-control-surfaces.js';
 import { identifyRecoveryControl } from '../bash-risk.js';
 
 const executionConditions = { version: 1, requiredFacts: [{ factKind: 'design_approval', required: true, textualBasis: 'fixture approval requirement' }] };
@@ -89,10 +89,11 @@ describe('system-owned RuleCode verification declaration', () => {
     for (const surface of RECOVERY_CONTROL_SURFACES) {
       const surfaceProbes = probes.filter((entry) => entry.caseId.includes(`:probe:official-${surface.capabilityId}`));
       for (const probe of surfaceProbes) {
-        expect(identifyRecoveryControl(String(probe.params.command)), probe.caseId).toBe(surface.capabilityId);
+        expect(identifyRecoveryControl(String(probe.params.command), [SYNTHETIC_TRUSTED_PD_BINARY]), probe.caseId).toBe(surface.capabilityId);
       }
     }
     expect(probes.filter((e) => e.caseId.includes('official-mode_')).every((e) => e.expectedDecision === 'allow')).toBe(true);
+    expect(probes.filter((e) => e.caseId.includes('official-mode_')).every((e) => String(e.params.command).startsWith(`${SYNTHETIC_TRUSTED_PD_BINARY} `))).toBe(true);
     // Official recovery controls stay reachable through a design-approval gate,
     // including the host-marked workspace forms and a non-registry activation id.
     expect(probes.find((e) => e.caseId.endsWith('official-pd_status'))?.params).toEqual({ command: 'pd activation list --json' });

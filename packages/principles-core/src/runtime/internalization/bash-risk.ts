@@ -303,8 +303,8 @@ function pdBinaryKey(path: string): string {
  * Only an absolute path exactly matching `trustedPdBinaries` is accepted. Bare `pd` is
  * deliberately NOT trusted: shell resolution can pick a same-named script in the current
  * directory or a manipulated PATH, so the text `pd mode ...` is not proof of the installed binary.
- * Phase 3 (`mode-state-facts.ts`) passes the resolved pdBin here; until then no mode command
- * is recognised.
+ * Host/production callers pass the installer-resolved pdBin here; without that proof no
+ * mode command is recognised.
  */
 function isModePdExecutable(word: string, trustedPdBinaries: readonly string[] | undefined): boolean {
   if (trustedPdBinaries === undefined || !/^(?:\/|[A-Za-z]:[\\/])/.test(word)) return false;

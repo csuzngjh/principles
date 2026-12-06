@@ -82,6 +82,19 @@ export const RECOVERY_CONTROL_SURFACES: readonly RecoveryControlSurface[] = Obje
   } satisfies RecoveryControlSurface),
 ]);
 
+/**
+ * Synthetic stand-in for the installer-resolved absolute pd shim inside
+ * rule-verification replay. Production must still pass the real resolved
+ * binary through trustedPdBinaries; this path exists only so replay can
+ * represent that trusted invocation shape without trusting bare `pd`.
+ */
+export const SYNTHETIC_TRUSTED_PD_BINARY = '/pd-recovery-control-synthetic/pd';
+
+/** Rewrite the registered logical CLI probe (`pd ...`) as the trusted absolute-shim invocation replay verifies. */
+export function syntheticTrustedPdProbeCommand(command: string): string {
+  return command.startsWith('pd mode ') ? `${SYNTHETIC_TRUSTED_PD_BINARY}${command.slice(2)}` : command;
+}
+
 export type RecoveryControlValidation =
   | { ok: true }
   | { ok: false; reason: 'recovery_control_surface_unregistered' | 'recovery_control_probe_mismatch'; capabilityId: string; nextAction: string };

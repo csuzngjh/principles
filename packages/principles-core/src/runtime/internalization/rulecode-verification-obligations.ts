@@ -2,7 +2,7 @@
 import { extractExecutionConditions, isValidScribeExecutionConditionsV1 } from './intent-contract.js';
 import { isDesignGateFact, type DesignGateFact } from './design-gate-facts.js';
 import { UNAVAILABLE_RULE_CONTEXT, validateRuleContextV2 } from './rule-context-v2.js';
-import { RECOVERY_CONTROL_SURFACES } from '../activation/recovery-control-surfaces.js';
+import { RECOVERY_CONTROL_SURFACES, syntheticTrustedPdProbeCommand } from '../activation/recovery-control-surfaces.js';
 import type { GoldenTraceCase } from '../golden-trace.js';
 import { buildGoldenTraceFromArtificer, validateGoldenTraceCase } from '../golden-trace.js';
 import type { AdversarialCase } from './evaluator-output.js';
@@ -150,15 +150,17 @@ export function deriveRuleCodeVerification(scribe: unknown, cases: readonly Gold
               const probeBase = `official-${surface.capabilityId}`;
               // `pd mode ...` probes already carry their own `--workspace`, so the
               // workspace variants replace it (a second workspace option is not
-              // a legal invocation) and one more variant pins `--json`. An absolute
-              // pd path is not probed: the host marks it only for a trusted binary.
+              // a legal invocation) and one more variant pins `--json`. Bare `pd`
+              // is deliberately untrusted; replay rewrites argv0 to the synthetic
+              // absolute shim representing the installer-resolved binary.
               const isModeSurface = surface.capabilityId === 'mode_declare' || surface.capabilityId === 'mode_waive';
+              const trustedCommand = syntheticTrustedPdProbeCommand(surface.cliCommand);
               const surfaceProbes = isModeSurface
                 ? [
-                  { id: probeBase, command: surface.cliCommand },
-                  { id: `${probeBase}-workspace-short`, command: surface.cliCommand.replace('--workspace w', '-w /workspace/project') },
-                  { id: `${probeBase}-workspace-long`, command: surface.cliCommand.replace('--workspace w', '--workspace "/workspace/project with spaces"') },
-                  { id: `${probeBase}-json`, command: `${surface.cliCommand} --json` },
+                  { id: probeBase, command: trustedCommand },
+                  { id: `${probeBase}-workspace-short`, command: trustedCommand.replace('--workspace w', '-w /workspace/project') },
+                  { id: `${probeBase}-workspace-long`, command: trustedCommand.replace('--workspace w', '--workspace "/workspace/project with spaces"') },
+                  { id: `${probeBase}-json`, command: `${trustedCommand} --json` },
                 ]
                 : [
                   { id: probeBase, command: surface.cliCommand },

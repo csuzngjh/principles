@@ -328,7 +328,7 @@ var meta = { name: 'design-gate-93', version: '1', ruleId: '${RULE_ID}', coversC
     const DECLARE = 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json';
     const WAIVE = 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"';
     const ABS_DECLARE = '/usr/local/bin/pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json';
-    const run = async (exempt: readonly string[], command: string) => {
+    const run = async (exempt: readonly string[], command: string, trustedPdBinaries?: readonly string[]) => {
       const workspaceDir = tempWorkspace();
       const connection = await seedCodexRule(workspaceDir, {
         action: 'code_tool_hook_live_activate', approved: true, promoted: true,
@@ -340,12 +340,19 @@ var meta = { name: 'design-gate-93', version: '1', ruleId: '${RULE_ID}', coversC
           hostKind: 'codex', projectDir: 'C:/pd-design-gate-93', toolSemantics: codexToolSemanticsResult.registry,
           ruleContextProvider: () => NOT_APPROVED_CONTEXT,
           implementationRuntime: createNodeRuleImplementationRuntime(),
+          ...(trustedPdBinaries !== undefined ? { trustedPdBinaries } : {}),
         });
         return await gate(bashEvent(workspaceDir, { command }));
       } finally { connection.close(); }
     };
-    it.each([['declare', DECLARE], ['waive', WAIVE]])('allows bare pd mode %s when the rule exempts the mode surfaces', async (_n, command) => {
+    it.each([['declare', DECLARE], ['waive', WAIVE]])('does not release bare pd mode %s even when the rule exempts the mode surfaces', async (_n, command) => {
       const result = await run(ALL_SURFACES, command);
+      expect(result.decision, result.reason).toBe('deny');
+      expect(result.reason).toBe('DESIGN_GATE_NOT_APPROVED_93');
+    });
+    it.each([['declare', DECLARE], ['waive', WAIVE]])('allows installer-proven absolute pd shim mode %s when the rule exempts the mode surfaces', async (_n, command) => {
+      const trustedPd = process.platform === 'win32' ? 'C:/pd-recovery-test/bin/pd.cmd' : '/opt/pd-recovery-test/bin/pd';
+      const result = await run(ALL_SURFACES, `${trustedPd}${command.slice(2)}`, [trustedPd]);
       expect(result.decision, result.reason).toBe('allow');
     });
     it.each([['declare', DECLARE], ['waive', WAIVE]])('control: a rule that only exempts the two old surfaces still blocks pd mode %s', async (_n, command) => {
