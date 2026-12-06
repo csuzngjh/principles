@@ -78,7 +78,9 @@ function preToolUse(root: string, toolUseId: string) {
   const hookEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'pd-hook.js');
   // Pin every home-derived root into the fixture so the run never reads or writes the developer's real PD home.
   const home = path.join(root, '.test-home');
-  fs.mkdirSync(home, { recursive: true });
+  const shimDir = path.join(home, '.pd', 'runtime', 'bin');
+  fs.mkdirSync(shimDir, { recursive: true });
+  fs.writeFileSync(path.join(shimDir, process.platform === 'win32' ? 'pd.cmd' : 'pd'), '#!/bin/sh\n', 'utf8');
   const env = { ...process.env, HOME: home, USERPROFILE: home };
   delete env.CODEX_HOME;
   delete env.PD_EXPERIMENT_ROOT;
@@ -111,7 +113,7 @@ describe('Codex PreToolUse reminder delivery (task 18.4)', () => {
     expect(output).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringContaining(LABEL) } });
     const context = additionalContextOf(output);
     expect(context.length).toBeLessThanOrEqual(3000);
-    expect(context).toContain('pd mode');
+    expect(context).toMatch(/pd(?:\.cmd)?"?\s+mode\s+declare/);
     expect(result.stdout).not.toContain('permissionDecision');
   });
 
