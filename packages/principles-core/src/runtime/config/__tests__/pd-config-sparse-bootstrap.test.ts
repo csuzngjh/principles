@@ -131,13 +131,14 @@ describe('PRI-645 registry authority — sparse config does not pin old defaults
 });
 
 describe('PRI-645 existing-config compatibility preserved', () => {
-  it('PRI-638 legacy diagnostician_split_pipeline=false still folds Diagnostician off', () => {
+  it('retired diagnostician_split_pipeline in workspace config is diagnosed as unknown without overriding agent binding', () => {
     const config = withFeatures({
       diagnostician_split_pipeline: { category: 'quiet', enabled: false },
     });
     const effective = computeEffectivePdConfig(config);
-    expect(effective.config.internalAgents.agents.diagnostician?.enabled).toBe(false);
-    expect(effective.warnings.some(w => w.includes('PRI-638 cutover'))).toBe(true);
+    expect(effective.config.internalAgents.agents.diagnostician?.enabled).toBe(true);
+    expect(Object.hasOwn(effective.config.features, 'diagnostician_split_pipeline')).toBe(false);
+    expect(effective.warnings.some(w => w.includes('diagnostician_split_pipeline') && w.includes('unknown'))).toBe(true);
   });
 
   it('PRI-763: no registered aliases remain (pain admission aliases retired)', () => {

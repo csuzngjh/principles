@@ -1002,12 +1002,6 @@ describe('Regression: Flag Registry Consistency', () => {
     expect(defaults.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
   });
 
-  it('diagnostician_split_pipeline is in defaults', () => {
-    const defaults = getDefaultPdConfig();
-    expect(Object.hasOwn(defaults.features, 'diagnostician_split_pipeline')).toBe(true);
-    expect(defaults.features.diagnostician_split_pipeline).toEqual({ category: 'quiet', enabled: true });
-  });
-
   it('diagnostician_core_grounding is in defaults', () => {
     const defaults = getDefaultPdConfig();
     expect(Object.hasOwn(defaults.features, 'diagnostician_core_grounding')).toBe(true);

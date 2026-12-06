@@ -222,12 +222,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // `.pd/config.yaml` features section. Distinct from internalization_full_chain,
   // which gates the auto-consumer's leased runner scope, not chain topology.
   { id: 'prompt_full_pipeline', category: 'quiet', enabled: false, since: '2026-09-15', description: 'PRI-720: force prompt/defer_archive internalization chains through the full legacy pipeline (artificer + evaluator + replay) instead of the channel-aware short path. Default OFF (channel-aware); flag ON affects only newly seeded chains. Owner-facing switch: Console settings toggle or `.pd/config.yaml` features section.' },
-  // PRI-408: Story A approval-completion orchestrator. Replaces the demo direct-writer
-  // activation path with a formal ApprovalCompletionService that validates approval state,
-  // enforces idempotency, and dispatches via ActivationDispatcher with rolloutDecision='approved'.
-  // Registered as quiet (default on, disableable) so operators can turn off the new orchestrator
-  // without affecting already-activated data — falling back to manual dispatch.
-  { id: 'story_a_approval_completion', category: 'quiet', enabled: true, since: '2026-06-18', description: 'Story A approval-completion orchestrator (PRI-408) — formal service replacing demo direct-writer activation; quiet flag, default on, disableable via config' },
 
   // MVP-Quiet — opt-in or opt-out via config; enabled value varies per flag
   // Only flags with real consumption paths are registered (PRI-239 constraint)
@@ -268,7 +262,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // override is rejected observably instead of silently honoring a future
   // re-registration of the same ID.
   { id: 'internalization_core_grounding', category: 'gone', enabled: false, since: '2026-06-16', description: 'Core principle grounding in internalization prompt builders — retired (PRI-751, reality re-verified PRI-752): unconditional runner behavior; gone tombstone' },
-  { id: 'diagnostician_split_pipeline', category: 'quiet', enabled: true, since: '2026-06-11', description: '3-stage split diagnostician pipeline (RootCause→Distiller→Router)' },
   // ADR-0019: Diagnostician LLM rate-limit graceful degradation. On persistent rate-limit,
   // mark task failed with `rate_limit` errorCategory + emit `diag_llm_rate_limit_degraded`
   // telemetry (observable degradation, rc-9). Graduated to default-on (PRI-571,
