@@ -430,6 +430,7 @@ runtimeCmd
   .option('-w, --workspace <path>', 'Workspace directory')
   .option('--dry-run', 'Show what would be initialized without writing (default)')
   .option('--confirm', 'Actually initialize the databases (required to write)')
+  .option('--rebuild-preserve-data', 'Archive a legacy schema-004 state.db without mode_declarations, rebuild it, and import its rows')
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     const { handleRuntimeInit } = await import('./commands/runtime-init.js');
@@ -437,6 +438,7 @@ runtimeCmd
       workspace: opts.workspace,
       dryRun: opts.dryRun === true,
       confirm: opts.confirm === true,
+      rebuildPreserveData: opts.rebuildPreserveData === true,
       json: opts.json === true,
     });
   });

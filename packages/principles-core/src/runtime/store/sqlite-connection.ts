@@ -691,7 +691,7 @@ export class SqliteConnection {
     throw new PDRuntimeError(
       'storage_unavailable',
       `state.db schema baseline is incompatible (found: ${version ?? 'unversioned'}, required: ${STATE_DB_SCHEMA_VERSION}). No automatic migration will be attempted.`,
-      { nextAction: 'Prefer initializing another workspace. If in-place rebuild is unavoidable, stop every host and database writer, create and verify a consistent backup, archive state.db together with state.db-wal and state.db-shm when present, then run "pd runtime init --confirm --workspace <dir>". The init command refuses to overwrite or repair an incompatible existing database.' },
+      { nextAction: 'Prefer initializing another workspace. If in-place rebuild is unavoidable, stop every host and database writer, create and verify a consistent backup, archive state.db together with state.db-wal and state.db-shm when present, then run "pd runtime init --confirm --rebuild-preserve-data --workspace <dir>". That explicit rebuild archives the old database, recreates the current baseline, and imports rows; without that flag init refuses to overwrite or repair an incompatible existing database.' },
     );
   }
 

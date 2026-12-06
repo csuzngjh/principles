@@ -22,6 +22,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as yaml from 'js-yaml';
+import Database from 'better-sqlite3';
 import { SqliteConnection, SchemaConformanceReadModel } from '@principles/core/runtime';
 import { getDefaultPdConfig, validatePdConfig } from '@principles/core/runtime';
 import { initTrajectorySchema } from 'principles-disciple';
@@ -71,12 +72,21 @@ export interface ConfigInitResult {
   warnings: string[];
 }
 
+export interface StateDbRebuildResult {
+  backupPath: string;
+  archivedPath: string;
+  copiedTables: number;
+  copiedRows: number;
+  skippedTables: string[];
+}
+
 export interface RuntimeInitOutput {
   ok: boolean;
   mode: 'dry-run' | 'confirm';
   workspace: string;
   databases: DatabaseInitResult[];
   config?: ConfigInitResult;
+  rebuild?: StateDbRebuildResult;
   warnings: string[];
   reason?: string;
   nextAction?: string;
@@ -217,13 +227,122 @@ function buildConfigInitResult(workspaceDir: string, confirm: boolean): ConfigIn
   return { path: configPath, status: 'initialized', warnings };
 }
 
-export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean): RuntimeInitOutput {
+function quoteSqliteIdentifier(value: string): string {
+  return `"${value.replaceAll('"', '""')}"`;
+}
+
+function quoteSqlitePath(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function tableNames(db: Database.Database): string[] {
+  const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+  return rows.map((row) => row.name);
+}
+
+function columnNames(db: Database.Database, table: string): string[] {
+  const rows = db.pragma(`table_info(${quoteSqliteIdentifier(table)})`) as { name: string }[];
+  return rows.map((row) => row.name);
+}
+
+function isLegacy004WithoutModeDeclarations(dbPath: string): boolean {
+  if (!fs.existsSync(dbPath)) return false;
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const versionRow = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get() as { version?: unknown } | undefined;
+    const modeTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mode_declarations'").get();
+    return versionRow?.version === '004' && modeTable === undefined;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+function archiveLegacyStateDb(workspaceDir: string, dbPath: string): { backupPath: string; archivedPath: string } {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const dir = path.join(workspaceDir, '.pd', `runtime-init-rebuild-${stamp}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const backupPath = path.join(dir, 'state.db.backup');
+  const source = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    source.exec(`VACUUM INTO ${quoteSqlitePath(backupPath)}`);
+  } finally {
+    source.close();
+  }
+  const archivedPath = path.join(dir, 'state.db.original');
+  fs.renameSync(dbPath, archivedPath);
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (fs.existsSync(sidecar)) fs.renameSync(sidecar, `${archivedPath}${suffix}`);
+  }
+  return { backupPath, archivedPath };
+}
+
+function restoreArchivedStateDb(dbPath: string, archivedPath: string): void {
+  for (const candidate of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    if (fs.existsSync(candidate)) fs.rmSync(candidate, { force: true });
+  }
+  fs.copyFileSync(archivedPath, dbPath);
+  for (const suffix of ['-wal', '-shm']) {
+    const archivedSidecar = `${archivedPath}${suffix}`;
+    if (fs.existsSync(archivedSidecar)) fs.copyFileSync(archivedSidecar, `${dbPath}${suffix}`);
+  }
+}
+
+function importLegacyRows(backupPath: string, dbPath: string): { copiedTables: number; copiedRows: number; skippedTables: string[] } {
+  const target = new Database(dbPath);
+  const legacyMeta = new Database(backupPath, { readonly: true, fileMustExist: true });
+  const skippedTables: string[] = [];
+  let copiedTables = 0;
+  let copiedRows = 0;
+  try {
+    target.pragma('foreign_keys = OFF');
+    target.exec(`ATTACH DATABASE ${quoteSqlitePath(backupPath)} AS legacy`);
+    const copyAll = target.transaction(() => {
+      for (const table of tableNames(target)) {
+        if (table === 'schema_version') continue;
+        const legacyExists = target.prepare("SELECT 1 FROM legacy.sqlite_master WHERE type='table' AND name = ?").get(table) !== undefined;
+        if (!legacyExists) {
+          skippedTables.push(table);
+          continue;
+        }
+        const targetColumns = new Set(columnNames(target, table));
+        const legacyColumns = columnNames(legacyMeta, table).filter((name) => targetColumns.has(name));
+        if (legacyColumns.length === 0) {
+          skippedTables.push(table);
+          continue;
+        }
+        const columns = legacyColumns.map(quoteSqliteIdentifier).join(', ');
+        const countRow = target.prepare(`SELECT COUNT(*) AS n FROM legacy.${quoteSqliteIdentifier(table)}`).get() as { n: number };
+        target.exec(`INSERT INTO main.${quoteSqliteIdentifier(table)} (${columns}) SELECT ${columns} FROM legacy.${quoteSqliteIdentifier(table)}`);
+        copiedTables += 1;
+        copiedRows += countRow.n;
+      }
+    });
+    copyAll();
+    target.exec('DETACH DATABASE legacy');
+    target.pragma('foreign_keys = ON');
+  } finally {
+    legacyMeta.close();
+    target.close();
+  }
+  return { copiedTables, copiedRows, skippedTables };
+}
+
+export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean, rebuildPreserveData = false): RuntimeInitOutput {
   const resolvedWorkspace = path.resolve(workspaceDir);
   const warnings: string[] = [];
   const databases: DatabaseInitResult[] = [];
+  let outputRebuild: StateDbRebuildResult | undefined;
 
   // 1. state.db (via SqliteConnection, which triggers initSchema + migrateSchema)
   const stateDbPath = resolveStateDbPath(resolvedWorkspace);
+  let archivedLegacy: { backupPath: string; archivedPath: string } | null = null;
+  if (confirm && rebuildPreserveData && isLegacy004WithoutModeDeclarations(stateDbPath)) {
+    archivedLegacy = archiveLegacyStateDb(resolvedWorkspace, stateDbPath);
+    warnings.push(`state.db: archived schema-004 database without mode_declarations to ${archivedLegacy.archivedPath}`);
+  }
   if (!confirm) {
     // dry-run: report what would be initialized without touching disk
     databases.push({
@@ -255,6 +374,9 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean): 
         conn.close();
       }
     } catch (err) {
+      if (archivedLegacy !== null && !fs.existsSync(stateDbPath)) {
+        restoreArchivedStateDb(stateDbPath, archivedLegacy.archivedPath);
+      }
       const reason = err instanceof Error ? err.message : String(err);
       databases.push({
         name: DB_NAMES.state,
@@ -271,6 +393,30 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean): 
         warnings,
         reason: `state.db initialization failed: ${reason}`,
         nextAction: 'Check workspace directory permissions and disk space, then retry.',
+      };
+    }
+  }
+
+  if (archivedLegacy !== null) {
+    try {
+      const imported = importLegacyRows(archivedLegacy.backupPath, stateDbPath);
+      outputRebuild = {
+        backupPath: archivedLegacy.backupPath,
+        archivedPath: archivedLegacy.archivedPath,
+        ...imported,
+      };
+      warnings.push(`state.db: imported ${imported.copiedRows} row(s) across ${imported.copiedTables} table(s) from the archived schema-004 database`);
+    } catch (err) {
+      restoreArchivedStateDb(stateDbPath, archivedLegacy.archivedPath);
+      const reason = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        mode: 'confirm',
+        workspace: resolvedWorkspace,
+        databases,
+        warnings,
+        reason: `state.db data-preserving rebuild failed: ${reason}`,
+        nextAction: 'The original state.db was restored. Inspect the archived backup and retry only after stopping every host and database writer.',
       };
     }
   }
@@ -359,6 +505,7 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean): 
     workspace: resolvedWorkspace,
     databases,
     config,
+    rebuild: outputRebuild,
     warnings,
   };
 }
@@ -423,6 +570,7 @@ export interface RuntimeInitOptions {
   workspace?: string;
   dryRun?: boolean;
   confirm?: boolean;
+  rebuildPreserveData?: boolean;
   json?: boolean;
 }
 
@@ -441,7 +589,7 @@ export async function handleRuntimeInit(opts: RuntimeInitOptions): Promise<void>
   const confirm = opts.confirm === true;
 
   try {
-    const output = buildRuntimeInitOutput(workspaceDir, confirm);
+    const output = buildRuntimeInitOutput(workspaceDir, confirm, opts.rebuildPreserveData === true);
     emitResult(output, { json: opts.json ?? false, formatText: formatTextOutput });
 
     if (!output.ok) {
