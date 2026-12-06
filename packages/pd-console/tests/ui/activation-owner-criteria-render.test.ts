@@ -9,13 +9,14 @@
  * source-level grep would not be enough to pass.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ActivationFactCard } from '../../src/ui/pages/activation/ActivationPage.js';
 
-const { reviewFixture } = vi.hoisted(() => ({
+const { reviewFixture, fetchRuleCodeOwnerReviewMock } = vi.hoisted(() => ({
+  fetchRuleCodeOwnerReviewMock: vi.fn(),
   reviewFixture: {
     activation: { activationId: 'act-1', artifactId: 'artifact-1', action: 'code_tool_hook_shadow_activate' },
     artifact: { artifactId: 'artifact-1', digest: 'sha256:artifact-1', content: {} },
@@ -53,12 +54,17 @@ const { reviewFixture } = vi.hoisted(() => ({
   },
 }));
 
+beforeEach(() => {
+  fetchRuleCodeOwnerReviewMock.mockReset();
+  fetchRuleCodeOwnerReviewMock.mockResolvedValue({ success: true, data: reviewFixture });
+});
+
 vi.mock('../../src/ui/api.js', () => ({
   fetchAllActivations: vi.fn(),
   disableActivation: vi.fn(),
   fetchLifecycleMetrics: vi.fn(),
   fetchReceiptCounts: vi.fn(),
-  fetchRuleCodeOwnerReview: vi.fn(async () => ({ success: true, data: reviewFixture })),
+  fetchRuleCodeOwnerReview: fetchRuleCodeOwnerReviewMock,
   fetchApprovedRuleRevisionPreview: vi.fn(),
   reviseApprovedRuleOnce: vi.fn(),
   proposePromptRevision: vi.fn(),
@@ -85,7 +91,7 @@ vi.mock('react-i18next', async () => {
   };
 });
 
-afterEach(() => { cleanup(); reviewFixture.ownerDecisionEnabled = true; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); reviewFixture.ownerDecisionEnabled = true; });
 
 function makeRecord(): Record<string, unknown> {
   return {
@@ -143,4 +149,39 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
     expect(stop.hasAttribute('disabled')).toBe(false);
     expect(screen.getAllByText('View runtime evidence')).toHaveLength(1);
   });
+
+  it('defers the expensive owner-review fetch until the card intersects the viewport', async () => {
+    const observers: Array<{ trigger: () => void; disconnect: ReturnType<typeof vi.fn> }> = [];
+    class MockIntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '0px';
+      readonly thresholds = [0];
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push({
+          trigger: () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver),
+          disconnect: this.disconnect,
+        });
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      takeRecords = (): IntersectionObserverEntry[] => [];
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: makeRecord(),
+      lifecycleData: null,
+      onDisable: () => undefined,
+      disabling: false,
+      onChanged: () => undefined,
+    })));
+
+    expect(fetchRuleCodeOwnerReviewMock).not.toHaveBeenCalled();
+    expect(observers).toHaveLength(1);
+    observers[0]?.trigger();
+    await waitFor(() => expect(fetchRuleCodeOwnerReviewMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('owner-review-act-1')).toBeTruthy();
+  });
+
 });

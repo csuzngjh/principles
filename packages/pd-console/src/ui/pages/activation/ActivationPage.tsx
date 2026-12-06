@@ -242,8 +242,27 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [overrideReason, setOverrideReason] = useState('rare_behavior');
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [nearViewport, setNearViewport] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window));
   const load = useCallback(async () => { const result = await fetchRuleCodeOwnerReview(record.activationId); if (result.success) { setReview(result.data); setError(null); } else setError(result.error); }, [record.activationId]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (nearViewport) return;
+    const element = panelRef.current;
+    if (element === null) return;
+    if (!('IntersectionObserver' in window)) {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setNearViewport(true);
+        observer.disconnect();
+      }
+    }, { threshold: 0.25 });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [nearViewport]);
+  useEffect(() => { if (nearViewport) void load(); }, [load, nearViewport]);
   const decide = async (action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow') => {
     if (!review) return; setBusy(true);
     const reasonCode = action === 'promote' && review.readiness.status === 'evidence_insufficient'
@@ -256,8 +275,8 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
     if (result.success) { toast.success(t('pages.activation.ownerDecisionRecorded')); onChanged(); await load(); } else { setError(result.error); if (result.nextAction) toast.info(result.nextAction); }
   };
   const releasePause = async () => { if (!review?.globalPause) return; setBusy(true); const result = await releaseRuleCodePause(review.globalPause.pauseId, { idempotencyKey: `release-${crypto.randomUUID()}`, reasonCode: 'owner_releases_global_latch', expectedVersion: review.globalPause.version, note }); setBusy(false); if (result.success) { toast.success(t('pages.activation.globalPauseReleased')); onChanged(); await load(); } else setError(result.error); };
-  if (error) return <><div className="mt-3 border-l-2 border-danger px-3 text-[12px] text-danger">{error}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
-  if (!review) return <><div className="mt-3 text-[12px] text-ink-4">{t('pages.activation.ownerDecisionLoading')}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
+  if (error) return <><div ref={panelRef} className="mt-3 border-l-2 border-danger px-3 text-[12px] text-danger">{error}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
+  if (!review) return <><div ref={panelRef} className="mt-3 text-[12px] text-ink-4">{t('pages.activation.ownerDecisionLoading')}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
   const summary = review.readiness.evidenceSnapshot.shadowSummary;
   const value = (number: number | null) => number === null ? t('pages.activation.notCollected') : String(number);
   const affectedTools = Array.isArray(review.artifact.content?.affectedTools) ? review.artifact.content.affectedTools.filter((item): item is string => typeof item === 'string') : [];
@@ -285,7 +304,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
       : t('pages.activation.enforcementSignaturesUnknown');
   };
   const renderWindow = (title: string, window: RuleCodeOwnerReviewData['liveMetrics']['last24Hours']) => <div className="rounded border border-line p-2"><div className="font-medium text-ink">{title}</div><div className="mt-1 grid grid-cols-2 gap-1 md:grid-cols-4"><span>{t('pages.activation.eligibleEvaluations')}: {value(window.eligible)}</span><span>{t('pages.activation.matched')}: {value(window.matched)}</span><span>{t('pages.activation.blocked')}: {value(window.blocked)}</span><span>{t('pages.activation.circuitTrips')}: {window.circuitTrips}</span></div><div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2"><span className="text-ink-2">{t('pages.activation.unhealthySignatures')}: {signatureValue(window)}</span><span className="text-ink-4">{t('pages.activation.unhealthy')}: {value(window.unhealthy)}</span></div><div className="mt-1 text-ink-4">{t('pages.activation.toolDistribution')}: {window.toolDistribution === null ? t('pages.activation.notCollected') : Object.entries(window.toolDistribution).map(([tool, count]) => `${tool} ${count}`).join(', ') || '—'}</div></div>;
-  return <div className="mt-4 rounded-[5px] border border-gov/25 bg-surface/70 p-4" data-testid={`owner-review-${record.activationId}`}>
+  return <div ref={panelRef} className="mt-4 rounded-[5px] border border-gov/25 bg-surface/70 p-4" data-testid={`owner-review-${record.activationId}`}>
     <div className="flex flex-wrap items-center gap-2"><strong className="text-body text-ink">{t('pages.activation.ownerDecisionTitle')}</strong><span className="font-mono text-caption text-gov">{enumLabel('approvalReadiness', review.readiness.status, t)}</span>{review.controlState?.enforcement === 'safety_isolated' && <span className="text-danger text-caption">{t('pages.activation.safetyIsolation')}</span>}</div>
     <div className="mt-2 text-[12px] text-amber">{t('pages.activation.worstImpact', { tools: affectedTools.join(', ') || t('pages.activation.notCollected') })}</div>
     {rawCheckRows.length > passedChecks && <div className="mb-1 text-ink-4" data-testid="activation-check-summary">{t('pages.activation.checkSummary', { passed: passedChecks, failed: rawCheckRows.length - passedChecks })}</div>}
