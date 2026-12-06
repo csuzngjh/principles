@@ -134,6 +134,8 @@ export interface PolicyRun {
   warnings: readonly { reason: string; nextAction: string }[];
   /** Reminder text of the LIVE policies that reminded, ordered by rule id; undefined when none. */
   advisory: string | undefined;
+  /** Exactly the rules whose complete reminder text is represented in `advisory`. */
+  advisoryRuleIds: readonly string[];
 }
 
 export interface PolicyEvaluationArgs {
@@ -144,6 +146,8 @@ export interface PolicyEvaluationArgs {
   governanceDb: SqliteConnection;
   workspaceDir: string;
   sessionId: string;
+  /** Native physical tool-call id of this exact invocation, when the host provides one. */
+  toolCallId?: string;
   projectRoot: string;
   toolName: string;
   canonicalKind: CanonicalKind;
@@ -249,13 +253,22 @@ function observationsOf(outcomes: readonly PolicyRuleOutcome[]): PolicyObservati
   return found;
 }
 
-function collectAdvisory(live: readonly PolicyRuleOutcome[]): string | undefined {
-  const parts = live
+function collectAdvisory(live: readonly PolicyRuleOutcome[]): { text: string; ruleIds: readonly string[] } | undefined {
+  const entries = live
     .filter(({ result }) => result.decision === 'allow' && typeof result.advisory === 'string' && result.advisory.length > 0)
-    .sort((left, right) => (left.active.ruleId < right.active.ruleId ? -1 : left.active.ruleId > right.active.ruleId ? 1 : 0))
-    .map(({ result }) => result.advisory ?? '');
-  if (parts.length === 0) return undefined;
-  return parts.join(ADVISORY_SEPARATOR).slice(0, RULE_HOST_ADVISORY_MAX);
+    .sort((left, right) => (left.active.ruleId < right.active.ruleId ? -1 : left.active.ruleId > right.active.ruleId ? 1 : 0));
+  let text = '';
+  const ruleIds: string[] = [];
+  for (const entry of entries) {
+    const part = entry.result.advisory ?? '';
+    const candidate = text.length === 0 ? part : `${text}${ADVISORY_SEPARATOR}${part}`;
+    // A partially clipped rule message is not that rule's delivered reminder. Only a
+    // complete entry joins the aggregate and may later count toward that rule's escalation.
+    if (candidate.length > RULE_HOST_ADVISORY_MAX) continue;
+    text = candidate;
+    ruleIds.push(entry.active.ruleId);
+  }
+  return text.length === 0 ? undefined : { text, ruleIds };
 }
 
 // ── ledger ───────────────────────────────────────────────────────────────────
@@ -264,10 +277,10 @@ interface LedgerContext {
   workspaceDir: string;
   projectRoot: string;
   sessionId: string;
+  toolCallId: string | undefined;
   hostKind: GovernanceHostKind | undefined;
   facts: AssembledFacts;
   now: Date;
-  advisoryRules: ReadonlySet<string>;
 }
 
 function factsSnapshot(active: ActivePolicy, facts: AssembledFacts): Record<string, unknown> {
@@ -295,6 +308,7 @@ function ledgerRecordOf(
     hostKind,
     projectWorkspacePath: ctx.projectRoot,
     hostSessionId: ctx.sessionId,
+    toolCallId: ctx.toolCallId ?? '',
     // The store keeps `unknown` conclusions with exprResult `unknown`; the real value stays in the trace notes.
     exprResult: unknown ? 'unknown' : evaluation.exprResult,
     conclusion: evaluation.conclusion,
@@ -304,7 +318,9 @@ function ledgerRecordOf(
       notes: [...evaluation.trace.notes, `policy_reason:${evaluation.reason}`, ...(unknown ? [`policy_expr_result:${evaluation.exprResult}`] : [])],
     },
     facts: factsSnapshot(active, ctx.facts),
-    advisoryDelivered: active.mode === 'live' && ctx.advisoryRules.has(active.ruleId),
+    // Delivery is a later host fact. The gate has only produced reminder text at this point,
+    // so every row starts unconfirmed; the host receipt path flips the one-way bit.
+    advisoryDelivered: false,
   };
 }
 
@@ -314,6 +330,9 @@ function writeLedger(outcomes: readonly PolicyRuleOutcome[], ctx: LedgerContext)
   if (recordable.length === 0) return [];
   const { hostKind } = ctx;
   if (hostKind === undefined) return ['policy_ledger_skipped: the gate was created without a host kind, so decisions cannot be attributed'];
+  if (ctx.toolCallId === undefined || ctx.toolCallId.trim().length === 0) {
+    return ['policy_ledger_skipped: the host did not provide a physical toolCallId, so decisions cannot be made idempotent or delivery-confirmed'];
+  }
   const failures: string[] = [];
   let connection: SqliteConnection | null = null;
   try {
@@ -461,8 +480,9 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     }
 
     const live = outcomes.filter((outcome) => outcome.active.mode === 'live');
-    const advisory = collectAdvisory(live);
-    const advisoryRules = new Set(live.filter((outcome) => outcome.result.advisory !== undefined).map((outcome) => outcome.active.ruleId));
+    const collectedAdvisory = collectAdvisory(live);
+    const advisory = collectedAdvisory?.text;
+    const advisoryRuleIds = collectedAdvisory?.ruleIds ?? [];
     const observations = observationsOf(outcomes);
 
     const degraded = degradationOf(live, modeState);
@@ -494,10 +514,10 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       workspaceDir: args.workspaceDir,
       projectRoot: args.projectRoot,
       sessionId: args.sessionId,
+      toolCallId: args.toolCallId,
       hostKind,
       facts,
       now: options?.now?.() ?? new Date(),
-      advisoryRules,
     });
     for (const failure of ledgerFailures) {
       const nextAction = 'the verdict was applied without a ledger row; check that state.db of the governance workspace is writable';
@@ -507,7 +527,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
         observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
       }
     }
-    return { outcomes, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory };
+    return { outcomes, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
   };
 
   return {

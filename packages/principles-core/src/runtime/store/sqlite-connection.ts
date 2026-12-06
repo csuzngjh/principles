@@ -301,6 +301,7 @@ CREATE TABLE IF NOT EXISTS policy_decisions (
         host_kind TEXT NOT NULL CHECK (host_kind IN ('openclaw','codex','workbuddy')),
         project_workspace_path TEXT NOT NULL CHECK (length(trim(project_workspace_path)) > 0),
         host_session_id TEXT NOT NULL CHECK (length(trim(host_session_id)) > 0),
+        tool_call_id TEXT NOT NULL CHECK (length(trim(tool_call_id)) > 0),
         decided_at TEXT NOT NULL,
         expr_result TEXT NOT NULL CHECK (expr_result IN ('true','false','unknown')),
         conclusion TEXT NOT NULL CHECK (conclusion IN ('unknown','satisfied','waived','observe','remind','block')),
@@ -522,6 +523,9 @@ CREATE INDEX IF NOT EXISTS idx_policy_decisions_lineage_time ON policy_decisions
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_rule_session ON policy_decisions (rule_id, host_session_id, decided_at);
 
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions (project_workspace_path, host_session_id, decided_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_decisions_physical_call
+        ON policy_decisions (host_kind, project_workspace_path, host_session_id, tool_call_id, rule_id, mode);
 CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(execution_status);
@@ -631,7 +635,27 @@ CREATE TRIGGER IF NOT EXISTS policy_decisions_no_replace
         BEGIN SELECT RAISE(ABORT, 'policy decisions are immutable'); END;
 
 CREATE TRIGGER IF NOT EXISTS policy_decisions_no_update
-        BEFORE UPDATE ON policy_decisions BEGIN SELECT RAISE(ABORT, 'policy decisions are immutable'); END;
+        BEFORE UPDATE ON policy_decisions
+        WHEN NOT (
+          OLD.advisory_delivered = 0 AND NEW.advisory_delivered = 1
+          AND OLD.decision_id IS NEW.decision_id
+          AND OLD.rule_id IS NEW.rule_id
+          AND OLD.rule_lineage_id IS NEW.rule_lineage_id
+          AND OLD.artifact_id IS NEW.artifact_id
+          AND OLD.activation_id IS NEW.activation_id
+          AND OLD.mode IS NEW.mode
+          AND OLD.host_kind IS NEW.host_kind
+          AND OLD.project_workspace_path IS NEW.project_workspace_path
+          AND OLD.host_session_id IS NEW.host_session_id
+          AND OLD.tool_call_id IS NEW.tool_call_id
+          AND OLD.decided_at IS NEW.decided_at
+          AND OLD.expr_result IS NEW.expr_result
+          AND OLD.conclusion IS NEW.conclusion
+          AND OLD.missing_json IS NEW.missing_json
+          AND OLD.trace_json IS NEW.trace_json
+          AND OLD.facts_json IS NEW.facts_json
+        )
+        BEGIN SELECT RAISE(ABORT, 'policy decisions are immutable except for a one-way advisory delivery receipt'); END;
 
 CREATE TRIGGER IF NOT EXISTS policy_label_cases_no_delete
         BEFORE DELETE ON policy_label_cases BEGIN SELECT RAISE(ABORT, 'policy label cases are immutable'); END;

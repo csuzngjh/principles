@@ -5,7 +5,9 @@
  * workspace state.db next to Mode_Store and reuses the existing SqliteConnection.
  *
  * Append-only: `policy_decisions`, `policy_labels` and `policy_label_cases` refuse
- * UPDATE and `INSERT OR REPLACE`. Labels and cases refuse DELETE. Decisions may
+ * ordinary UPDATE and `INSERT OR REPLACE`. The one narrow exception is the
+ * one-way `advisory_delivered` receipt bit, which the host sets after the
+ * reminder is verifiably handed to the model. Labels and cases refuse DELETE. Decisions may
  * only be deleted once older than a 7-day floor, so the retention purge
  * (`purgeDecisionsOlderThan`) is the only way a decision ever disappears.
  * `policy_session_counters` is the one mutable table and can only increase.
@@ -104,6 +106,8 @@ export interface RecordDecisionInput {
   hostKind: ModeHostKind;
   projectWorkspacePath: string;
   hostSessionId: string;
+  /** Native physical tool-call id; replay of the same physical call is idempotent. */
+  toolCallId: string;
   exprResult: PolicyDecisionExprResult;
   conclusion: PolicyDecisionConclusion;
   missing: DecisionMissing;
@@ -130,6 +134,7 @@ export interface PolicyDecisionRecord {
   hostKind: ModeHostKind;
   projectWorkspacePath: string;
   hostSessionId: string;
+  toolCallId: string;
   decidedAt: string;
   exprResult: PolicyDecisionExprResult;
   conclusion: PolicyDecisionConclusion;
@@ -348,7 +353,7 @@ function exprConclusionIssue(exprResult: unknown, conclusion: unknown): string |
 
 function collectDecisionIssues(input: RecordDecisionInput): { issues: ValidationError[]; missing: { acts: string[]; customChecks: string[] } } {
   const issues: ValidationError[] = [];
-  for (const field of ['ruleId', 'ruleLineageId', 'artifactId', 'activationId'] as const) {
+  for (const field of ['ruleId', 'ruleLineageId', 'artifactId', 'activationId', 'toolCallId'] as const) {
     if (!isNonEmptyString(input[field])) issues.push({ path: field, message: 'must be a non-empty string' });
   }
   if (!isOneOf(MODES, input.mode)) issues.push({ path: 'mode', message: `must be one of ${MODES.join(', ')}` });
@@ -525,7 +530,7 @@ function readTraceJson(text: string, where: string): StoredPolicyTrace {
 
 const DECISION_COLUMNS = [
   'decision_id', 'rule_id', 'rule_lineage_id', 'artifact_id', 'activation_id', 'mode', 'host_kind',
-  'project_workspace_path', 'host_session_id', 'decided_at', 'expr_result', 'conclusion',
+  'project_workspace_path', 'host_session_id', 'tool_call_id', 'decided_at', 'expr_result', 'conclusion',
   'missing_json', 'trace_json', 'facts_json', 'advisory_delivered',
 ] as const;
 
@@ -538,7 +543,7 @@ function parseDecisionRow(value: unknown): PolicyDecisionRecord {
   const { mode, host_kind: hostKind, expr_result: exprResult, conclusion } = value;
   if (!isNonEmptyString(value.decision_id) || !isNonEmptyString(value.rule_id) || !isNonEmptyString(value.rule_lineage_id)
     || !isNonEmptyString(value.artifact_id) || !isNonEmptyString(value.activation_id)
-    || !isNonEmptyString(value.project_workspace_path)) {
+    || !isNonEmptyString(value.project_workspace_path) || !isNonEmptyString(value.tool_call_id)) {
     throw corrupt('an identifier column is empty or not text', where);
   }
   if (!isOneOf(MODES, mode)) throw corrupt(`mode "${String(mode)}" is unknown`, where);
@@ -564,6 +569,7 @@ function parseDecisionRow(value: unknown): PolicyDecisionRecord {
     hostKind,
     projectWorkspacePath: value.project_workspace_path,
     hostSessionId: value.host_session_id,
+    toolCallId: value.tool_call_id,
     decidedAt: value.decided_at,
     exprResult,
     conclusion,
@@ -703,15 +709,21 @@ export class SqliteDecisionLedgerStore {
     const decisionId = randomUUID();
     return this.write(() => {
       const db = this.connection.getDb();
+      const existing: unknown = db.prepare(`
+        SELECT * FROM policy_decisions
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+          AND tool_call_id = ? AND rule_id = ? AND mode = ?
+      `).get(input.hostKind, session.projectWorkspacePath, session.hostSessionId, input.toolCallId, input.ruleId, input.mode);
+      if (existing !== undefined) return parseDecisionRow(existing);
       db.prepare(`
         INSERT INTO policy_decisions (
           decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind,
-          project_workspace_path, host_session_id, decided_at, expr_result, conclusion,
+          project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion,
           missing_json, trace_json, facts_json, advisory_delivered
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         decisionId, input.ruleId, input.ruleLineageId, input.artifactId, input.activationId, input.mode, input.hostKind,
-        session.projectWorkspacePath, session.hostSessionId, decidedAt, input.exprResult, input.conclusion,
+        session.projectWorkspacePath, session.hostSessionId, input.toolCallId, decidedAt, input.exprResult, input.conclusion,
         JSON.stringify(cleanMissing), JSON.stringify(trace), JSON.stringify(facts), input.advisoryDelivered ? 1 : 0,
       );
       return parseDecisionRow(db.prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(decisionId));
@@ -756,24 +768,73 @@ export class SqliteDecisionLedgerStore {
     }
   }
 
-  /** Live remind times per rule for one session, oldest first. Only `mode = live` and `conclusion = remind`. */
-  listRemindersForSession(projectWorkspacePath: string, hostSessionId: string): Record<string, string[]> {
+  /**
+   * Delivered live reminder times per rule for one host/session, oldest first. Only
+   * `advisory_delivered = 1` counts, and a physical `tool_call_id` counts once even if
+   * the host replays the gate for that call. Undelivered reminders never escalate.
+   */
+  listRemindersForSession(hostKind: ModeHostKind, projectWorkspacePath: string, hostSessionId: string): Record<string, string[]> {
+    if (!isHostKind(hostKind)) throw invalid('hostKind must be openclaw, codex or workbuddy.', 'Pass the host that owns the session id.');
     const key = checkSession(projectWorkspacePath, hostSessionId);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT rule_id, decided_at FROM policy_decisions
-      WHERE project_workspace_path = ? AND host_session_id = ? AND mode = 'live' AND conclusion = 'remind'
+      SELECT rule_id, tool_call_id, decided_at FROM policy_decisions
+      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+        AND mode = 'live' AND conclusion = 'remind' AND advisory_delivered = 1
       ORDER BY decided_at ASC, rowid ASC
-    `).all(key.projectWorkspacePath, key.hostSessionId);
+    `).all(hostKind, key.projectWorkspacePath, key.hostSessionId);
     const reminders = new Map<string, string[]>();
+    const counted = new Set<string>();
     for (const row of rows) {
-      if (!isPlainRecord(row) || !isNonEmptyString(row.rule_id) || typeof row.decided_at !== 'string' || !isIsoTimestamp(row.decided_at)) {
+      if (!isPlainRecord(row) || !isNonEmptyString(row.rule_id) || !isNonEmptyString(row.tool_call_id)
+        || typeof row.decided_at !== 'string' || !isIsoTimestamp(row.decided_at)) {
         throw corrupt('reminder row has a missing or mistyped column', 'a reminder row');
       }
+      const physical = `${row.rule_id}\u0000${row.tool_call_id}`;
+      if (counted.has(physical)) continue;
+      counted.add(physical);
       const times = reminders.get(row.rule_id) ?? [];
       times.push(row.decided_at);
       reminders.set(row.rule_id, times);
     }
     return Object.fromEntries(reminders);
+  }
+
+  /**
+   * Records host confirmation that the reminder of one physical call reached the model.
+   * This is deliberately not a general update path: the schema trigger permits only the
+   * one-way receipt bit flip and every decision field remains immutable.
+   */
+  markAdvisoryDelivered(input: {
+    hostKind: ModeHostKind;
+    projectWorkspacePath: string;
+    hostSessionId: string;
+    toolCallId: string;
+    /** Exactly the rules whose complete reminder text reached the host channel. */
+    ruleIds: readonly string[];
+  }): readonly string[] {
+    if (!isHostKind(input.hostKind)) throw invalid('hostKind must be openclaw, codex or workbuddy.', 'Pass the host that owns the session id.');
+    const key = checkSession(input.projectWorkspacePath, input.hostSessionId);
+    const toolCallId = checkId(input.toolCallId, 'toolCallId');
+    if (!Array.isArray(input.ruleIds)) throw invalid('ruleIds must be an array.', 'Pass the rule ids carried by the gate advisory metadata.');
+    const wanted = new Set(input.ruleIds.map((ruleId) => checkId(ruleId, 'ruleIds[]')));
+    if (wanted.size === 0) return [];
+    return this.write(() => {
+      const db = this.connection.getDb();
+      const rows: unknown[] = db.prepare(`
+        SELECT decision_id, rule_id FROM policy_decisions
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND tool_call_id = ?
+          AND mode = 'live' AND conclusion = 'remind' AND advisory_delivered = 0
+        ORDER BY rule_id ASC
+      `).all(input.hostKind, key.projectWorkspacePath, key.hostSessionId, toolCallId);
+      const targets = rows.map((row) => {
+        if (!isPlainRecord(row) || !isNonEmptyString(row.decision_id) || !isNonEmptyString(row.rule_id)) throw corrupt('delivery target row is malformed', 'an advisory receipt write');
+        return { decisionId: row.decision_id, ruleId: row.rule_id };
+      }).filter((row) => wanted.has(row.ruleId));
+      if (targets.length === 0) return [];
+      const update = db.prepare('UPDATE policy_decisions SET advisory_delivered = 1 WHERE decision_id = ? AND advisory_delivered = 0');
+      for (const target of targets) update.run(target.decisionId);
+      return targets.map((target) => target.ruleId);
+    });
   }
 
   getDecision(decisionId: string): PolicyDecisionRecord | null {

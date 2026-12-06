@@ -12,7 +12,7 @@
  * text lives only in the gate result. A reminder that cannot be delivered is logged with its reason and
  * next action and leaves the durable degraded-enforcement marker (no silent fallback, rc-9).
  */
-import { liveAdvisoryOf, recordDegradedEnforcement } from '@principles/host-runtime';
+import { confirmPolicyAdvisoryDelivered, liveAdvisoryOf, liveAdvisoryRuleIdsOf, recordDegradedEnforcement } from '@principles/host-runtime';
 import type { HostEventResult } from '@principles/core/host';
 import type {
   PluginHookBeforeToolCallEvent,
@@ -30,6 +30,8 @@ interface PendingAdvisory {
   text: string;
   toolName: string;
   workspaceDir: string | undefined;
+  sessionId: string | undefined;
+  ruleIds: readonly string[];
   stagedAt: number;
 }
 
@@ -88,7 +90,7 @@ export function createPolicyAdvisoryChannel(logger: PolicyAdvisoryLogger | undef
         if (oldest !== undefined) pending.delete(oldest);
         degrade(workspaceDir, 'advisory_delivery_unavailable: too many reminders waiting for their tool results, the oldest was dropped', 'check that tool results of allowed calls reach tool_result_persist');
       }
-      pending.set(toolCallId, { text, toolName: event.toolName, workspaceDir, stagedAt: at });
+      pending.set(toolCallId, { text, toolName: event.toolName, workspaceDir, sessionId: nonBlank(context.sessionId), ruleIds: liveAdvisoryRuleIdsOf(result), stagedAt: at });
     },
 
     appendToToolResult(event, context) {
@@ -110,6 +112,25 @@ export function createPolicyAdvisoryChannel(logger: PolicyAdvisoryLogger | undef
       if (!isRecord(message) || message.role !== 'toolResult' || !Array.isArray(message.content)) {
         degrade(entry.workspaceDir, `advisory_delivery_unavailable: the result of ${entry.toolName} is not a toolResult message with content blocks`, 'report the OpenClaw toolResult shape; the rule only observes for this call');
         return undefined;
+      }
+      // The synchronous host contract replaces/appends the returned message. Reaching this
+      // return is the strongest delivery boundary OpenClaw exposes; only now count the reminder.
+      if (entry.workspaceDir === undefined || entry.sessionId === undefined) {
+        degrade(entry.workspaceDir, `advisory_delivery_unconfirmed: the staged reminder of ${entry.toolName} lacks workspace or session identity`, 'the reminder is delivered but cannot count toward escalation; inspect the OpenClaw hook context');
+      } else {
+        const confirmation = confirmPolicyAdvisoryDelivered({
+          workspaceDir: entry.workspaceDir,
+          projectWorkspacePath: entry.workspaceDir,
+          hostKind: 'openclaw',
+          hostSessionId: entry.sessionId,
+          toolCallId,
+          ruleIds: entry.ruleIds,
+        });
+        if (!confirmation.ok) {
+          degrade(entry.workspaceDir, `advisory_delivery_unconfirmed: ${confirmation.reason}`, 'the reminder is delivered but cannot count toward escalation; inspect state.db writability');
+        } else if (confirmation.ruleIds.length === 0) {
+          degrade(entry.workspaceDir, 'advisory_delivery_unconfirmed: no unconfirmed ledger reminder matched this physical tool call', 'the reminder is delivered but cannot count toward escalation; inspect gate ledger warnings for the call');
+        }
       }
       return { message: { ...message, content: [...message.content, { type: 'text', text: entry.text }] } };
     },

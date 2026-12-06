@@ -94,6 +94,7 @@ function remind(minute: number, ruleId: string, mode: 'live' | 'shadow' = 'live'
     hostKind: 'codex',
     projectWorkspacePath: project,
     hostSessionId: SESSION,
+    toolCallId: `call-${minute}`,
     exprResult: 'true',
     conclusion: 'remind',
     missing: { acts: [], customChecks: [] },

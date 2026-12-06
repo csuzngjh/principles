@@ -1026,6 +1026,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           governanceDb: connection,
           workspaceDir: event.context.workspaceDir,
           sessionId: event.context.sessionId,
+          ...(event.context.toolCallId !== undefined ? { toolCallId: event.context.toolCallId } : {}),
           projectRoot: options.projectDir ?? event.context.workspaceDir,
           toolName: input.toolName,
           canonicalKind,
@@ -1163,7 +1164,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           evaluations,
           ...policyMetadata,
           // Reminder text of the LIVE policies only (shadow and challenger never reach here; v1 code rules' advisory is not collected).
-          ...(policyRun?.advisory !== undefined ? { advisory: policyRun.advisory } : {}),
+          ...(policyRun?.advisory !== undefined ? { advisory: policyRun.advisory, advisoryRuleIds: [...policyRun.advisoryRuleIds] } : {}),
         }, evaluationFaults),
       };
     } catch (error: unknown) {

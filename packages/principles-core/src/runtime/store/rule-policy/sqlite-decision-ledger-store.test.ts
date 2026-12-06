@@ -23,8 +23,10 @@ describe('SqliteDecisionLedgerStore', () => {
   let projectDir = '';
   let connection: SqliteConnection;
   let store: SqliteDecisionLedgerStore;
+  let nextToolCall = 1;
 
   beforeEach(() => {
+    nextToolCall = 1;
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-decision-ledger-'));
     projectDir = path.join(workspaceDir, 'project');
     connection = new SqliteConnection(workspaceDir);
@@ -47,6 +49,7 @@ describe('SqliteDecisionLedgerStore', () => {
       hostKind: 'codex',
       projectWorkspacePath: projectDir,
       hostSessionId: 'session-1',
+      toolCallId: `call-${nextToolCall++}`,
       exprResult: 'true',
       conclusion: 'remind',
       missing: { acts: ['investigate'], customChecks: ['check-a'] },
@@ -159,7 +162,7 @@ describe('SqliteDecisionLedgerStore', () => {
       for (const sessionId of ['', ' ', 'unknown', 'openclaw:session-unavailable', ' padded ']) {
         expect(storeError(() => store.recordDecision(decisionInput({ hostSessionId: sessionId }), NOW)).code).toBe('session_id_invalid');
         expect(storeError(() => store.bumpApplicable({ ruleId: 'r', mode: 'live', hostSessionId: sessionId }, NOW)).code).toBe('session_id_invalid');
-        expect(storeError(() => store.listRemindersForSession(projectDir, sessionId)).code).toBe('session_id_invalid');
+        expect(storeError(() => store.listRemindersForSession('codex', projectDir, sessionId)).code).toBe('session_id_invalid');
       }
       expect(countRows('policy_decisions')).toBe(0);
     });
@@ -174,7 +177,7 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(() => db.prepare(`
         INSERT OR REPLACE INTO policy_decisions
         SELECT decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind, project_workspace_path,
-               host_session_id, decided_at, expr_result, 'block', missing_json, trace_json, facts_json, advisory_delivered
+               host_session_id, tool_call_id, decided_at, expr_result, 'block', missing_json, trace_json, facts_json, advisory_delivered
         FROM policy_decisions
       `).run()).toThrow(/immutable/);
       expect(store.getDecision(record.decisionId)?.conclusion).toBe('remind');
@@ -204,8 +207,8 @@ describe('SqliteDecisionLedgerStore', () => {
     it('rejects values outside the enumerations even when written around the store', () => {
       const db = connection.getDb();
       const decision = (mode: string, conclusion: string, expr: string) => db.prepare(`
-        INSERT INTO policy_decisions VALUES ('d-' || ?, 'r', 'l', 'a', 'x', ?, 'codex', 'p', 's', ?, ?, ?, '{}', '{}', '{}', 0)
-      `).run(`${mode}-${conclusion}-${expr}`, mode, NOW.toISOString(), expr, conclusion);
+        INSERT INTO policy_decisions VALUES ('d-' || ?, 'r', 'l', 'a', 'x', ?, 'codex', 'p', 's', 'tc-' || ?, ?, ?, ?, '{}', '{}', '{}', 0)
+      `).run(`${mode}-${conclusion}-${expr}`, mode, `${mode}-${conclusion}-${expr}`, NOW.toISOString(), expr, conclusion);
       expect(() => decision('bogus', 'remind', 'true')).toThrow(/CHECK/);
       expect(() => decision('live', 'bogus', 'true')).toThrow(/CHECK/);
       expect(() => decision('live', 'remind', 'maybe')).toThrow(/CHECK/);
@@ -281,11 +284,41 @@ describe('SqliteDecisionLedgerStore', () => {
       store.recordDecision(decisionInput({ ruleId: 'r1', mode: 'challenger' }), t(7));
       store.recordDecision(decisionInput({ ruleId: 'r1', hostSessionId: 'session-2' }), t(8));
       store.recordDecision(decisionInput({ ruleId: 'r1', projectWorkspacePath: path.join(workspaceDir, 'other') }), t(9));
-      expect(store.listRemindersForSession(projectDir, 'session-1')).toEqual({
+      expect(store.listRemindersForSession('codex', projectDir, 'session-1')).toEqual({
         r1: [t(10).toISOString(), t(30).toISOString()],
         r2: [t(20).toISOString()],
       });
-      expect(store.listRemindersForSession(projectDir, 'never-seen')).toEqual({});
+      expect(store.listRemindersForSession('codex', projectDir, 'never-seen')).toEqual({});
+    });
+
+    it('makes replay of the same physical tool call idempotent', () => {
+      const input = decisionInput({ toolCallId: 'physical-call-1' });
+      const first = store.recordDecision(input, NOW);
+      const replay = store.recordDecision({ ...input, conclusion: 'block' }, new Date(NOW.getTime() + 1000));
+      expect(replay).toEqual(first);
+      expect(countRows('policy_decisions')).toBe(1);
+      expect(store.getDecision(first.decisionId)?.conclusion).toBe('remind');
+    });
+
+    it('counts only delivered reminders, deduplicates physical calls and isolates same session ids by host', () => {
+      const t = (offset: number) => new Date(NOW.getTime() + offset * 1000);
+      store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-delivered', advisoryDelivered: true }), t(1));
+      store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-undelivered', advisoryDelivered: false }), t(2));
+      store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-other-host', hostKind: 'openclaw', advisoryDelivered: true }), t(3));
+      expect(store.listRemindersForSession('codex', projectDir, 'session-1')).toEqual({ r1: [t(1).toISOString()] });
+      expect(store.listRemindersForSession('openclaw', projectDir, 'session-1')).toEqual({ r1: [t(3).toISOString()] });
+    });
+
+    it('marks only the matching live reminder delivered, once, without unlocking ordinary updates', () => {
+      const first = store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-1', advisoryDelivered: false }), NOW);
+      store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-2', advisoryDelivered: false }), NOW);
+      store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-3', mode: 'shadow', advisoryDelivered: false }), NOW);
+      expect(store.markAdvisoryDelivered({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', toolCallId: 'call-1', ruleIds: ['r1'] })).toEqual(['r1']);
+      expect(store.getDecision(first.decisionId)?.advisoryDelivered).toBe(true);
+      expect(store.markAdvisoryDelivered({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', toolCallId: 'call-1', ruleIds: ['r1'] })).toEqual([]);
+      const db = connection.getDb();
+      expect(db.prepare('SELECT COUNT(*) AS n FROM policy_decisions WHERE advisory_delivered = 1').get()).toMatchObject({ n: 1 });
+      expect(() => db.exec("UPDATE policy_decisions SET conclusion = 'block'")).toThrow(/immutable/);
     });
   });
 
@@ -412,7 +445,7 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(storeError(() => store.listDecisionsForRule('artifact-first', new Date(0), 10)).code).toBe('record_corrupt');
       expect(storeError(() => store.listDecisionsForSession(projectDir, 'session-1', 10)).code).toBe('record_corrupt');
       connection.getDb().exec("UPDATE policy_decisions SET decided_at = 'bad'");
-      expect(storeError(() => store.listRemindersForSession(projectDir, 'session-1')).code).toBe('record_corrupt');
+      expect(storeError(() => store.listRemindersForSession('codex', projectDir, 'session-1')).code).toBe('record_corrupt');
     });
 
     it('throws record_corrupt for a label with an inconsistent actor or note', () => {

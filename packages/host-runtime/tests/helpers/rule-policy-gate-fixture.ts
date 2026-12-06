@@ -173,20 +173,22 @@ export async function seedCodeRule(connection: SqliteConnection, ruleId: string)
   insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: null });
 }
 
-export function writeEvent(workspace: Workspace, file = 'src/a.ts', sessionId = SESSION): HostEvent {
+let nextFixtureToolCall = 1;
+
+export function writeEvent(workspace: Workspace, file = 'src/a.ts', sessionId = SESSION, toolCallId = `fixture-call-${nextFixtureToolCall++}`): HostEvent {
   const target = path.join(workspace.project, ...file.split('/'));
   return {
     kind: 'before_tool_call',
-    context: { workspaceDir: workspace.gov, sessionId, toolName: 'write_file' },
+    context: { workspaceDir: workspace.gov, sessionId, toolName: 'write_file', toolCallId },
     rawPayload: { toolInput: { toolName: 'write_file', params: { path: target, content: 'x' } } },
     source: 'test',
   } as unknown as HostEvent;
 }
 
-export function bashEvent(workspace: Workspace, command: string): HostEvent {
+export function bashEvent(workspace: Workspace, command: string, toolCallId = `fixture-bash-${nextFixtureToolCall++}`): HostEvent {
   return {
     kind: 'before_tool_call',
-    context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'bash' },
+    context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'bash', toolCallId },
     rawPayload: { toolInput: { toolName: 'bash', params: { command } } },
     source: 'test',
   } as unknown as HostEvent;

@@ -249,6 +249,11 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
         ...(payload.kind === 'before_tool_call' ? {
+          ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
+            ? { toolCallId: payload.event.toolCallId }
+            : typeof payload.context.toolCallId === 'string' && payload.context.toolCallId.trim().length > 0
+              ? { toolCallId: payload.context.toolCallId }
+              : {}),
           // The normalized context is the only business-evidence input. Keep
           // the untrusted PreToolUse params there as well as in rawPayload:
           // forward opportunity evidence must record the real decision input,

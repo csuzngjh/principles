@@ -90,17 +90,32 @@ function decisions() {
   return workspace.ledger.listDecisionsForSession(workspace.project, SESSION, 100);
 }
 
+function confirmDelivery(event: HostEvent, ruleId: string): void {
+  const toolCallId = event.context.toolCallId;
+  if (toolCallId === undefined) throw new Error('fixture event has no toolCallId');
+  workspace.ledger.markAdvisoryDelivered({
+    hostKind: 'codex',
+    projectWorkspacePath: workspace.project,
+    hostSessionId: SESSION,
+    toolCallId,
+    ruleIds: [ruleId],
+  });
+}
+
 describe('RulePolicyV2 in the production RuleHost gate', () => {
   it('reminds: allows the call, delivers the live reminder text and records one ledger row and counter', async () => {
     await arm({ ruleId: 'rule-remind', action: LIVE, enforcement: REMIND });
-    const result = await run(makeGate());
+    const event = writeEvent(workspace);
+    const result = await run(makeGate(), event);
     expect(result.decision).toBe('allow');
     expect(result.metadata?.policyEvaluated).toBe(true);
     expect(advisoryOf(result)).toContain(LABEL);
     expect(batches, 'a policy-only gate must not start the RuleCode runtime').toBe(0);
     const rows = decisions();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ ruleId: 'rule-remind', mode: 'live', conclusion: 'remind', advisoryDelivered: true, hostKind: 'codex' });
+    expect(rows[0]).toMatchObject({ ruleId: 'rule-remind', mode: 'live', conclusion: 'remind', advisoryDelivered: false, hostKind: 'codex' });
+    confirmDelivery(event, 'rule-remind');
+    expect(decisions()[0].advisoryDelivered).toBe(true);
     const counter = workspace.connection.getDb().prepare('SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ?').get('rule-remind', 'live');
     expect(counter).toEqual({ n: 1 });
   });
@@ -141,11 +156,33 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(decisions().map((row) => row.conclusion)).toEqual(['observe']);
   });
 
+  it('never escalates on an unconfirmed or replayed physical reminder', async () => {
+    await arm({ ruleId: 'rule-physical', action: LIVE, enforcement: { start: 'remind', escalateAfterReminders: 1, waiverQuota: 1 } });
+    const gate = makeGate();
+    const replayed = writeEvent(workspace, 'src/a.ts', SESSION, 'same-physical-call');
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const result = await run(gate, replayed);
+      expect(result.decision, `unconfirmed replay ${attempt} must stay allow`).toBe('allow');
+    }
+    expect(decisions()).toHaveLength(1);
+    expect(decisions()[0]).toMatchObject({ toolCallId: 'same-physical-call', conclusion: 'remind', advisoryDelivered: false });
+    const delivered = writeEvent(workspace, 'src/a.ts', SESSION, 'delivered-physical-call');
+    expect((await run(gate, delivered)).decision).toBe('allow');
+    expect(decisions()).toHaveLength(2);
+    confirmDelivery(delivered, 'rule-physical');
+    const next = await run(gate);
+    expect(next.decision).toBe('deny');
+  });
+
   it('escalates a reminder to a block after the Owner-decided number of reminders', async () => {
     await arm({ ruleId: 'rule-escalate', action: LIVE, enforcement: { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 } });
     const gate = makeGate();
-    const first = await run(gate);
-    const second = await run(gate);
+    const firstEvent = writeEvent(workspace);
+    const first = await run(gate, firstEvent);
+    confirmDelivery(firstEvent, 'rule-escalate');
+    const secondEvent = writeEvent(workspace);
+    const second = await run(gate, secondEvent);
+    confirmDelivery(secondEvent, 'rule-escalate');
     const third = await run(gate);
     expect([first.decision, second.decision, third.decision]).toEqual(['allow', 'allow', 'deny']);
     expect(third.reason).toContain('pd mode declare');
