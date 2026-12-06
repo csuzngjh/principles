@@ -374,7 +374,7 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean, r
         conn.close();
       }
     } catch (err) {
-      if (archivedLegacy !== null && !fs.existsSync(stateDbPath)) {
+      if (archivedLegacy !== null) {
         restoreArchivedStateDb(stateDbPath, archivedLegacy.archivedPath);
       }
       const reason = err instanceof Error ? err.message : String(err);
