@@ -44,11 +44,7 @@ export const SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION = 'pd.pain-submit-receipt.v1' as
 
 export type PainSubmitAnchorType = PainAnchorType;
 
-export type PainSubmitPainType =
-  | 'principle_deviation'
-  | 'tool_failure'
-  | 'subagent_error'
-  | 'user_frustration';
+export type PainSubmitPainType = PainIngressReport['painType'];
 
 /** What the MCP handler passes after schema validation. Never contains
  * `score`, `severity`, `approved`, `sessionId` or paths (§5.3/§5.5). */
@@ -321,7 +317,7 @@ function isIngressReport(
  * submission was forced into the principle-deviation contract. */
 function ingressFailureNextAction(error: string, message: string): string {
   if (error === 'anchor_invalid' && message.includes('principle_deviation requires deviationAnchor')) {
-    return 'Do not resubmit unchanged. For an owner/agent anchor, confirm the evidence-based painType with the Owner and retry with user_frustration, tool_failure, or subagent_error; use established_principle with <principleId>@<version> only for a real principle deviation.';
+    return 'Do not resubmit unchanged. For an owner/agent anchor, confirm the evidence-based painType with the Owner and retry with user_frustration, tool_failure, subagent_error, or unclassified; use established_principle with <principleId>@<version> only for a real principle deviation.';
   }
   return 'Fix the submission content and retry; nothing was written.';
 }

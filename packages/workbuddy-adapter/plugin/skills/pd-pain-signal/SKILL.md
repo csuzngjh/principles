@@ -46,7 +46,7 @@ Owner 在自己的消息开头输入：
 | `reason` | 是 | 1–2000 字符，按下面六项组织 |
 | `anchorType` | 是 | `owner_expectation` / `established_principle` / `agent_instruction` |
 | `anchorRef` | 是 | 1–300 字符，格式随锚点类型 |
-| `painType` | 是 | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` |
+| `painType` | 是 | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` / `unclassified` |
 
 schema 是严格的：`score`、`severity`、`priority`、`sessionId`、`approved`、文件路径、metadata 都会在写入前被协议层拒绝。
 
@@ -113,7 +113,7 @@ Owner 说过 —— 本次对话、Owner 文档或已批准的决定。`anchorRe
 ## 严重度与 `painType`
 
 - 不要传分数或严重度。工具没有这个参数，系统会把省略的严重度记为**中等**。你不能自提；如果你认为很严重，就写进 `reason` 让 Owner 判断。
-- `painType` 只是分类提示，不是受理条件。按证据选择：Owner 明确失望、纠正或期望未满足用 `user_frustration`；工具/命令/外部执行失败用 `tool_failure`；子代理或委派代理做错用 `subagent_error`；只有违反已登记原则才用 `principle_deviation`。
+- `painType` 只是分类提示，不是受理条件。按证据选择：Owner 明确失望/不满/纠正，或 Owner 确认该分类时用 `user_frustration`；工具/命令/外部执行失败用 `tool_failure`；子代理或委派代理做错用 `subagent_error`；只有违反已登记原则才用 `principle_deviation`；以上都不适用但 Owner 确认仍值得记录时用 `unclassified`。
 - `painType` 必填，没有隐藏默认。显式传 `principle_deviation` 但不能提供已登记原则引用会被拒绝。
 - 不确定时先把拟用 `painType` 和依据交给 Owner 确认；不得为了绕过校验或显得更紧急而硬填任何类型。
 

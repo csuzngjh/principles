@@ -183,6 +183,7 @@ describe('OG-4 registration gate (§5.1.1, T43)', () => {
       'tool_failure',
       'subagent_error',
       'user_frustration',
+      'unclassified',
     ]);
     await h.close();
   });
@@ -199,6 +200,7 @@ describe('OG-4 registration gate (§5.1.1, T43)', () => {
       const submit = tools.tools.find((tool) => tool.name === SUBMIT_TOOL_NAME);
       expect(submit?.description).toContain(expected[host]);
       expect(submit?.description).toContain('painType');
+      if (host === 'codex') expect(submit?.description).toContain('宿主协作模式规则');
       await h.close();
     }
   });

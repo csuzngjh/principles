@@ -137,6 +137,13 @@ describe('Blocking 1 — one semantic authority for both adapters (Cases A–E)'
     expect(decision.action).toBe('submit');
     expect((ENTRIES as readonly IngressEvidenceEntry[]).length).toBe(2);
   });
+
+  it('accepts unclassified as an explicit honest fallback pain type', () => {
+    const parsed = parsePainIngressReport(openclawReport({ painType: 'unclassified' }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.report.painType).toBe('unclassified');
+  });
 });
 
 describe('parsePainIngressReport — principle_deviation anchor contract (v0.8 §5.6)', () => {

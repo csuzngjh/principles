@@ -147,7 +147,8 @@ function parsePainDetectedData(value: unknown):
   // painType: narrow to literal union without `as`.
   const painTypeRaw = obj.painType;
   if (painTypeRaw !== 'tool_failure' && painTypeRaw !== 'dispatch_error'
-      && painTypeRaw !== 'subagent_error' && painTypeRaw !== 'user_frustration') {
+      && painTypeRaw !== 'subagent_error' && painTypeRaw !== 'user_frustration'
+      && painTypeRaw !== 'principle_deviation' && painTypeRaw !== 'unclassified') {
     return { valid: false, error: `painData.painType is not a valid pain type (got ${JSON.stringify(painTypeRaw)})` };
   }
   // After the narrowing check above, TypeScript infers painTypeRaw as the literal union.

@@ -1787,9 +1787,9 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
       painId: 'test-pain-1',
       painData: {
         painId: 'test-pain-1',
-        painType: 'tool_failure',
+        painType: 'unclassified',
         source: 'openclaw',
-        reason: 'tool call failed',
+        reason: 'owner confirmed a behavior deviation that fits no narrower category',
       },
       failedAt: '2026-09-27T00:00:00.000Z',
       retryCount: 0,

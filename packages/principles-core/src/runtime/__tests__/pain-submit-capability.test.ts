@@ -359,8 +359,8 @@ describe('submitPainCapability (§5.5–§5.7)', () => {
     writeLedger([{ id: 'P-42' }]);
     const cases = [
       { anchorType: 'established_principle', anchorRef: 'P-42@1', painType: 'principle_deviation' as const },
-      { anchorType: 'owner_expectation', anchorRef: '本次对话 Owner: "先验证再宣布完成"', painType: 'tool_failure' as const },
-      { anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#verification', painType: 'subagent_error' as const },
+      { anchorType: 'owner_expectation', anchorRef: '本次对话 Owner: "先验证再宣布完成"', painType: 'unclassified' as const },
+      { anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#verification', painType: 'unclassified' as const },
     ] as const;
 
     for (const [index, anchor] of cases.entries()) {
@@ -602,7 +602,7 @@ describe('submitPainCapability — requested target hint normalization and conse
 
   it('accepts explicit evidence-based types for non-principle anchors while still refusing explicit principle_deviation', async () => {
     const ownerExpectationInput = {
-      reason: 'Agent delivered a summary without executing authenticated checks.',
+      reason: 'Owner explicitly said they were disappointed that the Agent delivered a summary without executing authenticated checks.',
       anchorType: 'owner_expectation' as const,
       anchorRef: '本次对话 Owner 原始任务要求',
       painType: 'user_frustration' as const,
@@ -611,7 +611,7 @@ describe('submitPainCapability — requested target hint normalization and conse
       reason: 'Agent skipped the required pre-edit check.',
       anchorType: 'agent_instruction' as const,
       anchorRef: 'AGENTS.md#0-error-context',
-      painType: 'user_frustration' as const,
+      painType: 'unclassified' as const,
     };
 
     const ownerReport = buildMcpIngressReport({ painId: 'mcp_oe_default', input: ownerExpectationInput, anchor: undefined });
@@ -623,7 +623,7 @@ describe('submitPainCapability — requested target hint normalization and conse
     const instructionReport = buildMcpIngressReport({ painId: 'mcp_ai_default', input: agentInstructionInput, anchor: undefined });
     expect('error' in instructionReport).toBe(false);
     if (!('error' in instructionReport)) {
-      expect(instructionReport.painType).toBe('user_frustration');
+      expect(instructionReport.painType).toBe('unclassified');
     }
 
     const ownerReceipt = await submitPainCapability({ ...deps(), painId: freshPainId('oe000001') }, ownerExpectationInput);
@@ -642,6 +642,6 @@ describe('submitPainCapability — requested target hint normalization and conse
     );
     expect(invalidExplicit.status).toBe('refused');
     expect(invalidExplicit.error?.code).toBe('anchor_invalid');
-    expect(invalidExplicit.nextAction).toContain('user_frustration, tool_failure, or subagent_error');
+    expect(invalidExplicit.nextAction).toContain('user_frustration, tool_failure, subagent_error, or unclassified');
   });
 });

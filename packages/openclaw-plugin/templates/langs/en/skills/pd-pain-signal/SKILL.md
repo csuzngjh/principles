@@ -38,7 +38,7 @@ Check your tool list first.
 | `reason` | yes | 1–2000 characters, organized as the six parts below |
 | `anchorType` | yes | `owner_expectation` / `established_principle` / `agent_instruction` |
 | `anchorRef` | yes | 1–300 characters, format depends on anchor type |
-| `painType` | no | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` |
+| `painType` | yes | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` / `unclassified` |
 
 The schema is strict. `score`, `severity`, `priority`, `sessionId`, `approved`, file paths and metadata are rejected before anything is written.
 
@@ -105,7 +105,7 @@ Then obtain the Owner's explicit consent **in the current conversation**. Prefer
 ## Severity and `painType`
 
 - Never send a score or severity. The tool has no such parameter, and the system records an omitted severity as **moderate**. You cannot self-elevate; if you think the case is severe, say so inside `reason` for the Owner to judge.
-- `painType` is a classification hint, not an admission condition. Choose by evidence: use `user_frustration` for the Owner's explicit disappointment, correction, or unmet expectation; `tool_failure` for a tool/command/external execution failure; `subagent_error` for a subagent/delegated-agent mistake; `principle_deviation` only for deviation from a registered principle.
+- `painType` is a classification hint, not an admission condition. Choose by evidence: use `user_frustration` when the Owner explicitly expresses disappointment or dissatisfaction, corrects the behavior, or confirms that classification; `tool_failure` for a tool/command/external execution failure; `subagent_error` for a subagent/delegated-agent mistake; `principle_deviation` only for deviation from a registered principle; use `unclassified` when none of the evidenced categories fits but the Owner confirms the Pain is still worth recording.
 - `painType` is required and has no hidden default. Explicitly passing `principle_deviation` without a registered principle reference is refused.
 - If uncertain, confirm the proposed `painType` and its evidence with the Owner first; never hard-fill any type merely to bypass validation or make the submission look more urgent.
 

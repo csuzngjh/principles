@@ -411,7 +411,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
     },
     "painType": {
       "type": "string",
-      "enum": ["principle_deviation", "tool_failure", "subagent_error", "user_frustration"],
+      "enum": ["principle_deviation", "tool_failure", "subagent_error", "user_frustration", "unclassified"],
       "description": "可选。锚点式 Pain 默认是 principle_deviation；只有你能明确归类时才填写其他值，不要猜测。"
     }
   }
@@ -431,7 +431,7 @@ const submitInputSchema = z.strictObject({
   reason: z.string().min(1).max(2000),
   anchorType: z.enum(['owner_expectation', 'established_principle', 'agent_instruction']),
   anchorRef: z.string().min(1).max(300),
-  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration']),
+  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration', 'unclassified']),
 });
 ```
 
@@ -683,7 +683,7 @@ Instructions 的根目录是宿主特定的（仓库内 Skill、`~/.codex/AGENTS
 | CLI 手动报告 | **本轮不改**：`pd pain record` 继续保持既有 `user_frustration` 行为；CLI 产品语义不在本 SPEC 修订范围 |
 | 任何情况 | MCP 只有一条准入路径；legacy 分支不再由本 Tool 触发 |
 
-`painType` 不是锚点类型的同义词，而是 Pain 的分类提示。`user_frustration` 只在 Owner 明确失望、纠正或确认该分类时使用；`principle_deviation` 只用于已登记原则背离。MCP 因此要求 Agent 在 Owner 确认后显式选择，禁止把缺失输入伪造成任一类别。
+`painType` 不是锚点类型的同义词，而是 Pain 的分类提示。`user_frustration` 只在 Owner 明确失望、纠正或确认该分类时使用；`principle_deviation` 只用于已登记原则背离；`unclassified` 是显式的不确定分类，只在其他证据类型都不适用但 Owner 确认仍值得记录时使用。MCP 因此要求 Agent 在 Owner 确认后显式选择，禁止把缺失输入伪造成任一具体类别。
 
 ### 6.3.4 为什么必须扩展枚举而不是伪造
 
@@ -695,13 +695,13 @@ Instructions 的根目录是宿主特定的（仓库内 Skill、`~/.codex/AGENTS
 
 | 位置 | 影响 |
 |---|---|
-| `runtime/pain-ingress-payload.ts:117`（`PainIngressReport.painType`） | 联合类型加 `principle_deviation` |
-| `runtime/pain-ingress-payload.ts:280-283`（`parsePainIngressReport` 白名单） | 枚举白名单同步，否则带新值的报告会被 `invalid_input` 拒绝 |
-| `runtime/pain-signal-bridge.ts:92`（`PainDetectedData.painType`） | 同上 |
-| `runtime/evolution-types.ts:63,118,143,264,311,340` | TypeBox 联合与映射；当前已含 `dispatch_error`，但不含 `principle_deviation`。**Observability 开启时会把 `painType` 写进 `evolution.jsonl`**，不同步会让下游 schema 拒绝新值 |
-| `pd-cli/src/commands/pain-record.ts:128,466` | **本轮不改**：CLI 手动报告保持 `user_frustration`；不新增 CLI 参数、不改 CLI 产品语义 |
-| `pain-signal-bridge.ts:389`（legacy 归一） | **本轮不改**既有 legacy 归一逻辑；只要求新 MCP 写入不产生 legacy-only 记录（§6.3.3） |
-| 现有断言 `user_frustration` 的测试 | **无需改动**（CLI 行为不变）；只新增 MCP 路径缺省为 `principle_deviation` 的断言 |
+| `runtime/pain-ingress-payload.ts`（`PainIngressReport.painType`） | 联合类型包含 `principle_deviation` 与 `unclassified` |
+| `runtime/pain-ingress-payload.ts`（`parsePainIngressReport` 白名单） | 枚举白名单同步，否则带新值的报告会被 `invalid_input` 拒绝 |
+| `runtime/pain-signal-bridge.ts`（`PainDetectedData.painType`） | 同上 |
+| `runtime/evolution-types.ts` | TypeScript 联合与 TypeBox schema 同步；**Observability 开启时会把 `painType` 写进 `evolution.jsonl`**，不同步会让下游 schema 拒绝新值 |
+| `pd-cli/src/commands/pain-record.ts` | **本轮不改**：CLI 手动报告保持 `user_frustration`；不新增 CLI 参数、不改 CLI 产品语义 |
+| `pain-signal-bridge.ts`（legacy 归一） | **本轮不改**既有 legacy 归一逻辑；只要求新 MCP 写入不产生 legacy-only 记录（§6.3.3） |
+| 现有断言 `user_frustration` 的测试 | **无需改动**（CLI 行为不变）；MCP / Observability 路径新增 `principle_deviation` 与 `unclassified` 的合法流转断言 |
 | Parser / Validator（`parsePainIngressV1Payload`） | **无需改**：v1 payload 不含 `painType`，重入校验不会因新值失败 |
 | 持久化消费者（`buildDiagnosticJson`、Admission、Read Model、Console 展示） | `diagnostic_json` 不含 `painType`，因此这些路径**不受影响**；只有 Observability 的 evolution 流需要同步 |
 
