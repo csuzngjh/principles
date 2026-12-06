@@ -14,8 +14,8 @@
  */
 import type { GovernanceHostKind } from '@principles/core/runtime';
 
-/** Exempt on every host: plan registration must never itself be gated. */
-export const BUILTIN_EXEMPT_PREFIXES: readonly string[] = Object.freeze(['.principles/plans/']);
+/** Exempt on every host: mode registration must never itself be gated. */
+export const BUILTIN_EXEMPT_PREFIXES: readonly string[] = Object.freeze(['.principles/modes/']);
 
 const HOST_EXEMPT_PREFIXES: Readonly<Record<GovernanceHostKind, readonly string[]>> = Object.freeze({
   // OpenClaw keeps its own agent memory and PD state inside the project root.

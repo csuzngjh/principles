@@ -2,7 +2,7 @@
 import { extractExecutionConditions, isValidScribeExecutionConditionsV1 } from './intent-contract.js';
 import { isDesignGateFact, type DesignGateFact } from './design-gate-facts.js';
 import { UNAVAILABLE_RULE_CONTEXT, validateRuleContextV2 } from './rule-context-v2.js';
-import { RECOVERY_CONTROL_SURFACES } from '../activation/recovery-control-surfaces.js';
+import { RECOVERY_CONTROL_SURFACES, syntheticTrustedPdProbeCommand } from '../activation/recovery-control-surfaces.js';
 import type { GoldenTraceCase } from '../golden-trace.js';
 import { buildGoldenTraceFromArtificer, validateGoldenTraceCase } from '../golden-trace.js';
 import type { AdversarialCase } from './evaluator-output.js';
@@ -148,11 +148,25 @@ export function deriveRuleCodeVerification(scribe: unknown, cases: readonly Gold
             .filter((surface): surface is typeof surface & { readonly cliCommand: string } => surface.channel === 'cli' && typeof surface.cliCommand === 'string')
             .flatMap((surface) => {
               const probeBase = `official-${surface.capabilityId}`;
-              const surfaceProbes = [
-                { id: probeBase, command: surface.cliCommand },
-                { id: `${probeBase}-workspace-short`, command: `${surface.cliCommand} -w /workspace/project` },
-                { id: `${probeBase}-workspace-long`, command: `${surface.cliCommand} --workspace "/workspace/project with spaces"` },
-              ];
+              // `pd mode ...` probes already carry their own `--workspace`, so the
+              // workspace variants replace it (a second workspace option is not
+              // a legal invocation) and one more variant pins `--json`. Bare `pd`
+              // is deliberately untrusted; replay rewrites argv0 to the synthetic
+              // absolute shim representing the installer-resolved binary.
+              const isModeSurface = surface.capabilityId === 'mode_declare' || surface.capabilityId === 'mode_waive';
+              const trustedCommand = syntheticTrustedPdProbeCommand(surface.cliCommand);
+              const surfaceProbes = isModeSurface
+                ? [
+                  { id: probeBase, command: trustedCommand },
+                  { id: `${probeBase}-workspace-short`, command: trustedCommand.replace('--workspace w', '-w /workspace/project') },
+                  { id: `${probeBase}-workspace-long`, command: trustedCommand.replace('--workspace w', '--workspace "/workspace/project with spaces"') },
+                  { id: `${probeBase}-json`, command: `${trustedCommand} --json` },
+                ]
+                : [
+                  { id: probeBase, command: surface.cliCommand },
+                  { id: `${probeBase}-workspace-short`, command: `${surface.cliCommand} -w /workspace/project` },
+                  { id: `${probeBase}-workspace-long`, command: `${surface.cliCommand} --workspace "/workspace/project with spaces"` },
+                ];
               // The registry probe hardcodes one activation id; a rule that
               // matches that literal instead of the registered grammar would
               // slip through. One different legal id pins the grammar.

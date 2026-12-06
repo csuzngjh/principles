@@ -5,6 +5,7 @@ import { evaluateRefinerRuleHostGate } from '../../internalization/refiner-ruleh
 import type { ToolSemanticRegistry } from '../../internalization/tool-semantic-registry.js';
 import { validateRuleReliability } from '../../internalization/rule-reliability-validation.js';
 import { scanEvidenceSemanticsCompatibility, evidenceSemanticsNextAction, type EvidenceSemanticsFinding } from '../../internalization/evidence-semantics-scanner.js';
+import { RECOVERY_CONTROL_SURFACES } from '../recovery-control-surfaces.js';
 import type { GoldenTrace } from '../../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace } from '../../golden-trace.js';
 
@@ -409,7 +410,7 @@ export class RuleHostWriter implements ChannelWriter {
     const affectedTools = Array.isArray(parsed.affectedTools)
       ? parsed.affectedTools.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       : [];
-    const protectedCapabilities = new Set(['pd_status', 'rulecode_deactivate', 'rulecode_global_pause', 'owner_review_access']);
+    const protectedCapabilities = new Set<string>(RECOVERY_CONTROL_SURFACES.map(surface => surface.capabilityId));
     if (affectedTools.length === 0) return { ok: false, reason: 'rulecode_scope_empty', riskLevel: 'high' };
     if (affectedTools.some(value => value === '*' || value.toLowerCase() === 'all')) return { ok: false, reason: 'rulecode_scope_wildcard_forbidden', riskLevel: 'high' };
     if (affectedTools.some(value => protectedCapabilities.has(value))) return { ok: false, reason: 'rulecode_scope_protected_capability', riskLevel: 'high' };

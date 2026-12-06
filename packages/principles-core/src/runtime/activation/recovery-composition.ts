@@ -1,4 +1,5 @@
 import { compileHardenedRuleEvaluator } from './production-gate-deps.js';
+import { SYNTHETIC_TRUSTED_PD_BINARY } from './recovery-control-surfaces.js';
 import { createSyntheticRuleHostInput } from '../golden-trace.js';
 import { mergeDecisions } from '../internalization/rule-host-evaluator.js';
 import { validateRuleHostResult } from '../internalization/rule-host-validator.js';
@@ -146,7 +147,7 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
     const baseInput = createSyntheticRuleHostInput(
       { toolName: probe.toolName, params: { ...probe.params } },
       {},
-      { projectDir: input.projectDir, ...(input.toolSemantics !== undefined ? { toolSemantics: input.toolSemantics } : {}) },
+      { projectDir: input.projectDir, ...(input.toolSemantics !== undefined ? { toolSemantics: input.toolSemantics } : {}), trustedPdBinaries: [SYNTHETIC_TRUSTED_PD_BINARY] },
     );
     // A missing context alone exercises only neutral passthrough in V2 rules.
     // Recovery must remain usable under actionable facts and observed history too.

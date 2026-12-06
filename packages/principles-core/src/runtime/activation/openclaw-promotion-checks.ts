@@ -175,8 +175,9 @@ function validateHostContract(value: unknown, expectedVersion: string): HostLive
     protectedCapabilityList.push({ capabilityId: capability.capabilityId, hostToolAliases: capability.hostToolAliases });
     protectedIds.add(capability.capabilityId);
   }
-  const requiredCapabilities = ['pd_status', 'rulecode_deactivate', 'rulecode_global_pause', 'owner_review_access'] as const;
-  if (!requiredCapabilities.every(capability => protectedIds.has(capability))) return null;
+  // The registry is the single inventory of recovery controls: a contract that
+  // omits any registered capability (e.g. mode_declare / mode_waive) is rejected.
+  if (!RECOVERY_CONTROL_SURFACES.every(surface => protectedIds.has(surface.capabilityId))) return null;
   const neutralProbeList: HostLivenessContract['neutralProbes'][number][] = [];
   for (const probe of neutralProbes) {
     if (!isRecord(probe) || !isNonEmptyString(probe.probeId)
@@ -230,9 +231,7 @@ export async function collectOpenClawPromotionChecks(
     : [];
   const bounded = affectedTools.length > 0
     && affectedTools.every(value => value !== '*' && value.toLowerCase() !== 'all');
-  const protectedCapabilityIds = new Set([
-    'pd_status', 'rulecode_deactivate', 'rulecode_global_pause', 'owner_review_access',
-  ]);
+  const protectedCapabilityIds = new Set<string>(RECOVERY_CONTROL_SURFACES.map(surface => surface.capabilityId));
   const scopeAvoidsProtectedCapabilities = bounded
     && affectedTools.every(value => !protectedCapabilityIds.has(value));
   const contract = validateHostContract(

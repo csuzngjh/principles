@@ -27,6 +27,10 @@
       "types": "./dist/rule-policy-host-defaults.d.ts",
       "default": "./dist/rule-policy-host-defaults.js"
     },
+    "./rule-policy-paths-fs": {
+      "types": "./dist/rule-policy-paths-fs.d.ts",
+      "default": "./dist/rule-policy-paths-fs.js"
+    },
     "./session-write-targets": {
       "types": "./dist/session-write-targets.d.ts",
       "default": "./dist/session-write-targets.js"

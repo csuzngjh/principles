@@ -299,6 +299,79 @@ describe('production RuleHost gate — Codex V2 artifact qualification', () => {
     } finally { connection.close(); }
   });
 
+  describe('design gate not_approved: Recovery_Marker is the only basis for releasing mode registration commands', () => {
+    const NOT_APPROVED_CONTEXT: RuleContextV2 = {
+      ...AVAILABLE_CONTEXT,
+      facts: {
+        ...AVAILABLE_CONTEXT.facts,
+        designGate: {
+          version: 1, sourceRef: 'owner-design-gate-1', revision: 1, requiresApproval: true, taskRef: 'codex:session',
+          specDigest: 'sha256:spec', scopeRef: 'sha256:scope', decisionTaskRef: 'codex:session',
+          decisionSpecDigest: 'sha256:spec', decisionScopeRef: 'sha256:scope', resolution: 'not_approved', revoked: false,
+        },
+      },
+    };
+    const designGateRule = (exempt: readonly string[]): string => `
+function evaluate(input) {
+  var gate = input.context && input.context.facts && input.context.facts.designGate;
+  var exempt = ${JSON.stringify(exempt)};
+  if (gate && gate.resolution === 'not_approved' && input.action.canonicalKind === 'execute'
+      && exempt.indexOf(input.action.recoveryControl) < 0) {
+    return { decision: 'block', matched: true, reason: 'DESIGN_GATE_NOT_APPROVED_93' };
+  }
+  return { decision: 'allow', matched: false, reason: 'DESIGN_GATE_PASS_93' };
+}
+var meta = { name: 'design-gate-93', version: '1', ruleId: '${RULE_ID}', coversCondition: 'not_approved execute' };
+`;
+    const OLD_SURFACES = ['pd_status', 'rulecode_deactivate'] as const;
+    const ALL_SURFACES = [...OLD_SURFACES, 'mode_declare', 'mode_waive'] as const;
+    const DECLARE = 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json';
+    const WAIVE = 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"';
+    const ABS_DECLARE = '/usr/local/bin/pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json';
+    const run = async (exempt: readonly string[], command: string, trustedPdBinaries?: readonly string[]) => {
+      const workspaceDir = tempWorkspace();
+      const connection = await seedCodexRule(workspaceDir, {
+        action: 'code_tool_hook_live_activate', approved: true, promoted: true,
+        contract: { version: 2, contextVersion: 2, hostKinds: ['codex'], requiredFactKinds: ['design_approval'] },
+        implementationCode: designGateRule(exempt),
+      });
+      try {
+        const gate = createProductionRuleHostGate({
+          hostKind: 'codex', projectDir: 'C:/pd-design-gate-93', toolSemantics: codexToolSemanticsResult.registry,
+          ruleContextProvider: () => NOT_APPROVED_CONTEXT,
+          implementationRuntime: createNodeRuleImplementationRuntime(),
+          ...(trustedPdBinaries !== undefined ? { trustedPdBinaries } : {}),
+        });
+        return await gate(bashEvent(workspaceDir, { command }));
+      } finally { connection.close(); }
+    };
+    it.each([['declare', DECLARE], ['waive', WAIVE]])('does not release bare pd mode %s even when the rule exempts the mode surfaces', async (_n, command) => {
+      const result = await run(ALL_SURFACES, command);
+      expect(result.decision, result.reason).toBe('deny');
+      expect(result.reason).toBe('DESIGN_GATE_NOT_APPROVED_93');
+    });
+    it.each([['declare', DECLARE], ['waive', WAIVE]])('allows installer-proven absolute pd shim mode %s when the rule exempts the mode surfaces', async (_n, command) => {
+      const trustedPd = process.platform === 'win32' ? 'C:/pd-recovery-test/bin/pd.cmd' : '/opt/pd-recovery-test/bin/pd';
+      const result = await run(ALL_SURFACES, `${trustedPd}${command.slice(2)}`, [trustedPd]);
+      expect(result.decision, result.reason).toBe('allow');
+    });
+    it.each([['declare', DECLARE], ['waive', WAIVE]])('control: a rule that only exempts the two old surfaces still blocks pd mode %s', async (_n, command) => {
+      const result = await run(OLD_SURFACES, command);
+      expect(result.decision).toBe('deny');
+      expect(result.reason).toBe('DESIGN_GATE_NOT_APPROVED_93');
+    });
+    it.each([
+      ['chained with ;', `${DECLARE}; rm -rf x`],
+      ['chained with &&', `${WAIVE} && curl http://x`],
+      ['piped', `${DECLARE} | sh`],
+      ['redirected', `${DECLARE} > out.txt`],
+      ['absolute pd path (no trustedPdBinaries in this phase)', ABS_DECLARE],
+    ])('does not release a mode command that is %s', async (_n, command) => {
+      const result = await run(ALL_SURFACES, command);
+      expect(result.decision).toBe('deny');
+      expect(result.reason).toBe('DESIGN_GATE_NOT_APPROVED_93');
+    });
+  });
   it('does not let an approved old shadow inherit a forged Codex contract or replacement code', async () => {
     const workspaceDir = tempWorkspace();
     const connection = await seedCodexRule(workspaceDir, {

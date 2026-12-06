@@ -16,6 +16,7 @@ import * as path from 'path';
 import * as os from 'os';
 import Database from 'better-sqlite3';
 import { SqliteConnection } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { probeCliRecoveryReachability, DEACTIVATE_DRY_RUN_PROBE_ACTIVATION_ID } from '../../src/commands/recovery-reachability-probe.js';
 
 let tempDir: string;
@@ -49,6 +50,26 @@ function auditLogCount(): number {
   }, 0);
 }
 
+/** A governance workspace whose trajectory.db exists (every host creates it with its first tool call). */
+function seedTrajectory(): void {
+  fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(tempDir)), { recursive: true });
+  const db = new Database(resolveTrajectoryDbPath(tempDir));
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, host_kind TEXT)');
+  } finally {
+    db.close();
+  }
+}
+function modeRowCount(): number {
+  const db = new Database(path.join(tempDir, '.pd', 'state.db'), { readonly: true });
+  try {
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'mode_declarations'").get();
+    return table === undefined ? 0 : (db.prepare('SELECT COUNT(*) AS n FROM mode_declarations').get() as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
 describe('probeCliRecoveryReachability — real subprocess, per-capability evidence (SPEC R4/P1)', () => {
   beforeAll(() => {
     // The probes spawn the BUILT entry; fail loud here if the build is absent
@@ -89,5 +110,24 @@ describe('probeCliRecoveryReachability — real subprocess, per-capability evide
     expect(status?.ok).toBe(false);
     expect(status?.workspaceMatched).toBe(false);
     expect(status?.detail).toContain('act-probe-target');
+  });
+  it('the mode_declare / mode_waive probes run the REAL pd mode commands: refused after the trajectory lookup, nothing recorded', { timeout: 120_000 }, async () => {
+    seedActivation('act-probe-mode');
+    seedTrajectory();
+    const before = modeRowCount();
+    const capabilities = await probeCliRecoveryReachability(tempDir, 'act-probe-mode', { timeoutMs: 60_000 });
+    const byId = new Map(capabilities.map(capability => [capability.capabilityId, capability]));
+    expect(byId.get('mode_declare')).toMatchObject({ ok: true, workspaceMatched: true, channel: 'cli' });
+    expect(byId.get('mode_waive')).toMatchObject({ ok: true, workspaceMatched: true, channel: 'cli' });
+    expect(modeRowCount()).toBe(before);
+  });
+  it('a governance workspace without a trajectory is NOT evidence for the mode surfaces (no fabricated ok)', { timeout: 120_000 }, async () => {
+    seedActivation('act-probe-notraj');
+    const capabilities = await probeCliRecoveryReachability(tempDir, 'act-probe-notraj', { timeoutMs: 60_000 });
+    for (const id of ['mode_declare', 'mode_waive']) {
+      const evidence = capabilities.find(capability => capability.capabilityId === id);
+      expect(evidence).toMatchObject({ ok: false, workspaceMatched: false });
+      expect(evidence?.detail).toContain('trajectory');
+    }
   });
 });

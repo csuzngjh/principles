@@ -76,6 +76,7 @@ import { handleConfigDoctor } from './commands/config-doctor.js';
 import { registerMvpCommands } from './commands/mvp-smoke.js';
 import { registerRulecodeCommand } from './commands/rulecode.js';
 import { registerIntentCommand } from './commands/intent.js';
+import { registerModeCommand } from './commands/mode.js';
 import { registerErrorsListCommand } from './commands/errors-list.js';
 import { registerPrinciplesCommand } from './commands/principles-stats.js';
 import { registerTelemetryCommand } from './commands/telemetry.js';
@@ -429,6 +430,7 @@ runtimeCmd
   .option('-w, --workspace <path>', 'Workspace directory')
   .option('--dry-run', 'Show what would be initialized without writing (default)')
   .option('--confirm', 'Actually initialize the databases (required to write)')
+  .option('--rebuild-preserve-data', 'Archive a legacy schema-004 state.db without mode_declarations, rebuild it, and import its rows')
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     const { handleRuntimeInit } = await import('./commands/runtime-init.js');
@@ -436,6 +438,7 @@ runtimeCmd
       workspace: opts.workspace,
       dryRun: opts.dryRun === true,
       confirm: opts.confirm === true,
+      rebuildPreserveData: opts.rebuildPreserveData === true,
       json: opts.json === true,
     });
   });
@@ -1368,6 +1371,11 @@ registerRulecodeCommand(program);
 // Owner-authored INTENT.md management: init (create), show (read-only summary).
 
 registerIntentCommand(program);
+
+// ─── Mode declarations (SPEC-PD-RULE-POLICY-001 phase 2) ────────────────────
+// Host-agent commands: declare / waive record into the Mode_Store; show is read-only.
+
+registerModeCommand(program);
 
 // ─── Errors List (Task 14: Feedback Pipeline Observability) ────────────────
 // Operator diagnostic: aggregates SQLite failed/needs_human_review tasks +

@@ -1000,6 +1000,102 @@
       ],
       "whyNotInternal": "session-write-targets must skip exempt targets with the same whole-segment prefix rule the compiled rule applies, otherwise the lower bound would count paths the rule exempts (SPEC-PD-RULE-POLICY-001 Requirement 7.11). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix and IS_WITHIN_PREFIX_SOURCE stay core-internal because they have no production consumer yet."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "./runtime/internalization/rule-policy-modes",
+      "kind": "subpath",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面：pd-cli 是独立包，必须用 core 的校验器与 Mode_Store 才能保证命令写入的登记与宿主后续读取的登记按同一规则校验、同一格式存储。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Adding these symbols to the wide ./runtime barrel was rejected (it already carries thousands of symbols); reimplementing validation or storage in pd-cli was rejected as a second source of truth for declarations. Types are not exported; the command derives them from the function signatures."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "validateModeDeclarationV1",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "pd mode declare must report schema errors with field paths and required follow-up answers before it looks up the session and before it writes (design.md §3 order), so it validates itself instead of relying on the store's internal re-validation. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Relying only on the store's validation was rejected: it would make a missing session indistinguishable from a bad declaration and change the specified error priority."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "validateWaiverV1",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "pd mode waive checks the rule policy and quota first and the reason length last (design.md §3 order), so it needs the waiver validator as a separate step before the store write. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Letting the store validate alone was rejected: its error would arrive after the write path starts and could not be ordered after the rule and quota checks."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "isDeclarationFilePath",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "pd mode declare must apply the same Modes_Dir membership rule the recovery-control registry and the gate exemption use, on the realpath of the file; a CLI-local copy would let the three disagree about which files are declarations. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A pd-cli startsWith check was rejected: it lacks the whole-segment and win32 case-folding semantics of toPolicyPathKey."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "MODE_DECLARATION_MAX_BYTES",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "pd mode declare must refuse an oversized declaration file with declaration_too_large BEFORE reading it into memory, so it needs the same 32KB limit the validator enforces on the parsed value; a pd-cli literal would be a second copy of one limit. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Hard-coding 32 * 1024 in pd-cli was rejected: the file-size gate and the validator would drift if the limit ever changed."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "SqliteModeDeclarationStore",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "The Mode_Store is the single writer of declarations and waivers (append-only, revision allocation, sanitization, digest); pd mode declare, waive and show must go through it rather than touch the table. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Writing mode_declarations rows from pd-cli SQL was rejected as a second writer of the same table."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "ModeDeclarationStoreError",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "The command turns the store's typed failures (code, nextAction, field issues) into refused results with a structured reason; that needs an instanceof check on the error class. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Matching on error.name or message text was rejected: brittle, and it loses the typed code and nextAction."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "checkHostSessionId",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "The command must refuse empty, padded and placeholder session ids (`unknown`, `openclaw:session-unavailable`) with the exact rule the store enforces, before it opens any database (Requirement 5.5). SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A pd-cli copy of the placeholder list was rejected: it would drift from the store's rule."
     }
   ],
   "removals": [

@@ -7,6 +7,7 @@ import type { RuleHostHelpers } from './rule-host-helpers.js';
 import type { RuleHostResult, RuleHostDecision } from './rule-host-contracts.js';
 import type { ToolSemanticRegistry } from './tool-semantic-registry.js';
 import { validateCorrectionProposal } from './correction-proposal.js';
+import { SYNTHETIC_TRUSTED_PD_BINARY } from '../activation/recovery-control-surfaces.js';
 
 export type RefinerSandboxErrorType =
   | 'forbidden_pattern'
@@ -66,6 +67,8 @@ export interface RefinerSandboxOptions {
    * as-is, relative paths and synthetic <tool:X> paths are root-invariant).
    */
   projectDir?: string;
+  /** Installer/host-proven absolute pd shims represented by this replay. */
+  trustedPdBinaries?: readonly string[];
 }
 
 export interface RefinerSandboxDependencies {
@@ -156,6 +159,7 @@ interface ReplayInputContext {
   timeoutMs: number;
   projectDir?: string;
   toolSemantics?: ToolSemanticRegistry;
+  trustedPdBinaries?: readonly string[];
 }
 
 function evaluateCaseWithTimeout(
@@ -163,7 +167,7 @@ function evaluateCaseWithTimeout(
   traceCase: GoldenTraceCase,
   replayContext: ReplayInputContext,
 ): { result: RuleHostResult | null; error: unknown; timedOut: boolean; threw: boolean } {
-  const { projectDir, toolSemantics, timeoutMs } = replayContext;
+  const { projectDir, toolSemantics, trustedPdBinaries, timeoutMs } = replayContext;
   const input = createSyntheticRuleHostInput(
     { toolName: traceCase.toolName, params: traceCase.params },
     {
@@ -177,6 +181,7 @@ function evaluateCaseWithTimeout(
       // input only; this does not claim filesystem or symlink resolution.
       projectDir: projectDir ?? '.',
       ...(toolSemantics !== undefined ? { toolSemantics } : {}),
+      trustedPdBinaries: trustedPdBinaries ?? [SYNTHETIC_TRUSTED_PD_BINARY],
     },
   );
   // PRI-1208 Stage 2: `isRiskPath` is derived by the shared input builder
@@ -336,6 +341,7 @@ export function evaluateInRefinerSandbox(
       timeoutMs,
       ...(deps.projectDir !== undefined ? { projectDir: deps.projectDir } : {}),
       ...(deps.toolSemantics !== undefined ? { toolSemantics: deps.toolSemantics } : {}),
+      ...(deps.trustedPdBinaries !== undefined ? { trustedPdBinaries: deps.trustedPdBinaries } : {}),
     });
 
     if (timedOut) {

@@ -124,6 +124,8 @@ const BASE_CONTRACT: HostLivenessContract = {
   protectedCapabilities: [
     { capabilityId: 'pd_status', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_deactivate', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_declare', hostToolAliases: ['Bash'] },
+    { capabilityId: 'mode_waive', hostToolAliases: ['Bash'] },
     { capabilityId: 'rulecode_global_pause', hostToolAliases: ['rulecode_global_pause'] },
     { capabilityId: 'owner_review_access', hostToolAliases: ['owner_review_access'] },
   ],
@@ -132,6 +134,8 @@ const BASE_CONTRACT: HostLivenessContract = {
   neutralProbes: [
     { probeId: 'status', capabilityId: 'pd_status', toolName: 'Bash', params: { command: 'pd activation list --json' }, expectedDecision: 'allow' },
     { probeId: 'deactivate', capabilityId: 'rulecode_deactivate', toolName: 'Bash', params: { command: 'pd activation deactivate --activation-id recovery-probe' }, expectedDecision: 'allow' },
+    { probeId: 'mode-declare', capabilityId: 'mode_declare', toolName: 'Bash', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'mode-waive', capabilityId: 'mode_waive', toolName: 'Bash', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
   ],
 };
 
@@ -141,6 +145,8 @@ const FABRICATED_COMMANDS_CONTRACT: HostLivenessContract = {
   neutralProbes: [
     { probeId: 'status', capabilityId: 'pd_status', toolName: 'Bash', params: { command: 'pd status' }, expectedDecision: 'allow' },
     { probeId: 'deactivate', capabilityId: 'rulecode_deactivate', toolName: 'Bash', params: { command: 'pd activation deactivate --activation-id test' }, expectedDecision: 'allow' },
+    { probeId: 'mode-declare', capabilityId: 'mode_declare', toolName: 'Bash', params: { command: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json' }, expectedDecision: 'allow' },
+    { probeId: 'mode-waive', capabilityId: 'mode_waive', toolName: 'Bash', params: { command: 'pd mode waive --workspace w --project p --session s --rule r --reason "probe reason long enough to pass"' }, expectedDecision: 'allow' },
   ],
 };
 
@@ -231,6 +237,8 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
   const allOkCapabilities = [
     pdStatusCapability,
     { capabilityId: 'rulecode_deactivate', channel: 'cli' as const, ok: true, workspaceMatched: true },
+    { capabilityId: 'mode_declare', channel: 'cli' as const, ok: true, workspaceMatched: true },
+    { capabilityId: 'mode_waive', channel: 'cli' as const, ok: true, workspaceMatched: true },
     { capabilityId: 'rulecode_global_pause', channel: 'console' as const, ok: true, workspaceMatched: true },
     { capabilityId: 'owner_review_access', channel: 'console' as const, ok: true, workspaceMatched: true },
   ];
@@ -305,6 +313,8 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
         capabilities: [
           { capabilityId: 'pd_status', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: false, workspaceMatched: false, detail: 'pd activation deactivate --dry-run: exited with code 1' },
+          { capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true },
+          { capabilityId: 'mode_waive', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_global_pause', channel: 'console', ok: true, workspaceMatched: true },
           { capabilityId: 'owner_review_access', channel: 'console', ok: true, workspaceMatched: true },
         ],
@@ -332,6 +342,8 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
         capabilities: [
           { capabilityId: 'pd_status', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: true, workspaceMatched: true },
+          { capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true },
+          { capabilityId: 'mode_waive', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_global_pause', channel: 'console', ok: false, workspaceMatched: true, detail: 'pause substrate probe failed: db locked' },
           { capabilityId: 'owner_review_access', channel: 'console', ok: true, workspaceMatched: true },
         ],
@@ -359,6 +371,8 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
         capabilities: [
           { capabilityId: 'pd_status', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_deactivate', channel: 'cli', ok: true, workspaceMatched: true },
+          { capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true },
+          { capabilityId: 'mode_waive', channel: 'cli', ok: true, workspaceMatched: true },
           { capabilityId: 'rulecode_global_pause', channel: 'console', ok: true, workspaceMatched: true },
           { capabilityId: 'owner_review_access', channel: 'console', ok: false, workspaceMatched: false, detail: 'not served through an authenticated Console route' },
         ],

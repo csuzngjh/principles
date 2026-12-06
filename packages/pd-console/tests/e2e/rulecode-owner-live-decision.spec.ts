@@ -54,7 +54,10 @@ test.describe('RuleCode Owner live-decision safety journey', () => {
     await expect(liveCard).toBeVisible();
 
     const shadowReview = page.getByTestId('owner-review-act-rule-shadow-e2e');
-    await expect(shadowReview).toBeVisible();
+    // The route intentionally runs real bounded CLI recovery probes inside the
+    // console's 10s request budget; give the first render the budget plus
+    // serialization headroom instead of the generic 5s locator default.
+    await expect(shadowReview).toBeVisible({ timeout: 12_000 });
     await expect(shadowReview).toContainText('20');
     // PRI-1417 i18n: promotion safety check names/status render localized
     // (en: "Host Liveness Composition: Passed", zh: "宿主存活性与探针组合: 已通过").

@@ -137,6 +137,7 @@ export interface SyntheticRuleHostInputOverrides {
 interface CreateSyntheticRuleHostInputOptions {
   projectDir?: string;
   toolSemantics?: ToolSemanticRegistry;
+  trustedPdBinaries?: readonly string[];
 }
 
 export interface GoldenTraceFixtureInput {
@@ -404,7 +405,7 @@ export function createSyntheticRuleHostInput(
   const builtAction =
     options.projectDir && overrides.normalizedPath === undefined
       ? buildRuleHostAction(snapshot.toolName, snapshot.params, options.projectDir,
-        canonicalKind !== undefined ? { canonicalKind } : {})
+        { ...(canonicalKind !== undefined ? { canonicalKind } : {}), ...(options.trustedPdBinaries !== undefined ? { trustedPdBinaries: options.trustedPdBinaries } : {}) })
       : {
           toolName: snapshot.toolName,
           normalizedPath: overrides.normalizedPath ?? null,

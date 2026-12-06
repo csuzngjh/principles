@@ -24,7 +24,7 @@ if (!built.ok) throw new Error('test registry invalid');
 const toolSemantics = built.registry;
 
 const NUM_RUNS = 200;
-const EXEMPT_PREFIXES = ['.principles/plans/', 'memory/'];
+const EXEMPT_PREFIXES = ['.principles/modes/', 'memory/'];
 
 type Platform = 'linux' | 'win32';
 const ROOTS: Record<Platform, string> = { linux: '/proj', win32: 'C:\\Proj' };
@@ -38,7 +38,7 @@ interface RowSpec { tool: 'Write' | 'apply_patch' | 'Bash' | 'Read'; outcome: st
 interface Scenario { platform: Platform; rows: RowSpec[]; current: Target[] }
 
 const NON_EXEMPT_DIRS = ['src', 'lib', 'docs', 'a/b', 'memoryx', '.principles/other', 'src/memory'];
-const EXEMPT_DIRS = ['memory', '.principles/plans', 'memory/sub', '.principles/plans/x'];
+const EXEMPT_DIRS = ['memory', '.principles/modes', 'memory/sub', '.principles/modes/x'];
 const FILES = ['a.ts', 'b.ts', 'c.md', 'd.json'];
 const OUTCOMES = ['success', 'failure', 'unknown', 'blocked'] as const;
 
@@ -110,7 +110,7 @@ function refKey(t: OkTarget, platform: Platform): string {
   return platform === 'win32' ? rel.toLowerCase() : (t.upper ? rel.toUpperCase() : rel);
 }
 function refExempt(key: string): boolean {
-  return key === 'memory' || key.startsWith('memory/') || key === '.principles/plans' || key.startsWith('.principles/plans/');
+  return key === 'memory' || key.startsWith('memory/') || key === '.principles/modes' || key.startsWith('.principles/modes/');
 }
 function refSet(s: Scenario): Set<string> {
   const keys = new Set<string>();

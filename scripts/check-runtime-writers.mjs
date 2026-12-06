@@ -42,6 +42,10 @@ export const WRITE_PRIMITIVE =
  */
 export const ALLOWED_RUNTIME_WRITERS = [
   {
+    file: 'packages/host-runtime/src/cli-recovery-probe.ts',
+    reason: 'Recovery probe for `pd mode declare`: its only mutations are mkdtempSync/mkdirSync/writeFileSync/rmSync inside its own throw-away directory under os.tmpdir(), removed in the same call; the canonical runtime tree appears solely in a comment and a read-only existsSync lookup of pd-cli/dist/index.js.',
+  },
+  {
     file: 'packages/openclaw-plugin/src/core/mcp-binding.ts',
     reason: 'Writes ONLY the PD-owned mcp-binding.json beside the plugin payload root (extensionRoot); the canonical runtime tree appears solely in a read-only existsSync/readFileSync probe of ~/.pd/runtime/pd-mcp-server/dist/index.js, and layout ownership stays with @principles/install-layout (Gate 4, SPEC §3.5).',
   },
