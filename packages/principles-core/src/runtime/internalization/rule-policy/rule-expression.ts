@@ -412,9 +412,14 @@ function checkEnumPair(ctx: CheckCtx, left: Checked, right: Checked): boolean {
 
 function cmpTypeProblem(pair: CmpPair): string | null {
   const { left, right, op } = pair;
-  const lowerBoundFact = [left.factId, right.factId].find((id) => id !== undefined && getFactDefinition(id).numericBound === 'lower');
-  if (lowerBoundFact !== undefined && op !== '>' && op !== '>=') {
-    return `fact "${lowerBoundFact}" is a lower bound, not an exact number; only > and >= comparisons are allowed`;
+  const leftLower = left.factId !== undefined && getFactDefinition(left.factId).numericBound === 'lower';
+  const rightLower = right.factId !== undefined && getFactDefinition(right.factId).numericBound === 'lower';
+  if (leftLower && rightLower) return 'two lower-bound facts cannot prove an exact numeric ordering';
+  if (leftLower && op !== '>' && op !== '>=') {
+    return `fact "${left.factId ?? ''}" is a lower bound, not an exact number; on the left only > and >= comparisons are allowed`;
+  }
+  if (rightLower && op !== '<' && op !== '<=') {
+    return `fact "${right.factId ?? ''}" is a lower bound, not an exact number; on the right only < and <= comparisons are allowed`;
   }
   if (left.type !== right.type) {
     const timeVsConst =

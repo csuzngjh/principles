@@ -72,8 +72,12 @@ describe('checkExpression: accepted shapes', () => {
     expect(checked.expr).toEqual(input);
   });
 
-  it.each(['>', '>='] as const)('accepts %s for the lower-bound session.writeTargets fact', (op) => {
+  it.each(['>', '>='] as const)('accepts %s for a left-side lower-bound session.writeTargets fact', (op) => {
     expect(accept({ cmp: op, left: { fact: 'session.writeTargets' }, right: { const: 2 } }).expr).toEqual({ cmp: op, left: { fact: 'session.writeTargets' }, right: { const: 2 } });
+  });
+
+  it.each(['<', '<='] as const)('accepts %s for a right-side lower-bound session.writeTargets fact', (op) => {
+    expect(accept({ cmp: op, left: { const: 2 }, right: { fact: 'session.writeTargets' } }).expr).toEqual({ cmp: op, left: { const: 2 }, right: { fact: 'session.writeTargets' } });
   });
 
   it('returns a copy, not the caller object', () => {
@@ -110,7 +114,9 @@ describe('checkExpression: rejections with paths', () => {
     ['cmp bad operator', { cmp: '=~', left: { const: 1 }, right: { const: 1 } }, '$.cmp'],
     ['lower-bound equality rejected', { cmp: '==', left: { fact: 'session.writeTargets' }, right: { const: 2 } }, '$.cmp'],
     ['lower-bound less-than rejected', { cmp: '<', left: { fact: 'session.writeTargets' }, right: { const: 3 } }, '$.cmp'],
-    ['lower-bound rejected on the right side', { cmp: '<=', left: { const: 3 }, right: { fact: 'session.writeTargets' } }, '$.cmp'],
+    ['lower-bound greater-than rejected on the right side', { cmp: '>', left: { const: 3 }, right: { fact: 'session.writeTargets' } }, '$.cmp'],
+    ['lower-bound greater-or-equal rejected on the right side', { cmp: '>=', left: { const: 3 }, right: { fact: 'session.writeTargets' } }, '$.cmp'],
+    ['two lower-bound facts rejected', { cmp: '>', left: { fact: 'session.writeTargets' }, right: { fact: 'session.writeTargets' } }, '$.cmp'],
     ['cmp missing right', { cmp: '==', left: { const: 1 } }, '$.cmp.right'],
     ['cmp enum outside', { cmp: '==', left: { fact: 'action.bashRisk' }, right: { const: 'scary' } }, '$.cmp.right.const'],
     ['time vs constant', { cmp: '>', left: { fact: 'session.lastWriteAt' }, right: { const: 5 } }, '$.cmp'],

@@ -196,11 +196,14 @@ function isWriteTargetsFact(expr: Expr): boolean {
 
 const cmpNumberArb: fc.Arbitrary<Expr> = fc
   .tuple(fc.constantFrom(...OPS), numberOperandArb, numberOperandArb)
-  .map(([cmp, left, right]) => ({
-    cmp: (isWriteTargetsFact(left) || isWriteTargetsFact(right)) && cmp !== '>' && cmp !== '>=' ? '>' : cmp,
-    left,
-    right,
-  }));
+  .map(([cmp, left, right]) => {
+    const leftLower = isWriteTargetsFact(left);
+    const rightLower = isWriteTargetsFact(right);
+    if (leftLower && rightLower) return { cmp: '>', left, right: constant(1) };
+    if (leftLower && cmp !== '>' && cmp !== '>=') return { cmp: '>', left, right };
+    if (rightLower && cmp !== '<' && cmp !== '<=') return { cmp: '<', left, right };
+    return { cmp, left, right };
+  });
 
 function textConstArb(id: FactId): fc.Arbitrary<Expr> {
   return fc.constantFrom(...(FACT_TABLE[id].values ?? TOOLS)).map(constant);
