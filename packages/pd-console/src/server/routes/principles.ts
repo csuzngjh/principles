@@ -202,20 +202,11 @@ export async function handlePrinciplesRoute({
   res,
   workspaceDir,
   subPath,
-  featureFlags,
   now = () => new Date().toISOString(),
 }: PrinciplesRouteParams): Promise<void> {
-  // GET /api/principles/:id/governance. Gate before constructing any
-  // Console model or projection reader so flag-off is a true no-read path.
+  // GET /api/principles/:id/governance — unconditionally enabled.
   const governanceMatch = /^\/([^/]+)\/governance$/.exec(subPath);
   if (req.method === 'GET' && governanceMatch) {
-    const flag = featureFlags?.principle_governance_projection_v2;
-    if (flag?.enabled !== true) {
-      sendError(res, 403, 'feature_disabled',
-        'Principle governance projection is disabled.',
-        { reason: 'feature_disabled', nextAction: 'Enable features.principle_governance_projection_v2 in .pd/config.yaml.' });
-      return;
-    }
     const [, rawPrincipleId] = governanceMatch;
     let principleId: string;
     try {

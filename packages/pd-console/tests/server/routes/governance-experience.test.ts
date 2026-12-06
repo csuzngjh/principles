@@ -67,39 +67,11 @@ afterEach(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-describe('PRI-585 GET /api/governance/experience — flag contract (SPEC §14)', () => {
-  it('flag OFF → 403 feature_disabled BEFORE any table read (no DB access)', async () => {
-    const spy = vi.spyOn(GovernanceProjectionCollector, 'readTables');
+describe('PRI-585 GET /api/governance/experience — unconditional snapshot', () => {
+  it('returns 200 with a schema-valid snapshot', async () => {
     const res = createMockResponse();
     await handleGovernanceExperienceRoute(createMockRequest('GET'), res, {
       workspaceDir,
-      featureFlags: { governance_experience_v1: { enabled: false } },
-      ownerConfig: OWNER_CONFIG,
-    });
-    expect(res.statusCode).toBe(403);
-    const body = parseBody<{ success: boolean; error: string; nextAction?: string }>(res);
-    expect(body.success).toBe(false);
-    expect(body.error).toBe('feature_disabled');
-    expect(body.nextAction).toContain('governance_experience_v1');
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it('flag missing entirely → fail-closed 403 feature_disabled', async () => {
-    const res = createMockResponse();
-    await handleGovernanceExperienceRoute(createMockRequest('GET'), res, {
-      workspaceDir,
-      featureFlags: {},
-      ownerConfig: OWNER_CONFIG,
-    });
-    expect(res.statusCode).toBe(403);
-    expect(parseBody<{ error: string }>(res).error).toBe('feature_disabled');
-  });
-
-  it('flag ON → 200 with a schema-valid snapshot', async () => {
-    const res = createMockResponse();
-    await handleGovernanceExperienceRoute(createMockRequest('GET'), res, {
-      workspaceDir,
-      featureFlags: { governance_experience_v1: { enabled: true } },
       ownerConfig: OWNER_CONFIG,
     });
     expect(res.statusCode).toBe(200);
@@ -108,11 +80,10 @@ describe('PRI-585 GET /api/governance/experience — flag contract (SPEC §14)',
     expect(Value.Check(GovernanceExperienceSnapshotSchema, body.data)).toBe(true);
   });
 
-  it('flag ON with a workspace that has no state.db → degraded snapshot, not 500', async () => {
+  it('on a workspace that has no state.db → degraded snapshot, not 500', async () => {
     const res = createMockResponse();
     await handleGovernanceExperienceRoute(createMockRequest('GET'), res, {
       workspaceDir,
-      featureFlags: { governance_experience_v1: { enabled: true } },
       ownerConfig: OWNER_CONFIG,
     });
     // The ledger exists but state.db does not: sources degrade, still 200.
@@ -125,7 +96,6 @@ describe('PRI-585 GET /api/governance/experience — flag contract (SPEC §14)',
     const res = createMockResponse();
     await handleGovernanceExperienceRoute(createMockRequest('POST'), res, {
       workspaceDir,
-      featureFlags: { governance_experience_v1: { enabled: true } },
       ownerConfig: OWNER_CONFIG,
     });
     expect(res.statusCode).toBe(405);

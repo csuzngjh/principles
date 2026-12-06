@@ -3,8 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { computeEffectivePdConfig, createPITaskDiagnosticJson, SqliteConnection } from '@principles/core/runtime';
-import { computeFlagsFromLoadResult, loadPdConfig } from '../../../src/server/config/pd-config-store.js';
+import { createPITaskDiagnosticJson, SqliteConnection } from '@principles/core/runtime';
 import { handlePrinciplesRoute, disposePrinciplesModels } from '../../../src/server/routes/principles.js';
 
 const AS_OF = '2026-08-20T10:00:00.000Z';
@@ -20,19 +19,6 @@ function response(): ServerResponse & { body: string; statusCode: number } {
     writeHead: vi.fn(function (this: { statusCode: number }, code: number) { this.statusCode = code; return this; }),
     end: vi.fn(function (this: { body: string }, body?: string) { this.body = body ?? ''; return this; }),
   } as unknown as ServerResponse & { body: string; statusCode: number };
-}
-
-function enableFlag(enabled: boolean): Record<string, { enabled: boolean }> {
-  fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-  const defaults = computeEffectivePdConfig(null);
-  fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify({
-    ...defaults.config,
-    features: {
-      ...defaults.config.features,
-      principle_governance_projection_v2: { category: 'quiet', enabled, since: '2026-08-20' },
-    },
-  }));
-  return computeFlagsFromLoadResult(loadPdConfig(workspaceDir)).flags;
 }
 
 function seedProjection(): void {
@@ -57,19 +43,10 @@ beforeEach(() => { workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gove
 afterEach(() => { disposePrinciplesModels(); fs.rmSync(workspaceDir, { recursive: true, force: true }); });
 
 describe('PRI-552 GET /api/principles/:id/governance', () => {
-  it('short-circuits before projection reads when the production-loaded flag is off', async () => {
-    const res = response();
-    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', featureFlags: enableFlag(false), now: () => AS_OF });
-    expect(res.statusCode).toBe(403);
-    expect(JSON.parse(res.body)).toMatchObject({ success: false, error: 'feature_disabled', nextAction: expect.any(String) });
-    expect(fs.existsSync(path.join(workspaceDir, '.state', 'principle_training_state.json'))).toBe(false);
-    expect(fs.existsSync(path.join(workspaceDir, '.pd', 'state.db'))).toBe(false);
-  });
-
-  it('returns the strict derived view through real collector and production config loading', async () => {
+  it('returns the strict derived view through real collector unconditionally', async () => {
     seedProjection();
     const res = response();
-    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', featureFlags: enableFlag(true), now: () => AS_OF });
+    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', now: () => AS_OF });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ success: true, data: { schemaVersion: 'current', principleId: 'principle-1', automation: { state: 'queued' } } });
   });
@@ -77,7 +54,7 @@ describe('PRI-552 GET /api/principles/:id/governance', () => {
   it('returns a structured missing-principle response', async () => {
     seedProjection();
     const res = response();
-    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/missing/governance', featureFlags: enableFlag(true), now: () => AS_OF });
+    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/missing/governance', now: () => AS_OF });
     expect(res.statusCode).toBe(404);
     expect(JSON.parse(res.body)).toMatchObject({ success: false, error: 'principle_not_found', nextAction: 'check_principle_id' });
   });
@@ -86,7 +63,7 @@ describe('PRI-552 GET /api/principles/:id/governance', () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
     fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{broken');
     const res = response();
-    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', featureFlags: enableFlag(true), now: () => AS_OF });
+    await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', now: () => AS_OF });
     expect(res.statusCode).toBe(404);
     expect(JSON.parse(res.body)).toMatchObject({ success: false, error: 'principle_not_found', nextAction: 'check_principle_ledger' });
   });

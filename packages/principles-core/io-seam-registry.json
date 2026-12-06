@@ -116,8 +116,6 @@
       "pd-runtime-v2-diagnosis",
       "pd.mcp-binding.v1",
       "rulecode_context_v2",
-      "principle_governance_projection_v2",
-      "governance_experience_v1",
       "model_aware_v2",
       "/api/v1/"
     ],

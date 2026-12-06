@@ -1174,9 +1174,7 @@ async function fetchGovernanceQueue(): Promise<ApiResponse<GovernanceQueueData>>
   return request<GovernanceQueueData>('/api/governance/queue', undefined, validateGovernanceQueue);
 }
 
-// PRI-586: read-only governance experience snapshot. Only called when the
-// governance_experience_v1 flag is enabled — flag-off the endpoint 403s and
-// the Console keeps the legacy Focus experience (ERR-102: disabled ≠ unavailable).
+// PRI-586: read-only governance experience snapshot (unconditionally enabled).
 async function fetchGovernanceExperience(): Promise<ApiResponse<GovernanceExperienceSnapshot>> {
   return request<GovernanceExperienceSnapshot>('/api/governance/experience', undefined, validateGovernanceExperienceSnapshot);
 }

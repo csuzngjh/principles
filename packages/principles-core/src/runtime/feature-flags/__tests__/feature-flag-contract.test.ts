@@ -12,7 +12,6 @@ import {
 // rollback path remains an explicit config override in .pd/config.yaml.
 const PRI_571_DEFAULT_ON_FLAGS: readonly string[] = [
   'principle_receipt_ledger',
-  'principle_governance_projection_v2',
 ];
 
 describe('validateFeatureFlagRaw', () => {
@@ -240,9 +239,6 @@ describe('computeEffectiveFlags', () => {
       if (flag.id === 'failed_tasks_observability') continue;
       // Governance Recovery v1 (2026-08-24 owner decision): default-on
       if (flag.id === 'failed_task_recovery_console') continue;
-      // Governance Experience Snapshot v1.5.1 (2026-08-29 graduation): validated
-      // on live workspace (endpoint 200 + real snapshot), flipped default-on
-      if (flag.id === 'governance_experience_v1') continue;
       // SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4 / v0.5 changelog: L3
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
@@ -531,32 +527,6 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     expect(flag.description).toContain('recovery');
   });
 
-  it('PRI-584~587: governance_experience_v1 is registered as quiet, default-on (graduated)', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'governance_experience_v1');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('governance_experience_v1 flag not found');
-    expect(flag.category).toBe('quiet');
-    // Default on per graduation (2026-08-29, live-workspace validated); disable
-    // via .pd/config.yaml features.governance_experience_v1.enabled: false
-    // (flag-off = endpoint 403 before any DB access, legacy Focus preserved).
-    expect(flag.enabled).toBe(true);
-    expect(flag.since).toBe('2026-08-24');
-    expect(flag.description).toContain('read-only');
-  });
-
-  it('PRI-584~587: governance_experience_v1 can be enabled via config (rollout path)', () => {
-    const userFlags = {
-      governance_experience_v1: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    const flag = result.flags.governance_experience_v1;
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.enabled).toBe(true);
-    }
-    expect(result.warnings.some(w => w.includes('governance_experience_v1') && w.includes('unknown'))).toBe(false);
-  });
-
   it('Governance Recovery v1: failed_task_recovery_console can be disabled via config', () => {
     const userFlags = {
       failed_task_recovery_console: { enabled: false },
@@ -742,26 +712,5 @@ describe('PRI-1137 shared host runtime rollout flag', () => {
       '/test/.pd/config.yaml',
     );
     expect(result.flags.abstraction_layer_v1?.enabled).toBe(false);
-  });
-});
-
-describe('PRI-550 principle governance projection rollout flag', () => {
-  it('registers the projection as quiet and default-on after PRI-571 graduation', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(
-      candidate => candidate.id === 'principle_governance_projection_v2',
-    );
-
-    expect(flag).toMatchObject({
-      id: 'principle_governance_projection_v2',
-      category: 'quiet',
-      enabled: true,
-      since: '2026-08-20',
-    });
-  });
-
-  it('serves the projection enabled when workspace config omits it (PRI-571 graduation)', () => {
-    const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-
-    expect(result.flags.principle_governance_projection_v2?.enabled).toBe(true);
   });
 });
