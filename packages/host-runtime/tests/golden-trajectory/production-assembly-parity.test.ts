@@ -10,6 +10,7 @@ import {
   assertEvidenceExpectations,
   createHostFixtureRuleContextProvider,
   insertRowsIntoTrajectoryDb,
+  materializeFixturePathsForPlatform,
   projectedRows,
   scanAssembledContext,
   type GoldenFixture,
@@ -40,7 +41,7 @@ const fixtures = allFixtures.filter((fixture) => fixture.hostShape.host !== 'ope
 const temporaryDirs: string[] = [];
 
 function materialize(fixture: GoldenFixture): GoldenFixture {
-  const copy = clone(fixture);
+  const copy = materializeFixturePathsForPlatform(fixture);
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `pd-cae-parity-${fixture.fixtureId}-`));
   temporaryDirs.push(workspace);
   copy.currentCall.currentInvocation.workspaceDir = workspace;

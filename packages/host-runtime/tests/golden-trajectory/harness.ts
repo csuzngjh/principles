@@ -36,6 +36,53 @@ export const PROBE_PATH = path.resolve(here, '../fixtures/golden-trajectory/prob
 
 export type GoldenFixture = any;
 
+const VIRTUAL_FIXTURE_PROJECT_ROOT = '/repo';
+
+function replaceVirtualFixtureProjectRoot(value: string, hostProjectRoot: string): string {
+  return value.replace(/(^|[^A-Za-z0-9_.-])\/repo(?=\/|$|[\s"'`=:,;])/g, (_match, prefix: string) => `${prefix}${hostProjectRoot}`);
+}
+
+function mapVirtualFixtureProjectRootStrings(value: unknown, hostProjectRoot: string): unknown {
+  if (typeof value === 'string') return replaceVirtualFixtureProjectRoot(value, hostProjectRoot);
+  if (Array.isArray(value)) return value.map((item) => mapVirtualFixtureProjectRootStrings(item, hostProjectRoot));
+  if (typeof value === 'object' && value !== null) {
+    const mapped: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) mapped[key] = mapVirtualFixtureProjectRootStrings(child, hostProjectRoot);
+    return mapped;
+  }
+  return value;
+}
+
+function materializeParamsJsonPaths(paramsJson: string, hostProjectRoot: string): string {
+  try {
+    return JSON.stringify(mapVirtualFixtureProjectRootStrings(JSON.parse(paramsJson), hostProjectRoot));
+  } catch {
+    return paramsJson;
+  }
+}
+
+export function materializeFixturePathsForPlatform(
+  fixture: GoldenFixture,
+  platform: NodeJS.Platform = process.platform,
+  resolvePath: (value: string) => string = path.resolve,
+): GoldenFixture {
+  const copy = JSON.parse(JSON.stringify(fixture));
+  if (platform !== 'win32') return copy;
+  const hostProjectRoot = resolvePath(VIRTUAL_FIXTURE_PROJECT_ROOT);
+  for (const event of copy.events ?? []) {
+    const row = event?.row;
+    if (!row) continue;
+    if (typeof row.project_dir === 'string') row.project_dir = replaceVirtualFixtureProjectRoot(row.project_dir, hostProjectRoot);
+    if (typeof row.params_json === 'string') row.params_json = materializeParamsJsonPaths(row.params_json, hostProjectRoot);
+  }
+  const invocation = copy.currentCall?.invocationInput;
+  if (invocation) {
+    if (typeof invocation.projectDir === 'string') invocation.projectDir = replaceVirtualFixtureProjectRoot(invocation.projectDir, hostProjectRoot);
+    if (invocation.params !== undefined) invocation.params = mapVirtualFixtureProjectRootStrings(invocation.params, hostProjectRoot);
+  }
+  return copy;
+}
+
 let cachedAjvValidator: ((value: unknown) => boolean) & { errors?: any[] } | undefined;
 
 /**
