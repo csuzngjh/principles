@@ -1,18 +1,20 @@
 # 版本与兼容性架构（Versioning & Compatibility Architecture）
 
-> **状态**: Active
-> **最后更新**: 2026-11-30
-> **关联**: `PD_ARCHITECTURE_OVERVIEW.md` §6.5, `DATA_ARCHITECTURE.md`, `GLOSSARY.md`
+> **状态**: Active（第 1、3、4 节长期兼容规则在 Clean-Slate 期**暂停生效**）
+> **最后更新**: 2026-12-06
+> **关联**: `AGENTS.md` §2A, `PD_ARCHITECTURE_OVERVIEW.md` §6.5, `DATA_ARCHITECTURE.md`, `GLOSSARY.md`
 >
-> **Clean-Slate 例外边界**: 在 `AGENTS.md` §2A 生效的无外部存量用户期，Owner 明确批准的 Clean-Slate 变更可以直接替换 schema、CLI、配置或安装布局并删除旧路径；仅对这些已批准变更，本文的长期兼容、deprecation 与迁移承诺暂停适用。该例外不削弱已发布 npm 产物仍要求的兼容门禁，也不授权删除活跃 Owner 治理证据。
+> **Clean-Slate 规则（当前生效，`AGENTS.md` §2A）**: 在无外部存量用户期，schema、CLI 参数或输出契约、配置格式与安装布局变更必须直接采用单一当前路径并在同一变更中删除旧路径；未经 Owner 书面批准，不得新增 `legacy` / `compat` / `fallback` / `backfill` 或历史数据迁移分支。**下列 §1 / §3 / §4 的长期兼容、多版本共存、forward migration 与 deprecation 周期在 Clean-Slate 期暂停生效，仅在 GA 后进入外部存量用户阶段时恢复。** 该规则不削弱已发布 npm 产物仍要求的兼容门禁，也不授权删除活跃 Owner 治理证据。
 
 本文档定义 PD 系统的版本管理、Schema 演化、数据迁移、API/CLI 兼容性、Deprecation 流程。
 
 ---
 
-## 1. 设计原则
+## 1. 设计原则 [Post-GA — Clean-Slate 期暂停生效]
 
-### 1.1 核心信条
+> 本节定义的长期兼容承诺仅在 GA 后有外部存量用户时生效；当前 Clean-Slate 期以 `AGENTS.md` §2A 为准（单路径替换，不在代码中保留历史兼容分支）。
+
+### 1.1 核心信条 [Post-GA]
 
 1. **数据持久化是契约** —— 老数据必须能被新代码读取
 2. **Schema 演化只增不减** —— 新增字段允许，删除字段需要 deprecation 流程
@@ -20,7 +22,7 @@
 4. **明确版本边界** —— 每个 schema 有版本号，运行时校验
 5. **可读的 deprecation** —— 用户能从 log / warning 知道哪些用法即将失效
 
-### 1.2 兼容性维度
+### 1.2 兼容性维度 [Post-GA]
 
 | 维度 | 兼容方向 | 维护周期 |
 |------|---------|---------|
@@ -40,9 +42,9 @@
 | 版本号 | 含义 | 位置 |
 |--------|-----|------|
 | `principlesPackageVersion` | npm 包版本 | `packages/*/package.json` |
-| `RUNTIME_V2_SCHEMA_VERSION` | Runtime v2 schema 总版本 | `runtime-v2/schema-version.ts` |
+| `RUNTIME_CONTRACT_SCHEMA_VERSION` | Runtime 契约当前版本 | `packages/principles-core/src/runtime/schema-version.ts` |
 | `LedgerSchemaVersion` | Ledger 文件 schema | `principle-tree-ledger.ts` |
-| `DiagnosticianOutputV1` 中的 `v1` | 单 schema 版本 | 各 output schema |
+| canonical output contract ref | 各阶段输出契约（版本中性 key） | `packages/principles-core/src/runtime/adapter/output-schema-registry.ts` |
 | `Plugin Manifest version` | OpenClaw plugin 版本 | `openclaw.plugin.json` |
 
 ### 2.2 npm 包版本（Semver）
@@ -106,14 +108,16 @@ export const RUNTIME_CONTRACT_SCHEMA_VERSION = 'current' as const;
 resolveOutputSchema 精确命中优先、未命中走 alias（PRI-1134 前置）。
 ```
 
-### 3.4 多版本共存
+### 3.4 多版本共存 [Post-GA — Clean-Slate 期暂停生效]
 
-新版本上线时，旧版本至少保留**一个 minor 版本**周期：
+> Clean-Slate 期不保留历史版本多版本共存；以下机制仅在 GA 后存在外部存量用户且有显式 Owner 批准的演进工单中启用。
+
+GA 后新版本上线若存在无法立即淘汰的外部读端，才允许通过 registry alias 临时共存：
 
 ```typescript
 // 多版本读取经 registry alias，而非调用点手写列表：
-// （真正的双版本期仅在有显式 Owner 批准的演进工单中出现）
-const schema = resolveOutputSchema(schemaRef); // 精确命中优先，alias 兼容历史拼写
+// （仅在 GA 后有显式 Owner 批准的演进工单中出现）
+const schema = resolveOutputSchema(schemaRef); // 精确命中优先
 if (schemaRef && !schema) {
   throw new PDRuntimeError('output_invalid', `Unknown schema: ${schemaRef}`);
 }
