@@ -382,7 +382,7 @@ export class ApprovalsConsoleModel {
     const activation = await this.dispatchActivationAfterApproval(approvalResult.record, approvalResult.record.decidedBy ?? 'unknown', { supersedeActivationId, supersedeArtifactId });
 
     // Prompt failures retain the Owner decision; other channels preserve their existing rollback contract.
-    if (activation && !isActivationSuccess(activation)) {
+    if (!isActivationSuccess(activation)) {
       // eslint-disable-next-line no-restricted-syntax -- 'in' required for discriminated union narrowing (ActivationDecision)
       const detail = 'reason' in activation ? activation.reason : activation.decision;
       if (existing.channel === 'prompt') {
@@ -405,19 +405,6 @@ export class ApprovalsConsoleModel {
         ? activation.nextAction : undefined;
       return { ok: false, error: 'activation_failed', reason: detail, approvalRolledBack,
         ...(activationNextAction !== undefined ? { nextAction: activationNextAction } : {}) };
-    }
-
-    // P1 #4 fix: when activation is skipped (feature flag disabled), surface
-    // a clear warning so the owner knows behavior did NOT change. The approval
-    // record remains 'approved' (Contract F: no data damage), but the owner
-    // is explicitly informed that activation was skipped.
-    if (activation === undefined) {
-      return {
-        ok: true,
-        record: approvalResult.record,
-        activation: undefined,
-        warning: 'activation_skipped_feature_flag_disabled: approval is recorded but activation was not dispatched. Enable story_a_approval_completion flag or manually run "pd runtime activation dispatch" to activate.',
-      };
     }
 
     // Bug-O L3b fix: after a successful activation, upgrade the corresponding
@@ -921,19 +908,9 @@ export class ApprovalsConsoleModel {
     existing: ApprovalRecord,
     decidedBy: string,
     replacement?: { supersedeActivationId?: string; supersedeArtifactId?: string },
-  ): Promise<ActivationDecision | undefined> {
-    // Feature flag gate (Contract F): when story_a_approval_completion is disabled,
-    // the new orchestrator is deactivated without damaging existing data.
-    // The approval remains in 'approved' status; only activation is skipped.
+  ): Promise<ActivationDecision> {
     const configResult = loadPdConfig(this.workspaceDir);
     const pdFlags = computeFlagsFromLoadResult(configResult);
-    const completionFlag = pdFlags.flags.story_a_approval_completion;
-    if (!completionFlag || !completionFlag.enabled) {
-      // Flag disabled — return undefined so the caller knows activation was skipped.
-      // The approval record itself is not rolled back (Contract F: no data damage).
-      // The skip is observable via `pd runtime activation list` (no activation record).
-      return undefined;
-    }
 
     const { connection } = this.createWriteContext();
     try {

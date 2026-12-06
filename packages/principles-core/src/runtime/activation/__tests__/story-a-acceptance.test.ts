@@ -36,8 +36,6 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   ApprovalCompletionService,
   makeIdempotencyKey,
-  computeEffectiveFlags,
-  DEFAULT_FEATURE_FLAGS,
 } from '../../index.js';
 import {
   createTestWorkspace,
@@ -348,34 +346,6 @@ describe('Story A Acceptance Test (PRI-408) — unsplippable production loop', (
       // Only ONE activation record exists
       const activations = await ws.stateStore.listAllActivations();
       expect(activations).toHaveLength(1);
-    });
-  });
-
-  describe('feature disabled: zero side effects', () => {
-    it('when story_a_approval_completion flag is disabled, activation is skipped', async () => {
-      // This test verifies the feature flag contract (Contract F):
-      // when the flag is disabled, the new orchestrator must not activate.
-      // We simulate this by checking the flag directly.
-
-      const userFlags = {
-        story_a_approval_completion: { enabled: false },
-      };
-      const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-      const flag = result.flags.story_a_approval_completion;
-      expect(flag).toBeDefined();
-      expect(flag?.enabled).toBe(false);
-
-      // The pd-console dispatchActivationAfterApproval checks this flag and
-      // returns undefined when disabled. We verify the flag logic here.
-      // In production, the console model reads from .pd/feature-flags.yaml.
-      // When disabled, no activation record is written.
-    });
-
-    it('when story_a_approval_completion flag is enabled (default), activation proceeds', async () => {
-      const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-      const flag = result.flags.story_a_approval_completion;
-      expect(flag).toBeDefined();
-      expect(flag?.enabled).toBe(true);
     });
   });
 
