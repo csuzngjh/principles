@@ -93,6 +93,20 @@ const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'opencl
 /** OpenClaw stores a call at after_tool_call: at PreToolUse the current call is not stored, so no id bound is needed. */
 const NO_CURRENT_CALL_ID_BOUND = Number.MAX_SAFE_INTEGER;
 
+/**
+ * Reader of the session's earlier tool calls for the RulePolicyV2 gate, which hands every host an ISO
+ * time as `beforeKey`. OpenClaw stores a call at after_tool_call, so at the gate the current call is
+ * not stored yet and no bound is needed: the key is ignored and a placeholder session id (one that
+ * names no real session) is refused rather than read.
+ */
+export function createOpenClawPolicyActivityReader(source: RuleContextDataSource): ReadSessionActivityRows {
+  const read = createOpenClawSessionActivityRowReader(source);
+  return (sessionId, _beforeKey, limit) => {
+    if (PLACEHOLDER_SESSION_IDS.has(sessionId)) throw new Error('session_id_unavailable');
+    return read(sessionId, NO_CURRENT_CALL_ID_BOUND, limit);
+  };
+}
+
 export function assembleHistoryFromRows(rows: readonly RuleHostContextRow[], truncated: boolean, projectDir: string): RuleHistoryWindow {
   return assembleBehaviorHistory(rows, truncated, { projectDir, toolSemantics: OPENCLAW_TOOL_SEMANTICS });
 }

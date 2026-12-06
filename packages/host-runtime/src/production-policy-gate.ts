@@ -91,6 +91,13 @@ export interface RulePolicyGateOptions {
    * means those facts are unknown (`session_activity_read_failed`), never zero.
    */
   createSessionActivityReader?: (request: PolicyReaderRequest) => ReadSessionActivityRows;
+  /**
+   * Whether the host has a channel that hands a reminder to the model without blocking the call
+   * (Requirement 12.5). Defaults to true. When false, a live rule that starts at `remind` is
+   * judged as `observe` (it never reminds, never counts a reminder and never escalates) and each
+   * judgement that would have reminded leaves a `policy_degraded` observation with its next action.
+   */
+  advisoryChannelAvailable?: boolean;
   now?: () => Date;
   /** Path key platform; defaults to `process.platform`. */
   platform?: string;
@@ -421,11 +428,16 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     }
 
     const outcomes: PolicyRuleOutcome[] = [];
+    const unreminded: ActivePolicy[] = [];
     for (const active of args.candidates) {
       try {
+        const withoutChannel = options?.advisoryChannelAvailable === false && active.mode === 'live' && active.enforcement.start === 'remind';
+        const enforcement: PolicyEvaluationRequest['enforcement'] = withoutChannel
+          ? { ...active.enforcement, start: 'observe', escalateAfterReminders: null }
+          : active.enforcement;
         const request: PolicyEvaluationRequest = {
           policy: active.policy,
-          enforcement: active.enforcement,
+          enforcement,
           input: policyInput,
           facts,
           modeState,
@@ -433,6 +445,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
         };
         const evaluation = evaluatePolicy(request);
         outcomes.push({ active, evaluation, result: toRuleHostResult(evaluation, request, renderer) });
+        if (withoutChannel && evaluation.conclusion === 'observe') unreminded.push(active);
       } catch (error: unknown) {
         warnings.push({
           reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${errorText(error)}`,
@@ -461,6 +474,14 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
           nextAction: 'check the host context wiring and the governance workspace',
         });
       }
+    }
+
+    for (const active of unreminded) {
+      const reason = `advisory_channel_unavailable: host ${hostKind ?? 'unknown'} has no way to hand a reminder to the model without blocking, so rule ${active.ruleId} was judged as observe`;
+      const nextAction = 'the reminder was not delivered and no reminder was counted; set the rule to block if it must be enforced on this host, or keep it as observe';
+      warnings.push({ reason, nextAction });
+      recordDegradedEnforcement(args.workspaceDir, reason.slice(0, MAX_REASON));
+      observations.push({ kind: 'policy_degraded', ruleId: active.ruleId, activationId: active.activationId, mode: active.mode, reason: reason.slice(0, MAX_REASON), nextAction });
     }
 
     const ledgerFailures = writeLedger(outcomes, {

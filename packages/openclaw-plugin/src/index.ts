@@ -12,6 +12,9 @@ import type {
   PluginHookAfterCompactionEvent,
   PluginHookLlmOutputEvent,
   PluginHookBeforeMessageWriteEvent,
+  PluginHookToolResultPersistEvent,
+  PluginHookToolResultPersistContext,
+  PluginHookToolResultPersistResult,
 } from './openclaw-sdk.js';
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +37,8 @@ import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolve
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
+import { createPolicyAdvisoryChannel } from './hooks/policy-advisory.js';
+import { createOpenClawPolicyActivityReader } from './core/rule-context-assembler.js';
 import { currentWriteTargetsOf } from '@principles/host-runtime/session-write-targets';
 import { OPENCLAW_TOOL_SEMANTICS } from './constants/tool-semantics.js';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from './hooks/pain.js';
@@ -458,7 +463,16 @@ const plugin = {
     // ("zh") — an 'en' fallback silently served English templates/prompts to
     // every install that never set plugin config language (ERR-075 family).
     const language = (api.pluginConfig?.language as string) || 'zh';
+    // RulePolicyV2 reminders (Requirement 12.5, V13): staged at before_tool_call, appended to the call's own
+    // toolResult by the synchronous tool_result_persist hook registered below.
+    const policyAdvisory = createPolicyAdvisoryChannel(api.logger);
     const sharedHostRuntime = createOpenClawHostRuntime({
+      // The session's earlier tool calls feed the `session.*` facts; without a reader they are all unknown.
+      rulePolicy: {
+        createSessionActivityReader: (request) => createOpenClawPolicyActivityReader(
+          WorkspaceContext.fromHookContext({ workspaceDir: request.workspaceDir }).trajectory,
+        ),
+      },
       // PRI-1137: OpenClaw owns a real advancing user-turn authority
       // (`trajectory.db` user_turns). Hand it to the shared selector so the
       // round key matches the actual session-turn order; the provider's
@@ -506,7 +520,11 @@ const plugin = {
         // Task 1: the shared handler is the ONLY decision owner. auto_correct
         // and requireApproval are applied/recorded there from the result
         // metadata; there is no second (legacy) evaluation of the activations.
-        return handleSharedRuleHostResult(event, { ...context, workspaceDir: context.workspaceDir, logger: api.logger }, result);
+        const handled = handleSharedRuleHostResult(event, { ...context, workspaceDir: context.workspaceDir, logger: api.logger }, result);
+        // A call the handler blocks never produces a result to append to, so only a call that goes ahead is staged.
+        const blocked = typeof handled === 'object' && handled.block === true;
+        if (!blocked) policyAdvisory.stage(event, context, result);
+        return handled;
       },
       painEnrichmentProvider: (event, context) => prepareOrdinaryAfterToolCallForSharedRuntime(event, {
         ...context,
@@ -655,6 +673,14 @@ const plugin = {
           api.logger.error(`[PD] Error in before_tool_call: ${String(err)}`);
         }
       })
+    );
+
+    // ── Hook: RulePolicyV2 reminder delivery ──
+    // Synchronous by the host's contract (a returned promise is ignored), so the handler must not be async.
+    hookRegistrations.register(
+      'hook:tool_result_persist',
+      'tool_result_persist',
+      guardHook('hook:tool_result_persist', api.logger, (event: PluginHookToolResultPersistEvent, ctx: PluginHookToolResultPersistContext): PluginHookToolResultPersistResult | undefined => policyAdvisory.appendToToolResult(event, ctx)),
     );
 
     // ── Hook: Pain & Trust ──

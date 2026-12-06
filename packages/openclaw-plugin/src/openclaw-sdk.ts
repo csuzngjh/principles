@@ -285,6 +285,29 @@ export interface PluginHookToolContext {
   [key: string]: unknown;
 }
 
+/**
+ * Host contract (OpenClaw src/plugins/hook-types.ts): `tool_result_persist` is a SYNCHRONOUS hook that
+ * runs on the toolResult message before it is appended to the session; a returned `{ message }`
+ * replaces it. `toolCallId` is the same physical id `before_tool_call` carries.
+ */
+export interface PluginHookToolResultPersistEvent {
+  toolName?: string;
+  toolCallId?: string;
+  message: unknown;
+  isSynthetic?: boolean;
+}
+
+export interface PluginHookToolResultPersistContext {
+  agentId?: string;
+  sessionKey?: string;
+  toolName?: string;
+  toolCallId?: string;
+}
+
+export interface PluginHookToolResultPersistResult {
+  message?: unknown;
+}
+
 export interface PluginHookAfterToolCallEvent {
   toolName: string;
   toolArgs?: Record<string, unknown>;

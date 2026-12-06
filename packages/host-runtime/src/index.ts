@@ -10,7 +10,7 @@ import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudg
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
-import { createProductionRuleHostGate, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
+import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import type { RuleImplementationRuntime } from './rule-implementation-runtime.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
 import { capturePreGateOpportunity, recordForwardGateDecision } from './forward-observation.js';
@@ -169,6 +169,8 @@ export * from './intervention-evidence-ingress.js';
 // the SAME three-state fact (healthy / degraded / unknown) instead of each
 // re-deriving the marker path and parse rules.
 export * from './degraded-enforcement-marker.js';
+export * from './advisory-delivery.js';
+export { createWorkspaceSessionActivityRowReader } from './fact-assembler.js';
 
 export const HOST_RUNTIME_ROUTES = [
   'before_prompt_build',
@@ -344,6 +346,11 @@ export function createProductionHostRuntime(
     /** PRI-634-F: host-declared tool semantics supplied by the constructing host adapter. */
     toolSemantics?: ToolSemanticRegistry;
     /**
+     * SPEC-PD-RULE-POLICY-001: RulePolicyV2 gate wiring supplied by the host adapter: the reader of the
+     * session's earlier tool calls (feeds the `session.*` facts) and whether the host can deliver a reminder.
+     */
+    rulePolicy?: ProductionRuleHostGateOptions['rulePolicy'];
+    /**
      * PRI-1137: optional authoritative session-round key supplied by the host
      * adapter that actually owns an advancing user-turn authority. The
      * OpenClaw adapter forwards the trusted `nextSessionTurnOrdinal` value
@@ -397,6 +404,7 @@ export function createProductionHostRuntime(
     ...(options.ruleInputEnrichmentProvider ? { ruleInputEnrichmentProvider: options.ruleInputEnrichmentProvider } : {}),
     ...(options.ruleImplementationRuntime ? { implementationRuntime: options.ruleImplementationRuntime } : {}),
     ...(options.toolSemantics ? { toolSemantics: options.toolSemantics } : {}),
+    ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
   });
   const {afterToolCallEnvironment} = options;
   return createHostRuntime({
