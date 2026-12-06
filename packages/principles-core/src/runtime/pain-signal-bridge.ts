@@ -109,7 +109,7 @@ export type GovernanceHostKind = 'openclaw' | 'codex' | 'workbuddy';
 
 export interface PainDetectedData {
   painId: string;
-  painType: 'tool_failure' | 'subagent_error' | 'user_frustration' | 'principle_deviation';
+  painType: 'tool_failure' | 'subagent_error' | 'user_frustration' | 'principle_deviation' | 'unclassified';
   source: string;
   reason: string;
   score?: number;

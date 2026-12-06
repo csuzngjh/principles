@@ -29,6 +29,7 @@ import {
 } from '../server.js';
 import { assembleSubmitResult } from '../envelope.js';
 import { assembleSubmitCapability } from '../submit-assembly.js';
+import type { PdMcpHost } from '../workspace.js';
 import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import { ingestGovernanceObservations } from '@principles/host-runtime';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
@@ -81,11 +82,13 @@ async function makeSubmitHarness(options: {
   recheck?: SubmitRecheckCall;
   deadlineMs?: number;
   workspaceDir?: string;
+  host?: PdMcpHost;
 } = {}): Promise<SubmitHarness> {
   const calls: SubmitHarness['calls'] = [];
   const rechecks: SubmitHarness['rechecks'] = [];
   const handle = createPdMcpServer({
     workspaceDir: options.workspaceDir ?? WORKSPACE,
+    host: options.host ?? null,
     enableSubmitTool: true,
     deadlineMs: options.deadlineMs ?? 5000,
     callSubmitCapability:
@@ -131,6 +134,7 @@ const VALID_INPUT = {
   reason: 'Anchor: principle p-1@2 requires X. Observed: Y. Deviation: Y contradicts X. Why it matters: it blocks a task the Owner asked for.',
   anchorType: 'established_principle',
   anchorRef: 'p-1@2',
+  painType: 'principle_deviation',
 } as const;
 
 describe('OG-4 registration gate (§5.1.1, T43)', () => {
@@ -168,7 +172,7 @@ describe('OG-4 registration gate (§5.1.1, T43)', () => {
     const schema = submit?.inputSchema as Record<string, unknown>;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect(schema.required).toEqual(['reason', 'anchorType', 'anchorRef']);
+    expect(schema.required).toEqual(['reason', 'anchorType', 'anchorRef', 'painType']);
     const props = schema.properties as Record<string, { enum?: string[]; maxLength?: number; minLength?: number }>;
     expect(props.reason?.maxLength).toBe(2000);
     expect(props.reason?.minLength).toBe(1);
@@ -179,8 +183,27 @@ describe('OG-4 registration gate (§5.1.1, T43)', () => {
       'tool_failure',
       'subagent_error',
       'user_frustration',
+      'unclassified',
     ]);
     await h.close();
+  });
+
+  it('exposes the current host native structured-confirmation tool in the submit description', async () => {
+    const expected: Record<PdMcpHost, string> = {
+      openclaw: 'ask_user',
+      codex: 'request_user_input',
+      workbuddy: 'AskUserQuestion',
+    };
+    for (const host of ['openclaw', 'codex', 'workbuddy'] as const) {
+      const h = await makeSubmitHarness({ host });
+      const tools = await h.client.listTools();
+      const submit = tools.tools.find((tool) => tool.name === SUBMIT_TOOL_NAME);
+      expect(submit?.description).toContain(expected[host]);
+      expect(submit?.description).toContain('painType');
+      expect(submit?.description).toContain('established_principle 锚点只能与 principle_deviation 一起提交');
+      if (host === 'codex') expect(submit?.description).toContain('宿主协作模式规则');
+      await h.close();
+    }
   });
 
   it('opting in without an injected capability fails closed (no deprecated config fallback)', () => {
@@ -215,6 +238,18 @@ describe('input contract (§5.3) — rejected before any write', () => {
     const result = await h.client.callTool({
       name: SUBMIT_TOOL_NAME,
       arguments: { reason: VALID_INPUT.reason, anchorType: VALID_INPUT.anchorType },
+    });
+    expect(result.isError).toBe(true);
+    expect(h.calls).toHaveLength(0);
+    await h.close();
+  });
+
+  it('rejects a missing painType without calling the capability', async () => {
+    const h = await makeSubmitHarness();
+    const { painType: _painType, ...withoutPainType } = VALID_INPUT;
+    const result = await h.client.callTool({
+      name: SUBMIT_TOOL_NAME,
+      arguments: withoutPainType,
     });
     expect(result.isError).toBe(true);
     expect(h.calls).toHaveLength(0);

@@ -60,7 +60,7 @@ export interface EvolutionPrinciple {
   text: string;
   source: {
     painId: string;
-    painType: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation';
+    painType: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation' | 'unclassified';
     timestamp: string;
   };
   trigger: string;
@@ -115,7 +115,7 @@ export type EvolutionLoopEventType =
 
 export interface EvolutionPainDetectedData {
   painId: string;
-  painType: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation';
+  painType: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation' | 'unclassified';
   source: string;
   reason: string;
   score?: number;
@@ -140,7 +140,7 @@ export interface CandidateCreatedData {
   trigger: string;
   action: string;
   status: 'candidate';
-  painType?: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation';
+  painType?: 'tool_failure' | 'dispatch_error' | 'subagent_error' | 'user_frustration' | 'principle_deviation' | 'unclassified';
   evaluability?: PrincipleEvaluatorLevel;
   detectorMetadata?: PrincipleDetectorSpec;
   abstractedPrinciple?: string;
@@ -261,6 +261,7 @@ export const EvolutionPrincipleSchema = Type.Object({
       Type.Literal('subagent_error'),
       Type.Literal('user_frustration'),
       Type.Literal('principle_deviation'),
+      Type.Literal('unclassified'),
     ]),
     timestamp: Type.String(),
   }),
@@ -306,6 +307,8 @@ export const EvolutionPainDetectedDataSchema = Type.Object({
     Type.Literal('dispatch_error'),
     Type.Literal('subagent_error'),
     Type.Literal('user_frustration'),
+    Type.Literal('principle_deviation'),
+    Type.Literal('unclassified'),
   ]),
   source: Type.String(),
   reason: Type.String(),
@@ -334,6 +337,8 @@ export const CandidateCreatedDataSchema = Type.Object({
     Type.Literal('dispatch_error'),
     Type.Literal('subagent_error'),
     Type.Literal('user_frustration'),
+    Type.Literal('principle_deviation'),
+    Type.Literal('unclassified'),
   ])),
   evaluability: Type.Optional(PrincipleEvaluatorLevelSchema),
   detectorMetadata: Type.Optional(PrincipleDetectorSpecSchema),

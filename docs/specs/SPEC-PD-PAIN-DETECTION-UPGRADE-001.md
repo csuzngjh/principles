@@ -47,7 +47,7 @@
    * **明确区分「暂停感知」与「撤销授权并清退」**：暂停仅停用采集、保留历史数据；撤销写入 `revoked` 并触发 Source Revocation Sweep，恢复必须经 Owner 显式重新授权。
 3. **保留来源真实性、现役门禁与中性纠偏边界**：
    * Inbox 批准后 Origin 保留 `{ kind: 'automatic_hook', source: '<host>_pain_inbox' }`，Owner 批准记为独立审核决策，原始证据复用 `identity: { kind: 'host_observation', observationId }` 与 `evidence.entries[].sourceRef`。
-   * **中性纠偏不强行扭曲 PainType**：现役 `PainIngressReport.painType` 仅支持 `tool_failure` / `subagent_error` / `user_frustration` / `principle_deviation`。无负面情绪证据且无原则偏离锚点的平静中性纠偏，在 Inbox 中可标记为「已确认观察记录（`acknowledged_observation`）」留存，**不强行升格为 `user_frustration` 或 `principle_deviation`**。
+   * **中性纠偏不强行扭曲 PainType**：现役 `PainIngressReport.painType` 支持 `tool_failure` / `subagent_error` / `user_frustration` / `principle_deviation` / `unclassified`。无负面情绪证据且无原则偏离锚点的平静中性纠偏，在 Inbox 中仍可标记为「已确认观察记录（`acknowledged_observation`）」留存，**不强行升格为 `user_frustration` 或 `principle_deviation`**。
    * 完整保留 `confidence-gate.ts` 的 `none` / `pending_low_confidence` 区分及 Gate 3（无前置行为 `0.9` 门槛）。
 4. **单一 Canonical Pain Admission 主干**：
    * 不新建第二套 Pain Writer 或平行数据库；OpenClaw 批准时桥接写入统一 GSA Admission Marker，三宿主共享同一条 Canonical Admission 与跨库恢复链路。

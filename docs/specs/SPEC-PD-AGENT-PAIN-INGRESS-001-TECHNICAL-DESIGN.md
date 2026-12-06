@@ -43,7 +43,7 @@
 - 不做去重、限流、exactly-once 投递。
 - 不把 Codex "Bound" 当作交付目标（附录 A）。
 - 不改 CLI / Hook / Skill 的 500 字前端上限。
-- 不新增第二套 `painType` 语义或第二条准入路径；只补一个中性默认值 `principle_deviation`（§6.3）。
+- 不新增第二套 `painType` 语义或第二条准入路径；MCP 必填 `painType`，禁止隐藏默认（§6.3）。
 
 ---
 
@@ -390,7 +390,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["reason", "anchorType", "anchorRef"],
+  "required": ["reason", "anchorType", "anchorRef", "painType"],
   "properties": {
     "reason": {
       "type": "string",
@@ -401,7 +401,7 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
     "anchorType": {
       "type": "string",
       "enum": ["owner_expectation", "established_principle", "agent_instruction"],
-      "description": "锚点类型。无法归类时不要提交。"
+      "description": "锚点类型。established_principle 只能与 painType=principle_deviation 一起提交；无法归类时不要提交。"
     },
     "anchorRef": {
       "type": "string",
@@ -411,8 +411,8 @@ Pain 是否成立只看三项：明确锚点 + 具体行为 + 相对锚点的显
     },
     "painType": {
       "type": "string",
-      "enum": ["principle_deviation", "tool_failure", "subagent_error", "user_frustration"],
-      "description": "可选。锚点式 Pain 默认是 principle_deviation；只有你能明确归类时才填写其他值，不要猜测。"
+      "enum": ["principle_deviation", "tool_failure", "subagent_error", "user_frustration", "unclassified"],
+      "description": "必填。按证据选择分类；没有隐藏默认。established_principle 锚点只能与 principle_deviation 一起提交；其他证据分类都不适用但 Owner 确认仍值得记录时使用 unclassified。"
     }
   }
 }
@@ -431,7 +431,7 @@ const submitInputSchema = z.strictObject({
   reason: z.string().min(1).max(2000),
   anchorType: z.enum(['owner_expectation', 'established_principle', 'agent_instruction']),
   anchorRef: z.string().min(1).max(300),
-  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration']).optional(),
+  painType: z.enum(['principle_deviation', 'tool_failure', 'subagent_error', 'user_frustration', 'unclassified']),
 });
 ```
 
@@ -494,7 +494,7 @@ V0.6 的"超 32 KiB → `failed`"被推翻。V0.7 的顺序是：
 3. zod 二次校验 → 失败则 invalid_input（无变更）
 4. 组装修正输入：
    - anchor = { type: anchorType, ref: anchorRef }
-   - painType 省略 → 归一为 principle_deviation（§6.3），不伪造 user_frustration
+   - painType 必填，无隐藏默认；分类必须有证据并经 Owner 确认
    - 不接受 score/severity/approved/sessionId/metadata
 5. **生成身份（在任何写入之前）**：
    - painId = `mcp_<epoch_ms>_<8-hex>`（Handler 生成）
@@ -679,11 +679,11 @@ Instructions 的根目录是宿主特定的（仓库内 Skill、`~/.codex/AGENTS
 | 输入 | 行为 |
 |---|---|
 | MCP 带 `painType` | 原值透传；构造 `painIngress.v1`（v1 payload 不含 `painType`，它作为独立入参传给 `recordPain`）；走 `evaluatePainIngress()` |
-| MCP 省略 `painType` | Handler 归一为中性默认 **`principle_deviation`**；**仍然**构造 `painIngress.v1`；**仍然**走 `evaluatePainIngress()` |
+| MCP 省略 `painType` | schema 拒绝，零写入；Handler 不得猜测默认 |
 | CLI 手动报告 | **本轮不改**：`pd pain record` 继续保持既有 `user_frustration` 行为；CLI 产品语义不在本 SPEC 修订范围 |
 | 任何情况 | MCP 只有一条准入路径；legacy 分支不再由本 Tool 触发 |
 
-`principle_deviation` 是本 SPEC 的锚点式 Pain 的**语义默认**：Agent 提交的是"相对锚点的行为背离"，不是工具故障、不是子 Agent 错误、也不是 Owner 情绪。它不是"未知"的假类别，而是准确描述。
+`painType` 不是锚点类型的同义词，而是 Pain 的分类提示。`user_frustration` 只在 Owner 明确失望、纠正或确认该分类时使用；`principle_deviation` 只用于已登记原则背离；`unclassified` 是显式的不确定分类，只在其他证据类型都不适用但 Owner 确认仍值得记录时使用。MCP 因此要求 Agent 在 Owner 确认后显式选择，禁止把缺失输入伪造成任一具体类别。
 
 ### 6.3.4 为什么必须扩展枚举而不是伪造
 
@@ -695,13 +695,13 @@ Instructions 的根目录是宿主特定的（仓库内 Skill、`~/.codex/AGENTS
 
 | 位置 | 影响 |
 |---|---|
-| `runtime/pain-ingress-payload.ts:117`（`PainIngressReport.painType`） | 联合类型加 `principle_deviation` |
-| `runtime/pain-ingress-payload.ts:280-283`（`parsePainIngressReport` 白名单） | 枚举白名单同步，否则带新值的报告会被 `invalid_input` 拒绝 |
-| `runtime/pain-signal-bridge.ts:92`（`PainDetectedData.painType`） | 同上 |
-| `runtime/evolution-types.ts:63,118,143,264,311,340` | TypeBox 联合与映射；当前已含 `dispatch_error`，但不含 `principle_deviation`。**Observability 开启时会把 `painType` 写进 `evolution.jsonl`**，不同步会让下游 schema 拒绝新值 |
-| `pd-cli/src/commands/pain-record.ts:128,466` | **本轮不改**：CLI 手动报告保持 `user_frustration`；不新增 CLI 参数、不改 CLI 产品语义 |
-| `pain-signal-bridge.ts:389`（legacy 归一） | **本轮不改**既有 legacy 归一逻辑；只要求新 MCP 写入不产生 legacy-only 记录（§6.3.3） |
-| 现有断言 `user_frustration` 的测试 | **无需改动**（CLI 行为不变）；只新增 MCP 路径缺省为 `principle_deviation` 的断言 |
+| `runtime/pain-ingress-payload.ts`（`PainIngressReport.painType`） | 联合类型包含 `principle_deviation` 与 `unclassified` |
+| `runtime/pain-ingress-payload.ts`（`parsePainIngressReport` 白名单） | 枚举白名单同步，否则带新值的报告会被 `invalid_input` 拒绝 |
+| `runtime/pain-signal-bridge.ts`（`PainDetectedData.painType`） | 同上 |
+| `runtime/evolution-types.ts` | TypeScript 联合与 TypeBox schema 同步；**Observability 开启时会把 `painType` 写进 `evolution.jsonl`**，不同步会让下游 schema 拒绝新值 |
+| `pd-cli/src/commands/pain-record.ts` | **本轮不改**：CLI 手动报告保持 `user_frustration`；不新增 CLI 参数、不改 CLI 产品语义 |
+| `pain-signal-bridge.ts`（legacy 归一） | **本轮不改**既有 legacy 归一逻辑；只要求新 MCP 写入不产生 legacy-only 记录（§6.3.3） |
+| 现有断言 `user_frustration` 的测试 | **无需改动**（CLI 行为不变）；MCP / Observability 路径新增 `principle_deviation` 与 `unclassified` 的合法流转断言 |
 | Parser / Validator（`parsePainIngressV1Payload`） | **无需改**：v1 payload 不含 `painType`，重入校验不会因新值失败 |
 | 持久化消费者（`buildDiagnosticJson`、Admission、Read Model、Console 展示） | `diagnostic_json` 不含 `painType`，因此这些路径**不受影响**；只有 Observability 的 evolution 流需要同步 |
 
@@ -769,7 +769,7 @@ Instructions 的根目录是宿主特定的（仓库内 Skill、`~/.codex/AGENTS
 |---|---|---|
 | 省略 `--score` | 写 `DEFAULT_PAIN_SCORE = 40` → `severityFromScore(40)` → `moderate`；**四处默认值一起改** | 与 MCP 入口同一把尺子，避免"同一个问题两个严重度" |
 | 显式 `--score` | 保留，作为人工提级通道 | 产品与操作权限要求；见下方边界 |
-| `painType` 默认（MCP） | MCP 路径省略时落 `principle_deviation`（§6.3）；**不得**回填 `user_frustration` | 类型 ≠ 严重度（F25） |
+| `painType`（MCP） | MCP 路径必填；省略即 schema 拒绝，**不得**由 Handler 回填任何类别 | 类型 ≠ 严重度（F25） |
 | `painType`（CLI） | **本轮不改**：`pd pain record` 保持既有 `user_frustration`；CLI 产品语义不在本次修订范围 | 冻结范围 |
 | `diagnostician_async_cli` | 保持默认关，不随 L3 毕业翻转 | 改变手动提交体感（提交即返回），等真实取证后再评估 |
 
@@ -1243,7 +1243,7 @@ WorkBuddy 的简化选取器（F40）**本版不动**，避免扩散；它已能
 | T06 | 行为验收（C 类） | 冲突锚点双方都出现在 `reasonSummary` |
 | T07 | 提交能力测试 + CLI 测试 + 观测测试 | MCP 不传 score；CLI 省略 `--score` 写 `DEFAULT_PAIN_SCORE = 40`；读回 `tasks.diagnostic_json.severity`、`pain_events.score`、events JSONL 三处均为 `moderate`（40），**任何一处都不得是 80/severe**；显式 `--score 80` 仍为 `severe` |
 | T08 | 提交能力测试 | schema 不含 `score`/`severity`；多余字段被 `additionalProperties:false` 拒绝 |
-| T09 | 提交能力测试 + 持久化读取 | 省略 `painType` → 写入 `principle_deviation`，且仍构造 `painIngress.v1`、仍走 `evaluatePainIngress()`；**不得**出现 `user_frustration`；带/不带 `painType` 的重入校验与准入结果一致 |
+| T09 | MCP 协议契约 + 提交能力测试 | 省略 `painType` → schema 拒绝且零写入；显式合法值仍构造 `painIngress.v1`、仍走 `evaluatePainIngress()`；不得由 Handler 猜测 `user_frustration` 或 `principle_deviation` |
 | T10 | 集成测试 | `tasks` 1 行，`task_kind='diagnostician'`，`status='pending'`，`input_ref=painId` |
 | T11 | 回执测试 | 含 `painId` / `taskId` / `workspaceDir` / `status` |
 | T12 | 回执测试 | 默认无 `mode`；伪造可证信号时才有 |

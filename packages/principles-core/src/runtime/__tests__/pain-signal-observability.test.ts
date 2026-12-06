@@ -152,6 +152,31 @@ describe('recordPainSignalObservability', () => {
     }
   });
 
+  it('persists an explicit unclassified pain type into the evolution stream', () => {
+    const { workspaceDir, stateDir } = makeWorkspace();
+    const result = recordPainSignalObservability({
+      workspaceDir,
+      stateDir,
+      data: {
+        painId: 'manual_unclassified_001',
+        taskId: 'diagnosis_manual_unclassified_001',
+        painType: 'unclassified',
+        source: 'manual',
+        reason: 'owner confirmed a behavior deviation that fits no narrower category',
+      },
+    });
+
+    expect(result.warnings).toEqual([]);
+    const evolutionLine = readFileSync(String(result.evolutionStreamPath), 'utf8').trim();
+    expect(JSON.parse(evolutionLine)).toMatchObject({
+      type: 'pain_detected',
+      data: {
+        painId: 'manual_unclassified_001',
+        painType: 'unclassified',
+      },
+    });
+  });
+
   it('records manual Runtime v2 pain signals without writing legacy evolution_tasks', () => {
     const { workspaceDir, stateDir } = makeWorkspace();
     const result = recordPainSignalObservability({
