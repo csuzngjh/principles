@@ -61,6 +61,7 @@ import {
   type SourceMaterialAuthorizationPort,
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
+import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 
 /**
  * Runner 遥测窄端口 — 与 core `PeerRunnerTelemetryEmitter` 结构等价
@@ -233,6 +234,7 @@ export async function executeSelectedInternalizationTask(
           ledgerIdentity,
           ...(input.behaviorExamplePack !== undefined ? { behaviorExamplePack: input.behaviorExamplePack } : {}),
           ...(input.trustedFacts !== undefined ? { trustedFacts: input.trustedFacts } : {}),
+          policyEvidence: createRulePolicyGenerationEvidenceProvider(input.workspaceDir),
         },
         {
           ...runnerOptions,

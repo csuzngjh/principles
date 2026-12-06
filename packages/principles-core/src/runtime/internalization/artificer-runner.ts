@@ -65,6 +65,25 @@ import type {
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { recoverSucceededPeerRunnerResult, type SucceededRunnerRecovery } from '../runner/succeeded-result-recovery.js';
 import { verifyArtifactCandidateIdentity, type CandidateIdentityPort } from './candidate-identity.js';
+import {
+  assessPolicyDraft,
+  buildPolicyGenerationInputPayload,
+  generationFailureSummary,
+  mergePolicyFactRequestIntoDiagnostic,
+  policyArtifactContent,
+  renderArtificerPolicyPrompt,
+  revisionReportText,
+  validateArtificerPolicyArtifactContent,
+  validateArtificerPolicyGenerationOutput,
+  type ArtificerPolicyArtifactContent,
+  type ArtificerPolicyGenerationOutput,
+  type ArtificerRunnerOutput as PolicyRunnerOutput,
+  type DraftAssessment,
+  type DraftFailure,
+  type GenerationReport,
+  type PolicyGenerationEvidenceProvider,
+  type WorkspaceStrictness,
+} from './artificer-policy-generation.js';
 
 // ── Artificer-specific context ──────────────────────────────────────────────
 
@@ -153,6 +172,10 @@ interface ArtificerContext {
    * evidence contract), never as 'prompt'.
    */
   readonly channel: string | null;
+  /** Authoritative principle id stamped on the scribe artifact row, when present. */
+  readonly sourcePrincipleId?: string | null;
+  /** Scribe revision count observed while selecting the current scribe artifact. */
+  readonly scribeRevisionCount?: number;
 }
 
 // ── Result Types (backward-compatible exports) ───────────────────────────────
@@ -166,7 +189,7 @@ export interface ArtificerRunnerResult {
   readonly artifactId?: string;
   readonly resultRef?: string;
   readonly contextHash?: string;
-  readonly output?: ArtificerRuleOutput;
+  readonly output?: ArtificerRuleOutput | PolicyRunnerOutput;
   readonly errorCategory?: PDErrorCategory;
   readonly failureReason?: string;
   readonly attemptCount: number;
@@ -238,6 +261,12 @@ export interface ArtificerRunnerDeps extends PeerRunnerDeps {
    * loudly before any LLM call.
    */
   readonly trustedFacts?: ArtificerTrustedFactsPort;
+  /**
+   * RulePolicy generation evidence port (Requirement 15.1-15.3). When present,
+   * this runner uses the P-5 policy generation loop; the legacy free-code path
+   * remains only until task 21.2 removes it.
+   */
+  readonly policyEvidence?: PolicyGenerationEvidenceProvider;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -563,6 +592,42 @@ function validateV2OutputContract(
   return errors;
 }
 
+interface PolicyGenerationState {
+  readonly finalModelOutput: ArtificerPolicyGenerationOutput;
+  readonly finalRunId: string;
+  readonly artifactContent?: ArtificerPolicyArtifactContent;
+  readonly assessment?: DraftAssessment;
+  readonly strictness: WorkspaceStrictness;
+  readonly principleId: string;
+}
+
+function policySourcePainSummary(pack: BehaviorExamplePack): string {
+  const source = pack.sourceNegativeCase;
+  return [
+    `Owner desired outcome: ${pack.ownerDesiredOutcome}`,
+    `Source negative case ${source.caseId}: tool ${source.toolName}, expected decision ${source.expectedDecision}.`,
+  ].join('\n');
+}
+
+function strictnessFromConfig(config: EffectivePdConfig | undefined): WorkspaceStrictness {
+  return config?.config.workspace?.strictness ?? 'medium';
+}
+
+function validationAssessment(errors: readonly string[]): DraftAssessment {
+  const failure: DraftFailure = { kind: 'validation', summary: errors.join('; '), details: [...errors] };
+  return { ok: false, failures: [failure] };
+}
+
+type UnsupportedPolicyOutput = Extract<PolicyRunnerOutput, { readonly kind: 'unsupported' }>;
+
+function isUnsupportedPolicyOutput(value: ArtificerRuleOutput | PolicyRunnerOutput): value is UnsupportedPolicyOutput {
+  return isRecord(value) && value.kind === 'unsupported';
+}
+
+function isPolicyArtifactRunnerOutput(value: ArtificerRuleOutput | PolicyRunnerOutput): value is ArtificerPolicyArtifactContent {
+  return isRecord(value) && Object.hasOwn(value, 'rulePolicy');
+}
+
 // ── ArtificerRunner ──────────────────────────────────────────────────────────
 
 /** Options for the ArtificerRunner. */
@@ -578,13 +643,15 @@ export interface ArtificerRunnerOptions extends PeerRunnerOptions {
   readonly hostSemanticContext?: ArtificerHostSemanticContext;
 }
 
-export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerRuleOutput> {
+export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerRuleOutput | PolicyRunnerOutput> {
   private readonly validator: ArtificerValidator;
   private readonly behaviorExamplePack: BehaviorExamplePack | undefined;
   /** SPEC-RULECODE-QUALITY-001 A1: defensive intent-basis guard's trusted-facts port. */
   private readonly trustedFacts: ArtificerTrustedFactsPort | undefined;
   private readonly hostSemanticContext: ArtificerHostSemanticContext | undefined;
   private readonly ledgerIdentity: CandidateIdentityPort | undefined;
+  private readonly policyEvidence: PolicyGenerationEvidenceProvider | undefined;
+  private readonly policyGenerationStates = new Map<string, PolicyGenerationState>();
 
   constructor(deps: ArtificerRunnerDeps, options: ArtificerRunnerOptions) {
     super(deps, options, {
@@ -599,6 +666,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
     this.trustedFacts = deps.trustedFacts;
     this.hostSemanticContext = options.hostSemanticContext;
     this.ledgerIdentity = deps.ledgerIdentity;
+    this.policyEvidence = deps.policyEvidence;
   }
 
   /**
@@ -753,7 +821,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
 
     if (deps.length === 0) {
       this.emitEvent('no_dependencies', taskId, {});
-      return { contextHash: 'empty', scribeArtifact: null, sourceScribeArtifactId: null, scribeDependencyTaskIds: [], adversarialFeedback, repairFeedback, revisionFeedback, channel, ...repairEvidenceExtras };
+      return { contextHash: 'empty', scribeArtifact: null, sourceScribeArtifactId: null, scribeDependencyTaskIds: [], adversarialFeedback, repairFeedback, revisionFeedback, channel, sourcePrincipleId: null, scribeRevisionCount: 0, ...repairEvidenceExtras };
     }
 
     for (const depId of deps) {
@@ -810,6 +878,8 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
           repairFeedback,
           revisionFeedback,
           channel,
+          sourcePrincipleId: firstArtifact.sourcePrincipleId ?? null,
+          scribeRevisionCount: hydratePITaskRecord(depTask)?.revisionCount ?? 0,
           ...repairEvidenceExtras,
           ...(resolvedDreamer !== undefined ? { dreamerContext: resolvedDreamer.dreamerContext } : {}),
         };
@@ -817,21 +887,23 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
     }
 
     this.emitEvent('no_scribe_artifact', taskId, {});
-    return { contextHash: 'empty', scribeArtifact: null, sourceScribeArtifactId: null, scribeDependencyTaskIds: [], adversarialFeedback, repairFeedback, channel, ...repairEvidenceExtras };
+    return { contextHash: 'empty', scribeArtifact: null, sourceScribeArtifactId: null, scribeDependencyTaskIds: [], adversarialFeedback, repairFeedback, channel, sourcePrincipleId: null, scribeRevisionCount: 0, ...repairEvidenceExtras };
   }
 
   async invokeRuntime(taskId: string, context: ArtificerContext): Promise<RunHandle> {
     if (!context.scribeArtifact || !context.sourceScribeArtifactId) {
       throw new PDRuntimeError('input_invalid', 'Scribe dependency artifact not resolved');
     }
+    let authoritativePrincipleId = context.sourcePrincipleId ?? null;
     if (context.channel !== 'prompt' && this.ledgerIdentity) {
       const source = await this.artifactStore.getArtifactById(context.sourceScribeArtifactId);
       if (!source) throw new PDRuntimeError('input_invalid', 'candidate_identity_unavailable:scribe_missing');
-      await verifyArtifactCandidateIdentity(source, {
+      const identity = await verifyArtifactCandidateIdentity(source, {
         ledger: this.ledgerIdentity,
         getArtifactById: id => this.artifactStore.getArtifactById(id),
         getTaskDiagnosticJson: async id => (await this.stateManager.getTask(id))?.diagnosticJson ?? null,
       });
+      authoritativePrincipleId = identity.principleId;
     }
 
     let scribeArtifactInput: unknown;
@@ -988,6 +1060,16 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
       }
     }
 
+    if (this.policyEvidence !== undefined) {
+      return this.invokePolicyRuntime({
+        taskId,
+        context,
+        scribeArtifactInput,
+        intentContract,
+        authoritativePrincipleId,
+      });
+    }
+
     const builder = new ArtificerPromptBuilder();
     const { message, systemPrompt } = builder.buildPrompt({
       // PRI-982: the pack rides the prompt only when actually injected; a
@@ -1058,6 +1140,184 @@ ${context.revisionFeedback}
     });
   }
 
+  private async resolvePolicyRuleVersioning(input: {
+    readonly principleId: string;
+    readonly artifactId: string;
+  }): Promise<{ readonly versionSequence: number; readonly ruleLineageId: string }> {
+    const listByPrinciple = this.artifactStore.listBySourcePrincipleId;
+    if (listByPrinciple === undefined) return { versionSequence: 1, ruleLineageId: input.artifactId };
+    const records = await listByPrinciple.call(this.artifactStore, input.principleId);
+    let maxSequence = 0;
+    let ruleLineageId: string | undefined;
+    for (const record of records) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(record.contentJson);
+      } catch {
+        continue;
+      }
+      const validated = validateArtificerPolicyArtifactContent(parsed);
+      if (!validated.ok) {
+        if (isRecord(parsed) && Object.hasOwn(parsed, 'rulePolicy')) {
+          this.emitEvent('policy_lineage_artifact_invalid', input.artifactId, { artifactId: record.artifactId });
+        }
+        continue;
+      }
+      if (validated.content.rulePolicy.principleId !== input.principleId) continue;
+      maxSequence = Math.max(maxSequence, validated.content.meta.versionSequence);
+      ruleLineageId ??= validated.content.ruleLineageId;
+    }
+    return {
+      versionSequence: maxSequence + 1,
+      ruleLineageId: ruleLineageId ?? input.artifactId,
+    };
+  }
+
+  /** P-5 policy generation loop: validate → tests/matrix → replay → revise, at most three model rounds. */
+  private async invokePolicyRuntime(input: {
+    readonly taskId: string;
+    readonly context: ArtificerContext;
+    readonly scribeArtifactInput: unknown;
+    readonly intentContract: unknown;
+    readonly authoritativePrincipleId: string | null;
+  }): Promise<RunHandle> {
+    const { taskId } = input;
+    if (this.behaviorExamplePack === undefined) {
+      throw new PDRuntimeError('input_invalid', 'behavior_example_pack_missing: RulePolicy generation requires the source pain evidence pack', {
+        reasonCode: 'owner_behavior_examples_required',
+        nextAction: 'attach valid Owner-labelled evidence, then resume the task through the consumer evidence preflight',
+      });
+    }
+    if (this.policyEvidence === undefined) {
+      throw new PDRuntimeError('input_invalid', 'policy_generation_evidence_unavailable: no RulePolicy evidence provider was wired', {
+        reasonCode: 'policy_generation_evidence_unavailable',
+        nextAction: 'wire the host RulePolicy evidence provider before running artificer generation',
+      });
+    }
+    if (input.authoritativePrincipleId === null || input.authoritativePrincipleId.trim() === '') {
+      throw new PDRuntimeError('input_invalid', 'policy_principle_identity_missing: RulePolicy generation requires an authoritative principle id', {
+        reasonCode: 'policy_principle_identity_missing',
+        nextAction: 'repair the scribe artifact principle identity and create a new revision',
+      });
+    }
+    const strictness = strictnessFromConfig(this.config.effectiveConfig);
+    let sourceEvidence;
+    try {
+      sourceEvidence = await this.policyEvidence.prepareSource({ evidenceRefs: this.behaviorExamplePack.evidenceRefs });
+    } catch (error) {
+      throw new PDRuntimeError('input_invalid', `policy_source_evidence_unavailable: ${error instanceof Error ? error.message : String(error)}`, {
+        reasonCode: 'policy_source_evidence_unavailable',
+        nextAction: 'verify the pain-linked trajectory evidence is present and readable, then resume the task',
+      });
+    }
+
+    const principle = isRecord(input.scribeArtifactInput) && isRecord(input.scribeArtifactInput.principleDraft)
+      ? input.scribeArtifactInput.principleDraft
+      : input.scribeArtifactInput;
+    const basePayload = buildPolicyGenerationInputPayload({
+      principle,
+      intentContract: input.intentContract,
+      sourcePainSummary: policySourcePainSummary(this.behaviorExamplePack),
+      sourceCase: sourceEvidence.sourceCase,
+      strictness,
+    });
+    const systemPrompt = renderArtificerPolicyPrompt();
+    const attempts: { readonly round: number; readonly failures: readonly DraftFailure[] }[] = [];
+    let revision = '';
+
+    for (let round = 1; round <= 3; round += 1) {
+      const handle = await this.runtimeAdapter.startRun({
+        agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
+        taskRef: { taskId },
+        inputPayload: `${basePayload}${revision}`,
+        contextItems: [],
+        outputSchemaRef: 'artificer-policy-output',
+        timeoutMs: this.resolvedOptions.timeoutMs,
+        systemPrompt,
+      });
+      const status = await this.pollUntilTerminal(handle);
+      if (status.status !== 'succeeded') return handle;
+      const modelPayload = await this.fetchAndParseOutput(handle.runId, taskId);
+      const outer = validateArtificerPolicyGenerationOutput(modelPayload);
+      if (!outer.ok) {
+        const assessment = validationAssessment(outer.errors);
+        attempts.push({ round, failures: assessment.failures });
+        if (round === 3) {
+          throw new PDRuntimeError('input_invalid', `policy_generation_failed_after_3_rounds: ${generationFailureSummary(assessment)}`, {
+            reasonCode: 'policy_generation_failed_after_3_rounds',
+            generationReport: { rounds: round, strictness, attempts },
+          });
+        }
+        revision = revisionReportText(assessment, strictness);
+        continue;
+      }
+      if (outer.output.kind === 'unsupported') {
+        this.policyGenerationStates.set(taskId, {
+          finalModelOutput: structuredClone(outer.output),
+          finalRunId: handle.runId,
+          strictness,
+          principleId: input.authoritativePrincipleId,
+        });
+        return handle;
+      }
+
+      const rawPolicy = { ...outer.output.policy, principleId: input.authoritativePrincipleId };
+      const assessment = await assessPolicyDraft({
+        rawPolicy,
+        evidenceProvider: this.policyEvidence,
+        evidenceRefs: this.behaviorExamplePack.evidenceRefs,
+        strictness,
+        env: {
+          locale: this.resolvedOptions.outputLanguage === 'zh-CN' ? 'zh-CN' : 'en',
+          platform: process.platform,
+          effectiveExemptPrefixes: [],
+        },
+      });
+      if (!assessment.ok || assessment.policy === undefined || assessment.test === undefined || assessment.matrixFailures === undefined || assessment.replay === undefined) {
+        attempts.push({ round, failures: assessment.failures });
+        if (round === 3) {
+          throw new PDRuntimeError('input_invalid', `policy_generation_failed_after_3_rounds: ${generationFailureSummary(assessment)}`, {
+            reasonCode: 'policy_generation_failed_after_3_rounds',
+            generationReport: { rounds: round, strictness, attempts, lastAssessment: assessment },
+          });
+        }
+        revision = revisionReportText(assessment, strictness);
+        continue;
+      }
+
+      const artifactId = `pi-art-${taskId}-${this.requireExecutionRunId()}`;
+      const versioning = await this.resolvePolicyRuleVersioning({ principleId: input.authoritativePrincipleId, artifactId });
+      const generationReport: GenerationReport = {
+        rounds: round,
+        strictness,
+        triggerBudget: assessment.replay.triggerShare,
+        attempts,
+        final: {
+          test: assessment.test,
+          matrixFailures: assessment.matrixFailures,
+          replay: assessment.replay,
+        },
+      };
+      const artifactContent = policyArtifactContent({
+        policy: assessment.policy,
+        versionSequence: versioning.versionSequence,
+        ruleLineageId: versioning.ruleLineageId,
+        inputContract: input.intentContract,
+        generationReport,
+      });
+      this.policyGenerationStates.set(taskId, {
+        finalModelOutput: structuredClone(outer.output),
+        finalRunId: handle.runId,
+        artifactContent,
+        assessment,
+        strictness,
+        principleId: input.authoritativePrincipleId,
+      });
+      return handle;
+    }
+    throw new PDRuntimeError('input_invalid', 'policy_generation_failed_after_3_rounds: revision loop invariant exhausted');
+  }
+
   /**
    * EP002-R4: restore Owner-labelled goldenTraceCases from the authoritative
    * (bounded) pack BEFORE validation. The v2 contract requires the artifact to
@@ -1071,6 +1331,7 @@ ${context.revisionFeedback}
    */
   protected override async fetchAndParseOutput(runId: string, taskId: string): Promise<unknown> {
     const output = await super.fetchAndParseOutput(runId, taskId);
+    if (this.policyEvidence !== undefined) return output;
     if (this.behaviorExamplePack === undefined
       || output === null || typeof output !== 'object' || Array.isArray(output)) {
       return output;
@@ -1097,19 +1358,32 @@ ${context.revisionFeedback}
   }
 
   async validateOutput(output: unknown, taskId: string, context: ArtificerContext): Promise<PeerRunnerValidationResult> {
+    if (this.policyEvidence !== undefined) {
+      if (isRecord(output) && Object.hasOwn(output, 'rulePolicy')) {
+        const artifact = validateArtificerPolicyArtifactContent(output);
+        return artifact.ok
+          ? { valid: true, errors: [] }
+          : { valid: false, errors: artifact.errors, errorCategory: 'output_invalid' };
+      }
+      const outer = validateArtificerPolicyGenerationOutput(output);
+      const state = this.policyGenerationStates.get(taskId);
+      if (outer.ok && outer.output.kind === 'unsupported' && state !== undefined && deepJsonEqual(outer.output, state.finalModelOutput)) {
+        return { valid: true, errors: [] };
+      }
+      return {
+        valid: false,
+        errors: outer.ok
+          ? ['policy generation output does not match the assessed final model output']
+          : outer.errors,
+        errorCategory: 'output_invalid',
+      };
+    }
+
     const result = await this.validator.validate(output, taskId, context.sourceScribeArtifactId ?? undefined);
     // EP002-R4: the echo contract must compare against the SAME bounded
     // projection the prompt presented (the model can only copy what it
     // saw); validating against the raw pack would reject every honest
     // echo on real-sized workspaces.
-    //
-    // PRI-982 (SPEC-PD-IAER-001 §4.2): the v2 Owner-echo contract applies
-    // whenever a pack is INJECTED (any channel — injected Owner evidence is
-    // protected everywhere). A pack-ABSENT prompt-channel task runs its legal
-    // non-L2 pipeline with no Owner labels to protect → no echo contract. A
-    // pack-ABSENT non-prompt task still fails the v2 contract (missing pack,
-    // unchanged PRI-780 rule — defense in depth behind the invokeRuntime
-    // guard).
     const modeErrors = this.behaviorExamplePack !== undefined
       ? validateV2OutputContract(output, boundPackForPrompt(this.behaviorExamplePack))
       : context.channel === 'prompt'
@@ -1125,7 +1399,6 @@ ${context.revisionFeedback}
     } else if (isPDErrorCategory(rawCategory)) {
       errorCategory = rawCategory;
     } else {
-      // Invalid errorCategory from validator — fail loud, do not pass through
       return {
         valid: false,
         errors: [...result.errors, `invalid errorCategory: ${rawCategory}`],
@@ -1136,11 +1409,6 @@ ${context.revisionFeedback}
     return {
       errors: [...result.errors, ...modeErrors],
       valid: result.valid && modeErrors.length === 0,
-      // CodeRabbit PR2 outside-diff comment: when the base validator passes but
-      // the v2-only output contract validation fails, errorCategory is still
-      // undefined. Since modeErrors are structural contract violations
-      // (permanent, not retriable), classify them as 'output_invalid' to match
-      // permanentErrorCategories.
       errorCategory: errorCategory ?? (modeErrors.length > 0 ? 'output_invalid' : undefined),
     };
   }
@@ -1174,20 +1442,26 @@ ${context.revisionFeedback}
    * terminal-task counterpart of run(): it never invokes the runtime and is
    * fail-closed when the persisted run/output/artifact evidence is incomplete.
    */
-  async recoverSucceededResult(task: TaskRecord): Promise<SucceededRunnerRecovery<ArtificerRuleOutput>> {
+  async recoverSucceededResult(task: TaskRecord): Promise<SucceededRunnerRecovery<ArtificerRuleOutput | PolicyRunnerOutput>> {
     let currentScribeArtifactId: string;
     try {
       currentScribeArtifactId = await this.resolveCurrentScribeInputArtifactId(task);
     } catch (err) {
       return { outcome: 'invalid', reason: `current_input_unavailable:${err instanceof Error ? err.message : String(err)}` };
     }
-    return recoverSucceededPeerRunnerResult<ArtificerRuleOutput>({
+    return recoverSucceededPeerRunnerResult<ArtificerRuleOutput | PolicyRunnerOutput>({
       task,
       expectedTaskKind: 'artificer',
       resultRefPrefix: this.config.resultRefPrefix,
       stateManager: this.stateManager,
       artifactStore: this.artifactStore,
-      validateOutput: (output, taskId) => this.validator.validate(output, taskId, currentScribeArtifactId),
+      validateOutput: async (output, taskId) => {
+        if (this.policyEvidence !== undefined) {
+          const artifact = validateArtificerPolicyArtifactContent(output);
+          return { valid: artifact.ok, errors: artifact.ok ? [] : artifact.errors };
+        }
+        return this.validator.validate(output, taskId, currentScribeArtifactId);
+      },
       verifyRecoveredEvidence: ({ output, artifactOutput }) => (
         JSON.stringify(output) === JSON.stringify(artifactOutput)
           ? null
@@ -1200,13 +1474,16 @@ ${context.revisionFeedback}
   async succeedTask(
     taskId: string,
     runId: string,
-    output: ArtificerRuleOutput,
+    output: ArtificerRuleOutput | PolicyRunnerOutput,
     task: TaskRecord,
     contextHash: string,
     context: ArtificerContext,
-  ): Promise<PeerRunnerResult<ArtificerRuleOutput>> {
+  ): Promise<PeerRunnerResult<ArtificerRuleOutput | PolicyRunnerOutput>> {
     // Lineage consistency: sourceScribeArtifactId must match buildContext result (ERR-004, ERR-008).
-    if (!context.sourceScribeArtifactId || output.sourceScribeArtifactId !== context.sourceScribeArtifactId) {
+    // RulePolicy envelopes do not carry the legacy echo fields; their lineage is authoritative
+    // through the scribe artifact row and the artifact lineage list instead.
+    if (!isPolicyArtifactRunnerOutput(output) && !isUnsupportedPolicyOutput(output)
+      && (!context.sourceScribeArtifactId || output.sourceScribeArtifactId !== context.sourceScribeArtifactId)) {
       throw new PDRuntimeError(
         'output_invalid',
         `sourceScribeArtifactId mismatch: expected ${context.sourceScribeArtifactId ?? '(none)'}, got ${output.sourceScribeArtifactId}`,
@@ -1222,6 +1499,30 @@ ${context.revisionFeedback}
         errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
       });
       throw updateErr;
+    }
+
+    if (isUnsupportedPolicyOutput(output)) {
+      const state = this.policyGenerationStates.get(taskId);
+      if (state === undefined) {
+        throw new PDRuntimeError('output_invalid', 'unsupported policy output missing its generation state');
+      }
+      await this.stateManager.applyFencedDiagnosticJson(this.requireLeaseFence(), (current) => (
+        mergePolicyFactRequestIntoDiagnostic(current, output, state.principleId)
+      ));
+      const failureReason = `unsupported:${output.reasonCode}: ${output.explanation}`;
+      await this.markFailedFenced({ taskId, errorCategory: 'input_invalid', failureReason, runId });
+      this.emitEvent('policy_generation_unsupported', taskId, {
+        reasonCode: output.reasonCode,
+        hasFactRequest: output.factRequest !== undefined,
+      });
+      return {
+        status: 'failed',
+        taskId,
+        runId,
+        errorCategory: 'input_invalid',
+        failureReason,
+        attemptCount: task.attemptCount,
+      };
     }
 
     // Resolve lineage artifact IDs
@@ -1256,6 +1557,8 @@ ${context.revisionFeedback}
         sourceTaskId: taskId,
         lineageArtifactIds,
         validationStatus: 'pending',
+        ...(isPolicyArtifactRunnerOutput(output) ? { sourceRuleId: output.ruleId } : {}),
+        ...(isPolicyArtifactRunnerOutput(output) && typeof context.sourcePrincipleId === 'string' ? { sourcePrincipleId: context.sourcePrincipleId } : {}),
         // Layer 0 (design §6.1, task 3.11): artificer's edge predecessor is
         // scribe. The dreamer 5-dim context still flows through the separate
         // PRI-508 `resolveDreamerContext` path (F2) — it does NOT enter
@@ -1293,7 +1596,7 @@ ${context.revisionFeedback}
     this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
-      implementationSummary: output.implementationSummary,
+      implementationSummary: isPolicyArtifactRunnerOutput(output) ? `RulePolicy ${output.ruleId}` : output.implementationSummary,
     });
 
     return {
@@ -1319,6 +1622,14 @@ ${context.revisionFeedback}
    * super.postFetchTransform() to inherit it.
    */
   protected override postFetchTransform(taskId: string, untrustedOutput: unknown, _context: ArtificerContext): void {
+    if (this.policyEvidence !== undefined) {
+      const state = this.policyGenerationStates.get(taskId);
+      if (state?.artifactContent !== undefined && deepJsonEqual(untrustedOutput, state.finalModelOutput) && isRecord(untrustedOutput)) {
+        for (const key of Object.keys(untrustedOutput)) Reflect.deleteProperty(untrustedOutput, key);
+        Object.assign(untrustedOutput, state.artifactContent);
+      }
+      return;
+    }
     super.postFetchTransform(taskId, untrustedOutput, _context);
     // Shared lineage echo gate (PRI-541). sourceScribeArtifactId is nullable
     // (rule-plan candidates with no scribe predecessor): when null there is
@@ -1338,7 +1649,23 @@ ${context.revisionFeedback}
     }
   }
 
-  protected override emitSuccessTelemetry(taskId: string, output: ArtificerRuleOutput): void {
+  protected override emitSuccessTelemetry(taskId: string, output: ArtificerRuleOutput | PolicyRunnerOutput): void {
+    if (isPolicyArtifactRunnerOutput(output)) {
+      this.emitEvent('implementation_plan_generated', taskId, {
+        implementationSummary: `RulePolicy ${output.ruleId}`,
+        affectedTools: output.rulePolicy.appliesTo,
+        goldenTraceCaseCount: output.rulePolicy.tests.length,
+      });
+      return;
+    }
+    if (isUnsupportedPolicyOutput(output)) {
+      this.emitEvent('implementation_plan_generated', taskId, {
+        implementationSummary: `unsupported:${output.reasonCode}`,
+        affectedTools: [],
+        goldenTraceCaseCount: 0,
+      });
+      return;
+    }
     this.emitEvent('implementation_plan_generated', taskId, {
       implementationSummary: output.implementationSummary,
       affectedTools: output.affectedTools,

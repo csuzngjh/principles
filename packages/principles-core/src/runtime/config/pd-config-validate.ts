@@ -29,6 +29,7 @@ import {
   type ReuseEvaluationConfig,
   type AdaptiveActivationConfig,
   WORKSPACE_ENVIRONMENTS,
+  WORKSPACE_STRICTNESS_LEVELS,
   type ProfileConfig,
   type ContextInjectionConfig,
   type ProjectFocusMode,
@@ -651,6 +652,10 @@ function isWorkspaceEnvironment(value: string): value is WorkspaceEnvironment {
   return WORKSPACE_ENVIRONMENTS.some(environment => environment === value);
 }
 
+function isWorkspaceStrictness(value: string): value is NonNullable<WorkspaceConfig['strictness']> {
+  return WORKSPACE_STRICTNESS_LEVELS.some(strictness => strictness === value);
+}
+
 function validateWorkspaceConfig(
   raw: unknown,
   path: string,
@@ -689,8 +694,18 @@ function validateWorkspaceConfig(
     }
   }
 
+  const strictnessRaw = readOwn(raw, 'strictness');
+  let strictness: WorkspaceConfig['strictness'];
+  if (strictnessRaw !== undefined) {
+    if (isString(strictnessRaw) && isWorkspaceStrictness(strictnessRaw)) {
+      strictness = strictnessRaw;
+    } else {
+      errors.push(err(`${path}.strictness`, `workspace.strictness must be one of ${WORKSPACE_STRICTNESS_LEVELS.join('|')}, got ${safePreview(strictnessRaw)}`, `Set workspace.strictness to one of ${WORKSPACE_STRICTNESS_LEVELS.join(', ')}, or remove the key to use medium`));
+    }
+  }
+
   // Reject unknown keys in workspace section
-  const knownWorkspaceKeys = new Set(['default', 'environment']);
+  const knownWorkspaceKeys = new Set(['default', 'environment', 'strictness']);
   for (const key of Object.keys(raw)) {
     if (DANGEROUS_KEYS.has(key)) continue;
     if (!knownWorkspaceKeys.has(key)) {
@@ -710,7 +725,7 @@ function validateWorkspaceConfig(
 
   return {
     ok: true,
-    value: { default: defaultRaw, ...(environment !== undefined ? { environment } : {}) },
+    value: { default: defaultRaw, ...(environment !== undefined ? { environment } : {}), ...(strictness !== undefined ? { strictness } : {}) },
   };
 }
 

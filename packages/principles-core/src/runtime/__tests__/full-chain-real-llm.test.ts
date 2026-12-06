@@ -10,6 +10,7 @@ import { ScribeRunner } from '../internalization/scribe-runner.js';
 import { DefaultScribeValidator } from '../internalization/scribe-output.js';
 import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
+import type { ArtificerRuleOutput } from '../internalization/artificer-output.js';
 import { EvaluatorRunner } from '../internalization/evaluator-runner.js';
 import { DefaultEvaluatorValidator } from '../internalization/evaluator-output.js';
 import { RolloutReviewerRunner } from '../internalization/rollout-reviewer-runner.js';
@@ -168,8 +169,8 @@ describe.skipIf(!config)('Full Internalization Chain Real LLM E2E', () => {
     const artificerTaskId = await createTask('artificer', [scribeTaskId]);
     const artificerResult = await runWithRetry(artificerRunner, artificerTaskId, retryOpts);
     expect(artificerResult.status).toBe('succeeded');
-    expect(artificerResult.output?.implementationSummary).toBeDefined();
-    expect(artificerResult.output?.implementationCode).toBeDefined();
+    expect((artificerResult.output as ArtificerRuleOutput | undefined)?.implementationSummary).toBeDefined();
+    expect((artificerResult.output as ArtificerRuleOutput | undefined)?.implementationCode).toBeDefined();
 
     const evaluatorTaskId = await createTask('evaluator', [artificerTaskId]);
     const evaluatorResult = await runWithRetry(evaluatorRunner, evaluatorTaskId, retryOpts);

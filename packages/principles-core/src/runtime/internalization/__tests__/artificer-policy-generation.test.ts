@@ -1,0 +1,230 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ArtificerRunner, type ArtificerRunnerDeps } from '../artificer-runner.js';
+import { DefaultArtificerValidator } from '../artificer-output.js';
+import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
+import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
+import type { BehaviorExamplePack } from '../behavior-example-pack.js';
+import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
+import { validateArtificerPolicyArtifactContent } from '../artificer-policy-generation.js';
+import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
+import type { ReplayTimelineCall } from '../rule-policy/policy-replay.js';
+import type { TaskRecord } from '../../task-status.js';
+import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
+import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
+import { installFencedLeaseMock } from '../../__tests__/fixtures/fenced-state-manager.js';
+
+const SCRIBE_TASK_ID = 'scribe-policy-001';
+const ARTIFICER_TASK_ID = 'artificer-policy-001';
+const SCRIBE_ARTIFACT_ID = 'pi-art-scribe-policy-001';
+
+function facts(kind: string): { readonly 'action.kind': string } {
+  return { 'action.kind': kind };
+}
+
+function testCase(input: { id: string; origin: 'source' | 'positive' | 'negative'; kind: string; expectTrigger: boolean }) {
+  return { id: input.id, origin: input.origin, description: `${input.origin} ${input.id}`, facts: facts(input.kind), expect: input.expectTrigger ? 'trigger' as const : 'no_trigger' as const };
+}
+
+function policy(overrides: Partial<RulePolicyV2> = {}): RulePolicyV2 {
+  return {
+    version: 2,
+    principleId: 'model-must-not-win',
+    appliesTo: ['write'],
+    trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+    obligation: {
+      label: 'verify writes',
+      acts: ['verify'],
+      customChecks: [],
+      freshAfter: 'session',
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    suggestedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+    extraExemptPrefixes: [],
+    messages: { why: 'Writes need verification.' },
+    tests: [
+      testCase({ id: 'source-model', origin: 'source', kind: 'read', expectTrigger: true }),
+      testCase({ id: 'positive-a', origin: 'positive', kind: 'write', expectTrigger: true }),
+      testCase({ id: 'positive-b', origin: 'positive', kind: 'write', expectTrigger: true }),
+      testCase({ id: 'negative-a', origin: 'negative', kind: 'read', expectTrigger: false }),
+      testCase({ id: 'negative-b', origin: 'negative', kind: 'search', expectTrigger: false }),
+    ],
+    ...overrides,
+  };
+}
+
+function call(sequence: number, kind: string): ReplayTimelineCall {
+  return {
+    sequence,
+    toolCallId: sequence,
+    input: {
+      action: { toolName: 'edit', normalizedPath: 'src/a.ts', paramsSummary: {}, canonicalKind: 'write', targetPaths: ['src/a.ts'] },
+      workspace: { isRiskPath: false },
+      session: { sessionId: `s${sequence}` },
+      evolution: { epTier: 0 },
+      derived: { estimatedLineChanges: 1, bashRisk: 'normal' },
+    },
+    facts: facts(kind),
+  };
+}
+
+function evidenceProvider(): PolicyGenerationEvidenceProvider {
+  const sourceCase = call(1, 'write');
+  return {
+    prepareSource: () => Promise.resolve({ sourceCase }),
+    prepare: () => Promise.resolve({
+      sourceCase,
+      sessions: [
+        { sessionId: 's1', calls: [call(1, 'write')] },
+        { sessionId: 's2', calls: [call(2, 'read')] },
+        { sessionId: 's3', calls: [call(3, 'read')] },
+        { sessionId: 's4', calls: [call(4, 'read')] },
+      ],
+      host: { exemptPrefixes: ['.principles/modes/'] },
+    }),
+  };
+}
+
+function pack(): BehaviorExamplePack {
+  const ruleContext = {
+    version: 2 as const,
+    history: { status: 'available' as const, truncated: false, calls: [] },
+    facts: { priorReadOfTarget: 'unknown' as const, readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
+  };
+  return {
+    sourceNegativeCase: { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: 'src/a.ts' }, expectedDecision: 'block', ruleContext },
+    ownerDesiredOutcome: 'verify writes',
+    positiveCounterexamples: [
+      { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: 'src/a.ts' }, expectedDecision: 'allow', ruleContext },
+    ],
+    evidenceRefs: ['pain:1', 'tool_call:1'],
+    redactionNotes: [],
+  };
+}
+
+function task(kind: 'scribe' | 'artificer'): TaskRecord {
+  return {
+    taskId: kind === 'scribe' ? SCRIBE_TASK_ID : ARTIFICER_TASK_ID,
+    taskKind: kind,
+    status: kind === 'scribe' ? 'succeeded' : 'pending',
+    attemptCount: kind === 'scribe' ? 1 : 0,
+    maxAttempts: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    diagnosticJson: createPITaskDiagnosticJson({
+      dependencyTaskIds: kind === 'artificer' ? [SCRIBE_TASK_ID] : [],
+      channel: kind === 'artificer' ? 'prompt' : 'code_tool_hook',
+      timeoutMs: 300000,
+      inputArtifactRefs: [],
+      outputArtifactRefs: [],
+    }),
+  };
+}
+
+function stateManager(): RuntimeStateManager {
+  const artificer = task('artificer');
+  const scribe = task('scribe');
+  return installFencedLeaseMock({
+    acquireLease: vi.fn().mockResolvedValue(artificer),
+    getTask: vi.fn().mockImplementation((id: string) => Promise.resolve(id === ARTIFICER_TASK_ID ? artificer : id === SCRIBE_TASK_ID ? scribe : null)),
+    getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [], degradedRuns: [] }),
+    updateRunOutput: vi.fn().mockResolvedValue(undefined),
+    markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+    markTaskFailed: vi.fn().mockResolvedValue(undefined),
+    markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+    getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+  }) as unknown as RuntimeStateManager;
+}
+
+async function makeRunner(outputs: readonly unknown[]) {
+  const artifactStore = new MemoryPIArtifactStore();
+  await artifactStore.upsertArtifact({
+    artifactId: SCRIBE_ARTIFACT_ID,
+    artifactKind: 'principle',
+    sourceTaskId: SCRIBE_TASK_ID,
+    sourcePrincipleId: 'principle-001',
+    lineageArtifactIds: [],
+    validationStatus: 'validated',
+    contentJson: JSON.stringify({ principleDraft: { title: 'Verify writes', statement: 'Verify every write.' }, intentContract: { ownerIntent: 'verify writes' } }),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  const queue = [...outputs];
+  const starts: unknown[] = [];
+  const payloads = new Map<string, unknown>();
+  const runtimeAdapter = new TestDoubleRuntimeAdapter({
+    onStartRun: (input) => {
+      starts.push(input);
+      const runId = `run-${starts.length}`;
+      const payload = queue.length > 0 ? queue.shift() : outputs[outputs.length - 1];
+      payloads.set(runId, payload);
+      return { runId, runtimeKind: 'test-double', startedAt: new Date().toISOString() };
+    },
+    onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
+  });
+  const deps: ArtificerRunnerDeps = {
+    stateManager: stateManager(),
+    runtimeAdapter,
+    eventEmitter: { emitTelemetry: vi.fn() },
+    artifactStore,
+    validator: new DefaultArtificerValidator(),
+    behaviorExamplePack: pack(),
+    policyEvidence: evidenceProvider(),
+  };
+  return {
+    artifactStore,
+    starts,
+    runner: new ArtificerRunner(deps, { owner: 'test', runtimeKind: 'artificer', pollIntervalMs: 1, timeoutMs: 1000 }),
+  };
+}
+
+describe('Artificer RulePolicy generation loop', () => {
+  it('accepts a valid policy, overrides model source facts, and writes the artifact envelope', async () => {
+    const { runner, artifactStore, starts } = await makeRunner([{ kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+    const artifacts = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
+    expect(artifacts).toHaveLength(1);
+    const content = validateArtificerPolicyArtifactContent(JSON.parse(artifacts[0]?.contentJson ?? ''));
+    expect(content.ok).toBe(true);
+    if (content.ok) {
+      expect(content.content.rulePolicy.principleId).toBe('principle-001');
+      expect(content.content.rulePolicy.tests.find((test) => test.origin === 'source')?.facts).toEqual(facts('write'));
+      expect(content.content.ruleLineageId).toBe(artifacts[0]?.artifactId);
+    }
+    const input = starts[0] as { inputPayload: string; systemPrompt: string; outputSchemaRef: string };
+    expect(input.outputSchemaRef).toBe('artificer-policy-output');
+    expect(input.systemPrompt).not.toContain('function evaluate');
+    expect(input.systemPrompt).toContain('action.kind');
+    expect(input.inputPayload).toContain('workspaceStrictness');
+  });
+
+
+  it('revises after an invalid first output and includes the structured failure report in round two', async () => {
+    const { runner, starts } = await makeRunner([{ bad: true }, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const second = starts[1] as { inputPayload: string };
+    expect(second.inputPayload).toContain('<pd_generation_report>');
+    expect(second.inputPayload).toContain('"kind": "validation"');
+  });
+
+  it('exhausts three failed rounds into terminal failed without artifact', async () => {
+    const { runner, artifactStore, starts } = await makeRunner([{ bad: 1 }, { bad: 2 }, { bad: 3 }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_generation_failed_after_3_rounds');
+    expect(starts).toHaveLength(3);
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('records fact_unavailable as an interim Fact_Request and reaches terminal failed without artifact', async () => {
+    const { runner, artifactStore } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('input_invalid');
+    expect(result.failureReason).toContain('unsupported:fact_unavailable');
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+});

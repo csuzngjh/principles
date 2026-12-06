@@ -878,8 +878,8 @@ describe('ArtificerRunner integration: test-double captures sourceScribeArtifact
 
     expect(result.status).toBe('succeeded');
     expect(capturedSourceScribeArtifactId).toBe(SCRIBE_ART_ID);
-    expect(result.output?.sourceScribeArtifactId).toBe(SCRIBE_ART_ID);
-    expect(result.output?.sourceTrace.scribeArtifactId).toBe(SCRIBE_ART_ID);
+    expect((result.output as ArtificerRuleOutput | undefined)?.sourceScribeArtifactId).toBe(SCRIBE_ART_ID);
+    expect((result.output as ArtificerRuleOutput | undefined)?.sourceTrace.scribeArtifactId).toBe(SCRIBE_ART_ID);
 
     const artifacts = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
     expect(artifacts).toHaveLength(1);
