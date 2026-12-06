@@ -34,7 +34,6 @@ import {
   type RuleBatchEvaluation,
 } from './rule-implementation-runtime.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { resolveTrustedPdBinary } from './trusted-pd-binary.js';
 import {
   createPolicyRuntime,
   type PolicyRun,
@@ -249,11 +248,6 @@ export interface ProductionRuleHostGateOptions {
    */
   affectedToolsObservability?: AffectedToolsObservabilityOptions;
   /**
-   * Installer/host-proven absolute pd shim paths. Tests and hosts that already
-   * resolved the shim may pass it here; default resolution reads the install
-   * layout read-only. Bare `pd` is never added by this gate.
-   */
-  trustedPdBinaries?: readonly string[];
    * RulePolicyV2 evaluation (SPEC-PD-RULE-POLICY-001 design §13). Policies are judged in-process
    * by core's `evaluatePolicy`; nothing here starts a child process. Every field has a default.
    */
@@ -332,7 +326,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
   const observabilityEnabled = options.affectedToolsObservability?.enabled
     ?? !affectedToolsObservabilityDisabledByEnv();
   const observabilitySink = options.affectedToolsObservability?.sink ?? defaultAffectedToolsSink;
-  const trustedPdBinaries = options.trustedPdBinaries ?? resolveTrustedPdBinary().trusted;
   const policyRuntime = createPolicyRuntime(options.rulePolicy, options.hostKind);
 
   /**

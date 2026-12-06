@@ -15,7 +15,6 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { resolvePdHome } from '@principles/install-layout';
 import type { GovernanceHostKind, SqliteConnection } from '@principles/core/runtime';
 import type { ModeStateFact } from '@principles/core/runtime/internalization/rule-context-v2';
 import {
@@ -49,8 +48,8 @@ export interface ModeStateQuery {
   hostSessionId: string;
   /** Governance workspace directory, printed in the hints. */
   governanceWorkspaceDir: string;
-  /** Command word for pd, already resolved and, when it has spaces, quoted (see `resolveTrustedPdBinary`). */
-  pdBin: string;
+  /** Command word for pd, already resolved and, when it has spaces, quoted; null when no installer-proven shim exists. */
+  pdBin: string | null;
   locale?: ModeStateLocale;
   /** Rules relevant to this session; reminders are grouped for these only. */
   ruleIds: readonly string[];
@@ -130,7 +129,7 @@ interface Hints {
 
 function buildHints(q: ModeStateQuery, sessionId: string): Hints | null {
   const values = [q.governanceWorkspaceDir, q.projectRoot, sessionId];
-  if (!isSafePdBin(q.pdBin) || !values.every(isSafeQuotedValue)) return null;
+  if (q.pdBin === null || !isSafePdBin(q.pdBin) || !values.every(isSafeQuotedValue)) return null;
   const suggestedFile = `${MODES_DIR}/${slug(q.labelHint)}-${sessionPrefix(sessionId)}.json`;
   const common = `--workspace "${q.governanceWorkspaceDir}" --project "${q.projectRoot}" --session "${sessionId}"`;
   const reason = REASON_PLACEHOLDER[q.locale ?? 'zh-CN'];
@@ -210,7 +209,9 @@ function describeError(error: unknown): string {
 export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
   const session = checkHostSessionId(q.hostSessionId);
   if (!session.ok) return unavailable(`session_id_invalid: ${session.reason}`);
-  const hints = buildHints(q, session.sessionId);
+  const hints = q.pdBin === null
+    ? { declareHint: null, waiveHint: null, suggestedFile: null }
+    : buildHints(q, session.sessionId);
   if (hints === null) {
     return unavailable('hint_unsafe_value: a workspace, project, session id or pd binary contains a quote, expansion or control character, so no recovery command can be rendered safely');
   }
@@ -267,43 +268,5 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
 
 // ── pd binary ──────────────────────────────────────────────────────────────
 
-export interface TrustedPdBinary {
-  /** Command word to print in hints: absolute path (quoted when it has spaces) or bare `pd`. */
-  bin: string;
-  /** Normalised absolute paths `identifyRecoveryControl` may treat as the installed pd. Empty for bare `pd`. */
-  trusted: readonly string[];
-  source: 'installed_runtime' | 'path_lookup';
-  /** Why the bare `pd` fallback was used. */
-  reason?: string;
-}
-
-function bareFallback(reason: string): TrustedPdBinary {
-  return { bin: 'pd', trusted: [], source: 'path_lookup', reason };
-}
-
-/**
- * The pd shim the installer owns (`<PD home>/runtime/bin/pd.cmd` on Windows, `pd` elsewhere),
- * resolved from the same PD-home authority the installer uses. Read-only: nothing under the
- * install directory is created or changed. When the shim cannot be proven to exist the
- * result is the bare `pd` (resolved through PATH by the shell), which is recognised without
- * any trusted path and therefore cannot be spoofed by a file the agent wrote.
- */
-export function resolveTrustedPdBinary(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-  platform: string = process.platform,
-): TrustedPdBinary {
-  const home = resolvePdHome({ env });
-  if (!home.ok) return bareFallback(`pd_home_unresolved: ${home.reason}`);
-  const shim = path.resolve(home.runtimeDir, 'bin', platform === 'win32' ? 'pd.cmd' : 'pd');
-  try {
-    if (!fs.statSync(shim).isFile()) return bareFallback(`shim_not_found: ${shim} is not a file`);
-  } catch (error) {
-    const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unreadable';
-    return bareFallback(`shim_not_found: ${shim} (${code})`);
-  }
-  return {
-    bin: /\s/.test(shim) ? `"${shim}"` : shim,
-    trusted: [shim],
-    source: 'installed_runtime',
-  };
-}
+export type { TrustedPdBinaryResolution as TrustedPdBinary } from './trusted-pd-binary.js';
+export { resolveTrustedPdBinary } from './trusted-pd-binary.js';

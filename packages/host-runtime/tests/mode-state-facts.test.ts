@@ -267,6 +267,15 @@ describe('hints', () => {
     expect(fact.waiveHint).toBe(`pd mode waive --workspace "${gov}" --project "${project}" --session "${SESSION}" --rule "{ruleId}" --reason "<写明为什么这次不适用>"`);
   });
 
+  it('omits recovery hints without making mode state unavailable when pd is unproven', () => {
+    const fact = loadModeStateFact(query({ pdBin: null }));
+    expect(fact.status).toBe('absent');
+    expect(fact.declareHint).toBeNull();
+    expect(fact.waiveHint).toBeNull();
+    expect(fact.suggestedFile).toBeNull();
+    assertValid(fact);
+  });
+
   it('uses the english reason placeholder for the en locale', () => {
     const fact = loadModeStateFact(query({ locale: 'en' }));
     expect(fact.waiveHint).toContain('--reason "<say why this does not apply this time>"');

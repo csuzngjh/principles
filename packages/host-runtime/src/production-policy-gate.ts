@@ -415,7 +415,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       hostKind,
       hostSessionId: args.sessionId,
       governanceWorkspaceDir: args.workspaceDir,
-      pdBin: resolvePdBinary().bin,
+      pdBin: resolvePdBinary().trusted.length > 0 ? resolvePdBinary().bin : null,
       locale,
       ruleIds: args.candidates.map((candidate) => candidate.ruleId),
       // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.

@@ -340,7 +340,9 @@ var meta = { name: 'design-gate-93', version: '1', ruleId: '${RULE_ID}', coversC
           hostKind: 'codex', projectDir: 'C:/pd-design-gate-93', toolSemantics: codexToolSemanticsResult.registry,
           ruleContextProvider: () => NOT_APPROVED_CONTEXT,
           implementationRuntime: createNodeRuleImplementationRuntime(),
-          ...(trustedPdBinaries !== undefined ? { trustedPdBinaries } : {}),
+          ...(trustedPdBinaries?.[0] !== undefined
+            ? { rulePolicy: { pdBinary: { bin: trustedPdBinaries[0], trusted: trustedPdBinaries, source: 'path_lookup' as const } } }
+            : {}),
         });
         return await gate(bashEvent(workspaceDir, { command }));
       } finally { connection.close(); }

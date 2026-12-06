@@ -199,6 +199,21 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(decisions().map((row) => row.conclusion).sort()).toEqual(['block', 'remind', 'remind']);
   });
 
+  it('omits recovery commands when the installer pd shim cannot be proven', async () => {
+    await arm({ ruleId: 'rule-unproven-pd', action: LIVE, enforcement: BLOCK });
+    const gate = createProductionRuleHostGate({
+      hostKind: 'codex',
+      projectDir: workspace.project,
+      implementationRuntime: codeRuntime(),
+      rulePolicy: { pdBinary: { bin: 'pd', trusted: [], source: 'path_lookup' } },
+    });
+    const result = await run(gate);
+    expect(result.decision).toBe('deny');
+    expect(result.reason).not.toContain('pd mode declare');
+    expect(result.reason).not.toContain('pd mode waive');
+    expect(result.reason).toContain(LABEL);
+  });
+
   it('allows after the host declares the required act, and says so in the ledger', async () => {
     await arm({ ruleId: 'rule-declare', action: LIVE, enforcement: BLOCK });
     const gate = makeGate();
