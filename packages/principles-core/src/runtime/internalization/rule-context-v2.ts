@@ -20,6 +20,9 @@
 
 import { baselineToolAlias as TOOL_ALIAS } from './tool-semantic-baseline.js';
 import { isDesignGateFact, type DesignGateFact } from './design-gate-facts.js';
+// cognitive-acts imports only rule-policy-paths (pure), so this value import cannot cycle back here.
+import { COGNITIVE_ACTS, type CognitiveActId } from './rule-policy/cognitive-acts.js';
+import type { SituationClass } from './rule-policy/mode-declaration.js';
 
 // ── public types ───────────────────────────────────────────────────────────
 
@@ -85,6 +88,34 @@ export type SessionWriteTargets =
   | { status: 'available'; lowerBound: number; includesCurrent: boolean }
   | { status: 'unavailable'; reason: string };
 
+/**
+ * Host-derived Mode_Store / Decision_Ledger view of one session
+ * (SPEC-PD-RULE-POLICY-001 Requirement 8; design.md §8). Never copied from tool
+ * parameters. `unavailable` is a distinct posture from `absent`: absent means
+ * nothing is registered, unavailable means the host could not find out.
+ */
+export interface ModeStateFact {
+  version: 1;
+  status: 'declared' | 'absent' | 'unavailable';
+  acts: Partial<Record<CognitiveActId, {
+    recordedAt: string;
+    revision: number;
+    customAnswerIds: readonly string[];
+    crossCheck?: { kind: 'reference' | 'command'; score: number | null };
+  }>>;
+  scopePaths: readonly string[] | null;
+  scopeRevision: number | null;
+  latestSituationClass: SituationClass | null;
+  /** ruleId → recordedAt[] ascending */
+  waiversByRule: Readonly<Record<string, readonly string[]>>;
+  /** ruleId → live reminder times ascending (Decision_Ledger) */
+  remindersByRule: Readonly<Record<string, readonly string[]>>;
+  declareHint: string | null;
+  waiveHint: string | null;
+  suggestedFile: string | null;
+  unavailableReason?: string;
+}
+
 export interface RuleBehaviorFacts {
   priorReadOfTarget: EvidenceState;
   readCount: number | null;
@@ -95,6 +126,8 @@ export interface RuleBehaviorFacts {
   designGate?: DesignGateFact;
   /** Absent = host did not provide it. Not constrained by the history-unavailable invariant. */
   sessionWriteTargets?: SessionWriteTargets;
+  /** Absent = host did not provide it. Not constrained by the history-unavailable invariant. */
+  modeState?: ModeStateFact;
 }
 
 export interface RuleBehaviorFactsTarget {
@@ -194,6 +227,154 @@ function validateSessionWriteTargets(value: unknown): string[] {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key) && !extraAllowed.includes(key)) errors.push('sessionWriteTargets.' + key + ' is not allowed for this status');
   }
+  return errors;
+}
+
+const MODE_STATE_TEXT_MAX = 2000;
+const MODE_STATE_REASON_MAX = 300;
+const MODE_STATE_STATUSES: ReadonlySet<string> = new Set(['declared', 'absent', 'unavailable']);
+const MODE_STATE_KEYS: ReadonlySet<string> = new Set([
+  'version', 'status', 'acts', 'scopePaths', 'scopeRevision', 'latestSituationClass',
+  'waiversByRule', 'remindersByRule', 'declareHint', 'waiveHint', 'suggestedFile', 'unavailableReason',
+]);
+// Exhaustive by construction: adding a SituationClass member without listing it here fails to compile.
+const SITUATION_CLASS_TABLE: Readonly<Record<SituationClass, true>> = {
+  routine: true, substantial: true, high_stakes: true, blocked: true, closing: true,
+};
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && ISO_TIMESTAMP.test(value) && Number.isFinite(Date.parse(value));
+}
+
+function validateModeStateActEntry(id: string, value: unknown): string[] {
+  const at = `modeState.acts.${id}`;
+  if (!isPlainObjectLike(value)) return [`${at} must be a plain object`];
+  if (!hasNoProtoKeys(value)) return [`${at} must not carry prototype-pollution keys`];
+  const errors: string[] = [];
+  if (!isIsoTimestamp(value.recordedAt)) errors.push(`${at}.recordedAt must be an ISO timestamp`);
+  const {revision} = value;
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) {
+    errors.push(`${at}.revision must be an integer >= 1`);
+  }
+  const {customAnswerIds} = value;
+  if (!Array.isArray(customAnswerIds) || customAnswerIds.some((x) => typeof x !== 'string' || x.length === 0)) {
+    errors.push(`${at}.customAnswerIds must be an array of non-empty strings`);
+  }
+  if (Object.hasOwn(value, 'crossCheck')) {
+    const cc = value.crossCheck;
+    if (!isPlainObjectLike(cc) || !hasNoProtoKeys(cc)) {
+      errors.push(`${at}.crossCheck must be a plain object`);
+    } else {
+      if (cc.kind !== 'reference' && cc.kind !== 'command') errors.push(`${at}.crossCheck.kind must be reference | command`);
+      const {score} = cc;
+      if (score !== null && (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1)) {
+        errors.push(`${at}.crossCheck.score must be null or a number within 0..1`);
+      }
+      for (const key of Object.keys(cc)) {
+        if (key !== 'kind' && key !== 'score') errors.push(`${at}.crossCheck.${key} is not allowed`);
+      }
+    }
+  }
+  for (const key of Object.keys(value)) {
+    if (!['recordedAt', 'revision', 'customAnswerIds', 'crossCheck'].includes(key)) errors.push(`${at}.${key} is not allowed`);
+  }
+  return errors;
+}
+
+function validateModeStateTimeMap(field: 'waiversByRule' | 'remindersByRule', value: unknown): string[] {
+  const at = `modeState.${field}`;
+  if (!isPlainObjectLike(value)) return [`${at} must be a plain object`];
+  if (!hasNoProtoKeys(value)) return [`${at} must not carry prototype-pollution keys`];
+  const errors: string[] = [];
+  for (const [ruleId, times] of Object.entries(value)) {
+    if (ruleId.length === 0) errors.push(`${at} must not contain an empty rule id`);
+    if (!Array.isArray(times) || !times.every(isIsoTimestamp)) {
+      errors.push(`${at}.${ruleId} must be an array of ISO timestamps`);
+      continue;
+    }
+    let previous = Number.NEGATIVE_INFINITY;
+    for (const time of times) {
+      const millis = Date.parse(time);
+      if (millis < previous) {
+        errors.push(`${at}.${ruleId} must be in ascending order`);
+        break;
+      }
+      previous = millis;
+    }
+  }
+  return errors;
+}
+
+function validateModeStateText(field: string, value: unknown): string[] {
+  if (value === null) return [];
+  if (typeof value !== 'string' || value.length === 0 || value.length > MODE_STATE_TEXT_MAX) {
+    return [`modeState.${field} must be null or a non-empty string of at most ${MODE_STATE_TEXT_MAX} characters`];
+  }
+  return [];
+}
+
+function validateModeState(value: unknown): string[] {
+  if (!isPlainObjectLike(value)) return ['modeState must be a plain object'];
+  if (!hasNoProtoKeys(value)) return ['modeState must not carry prototype-pollution keys'];
+  const errors: string[] = [];
+  for (const key of Object.keys(value)) {
+    if (!MODE_STATE_KEYS.has(key)) errors.push(`modeState.${key} is not allowed`);
+  }
+  if (value.version !== 1) errors.push('modeState.version must be 1');
+  const {status} = value;
+  const statusOk = typeof status === 'string' && MODE_STATE_STATUSES.has(status);
+  if (!statusOk) errors.push('modeState.status must be declared | absent | unavailable');
+
+  const {acts} = value;
+  let actCount = -1;
+  if (!isPlainObjectLike(acts)) {
+    errors.push('modeState.acts must be a plain object');
+  } else if (!hasNoProtoKeys(acts)) {
+    errors.push('modeState.acts must not carry prototype-pollution keys');
+  } else {
+    actCount = Object.keys(acts).length;
+    for (const [id, entry] of Object.entries(acts)) {
+      if (!Object.hasOwn(COGNITIVE_ACTS, id)) errors.push(`modeState.acts.${id} is not a registered cognitive act`);
+      else errors.push(...validateModeStateActEntry(id, entry));
+    }
+  }
+
+  const {scopePaths, scopeRevision} = value;
+  if (scopePaths !== null && (!Array.isArray(scopePaths) || scopePaths.some((p) => typeof p !== 'string' || p.length === 0))) {
+    errors.push('modeState.scopePaths must be null or an array of non-empty strings');
+  }
+  if (scopeRevision !== null && (typeof scopeRevision !== 'number' || !Number.isInteger(scopeRevision) || scopeRevision < 1)) {
+    errors.push('modeState.scopeRevision must be null or an integer >= 1');
+  }
+  if ((scopePaths === null) !== (scopeRevision === null)) {
+    errors.push('modeState.scopePaths and modeState.scopeRevision must both be null or both be set');
+  }
+  const {latestSituationClass} = value;
+  if (latestSituationClass !== null
+    && (typeof latestSituationClass !== 'string' || !Object.hasOwn(SITUATION_CLASS_TABLE, latestSituationClass))) {
+    errors.push('modeState.latestSituationClass must be null or a known situation class');
+  }
+  errors.push(...validateModeStateTimeMap('waiversByRule', value.waiversByRule));
+  errors.push(...validateModeStateTimeMap('remindersByRule', value.remindersByRule));
+  errors.push(...validateModeStateText('declareHint', value.declareHint));
+  errors.push(...validateModeStateText('waiveHint', value.waiveHint));
+  errors.push(...validateModeStateText('suggestedFile', value.suggestedFile));
+
+  const reason = value.unavailableReason;
+  if (status === 'unavailable') {
+    if (typeof reason !== 'string' || reason.length === 0 || reason.length > MODE_STATE_REASON_MAX) {
+      errors.push(`modeState.unavailableReason must be a non-empty string of at most ${MODE_STATE_REASON_MAX} characters when unavailable`);
+    }
+    if (value.declareHint !== null) errors.push('modeState.declareHint must be null when unavailable');
+    if (value.waiveHint !== null) errors.push('modeState.waiveHint must be null when unavailable');
+  } else if (reason !== undefined) {
+    errors.push('modeState.unavailableReason is only allowed when status is unavailable');
+  }
+  if ((status === 'unavailable' || status === 'absent') && actCount > 0) {
+    errors.push(`modeState.acts must be empty when ${status}`);
+  }
+  if (status === 'absent' && scopePaths !== null) errors.push('modeState.scopePaths must be null when absent');
   return errors;
 }
 
@@ -341,6 +522,9 @@ export function validateRuleBehaviorFacts(value: unknown): ValidationResult {
   }
   if (Object.hasOwn(value, 'sessionWriteTargets')) {
     errors.push(...validateSessionWriteTargets(value.sessionWriteTargets));
+  }
+  if (Object.hasOwn(value, 'modeState')) {
+    errors.push(...validateModeState(value.modeState));
   }
 
   return fail(errors);

@@ -106,14 +106,45 @@ function normalizeExemptPrefixes(prefixes: readonly string[], platform: string):
   });
 }
 
+function writeParamsTargets(toolName: string, params: Record<string, unknown>, registry: ToolSemanticRegistry): readonly string[] {
+  if (registry.resolveWritePayloadFormat(toolName) === 'file-header-patch') {
+    return extractFileHeaderPatchTargets(params) ?? [];
+  }
+  const single = extractFilePathFromParams(params, { isWriteTool: true, toolName, canonicalKind: 'write' });
+  return single === null ? [] : [single];
+}
+
 function historyTargets(row: SessionWriteRow, registry: ToolSemanticRegistry): readonly string[] {
   const params: unknown = JSON.parse(row.paramsJson);
   if (!isRecord(params)) throw new Error(`session_write_row_params_not_object:${row.id}`);
-  if (registry.resolveWritePayloadFormat(row.toolName) === 'file-header-patch') {
-    return extractFileHeaderPatchTargets(params) ?? [];
+  return writeParamsTargets(row.toolName, params, registry);
+}
+
+/**
+ * Policy keys of the write targets of ONE history call whose directory can be
+ * proven (same extraction and proof rules as the session lower bound, but with
+ * no exemption filtering: the `history` fact shows what was touched). A target
+ * that cannot be proven is omitted, never guessed. Non-write tools have none.
+ */
+export function provableWriteTargetKeys(
+  toolName: string,
+  params: Record<string, unknown>,
+  scope: { registry: ToolSemanticRegistry; projectRoot: string; platform?: string },
+): readonly string[] {
+  const { registry, projectRoot } = scope;
+  const platform = scope.platform ?? process.platform;
+  if (registry.resolve(toolName) !== 'write') return [];
+  let realProjectRoot: string | null = null;
+  if (platform === process.platform && path.isAbsolute(projectRoot) && fs.existsSync(projectRoot)) {
+    const resolvedRoot = realPathForPolicyTarget(path.resolve(projectRoot));
+    if (resolvedRoot.ok) realProjectRoot = resolvedRoot.path;
   }
-  const single = extractFilePathFromParams(params, { isWriteTool: true, toolName: row.toolName, canonicalKind: 'write' });
-  return single === null ? [] : [single];
+  const keys = new Set<string>();
+  for (const target of writeParamsTargets(toolName, params, registry)) {
+    const key = provableKey(target, { projectRoot, platform, realProjectRoot });
+    if (key !== null) keys.add(key);
+  }
+  return [...keys];
 }
 
 function unavailableReason(error: unknown): string {

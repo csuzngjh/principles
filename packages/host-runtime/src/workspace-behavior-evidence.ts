@@ -243,6 +243,67 @@ export function readWorkspaceSessionWriteRowsBefore(
   }
 }
 
+export interface WorkspaceSessionActivityRowsInput {
+  sessionId: string;
+  projectDir: string;
+  hostKind: string;
+  beforeCreatedAt: string;
+  excludeToolUseId: string;
+  /** Maximum rows returned; the reader fetches one more to learn whether the scan was cut. */
+  limit: number;
+}
+
+export interface WorkspaceSessionActivityRows {
+  /** Newest first (`created_at DESC, id DESC`). */
+  rows: readonly { id: number; toolName: string; outcome: string; paramsJson: string; createdAt: string }[];
+  /** True when older rows exist beyond `limit`. */
+  truncated: boolean;
+}
+
+/**
+ * Session activity rows (every tool kind) before a pre-event cutoff, newest
+ * first, at most `limit`. Same proven scope as the write-row reader:
+ * `project_dir`, mandatory `host_kind`, the cutoff and the current tool_use_id;
+ * unscoped or unattributed rows are excluded. Uses `idx_tool_calls_session_id`.
+ * Read-only; never creates or migrates trajectory state.
+ */
+export function readWorkspaceSessionActivityRowsBefore(
+  workspaceDir: string,
+  input: WorkspaceSessionActivityRowsInput,
+): WorkspaceSessionActivityRows {
+  const { sessionId, projectDir, hostKind, beforeCreatedAt, excludeToolUseId, limit } = input;
+  if (sessionId.trim().length === 0) throw new Error('history_session_id_invalid');
+  if (!path.isAbsolute(projectDir)) throw new Error('history_project_dir_invalid');
+  if (hostKind.trim().length === 0) throw new Error('history_host_kind_invalid');
+  if (excludeToolUseId.trim().length === 0) throw new Error('history_tool_use_id_invalid');
+  if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('history_limit_invalid');
+
+  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  try {
+    db.pragma('busy_timeout = 100');
+    const fetched: unknown = db.prepare(`
+      SELECT id, tool_name, outcome, params_json, created_at FROM tool_calls
+      WHERE session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?
+        AND (tool_use_id IS NULL OR tool_use_id <> ?)
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?
+    `).all(sessionId, projectDir, hostKind, beforeCreatedAt, excludeToolUseId, limit + 1);
+    if (!Array.isArray(fetched)) throw new Error('session_activity_query_invalid');
+    const rows = fetched.slice(0, limit).map((value: unknown) => {
+      if (!record(value) || typeof value.id !== 'number' || typeof value.tool_name !== 'string'
+        || typeof value.outcome !== 'string' || typeof value.params_json !== 'string'
+        || typeof value.created_at !== 'string') {
+        throw new Error('Malformed trajectory activity row');
+      }
+      return { id: value.id, toolName: value.tool_name, outcome: value.outcome, paramsJson: value.params_json, createdAt: value.created_at };
+    });
+    return { rows, truncated: fetched.length > limit };
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * List only Codex sessions proven by normalized host evidence and a matching
  * project-scoped trajectory row. The trajectory schema has no host_kind on

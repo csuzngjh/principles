@@ -1,4 +1,5 @@
 import type { SqliteConnection } from '../store/sqlite-connection.js';
+import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
 import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
@@ -81,6 +82,14 @@ function isActivationDecisionKind(value: string): value is ActivationDecisionKin
   return DECISIONS.some(candidate => candidate === value);
 }
 
+function parseStoredEnforcement(text: string) {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { throw new Error('Malformed activation decision row: enforcement_json'); }
+  const validated = validatePolicyEnforcement(value);
+  if (!validated.ok) throw new Error('Malformed activation decision row: enforcement_json');
+  return validated.enforcement;
+}
+
 function mapDecision(row: unknown): ActivationDecisionRecord {
   if (!isRecord(row)) throw new Error('Malformed activation decision row');
   const decision = requiredString(row, 'decision');
@@ -104,6 +113,7 @@ function mapDecision(row: unknown): ActivationDecisionRecord {
   const operatorKind = optionalString(row, 'operator_kind');
   const operatorId = optionalString(row, 'operator_id');
   if ((operatorKind === null) !== (operatorId === null) || (operatorKind !== null && operatorKind !== 'local_user')) throw new Error('Malformed activation decision row: operator');
+  const enforcementJson = optionalString(row, 'enforcement_json');
   return {
     decisionId: requiredString(row, 'decision_id'),
     subject: {
@@ -119,6 +129,7 @@ function mapDecision(row: unknown): ActivationDecisionRecord {
     reasonCode: requiredString(row, 'reason_code'),
     note: optionalString(row, 'note'),
     evidenceSnapshotId: optionalString(row, 'evidence_snapshot_id'),
+    ...(enforcementJson !== null ? { enforcement: parseStoredEnforcement(enforcementJson) } : {}),
     decidedAt: requiredString(row, 'decided_at'),
   };
 }
@@ -279,7 +290,7 @@ export class SqliteActivationSafetyStore {
 
   async listDecisions(activationId: string): Promise<ActivationDecisionRecord[]> {
     const rows: unknown = this.connection.getDb().prepare(`
-      SELECT decision_id, activation_id, artifact_id, artifact_digest, decision, principal_kind,
+      SELECT decision_id, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind,
              owner_id, policy_version, break_glass_reason, authentication_method, credential_id,
              operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at
       FROM activation_decisions WHERE activation_id = ? ORDER BY decided_at, decision_id
@@ -380,6 +391,16 @@ export class SqliteActivationSafetyStore {
         throw new Error(`Promotion expected control version ${input.expectedControlVersion} in eligible state for activation ${decision.subject.activationId}`);
       }
 
+      const artifactRow: unknown = db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(decision.subject.artifactId);
+      if (!isRecord(artifactRow)) throw new Error(`Promotion artifact is missing: ${decision.subject.artifactId}`);
+      let isRulePolicy = false;
+      try {
+        const content: unknown = JSON.parse(requiredString(artifactRow, 'content_json'));
+        isRulePolicy = isRecord(content) && isRecord(content.rulePolicy);
+      } catch { isRulePolicy = false; }
+      if (isRulePolicy && decision.enforcement === undefined) throw new Error('RulePolicy promotion requires the Owner enforcement decision');
+      if (!isRulePolicy && decision.enforcement !== undefined) throw new Error('Owner policy enforcement was supplied for a non-RulePolicy artifact');
+
       db.prepare(`
         INSERT INTO activation_evidence_snapshots
           (snapshot_id, snapshot_digest, artifact_digest, lineage_refs, host_runtime_version,
@@ -393,14 +414,14 @@ export class SqliteActivationSafetyStore {
       );
       db.prepare(`
         INSERT INTO activation_decisions
-          (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision,
+          (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision,
            principal_kind, owner_id, policy_version, break_glass_reason, authentication_method, credential_id,
            operator_kind, operator_id, reason_code, note, evidence_snapshot_id, readiness_evaluation_id,
            evidence_snapshot_digest, decided_at)
-        VALUES (?, ?, 'activation', ?, ?, ?, 'promote_live', 'configured_owner', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId,
-        decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method,
+        decision.subject.artifactDigest, decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement), decision.principal.ownerId, decision.authentication.method,
         decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null,
         decision.reasonCode, decision.note, decision.evidenceSnapshotId, input.readinessEvaluationId,
         input.evidenceSnapshotDigest, decision.decidedAt,

@@ -56,7 +56,7 @@ export interface ActivationsRouteAuthority {
   breakGlassActor: OwnerPromotionActor;
 }
 
-function mutationBody(body: unknown): { idempotencyKey: string; reasonCode: string; note?: string; confirmed?: boolean; artifactId?: string; artifactDigest?: string; controlVersion?: number; expectedVersion?: number } {
+function mutationBody(body: unknown): { idempotencyKey: string; reasonCode: string; note?: string; confirmed?: boolean; artifactId?: string; artifactDigest?: string; controlVersion?: number; expectedVersion?: number; enforcement?: unknown } {
   if (!isRecord(body)) throw new Error('Request body must be a JSON object');
   for (const field of ['idempotencyKey', 'reasonCode'] as const) {
     if (!Object.hasOwn(body, field) || typeof body[field] !== 'string' || body[field].trim().length === 0) throw new Error(`Missing or invalid required field: ${field}`);
@@ -68,6 +68,7 @@ function mutationBody(body: unknown): { idempotencyKey: string; reasonCode: stri
   if (Object.hasOwn(body, 'confirmed')) { if (typeof body.confirmed !== 'boolean') throw new Error('Field "confirmed" must be boolean'); result.confirmed = body.confirmed; }
   for (const field of ['artifactId', 'artifactDigest'] as const) { if (Object.hasOwn(body, field)) { if (typeof body[field] !== 'string') throw new Error(`Field "${field}" must be a string`); result[field] = body[field]; } }
   for (const field of ['controlVersion', 'expectedVersion'] as const) { if (Object.hasOwn(body, field)) { if (typeof body[field] !== 'number' || !Number.isInteger(body[field])) throw new Error(`Field "${field}" must be an integer`); result[field] = body[field]; } }
+  if (Object.hasOwn(body, 'enforcement')) result.enforcement = body.enforcement;
   return result;
 }
 
@@ -150,7 +151,7 @@ export async function handleActivationsRoute(
     const governance = operation === 'continue-observing' || operation === 'promote' || operation === 'reject-after-shadow' || operation === 'recover-to-shadow' || operation === 'release';
     const actor = governance ? authority?.ownerActor : (authority?.ownerActor ?? authority?.breakGlassActor);
     if (!actor) { sendError(res, 403, 'owner_authentication_required', 'This governance decision requires the configured Owner identity.', { nextAction: 'Configure PD_OWNER_ID and PD_OWNER_CREDENTIAL_ID, then retry from the local Console.' }); return; }
-    const input = { actor, idempotencyKey: body.idempotencyKey, reasonCode: body.reasonCode, ...(body.note === undefined ? {} : { note: body.note }) };
+    const input = { actor, idempotencyKey: body.idempotencyKey, reasonCode: body.reasonCode, ...(body.note === undefined ? {} : { note: body.note }), ...(body.enforcement === undefined ? {} : { enforcement: body.enforcement }) };
     const model = getModel(workspaceDir);
     try {
       if (pauseMatch) { sendSuccess(res, await model.pauseAllRuleCode(input)); return; }

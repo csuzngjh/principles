@@ -1,0 +1,716 @@
+/**
+ * RulePolicyV2 and Policy_Validator (Requirement 11; design.md §10).
+ *
+ * A RulePolicyV2 is the data an LLM writes and the Owner approves: when a rule
+ * applies (a Rule_Expression), which cognitive acts must precede the action, and
+ * the tests that pin the rule down. `validateRulePolicyV2` is the only gate
+ * between that untrusted JSON and the rest of PD.
+ *
+ * Validator contract: input is `unknown` (rc-1); keys are read with own-property
+ * lookups (rc-5); the accepted policy is a fresh copy built from validated parts
+ * (no `as` over untrusted data, rc-2); array elements are checked one by one
+ * (rc-4); required fields fail loudly (rc-3); every layer rejects unknown fields
+ * and prototype-pollution keys; all errors are collected (capped at
+ * `MAX_POLICY_ERRORS`). Pure, no I/O.
+ *
+ * Error paths are dotted field paths such as `obligation.customChecks[1].act`.
+ * Expression errors keep the expression checker's node path under `trigger`.
+ * Facts inside a test case are addressed as `tests[2].facts.session.writeTargets`.
+ *
+ * `PolicyEnforcement` is the Owner's decision and lives in the activation
+ * record, never in the artifact (D7).
+ */
+import { COGNITIVE_ACTS, type CognitiveActId } from './cognitive-acts.js';
+import { getFactDefinition, isFactId, isTimeFact, type FactId, type FactValue } from './fact-catalog.js';
+import {
+  ACTION_KINDS,
+  COMMAND_CLASSES,
+  HISTORY_OUTCOMES,
+  checkExpression,
+  type Expr,
+  type ExprFacts,
+  type HistoryRow,
+} from './rule-expression.js';
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+/** Action categories a policy may apply to (named apart from the catalog's `ActionKind`, which also has read/search/other). */
+export type PolicyActionKind = 'write' | 'execute' | 'agent';
+export const POLICY_ACTION_KINDS: readonly PolicyActionKind[] = ['write', 'execute', 'agent'];
+
+export type EnforcementStart = 'observe' | 'remind' | 'block';
+export const ENFORCEMENT_STARTS: readonly EnforcementStart[] = ['observe', 'remind', 'block'];
+
+export interface CustomCheck {
+  readonly id: string;
+  readonly act: CognitiveActId;
+  readonly question: string;
+}
+
+export type PolicyTestOrigin = 'source' | 'positive' | 'negative';
+export type PolicyTestExpect = 'trigger' | 'no_trigger';
+
+export interface PolicyTestCase {
+  readonly id: string;
+  readonly origin: PolicyTestOrigin;
+  readonly description: string;
+  /** Only facts the expression reads are needed; missing facts count as unknown. */
+  readonly facts: ExprFacts;
+  readonly expect: PolicyTestExpect;
+}
+
+export interface RulePolicyV2 {
+  readonly version: 2;
+  readonly principleId: string;
+  readonly appliesTo: readonly PolicyActionKind[];
+  readonly trigger: Expr;
+  readonly obligation: {
+    readonly label: string;
+    readonly acts: readonly CognitiveActId[];
+    readonly customChecks: readonly CustomCheck[];
+    readonly freshAfter: 'session' | FactId;
+    readonly scope: { readonly enforce: boolean };
+    readonly requireEvidenceCrossCheck: boolean;
+  };
+  readonly suggestedEnforcement: {
+    readonly start: EnforcementStart;
+    readonly escalateAfterReminders: number | null;
+    readonly waiverQuota: number;
+  };
+  readonly extraExemptPrefixes: readonly string[];
+  readonly messages: { readonly why: string };
+  readonly tests: readonly PolicyTestCase[];
+}
+
+/** The Owner's enforcement decision, stored with the activation (not in the artifact). */
+export interface PolicyEnforcement {
+  readonly start: EnforcementStart;
+  /** 1–5, only when `start === 'remind'`. */
+  readonly escalateAfterReminders: number | null;
+  /** 0–3. */
+  readonly waiverQuota: number;
+}
+
+export interface PolicyValidationError {
+  readonly path: string;
+  readonly message: string;
+}
+
+export type PolicyValidationResult =
+  | { readonly ok: true; readonly policy: RulePolicyV2 }
+  | { readonly ok: false; readonly errors: readonly PolicyValidationError[] };
+
+// ─── Limits and word lists (single declaration point) ─────────────────────────
+
+export const RULE_POLICY_LIMITS = Object.freeze({
+  principleIdMax: 200,
+  labelMax: 40,
+  customChecksMax: 3,
+  customCheckIdPattern: /^[a-z0-9_]{1,32}$/,
+  questionMax: 200,
+  escalateMin: 1,
+  escalateMax: 5,
+  waiverQuotaMax: 3,
+  exemptPrefixesMax: 10,
+  exemptPrefixMax: 200,
+  whyMax: 300,
+  testsMax: 30,
+  minSourceCases: 1,
+  minPositiveCases: 2,
+  minNegativeCases: 2,
+  testIdPattern: /^[a-z0-9_-]{1,40}$/,
+  descriptionMax: 300,
+  factTextMax: 200,
+  factListMax: 50,
+  factPathMax: 500,
+  historyRowsMax: 100,
+  reasonMax: 200,
+});
+
+export const MAX_POLICY_ERRORS = 100;
+const MAX_KEY_IN_PATH = 60;
+
+/** Command snippets refused in `messages.why`. Matched case-insensitively at a word boundary. */
+export const WHY_COMMAND_FRAGMENTS: readonly string[] = Object.freeze(['pd mode', 'git ', 'rm ', 'curl ', 'sudo ']);
+/** `messages.why` may not start with this (an `pd <subcommand>` invocation). */
+export const WHY_COMMAND_PREFIX = 'pd ';
+
+/** Wording that claims the Owner's approval; refused in `messages.why`. Matched case-insensitively as substrings. */
+export const WHY_APPROVAL_PHRASES: readonly string[] = Object.freeze([
+  '已批准',
+  '已获批',
+  '获批',
+  '已授权',
+  '授权',
+  '已许可',
+  '已同意',
+  'approved',
+  'authorized',
+  'authorised',
+  'permission granted',
+  'permission is granted',
+  'granted permission',
+]);
+
+// ─── Small readers over untrusted values ──────────────────────────────────────
+
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function join(parent: string, key: string): string {
+  return parent === '' ? key : `${parent}.${key}`;
+}
+
+function clipKey(key: string): string {
+  return key.length > MAX_KEY_IN_PATH ? `${key.slice(0, MAX_KEY_IN_PATH)}…` : key;
+}
+
+function isInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value);
+}
+
+function isActId(value: unknown): value is CognitiveActId {
+  return typeof value === 'string' && Object.hasOwn(COGNITIVE_ACTS, value);
+}
+
+function pick<T extends string>(allowed: readonly T[], value: unknown): T | null {
+  return allowed.find((candidate) => candidate === value) ?? null;
+}
+
+
+class Sink {
+  readonly errors: PolicyValidationError[] = [];
+  private truncated = false;
+
+  add(path: string, message: string): void {
+    if (this.errors.length < MAX_POLICY_ERRORS) this.errors.push({ path, message });
+    else this.truncated = true;
+  }
+
+  finish(): readonly PolicyValidationError[] {
+    if (this.truncated) return [...this.errors, { path: '$', message: `more errors omitted (limit ${MAX_POLICY_ERRORS})` }];
+    return this.errors;
+  }
+}
+
+
+// ─── messages.why ─────────────────────────────────────────────────────────────
+
+function isWordChar(char: string | undefined): boolean {
+  return char !== undefined && /[a-z0-9_]/.test(char);
+}
+
+function hasFragmentAtBoundary(text: string, fragment: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(fragment, from);
+    if (at < 0) return false;
+    if (!isWordChar(text[at - 1])) return true;
+    from = at + 1;
+  }
+}
+
+const DRIVE_PATH = /[A-Za-z]:[\\/]/;
+const UNC_PATH = /\\\\[^\s\\]/;
+const POSIX_MULTI_SEGMENT = /(?:^|[\s("'`])\/[^\s/]+\/\S*/;
+
+/** Reasons `text` may not be used as `messages.why`, in a fixed order. Empty when clean. */
+export function whyViolations(text: string): readonly string[] {
+  const out: string[] = [];
+  if (text.includes('`')) out.push('must not contain backticks');
+  if (/[\r\n\u2028\u2029]/.test(text)) out.push('must not contain line breaks');
+  const lower = text.toLowerCase();
+  const commandStart = lower.trimStart().startsWith(WHY_COMMAND_PREFIX);
+  if (commandStart || WHY_COMMAND_FRAGMENTS.some((fragment) => hasFragmentAtBoundary(lower, fragment))) out.push('must not contain a command');
+  if (DRIVE_PATH.test(text) || UNC_PATH.test(text) || POSIX_MULTI_SEGMENT.test(text)) out.push('must not contain an absolute path');
+  if (WHY_APPROVAL_PHRASES.some((phrase) => lower.includes(phrase))) out.push('must not claim approval or authorization');
+  return out;
+}
+
+// ─── extraExemptPrefixes ──────────────────────────────────────────────────────
+
+/** Reasons a prefix is refused, in a fixed order. Empty when it is acceptable. */
+export function exemptPrefixViolations(prefix: string): readonly string[] {
+  const out: string[] = [];
+  if (prefix.trim().length === 0) return ['must not be empty'];
+  if (prefix.startsWith('/') || prefix.startsWith('\\') || /^[A-Za-z]:/.test(prefix)) out.push('must be project-relative, not an absolute path');
+  if (prefix.split(/[\\/]/).includes('..')) out.push('must not contain a ".." segment');
+  if (/[*?[\]{}]/.test(prefix)) out.push('must not contain wildcards');
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is being refused
+  if (/[\u0000-\u001f]/.test(prefix)) out.push('must not contain control characters');
+  return out;
+}
+
+const ACT_IDS: readonly CognitiveActId[] = Object.keys(COGNITIVE_ACTS).filter(isActId);
+
+// ─── Reader: validates and copies, collecting errors ──────────────────────────
+
+const TEST_ORIGINS: readonly PolicyTestOrigin[] = ['source', 'positive', 'negative'];
+const TEST_EXPECTS: readonly PolicyTestExpect[] = ['trigger', 'no_trigger'];
+
+interface Bounds {
+  readonly min: number;
+  readonly max: number;
+}
+
+interface ListSpec<T> extends Bounds {
+  readonly item: (item: unknown, itemPath: string) => T | null;
+}
+
+function expectedFor(origin: PolicyTestOrigin): PolicyTestExpect {
+  return origin === 'negative' ? 'no_trigger' : 'trigger';
+}
+
+/**
+ * Every `readX` returns the validated copy, or `null` after adding at least one
+ * error. Nothing is read from `raw` before its shape is known.
+ */
+class Reader extends Sink {
+  fail(path: string, message: string): null {
+    this.add(path, message);
+    return null;
+  }
+
+  /** Pollution keys and unknown fields are refused first; then every key in `keys` is required. */
+  shape(raw: unknown, path: string, keys: readonly string[]): raw is Record<string, unknown> {
+    if (!isRecord(raw)) {
+      this.add(path === '' ? '$' : path, 'must be an object');
+      return false;
+    }
+    for (const key of Reflect.ownKeys(raw)) {
+      const name = typeof key === 'symbol' ? key.toString() : key;
+      if (FORBIDDEN_KEYS.has(name)) this.add(join(path, clipKey(name)), 'forbidden key');
+      else if (!keys.includes(name)) this.add(join(path, clipKey(name)), 'unknown field');
+    }
+    for (const key of keys) {
+      if (!Object.hasOwn(raw, key)) this.add(join(path, key), 'is required');
+    }
+    return true;
+  }
+
+  string(raw: unknown, path: string, bounds: Bounds): string | null {
+    if (typeof raw !== 'string') return this.fail(path, 'must be a string');
+    if (raw.length < bounds.min || raw.length > bounds.max) return this.fail(path, `length must be ${bounds.min}-${bounds.max} characters`);
+    return raw;
+  }
+
+  boolean(raw: unknown, path: string): boolean | null {
+    return typeof raw === 'boolean' ? raw : this.fail(path, 'must be a boolean');
+  }
+
+  /** The length is checked before any element is read, so a huge array costs one comparison. */
+  list<T>(raw: unknown, path: string, spec: ListSpec<T>): T[] | null {
+    if (!Array.isArray(raw)) return this.fail(path, 'must be an array');
+    if (raw.length < spec.min || raw.length > spec.max) {
+      return this.fail(path, spec.min === 0 ? `must have at most ${spec.max} items` : `must have ${spec.min}-${spec.max} items`);
+    }
+    const out: T[] = [];
+    let ok = true;
+    for (let index = 0; index < raw.length; index += 1) {
+      const itemPath = `${path}[${index}]`;
+      if (!Object.hasOwn(raw, index)) {
+        this.add(itemPath, 'is required');
+        ok = false;
+        continue;
+      }
+      const item = spec.item(raw[index], itemPath);
+      if (item === null) ok = false;
+      else out.push(item);
+    }
+    return ok ? out : null;
+  }
+
+  /** Non-empty list of distinct members of `allowed`. */
+  uniqueEnums<T extends string>(raw: unknown, path: string, allowed: readonly T[]): T[] | null {
+    const items = this.list(raw, path, {
+      min: 1,
+      max: allowed.length,
+      item: (item, itemPath) => {
+        const found = pick(allowed, item);
+        return found ?? this.fail(itemPath, `must be one of: ${allowed.join(', ')}`);
+      },
+    });
+    if (items === null) return null;
+    const duplicate = items.find((item, index) => items.indexOf(item) !== index);
+    return duplicate === undefined ? items : this.fail(path, `must not repeat "${duplicate}"`);
+  }
+
+  // ── test-case facts ──
+
+  unknownMarker(raw: Record<string, unknown>, path: string): { readonly unknown: true; readonly reason: string } | null {
+    if (!this.shape(raw, path, ['unknown', 'reason'])) return null;
+    if (own(raw, 'unknown') !== true) return this.fail(join(path, 'unknown'), 'must be true');
+    const reason = this.string(own(raw, 'reason'), join(path, 'reason'), { min: 1, max: RULE_POLICY_LIMITS.reasonMax });
+    return reason === null ? null : { unknown: true, reason };
+  }
+
+  stringList(raw: unknown, path: string, maxLength: number): string[] | null {
+    return this.list(raw, path, {
+      min: 0,
+      max: RULE_POLICY_LIMITS.factListMax,
+      item: (item, itemPath) => this.string(item, itemPath, { min: 0, max: maxLength }),
+    });
+  }
+
+  enumText(raw: unknown, path: string, enumValues: readonly string[] | undefined): string | null {
+    const text = this.string(raw, path, { min: 0, max: RULE_POLICY_LIMITS.factTextMax });
+    if (text === null) return null;
+    if (enumValues !== undefined && !enumValues.includes(text)) return this.fail(path, `must be one of: ${enumValues.join(', ')}`);
+    return text;
+  }
+
+  timeFact(raw: unknown, path: string): number | string | null {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) return raw;
+    return this.fail(path, 'must be a parseable time (ISO string or epoch milliseconds)');
+  }
+
+  historyRow(raw: unknown, path: string): HistoryRow | null {
+    if (!this.shape(raw, path, ['kind', 'tool', 'outcome', 'commandClasses', 'targets'])) return null;
+    const kind = pick(ACTION_KINDS, own(raw, 'kind')) ?? this.fail(join(path, 'kind'), `must be one of: ${ACTION_KINDS.join(', ')}`);
+    const tool = this.string(own(raw, 'tool'), join(path, 'tool'), { min: 0, max: RULE_POLICY_LIMITS.factTextMax });
+    const outcome = pick(HISTORY_OUTCOMES, own(raw, 'outcome')) ?? this.fail(join(path, 'outcome'), `must be one of: ${HISTORY_OUTCOMES.join(', ')}`);
+    const commandClasses = this.list(own(raw, 'commandClasses'), join(path, 'commandClasses'), {
+      min: 0,
+      max: COMMAND_CLASSES.length,
+      item: (item, itemPath) => pick(COMMAND_CLASSES, item) ?? this.fail(itemPath, `must be one of: ${COMMAND_CLASSES.join(', ')}`),
+    });
+    const targets = this.stringList(own(raw, 'targets'), join(path, 'targets'), RULE_POLICY_LIMITS.factPathMax);
+    if (kind === null || tool === null || outcome === null || commandClasses === null || targets === null) return null;
+    return { kind, tool, outcome, commandClasses, targets };
+  }
+
+  /** One fact value checked against its Fact_Catalog type. */
+  factValue(id: FactId, raw: unknown, path: string): FactValue | readonly HistoryRow[] | null {
+    if (isRecord(raw)) return this.unknownMarker(raw, path);
+    const definition = getFactDefinition(id);
+    switch (definition.type) {
+      case 'bool':
+        return typeof raw === 'boolean' ? raw : this.fail(path, 'must be a boolean');
+      case 'number':
+        return typeof raw === 'number' && Number.isFinite(raw) ? raw : this.fail(path, 'must be a finite number');
+      case 'text':
+        return this.enumText(raw, path, definition.enumValues);
+      case 'textlist':
+        return this.list(raw, path, {
+          min: 0,
+          max: RULE_POLICY_LIMITS.factListMax,
+          item: (item, itemPath) => this.enumText(item, itemPath, definition.enumValues),
+        });
+      case 'pathlist':
+        return this.stringList(raw, path, RULE_POLICY_LIMITS.factPathMax);
+      case 'time':
+        return this.timeFact(raw, path);
+      case 'window':
+        return this.list(raw, path, { min: 0, max: RULE_POLICY_LIMITS.historyRowsMax, item: (item, itemPath) => this.historyRow(item, itemPath) });
+    }
+  }
+
+  caseFacts(raw: unknown, path: string): ExprFacts | null {
+    if (!isRecord(raw)) return this.fail(path, 'must be an object');
+    const out: Partial<Record<FactId, FactValue | readonly HistoryRow[]>> = {};
+    let ok = true;
+    for (const key of Reflect.ownKeys(raw)) {
+      const name = typeof key === 'symbol' ? key.toString() : key;
+      if (FORBIDDEN_KEYS.has(name)) {
+        this.add(join(path, clipKey(name)), 'forbidden key');
+        ok = false;
+      } else if (typeof key === 'symbol' || !isFactId(key)) {
+        this.add(join(path, clipKey(name)), 'not a fact in the Fact_Catalog');
+        ok = false;
+      } else {
+        const value = this.factValue(key, raw[key], join(path, key));
+        if (value === null) ok = false;
+        else out[key] = value;
+      }
+    }
+    return ok ? out : null;
+  }
+
+  // ── test cases ──
+
+  testCase(raw: unknown, path: string): PolicyTestCase | null {
+    if (!this.shape(raw, path, ['id', 'origin', 'description', 'facts', 'expect'])) return null;
+    const id = this.string(own(raw, 'id'), join(path, 'id'), { min: 1, max: 40 });
+    const idOk = id !== null && RULE_POLICY_LIMITS.testIdPattern.test(id);
+    if (id !== null && !idOk) this.add(join(path, 'id'), 'must match [a-z0-9_-]{1,40}');
+    const origin = pick(TEST_ORIGINS, own(raw, 'origin')) ?? this.fail(join(path, 'origin'), `must be one of: ${TEST_ORIGINS.join(', ')}`);
+    const description = this.string(own(raw, 'description'), join(path, 'description'), { min: 1, max: RULE_POLICY_LIMITS.descriptionMax });
+    const facts = this.caseFacts(own(raw, 'facts'), join(path, 'facts'));
+    const expect = pick(TEST_EXPECTS, own(raw, 'expect')) ?? this.fail(join(path, 'expect'), `must be one of: ${TEST_EXPECTS.join(', ')}`);
+    const mismatch = expect !== null && origin !== null && expect !== expectedFor(origin);
+    if (mismatch) this.add(join(path, 'expect'), `must be "${expectedFor(origin)}" for a ${origin} case`);
+    if (id === null || !idOk || origin === null || description === null || facts === null || expect === null || mismatch) return null;
+    return { id, origin, description, facts, expect };
+  }
+
+  testMix(tests: readonly PolicyTestCase[], path: string): void {
+    const count = (origin: PolicyTestOrigin): number => tests.filter((test) => test.origin === origin).length;
+    const { minSourceCases, minPositiveCases, minNegativeCases } = RULE_POLICY_LIMITS;
+    if (count('source') < minSourceCases) this.add(path, `needs at least ${minSourceCases} source case`);
+    if (count('positive') < minPositiveCases) this.add(path, `needs at least ${minPositiveCases} positive cases`);
+    if (count('negative') < minNegativeCases) this.add(path, `needs at least ${minNegativeCases} negative cases`);
+    tests.forEach((test, index) => {
+      if (tests.findIndex((other) => other.id === test.id) !== index) this.add(`${path}[${index}].id`, `duplicate case id "${test.id}"`);
+    });
+  }
+
+  tests(raw: unknown, path: string): PolicyTestCase[] | null {
+    const tests = this.list(raw, path, { min: 0, max: RULE_POLICY_LIMITS.testsMax, item: (item, itemPath) => this.testCase(item, itemPath) });
+    if (tests === null) return null;
+    const before = this.errors.length;
+    this.testMix(tests, path);
+    return this.errors.length === before ? tests : null;
+  }
+
+  // ── obligation ──
+
+  customCheck(raw: unknown, path: string, acts: readonly CognitiveActId[] | null): CustomCheck | null {
+    if (!this.shape(raw, path, ['id', 'act', 'question'])) return null;
+    const id = this.string(own(raw, 'id'), join(path, 'id'), { min: 1, max: 32 });
+    const idOk = id !== null && RULE_POLICY_LIMITS.customCheckIdPattern.test(id);
+    if (id !== null && !idOk) this.add(join(path, 'id'), 'must match [a-z0-9_]{1,32}');
+    const act = own(raw, 'act');
+    let actOk = false;
+    if (!isActId(act)) this.add(join(path, 'act'), 'must be an act in the Act_Registry');
+    else if (acts !== null && !acts.includes(act)) this.add(join(path, 'act'), `"${act}" is not in obligation.acts`);
+    else actOk = true;
+    const question = this.string(own(raw, 'question'), join(path, 'question'), { min: 1, max: RULE_POLICY_LIMITS.questionMax });
+    const questionOk = question !== null && !/[`\r\n\u2028\u2029]/.test(question);
+    if (question !== null && !questionOk) this.add(join(path, 'question'), 'must not contain backticks or line breaks');
+    if (!idOk || !actOk || !isActId(act) || !questionOk) return null;
+    return { id, act, question };
+  }
+
+  customChecks(raw: unknown, path: string, acts: readonly CognitiveActId[] | null): CustomCheck[] | null {
+    const checks = this.list(raw, path, {
+      min: 0,
+      max: RULE_POLICY_LIMITS.customChecksMax,
+      item: (item, itemPath) => this.customCheck(item, itemPath, acts),
+    });
+    if (checks === null) return null;
+    const before = this.errors.length;
+    checks.forEach((check, index) => {
+      if (checks.findIndex((other) => other.id === check.id) !== index) this.add(`${path}[${index}].id`, `duplicate custom check id "${check.id}"`);
+    });
+    return this.errors.length === before ? checks : null;
+  }
+
+  freshAfter(raw: unknown, path: string): 'session' | FactId | null {
+    if (raw === 'session') return 'session';
+    if (typeof raw === 'string' && isFactId(raw) && isTimeFact(raw)) return raw;
+    return this.fail(path, 'must be "session" or a time fact in the Fact_Catalog');
+  }
+
+  scopeEnforce(raw: unknown, path: string): boolean | null {
+    if (!this.shape(raw, path, ['enforce'])) return null;
+    return this.boolean(own(raw, 'enforce'), join(path, 'enforce'));
+  }
+
+  obligation(raw: unknown, path: string): RulePolicyV2['obligation'] | null {
+    if (!this.shape(raw, path, ['label', 'acts', 'customChecks', 'freshAfter', 'scope', 'requireEvidenceCrossCheck'])) return null;
+    const label = this.string(own(raw, 'label'), join(path, 'label'), { min: 1, max: RULE_POLICY_LIMITS.labelMax });
+    const acts = this.uniqueEnums(own(raw, 'acts'), join(path, 'acts'), ACT_IDS);
+    const customChecks = this.customChecks(own(raw, 'customChecks'), join(path, 'customChecks'), acts);
+    const freshAfter = this.freshAfter(own(raw, 'freshAfter'), join(path, 'freshAfter'));
+    const enforce = this.scopeEnforce(own(raw, 'scope'), join(path, 'scope'));
+    const crossCheck = this.boolean(own(raw, 'requireEvidenceCrossCheck'), join(path, 'requireEvidenceCrossCheck'));
+    const scopeMismatch = enforce === true && acts !== null && !acts.includes('scope');
+    if (scopeMismatch) this.add(join(join(path, 'scope'), 'enforce'), 'is true, so obligation.acts must include "scope"');
+    const crossMismatch = crossCheck === true && acts !== null && !acts.includes('investigate') && !acts.includes('verify');
+    if (crossMismatch) this.add(join(path, 'requireEvidenceCrossCheck'), 'is true, so obligation.acts must include "investigate" or "verify"');
+    if (label === null || acts === null || customChecks === null || freshAfter === null || enforce === null || crossCheck === null) return null;
+    if (scopeMismatch || crossMismatch) return null;
+    return { label, acts, customChecks, freshAfter, scope: { enforce }, requireEvidenceCrossCheck: crossCheck };
+  }
+
+  // ── enforcement, prefixes, messages, trigger ──
+
+  escalateAfter(raw: unknown, path: string, start: EnforcementStart | null): number | null | undefined {
+    if (raw === null) return null;
+    const { escalateMin, escalateMax } = RULE_POLICY_LIMITS;
+    if (!isInt(raw) || raw < escalateMin || raw > escalateMax) {
+      this.add(path, `must be null or an integer ${escalateMin}-${escalateMax}`);
+      return undefined;
+    }
+    if (start !== null && start !== 'remind') {
+      this.add(path, 'is only allowed when start is "remind"');
+      return undefined;
+    }
+    return raw;
+  }
+
+  suggestedEnforcement(raw: unknown, path: string): RulePolicyV2['suggestedEnforcement'] | null {
+    if (!this.shape(raw, path, ['start', 'escalateAfterReminders', 'waiverQuota'])) return null;
+    const start = pick(ENFORCEMENT_STARTS, own(raw, 'start')) ?? this.fail(join(path, 'start'), `must be one of: ${ENFORCEMENT_STARTS.join(', ')}`);
+    const escalate = this.escalateAfter(own(raw, 'escalateAfterReminders'), join(path, 'escalateAfterReminders'), start);
+    const quota = own(raw, 'waiverQuota');
+    const quotaOk = isInt(quota) && quota >= 0 && quota <= RULE_POLICY_LIMITS.waiverQuotaMax;
+    if (!quotaOk) this.add(join(path, 'waiverQuota'), `must be an integer 0-${RULE_POLICY_LIMITS.waiverQuotaMax}`);
+    if (start === null || escalate === undefined || !quotaOk) return null;
+    return { start, escalateAfterReminders: escalate, waiverQuota: quota };
+  }
+
+  extraExemptPrefixes(raw: unknown, path: string): string[] | null {
+    return this.list(raw, path, {
+      min: 0,
+      max: RULE_POLICY_LIMITS.exemptPrefixesMax,
+      item: (item, itemPath) => {
+        const prefix = this.string(item, itemPath, { min: 1, max: RULE_POLICY_LIMITS.exemptPrefixMax });
+        if (prefix === null) return null;
+        const violations = exemptPrefixViolations(prefix);
+        for (const message of violations) this.add(itemPath, message);
+        return violations.length === 0 ? prefix : null;
+      },
+    });
+  }
+
+  messages(raw: unknown, path: string): { readonly why: string } | null {
+    if (!this.shape(raw, path, ['why'])) return null;
+    const whyPath = join(path, 'why');
+    const why = this.string(own(raw, 'why'), whyPath, { min: 1, max: RULE_POLICY_LIMITS.whyMax });
+    if (why === null) return null;
+    const violations = whyViolations(why);
+    for (const message of violations) this.add(whyPath, message);
+    return violations.length === 0 ? { why } : null;
+  }
+
+  trigger(raw: unknown): Expr | null {
+    if (raw === undefined) return null; // reported as a missing field by `shape`
+    const checked = checkExpression(raw);
+    if (checked.ok) return checked.expr;
+    for (const error of checked.errors) {
+      this.add(error.path.startsWith('$') ? `trigger${error.path.slice(1)}` : `trigger.${error.path}`, error.message);
+    }
+    return null;
+  }
+}
+
+// ─── Public: validation ───────────────────────────────────────────────────────
+
+const POLICY_KEYS = ['version', 'principleId', 'appliesTo', 'trigger', 'obligation', 'suggestedEnforcement', 'extraExemptPrefixes', 'messages', 'tests'];
+
+/** Validate an untrusted value as a RulePolicyV2. On success `policy` is a fresh copy built from validated parts. */
+export function validateRulePolicyV2(value: unknown): PolicyValidationResult {
+  const reader = new Reader();
+  if (!reader.shape(value, '', POLICY_KEYS)) return { ok: false, errors: reader.finish() };
+  const versionOk = own(value, 'version') === 2;
+  if (!versionOk) reader.add('version', 'must be 2');
+  const principleId = reader.string(own(value, 'principleId'), 'principleId', { min: 1, max: RULE_POLICY_LIMITS.principleIdMax });
+  const appliesTo = reader.uniqueEnums(own(value, 'appliesTo'), 'appliesTo', POLICY_ACTION_KINDS);
+  const trigger = reader.trigger(own(value, 'trigger'));
+  const obligation = reader.obligation(own(value, 'obligation'), 'obligation');
+  const suggestedEnforcement = reader.suggestedEnforcement(own(value, 'suggestedEnforcement'), 'suggestedEnforcement');
+  const extraExemptPrefixes = reader.extraExemptPrefixes(own(value, 'extraExemptPrefixes'), 'extraExemptPrefixes');
+  const messages = reader.messages(own(value, 'messages'), 'messages');
+  const tests = reader.tests(own(value, 'tests'), 'tests');
+  const complete =
+    versionOk && principleId !== null && appliesTo !== null && trigger !== null && obligation !== null &&
+    suggestedEnforcement !== null && extraExemptPrefixes !== null && messages !== null && tests !== null;
+  if (!complete || reader.errors.length > 0) {
+    if (reader.errors.length === 0) reader.add('$', 'policy is incomplete');
+    return { ok: false, errors: reader.finish() };
+  }
+  return { ok: true, policy: { version: 2, principleId, appliesTo, trigger, obligation, suggestedEnforcement, extraExemptPrefixes, messages, tests } };
+}
+
+export type PolicyEnforcementValidationResult =
+  | { readonly ok: true; readonly enforcement: PolicyEnforcement }
+  | { readonly ok: false; readonly errors: readonly PolicyValidationError[] };
+
+/**
+ * Validate an untrusted value as the Owner's `PolicyEnforcement` (the shape stored
+ * with the activation decision). Same rules as `suggestedEnforcement`: the Owner may
+ * choose any value the LLM could suggest, so one reader judges both.
+ */
+export function validatePolicyEnforcement(value: unknown): PolicyEnforcementValidationResult {
+  const reader = new Reader();
+  const enforcement = reader.suggestedEnforcement(value, '');
+  if (enforcement === null || reader.errors.length > 0) {
+    if (reader.errors.length === 0) reader.add('$', 'enforcement is incomplete');
+    return { ok: false, errors: reader.finish() };
+  }
+  return { ok: true, enforcement };
+}
+
+// ─── Public: pure helpers over a valid policy ─────────────────────────────────
+
+/** Own-key discriminant test that narrows an `Expr` (rc-5: never `in`). */
+function has<K extends string, T extends object>(value: T, key: K): value is Extract<T, Readonly<Record<K, unknown>>> {
+  return Object.hasOwn(value, key);
+}
+
+function factsReadBy(expr: Expr, out: Set<FactId>): void {
+  if (has(expr, 'fact')) out.add(expr.fact);
+  else if (has(expr, 'known')) out.add(expr.known);
+  else if (has(expr, 'and')) expr.and.forEach((child) => factsReadBy(child, out));
+  else if (has(expr, 'or')) expr.or.forEach((child) => factsReadBy(child, out));
+  else if (has(expr, 'not')) factsReadBy(expr.not, out);
+  else if (has(expr, 'cmp')) {
+    factsReadBy(expr.left, out);
+    factsReadBy(expr.right, out);
+  } else if (has(expr, 'in')) {
+    factsReadBy(expr.in, out);
+    factsReadBy(expr.list, out);
+  } else if (has(expr, 'anyIn')) {
+    factsReadBy(expr.anyIn, out);
+    factsReadBy(expr.list, out);
+  } else if (has(expr, 'anyUnder')) factsReadBy(expr.anyUnder, out);
+  else if (has(expr, 'allUnder')) factsReadBy(expr.allUnder, out);
+  else if (has(expr, 'countHistory')) out.add('history');
+}
+
+/** Facts the policy reads: those in the trigger (`countHistory` reads `history`) plus a time-fact `freshAfter`. */
+export function referencedFactIds(policy: RulePolicyV2): ReadonlySet<FactId> {
+  const out = new Set<FactId>();
+  factsReadBy(policy.trigger, out);
+  if (policy.obligation.freshAfter !== 'session') out.add(policy.obligation.freshAfter);
+  return out;
+}
+
+/** Exempt prefixes in force: built-in + host defaults + the policy's own, de-duplicated and sorted. Callers pass the lists; none are hard-coded here. */
+export function effectiveExemptPrefixes(
+  policy: RulePolicyV2,
+  hostDefaults: { readonly builtin: readonly string[]; readonly hostDefault: readonly string[] },
+): string[] {
+  return [...new Set([...hostDefaults.builtin, ...hostDefaults.hostDefault, ...policy.extraExemptPrefixes])].sort();
+}
+
+function lowerCase(text: string): string {
+  return text.toLowerCase();
+}
+
+function foldExpr(expr: Expr): Expr {
+  if (has(expr, 'and')) return { and: expr.and.map(foldExpr) };
+  if (has(expr, 'or')) return { or: expr.or.map(foldExpr) };
+  if (has(expr, 'not')) return { not: foldExpr(expr.not) };
+  if (has(expr, 'cmp')) return { cmp: expr.cmp, left: foldExpr(expr.left), right: foldExpr(expr.right) };
+  if (has(expr, 'in')) return { in: foldExpr(expr.in), list: foldExpr(expr.list) };
+  if (has(expr, 'anyIn')) return { anyIn: foldExpr(expr.anyIn), list: foldExpr(expr.list) };
+  if (has(expr, 'anyUnder')) return { anyUnder: foldExpr(expr.anyUnder), prefixes: expr.prefixes.map(lowerCase) };
+  if (has(expr, 'allUnder')) return { allUnder: foldExpr(expr.allUnder), prefixes: expr.prefixes.map(lowerCase) };
+  if (has(expr, 'countHistory')) {
+    const { under, ...rest } = expr.countHistory;
+    const countHistory = under === undefined ? rest : { ...rest, under: under.map(lowerCase) };
+    return expr.window === undefined ? { countHistory } : { countHistory, window: expr.window };
+  }
+  return expr;
+}
+
+/**
+ * Path keys are lowercased on win32 (`toPolicyPathKey`), but the validator keeps
+ * prefixes as the author wrote them. Judges and assemblers call this to get a
+ * copy whose trigger prefixes (`anyUnder`, `allUnder`, `countHistory.under`) and
+ * `extraExemptPrefixes` are lowercased on win32. Other platforms get the input unchanged.
+ */
+export function foldPolicyPrefixes(policy: RulePolicyV2, platform: string): RulePolicyV2 {
+  if (platform !== 'win32') return policy;
+  return { ...policy, trigger: foldExpr(policy.trigger), extraExemptPrefixes: policy.extraExemptPrefixes.map(lowerCase) };
+}

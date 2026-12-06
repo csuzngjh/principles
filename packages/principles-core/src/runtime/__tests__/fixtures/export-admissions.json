@@ -984,7 +984,8 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/host-runtime/src/session-write-targets.ts"
+        "packages/host-runtime/src/session-write-targets.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "session-write-targets turns absolute and project-relative history targets into the project-relative key the policy compares; it must be the same function the compiler uses, not a host reimplementation (SPEC-PD-RULE-POLICY-001 Requirement 7.10). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "Reimplementing key normalization in host-runtime was rejected: two normalizers would disagree on case folding and separators on win32."
@@ -999,7 +1000,79 @@
         "packages/host-runtime/src/session-write-targets.ts"
       ],
       "whyNotInternal": "session-write-targets must skip exempt targets with the same whole-segment prefix rule the compiled rule applies, otherwise the lower bound would count paths the rule exempts (SPEC-PD-RULE-POLICY-001 Requirement 7.11). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
-      "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix and IS_WITHIN_PREFIX_SOURCE stay core-internal because they have no production consumer yet."
+      "alternativeConsidered": "A host-local startsWith check was rejected: it lacks the whole-segment and trailing-slash semantics (memory/ versus memory-notes) and would drift from the compiler. isWithinPrefix stays core-internal because it has no production consumer yet."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "./runtime/internalization/rule-policy-facts",
+      "kind": "subpath",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 阶段 3（Requirement 7.3-7.6）：host-runtime 的 Fact_Assembler 必须返回 core 表达式求值器接受的 FactAssignment / HistoryRow，并用 core 的命令分类器重算历史行的命令类别；host-runtime 是独立包，只能经公开子路径取得它们。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Adding the symbols to the wide ./runtime barrel was rejected (it already carries thousands of symbols); a structural copy of the fact value types in host-runtime was rejected as a second definition of the evaluator's input contract. FACT_CATALOG, the evaluator and the checker stay core-internal; the entry exports one value and four types."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "classifyCommand",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler classifies the command of every session-activity and history row with the SAME pure function the gate uses for `action.commandClasses` (Requirement 7.2, 7.5), so `session.previousHighImpactAt` and the history window cannot disagree with the live action about what counts as `vcs_rewrite`. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Reimplementing git/gh segment recognition in host-runtime was rejected: it would duplicate the shell-structure parser and drift on quoting and global options."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "CommandClass",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "`HistoryRow.commandClasses` and `action.commandClasses` are lists of this closed union; the assembler must emit exactly its members (Requirement 7.2). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "FactId",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler takes the set of fact ids the active rules reference and keys its output by them; the closed id union is the catalog identity (Requirement 7.3). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "FactValue",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The assembler emits unknown values with a reason (Requirement 7.6); the union is the evaluator's input type. SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "HistoryRow",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "The `history` fact is a list of these rows, newest first; the evaluator's countHistory filters read exactly these fields (Requirement 9). SPEC-PD-RULE-POLICY-001 阶段 3 Fact_Assembler. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of one evaluator input contract); widening the wide ./runtime barrel was rejected."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -1068,7 +1141,8 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "The Mode_Store is the single writer of declarations and waivers (append-only, revision allocation, sanitization, digest); pd mode declare, waive and show must go through it rather than touch the table. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "Writing mode_declarations rows from pd-cli SQL was rejected as a second writer of the same table."
@@ -1092,10 +1166,229 @@
       "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/mode-state-facts.ts"
       ],
       "whyNotInternal": "The command must refuse empty, padded and placeholder session ids (`unknown`, `openclaw:session-unavailable`) with the exact rule the store enforces, before it opens any database (Requirement 5.5). SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "A pd-cli copy of the placeholder list was rejected: it would drift from the store's rule."
+    },
+    {
+      "entry": "./runtime/internalization/rule-context-v2",
+      "symbol": "ModeStateFact",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts",
+        "packages/host-runtime/src/fact-assembler.ts"
+      ],
+      "whyNotInternal": "host-runtime builds the session's mode state (declared acts, waivers, live reminders, recovery hints) and must hand core's validateRuleContextV2 and the policy evaluator exactly this closed shape; a local mirror would drift from the validator (SPEC-PD-RULE-POLICY-001 Requirement 8, design.md §8). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Declaring a structural copy in host-runtime was rejected (two definitions of one wire contract); widening the wide runtime barrel was rejected in favor of the existing narrow rule-context-v2 subpath."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "SqliteDecisionLedgerStore",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts"
+      ],
+      "whyNotInternal": "The Decision_Ledger is the single owner of live reminder history; the gate-side mode-state loader must read a session's reminders through its listRemindersForSession (read validation included) rather than query policy_decisions itself (SPEC-PD-RULE-POLICY-001 Requirement 8.1). Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Reading policy_decisions with SQL in host-runtime was rejected as a second reader with its own row validation; exposing a new subpath for one class was rejected in favour of the existing rule-policy-modes subpath that already carries the Mode_Store."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "evaluatePolicy",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The RuleHost gate judges every active RulePolicyV2 in process with the one pure evaluator (Requirement 10.13, design.md §13); host-runtime is a separate package and may only reach it through a public subpath. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Re-implementing the judgement order in host-runtime was rejected (a second evaluator would drift from the tested one); exporting it from the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "toRuleHostResult",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "Converts a judgement into the host contract (block, or allow with advisory) so the verdict joins the existing mergeDecisions unchanged (Requirement 10.9, 10.13). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Mapping conclusions to RuleHostResult in the gate was rejected: the mapping, the diagnostics and the renderer fault handling must stay beside the evaluator."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "createPolicyMessageRenderer",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The gate must pass the real renderer (P-3, P-3b, P-4); the evaluator's minimal default exists only for tests (Requirement 10.15). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Letting toRuleHostResult default to the real renderer was rejected: that would make evaluator tests depend on prompt wording."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "effectiveExemptPrefixes",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "Builds the exempt prefixes in force from the built-in, host-default and policy lists; the gate supplies the lists and core owns the union and ordering (Requirement 10.10, design.md §10). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A host-local union was rejected: scope and exemption would then be computed in two places."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "referencedFactIds",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The gate assembles each fact once for all active policies, so it needs the set of facts a policy reads (trigger plus freshAfter) from the same function the validator uses (Requirement 7.3, design.md §13). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Walking the expression tree in host-runtime was rejected: it would duplicate the expression grammar."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RULE_HOST_ADVISORY_MAX",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The gate concatenates the advisory text of several live policies and must bound the result by the same limit the contract validator enforces (design.md §11). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A host-local 3000 literal was rejected: two copies of one contract limit."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "validateRulePolicyV2",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "The artifact's `rulePolicy` is untrusted JSON; host-runtime must validate it with the one validator before judging or exposing it (rc-1, rc-2; Requirement 11). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural check in host-runtime was rejected: it would accept shapes the validator refuses."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "validatePolicyEnforcement",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "The Owner's enforcement decision is stored as JSON with the activation decision (design D7); reading it needs the same range rules as `suggestedEnforcement`, and the approval path (task 22) writes it with the same function. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Parsing enforcement_json by hand in the gate was rejected: a second definition of the valid ranges."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "FACT_CATALOG_VERSION",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "An artifact written for a newer fact catalog must be skipped (`catalog_version_unsupported`), an older one accepted (design.md §13.3); the gate compares against this build's constant. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Hard-coding the version in host-runtime was rejected: it would silently diverge from the catalog."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "COGNITIVE_ACT_REGISTRY_VERSION",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "Same check as the fact catalog version, for the cognitive act registry (design.md §13.3). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Hard-coding the version in host-runtime was rejected: it would silently diverge from the registry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEvaluation",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The gate reads the conclusion, reason, missing acts and trace of every judgement to write the ledger and the observations. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of the evaluator output)."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEvaluationRequest",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The gate builds the evaluator request (facts, modeState, env) and passes the same object to toRuleHostResult. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of the evaluator input)."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PdLocale",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts"
+      ],
+      "whyNotInternal": "The language of the host-facing texts is a gate option; it must be the closed union the renderer accepts. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A string option validated at runtime was rejected: the closed union is already defined."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RulePolicyV2",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "The validated policy is carried to the gate and to `pd mode` (follow-up questions, waiver quota). SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of the artifact shape)."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEnforcement",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "The Owner's enforcement decision is carried with every active policy. SPEC-PD-RULE-POLICY-001 阶段 3 gate 接入. Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "A structural copy in host-runtime was rejected (two definitions of the decision shape)."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "./runtime/internalization/rule-policy-gate",
+      "kind": "subpath",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-05",
+      "consumers": [
+        "packages/host-runtime/src/production-policy-gate.ts",
+        "packages/host-runtime/src/rule-policy-active.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 阶段 3（Requirement 10.13, 10.14）：host-runtime 的 RuleHost gate 与 pd-cli 的 `pd mode` 需要在进程内判定并校验 RulePolicyV2；host-runtime 是独立包，只能经公开子路径取得判定器、校验器与文字渲染器。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
+      "alternativeConsidered": "Adding the symbols to the wide ./runtime barrel was rejected (it already carries thousands of symbols); extending rule-policy-modes was rejected (it is the Mode_Store surface, not the judgement surface). The expression checker, FACT_CATALOG, the minimal renderer and the message builders stay core-internal."
     }
   ],
   "removals": [

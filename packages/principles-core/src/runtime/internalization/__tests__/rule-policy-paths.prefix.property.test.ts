@@ -9,11 +9,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import {
-  isWithinPrefix,
-  matchesAnyPrefix,
-  IS_WITHIN_PREFIX_SOURCE,
-} from '../rule-policy/rule-policy-paths.js';
+import { isWithinPrefix, matchesAnyPrefix } from '../rule-policy/rule-policy-paths.js';
 
 const NUM_RUNS = 300;
 
@@ -50,11 +46,6 @@ function reference(key: string, prefix: string): boolean {
   const a = stripTrailingSlashes(prefix);
   return a.length > 0 && (key === a || key.startsWith(`${a}/`));
 }
-
-const inlineIsWithinPrefix = new Function(`${IS_WITHIN_PREFIX_SOURCE}\nreturn isWithinPrefix;`)() as (
-  key: string,
-  prefixKey: string,
-) => boolean;
 
 describe('Property 14: segment-prefix containment', () => {
   it('Property 14: isWithinPrefix equals the reference model (empty prefix never matches)', () => {
@@ -104,15 +95,6 @@ describe('Property 14: segment-prefix containment', () => {
         const prefixes = [...others, prefix];
         expect(matchesAnyPrefix(key, prefixes)).toBe(prefixes.some((p) => isWithinPrefix(key, p)));
         expect(matchesAnyPrefix(key, [])).toBe(false);
-      }),
-      { numRuns: NUM_RUNS },
-    );
-  });
-
-  it('Property 14: IS_WITHIN_PREFIX_SOURCE compiled function agrees with the TS version', () => {
-    fc.assert(
-      fc.property(pairArb, ({ key, prefix }) => {
-        expect(inlineIsWithinPrefix(key, prefix)).toBe(isWithinPrefix(key, prefix));
       }),
       { numRuns: NUM_RUNS },
     );

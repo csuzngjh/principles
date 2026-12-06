@@ -57,7 +57,16 @@ export const SIZE_BUDGETS = {
     // measured 80,777 and development 740,816 (Windows local, inline
     // sourcemaps; CI Linux development measured 737,036). The +10% max follows
     // the governance-audit precedent.
-    production: { baseline: 80777, max: 88855 },
+    // Rebaselined 2026-12-05 (rule-policy 11.5): `buildRuleHostAction` now classifies
+    // execute commands (command-class / shell-structure parser) and derives policy path
+    // keys, and this satellite bundles that builder. Production measured 91,116 (the
+    // builder change alone is +6,407 over 84,709); development measured 810,394, still
+    // under its 814,898 max.
+    // Rebaselined 2026-12-06 (rule-policy phase 3 checkpoint): this satellite also
+    // bundles `src/core/trajectory.ts` (session-activity readers, +~37 KB source) and the
+    // phase-2 cognitive-act registry (`cognitive-acts.js`, ~20 KB). Production measured
+    // 112,467 (+21,351 / +23.4% over 91,116). The +10% max follows the precedent above.
+    production: { baseline: 112467, max: 123714 },
     // Rebaselined 2026-11-02: Windows PowerShell read-only query cmdlets
     // (Get-Content / Get-ChildItem / Select-String / …) are classified by the
     // shared bash-risk classifier this satellite bundles. Production measured
@@ -72,7 +81,9 @@ export const SIZE_BUDGETS = {
     // change, 559,348 without this commit's share of it. Follow-up candidate:
     // the revision operation is Console-only and should not need to travel
     // here at all — narrowing the barrel would pay this back.
-    development: { baseline: 740816, max: 814898 },
+    // Rebaselined 2026-12-06 (PRI-1337, rule-policy phase 3): CI Linux development
+    // measured 837,680 (inline sourcemaps alongside production 112,467). +10% max.
+    development: { baseline: 837680, max: 921448 },
   },
 };
 

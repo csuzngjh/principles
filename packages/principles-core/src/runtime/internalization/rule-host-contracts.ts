@@ -11,6 +11,7 @@
  *   - No filesystem, process, require, dynamic import, eval, or network access
  */
 
+import type { CommandClass } from './command-class.js';
 import type { CorrectionProposal } from './correction-proposal.js';
 import type { RuleContextV2, CanonicalKind, RuleTargetEvidence } from './rule-context-v2.js';
 
@@ -36,6 +37,20 @@ export interface RuleHostInput {
     targetEvidence?: RuleTargetEvidence;
     /** Host-verified official recovery operation; never supplied by tool params. */
     recoveryControl?: 'pd_status' | 'rulecode_deactivate' | 'mode_declare' | 'mode_waive';
+    /**
+     * Rule-policy Requirement 7.7: EVERY target of a write action as policy
+     * keys (project-relative, '/' separated, lowercased on win32). Present only
+     * when the complete set is proven; absent means "cannot prove all targets"
+     * (parse failure, oversized patch, a target outside the project root) and
+     * is never a partial list. Downstream reads absent as `target_unproven`.
+     */
+    targetPaths?: readonly string[];
+    /**
+     * Rule-policy Requirement 7.7: version-control effects of an execute
+     * action. `[]` means "classified, no class"; absent means "could not be
+     * classified" (unparsable structure). The two are not interchangeable.
+     */
+    commandClasses?: readonly CommandClass[];
   };
   workspace: {
     isRiskPath: boolean;
@@ -64,6 +79,9 @@ export interface RuleHostInput {
 // Decision: Four outcomes (PRI-114 adds auto_correct)
 // ---------------------------------------------------------------------------
 
+/** Longest `RuleHostResult.advisory`, in characters. */
+export const RULE_HOST_ADVISORY_MAX = 3000;
+
 export type RuleHostDecision = 'allow' | 'block' | 'requireApproval' | 'auto_correct';
 
 // ---------------------------------------------------------------------------
@@ -88,6 +106,13 @@ export interface RuleHostResult {
   diagnostics?: Record<string, unknown>;
   ruleId?: string;
   principleId?: string;
+  /**
+   * Rule-policy reminder text (design §11): delivered to the model without
+   * blocking the call. Only allowed with `decision: 'allow'`, at most
+   * `RULE_HOST_ADVISORY_MAX` characters. `mergeDecisions` ignores it (a reminder
+   * is `allow` + `matched:false`); the gate collects it after the merge.
+   */
+  advisory?: string;
   /** Present when decision is 'auto_correct'. Must pass validateCorrectionProposal(). */
   correctionProposal?: CorrectionProposal;
   /**

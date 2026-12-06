@@ -48,7 +48,16 @@ export class PromotionReadinessReader {
       ...await this.deps.collectHostChecks(artifact),
     );
     const evidenceSnapshot = this.deps.buildEvidenceSnapshot(checks, artifact, evaluationId);
-    return evaluateRuleCodePromotionReadiness({ evaluationId, artifactId: artifact.artifactId, artifactDigest, evidenceSnapshot, checks });
+    const evaluated = evaluateRuleCodePromotionReadiness({ evaluationId, artifactId: artifact.artifactId, artifactDigest, evidenceSnapshot, checks });
+    let requiresPolicyEnforcement: boolean;
+    try {
+      const content: unknown = JSON.parse(artifact.contentJson);
+      requiresPolicyEnforcement = content !== null && typeof content === 'object' && !Array.isArray(content)
+        && Object.hasOwn(content, 'rulePolicy');
+    } catch {
+      requiresPolicyEnforcement = false;
+    }
+    return { ...evaluated, requiresPolicyEnforcement };
   }
 
   private blocked(evaluationId: string, request: ReadinessRequest, checks: PromotionReadinessCheck[]): PromotionReadinessResult {

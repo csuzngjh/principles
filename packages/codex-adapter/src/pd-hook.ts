@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -43,7 +43,19 @@ import {
 } from './ingestion/adaptive-append-state.js';
 
 type EnvMap = Record<string, string | undefined>;
-export interface PdHookResult { stdout: unknown; exitCode: number; stderr: string[] }
+export interface PdHookResult {
+  stdout: unknown;
+  exitCode: number;
+  stderr: string[];
+  /** Internal handoff fact; never part of stdout. Confirmed only after the stdout write succeeds. */
+  policyAdvisoryDelivery?: {
+    workspaceDir: string;
+    projectWorkspacePath: string;
+    hostSessionId: string;
+    toolCallId: string;
+    ruleIds: readonly string[];
+  };
+}
 
 /** PD v2 Phase 1: evidence context the emitter needs (subprocess-local). */
 export interface CodexEvidenceContext {
@@ -849,6 +861,15 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         currentToolUseId: event.context.toolCallId ?? '',
         toolSemantics,
       }),
+      // RulePolicyV2: the earlier tool calls of this session feed the `session.*` facts. Without a
+      // reader every one of them is unknown and the rules that read them can never fire.
+      rulePolicy: {
+        createSessionActivityReader: (request) => createWorkspaceSessionActivityRowReader(request.workspaceDir, {
+          projectDir: requestedCwd,
+          hostKind: 'codex',
+          excludeToolUseId: event.context.toolCallId ?? '',
+        }),
+      },
       events,
     }).dispatch(event);
     // PRI-813: the shared gate's evaluation facts leave through metadata —
@@ -865,7 +886,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // claims only what reached stdout (codex_permission_decision_encoded).
     // V2 rules remain suspended by the shared gate when this provider reports
     // unavailable history; that degraded state is preserved in stderr.
-    let encoded = adapter.encodeOutput(result, event.kind);
+    // RulePolicyV2 reminder (Requirement 12.5): Codex records the `additionalContext` of an allowing
+    // PreToolUse hook as model-visible developer context (codex-rs hooks/src/events/pre_tool_use.rs,
+    // core/src/hook_runtime.rs). It must travel WITHOUT a `permissionDecision`, which the encoder
+    // never writes for an allow: `permissionDecision: "allow"` makes Codex drop the context.
+    const reminder = event.kind === 'before_tool_call' ? liveAdvisoryOf(result) : undefined;
+    let encoded = adapter.encodeOutput(reminder === undefined ? result : { ...result, additionalContext: reminder }, event.kind);
     // CR-07 (A16): the explicit-statement receipt rides as additional context
     // so the model can answer truthfully about what happened (received +
     // queued), instead of guessing or claiming it is still waiting for input.
@@ -1104,7 +1130,22 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       }
     }
     const stderr = [...(result.warnings ?? []).slice(0, 16).map((warning) => diagnostic(warning, 'Inspect PD Workspace state and retry; the hook failed open.')), ...evaluationDiagnostics, ...evidenceDiagnostics, ...ingestionDiagnostics, ...explicitDiagnostics, ...adaptiveDiagnostics, ...toolSemanticsDiagnostics, ...backgroundDiagnostics, ...receiptDiagnostics];
-    return { stdout: encoded, exitCode: 0, stderr };
+    return {
+      stdout: encoded,
+      exitCode: 0,
+      stderr,
+      ...(reminder !== undefined && event.context.toolCallId !== undefined
+        ? {
+          policyAdvisoryDelivery: {
+            workspaceDir: resolution.workspaceDir,
+            projectWorkspacePath: requestedCwd,
+            hostSessionId: event.context.sessionId,
+            toolCallId: event.context.toolCallId,
+            ruleIds: liveAdvisoryRuleIdsOf(result),
+          },
+        }
+        : {}),
+    };
   } catch (error) {
     const reason = error instanceof CodexEncoderError ? error.reason : `runtime_failed:${errorMessage(error)}`;
     const nextAction = error instanceof CodexEncoderError ? error.nextAction : 'Inspect PD Workspace state and retry; the hook failed open.';
@@ -1208,7 +1249,23 @@ async function main(): Promise<void> {
   for (const line of result.stderr) {
     if (!writeStream('stderr', line)) break;
   }
-  writeStream('stdout', serializeStdout(result.stdout));
+  const stdoutWritten = writeStream('stdout', serializeStdout(result.stdout));
+  if (stdoutWritten && result.policyAdvisoryDelivery !== undefined) {
+    const delivery = result.policyAdvisoryDelivery;
+    const confirmation = confirmPolicyAdvisoryDelivered({
+      workspaceDir: delivery.workspaceDir,
+      projectWorkspacePath: delivery.projectWorkspacePath,
+      hostKind: 'codex',
+      hostSessionId: delivery.hostSessionId,
+      toolCallId: delivery.toolCallId,
+      ruleIds: delivery.ruleIds,
+    });
+    if (!confirmation.ok) {
+      writeStream('stderr', diagnostic(`advisory_delivery_unconfirmed:${confirmation.reason}`, 'The reminder reached stdout but cannot count toward escalation; inspect state.db writability.'));
+    } else if (confirmation.ruleIds.length === 0) {
+      writeStream('stderr', diagnostic('advisory_delivery_unconfirmed:no matching unconfirmed ledger reminder', 'The reminder reached stdout but cannot count toward escalation; inspect gate ledger warnings for this call.'));
+    }
+  }
   process.exitCode = result.exitCode;
 }
 

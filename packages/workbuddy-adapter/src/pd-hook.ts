@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -595,6 +595,19 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         currentToolCallId: event.context.toolCallId ?? '',
         toolSemantics,
       }),
+      rulePolicy: {
+        // The earlier tool calls of this session feed the `session.*` facts (otherwise all unknown).
+        createSessionActivityReader: (request) => createWorkspaceSessionActivityRowReader(request.workspaceDir, {
+          projectDir: projectDir ?? '',
+          hostKind: 'workbuddy',
+          excludeToolUseId: event.context.toolCallId ?? '',
+        }),
+        // V14 (hook-runtime-contract.json): the only verified non-blocking text channels are UserPromptSubmit,
+        // SessionStart and PostToolUse additionalContext. A PreToolUse allow has none (`permissionDecision: "allow"`
+        // bypasses the host permission ask, P02; PreToolUse additionalContext was never probed), so a reminder
+        // is judged as observe and the gate records `advisory_channel_unavailable` (reason + nextAction).
+        advisoryChannelAvailable: false,
+      },
     }).dispatch(event);
     const evaluationDiagnostics = recordRuleHostEvaluations(stateDir, event.context.sessionId, result.metadata?.evaluations);
     // Encode BEFORE recording an attributed deny: a runtime_verified

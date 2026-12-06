@@ -23,6 +23,10 @@
       "types": "./dist/behavior-history.d.ts",
       "default": "./dist/behavior-history.js"
     },
+    "./rule-policy-active": {
+      "types": "./dist/rule-policy-active.d.ts",
+      "default": "./dist/rule-policy-active.js"
+    },
     "./rule-policy-host-defaults": {
       "types": "./dist/rule-policy-host-defaults.d.ts",
       "default": "./dist/rule-policy-host-defaults.js"
@@ -30,6 +34,10 @@
     "./rule-policy-paths-fs": {
       "types": "./dist/rule-policy-paths-fs.d.ts",
       "default": "./dist/rule-policy-paths-fs.js"
+    },
+    "./fact-assembler": {
+      "types": "./dist/fact-assembler.d.ts",
+      "default": "./dist/fact-assembler.js"
     },
     "./session-write-targets": {
       "types": "./dist/session-write-targets.d.ts",

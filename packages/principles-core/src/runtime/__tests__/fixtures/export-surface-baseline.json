@@ -20,6 +20,8 @@
     "./runtime/internalization/evidence-readiness",
     "./runtime/internalization/rule-context-v2",
     "./runtime/internalization/rule-host-input-builder",
+    "./runtime/internalization/rule-policy-facts",
+    "./runtime/internalization/rule-policy-gate",
     "./runtime/internalization/rule-policy-modes",
     "./runtime/internalization/rule-policy-paths",
     "./runtime/internalization/tool-semantic-registry",
@@ -2655,10 +2657,11 @@
     {
       "entry": "./runtime/internalization/rule-context-v2",
       "source": "src/runtime/internalization/rule-context-v2.ts",
-      "count": 21,
+      "count": 22,
       "symbols": [
         "CanonicalKind",
         "EvidenceState",
+        "ModeStateFact",
         "RuleBehaviorFacts",
         "RuleBehaviorFactsTarget",
         "RuleCallIdentityRelation",
@@ -2698,12 +2701,47 @@
       ]
     },
     {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "source": "src/runtime/internalization/rule-policy/rule-policy-facts-entry.ts",
+      "count": 5,
+      "symbols": [
+        "CommandClass",
+        "FactId",
+        "FactValue",
+        "HistoryRow",
+        "classifyCommand"
+      ]
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "source": "src/runtime/internalization/rule-policy/rule-policy-gate-entry.ts",
+      "count": 15,
+      "symbols": [
+        "COGNITIVE_ACT_REGISTRY_VERSION",
+        "FACT_CATALOG_VERSION",
+        "PdLocale",
+        "PolicyEnforcement",
+        "PolicyEvaluation",
+        "PolicyEvaluationRequest",
+        "RULE_HOST_ADVISORY_MAX",
+        "RulePolicyV2",
+        "createPolicyMessageRenderer",
+        "effectiveExemptPrefixes",
+        "evaluatePolicy",
+        "referencedFactIds",
+        "toRuleHostResult",
+        "validatePolicyEnforcement",
+        "validateRulePolicyV2"
+      ]
+    },
+    {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 7,
+      "count": 8,
       "symbols": [
         "MODE_DECLARATION_MAX_BYTES",
         "ModeDeclarationStoreError",
+        "SqliteDecisionLedgerStore",
         "SqliteModeDeclarationStore",
         "checkHostSessionId",
         "isDeclarationFilePath",

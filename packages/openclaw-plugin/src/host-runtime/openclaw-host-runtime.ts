@@ -1,4 +1,4 @@
-import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionPainEnrichment } from '@principles/host-runtime';
+import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
@@ -56,6 +56,8 @@ export interface OpenClawHostRuntimeOptions {
   } | undefined>;
   ruleContextProvider?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, request: ProductionRuleContextRequest): unknown | Promise<unknown>;
   ruleInputEnrichmentProvider?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, request: ProductionRuleContextRequest): unknown | Promise<unknown>;
+  /** RulePolicyV2 gate wiring: the reader of the session's earlier tool calls (feeds the `session.*` facts). */
+  rulePolicy?: ProductionRuleHostGateOptions['rulePolicy'];
   onBeforeToolResult?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, result: HostEventResult): PluginHookBeforeToolCallResult | void;
   painEnrichmentProvider?(event: PluginHookAfterToolCallEvent, context: PluginHookToolContext): ProductionPainEnrichment | Promise<ProductionPainEnrichment>;
 }
@@ -163,6 +165,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     // the OpenClaw registry (not the core baseline) — production hints and
     // action.canonicalKind then agree with the plugin hook path and replay.
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+    ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -246,6 +249,11 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
         ...(payload.kind === 'before_tool_call' ? {
+          ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
+            ? { toolCallId: payload.event.toolCallId }
+            : typeof payload.context.toolCallId === 'string' && payload.context.toolCallId.trim().length > 0
+              ? { toolCallId: payload.context.toolCallId }
+              : {}),
           // The normalized context is the only business-evidence input. Keep
           // the untrusted PreToolUse params there as well as in rawPayload:
           // forward opportunity evidence must record the real decision input,

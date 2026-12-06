@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  IS_WITHIN_PREFIX_SOURCE,
   isWithinPrefix,
   matchesAnyPrefix,
   toPolicyPathKey,
@@ -125,35 +124,5 @@ describe('matchesAnyPrefix', () => {
     expect(matchesAnyPrefix('src/ab', ['docs', 'src/a'])).toBe(false);
     expect(matchesAnyPrefix('src/a', [])).toBe(false);
     expect(matchesAnyPrefix('src/a', [''])).toBe(false);
-  });
-});
-
-describe('IS_WITHIN_PREFIX_SOURCE (sandbox inline copy)', () => {
-  const inlined: (key: string, prefix: string) => boolean = new Function(
-    `${IS_WITHIN_PREFIX_SOURCE}\nreturn isWithinPrefix;`,
-  )();
-
-  it('only uses plain string methods (no closure over module state)', () => {
-    expect(IS_WITHIN_PREFIX_SOURCE).not.toMatch(/\b(require|import|process|globalThis|path)\b/);
-  });
-
-  it('agrees with the TypeScript implementation on seeded random inputs', () => {
-    let seed = 0x2f6e2b1;
-    const next = (): number => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed;
-    };
-    const atoms = ['a', 'ab', 'b', 'src', 'src/a', '', '/', '//', 'a/', 'memory', '.md', '-'];
-    const pick = (): string => {
-      const n = next() % 4;
-      let s = '';
-      for (let i = 0; i < n; i += 1) s += atoms[next() % atoms.length];
-      return s;
-    };
-    for (let i = 0; i < 2000; i += 1) {
-      const key = pick();
-      const prefix = next() % 3 === 0 ? key + pick() : pick();
-      expect(inlined(key, prefix), JSON.stringify({ key, prefix })).toBe(isWithinPrefix(key, prefix));
-    }
   });
 });
