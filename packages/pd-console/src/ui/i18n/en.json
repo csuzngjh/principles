@@ -1852,6 +1852,25 @@
       "continueObserving": "Continue observing",
       "rejectAfterShadow": "Reject and deactivate",
       "confirmLive": "Confirm live enforcement",
+      "policyEnforcement": {
+        "title": "Rule enforcement strength",
+        "ownerChoiceRequired": "Choose the enforcement strength explicitly. The suggested values are only a recommendation; nothing is submitted until you choose.",
+        "suggestion": "Suggested: {{start}} · {{escalation}} · waiver quota {{quota}}",
+        "suggestionUnavailable": "The artifact does not carry a readable enforcement suggestion. You may still choose explicitly.",
+        "startLabel": "Initial strength",
+        "escalateLabel": "Escalate after ignored reminders",
+        "quotaLabel": "Waiver quota per session",
+        "choose": "Choose…",
+        "start": {
+          "observe": "Observe only",
+          "remind": "Remind",
+          "block": "Block"
+        },
+        "escalateNever": "never escalate",
+        "escalateCount": "escalate after {{count}}",
+        "quotaCount": "{{count}}",
+        "incomplete": "Choose the initial strength, escalation behavior when relevant, and waiver quota before confirming."
+      },
       "emergencyDeactivate": "Emergency deactivate",
       "recoverToShadow": "Recover to a new Shadow",
       "releaseGlobalPause": "Release global pause (do not restore rules)",

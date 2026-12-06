@@ -38,6 +38,9 @@ import {
   type TrajectoryRetentionPolicy,
   type TrajectoryRetentionRunResult,
 } from '@principles/core/runtime';
+import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import {
   releaseExclusiveLock,
@@ -108,6 +111,8 @@ export interface TrajectoryRetentionReport {
   indexesError: string | null;
   /** Present on refused/failed outcomes (cli-6). */
   nextAction?: string;
+  /** RulePolicy decision-ledger purge sharing this maintenance sweep's cadence and cutoff. */
+  policyDecisions?: PolicyDecisionRetentionReport;
 }
 
 export interface RunTrajectoryRetentionOptions {
@@ -393,6 +398,31 @@ function skipReport(args: {
   };
 }
 
+export interface PolicyDecisionRetentionReport {
+  status: 'purged' | 'skipped' | 'degraded';
+  purged: number;
+  reason?: string;
+  nextAction?: string;
+}
+
+function purgePolicyDecisions(workspaceDir: string, cutoff: string): PolicyDecisionRetentionReport {
+  const stateDbPath = resolveStateDbPath(workspaceDir);
+  if (!fs.existsSync(stateDbPath)) {
+    return { status: 'skipped', purged: 0, reason: 'state_db_missing', nextAction: 'Initialize the governance workspace before expecting policy-decision retention' };
+  }
+  let connection: SqliteConnection | undefined;
+  try {
+    connection = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false, busyTimeoutMs: TRAJECTORY_RETENTION_WRITE_LOCK_WAIT_MS });
+    const purged = new SqliteDecisionLedgerStore(connection).purgeDecisionsOlderThan(new Date(cutoff));
+    return { status: 'purged', purged };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: 'degraded', purged: 0, reason: `policy_decisions_retention_failed:${message}`, nextAction: 'Inspect the governance state.db policy_decisions ledger; trajectory retention continued and this purge can be retried on the next sweep' };
+  } finally {
+    try { connection?.close(); } catch { /* closing must not mask the retention report */ }
+  }
+}
+
 /**
  * One retention attempt for one workspace.
  *
@@ -620,6 +650,10 @@ export function runTrajectoryRetention(
       },
     });
 
+    const policyDecisions = run.outcome === 'invariant_violation'
+      ? { status: 'skipped' as const, purged: 0, reason: 'trajectory_retention_invariant_violation', nextAction: 'Resolve the trajectory retention invariant violation; policy-decision cleanup was not attempted in the same sweep' }
+      : purgePolicyDecisions(workspaceDir, decision.cutoff);
+
     const totalDurationMs = now() - startedAt;
     // Fill in tables the engine reached even when no batch committed, so a
     // stopped run reports `{ tool_calls: 0 }` rather than an empty object.
@@ -675,6 +709,7 @@ export function runTrajectoryRetention(
       policy,
       indexes,
       indexesError,
+      policyDecisions,
       ...(run.outcome === 'invariant_violation'
         ? {
           nextAction:
