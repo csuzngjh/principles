@@ -957,7 +957,7 @@
       "entry": "./runtime/internalization/rule-context-v2",
       "symbol": "SessionWriteTargets",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/session-write-targets.ts"
@@ -969,7 +969,7 @@
       "entry": "./runtime/internalization/rule-policy-paths",
       "symbol": "./runtime/internalization/rule-policy-paths",
       "kind": "subpath",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/session-write-targets.ts"
@@ -981,7 +981,7 @@
       "entry": "./runtime/internalization/rule-policy-paths",
       "symbol": "toPolicyPathKey",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/session-write-targets.ts"
@@ -993,7 +993,7 @@
       "entry": "./runtime/internalization/rule-policy-paths",
       "symbol": "matchesAnyPrefix",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/session-write-targets.ts"
