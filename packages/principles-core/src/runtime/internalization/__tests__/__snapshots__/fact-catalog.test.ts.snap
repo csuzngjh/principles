@@ -253,9 +253,10 @@ exports[`FACT_CATALOG > keeps the plain-language wording stable 1`] = `
   "session.writeTargets": {
     "id": "session.writeTargets",
     "label": {
-      "en": "files modified in this session",
-      "zh-CN": "本会话已修改的文件数",
+      "en": "the lower bound on files modified in this session",
+      "zh-CN": "本会话已修改文件数的下限",
     },
+    "numericBound": "lower",
     "type": "number",
   },
 }

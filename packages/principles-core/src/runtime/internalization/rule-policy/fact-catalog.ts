@@ -131,7 +131,7 @@ const CATALOG: Record<FactId, FactDefinition> = {
   'session.writeTargets': {
     id: 'session.writeTargets',
     type: 'number',
-    label: label('本会话已修改的文件数（下限）', 'files modified in this session (lower bound)'),
+    label: label('本会话已修改文件数的下限', 'the lower bound on files modified in this session'),
     numericBound: 'lower',
   },
   'session.hasWrites': { id: 'session.hasWrites', type: 'bool', label: label('本会话已修改过文件', 'files were modified in this session') },

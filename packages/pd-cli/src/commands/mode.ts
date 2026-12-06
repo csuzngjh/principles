@@ -115,7 +115,7 @@ export interface ModeShowOptions {
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
-/** Host used when neither --host nor the trajectory says which host the session belongs to. */
+/** How many recent sessions `pd mode show` scans when no session id is given. */
 const RECENT_SESSIONS_LIMIT = 20;
 const MAX_ISSUE_LINES = 10;
 /** Project-relative declaration file name offered in waiver hints (design.md §8 uses the state name). */

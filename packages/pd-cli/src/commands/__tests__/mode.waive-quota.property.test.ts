@@ -64,7 +64,7 @@ function storedWaivers(session: string): number {
 
 async function waive(session: string, rule: string, seam: ModePolicySeam): Promise<Record<string, unknown>> {
   stdout.length = 0;
-  await handleModeWaive({ workspace: gov, project, session, rule, reason: REASON, json: true }, { seam, now: () => NOW });
+  await handleModeWaive({ workspace: gov, project, session, rule, reason: REASON, host: 'openclaw', json: true }, { seam, now: () => NOW });
   process.exitCode = undefined;
   expect(stdout).toHaveLength(1);
   const parsed: unknown = JSON.parse(stdout[0] ?? '');

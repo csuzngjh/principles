@@ -65,8 +65,8 @@ function numberLeafArb(): fc.Arbitrary<LeafCase> {
       detail: { kind: 'cmp', op, left: { fact: 'session.writeTargets' }, right: { const: limit } },
     },
     line: {
-      'zh-CN': `本会话已修改的文件数为 ${value}（${OP_ZH[op]} ${limit}）`,
-      en: `files modified in this session is ${value} (${OP_EN[op]} ${limit})`,
+      'zh-CN': `本会话已修改文件数的下限为 ${value}（${OP_ZH[op]} ${limit}）`,
+      en: `the lower bound on files modified in this session is ${value} (${OP_EN[op]} ${limit})`,
     },
   }));
 }

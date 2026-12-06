@@ -4,7 +4,7 @@ exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`]
 "[PD 规则] 继续这个动作之前，需要先进入「大改动前先摸清现状」状态。
 原因：大改动之前要先看清周围的代码。
 为什么这次触发：
-- 本会话已修改的文件数为 4（不少于 3）
+- 本会话已修改文件数的下限为 4（不少于 3）
 - 修改的文件中有位于 src/ 下的：src/a.ts、src/b.ts
 还缺这些步骤：
 - 调查：先看清现状，再动手
@@ -82,7 +82,7 @@ exports[`renderBlockMessage (P-3) > renders the full English text (snapshot) 1`]
 "[PD rule] Before you continue with this action, enter the "Large change" state.
 Why: Large edits need a look at the surroundings first.
 What triggered this:
-- files modified in this session is 4 (at least 3)
+- the lower bound on files modified in this session is 4 (at least 3)
 - some changed files are under src/: src/a.ts, src/b.ts
 Steps still missing:
 - Investigate: see how things actually are before you change them
@@ -159,7 +159,7 @@ Only the Owner's decision recorded in PD counts for this step. Your declaration 
 exports[`renderReminderMessage (P-3b) > renders the full text in both languages (snapshots) 1`] = `
 "[PD 提醒] 这个动作已放行，但按规则「大改动」，你现在应该先完成：调查。
 原因：Large edits need a look at the surroundings first.
-为什么提醒：本会话已修改的文件数为 4（不少于 3）
+为什么提醒：本会话已修改文件数的下限为 4（不少于 3）
 这条规则还要求你回答：
 - 〔调查〕Which callers did you read?（在该动作产出的 customAnswers.c0 中回答）
 完成后把产出写进 .principles/modes/s1.json 并运行：pd mode declare --session s1 --file .principles/modes/s1.json
@@ -170,7 +170,7 @@ exports[`renderReminderMessage (P-3b) > renders the full text in both languages 
 exports[`renderReminderMessage (P-3b) > renders the full text in both languages (snapshots) 2`] = `
 "[PD reminder] This action was allowed, but under the rule "Large change" you should first complete: Investigate.
 Why: Large edits need a look at the surroundings first.
-What triggered this: files modified in this session is 4 (at least 3)
+What triggered this: the lower bound on files modified in this session is 4 (at least 3)
 This rule also asks you to answer:
 - [Investigate] Which callers did you read? (answer in customAnswers.c0 of that step's output)
 When done, write the output to .principles/modes/s1.json and run: pd mode declare --session s1 --file .principles/modes/s1.json
@@ -218,7 +218,7 @@ pd mode declare --session s1 --file .principles/modes/s1.json
 每次只需登记本次完成的步骤。
 
 本工作区当前生效的规则：
-- Large change: when files modified in this session is at least 3, first complete Investigate.
+- Large change: when the lower bound on files modified in this session is at least 3, first complete Investigate.
 - Dangerous commands: when the risk level is dangerous, first complete Verify."
 `;
 
@@ -238,6 +238,6 @@ File format: {"version":1,"situation":{"class":"routine|substantial|high_stakes|
 Declare only the steps you completed this time.
 
 Rules active in this workspace:
-- Large change: when files modified in this session is at least 3, first complete Investigate.
+- Large change: when the lower bound on files modified in this session is at least 3, first complete Investigate.
 - Dangerous commands: when the risk level is dangerous, first complete Verify."
 `;

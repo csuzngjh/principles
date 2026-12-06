@@ -134,7 +134,7 @@ describe('renderBlockMessage (P-3)', () => {
 
   it('shows the trigger explanation (at most 3 lines), the missing act titles and the declare command', () => {
     const text = renderBlockMessage(args(EN));
-    expect(text).toContain('What triggered this:\n- files modified in this session is 4 (at least 3)\n- some changed files are under src/: src/a.ts, src/b.ts');
+    expect(text).toContain('What triggered this:\n- the lower bound on files modified in this session is 4 (at least 3)\n- some changed files are under src/: src/a.ts, src/b.ts');
     expect(text).toContain(`Steps still missing:\n- ${title('investigate', EN)}\n- ${title('scope', EN)}`);
     expect(text).toContain(`3. Run: ${DECLARE}`);
     expect(text).toContain(`2. Write the output to ${FILE} (this directory is never blocked), in this format:`);
@@ -321,7 +321,7 @@ describe('renderReminderMessage (P-3b)', () => {
 
   it('shows only the first trigger line and the declare command', () => {
     const text = renderReminderMessage(remind());
-    expect(text).toContain('What triggered this: files modified in this session is 4 (at least 3)');
+    expect(text).toContain('What triggered this: the lower bound on files modified in this session is 4 (at least 3)');
     expect(text).not.toContain('some changed files are under');
     expect(text).toContain(`When done, write the output to ${FILE} and run: ${DECLARE}`);
   });
@@ -402,8 +402,8 @@ describe('explainTrace (P-9)', () => {
 
   it('renders a numeric comparison with the value and the constant', () => {
     const expr: Expr = { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } };
-    expect(explain(expr, { 'session.writeTargets': 4 })).toEqual(['本会话已修改的文件数为 4（不少于 3）']);
-    expect(explain(expr, { 'session.writeTargets': 4 }, EN)).toEqual(['files modified in this session is 4 (at least 3)']);
+    expect(explain(expr, { 'session.writeTargets': 4 })).toEqual(['本会话已修改文件数的下限为 4（不少于 3）']);
+    expect(explain(expr, { 'session.writeTargets': 4 }, EN)).toEqual(['the lower bound on files modified in this session is 4 (at least 3)']);
   });
 
   it('renders text comparisons with the enum label', () => {
@@ -480,10 +480,10 @@ describe('explainExpression (P-9)', () => {
       ],
     };
     const zh = explainExpression(expr, ZH);
-    expect(zh.oneLine).toBe('同时满足：本会话已修改的文件数不少于 3；（以下任一：命令的风险等级是「高破坏性」；并非：本会话已修改过文件）');
-    expect(zh.lines).toEqual(['本会话已修改的文件数不少于 3', '以下任一：命令的风险等级是「高破坏性」；并非：本会话已修改过文件']);
+    expect(zh.oneLine).toBe('同时满足：本会话已修改文件数的下限不少于 3；（以下任一：命令的风险等级是「高破坏性」；并非：本会话已修改过文件）');
+    expect(zh.lines).toEqual(['本会话已修改文件数的下限不少于 3', '以下任一：命令的风险等级是「高破坏性」；并非：本会话已修改过文件']);
     const en = explainExpression(expr, EN);
-    expect(en.oneLine).toBe('all of: files modified in this session is at least 3; (any of: risk level of the command is "dangerous"; not: files were modified in this session)');
+    expect(en.oneLine).toBe('all of: the lower bound on files modified in this session is at least 3; (any of: risk level of the command is "dangerous"; not: files were modified in this session)');
   });
 
   it('gives an or a heading line and one bullet per branch', () => {
@@ -513,7 +513,7 @@ describe('explainExpression (P-9)', () => {
 
 describe('renderSituationGuidance (P-1)', () => {
   it('renders the guidance with live rule lines (snapshots)', () => {
-    const livePromptLines = ['Large change: when files modified in this session is at least 3, first complete Investigate.', 'Dangerous commands: when the risk level is dangerous, first complete Verify.'];
+    const livePromptLines = ['Large change: when the lower bound on files modified in this session is at least 3, first complete Investigate.', 'Dangerous commands: when the risk level is dangerous, first complete Verify.'];
     expect(renderSituationGuidance({ declareHint: DECLARE, livePromptLines, locale: ZH })).toMatchSnapshot();
     expect(renderSituationGuidance({ declareHint: DECLARE, livePromptLines, locale: EN })).toMatchSnapshot();
   });
