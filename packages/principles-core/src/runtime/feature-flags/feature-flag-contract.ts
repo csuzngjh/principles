@@ -262,12 +262,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // override is rejected observably instead of silently honoring a future
   // re-registration of the same ID.
   { id: 'internalization_core_grounding', category: 'gone', enabled: false, since: '2026-06-16', description: 'Core principle grounding in internalization prompt builders — retired (PRI-751, reality re-verified PRI-752): unconditional runner behavior; gone tombstone' },
-  // ADR-0019: Diagnostician LLM rate-limit graceful degradation. On persistent rate-limit,
-  // mark task failed with `rate_limit` errorCategory + emit `diag_llm_rate_limit_degraded`
-  // telemetry (observable degradation, rc-9). Graduated to default-on (PRI-571,
-  // 2026-08-24) after validation; flag-off = legacy hard-fail behavior (rate_limit
-  // errors flow through retryOrFail → max_attempts_exceeded).
-  { id: 'diagnostician_llm_degradation', category: 'quiet', enabled: true, since: '2026-07-03', description: 'Diagnostician LLM rate-limit graceful degradation — on persistent rate-limit, emit diag_llm_rate_limit_degraded telemetry + rate_limit errorCategory instead of max_attempts_exceeded (ADR-0019). Default ON (graduated PRI-571, 2026-08-24); flag-off = hard fail (legacy behavior).' },
   // PRI-419: L2 multi-turn agent loop for the dreamer runner. Scoped single-runner exception
   // per ADR-0014 amendment (mirrors the 2026-06-10 diagnostician-split owner exception).
   // Default off; flips dreamer from one-shot completeSimple to a multi-turn agentLoop with
@@ -341,13 +335,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // (and is reported as a no-op), but a stale `enabled: true` can never re-open
   // the retired route.
   { id: 'abstraction_layer_v1', category: 'gone', enabled: false, since: '2026-08-13', description: 'Retired by PRI-1137: shared host runtime is the only route for all hosts (OpenClaw legacy route deleted). Gone tombstone; a stale enabled:true is inert.' },
-  // PRI-530: Principle Receipt P0 — enriched RuleHost block copy. When off,
-  // the block message keeps the existing generic English template (byte
-  // identical); when on, blockReason carries principle attribution (title
-  // fallback chain, approval date, optional painReasonSummary source line).
-  // Quiet; graduated to default-on (PRI-571, 2026-08-24) after live validation.
-  // Roll back = set enabled: false in .pd/config.yaml (generic template returns).
-  { id: 'principle_receipt_block_copy', category: 'quiet', enabled: true, since: '2026-08-15', description: 'Principle Receipt P0 — enriched RuleHost block copy with principle attribution (title/approval date/source summary, PRI-530). Default ON (graduated PRI-571, 2026-08-24); flag-off = generic block template unchanged.' },
   // PRI-531: Principle Receipt ledger — durable application history. When off,
   // no rows are written and console receipt surfaces show a degraded state with
   // reason + nextAction. Quiet; graduated to default-on (PRI-571, 2026-08-24)

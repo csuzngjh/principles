@@ -34,7 +34,6 @@ import { parseSeedSourcePainId } from '../internalization/pitask-metadata.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import type { TelemetryEvent } from '../../telemetry-event.js';
 import { RunnerPhase } from './runner-phase.js';
-import { computeFeatureFlagsFromConfig, isFeatureEnabled } from '../config/pd-config-feature-flags.js';
 import type {
   PeerRunnerOptions,
   ResolvedPeerRunnerOptions,
@@ -1177,10 +1176,10 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
       };
     }
 
-    // ADR-0019: Rate-limit graceful degradation. When the diagnostician_llm_degradation
-    // feature flag is enabled AND the error is rate_limit, mark the task as failed with
-    // `rate_limit` errorCategory (not max_attempts_exceeded) + emit observable telemetry.
-    // rc-9 (no silent fallback): telemetry event carries nextAction.
+    // ADR-0019: Rate-limit graceful degradation. When effectiveConfig is
+    // provided AND the error is rate_limit, mark the task as failed with
+    // `rate_limit` errorCategory (not max_attempts_exceeded) + emit observable
+    // telemetry. rc-9 (no silent fallback): telemetry event carries nextAction.
     if (ctx.errorCategory === 'rate_limit' && this.isDegradationEnabled()) {
       try {
         await this.markFailedFenced({
@@ -1433,15 +1432,11 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   }
 
   /**
-   * ADR-0019: Check if diagnostician LLM rate-limit degradation is enabled.
-   * Reads the `diagnostician_llm_degradation` feature flag from effectiveConfig.
-   * Returns false when effectiveConfig is not provided (legacy behavior).
+   * ADR-0019: Rate-limit graceful degradation applies unconditionally whenever
+   * `effectiveConfig` is provided; returns false when absent.
    */
   protected isDegradationEnabled(): boolean {
-    const { effectiveConfig } = this.config;
-    if (!effectiveConfig) return false;
-    const flags = computeFeatureFlagsFromConfig(effectiveConfig);
-    return isFeatureEnabled(flags, 'diagnostician_llm_degradation');
+    return this.config.effectiveConfig !== undefined;
   }
 
   // ── Agent draft injection (Task 12) ────────────────────────────────────────

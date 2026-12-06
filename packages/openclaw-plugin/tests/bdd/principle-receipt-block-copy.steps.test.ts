@@ -7,8 +7,7 @@ import { beforeEach, afterEach, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SqliteConnection, getDefaultPdConfig } from '@principles/core/runtime';
-import * as yaml from 'js-yaml';
+import { SqliteConnection } from '@principles/core/runtime';
 import { recordGateBlockAndReturn } from '../../src/hooks/gate-block-helper.js';
 import type { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { clearPrincipleReceiptMetadataCache } from '../../src/core/principle-receipt-metadata.js';
@@ -57,19 +56,8 @@ function seedFullMetadata(): void {
     .run(now);
 }
 
-registry.given(/一个已安装 PD 的工作区，且 \.pd\/config\.yaml (启用|未启用) principle_receipt_block_copy/, (_match: string, state: string) => {
-  // Build a fully valid config from the canonical defaults, then patch the flag —
-  // hand-written minimal configs fail validatePdConfig (version/runtimeProfiles/
-  // internalAgents are all required) and silently fall back to defaults.
-  const cfg = getDefaultPdConfig() as unknown as {
-    features: Record<string, { category?: string; enabled: boolean }>;
-  };
-  cfg.features.principle_receipt_block_copy = {
-    category: 'quiet',
-    enabled: state === '启用',
-  };
+registry.given(/^一个已安装 PD 的工作区$/, () => {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
 });
 
 registry.given(/原则元数据完整：标题「删除前确认目标」、批准日期 2026-07-30、来源摘要存在/, () => {
@@ -119,14 +107,6 @@ registry.then(/blockReason 包含原始规则 ID R-legacy-530/, () => {
 
 registry.then(/blockReason 不包含「来源：」/, () => {
   expect(blockReason).not.toContain('来源：');
-});
-
-registry.then(/blockReason 为既有通用模板（包含 Security Gate Blocked）/, () => {
-  expect(blockReason).toContain('Security Gate Blocked');
-});
-
-registry.then(/blockReason 不包含原则署名标记「PD 原则」/, () => {
-  expect(blockReason).not.toContain('PD 原则');
 });
 
 // The legacy scenario uses the rule id as attribution input (no principle id).

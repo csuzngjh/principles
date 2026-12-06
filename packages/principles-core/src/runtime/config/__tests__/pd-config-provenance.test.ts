@@ -112,7 +112,7 @@ describe('PRI-637 legacy unknown — preserve, never guess', () => {
   });
 
   it('effective computation is a pure function — repeated runs are idempotent (observation safety)', () => {
-    const id = 'diagnostician_llm_degradation';
+    const id = 'feedback_channel';
     const legacy: PdConfig = mkConfig({
       [id]: { category: 'quiet', enabled: false },
     });

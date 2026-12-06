@@ -111,14 +111,10 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   },
   // diagnostician_split_pipeline: RETIRED in Clean-Slate Wave 2B (3-stage split
   // pipeline is the sole implementation; PRI-638 cutover shim removed).
-  diagnostician_llm_degradation: {
-    decision: 'GRADUATE',
-    consumers: ['pd-cli/src/commands/diagnose.ts', 'principles-core diagnostician retry policy'],
-    evidence: 'ADR-0019 graceful rate-limit degradation; graduated default-on PRI-571 (2026-08-24) after validation',
-    decided: '2026-08-24',
-    graduationCriteria: 'MET — PRI-571 graduation executed 2026-08-24',
-    retirementCriteria: 'Flag-off legacy hard-fail branch deleted after stability window; flag then collapses to always-on',
-  },
+  // diagnostician_llm_degradation: RETIRED in Clean-Slate Wave 2D (graduated
+  // default-on since PRI-571 / 2026-08-24; BasePeerRunner now applies
+  // ADR-0019 rate-limit graceful degradation unconditionally when effectiveConfig
+  // is present).
   l2_dreamer: {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin/src/service/internaliz* dreamer runner', 'pd-cli runtime-adapter resolution'],
@@ -195,14 +191,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Not a graduation candidate — it is a permanent Owner control surface (like a rollback lever), not an unfinished feature; stays quiet by design',
     retirementCriteria: 'Only if the full-pipeline path is retired entirely (Owner decision); otherwise permanent',
   },
-  principle_receipt_block_copy: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin/src/hooks/gate-block-helper.ts (block copy)'],
-    evidence: 'PRI-530 enriched block copy; graduated default-on PRI-571 (2026-08-24)',
-    decided: '2026-08-24',
-    graduationCriteria: 'MET — PRI-571 graduation executed 2026-08-24',
-    retirementCriteria: 'Generic-template branch deleted after stability window; flag collapses to enriched copy',
-  },
+  // principle_receipt_block_copy: RETIRED in Clean-Slate Wave 2D (graduated
+  // default-on since PRI-571 / 2026-08-24; OpenClaw RuleHost gate blocks now
+  // render enriched receipt copy unconditionally).
   principle_receipt_ledger: {
     decision: 'GRADUATE',
     consumers: ['openclaw-plugin ledger writers', 'host-runtime product-telemetry milestone readers'],
