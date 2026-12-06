@@ -54,9 +54,23 @@ export function assertPayloadSourceAuthorization(
   }
 
   // 2. Conversation window of a governed host whose consent was withdrawn.
+  // Empty-text diagnostician run stubs (`text: undefined` from
+  // SqliteHistoryQuery.mapRunToEntries on the parent diagnosis task's own run)
+  // on an unbound task (`sessionIdHint` absent) carry zero host conversation
+  // material and must not trigger a false-positive block. Any window carrying
+  // readable text, or any bound-session window, still fails closed.
   const hostKind = payload.diagnosisTarget?.hostKind;
   const window = payload.conversationWindow ?? [];
-  if (typeof hostKind === 'string' && (GOVERNED_TARGET_HOSTS as readonly string[]).includes(hostKind) && window.length > 0) {
+  const windowHasReadableText = window.some(
+    (entry) => typeof entry.text === 'string' && entry.text.trim().length > 0,
+  );
+  const hasBoundSession = typeof payload.diagnosisTarget?.sessionIdHint === 'string'
+    && payload.diagnosisTarget.sessionIdHint.trim().length > 0;
+  if (
+    typeof hostKind === 'string'
+    && (GOVERNED_TARGET_HOSTS as readonly string[]).includes(hostKind)
+    && (windowHasReadableText || (window.length > 0 && hasBoundSession))
+  ) {
     const decision = port.isHostSourceMaterialAuthorized(hostKind);
     if (!decision.authorized) {
       throw new PDRuntimeError(
