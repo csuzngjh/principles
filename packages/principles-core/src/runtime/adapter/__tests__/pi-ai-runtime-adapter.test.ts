@@ -1307,7 +1307,7 @@ describe('PiAiRuntimeAdapter', () => {
 
       const adapter = makeAdapter();
       const handle = await adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'evaluator-output-v1',
+        outputSchemaRef: 'evaluator-output',
         taskRef: { taskId: 'task-eval-repair-1' },
       }));
 
@@ -1352,12 +1352,12 @@ describe('PiAiRuntimeAdapter', () => {
       generatedAt: '2025-01-01T00:00:00.000Z',
     };
 
-    it('validates dreamer-output-v1 with DreamerOutputV1Schema', async () => {
+    it('validates dreamer-output with DreamerOutputV1Schema', async () => {
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_DREAMER_OUTPUT)));
 
       const adapter = makeAdapter();
       const handle = await adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'dreamer-output-v1',
+        outputSchemaRef: 'dreamer-output',
         taskRef: { taskId: 'task-dreamer-1' },
       }));
 
@@ -1371,17 +1371,17 @@ describe('PiAiRuntimeAdapter', () => {
 
       const adapter = makeAdapter();
       await expect(adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'dreamer-output-v1',
+        outputSchemaRef: 'dreamer-output',
         taskRef: { taskId: 'task-dreamer-1' },
       }))).rejects.toMatchObject({ category: 'output_invalid' });
     });
 
-    it('validates philosopher-output-v1 with PhilosopherOutputV1Schema', async () => {
+    it('validates philosopher-output with PhilosopherOutputV1Schema', async () => {
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_PHILOSOPHER_OUTPUT)));
 
       const adapter = makeAdapter();
       const handle = await adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'philosopher-output-v1',
+        outputSchemaRef: 'philosopher-output',
         taskRef: { taskId: 'task-philosopher-1' },
       }));
 
@@ -1395,7 +1395,7 @@ describe('PiAiRuntimeAdapter', () => {
 
       const adapter = makeAdapter();
       await expect(adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'philosopher-output-v1',
+        outputSchemaRef: 'philosopher-output',
         taskRef: { taskId: 'task-philosopher-1' },
       }))).rejects.toMatchObject({ category: 'output_invalid' });
     });
@@ -1455,7 +1455,7 @@ describe('PiAiRuntimeAdapter', () => {
       expect(output?.payload).toMatchObject(arbitraryOutput);
     });
 
-    it('attempts repair for dreamer-output-v1 schema errors', async () => {
+    it('attempts repair for dreamer-output schema errors', async () => {
       const invalidDreamerOutput = {
         valid: true,
         taskId: 'task-dreamer-1',
@@ -1469,7 +1469,7 @@ describe('PiAiRuntimeAdapter', () => {
 
       const adapter = makeAdapter();
       const handle = await adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'dreamer-output-v1',
+        outputSchemaRef: 'dreamer-output',
         taskRef: { taskId: 'task-dreamer-1' },
       }));
 
@@ -2310,14 +2310,14 @@ describe('PiAiRuntimeAdapter', () => {
 
     // ── Scenario A: thinking fallback + schema validation passes ──
 
-    it('Scenario A: thinking-only response with valid JSON passes diag-rootcause-output-v1 schema validation', async () => {
+    it('Scenario A: thinking-only response with valid JSON passes diag-rootcause-output schema validation', async () => {
       // Simulates reasoning model that puts all structured output in thinking block
       const thinkingWithJson = `让我逐步分析这个pain信号...\n\n${JSON.stringify(VALID_ROOT_CAUSE_OUTPUT)}`;
       mockComplete.mockResolvedValueOnce(makeThinkingOnlyResponse(thinkingWithJson));
 
       const adapter = makeAdapter({ outputPathStrategy: 'free_form_only' });
       const handle = await adapter.startRun(makeStartRunInput({
-        outputSchemaRef: 'diag-rootcause-output-v1',
+        outputSchemaRef: 'diag-rootcause-output',
         taskRef: { taskId: 'diag_rootcause-diagnosis_pain-pri405' },
       }));
 
@@ -2348,7 +2348,7 @@ describe('PiAiRuntimeAdapter', () => {
       let caughtErr: PDRuntimeError | undefined;
       try {
         await adapter.startRun(makeStartRunInput({
-          outputSchemaRef: 'diag-rootcause-output-v1',
+          outputSchemaRef: 'diag-rootcause-output',
           taskRef: { taskId: 'diag_rootcause-diagnosis_pain-pri405' },
         }));
       } catch (err) {
@@ -2375,7 +2375,7 @@ describe('PiAiRuntimeAdapter', () => {
       let caughtErr: PDRuntimeError | undefined;
       try {
         await adapter.startRun(makeStartRunInput({
-          outputSchemaRef: 'diag-rootcause-output-v1',
+          outputSchemaRef: 'diag-rootcause-output',
           taskRef: { taskId: 'diag_rootcause-diagnosis_pain-pri405' },
         }));
       } catch (err) {

@@ -190,14 +190,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'INV-02 liveness depends on it — promotion to core warranted',
     retirementCriteria: 'Repair loop becomes unconditional part of the consumer contract',
   },
-  artificer_output_retry: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin internaliz* artificer runner', 'pd-cli rulehost-pipeline runner'],
-    evidence: 'Flag graduated to default-on 2026-08-29 (PRI-621). Live 2026-08-28 evidence: 5/6 internalization chains dead-ended at artificer output_invalid (permanent, no retry) while dreamer recovered from the SAME error category via the base retry policy (task 48371236 dreamer: attempt 1 output_invalid → attempt 2 succeeded); Codex E2E Issue 2 (2026-08-20) originally validated the retry semantics. Retry is bounded by task.maxAttempts=3, so real failures still surface.',
-    decided: '2026-08-29',
-    graduationCriteria: 'Executed: retry improves completion without masking real failures — dreamer same-category self-heal observed live; artificer chains recover instead of dead-ending (PRI-621 recovery plan)',
-    retirementCriteria: 'Codex host output contract fixed upstream (submit_rulecode reliable) — retry unnecessary',
-  },
+  // artificer_output_retry: RETIRED in Clean-Slate Wave 2C (graduated default-on
+  // since 2026-08-29 / PRI-621; ArtificerRunner now retries `output_invalid`
+  // unconditionally via BasePeerRunner's bounded retry policy).
   // artifact_summary_redundancy / context_manifest_budget / progressive_evaluator:
   // RETIRED 2026-09-18 (PRI-819 R-06, Owner decision). The dormant
   // progressive-disclosure design never graduated; the runtime readers and

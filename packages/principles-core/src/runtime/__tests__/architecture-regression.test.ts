@@ -571,35 +571,30 @@ describe('PRI-87 DefaultDreamerValidator strict validation', () => {
 
 describe('PRI-111 ArtificerRunner boundary', () => {
   it('SCHEMA_REGISTRY: shared output-schema-registry registers unified artificer-rule-output schema', async () => {
-    // PRI-1139: runtime has() assertion instead of source-text matching —
-    // the source still contains the versioned spelling inside the alias
-    // table, so a text scan can no longer distinguish canonical keys from
-    // compat aliases (plan §12 item 2).
+    // Clean-Slate Wave 2C: version-neutral canonical key only; legacy -v1/-v2 fail loud.
     const { OUTPUT_SCHEMA_REGISTRY, resolveOutputSchema } = await import('../adapter/output-schema-registry.js');
     expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output')).toBe(true);
     expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output-v1')).toBe(false);
-    // The pre-cutover v2 spelling stays readable through the alias table.
-    expect(resolveOutputSchema('artificer-rule-output-v2')).toBe(OUTPUT_SCHEMA_REGISTRY.get('artificer-rule-output'));
+    expect(resolveOutputSchema('artificer-rule-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('artificer-rule-output'));
+    expect(resolveOutputSchema('artificer-rule-output-v2')).toBeUndefined();
   });
 });
 
 describe('PRI-EVAL EvaluatorRunner boundary', () => {
   it('SCHEMA_REGISTRY: shared output-schema-registry registers evaluator-output schema', async () => {
-    // PRI-1139: runtime has() assertion (plan §12 item 2) — see the
-    // artificer twin above for the rationale.
     const { OUTPUT_SCHEMA_REGISTRY, resolveOutputSchema } = await import('../adapter/output-schema-registry.js');
     expect(OUTPUT_SCHEMA_REGISTRY.has('evaluator-output')).toBe(true);
-    expect(resolveOutputSchema('evaluator-output-v1')).toBe(OUTPUT_SCHEMA_REGISTRY.get('evaluator-output'));
+    expect(resolveOutputSchema('evaluator-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('evaluator-output'));
+    expect(resolveOutputSchema('evaluator-output-v1')).toBeUndefined();
   });
 });
 
 describe('PRI-RR RolloutReviewerRunner boundary', () => {
   it('SCHEMA_REGISTRY: shared output-schema-registry registers rollout-reviewer-output schema', async () => {
-    // PRI-1139: runtime has() assertion (plan §12 item 2) — see the
-    // artificer twin above for the rationale.
     const { OUTPUT_SCHEMA_REGISTRY, resolveOutputSchema } = await import('../adapter/output-schema-registry.js');
     expect(OUTPUT_SCHEMA_REGISTRY.has('rollout-reviewer-output')).toBe(true);
-    expect(resolveOutputSchema('rollout-reviewer-output-v1')).toBe(OUTPUT_SCHEMA_REGISTRY.get('rollout-reviewer-output'));
+    expect(resolveOutputSchema('rollout-reviewer-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('rollout-reviewer-output'));
+    expect(resolveOutputSchema('rollout-reviewer-output-v1')).toBeUndefined();
   });
 });
 

@@ -39,7 +39,6 @@ import type { BehaviorExamplePack } from './behavior-example-pack.js';
 import { validateBehaviorExamplePack } from './behavior-example-pack.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
-import { computeFeatureFlagsFromConfig, isFeatureEnabled } from '../config/pd-config-feature-flags.js';
 import { hydratePITaskRecord, type RepairPayload, type LastValidatorErrors, parseLastValidatorErrors, parseSeedSourcePainId, isFreshForNextAttempt } from './pitask-metadata.js';
 import { extractIntentContract } from './intent-contract.js';
 import { extractExecutionConditions } from './intent-contract.js';
@@ -566,11 +565,9 @@ function validateV2OutputContract(
 
 // ── ArtificerRunner ──────────────────────────────────────────────────────────
 
-/** Options for the ArtificerRunner. Adds effectiveConfig for feature flag
- * resolution (Issue 2: `artificer_output_retry`), mirroring the diagnostician
- * runners' pattern (diag-rootcause/diag-distiller). */
+/** Options for the ArtificerRunner. */
 export interface ArtificerRunnerOptions extends PeerRunnerOptions {
-  /** Effective PD config for feature flag resolution (ADR-0019). */
+  /** Effective PD config forwarded to BasePeerRunner (ADR-0019). */
   readonly effectiveConfig?: EffectivePdConfig;
   /**
    * PRI-741: optional host semantic projection (real host tool names + kinds
@@ -595,8 +592,6 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
       expectedTaskKind: 'artificer',
       defaultAgentId: 'artificer',
       resultRefPrefix: 'artificer',
-      // ADR-0019: pass effectiveConfig so isArtificerOutputRetryEnabled() can
-      // read the `artificer_output_retry` feature flag (Issue 2).
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
@@ -620,37 +615,19 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, ArtificerR
   /**
    * Permanent error categories for the artificer runner.
    *
-   * Issue 2 (Codex E2E): `output_invalid` (malformed LLM output, e.g. the LLM
-   * never calls submit_rulecode) was unconditionally permanent → the
-   * internalization pipeline dead-ends with no retry/fallback. When the
-   * `artificer_output_retry` flag is ON, `output_invalid` is excluded so the
-   * base runner's retry policy (bounded by task.maxAttempts) retries it.
-   * Flag-off / no effectiveConfig = legacy behavior (permanent failure).
+   * `output_invalid` is intentionally excluded so BasePeerRunner's bounded
+   * retry policy (maxAttempts) can recover from malformed LLM outputs,
+   * matching every other peer runner.
    */
+  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
   get permanentErrorCategories(): ReadonlySet<PDErrorCategory> {
-    const base = new Set<PDErrorCategory>([
+    return new Set<PDErrorCategory>([
       'storage_unavailable',
       'workspace_invalid',
       'capability_missing',
       'cancelled',
       'input_invalid',
     ]);
-    if (!this.isArtificerOutputRetryEnabled()) {
-      base.add('output_invalid');
-    }
-    return base;
-  }
-
-  /**
-   * Issue 2: whether the `artificer_output_retry` feature flag is on.
-   * Reads from effectiveConfig; returns false when absent (legacy behavior —
-   * output_invalid stays permanent). Mirrors isDegradationEnabled (ADR-0019).
-   */
-  private isArtificerOutputRetryEnabled(): boolean {
-    const { effectiveConfig } = this.config;
-    if (!effectiveConfig) return false;
-    const flags = computeFeatureFlagsFromConfig(effectiveConfig);
-    return isFeatureEnabled(flags, 'artificer_output_retry');
   }
 
   async buildContext(taskId: string): Promise<ArtificerContext> {

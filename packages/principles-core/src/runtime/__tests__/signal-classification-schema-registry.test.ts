@@ -42,9 +42,9 @@ describe('signal-classification output schema registry', () => {
       .toBe(SignalClassificationOutputV2Schema);
   });
 
-  it('keeps the pre-cutover v2 spelling readable through the alias table', () => {
-    expect(resolveOutputSchema('signal-classification-output-v2'))
-      .toBe(SignalClassificationOutputV2Schema);
+  it('rejects the retired pre-cutover v2 spelling (Clean-Slate single standard)', () => {
+    expect(OUTPUT_SCHEMA_REGISTRY.has('signal-classification-output-v2')).toBe(false);
+    expect(resolveOutputSchema('signal-classification-output-v2')).toBeUndefined();
   });
 
   it('does not register the retired v1 ref', () => {

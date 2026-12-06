@@ -86,7 +86,7 @@ describe.skipIf(!config)('SPEC-PD-PI12-COMPAT-001 AC-6 B1 — Dreamer L2 on real
         'contextRefs ["ac6-ref-1"], generatedAt as an ISO timestamp. ' +
         'Call submit_output exactly once with the complete DreamerOutputV1 object.',
       contextItems: [],
-      outputSchemaRef: 'dreamer-output-v1',
+      outputSchemaRef: 'dreamer-output',
       timeoutMs: cfg.timeoutMs,
     };
 

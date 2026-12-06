@@ -63,7 +63,7 @@ function makeStartRun(overrides: Partial<StartRunInput> = {}): StartRunInput {
     taskRef: { taskId: 'task-spike-dreamer-1' },
     inputPayload: '{"prompt":"generate candidates"}',
     contextItems: [],
-    outputSchemaRef: 'dreamer-output-v1',
+    outputSchemaRef: 'dreamer-output',
     timeoutMs: 300000,
     ...overrides,
   };
