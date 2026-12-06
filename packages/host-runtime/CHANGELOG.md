@@ -1,5 +1,14 @@
 # @principles/host-runtime
 
+## 5.2.1
+
+### Patch Changes
+
+- 7ebeff1: Unify Runtime prompt-injection event construction through `@principles/host-runtime` and split the OpenClaw prompt hook's evidence-commit and adaptive-delivery responsibilities into internal modules. This is a behavior-preserving refactor: prompt content, event fields, fail-open semantics, journal records, selection metadata, and exported hook symbols remain unchanged.
+- dc21e86: Share the OpenClaw signal rate-limit and discovery-budget state machine through `@principles/host-runtime` and route OpenClaw Stage-2 classifier construction through the shared host-runtime factory without changing plugin behavior.
+- Updated dependencies [617e12f]
+  - @principles/core@11.0.1
+
 ## 5.2.0
 
 ### Minor Changes
