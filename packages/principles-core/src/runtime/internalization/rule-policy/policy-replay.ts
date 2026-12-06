@@ -1,0 +1,232 @@
+/**
+ * RulePolicy Replay_Engine (Requirement 14.2-14.3; design.md §15).
+ *
+ * The engine is pure: callers read the trajectory store read-only and supply an
+ * in-memory session timeline whose per-call facts were reconstructed with the same
+ * Fact_Assembler computation used by production. This module owns ordering,
+ * per-call `evaluatePolicy` invocation, first-trigger selection, and report math;
+ * it never opens or writes a database or file. `modeState` is always `absent`, so
+ * replay never simulates session reminder escalation.
+ */
+import type { ModeStateFact } from '../rule-context-v2.js';
+import type { RuleHostInput } from '../rule-host-contracts.js';
+import { evaluatePolicy, type PolicyEnv, type PolicyEvaluation } from './policy-evaluator.js';
+import { explainTrace } from './policy-messages.js';
+import { evaluateExpression, type ExprFacts } from './rule-expression.js';
+import {
+  foldPolicyPrefixes,
+  validatePolicyEnforcement,
+  type PolicyEnforcement,
+  type RulePolicyV2,
+} from './rule-policy.js';
+
+/** One call in ascending session order, with the input/facts of its original decision point. */
+export interface ReplayTimelineCall {
+  /** 1-based position inside the session timeline. */
+  readonly sequence: number;
+  /** Durable tool_calls.id when the timeline came from trajectory storage. */
+  readonly toolCallId: number;
+  readonly input: RuleHostInput;
+  readonly facts: ExprFacts;
+  /** Host-specific exemptions in force at this call; absent means the replay env default. */
+  readonly effectiveExemptPrefixes?: readonly string[];
+}
+
+export interface SessionTimeline {
+  readonly sessionId: string;
+  readonly calls: readonly ReplayTimelineCall[];
+}
+
+export type ReplayTriggerCause = 'trigger' | 'scope';
+
+export interface ReplaySample {
+  readonly sessionIdPrefix: string;
+  readonly sequence: number;
+  readonly toolCallId: number;
+  readonly cause: ReplayTriggerCause;
+  readonly conclusion: 'observe' | 'remind' | 'block';
+  readonly reason: string;
+  readonly explanation: readonly string[];
+}
+
+export interface ReplayFirstTrigger {
+  readonly sessionId: string;
+  readonly sequence: number;
+  readonly toolCallId: number;
+  readonly cause: ReplayTriggerCause;
+  readonly conclusion: 'observe' | 'remind' | 'block';
+  readonly reason: string;
+}
+
+export interface ReplayReport {
+  readonly sourceCaseTriggered: boolean;
+  readonly sourceCaseMissingFactIds: readonly string[];
+  readonly sessionsWithApplicableActions: number;
+  readonly sessionsFirstTriggered: number;
+  readonly triggerShare: number;
+  readonly unknownShare: number;
+  readonly targetUnprovenShare: number;
+  readonly applicableJudgements: number;
+  readonly unknownJudgements: number;
+  readonly targetUnprovenJudgements: number;
+  readonly simulatedEnforcement: PolicyEnforcement;
+  readonly simulatedEnforcementSource: 'suggested' | 'observe_fallback';
+  readonly firstTriggers: readonly ReplayFirstTrigger[];
+  readonly samples: readonly ReplaySample[];
+}
+
+const NOT_APPLICABLE_REASONS: ReadonlySet<string> = new Set(['recovery_control', 'action_kind_not_applicable', 'exempt']);
+const ENFORCED_CONCLUSIONS: ReadonlySet<string> = new Set(['observe', 'remind', 'block']);
+const MAX_SAMPLES = 5;
+
+function absentModeState(): ModeStateFact {
+  return {
+    version: 1,
+    status: 'absent',
+    acts: {},
+    scopePaths: null,
+    scopeRevision: null,
+    latestSituationClass: null,
+    waiversByRule: {},
+    remindersByRule: {},
+    declareHint: null,
+    waiveHint: null,
+    suggestedFile: null,
+  };
+}
+
+function simulationEnforcement(policy: RulePolicyV2): { enforcement: PolicyEnforcement; source: 'suggested' | 'observe_fallback' } {
+  const suggested = validatePolicyEnforcement(policy.suggestedEnforcement);
+  if (suggested.ok) return { enforcement: suggested.enforcement, source: 'suggested' };
+  return { enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 }, source: 'observe_fallback' };
+}
+
+function sourceCase(policy: RulePolicyV2): { triggered: boolean; missingFactIds: readonly string[] } {
+  const missing = new Set<string>();
+  let triggered = true;
+  const folded = foldPolicyPrefixes(policy, 'linux');
+  for (const test of policy.tests.filter((entry) => entry.origin === 'source')) {
+    const evaluation = evaluateExpression(folded.trigger, test.facts);
+    if (evaluation.result !== 'true') triggered = false;
+    for (const fact of evaluation.trace.unknownFacts) missing.add(fact.id);
+  }
+  return { triggered, missingFactIds: [...missing].sort() };
+}
+
+function isApplicable(evaluation: PolicyEvaluation): boolean {
+  return !NOT_APPLICABLE_REASONS.has(evaluation.reason);
+}
+
+type EnforcedEvaluation = PolicyEvaluation & { readonly conclusion: 'observe' | 'remind' | 'block' };
+
+function enforced(evaluation: PolicyEvaluation): evaluation is EnforcedEvaluation {
+  return ENFORCED_CONCLUSIONS.has(evaluation.conclusion);
+}
+
+function share(part: number, whole: number): number {
+  return whole === 0 ? 0 : part / whole;
+}
+
+/**
+ * Replay already-read session timelines in order. The position of the first
+ * enforced conclusion is exactly the first position at which the same per-call
+ * input/facts passed to `evaluatePolicy` produce observe/remind/block (Property 30).
+ */
+export function simulatePolicyReplay(
+  policy: RulePolicyV2,
+  sessions: Iterable<SessionTimeline>,
+  env: PolicyEnv,
+): ReplayReport {
+  const simulation = simulationEnforcement(policy);
+  const modeState = absentModeState();
+  const source = sourceCase(policy);
+  const samples: ReplaySample[] = [];
+  const firstTriggers: ReplayFirstTrigger[] = [];
+  let sessionsWithApplicableActions = 0;
+  let sessionsFirstTriggered = 0;
+  let applicableJudgements = 0;
+  let unknownJudgements = 0;
+  let targetUnprovenJudgements = 0;
+
+  for (const session of sessions) {
+    let applicableInSession = false;
+    let firstTrigger: { call: ReplayTimelineCall; evaluation: EnforcedEvaluation } | undefined;
+    for (const call of session.calls) {
+      const evaluation = evaluatePolicy({
+        policy,
+        enforcement: simulation.enforcement,
+        input: call.input,
+        facts: call.facts,
+        modeState,
+        env: call.effectiveExemptPrefixes === undefined ? env : { ...env, effectiveExemptPrefixes: call.effectiveExemptPrefixes },
+      });
+      if (!isApplicable(evaluation)) continue;
+      applicableInSession = true;
+      applicableJudgements += 1;
+      if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
+      if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
+      if (firstTrigger === undefined && enforced(evaluation)) {
+        firstTrigger = { call, evaluation };
+      }
+    }
+    if (applicableInSession) sessionsWithApplicableActions += 1;
+    if (firstTrigger !== undefined) {
+      sessionsFirstTriggered += 1;
+      firstTriggers.push({
+        sessionId: session.sessionId,
+        sequence: firstTrigger.call.sequence,
+        toolCallId: firstTrigger.call.toolCallId,
+        cause: firstTrigger.evaluation.reason === 'scope_drift' ? 'scope' : 'trigger',
+        conclusion: firstTrigger.evaluation.conclusion,
+        reason: firstTrigger.evaluation.reason,
+      });
+      if (samples.length < MAX_SAMPLES) {
+        samples.push({
+          sessionIdPrefix: session.sessionId.slice(0, 8),
+          sequence: firstTrigger.call.sequence,
+          toolCallId: firstTrigger.call.toolCallId,
+          cause: firstTrigger.evaluation.reason === 'scope_drift' ? 'scope' : 'trigger',
+          conclusion: firstTrigger.evaluation.conclusion,
+          reason: firstTrigger.evaluation.reason,
+          explanation: explainTrace(firstTrigger.evaluation.trace, env.locale),
+        });
+      }
+    }
+  }
+
+  return {
+    sourceCaseTriggered: source.triggered,
+    sourceCaseMissingFactIds: source.missingFactIds,
+    sessionsWithApplicableActions,
+    sessionsFirstTriggered,
+    triggerShare: share(sessionsFirstTriggered, sessionsWithApplicableActions),
+    unknownShare: share(unknownJudgements, applicableJudgements),
+    targetUnprovenShare: share(targetUnprovenJudgements, applicableJudgements),
+    applicableJudgements,
+    unknownJudgements,
+    targetUnprovenJudgements,
+    simulatedEnforcement: simulation.enforcement,
+    simulatedEnforcementSource: simulation.source,
+    firstTriggers,
+    samples,
+  };
+}
+
+/**
+ * Build a permanent source test case from one reconstructed decision point (V15).
+ * Facts that the reconstruction could not prove must already carry the unknown
+ * marker; this helper never fills gaps by inference.
+ */
+export function reconstructSourcePolicyTestCase(input: {
+  readonly id: string;
+  readonly description: string;
+  readonly facts: ExprFacts;
+}): { readonly id: string; readonly origin: 'source'; readonly description: string; readonly facts: ExprFacts; readonly expect: 'trigger' } {
+  return {
+    id: input.id,
+    origin: 'source',
+    description: input.description,
+    facts: input.facts,
+    expect: 'trigger',
+  };
+}

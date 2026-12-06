@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
 
 export type PolicyRealPathResult =
   | { ok: true; path: string }
@@ -30,4 +31,29 @@ export function realPathForPolicyTarget(candidate: string): PolicyRealPathResult
       current = parent;
     }
   }
+}
+
+/**
+ * Re-derive already extracted policy target keys through realpath. The complete
+ * set stays all-or-nothing: one symlink escape or unresolvable target makes the
+ * set unproven (`undefined`), never a partial list. Shared by the production
+ * gate and offline replay so both keep exactly one unproven-target semantic.
+ */
+export function canonicalPolicyTargetPaths(
+  targetPaths: readonly string[] | undefined,
+  projectRoot: string,
+  platform: string,
+): readonly string[] | undefined {
+  if (targetPaths === undefined) return undefined;
+  const root = realPathForPolicyTarget(path.resolve(projectRoot));
+  if (!root.ok) return undefined;
+  const keys: string[] = [];
+  for (const key of targetPaths) {
+    const real = realPathForPolicyTarget(path.resolve(projectRoot, ...key.split('/')));
+    if (!real.ok) return undefined;
+    const realKey = toPolicyPathKey(real.path, root.path, platform);
+    if (realKey === null || realKey === '') return undefined;
+    if (!keys.includes(realKey)) keys.push(realKey);
+  }
+  return keys;
 }
