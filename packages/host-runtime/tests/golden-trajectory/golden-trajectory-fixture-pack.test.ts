@@ -15,6 +15,7 @@ import {
   evaluateProbe,
   executeProductionGateDecision,
   insertRowsIntoTrajectoryDb,
+  materializeFixturePathsForPlatform,
   projectedRows,
   scanAssembledContext,
   validateFixtureEnvelope,
@@ -35,7 +36,7 @@ const hostRuntimeFixtures = fixtures.filter((fixture) => fixture.hostShape.host 
 const temporaryDirs: string[] = [];
 
 function materialize(fixture: GoldenFixture): GoldenFixture {
-  const copy = clone(fixture);
+  const copy = materializeFixturePathsForPlatform(fixture);
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `pd-cae-${fixture.fixtureId}-`));
   temporaryDirs.push(workspace);
   copy.currentCall.currentInvocation.workspaceDir = workspace;
@@ -249,7 +250,8 @@ describe('PRI-1310 rule-logic-isolated evaluation', () => {
         }],
       };
       const semantics = materialized.hostShape.host === 'codex' ? CODEX_TOOL_SEMANTICS : WORKBUDDY_TOOL_SEMANTICS;
-      const replay = gate.evaluateInSandbox(probe.implementationCode, trace, { projectDir: '/repo', toolSemantics: semantics });
+      const replayProjectDir = typeof materialized.currentCall.invocationInput.projectDir === 'string' ? materialized.currentCall.invocationInput.projectDir : '/repo';
+      const replay = gate.evaluateInSandbox(probe.implementationCode, trace, { projectDir: replayProjectDir, toolSemantics: semantics });
       expect(replay.failedCases).toEqual([]);
       expect(replay.success).toBe(true);
     }

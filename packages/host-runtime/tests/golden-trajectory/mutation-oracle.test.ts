@@ -8,6 +8,7 @@ import { WORKBUDDY_TOOL_SEMANTICS } from '../../../workbuddy-adapter/src/tool-se
 import {
   assembleHostFixture,
   insertRowsIntoTrajectoryDb,
+  materializeFixturePathsForPlatform,
   projectedRows,
   PROBE_PATH,
 } from './harness.js';
@@ -116,7 +117,8 @@ afterEach(() => {
 async function evaluateThroughHostRuntime(variant: VariantSpec, label: string): Promise<VariantEvaluation> {
   const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
   expect(fixture, `${variant.variantId}: materialization failed`).toBeTruthy();
-  return evaluateVariant(variant, fixture, {
+  const executionFixture = materializeFixturePathsForPlatform(fixture);
+  return evaluateVariant(variant, executionFixture, {
     assemble: async (assembledFixture: any) => {
       const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `pd1313-${label}-${variant.variantId}-`));
       temporaryDirs.push(workspace);
@@ -314,7 +316,7 @@ describe('PRI-1313 development evaluation (Codex/WorkBuddy; OpenClaw variants ru
     const variant = devSpec.variants.find((entry: VariantSpec) => entry.variantId === 'm-t3-wb-history-write-to-edit-alias-block');
     if (!variant) throw new Error('m-t3 is missing from the development spec');
     const { fixture } = materializeVariant(bases.get(variant.baseFixtureId), variant);
-    const evaluation = await evaluateVariant(variant, fixture, {
+    const evaluation = await evaluateVariant(variant, materializeFixturePathsForPlatform(fixture), {
       assemble: async (assembledFixture: any) => {
         const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd1313-gate-failure-'));
         temporaryDirs.push(workspace);
