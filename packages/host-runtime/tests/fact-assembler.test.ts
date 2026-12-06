@@ -133,6 +133,22 @@ describe('assembleFacts: action facts', () => {
   it('keeps an empty target list known', () => {
     expect(assembleFacts(query(['action.targets'], {}, { targetPaths: [] }))['action.targets']).toEqual([]);
   });
+
+
+  it('falls back to a structured normalizedPath only when targetPaths is absent', () => {
+    expect(assembleFacts(query(['action.targets'], {}, { normalizedPath: 'src/a.ts', targetEvidence: 'structured_path' }))['action.targets']).toEqual(['src/a.ts']);
+    expect(assembleFacts(query(['action.targets'], {}, { targetPaths: ['src/explicit.ts'], normalizedPath: 'src/a.ts', targetEvidence: 'structured_path' }))['action.targets']).toEqual(['src/explicit.ts']);
+  });
+
+  it.each([
+    ['heuristic evidence', { normalizedPath: 'src/a.ts', targetEvidence: 'heuristic_path' }],
+    ['synthetic label', { normalizedPath: '<tool:apply_patch>', targetEvidence: 'synthetic_tool_label' }],
+    ['escaping path', { normalizedPath: '../outside.ts', targetEvidence: 'structured_path' }],
+    ['absolute path', { normalizedPath: '/outside.ts', targetEvidence: 'structured_path' }],
+    ['empty path', { normalizedPath: '', targetEvidence: 'structured_path' }],
+  ] as const)('does not invent targets from %s', (_name, current) => {
+    expect(assembleFacts(query(['action.targets'], {}, current))['action.targets']).toEqual(unknown('host_did_not_provide'));
+  });
 });
 
 describe('assembleFacts: session.writeTargets, mode, designGate', () => {

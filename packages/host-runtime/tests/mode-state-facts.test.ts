@@ -45,6 +45,7 @@ function query(overrides: Partial<ModeStateQuery> = {}): ModeStateQuery {
   return {
     governanceDb: connection,
     projectRoot: project,
+    hostKind: 'codex',
     hostSessionId: SESSION,
     governanceWorkspaceDir: gov,
     pdBin: 'pd',

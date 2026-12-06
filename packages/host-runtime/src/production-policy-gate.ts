@@ -44,6 +44,7 @@ import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-p
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import {
   assembleFacts,
+  normalizedPathTargetKeys,
   type AssembledFacts,
   type CurrentActionFacts,
   type ReadSessionActivityRows,
@@ -360,6 +361,8 @@ function currentFacts(args: PolicyEvaluationArgs, targetPaths: readonly string[]
   return {
     kind: args.canonicalKind,
     toolName: args.toolName,
+    normalizedPath: args.hostInput.action.normalizedPath,
+    targetEvidence: args.hostInput.action.targetEvidence,
     ...(targetPaths !== undefined ? { targetPaths } : {}),
     ...(commandClasses !== undefined ? { commandClasses } : {}),
     bashRisk: args.bashRisk,
@@ -390,6 +393,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     const modeState = loadModeStateFact({
       governanceDb: args.governanceDb,
       projectRoot: args.projectRoot,
+      hostKind,
       hostSessionId: args.sessionId,
       governanceWorkspaceDir: args.workspaceDir,
       pdBin: resolvePdBinary().bin,
@@ -399,9 +403,11 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),
       platform,
     });
+    const inputTargetPaths = args.hostInput.action.targetPaths
+      ?? normalizedPathTargetKeys(args.hostInput.action.normalizedPath, args.hostInput.action.targetEvidence, platform);
     const targetPaths = args.canonicalKind === 'write'
-      ? canonicalTargetPaths(args.hostInput.action.targetPaths, args.projectRoot, platform)
-      : args.hostInput.action.targetPaths;
+      ? canonicalTargetPaths(inputTargetPaths, args.projectRoot, platform)
+      : inputTargetPaths;
     const policyInput = args.canonicalKind === 'write' ? withTargetPaths(args.hostInput, targetPaths) : args.hostInput;
 
     let facts: AssembledFacts = {};

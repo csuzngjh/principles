@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolvePdHome } from '@principles/install-layout';
-import type { SqliteConnection } from '@principles/core/runtime';
+import type { GovernanceHostKind, SqliteConnection } from '@principles/core/runtime';
 import type { ModeStateFact } from '@principles/core/runtime/internalization/rule-context-v2';
 import {
   SqliteDecisionLedgerStore,
@@ -42,6 +42,8 @@ export interface ModeStateQuery {
   governanceDb: SqliteConnection;
   /** Project directory of the session, as the host reports it. */
   projectRoot: string;
+  /** Host that produced the session; required because session ids are only unique within a host. */
+  hostKind?: GovernanceHostKind;
   /** Host-reported session id (never a tool argument). */
   hostSessionId: string;
   /** Governance workspace directory, printed in the hints. */
@@ -199,8 +201,9 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
   }
 
   try {
+    if (q.hostKind === undefined) return unavailable('host_kind_unavailable: the gate did not identify the host, so mode state cannot be attributed');
     const platform = q.platform ?? process.platform;
-    const records = new SqliteModeDeclarationStore(q.governanceDb, { platform }).listForSession(q.projectRoot, session.sessionId);
+    const records = new SqliteModeDeclarationStore(q.governanceDb, { platform }).listForSession(q.hostKind, q.projectRoot, session.sessionId);
     const allReminders = new SqliteDecisionLedgerStore(q.governanceDb).listRemindersForSession(q.projectRoot, session.sessionId);
 
     const acts: ModeStateFact['acts'] = {};

@@ -286,7 +286,8 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       await armExecutePolicy();
       const gate = makeGate();
       expect((await run(gate, bashEvent(workspace, `${TRUSTED_PD} ${DECLARE}`))).decision).toBe('allow');
-      expect((await run(gate, bashEvent(workspace, `pd ${DECLARE}`))).decision).toBe('allow');
+      // Bare `pd` is shell-resolved and spoofable; it is an ordinary command, never recovery control.
+      expect((await run(gate, bashEvent(workspace, `pd ${DECLARE}`))).decision).toBe('deny');
     });
 
     it('control: an untrusted absolute pd path is an ordinary command and is blocked', async () => {

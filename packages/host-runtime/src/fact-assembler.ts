@@ -63,9 +63,41 @@ export interface CurrentActionFacts {
   kind: CanonicalKind;
   toolName: string;
   targetPaths?: readonly string[];
+  /** Single structured target of legacy/host inputs that do not carry targetPaths. */
+  normalizedPath?: string | null;
+  targetEvidence?: string;
   commandClasses?: readonly CommandClass[];
   bashRisk?: BashRiskLevel;
   isSensitivePath?: boolean;
+}
+
+/**
+ * design.md ?11 fallback: `action.targetPaths ?? [normalizedPath-derived key]`.
+ * `normalizedPath` is already project-relative when it is provably inside the
+ * project. Reject absolute, escaping, synthetic and non-structured labels; never
+ * turn an unproven or outside target into a policy key.
+ */
+export function normalizedPathTargetKeys(
+  normalizedPath: string | null | undefined,
+  targetEvidence: string | undefined,
+  platform: string,
+): readonly string[] | undefined {
+  if (targetEvidence !== 'structured_path' || typeof normalizedPath !== 'string' || normalizedPath.length === 0) return undefined;
+  if (normalizedPath.includes('\0') || normalizedPath.startsWith('<')) return undefined;
+  let text = normalizedPath.replace(/\\/g, '/');
+  if (text.startsWith('/') || (/^[A-Za-z]:/.test(text) && text.charAt(2) === '/')) return undefined;
+  if (platform === 'win32') text = text.toLowerCase();
+  const segments: string[] = [];
+  for (const segment of text.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') return undefined;
+    segments.push(segment);
+  }
+  return segments.length === 0 ? undefined : [segments.join('/')];
+}
+
+function actionTargets(current: CurrentActionFacts, platform: string): readonly string[] | undefined {
+  return current.targetPaths ?? normalizedPathTargetKeys(current.normalizedPath, current.targetEvidence, platform);
 }
 
 export interface FactQuery {
@@ -306,9 +338,10 @@ export function assembleFacts(q: FactQuery): AssembledFacts {
   if (wants('action.kind')) out['action.kind'] = current.kind;
   if (wants('action.tool')) out['action.tool'] = current.toolName;
   if (wants('action.targets')) {
-    if (current.targetPaths === undefined) out['action.targets'] = unknownFact('host_did_not_provide');
-    else if (current.targetPaths.length > MAX_ACTION_TARGETS) out['action.targets'] = unknownFact('targets_limit_exceeded');
-    else out['action.targets'] = current.targetPaths;
+    const targets = actionTargets(current, q.platform ?? process.platform);
+    if (targets === undefined) out['action.targets'] = unknownFact('host_did_not_provide');
+    else if (targets.length > MAX_ACTION_TARGETS) out['action.targets'] = unknownFact('targets_limit_exceeded');
+    else out['action.targets'] = targets;
   }
   if (wants('action.commandClasses')) {
     out['action.commandClasses'] = current.commandClasses ?? unknownFact('host_did_not_provide');
