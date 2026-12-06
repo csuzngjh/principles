@@ -874,7 +874,6 @@ export {
  * parseable residue only; consumption admission is binary.
  */
 export {
-  DEFAULT_CAS_LOCK_STALE_MS,
   BACKGROUND_EXECUTION_TRANSITIONS,
   acquireBackgroundExecutionCasLock,
   defaultCasFsOps,

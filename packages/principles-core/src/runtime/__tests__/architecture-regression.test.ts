@@ -1331,7 +1331,7 @@ describe('SEC-BASE-2: sandbox escape regression guards', () => {
   });
 
   it('rule-implementation-runtime.ts uses spawnSync with bounded resources', () => {
-    const sourcePath = pathSync.join(REPO_ROOT, 'packages', 'openclaw-plugin', 'src', 'core', 'rule-implementation-runtime.ts');
+    const sourcePath = pathSync.join(REPO_ROOT, 'packages', 'host-runtime', 'src', 'rule-implementation-runtime.ts');
     const source = fsSync.readFileSync(sourcePath, 'utf8');
     expect(source).toContain('spawnSync');
     expect(source).toContain('windowsHide: true');

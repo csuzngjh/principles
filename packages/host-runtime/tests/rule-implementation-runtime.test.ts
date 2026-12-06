@@ -59,4 +59,34 @@ describe('node rule implementation runtime sandbox boundary', () => {
       reason: 'helpers:write_file:none:false:2:3',
     });
   });
+
+  it('freezes the helpers object inside the vm context', () => {
+    const frozenProbe = `function evaluate(input, helpers) {
+      return { decision: 'allow', matched: false, reason: 'frozen:' + String(Object.isFrozen(helpers)) };
+    }`;
+    const evaluation = createNodeRuleImplementationRuntime().evaluateBatch(
+      [{ source: frozenProbe, filename: 'frozen-probe.rule.ts' }],
+      sampleInput,
+      2500,
+    );
+    expect(evaluation.ok).toBe(true);
+    expect(evaluation.results?.[0]).toMatchObject({
+      ok: true,
+      result: { decision: 'allow', reason: 'frozen:true' },
+    });
+  });
+
+  it('contains memory-exhausting evaluation in a resource-limited worker', () => {
+    const memoryBomb = `function evaluate() {
+      var arr = new Array(100000000).fill('x');
+      return { decision: 'allow', matched: false, reason: String(arr.length) };
+    }`;
+    const evaluation = createNodeRuleImplementationRuntime().evaluateBatch(
+      [{ source: memoryBomb, filename: 'memory-bomb.rule.ts' }],
+      sampleInput,
+      2500,
+    );
+    const failedAtBatchOrRule = !evaluation.ok || evaluation.results?.[0]?.ok === false;
+    expect(failedAtBatchOrRule).toBe(true);
+  });
 });
