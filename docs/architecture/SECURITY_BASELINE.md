@@ -100,24 +100,28 @@ PD 执行 RuleCode（owner 批准的行为规则代码）时采用三层防御�
 
 | 模式 | 替换为 | 实现位置 |
 |------|-------|---------|
-| Windows 路径 `C:\...` | `<WINDOWS_PATH>` | `openclaw-plugin/src/core/trajectory.ts` `redactText()` |
-| Unix 路径 `/a/b/c` | `<PATH>` | 同上 |
-| 邮箱 `user@domain.com` | `<EMAIL>` | 同上 |
-| API Token `(sk\|rk\|pk)_xxxx` | `<TOKEN>` | 同上 |
+| OpenAI/Anthropic 风格 token `sk-...` / GitHub `ghp_` 等 / Linear `lin_api_` / Bearer / Authorization 头值 | `[REDACTED]` | `principles-core/src/runtime/feedback/redact-sensitive.ts` `redactTelemetryString()`（openclaw-plugin `event-log.ts` 高风险字段实际委托此路径） |
+| Token 类长串（`sk-`、`ghp_`、`xox`、JWT 等） | 模式替换 | `principles-core/src/runtime/evidence-sanitizer.ts`（`message-sanitize` hook 实际委托此路径） |
+| 绝对路径（Windows + POSIX） | `<redacted-path>` | 同上两个 core 模块 |
+| 敏感字段键（token/secret/password/authorization/apikey 等） | `<sensitive___REDACTED___field>` | `evidence-sanitizer.ts` |
 
-`message-sanitize` hook 将脱敏函数应用于消息内容。
+`message-sanitize` hook 将脱敏函数应用于消息内容（委托 core `evidence-sanitizer`）。
+
+> 历史说明：早期曾在 `trajectory.ts` 死导出路径上实现 `<EMAIL>` / `(sk|rk|pk)_` 风格的 `<TOKEN>` 脱敏，但该实现从未接入任何生产路径（仅供零调用导出函数使用），已随死代码退役删除。邮箱与 `(sk|rk|pk)_` 下划线 token 的自动脱敏因此归入 post-MVP 缺口（见 §4.3）。
 
 ### 4.2 守护测试
 
 - `architecture-regression.test.ts` SEC-BASE-3：3 个测试
-  - `<EMAIL>` + 邮箱正则存在性
-  - `<TOKEN>` + `(sk|rk|pk)` 正则存在性
+  - openclaw-plugin `event-log.ts` 委托 core `redactTelemetryString`
+  - core `redact-sensitive.ts` / `evidence-sanitizer.ts` 携带 token/密钥/路径脱敏模式
   - `message-sanitize` hook 委托 core 脱敏
 
 ### 4.3 残余风险（Post-MVP）
 
 以下 PII 类别**未实现**自动脱敏，将在 post-MVP 阶段评估（见 [`docs/plans/post-mvp-conditional-roadmap.md`](../plans/post-mvp-conditional-roadmap.md)）：
 
+- **邮箱** `<EMAIL>`：未实现（历史死代码实现从未接入生产，已随退役删除）
+- **下划线风格 token** `(sk|rk|pk)_xxxx` → `<TOKEN>`：未实现（现役覆盖 `sk-` 连字符风格、`ghp_`、`lin_api_` 等真实主流形态）
 - **电话号码** `<PHONE>`：未实现
 - **信用卡号** `<CARD>`：未实现
 - **IP 地址** `<IP>`：未实现

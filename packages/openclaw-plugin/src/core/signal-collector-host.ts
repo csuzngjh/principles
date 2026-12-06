@@ -32,6 +32,7 @@ import {
   GOVERNANCE_STRONG_PAIN_SCORE,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
   SignalRateLimiter,
+  buildSharedSeedKeywordStore,
   createSignalClassifierForWorkspace,
   deriveProductionCorrectionPainIdentity,
 } from '@principles/host-runtime';
@@ -87,28 +88,7 @@ export function isUserInteractionTrigger(trigger: string | undefined): boolean {
 }
 
 export function buildDefaultKeywordStore(): UnifiedKeywordStore {
-  const terms: UnifiedKeywordStore['terms'] = {
-    // 高精度纠正短语 (命中即判 STRONG,不走 LLM)
-    '这是错的': { term: '这是错的', weight: 0.9, precision: 'high', source: 'seed' },
-    '不要自作主张': { term: '不要自作主张', weight: 0.9, precision: 'high', source: 'seed' },
-    '不应该这么做': { term: '不应该这么做', weight: 0.9, precision: 'high', source: 'seed' },
-    // 普通歧义词 (仅作 evidence 候选,强制过 Stage2 LLM 二次确认)
-    '不对': { term: '不对', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '错了': { term: '错了', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    // 2026-11-13 真实宿主回归：Owner 句「这种没有数据支撑的激进改动我不接受。
-    // 以后改配置参数前，先说明依据和影响，等我确认后再动手。」在零命中预算下
-    // 没有进入候选。以下表达只作为候选，必须经既有 Stage2 LLM 确认，绝不直达
-    // STRONG；普通否定/技术讨论仍可被 LLM 判为 none。
-    '不接受': { term: '不接受', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '我不同意': { term: '我不同意', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '我没让你': { term: '我没让你', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '没有让你': { term: '没有让你', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '未经确认': { term: '未经确认', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '先别执行': { term: '先别执行', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '没有依据': { term: '没有依据', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-    '这不是我要求的': { term: '这不是我要求的', weight: 0.5, precision: 'ambiguous', source: 'seed' },
-  };
-  return { version: 1, terms };
+  return buildSharedSeedKeywordStore();
 }
 
 // ── STRONG 信号 rate limit 门控 (spec §7.2) ──────────────────────────────────
@@ -1194,7 +1174,6 @@ export function createSignalLlmClassifierFromConfig(
   try {
     const resolution = createSignalClassifierForWorkspace(wctx.workspaceDir, {
       defaultTimeoutMs: 30_000,
-      requireEnvCredential: true,
       log: (event, detail) => SystemLogger.log(wctx.workspaceDir, event, detail),
     });
 

@@ -166,7 +166,9 @@ describe('AUDIT-P2-03: signal detectSync 同步路径性能基线', () => {
 
     // 真实性 sanity：trajectory 收到全部 user_turns 写入（4 场景 × (WARMUP+ITERATIONS)）
     const expectedTurns = 4 * (WARMUP + ITERATIONS);
-    expect(trajectory.getDataStats().userTurns).toBe(expectedTurns);
+    const actualTurns = ['perf-s1', 'perf-s2', 'perf-s3', 'perf-s4']
+      .reduce((n, sid) => n + trajectory.listUserTurnsForSession(sid).length, 0);
+    expect(actualTurns).toBe(expectedTurns);
     trajectory.dispose();
     fs.rmSync(workspaceDir, { recursive: true, force: true });
 

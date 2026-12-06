@@ -42,7 +42,6 @@ vi.mock('../../src/core/workspace-context.js', () => ({
         recordAssistantTurn: mockRecordAssistantTurn,
         recordTaskOutcome: mockRecordTaskOutcome,
         recordPainEvent: mockRecordPainEvent,
-        getLatestCorrectionTurn: vi.fn(() => null),
       },
     })),
   },

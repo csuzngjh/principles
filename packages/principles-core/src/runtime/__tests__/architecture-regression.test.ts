@@ -1343,46 +1343,46 @@ describe('SEC-BASE-2: sandbox escape regression guards', () => {
 
 // ===========================================================================
 // SEC-BASE-3: PII Redaction Guards
-// Guards that the implemented PII sanitization patterns exist in
-// openclaw-plugin (trajectory.ts redactText) and that message-sanitize hook
-// applies sanitization to message content.
+// Guards the LIVE redaction chain: openclaw-plugin event-log delegates
+// high-risk telemetry fields to the core redactTelemetryString authority,
+// and the core redaction modules carry the production token/secret/path
+// patterns. The message-sanitize hook delegation is pinned separately below.
 //
-// IMPLEMENTED (MVP): <EMAIL>, <TOKEN> (sk/rk/pk prefix), <PATH>, <WINDOWS_PATH>
-// POST-MVP GAPS (documented in SECURITY_BASELINE.md): <PHONE>, <CARD>, <IP>
+// IMPLEMENTED (MVP): token/secret redaction (sk-, ghp_, lin_api_, bearer,
+// Authorization header), absolute-path redaction, sensitive-key redaction
+// POST-MVP GAPS (documented in SECURITY_BASELINE.md): <EMAIL>, <PHONE>,
+// <CARD>, <IP>
 // ===========================================================================
 describe('SEC-BASE-3: PII redaction guards', () => {
   const REPO_ROOT = pathSync.resolve(__dirname, '../../../../..');
 
-  it('openclaw-plugin contains email redaction pattern with <EMAIL> replacement', () => {
-    const pluginDir = pathSync.join(REPO_ROOT, 'packages', 'openclaw-plugin', 'src');
-    const files = fsSync.readdirSync(pluginDir, { recursive: true, encoding: 'utf8' })
-      .filter((f): f is string => typeof f === 'string' && f.endsWith('.ts') && !f.includes('__tests__'));
-    let foundEmail = false;
-    for (const f of files) {
-      const content = fsSync.readFileSync(pathSync.join(pluginDir, f), 'utf8');
-      // Look for: <EMAIL> replacement token AND a regex containing @ (email pattern)
-      if (/<EMAIL>/.test(content) && /\.\s*replace\s*\(\s*\/.*@.*\//.test(content)) {
-        foundEmail = true;
-        break;
-      }
-    }
-    expect(foundEmail, 'openclaw-plugin should contain email redaction pattern with <EMAIL> replacement').toBe(true);
+  it('openclaw-plugin event-log delegates high-risk telemetry fields to core redactTelemetryString', () => {
+    const sourcePath = pathSync.join(REPO_ROOT, 'packages', 'openclaw-plugin', 'src', 'core', 'event-log.ts');
+    const source = fsSync.readFileSync(sourcePath, 'utf8');
+    // Delegate pattern: import from the core redaction authority + apply it.
+    expect(source).toMatch(/import\s*\{[^}]*redactTelemetryString[^}]*\}\s*from\s*['"]@principles\/core\/runtime\/feedback\/redact-sensitive['"]/);
+    expect(source).toMatch(/redactTelemetryString\s*\(/);
   });
 
-  it('openclaw-plugin contains API token redaction pattern (<TOKEN> with sk/rk/pk prefix)', () => {
-    const pluginDir = pathSync.join(REPO_ROOT, 'packages', 'openclaw-plugin', 'src');
-    const files = fsSync.readdirSync(pluginDir, { recursive: true, encoding: 'utf8' })
-      .filter((f): f is string => typeof f === 'string' && f.endsWith('.ts') && !f.includes('__tests__'));
-    let foundToken = false;
-    for (const f of files) {
-      const content = fsSync.readFileSync(pathSync.join(pluginDir, f), 'utf8');
-      // Look for: <TOKEN> replacement token AND a regex containing (sk|rk|pk)
-      if (/<TOKEN>/.test(content) && /\(sk\|rk\|pk\)/.test(content)) {
-        foundToken = true;
-        break;
-      }
-    }
-    expect(foundToken, 'openclaw-plugin should contain API token redaction pattern with <TOKEN> replacement').toBe(true);
+  it('core live redaction modules carry token/secret and path redaction patterns', () => {
+    const redactSensitive = fsSync.readFileSync(
+      pathSync.join(REPO_ROOT, 'packages', 'principles-core', 'src', 'runtime', 'feedback', 'redact-sensitive.ts'), 'utf8');
+    // token/secret patterns: OpenAI-style sk-, GitHub ghp_, Authorization header, REDACTED_VALUE replacement
+    expect(redactSensitive).toContain('REDACTED_VALUE');
+    expect(redactSensitive).toMatch(/sk-/);
+    expect(redactSensitive).toMatch(/gh\[pousr\]|ghp_/);
+    expect(redactSensitive).toMatch(/Authorization/);
+    // absolute-path redaction for both Windows and POSIX paths
+    expect(redactSensitive).toContain('<redacted-path>');
+
+    const evidenceSanitizer = fsSync.readFileSync(
+      pathSync.join(REPO_ROOT, 'packages', 'principles-core', 'src', 'runtime', 'evidence-sanitizer.ts'), 'utf8');
+    // token-like patterns redacted on all strings + sensitive-key redaction
+    expect(evidenceSanitizer).toContain('TOKEN_LIKE_PATTERNS');
+    expect(evidenceSanitizer).toMatch(/sk-/);
+    expect(evidenceSanitizer).toMatch(/ghp_/);
+    expect(evidenceSanitizer).toMatch(/'authorization'/);
+    expect(evidenceSanitizer).toContain('<sensitive___REDACTED___field>');
   });
 
   it('openclaw-plugin message-sanitize hook applies sanitization', () => {

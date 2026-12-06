@@ -7,50 +7,33 @@ import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
-import { SampleNotFoundError } from '../config/index.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { guardWorkspaceLeak } from '@principles/core/runtime/store/workspace-leak-guard';
 import type {
-  CorrectionSampleReviewStatus,
-  CorrectionExportMode,
   SignalConfirmationInput,
   SignalConfirmationRow,
   SignalConfirmationStatus,
-  TrajectoryDataStats,
   TrajectoryAssistantTurnInput,
   TrajectoryUserTurnInput,
   TrajectoryToolCallInput,
   TrajectoryPainEventInput,
   TrajectoryGateBlockInput,
-  DailyMetricRow,
-  TrajectoryTrustChangeInput,
-  TrajectoryPrincipleEventInput,
   TrajectoryTaskOutcomeInput,
   TrajectorySessionInput,
-  TaskKind,
-  TaskPriority,
   AssistantTurnRecord,
-  CorrectionSampleRecord,
-  TrajectoryExportResult,
   TrajectoryDatabaseOptions,
   RuleHostContextResult,
   RuleHostEvidenceRow,
 } from './trajectory-types.js';
 
 export type {
-  CorrectionSampleReviewStatus,
-  CorrectionExportMode,
-  TrajectoryDataStats,
   TrajectoryAssistantTurnInput,
   TrajectoryUserTurnInput,
   TrajectoryToolCallInput,
   TrajectoryPainEventInput,
   TrajectoryGateBlockInput,
-  DailyMetricRow,
-  TrajectoryTrustChangeInput,
-  TrajectoryPrincipleEventInput,
   TrajectoryTaskOutcomeInput,
   TrajectorySessionInput,
   TaskKind,
@@ -58,8 +41,6 @@ export type {
   EvolutionTaskInput,
   EvolutionEventInput,
   AssistantTurnRecord,
-  CorrectionSampleRecord,
-  TrajectoryExportResult,
   TrajectoryDatabaseOptions,
   RuleHostContextRow,
   RuleHostContextResult,
@@ -168,9 +149,9 @@ function applyTrajectorySchema(db: Database.Database): { tables: string[]; warni
  * Initialize trajectory.db schema at the given workspace directory.
  *
  * Opens trajectory.db in write mode, applies the full schema (tables + indexes + views +
- * migrations), then closes the DB. Does NOT run importLegacyArtifacts() or
- * pruneUnreferencedBlobs() — those are runtime side-effects of TrajectoryDatabase
- * construction and are not needed for pure initialization.
+ * migrations), then closes the DB. Does NOT run pruneUnreferencedBlobs() —
+ * that is a runtime side-effect of TrajectoryDatabase construction and is not
+ * needed for pure initialization.
  *
  * Idempotent: safe to call on an existing DB; all CREATE statements use IF NOT EXISTS.
  *
@@ -228,24 +209,8 @@ function safeJson(value: unknown): string {
   return JSON.stringify(value ?? {});
 }
 
-function fileSizeIfExists(filePath: string): number {
-  try {
-    return fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
-  } catch {
-    return 0;
-  }
-}
-
 function summarizeForDiff(text: string): string {
   return text.length > 240 ? `${text.slice(0, 237)}...` : text;
-}
-
-function redactText(text: string): string {
-  return text
-    .replace(/[A-Za-z]:\\[^\s"'`]+/g, '<WINDOWS_PATH>')
-    .replace(/\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+/g, '<PATH>')
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<EMAIL>')
-    .replace(/\b(sk|rk|pk)_[A-Za-z0-9]+\b/g, '<TOKEN>');
 }
 
 /** Structural mirror of the core Stage-2 turn summary (export-map safe). */
@@ -341,7 +306,6 @@ export class TrajectoryDatabase {
   private readonly stateDir: string;
   private readonly dbPath: string;
   private readonly blobDir: string;
-  private readonly exportDir: string;
   private readonly blobInlineThresholdBytes: number;
   private readonly orphanBlobGraceMs: number;
   private readonly db: Database.Database;
@@ -353,13 +317,12 @@ export class TrajectoryDatabase {
     this.stateDir = resolvePdPath(this.workspaceDir, 'STATE_DIR');
     this.dbPath = resolvePdPath(this.workspaceDir, 'TRAJECTORY_DB');
     this.blobDir = resolvePdPath(this.workspaceDir, 'TRAJECTORY_BLOBS_DIR');
-    this.exportDir = resolvePdPath(this.workspaceDir, 'EXPORTS_DIR');
     this.blobInlineThresholdBytes = opts.blobInlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD;
     this.orphanBlobGraceMs = Math.max(0, (opts.orphanBlobGraceDays ?? DEFAULT_ORPHAN_BLOB_GRACE_DAYS) * 24 * 60 * 60 * 1000);
 
     fs.mkdirSync(this.stateDir, { recursive: true });
     fs.mkdirSync(this.blobDir, { recursive: true });
-    fs.mkdirSync(this.exportDir, { recursive: true });
+    fs.mkdirSync(resolvePdPath(this.workspaceDir, 'EXPORTS_DIR'), { recursive: true });
 
     if (!fs.existsSync(this.dbPath) && opts.bootstrapIfMissing === false) {
       throw new Error(`trajectory.db does not exist at ${this.dbPath}; this runtime entry point will not create it implicitly; nextAction=run pd runtime init --confirm --workspace <dir>`);
@@ -371,7 +334,6 @@ export class TrajectoryDatabase {
     this.db.pragma('synchronous = NORMAL');
     this.db.pragma(`busy_timeout = ${Math.max(0, opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)}`);
     this.initSchema();
-    this.importLegacyArtifacts();
     this.maybePruneUnreferencedBlobs();
   }
 
@@ -678,35 +640,6 @@ export class TrajectoryDatabase {
     });
   }
 
-  recordTrustChange(input: TrajectoryTrustChangeInput): void {
-    this.withWrite(() => {
-      this.db.prepare(`
-        INSERT INTO trust_changes (session_id, previous_score, new_score, delta, reason, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        input.sessionId ?? null,
-        input.previousScore,
-        input.newScore,
-        input.delta,
-        input.reason,
-        input.createdAt ?? nowIso(),
-      );
-    });
-  }
-
-  recordPrincipleEvent(input: TrajectoryPrincipleEventInput): void {
-    this.withWrite(() => {
-      this.db.prepare(`
-        INSERT INTO principle_events (principle_id, event_type, payload_json, created_at)
-        VALUES (?, ?, ?, ?)
-      `).run(
-        input.principleId ?? null,
-        input.eventType,
-        safeJson(input.payload),
-        input.createdAt ?? nowIso(),
-      );
-    });
-  }
 
   recordTaskOutcome(input: TrajectoryTaskOutcomeInput): void {
     this.withWrite(() => {
@@ -990,40 +923,6 @@ export class TrajectoryDatabase {
     };
   }
 
-  /**
-   * List pain events for a session.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  listPainEventsForSession(sessionId: string): {
-    id: number;
-    source: string;
-    score: number;
-    reason: string | null;
-    severity: string | null;
-    origin: string | null;
-    confidence: number | null;
-    createdAt: string;
-  }[] {
-    const rows = this.db.prepare(`
-      SELECT id, source, score, reason, severity, origin, confidence, created_at
-      FROM pain_events
-      WHERE session_id = ?
-      ORDER BY created_at ASC
-    `).all(sessionId) as Record<string, unknown>[];
-
-    return rows.map((row) => ({
-      id: Number(row.id),
-      source: String(row.source),
-      score: Number(row.score),
-      reason: row.reason ? String(row.reason) : null,
-      severity: row.severity ? String(row.severity) : null,
-      origin: row.origin ? String(row.origin) : null,
-      confidence: row.confidence != null ? Number(row.confidence) : null,
-      createdAt: String(row.created_at),
-    }));
-  }
 
   /**
    * PRI-484 Phase 5 — Look up a single pain event by canonical_pain_id.
@@ -1104,51 +1003,6 @@ export class TrajectoryDatabase {
     }));
   }
 
-  /**
-   * PRI-844: the most recent correction-flagged user turn of a session, with
-   * the Owner's verbatim words (full raw_text when it was persisted inline;
-   * falls back to the ≤200-char excerpt when the text was offloaded to a
-   * blob). Used by pain producers that only hold a session id (e.g. the
-   * llm_output hook) to attach first-class correction evidence instead of a
-   * trigger excerpt. `maxAgeMs` bounds staleness — a correction from long
-   * before the pain must not be attributed to it.
-   */
-  getLatestCorrectionTurn(
-    sessionId: string,
-    opts?: { maxAgeMs?: number; nowMs?: number },
-  ): { turnIndex: number; text: string; referencesAssistantTurnId: number | null; occurredAt: string } | undefined {
-    const row = this.db.prepare(`
-      SELECT turn_index, raw_text, blob_ref, raw_excerpt, references_assistant_turn_id, created_at
-      FROM user_turns
-      WHERE session_id = ? AND correction_detected = 1
-      ORDER BY id DESC
-      LIMIT 1
-    `).get(sessionId) as Record<string, unknown> | undefined;
-    if (!row) return undefined;
-    const createdAt = String(row.created_at ?? '');
-    const maxAgeMs = opts?.maxAgeMs ?? 30 * 60 * 1000;
-    const occurredMs = Date.parse(createdAt);
-    if (Number.isFinite(occurredMs)) {
-      const nowMs = opts?.nowMs ?? Date.now();
-      if (nowMs - occurredMs > maxAgeMs) return undefined;
-    }
-    // PRI-844 review fix: raw_text may be offloaded to blob storage — restore
-    // the FULL verbatim text before falling back to the ≤200-char excerpt.
-    const excerpt = String(row.raw_excerpt ?? '');
-    const text = this.restoreRawText(
-      typeof row.raw_text === 'string' ? row.raw_text : null,
-      row.blob_ref === null || row.blob_ref === undefined ? null : String(row.blob_ref),
-    ) || excerpt;
-    if (text.length === 0) return undefined;
-    return {
-      turnIndex: Number(row.turn_index),
-      text,
-      referencesAssistantTurnId: row.references_assistant_turn_id === null || row.references_assistant_turn_id === undefined
-        ? null
-        : Number(row.references_assistant_turn_id),
-      occurredAt: createdAt,
-    };
-  }
 
   /**
    * PRI-844: fetch one user turn by rowid for correction-evidence recovery on
@@ -1165,8 +1019,8 @@ export class TrajectoryDatabase {
       WHERE id = ?
     `).get(rowid) as Record<string, unknown> | undefined;
     if (!row) return undefined;
-    // PRI-844 review fix: same blob-restore semantics as getLatestCorrectionTurn
-    // so the batch-confirmation path recovers the full text identically.
+    // PRI-844 review fix: restore the FULL verbatim text before falling back
+    // to the bounded excerpt on the batch-confirmation path.
     const excerpt = String(row.raw_excerpt ?? '');
     const text = this.restoreRawText(
       typeof row.raw_text === 'string' ? row.raw_text : null,
@@ -1183,109 +1037,6 @@ export class TrajectoryDatabase {
     };
   }
 
-  /**
-   * List correction samples with optional review status filter.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  listCorrectionSamples(status: CorrectionSampleReviewStatus = 'pending'): CorrectionSampleRecord[] {
-    const rows = this.db.prepare(`
-      SELECT sample_id, session_id, bad_assistant_turn_id, user_correction_turn_id,
-             recovery_tool_span_json, diff_excerpt, principle_ids_json, quality_score,
-             review_status, export_mode, created_at, updated_at
-      FROM correction_samples
-      WHERE review_status = ?
-      ORDER BY created_at DESC
-    `).all(status) as Record<string, unknown>[];
-
-    return rows.map((row) => ({
-      sampleId: String(row.sample_id),
-      sessionId: String(row.session_id),
-      badAssistantTurnId: Number(row.bad_assistant_turn_id),
-      userCorrectionTurnId: Number(row.user_correction_turn_id),
-      recoveryToolSpanJson: String(row.recovery_tool_span_json),
-      diffExcerpt: String(row.diff_excerpt ?? ''),
-      principleIdsJson: String(row.principle_ids_json ?? '[]'),
-      qualityScore: Number(row.quality_score),
-      reviewStatus: row.review_status as CorrectionSampleReviewStatus,
-      exportMode: row.export_mode as CorrectionExportMode,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-    }));
-  }
-
-  /**
-   * List correction samples for a specific session.
-   * Returns minimal fields for nocturnal use — correction cue only.
-   * #268: Wire correction_samples into nocturnal pipeline.
-   */
-  listCorrectionSamplesForSession(sessionId: string): { correctionCue: string | null }[] {
-    const rows = this.db.prepare(`
-      SELECT cs.sample_id, ut.correction_cue
-      FROM correction_samples cs
-      LEFT JOIN user_turns ut ON ut.id = cs.user_correction_turn_id
-      WHERE cs.session_id = ?
-      ORDER BY cs.created_at DESC
-    `).all(sessionId) as Record<string, unknown>[];
-
-    return rows.map((row) => ({
-      correctionCue: row.correction_cue ? String(row.correction_cue) : null,
-    }));
-  }
-
-  reviewCorrectionSample(sampleId: string, status: Exclude<CorrectionSampleReviewStatus, 'pending'>, note?: string): CorrectionSampleRecord {
-    const updatedAt = nowIso();
-    const updated = this.withWrite(() => {
-      const updateResult = this.db.prepare(`
-        UPDATE correction_samples
-        SET review_status = ?, updated_at = ?
-        WHERE sample_id = ?
-      `).run(status, updatedAt, sampleId);
-      if (updateResult.changes === 0) {
-        return false;
-      }
-      this.db.prepare(`
-        INSERT INTO sample_reviews (sample_id, review_status, note, created_at)
-        VALUES (?, ?, ?, ?)
-      `).run(sampleId, status, note ?? null, updatedAt);
-      return true;
-    });
-    if (!updated) {
-      throw new SampleNotFoundError(sampleId);
-    }
-
-    const record = this.db.prepare(`
-      SELECT sample_id, session_id, bad_assistant_turn_id, user_correction_turn_id,
-             recovery_tool_span_json, diff_excerpt, principle_ids_json, quality_score,
-             review_status, export_mode, created_at, updated_at
-      FROM correction_samples
-      WHERE sample_id = ?
-    `).get(sampleId) as Record<string, unknown>;
-    if (!record) {
-      throw new SampleNotFoundError(`${sampleId} (after update)`);
-    }
-
-    // Pain Phase 0 (SPEC PD-PAIN-SEMANTICS-AND-DETECTION-ARCHITECTURE-001 §6.4):
-    // the rejected-correction pain event write was removed — sample rejection
-    // is learning-quality feedback, not host Pain (no correction_rejected
-    // pain_events rows are produced by any review surface anymore).
-
-    return {
-      sampleId: String(record.sample_id),
-      sessionId: String(record.session_id),
-      badAssistantTurnId: Number(record.bad_assistant_turn_id),
-      userCorrectionTurnId: Number(record.user_correction_turn_id),
-      recoveryToolSpanJson: String(record.recovery_tool_span_json),
-      diffExcerpt: String(record.diff_excerpt ?? ''),
-      principleIdsJson: String(record.principle_ids_json ?? '[]'),
-      qualityScore: Number(record.quality_score),
-      reviewStatus: record.review_status as CorrectionSampleReviewStatus,
-      exportMode: record.export_mode as CorrectionExportMode,
-      createdAt: String(record.created_at),
-      updatedAt: String(record.updated_at),
-    };
-  }
 
   // ── PRI-788 G2: Stage2 待确认信号持久队列（signal_confirmations） ────────────
 
@@ -1390,15 +1141,6 @@ export class TrajectoryDatabase {
     return row.n;
   }
 
-  /** SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: Pain Inbox 待 Owner 确认总量。 */
-  countInboxSignalConfirmations(): number {
-    const row = this.db.prepare(`
-      SELECT COUNT(*) AS n FROM signal_confirmations
-      WHERE status = 'pending'
-        AND resolution IN ('inbox_candidate', 'inbox_approving')
-    `).get() as { n: number };
-    return row.n;
-  }
 
   /**
    * SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: CAS 分流至 Pain Inbox（保留 status='pending'
@@ -1472,125 +1214,6 @@ export class TrajectoryDatabase {
     })());
   }
 
-  /**
-   * Export correction samples to JSONL file.
-   *
-   * Retention contract (SPEC-PD-TR-001 §1/§5): `correction_samples` is never
-   * deleted, but `assistant_turns`/`user_turns` older than the retention window
-   * are. Such a sample is still exported — with empty text and
-   * `metadata.source_turns_purged = true` — so the sample is never silently
-   * dropped from the export (review finding 11).
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  exportCorrections(opts: { mode: CorrectionExportMode; approvedOnly: boolean }): TrajectoryExportResult {
-    const rows = this.db.prepare(`
-      SELECT cs.sample_id, cs.session_id, cs.recovery_tool_span_json, cs.diff_excerpt, cs.quality_score,
-             at.id AS assistant_turn_id,
-             at.raw_text AS assistant_raw_text, at.blob_ref AS assistant_blob_ref, at.sanitized_text,
-             ut.id AS user_turn_id,
-             ut.raw_text AS user_raw_text, ut.blob_ref AS user_blob_ref, ut.correction_cue
-      FROM correction_samples cs
-      -- LEFT JOIN on purpose: trajectory retention deletes turns older than the
-      -- window while correction_samples is never deleted. An INNER JOIN would
-      -- silently drop those samples from the export (SPEC-PD-TR-001 review 11).
-      LEFT JOIN assistant_turns at ON at.id = cs.bad_assistant_turn_id
-      LEFT JOIN user_turns ut ON ut.id = cs.user_correction_turn_id
-      WHERE (? = 0 OR cs.review_status = 'approved')
-      ORDER BY cs.created_at ASC
-    `).all(opts.approvedOnly ? 1 : 0) as Record<string, unknown>[];
-
-    const exportPath = path.join(this.exportDir, `corrections-${Date.now()}-${opts.mode}.jsonl`);
-    const lines = rows.map((row) => {
-      const assistantRaw = this.restoreRawText(row.assistant_raw_text as string | null, row.assistant_blob_ref as string | null);
-      const userRaw = this.restoreRawText(row.user_raw_text as string | null, row.user_blob_ref as string | null);
-      const assistantText = opts.mode === 'redacted' ? redactText(assistantRaw) : assistantRaw;
-      const userText = opts.mode === 'redacted' ? redactText(userRaw) : userRaw;
-      // Explicit signal: the sample survived but its source turns were purged,
-      // so instruction/input_context are empty by design, not by corruption.
-      const sourceTurnsPurged = row.assistant_turn_id === null || row.user_turn_id === null;
-      return JSON.stringify({
-        sample_id: row.sample_id,
-        session_id: row.session_id,
-        instruction: userText,
-        input_context: assistantText,
-        bad_attempt_summary: String(row.diff_excerpt ?? ''),
-        preferred_response: userText,
-        labels: {
-          correction_cue: row.correction_cue,
-          quality_score: row.quality_score,
-        },
-        metadata: {
-          mode: opts.mode,
-          recovery_tool_span_json: row.recovery_tool_span_json,
-          source_turns_purged: sourceTurnsPurged,
-        },
-      });
-    });
-
-    atomicWriteFileSync(exportPath, `${lines.join('\n')}${lines.length > 0 ? '\n' : ''}`);
-    this.recordExportAudit('corrections', opts.mode, opts.approvedOnly, exportPath, rows.length);
-    return { filePath: exportPath, count: rows.length, mode: opts.mode };
-  }
-
-  /**
-   * Export analytics data to JSON file.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  exportAnalytics(): TrajectoryExportResult {
-    const payload = {
-      generatedAt: nowIso(),
-      stats: this.getDataStats(),
-      dailyMetrics: this.dailyMetrics(),
-      errorClusters: this.db.prepare('SELECT * FROM v_error_clusters').all(),
-      principleEffectiveness: this.db.prepare('SELECT * FROM v_principle_effectiveness').all(),
-      sampleQueue: this.db.prepare('SELECT * FROM v_sample_queue').all(),
-    };
-    const exportPath = path.join(this.exportDir, `analytics-${Date.now()}.json`);
-    atomicWriteFileSync(exportPath, JSON.stringify(payload, null, 2));
-    this.recordExportAudit('analytics', 'raw', true, exportPath, Array.isArray(payload.dailyMetrics) ? payload.dailyMetrics.length : 0);
-    return { filePath: exportPath, count: Array.isArray(payload.dailyMetrics) ? payload.dailyMetrics.length : 0 };
-  }
-
-  /**
-   * Get trajectory database statistics.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  getDataStats(): TrajectoryDataStats {
-    const getCount = (table: string, where?: string) => {
-      const sql = where ? `SELECT COUNT(*) as count FROM ${table} WHERE ${where}` : `SELECT COUNT(*) as count FROM ${table}`;
-      return Number((this.db.prepare(sql).get() as { count: number }).count);
-    };
-    const lastIngest = this.db.prepare(`
-      SELECT MAX(ts) AS ts FROM (
-        SELECT MAX(created_at) AS ts FROM assistant_turns
-        UNION ALL SELECT MAX(created_at) AS ts FROM user_turns
-        UNION ALL SELECT MAX(created_at) AS ts FROM tool_calls
-        UNION ALL SELECT MAX(created_at) AS ts FROM pain_events
-      )
-    `).get() as { ts: string | null };
-    return {
-      dbPath: this.dbPath,
-      dbSizeBytes: fileSizeIfExists(this.dbPath),
-      assistantTurns: getCount('assistant_turns'),
-      userTurns: getCount('user_turns'),
-      toolCalls: getCount('tool_calls'),
-      painEvents: getCount('pain_events'),
-      pendingSamples: getCount('correction_samples', `review_status = 'pending'`),
-      approvedSamples: getCount('correction_samples', `review_status = 'approved'`),
-      blobBytes: this.computeBlobBytes(),
-      lastIngestAt: lastIngest.ts ?? null,
-    };
-  }
-
-  cleanupBlobStorage(): { removedFiles: number; reclaimedBytes: number } {
-    return this.pruneUnreferencedBlobs();
-  }
 
   private initSchema(): void {
     const result = applyTrajectorySchema(this.db);
@@ -1609,11 +1232,6 @@ export class TrajectoryDatabase {
     convergeTrajectorySchemaVersion(this.db);
   }
 
-  private importLegacyArtifacts(): void {
-    this.importLegacySessions();
-    this.importLegacyEvents();
-    this.importLegacyEvolution();
-  }
 
    
   private migrateSchema(): void {
@@ -1645,128 +1263,6 @@ export class TrajectoryDatabase {
     `);
   }
 
-  /**
-   * Get daily metrics for analytics.
-   *
-   * Returns: Analytics data aggregated from trajectory database.
-   * Not: Runtime truth or real-time queue state.
-   */
-  private dailyMetrics(): DailyMetricRow[] {
-    return this.db.prepare('SELECT * FROM v_daily_metrics ORDER BY day ASC').all() as DailyMetricRow[];
-  }
-
-  private importLegacySessions(): void {
-    const key = 'legacy:sessions';
-    if (this.isImported(key)) return;
-    const sessionDir = resolvePdPath(this.workspaceDir, 'SESSION_DIR');
-    if (!fs.existsSync(sessionDir)) return;
-    for (const file of fs.readdirSync(sessionDir).filter((entry) => entry.endsWith('.json'))) {
-      try {
-        const content = JSON.parse(fs.readFileSync(path.join(sessionDir, file), 'utf8')) as { sessionId?: string; lastActivityAt?: number };
-        if (content.sessionId) {
-          const startedAt = typeof content.lastActivityAt === 'number'
-            ? new Date(content.lastActivityAt).toISOString()
-            : nowIso();
-          this.recordSession({ sessionId: content.sessionId, startedAt });
-        }
-      } catch {
-        // Ignore malformed legacy sessions.
-      }
-    }
-    this.markImported(key);
-  }
-
-  private importLegacyEvents(): void {
-    const key = 'legacy:events';
-    if (this.isImported(key)) return;
-    const eventsPath = path.join(this.stateDir, 'logs', 'events.jsonl');
-    if (!fs.existsSync(eventsPath)) return;
-    const raw = fs.readFileSync(eventsPath, 'utf8').trim();
-    if (!raw) {
-      this.markImported(key);
-      return;
-    }
-    for (const line of raw.split('\n')) {
-      try {
-        const event = JSON.parse(line) as { type?: string; sessionId?: string; data?: Record<string, unknown>; ts?: string };
-        if (event.type === 'pain_signal' && event.sessionId) {
-          this.recordPainEvent({
-            sessionId: event.sessionId,
-            source: String(event.data?.source ?? 'legacy'),
-            score: Number(event.data?.score ?? 0),
-            reason: typeof event.data?.reason === 'string' ? event.data.reason : null,
-            severity: typeof event.data?.severity === 'string' ? event.data.severity : null,
-            origin: typeof event.data?.origin === 'string' ? event.data.origin : null,
-            confidence: typeof event.data?.confidence === 'number' ? event.data.confidence : null,
-            createdAt: event.ts,
-          });
-        }
-        if (event.type === 'trust_change') {
-          this.recordTrustChange({
-            sessionId: event.sessionId,
-            previousScore: Number(event.data?.previousScore ?? 0),
-            newScore: Number(event.data?.newScore ?? 0),
-            delta: Number(event.data?.delta ?? 0),
-            reason: String(event.data?.reason ?? 'legacy'),
-            createdAt: event.ts,
-          });
-        }
-        if (event.type === 'gate_block') {
-          this.recordGateBlock({
-            sessionId: event.sessionId,
-            toolName: String(event.data?.toolName ?? 'unknown'),
-            filePath: typeof event.data?.filePath === 'string' ? event.data.filePath : null,
-            reason: String(event.data?.reason ?? 'legacy'),
-            createdAt: event.ts,
-          });
-        }
-      } catch {
-        // Ignore malformed legacy events.
-      }
-    }
-    this.markImported(key);
-  }
-
-  private importLegacyEvolution(): void {
-    const key = 'legacy:evolution';
-    if (this.isImported(key)) return;
-    const evolutionPath = resolvePdPath(this.workspaceDir, 'EVOLUTION_STREAM');
-    if (!fs.existsSync(evolutionPath)) return;
-    const raw = fs.readFileSync(evolutionPath, 'utf8').trim();
-    if (!raw) {
-      this.markImported(key);
-      return;
-    }
-    for (const line of raw.split('\n')) {
-      try {
-        const event = JSON.parse(line) as { type?: string; data?: Record<string, unknown>; ts?: string };
-        this.recordPrincipleEvent({
-          principleId: typeof event.data?.principleId === 'string' ? event.data.principleId : null,
-          eventType: String(event.type ?? 'legacy'),
-          payload: event.data ?? {},
-          createdAt: event.ts,
-        });
-      } catch {
-        // Ignore malformed legacy evolution events.
-      }
-    }
-    this.markImported(key);
-  }
-
-  private markImported(sourceKey: string): void {
-    this.withWrite(() => {
-      this.db.prepare(`
-        INSERT INTO ingest_checkpoint (source_key, imported_at)
-        VALUES (?, ?)
-        ON CONFLICT(source_key) DO UPDATE SET imported_at = excluded.imported_at
-      `).run(sourceKey, nowIso());
-    });
-  }
-
-  private isImported(sourceKey: string): boolean {
-    const row = this.db.prepare('SELECT source_key FROM ingest_checkpoint WHERE source_key = ?').get(sourceKey);
-    return Boolean(row);
-  }
 
   private maybeCreateCorrectionSample(sessionId: string): void {
     const pending = this.db.prepare(`
@@ -1851,22 +1347,6 @@ export class TrajectoryDatabase {
     });
   }
 
-   
-   
-  private recordExportAudit(
-    exportKind: string,
-    mode: CorrectionExportMode,
-    approvedOnly: boolean,
-    filePath: string,
-    rowCount: number,
-  ): void {
-    this.withWrite(() => {
-      this.db.prepare(`
-        INSERT INTO exports_audit (export_kind, mode, approved_only, file_path, row_count, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(exportKind, mode, approvedOnly ? 1 : 0, filePath, rowCount, nowIso());
-    });
-  }
 
   private storeRawText(kind: 'assistant' | 'user', text: string): { inlineText: string | null; blobRef: string | null; excerpt: string } {
     const excerpt = text.length > 200 ? `${text.slice(0, 197)}...` : text;
@@ -1902,10 +1382,6 @@ export class TrajectoryDatabase {
     return fs.existsSync(resolved) ? fs.readFileSync(resolved, 'utf8') : '';
   }
 
-  private computeBlobBytes(): number {
-    if (!fs.existsSync(this.blobDir)) return 0;
-    return fs.readdirSync(this.blobDir).reduce((sum, file) => sum + fileSizeIfExists(path.join(this.blobDir, file)), 0);
-  }
 
   /**
    * SPEC-PD-TR-001 §5.1(b): the open path used to run a two-table blob_ref

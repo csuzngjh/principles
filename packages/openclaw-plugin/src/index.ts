@@ -926,7 +926,7 @@ export { loadFeatureFlagFromWorkspace, isRecord };
 
 // Schema initialization exports for `pd runtime init` (unified DB init).
 // These functions open the DB in write mode, apply the full schema, and close the DB.
-// They do NOT run runtime side-effects (importLegacyArtifacts, pruneUnreferencedBlobs).
+// They do NOT run runtime side-effects (orphan-blob pruning).
 export { initTrajectorySchema } from './core/trajectory.js';
 
 export default plugin;
