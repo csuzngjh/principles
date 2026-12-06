@@ -72,6 +72,10 @@ describe('checkExpression: accepted shapes', () => {
     expect(checked.expr).toEqual(input);
   });
 
+  it.each(['>', '>='] as const)('accepts %s for the lower-bound session.writeTargets fact', (op) => {
+    expect(accept({ cmp: op, left: { fact: 'session.writeTargets' }, right: { const: 2 } }).expr).toEqual({ cmp: op, left: { fact: 'session.writeTargets' }, right: { const: 2 } });
+  });
+
   it('returns a copy, not the caller object', () => {
     const input = { and: [hasWrites] };
     expect(accept(input).expr).not.toBe(input);
@@ -104,6 +108,9 @@ describe('checkExpression: rejections with paths', () => {
     ['cmp text with >', { cmp: '>', left: { fact: 'action.tool' }, right: { const: 'x' } }, '$.cmp'],
     ['cmp on bool', { cmp: '>', left: hasWrites, right: { const: true } }, '$.cmp'],
     ['cmp bad operator', { cmp: '=~', left: { const: 1 }, right: { const: 1 } }, '$.cmp'],
+    ['lower-bound equality rejected', { cmp: '==', left: { fact: 'session.writeTargets' }, right: { const: 2 } }, '$.cmp'],
+    ['lower-bound less-than rejected', { cmp: '<', left: { fact: 'session.writeTargets' }, right: { const: 3 } }, '$.cmp'],
+    ['lower-bound rejected on the right side', { cmp: '<=', left: { const: 3 }, right: { fact: 'session.writeTargets' } }, '$.cmp'],
     ['cmp missing right', { cmp: '==', left: { const: 1 } }, '$.cmp.right'],
     ['cmp enum outside', { cmp: '==', left: { fact: 'action.bashRisk' }, right: { const: 'scary' } }, '$.cmp.right.const'],
     ['time vs constant', { cmp: '>', left: { fact: 'session.lastWriteAt' }, right: { const: 5 } }, '$.cmp'],

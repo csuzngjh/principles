@@ -170,6 +170,8 @@ interface Checked {
   readonly enumValues?: readonly string[] | undefined;
   /** Set when the node is a `const`. */
   readonly constValue?: ExprConst | undefined;
+  /** Set when the node is a direct fact reference. */
+  readonly factId?: FactId | undefined;
 }
 
 type ShapeChecker = (ctx: CheckCtx, node: object, at: NodeAt) => Checked | null;
@@ -339,7 +341,7 @@ function checkFactRef(
 function checkFact(ctx: CheckCtx, node: object, at: NodeAt): Checked | null {
   const ref = checkFactRef(ctx, node, { at, key: 'fact' });
   if (ref === null) return null;
-  return { expr: { fact: ref.id }, type: ref.type, path: at.path, enumValues: getFactDefinition(ref.id).enumValues };
+  return { expr: { fact: ref.id }, type: ref.type, path: at.path, enumValues: getFactDefinition(ref.id).enumValues, factId: ref.id };
 }
 
 function checkKnown(ctx: CheckCtx, node: object, at: NodeAt): Checked | null {
@@ -410,6 +412,10 @@ function checkEnumPair(ctx: CheckCtx, left: Checked, right: Checked): boolean {
 
 function cmpTypeProblem(pair: CmpPair): string | null {
   const { left, right, op } = pair;
+  const lowerBoundFact = [left.factId, right.factId].find((id) => id !== undefined && getFactDefinition(id).numericBound === 'lower');
+  if (lowerBoundFact !== undefined && op !== '>' && op !== '>=') {
+    return `fact "${lowerBoundFact}" is a lower bound, not an exact number; only > and >= comparisons are allowed`;
+  }
   if (left.type !== right.type) {
     const timeVsConst =
       (left.type === 'time' && right.constValue !== undefined) || (right.type === 'time' && left.constValue !== undefined);

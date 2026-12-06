@@ -190,9 +190,17 @@ const numberOperandArb: fc.Arbitrary<Expr> = fc.oneof(
   countHistoryArb,
 );
 
+function isWriteTargetsFact(expr: Expr): boolean {
+  return typeof expr === 'object' && expr !== null && Object.hasOwn(expr, 'fact') && Reflect.get(expr, 'fact') === 'session.writeTargets';
+}
+
 const cmpNumberArb: fc.Arbitrary<Expr> = fc
   .tuple(fc.constantFrom(...OPS), numberOperandArb, numberOperandArb)
-  .map(([cmp, left, right]) => ({ cmp, left, right }));
+  .map(([cmp, left, right]) => ({
+    cmp: (isWriteTargetsFact(left) || isWriteTargetsFact(right)) && cmp !== '>' && cmp !== '>=' ? '>' : cmp,
+    left,
+    right,
+  }));
 
 function textConstArb(id: FactId): fc.Arbitrary<Expr> {
   return fc.constantFrom(...(FACT_TABLE[id].values ?? TOOLS)).map(constant);
