@@ -1005,7 +1005,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "./runtime/internalization/rule-policy-modes",
       "kind": "subpath",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1017,7 +1017,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "validateModeDeclarationV1",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1029,7 +1029,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "validateWaiverV1",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1041,7 +1041,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "isDeclarationFilePath",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1053,7 +1053,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "MODE_DECLARATION_MAX_BYTES",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1065,7 +1065,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "SqliteModeDeclarationStore",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1077,7 +1077,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "ModeDeclarationStoreError",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
@@ -1089,7 +1089,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "checkHostSessionId",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
