@@ -1,5 +1,27 @@
 # @principles/pd-mcp-server
 
+## 0.6.4
+
+### Patch Changes
+
+- 03c0c59: Require explicit Owner-confirmed Pain classifications at the MCP submission boundary, add the honest `unclassified` fallback across the shared Pain contract, and preserve principle-deviation anchors during dead-letter replay. Empty diagnostician run stubs no longer by themselves trigger governed-host source-material denial for unbound Pain diagnosis.
+- Updated dependencies [7ffd381]
+- Updated dependencies [ba9ef1a]
+- Updated dependencies [7ff2841]
+- Updated dependencies [02baced]
+- Updated dependencies [03c0c59]
+- Updated dependencies [9ea1cb1]
+- Updated dependencies [617e12f]
+- Updated dependencies [191e788]
+- Updated dependencies [aa5b53f]
+- Updated dependencies [eabffb3]
+- Updated dependencies [cafca15]
+- Updated dependencies [ef18c06]
+- Updated dependencies [7ebeff1]
+- Updated dependencies [dc21e86]
+  - @principles/core@11.1.0
+  - @principles/host-runtime@5.3.0
+
 ## 0.6.3
 
 ### Patch Changes
