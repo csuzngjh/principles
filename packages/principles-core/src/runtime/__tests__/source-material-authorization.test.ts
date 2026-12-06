@@ -76,6 +76,83 @@ describe('PRI-1283 core — model-boundary source authorization', () => {
     expect(() => assertPayloadSourceAuthorization(payloadFixture({ evidenceSourceRefs: ['governance_observation:wb|s|t'] }), deny('codex'), 'task-1')).not.toThrow();
   });
 
+  it('allows unbound governed host task whose conversationWindow only has empty-text diagnostician run stubs', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-unbound-stub-'));
+    const sm = new RuntimeStateManager({ workspaceDir: ws });
+    try {
+      await sm.initialize();
+      for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
+        const painId = `mcp_unbound_${hostKind}`;
+        const taskId = createDiagnosticianTaskId(painId);
+        await sm.createTask({
+          taskId,
+          taskKind: 'diagnostician',
+          inputRef: painId,
+          status: 'pending',
+          attemptCount: 0,
+          maxAttempts: 3,
+          diagnosticJson: JSON.stringify({
+            sourcePainId: painId,
+            reasonSummary: 'owner expectation anchor only',
+            source: 'mcp_agent_assisted',
+            severity: 'moderate',
+            sessionIdHint: null,
+            provenance: 'agent_reported_owner_approved',
+            hostKind,
+            evidence: [],
+            workspaceDir: ws,
+          }),
+        });
+        await sm.runStore.createRun({
+          runId: `run_${taskId}_1`,
+          taskId,
+          runtimeKind: 'pi-ai',
+          attemptNumber: 1,
+          startedAt: '2026-12-06T11:12:45.996Z',
+          executionStatus: 'running',
+        });
+        const assembled = await new SqliteContextAssembler(
+          sm.taskStore,
+          new SqliteHistoryQuery(sm.connection),
+          sm.runStore,
+          { sourceMaterialAuthorization: denyAllSourceMaterialAuthorization },
+        ).assemble(taskId);
+        // SqliteHistoryQuery maps empty run payloads to undefined-text stubs
+        expect(assembled.conversationWindow.length).toBeGreaterThan(0);
+        expect(() => assertPayloadSourceAuthorization(assembled, denyAllSourceMaterialAuthorization, `diag_rootcause-${taskId}`)).not.toThrow();
+      }
+    } finally {
+      await sm.close().catch(() => undefined);
+      fs.rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('still blocks unauthorized governed host when conversationWindow has readable text or when sessionIdHint is bound', () => {
+    const withReadableText = payloadFixture({ hostKind: 'openclaw', windowEntries: 1 });
+    expect(() => assertPayloadSourceAuthorization(withReadableText, denyAllSourceMaterialAuthorization, 'task-1'))
+      .toThrowError(/source_authorization_revoked/);
+
+    const boundWithEmptyStubs: DiagnosticianContextPayload = {
+      contextId: 'ctx-bound',
+      contextHash: 'hash-bound',
+      taskId: 'diagnosis_pain_bound',
+      workspaceDir: '/tmp/ws',
+      sourceRefs: ['diagnosis_pain_bound'],
+      diagnosisTarget: {
+        painId: 'pain_bound',
+        hostKind: 'openclaw',
+        sessionIdHint: 'sess-bound-1',
+        evidence: [],
+      },
+      conversationWindow: [
+        { ts: '2026-12-06T11:12:45.996Z', role: 'system' },
+        { ts: '2026-12-06T11:12:45.996Z', role: 'assistant' },
+      ],
+    };
+    expect(() => assertPayloadSourceAuthorization(boundWithEmptyStubs, denyAllSourceMaterialAuthorization, 'task-bound'))
+      .toThrowError(/source_authorization_revoked/);
+  });
+
   it('artifact-evidence assertion blocks downstream stages on a revoked ref and passes clean refs', () => {
     expect(() => assertArtifactEvidenceAuthorized({
       stage: 'diag_router', taskId: 't', evidenceSourceRefs: ['owner_reported:cli', 'governance_observation:wb|s|t'], port: deny('workbuddy'),

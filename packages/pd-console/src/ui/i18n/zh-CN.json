@@ -1852,6 +1852,25 @@
       "continueObserving": "继续观察",
       "rejectAfterShadow": "拒绝并停用",
       "confirmLive": "确认上线",
+      "policyEnforcement": {
+        "title": "规则执行力度",
+        "ownerChoiceRequired": "请显式选择执行力度。建议值只是参考；未完成选择前不会提交。",
+        "suggestion": "建议：{{start}} · {{escalation}} · 每会话申辩 {{quota}} 次",
+        "suggestionUnavailable": "工件中没有可读取的执行力度建议；你仍然可以显式选择。",
+        "startLabel": "起始力度",
+        "escalateLabel": "忽略提醒后升级",
+        "quotaLabel": "每会话申辩额度",
+        "choose": "请选择…",
+        "start": {
+          "observe": "只观察",
+          "remind": "提醒",
+          "block": "拦截"
+        },
+        "escalateNever": "永不升级",
+        "escalateCount": "忽略 {{count}} 次后升级",
+        "quotaCount": "{{count}} 次",
+        "incomplete": "确认前请选择起始力度、相关时的升级行为以及申辩额度。"
+      },
       "emergencyDeactivate": "紧急停用",
       "recoverToShadow": "恢复到影子观察",
       "releaseGlobalPause": "解除全局暂停（不恢复规则）",

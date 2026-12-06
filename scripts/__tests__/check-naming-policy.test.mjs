@@ -214,12 +214,29 @@ describe('check-naming-policy inventory vs exemptions (PR #2367 CodeRabbit #5)',
     expect(parsed.inventory['api-v1-route']).toBeLessThanOrEqual(10);
   });
 
-  it('the default scan surface includes the root plugin payload', () => {
-    // The two shipped plugin scripts are temporarily exempt until the Core 5.x
-    // runtime-pins move; they still must be inventoried, which proves plugins/**
-    // is scanned at all (PRI-1136 review P2).
-    const parsed = JSON.parse(run('--json').stdout);
-    expect(parsed.inventory['runtime-v2-import']).toBeGreaterThanOrEqual(2);
+  it('the default scan surface has zero runtime-v2 imports and still scans plugins/** payloads', () => {
+    // The overdue Core 4.x runtime-v2 plugin fallbacks were retired in Clean-Slate
+    // Wave 1A, so the repo scan must now report zero runtime-v2 imports. We also
+    // prove via --scan-root that a plugin .cjs payload importing @principles/core/runtime-v2
+    // is still flagged under --strict.
+    const parsed = JSON.parse(run('--strict', '--json').stdout);
+    expect(parsed.findings).toEqual([]);
+    // Only scripts/check-naming-policy.mjs's own exempt comment (`'./runtime-v2'`)
+    // may remain in inventory (1); the two plugin scripts no longer contribute.
+    expect(parsed.inventory['runtime-v2-import']).toBeLessThanOrEqual(1);
+
+    const root = tempScanRoot();
+    const pluginScriptDir = path.join(root, 'plugins', 'principles-disciple', 'scripts');
+    fs.mkdirSync(pluginScriptDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginScriptDir, 'probe.cjs'),
+      "const core = require('@principles/core/runtime-v2');\n",
+    );
+    const probe = runRoot(root, '--strict', '--json');
+    expect(probe.status).toBe(1);
+    const probeParsed = JSON.parse(probe.stdout);
+    expect(probeParsed.inventory['runtime-v2-import']).toBe(1);
+    expect(probeParsed.findings.some((f) => f.rule === 'runtime-v2-import')).toBe(true);
   });
 });
 
@@ -237,7 +254,7 @@ describe('check-naming-policy identifier revival (PRI-1136 review P2)', () => {
     expect(parsed.findings.some((finding) => finding.rule === 'runtime-v2-identifier')).toBe(true);
   });
 
-  it('suppresses only the exact deprecated token, not the whole line or file', () => {
+  it('no longer suppresses retired RUNTIME_V2_EVENT_LOG_CANDIDATE_DIRS or isRuntimeV2Exclusive aliases', () => {
     const root = tempScanRoot();
     fs.writeFileSync(
       path.join(root, 'alias.ts'),
@@ -249,19 +266,19 @@ describe('check-naming-policy identifier revival (PRI-1136 review P2)', () => {
     expect(parsed.inventory['runtime-v2-identifier']).toBe(3);
     const identifierFindings = parsed.findings.filter((finding) => finding.rule === 'runtime-v2-identifier');
     expect(identifierFindings).toHaveLength(1);
-    expect(identifierFindings[0].count).toBe(1);
+    expect(identifierFindings[0].count).toBe(3);
   });
 
-  it('the deprecated alias alone is inventoried but never gated', () => {
+  it('the retired RUNTIME_V2_EVENT_LOG_CANDIDATE_DIRS alias alone fails strict', () => {
     const root = tempScanRoot();
     fs.writeFileSync(
       path.join(root, 'alias.ts'),
       'export const RUNTIME_V2_EVENT_LOG_CANDIDATE_DIRS = 1;\n',
     );
     const result = runRoot(root, '--strict', '--json');
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(1);
     const parsed = JSON.parse(result.stdout);
     expect(parsed.inventory['runtime-v2-identifier']).toBe(1);
-    expect(parsed.findings).toEqual([]);
+    expect(parsed.findings.some((finding) => finding.rule === 'runtime-v2-identifier')).toBe(true);
   });
 });

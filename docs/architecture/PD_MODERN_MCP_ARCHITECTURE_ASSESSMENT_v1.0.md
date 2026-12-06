@@ -115,7 +115,7 @@ RuleCode / Examiner / Owner Approval
 | Tool | 状态 | 边界 |
 |---|---|---|
 | `pd_recall_principle_pains` | 已实现 | strict input schema：`principleId` required length 1–200；`limit` integer 1–10 default 3；`additionalProperties:false`；`readOnlyHint:true`。 |
-| `pd_submit_pain` | 已实现，生产入口对三个已知 host opt-in | strict schema；required `reason`/`anchorType`/`anchorRef`；optional `painType`/`targetTurnId`/strict `hostSession`。无环境变量开关；`enableSubmitTool` 只能由代码显式开启且必须注入真实 capability。 |
+| `pd_submit_pain` | 已实现，生产入口对三个已知 host opt-in | strict schema；required `reason`/`anchorType`/`anchorRef`/`painType`；optional `targetTurnId`/strict `hostSession`。无环境变量开关；`enableSubmitTool` 只能由代码显式开启且必须注入真实 capability。 |
 
 ### 3.3 Startup/shutdown and safety behavior
 

@@ -44,15 +44,8 @@ function formatChannelOutcome(ch: { channel: string; status: string; failureReas
   return lines.join('\n');
 }
 
-/**
- * Keep the pre-PRI-1136 JSON field for existing CLI consumers while exposing
- * the generation-neutral name. The old field is deprecated, not authoritative.
- */
 function formatJsonOutput<T extends { isRuntimeExclusive: boolean }>(result: T): string {
-  return JSON.stringify({
-    ...result,
-    isRuntimeV2Exclusive: result.isRuntimeExclusive,
-  }, null, 2);
+  return JSON.stringify(result, null, 2);
 }
 
 function formatTextOutput(result: Record<string, unknown>): string {

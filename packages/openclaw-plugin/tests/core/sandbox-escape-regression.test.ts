@@ -23,9 +23,8 @@ const REPO_ROOT = resolve(__dirname, '../../../..');
 const RUNTIME_SOURCE_PATH = join(
   REPO_ROOT,
   'packages',
-  'openclaw-plugin',
+  'host-runtime',
   'src',
-  'core',
   'rule-implementation-runtime.ts',
 );
 
@@ -70,7 +69,7 @@ describe('SEC-BASE-2: sandbox escape regression', () => {
     // These tests guard against accidental refactor that removes the
     // subprocess boundary. They read the source file and assert the
     // canonical boundary markers exist. Runtime behavior tests live
-    // in rule-implementation-runtime.test.ts (not this file).
+    // in packages/host-runtime/tests/rule-implementation-runtime.test.ts (not this file).
 
     test('uses spawnSync (not direct eval in host process)', () => {
       const source = readFileSync(RUNTIME_SOURCE_PATH, 'utf8');

@@ -136,25 +136,17 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   }
 
   // ── canonical workspace state bootstrap (INSTALLED core, not source) ──
-  // PRI-1136 renamed the core subpath `runtime-v2` -> `runtime`. The plugin pin
-  // may point at either generation (pinned 4.1.0 ships runtime-v2, Core 5.x
-  // ships runtime), so accept both and record which one the installed bytes
-  // actually provided instead of silently falling back.
   let SqliteConnection;
   let createProductionRuleHostGate;
   let validateRuleContextV2;
   let coreRuntimeSubpath;
   const importErrors = [];
-  for (const specifier of ['@principles/core/runtime', '@principles/core/runtime-v2']) {
-    try {
-      const coreRuntime = requireFromRuntime(specifier);
-      ({ SqliteConnection } = coreRuntime);
-      ({ validateRuleContextV2 } = coreRuntime);
-      coreRuntimeSubpath = specifier;
-      break;
-    } catch (error) {
-      importErrors.push(specifier + ': ' + String(error && error.message).slice(0, 120));
-    }
+  try {
+    const coreRuntime = requireFromRuntime('@principles/core/runtime');
+    ({ SqliteConnection, validateRuleContextV2 } = coreRuntime);
+    coreRuntimeSubpath = '@principles/core/runtime';
+  } catch (error) {
+    importErrors.push('@principles/core/runtime: ' + String(error && error.message).slice(0, 120));
   }
   try {
     ({ createProductionRuleHostGate } = requireFromRuntime('@principles/host-runtime'));

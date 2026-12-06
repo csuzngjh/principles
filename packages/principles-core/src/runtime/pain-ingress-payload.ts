@@ -142,7 +142,7 @@ export interface PainIngressReport {
   identity:
     | { kind: 'manual_pain_id'; painId: string }
     | { kind: 'host_observation'; observationId: string };
-  painType: 'tool_failure' | 'subagent_error' | 'user_frustration' | 'principle_deviation';
+  painType: 'tool_failure' | 'subagent_error' | 'user_frustration' | 'principle_deviation' | 'unclassified';
   source: string;
   reason: string;
   score?: number;
@@ -328,9 +328,9 @@ export function parsePainIngressReport(input: unknown): PainIngressParseResult {
     return { ok: false, reasonCode: 'identity_invalid', message: 'identity.kind must be manual_pain_id or host_observation' };
   }
 
-  const painTypes = ['tool_failure', 'subagent_error', 'user_frustration', 'principle_deviation'] as const;
+  const painTypes = ['tool_failure', 'subagent_error', 'user_frustration', 'principle_deviation', 'unclassified'] as const;
   if (!(painTypes as readonly unknown[]).includes(input.painType)) {
-    return { ok: false, reasonCode: 'pain_type_invalid', message: 'painType must be tool_failure | subagent_error | user_frustration | principle_deviation' };
+    return { ok: false, reasonCode: 'pain_type_invalid', message: 'painType must be tool_failure | subagent_error | user_frustration | principle_deviation | unclassified' };
   }
   if (!hasOwnString(input, 'source')) return { ok: false, reasonCode: 'source_invalid', message: 'source is required' };
   if (!hasOwnString(input, 'reason')) return { ok: false, reasonCode: 'reason_invalid', message: 'reason is required' };

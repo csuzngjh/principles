@@ -38,7 +38,7 @@ Check your tool list first.
 | `reason` | yes | 1–2000 characters, organized as the six parts below |
 | `anchorType` | yes | `owner_expectation` / `established_principle` / `agent_instruction` |
 | `anchorRef` | yes | 1–300 characters, format depends on anchor type |
-| `painType` | no | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` |
+| `painType` | yes | `principle_deviation` / `tool_failure` / `subagent_error` / `user_frustration` / `unclassified` |
 
 The schema is strict. `score`, `severity`, `priority`, `sessionId`, `approved`, file paths and metadata are rejected before anything is written.
 
@@ -54,7 +54,7 @@ The Owner stated it — in this conversation, in an Owner document, or in an app
 
 ### `established_principle`
 
-`anchorRef` MUST be `<principleId>@<version>` (e.g. `P-42@1`). Read both from the workspace ledger `.state/principle_training_state.json` (`_tree.principles`); never guess or infer the version.
+`anchorRef` MUST be `<principleId>@<version>` (e.g. `P-42@1`). Read both from the workspace ledger `.state/principle_training_state.json` (`_tree.principles`); never guess or infer the version. This anchor may only be submitted with `painType=principle_deviation`; if the evidence supports another classification, use an `owner_expectation` or `agent_instruction` anchor instead.
 
 The server verifies existence, version and status:
 
@@ -92,11 +92,12 @@ Before calling the tool, state to the Owner:
 1. the anchor and where it comes from;
 2. the concrete behavior you observed;
 3. the deviation between them;
-4. optionally, why it may matter.
+4. the proposed `painType` and the evidence for that classification;
+5. optionally, why it may matter.
 
-Then obtain the Owner's explicit consent **in the current conversation**.
+Then obtain the Owner's explicit consent **in the current conversation**. Prefer the host-native structured question tool (OpenClaw `ask_user`, Codex `request_user_input`, WorkBuddy `AskUserQuestion`); fall back to ordinary conversation when it is unavailable, unexposed, or not applicable under host rules.
 
-- No reply, an ambiguous answer, or a bare "whatever" is NOT authorization.
+- No reply, skip, `no_answer`, an ambiguous answer, or a bare "whatever" is NOT authorization.
 - If the Owner edits the content, re-confirm the final version before submitting.
 - The authorization covers this one submission only. Never reuse it for another Pain, another session, or a retry with changed content.
 - Background, scheduled, hook-driven and unattended runs MUST NOT submit on their own.
@@ -104,9 +105,9 @@ Then obtain the Owner's explicit consent **in the current conversation**.
 ## Severity and `painType`
 
 - Never send a score or severity. The tool has no such parameter, and the system records an omitted severity as **moderate**. You cannot self-elevate; if you think the case is severe, say so inside `reason` for the Owner to judge.
-- Omit `painType` unless you can classify it with confidence. The default is `principle_deviation`.
-- The default is only valid with an `established_principle` anchor: a `principle_deviation` submission without a principle reference is refused (`anchor_invalid`, "principle_deviation requires deviationAnchor{...}"). With `owner_expectation` or `agent_instruction`, pass an explicit and honest pain type (e.g. `tool_failure`); if none fits, say so to the Owner instead of guessing.
-- Never backfill `user_frustration` (or any other type) to make a submission look more urgent.
+- `painType` is a classification hint, not an admission condition. Choose by evidence: use `user_frustration` when the Owner explicitly expresses disappointment or dissatisfaction, corrects the behavior, or confirms that classification; `tool_failure` for a tool/command/external execution failure; `subagent_error` for a subagent/delegated-agent mistake; `principle_deviation` only for deviation from a registered principle; use `unclassified` when none of the evidenced categories fits but the Owner confirms the Pain is still worth recording.
+- `painType` is required and has no hidden default. Explicitly passing `principle_deviation` without a registered principle reference is refused.
+- If uncertain, confirm the proposed `painType` and its evidence with the Owner first; never hard-fill any type merely to bypass validation or make the submission look more urgent.
 
 ## Reading the receipt
 

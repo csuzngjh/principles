@@ -65,11 +65,5 @@ export {
   transitionImplementationState,
   listRuleImplementationsByState,
   findActiveImplementation,
+  getLedgerFilePathPublic,
 } from '@principles/core/principle-tree-ledger';
-
-// Back-compat alias: the historical plugin module exported `getLedgerFilePath`
-// (core names it `getLedgerFilePathPublic` for the same path). Keep the old
-// name resolvable for any consumer still on it; both compute
-// path.join(stateDir, 'principle_training_state.json').
-import { getLedgerFilePathPublic } from '@principles/core/principle-tree-ledger';
-export const getLedgerFilePath = getLedgerFilePathPublic;

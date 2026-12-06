@@ -135,6 +135,9 @@ export * from './workspace-pipeline-host-deps.js';
 // neutral consumers (pd-cli/pd-console) resolve through the ONE resolver.
 export * from './host-tool-declaration.js';
 export * from './host-tool-semantic-resolver.js';
+// SPEC-PD-RULE-POLICY-001 Requirement 14: read-only trajectory timelines and
+// production-parity fact reconstruction for offline RulePolicy replay.
+export * from './rule-policy-replay-evidence.js';
 // PRI-661: ONE evaluator replay-context builder for host-neutral CLI entries.
 export * from './evaluator-runtime-context.js';
 // PRI-634 A3: workspace-scoped critical telemetry — canonical implementation
