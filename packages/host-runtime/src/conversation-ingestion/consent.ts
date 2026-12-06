@@ -1,24 +1,15 @@
 /**
  * Conversation-ingestion consent ledger v3 (PRI-1171; SPEC v0.2 §8.1).
  *
- * Host-neutral successor of the Codex-only consent store: ONE file per
- * workspace, keyed by host kind, at
+ * Host-neutral consent store: ONE file per workspace, keyed by host kind, at
  * `<workspace>/.state/conversation-ingestion-consent.json`.
  *
- * Authority model (P4, unchanged from v2): the FEATURE FLAGS stay the runtime
- * authority for whether ingestion runs; this ledger is the GOVERNANCE RECORD
- * that the conversation-ingestion flags may only be enabled THROUGH the
- * disclosed consent flow (or an explicit Owner directive). The unified
- * ingestion pipeline additionally consults the recorded decision as its
- * consent gate (SPEC §8.2: host AND ingestion-flag AND consent=granted).
- *
- * v2 → v3 migration (one-way, audit-preserving): when no v3 file exists but a
- * legacy `<workspace>/.pd/codex-ingestion-consent.json` (schema v2) does, the
- * first read migrates it — the v3 file is written FIRST (atomic), then the
- * legacy file is RENAMED with a `.superseded` suffix (never deleted). A crash
- * between the two steps is safe: v3 existing means the legacy file is ignored;
- * no v3 means the migration simply retries. Health and the pipeline read ONLY
- * v3 (single authority — no dual-file ambiguity).
+ * Authority model (P4): the FEATURE FLAGS stay the runtime authority for
+ * whether ingestion runs; this ledger is the GOVERNANCE RECORD that the
+ * conversation-ingestion flags may only be enabled THROUGH the disclosed
+ * consent flow (or an explicit Owner directive). The unified ingestion
+ * pipeline additionally consults the recorded decision as its consent gate
+ * (SPEC §8.2: host AND ingestion-flag AND consent=granted).
  *
  * Records carry `disclosureVersion`: consent binds to the disclosure text it
  * was granted against. The full-text tier additionally requires the record's
@@ -30,12 +21,12 @@
  * setup flows (e.g. SPEC approval), with `evidenceRef` pointing at the
  * decision record.
  *
- * Patterns mirror the v2 store: missing file is the normal never-asked case;
- * malformed files fail loud (rc-3/rc-9) because silently treating them as
- * "never asked" could re-enable against a recorded Owner decision; writes are
- * atomic (temp + rename); unknown/malformed fields are rejected via guards,
- * never `as` (rc-1/rc-2/rc-5). This file is consent control state — it never
- * contains captured conversation text.
+ * Missing file is the normal never-asked case; malformed files fail loud
+ * (rc-3/rc-9) because silently treating them as "never asked" could
+ * re-enable against a recorded Owner decision; writes are atomic (temp +
+ * rename); unknown/malformed fields are rejected via guards, never `as`
+ * (rc-1/rc-2/rc-5). This file is consent control state — it never contains
+ * captured conversation text.
  */
 
 import fs from 'node:fs';
@@ -43,11 +34,6 @@ import path from 'node:path';
 
 export const CONVERSATION_INGESTION_CONSENT_FILENAME = 'conversation-ingestion-consent.json';
 export const CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION = '3';
-/** Suffix applied to the superseded v2 file (kept on disk for audit; never read again). */
-export const CONVERSATION_INGESTION_CONSENT_SUPERSEDED_SUFFIX = '.superseded';
-/** Legacy v2 authority location (Codex-only era); migrated on first read. */
-export const LEGACY_CODEX_CONSENT_FILENAME = 'codex-ingestion-consent.json';
-export const LEGACY_CODEX_CONSENT_SCHEMA_VERSION = '2';
 
 export type ConversationConsentHostKind = 'codex' | 'workbuddy' | 'openclaw';
 
@@ -81,7 +67,7 @@ export interface ConversationIngestionConsentRecord {
 }
 
 export type ConversationIngestionConsentRead =
-  | { ok: true; existed: boolean; record: ConversationIngestionConsentRecord | null; migratedFromLegacy?: boolean; warnings?: readonly string[] }
+  | { ok: true; existed: boolean; record: ConversationIngestionConsentRecord | null }
   | { ok: false; reason: string; nextAction: string };
 
 export type ConversationIngestionConsentWrite =
@@ -109,10 +95,6 @@ export type ConversationIngestionConsentState =
 
 export function getConversationIngestionConsentPath(workspaceDir: string): string {
   return path.join(path.resolve(workspaceDir), '.state', CONVERSATION_INGESTION_CONSENT_FILENAME);
-}
-
-function getLegacyCodexConsentPath(workspaceDir: string): string {
-  return path.join(path.resolve(workspaceDir), '.pd', LEGACY_CODEX_CONSENT_FILENAME);
 }
 
 function isDecision(value: unknown): value is ConversationIngestionConsentDecision {
@@ -264,173 +246,8 @@ function writeLedgerAtomically(filePath: string, ledger: LedgerFile): { ok: true
 }
 
 /**
- * Parse the legacy Codex v2 record (strict — the same posture as the v2 store:
- * garbage is never silently treated as "never asked").
- */
-function parseLegacyCodexRecord(raw: string, filePath: string): { record: ConversationIngestionConsentRecord | null; read: ConversationIngestionConsentRead | null } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { record: null, read: { ok: false, reason: 'legacy_codex_consent_malformed_json', nextAction: `Fix or delete the legacy file ${filePath}; it blocks the v3 migration until readable.` } };
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { record: null, read: { ok: false, reason: 'legacy_codex_consent_malformed_shape', nextAction: `Fix or delete the legacy file ${filePath}; it blocks the v3 migration until readable.` } };
-  }
-  const obj = parsed as Record<string, unknown>;
-  const allowed = ['decision', 'disclosureVersion', 'decidedAt', 'decidedVia', 'failureReason', 'schemaVersion'];
-  const errors: string[] = [];
-  for (const key of Object.keys(obj)) {
-    if (!allowed.includes(key)) errors.push(`unknown field '${key}'`);
-  }
-  if (!isDecision(obj.decision)) errors.push('decision must be pending|granted|revoked|failed');
-  if (!isNonShortString(obj.disclosureVersion, 40)) errors.push('disclosureVersion must be a short non-empty string');
-  if (!isIsoTimestamp(obj.decidedAt)) errors.push('decidedAt must be a parseable ISO-8601 string');
-  if (!isDecidedVia(obj.decidedVia)) errors.push('decidedVia must be pd_codex_setup|codex_plugin_setup|owner_directive');
-  if (obj.failureReason !== undefined && !isNonShortString(obj.failureReason, 200)) errors.push('failureReason must be a non-empty string (≤200 chars) when present');
-  if (obj.schemaVersion !== LEGACY_CODEX_CONSENT_SCHEMA_VERSION) errors.push(`schemaVersion must be '${LEGACY_CODEX_CONSENT_SCHEMA_VERSION}'`);
-  if (errors.length > 0) {
-    return { record: null, read: { ok: false, reason: `legacy_codex_consent_malformed: ${errors.join('; ').slice(0, 400)}`, nextAction: `Fix or delete the legacy file ${filePath}; it blocks the v3 migration until readable.` } };
-  }
-  return {
-    record: {
-      decision: isDecision(obj.decision) ? obj.decision : 'failed',
-      disclosureVersion: isNonShortString(obj.disclosureVersion, 40) ? obj.disclosureVersion : '',
-      decidedAt: isIsoTimestamp(obj.decidedAt) ? obj.decidedAt : '',
-      decidedVia: isDecidedVia(obj.decidedVia) ? obj.decidedVia : 'pd_codex_setup',
-      ...(isNonShortString(obj.failureReason, 200) && obj.failureReason !== undefined ? { failureReason: obj.failureReason } : {}),
-      schemaVersion: CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION,
-    },
-    read: null,
-  };
-}
-
-/**
- * Create the v3 ledger ONLY when it does not exist yet (exclusive create).
- * Content lands via a uniquely-named temp file + atomic hard link, so a
- * concurrent creator can never observe a half-written ledger and this writer
- * can never clobber one: `EEXIST` on the link means someone else created the
- * authority first (possibly carrying a NEWER decision — e.g. a revoke), which
- * must be adopted, not overwritten.
- */
-function createLedgerIfAbsent(filePath: string, hosts: LedgerFile['hosts']): { ok: true; created: boolean } | { ok: false; reason: string; nextAction: string } {
-  const dir = path.dirname(filePath);
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  const body = `${JSON.stringify({ schemaVersion: CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION, hosts }, null, 2)}\n`;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(tmpPath, body, { encoding: 'utf8', mode: 0o600 });
-    try {
-      fs.linkSync(tmpPath, filePath); // atomic create-or-EEXIST
-      return { ok: true, created: true };
-    } catch (linkError) {
-      const codeValue =
-        typeof linkError === 'object' && linkError !== null && Object.hasOwn(linkError, 'code')
-          ? (linkError as Record<string, unknown>).code
-          : undefined;
-      if (codeValue === 'EEXIST') return { ok: true, created: false };
-      throw linkError;
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      reason: `conversation_ingestion_consent_write_failed: ${message.slice(0, 200)}`,
-      nextAction: `Check permissions on ${dir}`,
-    };
-  } finally {
-    try {
-      fs.rmSync(tmpPath, { force: true });
-    } catch {
-      // best-effort temp cleanup; never masks the primary outcome
-    }
-  }
-}
-
-/** Read and validate the existing v3 ledger directly (no recursion back into migration). */
-function adoptExistingLedger(v3Path: string): ConversationIngestionConsentRead {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(v3Path, 'utf8');
-  } catch (error) {
-    const codeValue =
-      typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
-        ? (error as Record<string, unknown>).code
-        : undefined;
-    const code = typeof codeValue === 'string' ? codeValue : String(error);
-    return unreadable(code, v3Path);
-  }
-  const { ledger, errors } = parseLedgerFile(raw);
-  if (ledger === null) return malformed(errors, v3Path);
-  const codexRecord = ledger.hosts.codex ?? null;
-  return { ok: true, existed: codexRecord !== null, record: codexRecord };
-}
-
-/**
- * Migrate a legacy v2 Codex consent file to the v3 ledger: create v3 only if
- * absent (a concurrent writer's newer decisions win), then rename the legacy
- * file with the superseded suffix. Returns the authoritative record, or a
- * loud failure — never a silent "never asked".
- */
-function migrateLegacyCodexConsent(workspaceDir: string): ConversationIngestionConsentRead {
-  const legacyPath = getLegacyCodexConsentPath(workspaceDir);
-  let raw: string;
-  try {
-    raw = fs.readFileSync(legacyPath, 'utf8');
-  } catch (error) {
-    const codeValue =
-      typeof error === 'object' && error !== null && Object.hasOwn(error, 'code')
-        ? (error as Record<string, unknown>).code
-        : undefined;
-    if (codeValue === 'ENOENT') return { ok: true, existed: false, record: null };
-    const code = typeof codeValue === 'string' ? codeValue : String(error);
-    return unreadable(`legacy read ${code}`, legacyPath);
-  }
-  const { record, read } = parseLegacyCodexRecord(raw, legacyPath);
-  if (read !== null) return read;
-  if (record === null) {
-    // Unreachable in practice (parse either returns a record or a read
-    // failure); fail loud rather than assert (rc-2 posture).
-    return { ok: false, reason: 'legacy_codex_consent_invalid', nextAction: `Fix or delete the legacy file ${legacyPath}; it blocks the v3 migration until readable.` };
-  }
-  const v3Path = getConversationIngestionConsentPath(workspaceDir);
-  const created = createLedgerIfAbsent(v3Path, { codex: record });
-  if (!created.ok) return { ok: false, reason: created.reason, nextAction: created.nextAction };
-  try {
-    fs.renameSync(legacyPath, `${legacyPath}${CONVERSATION_INGESTION_CONSENT_SUPERSEDED_SUFFIX}`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (created.created) {
-      // v3 is already authoritative on disk; the un-renamed legacy file is
-      // inert (reads consult v3 first) but surface the residue loudly (rc-9).
-      return {
-        ok: true,
-        existed: true,
-        record,
-        migratedFromLegacy: true,
-        warnings: [`legacy_consent_rename_failed: ${message.slice(0, 120)}`],
-      };
-    }
-    // Someone else created v3 AND we could not supersede the legacy file —
-    // inert residue; the existing v3 is adopted below (warning surfaces it).
-    const adopted = adoptExistingLedger(v3Path);
-    if (!adopted.ok) return adopted;
-    return { ...adopted, migratedFromLegacy: true, warnings: [...(adopted.warnings ?? []), `legacy_consent_rename_failed: ${message.slice(0, 120)}`] };
-  }
-  if (created.created) {
-    return { ok: true, existed: true, record, migratedFromLegacy: true };
-  }
-  // v3 already existed (concurrent writer completed the migration or landed a
-  // NEWER decision): adopt the existing authority — never overwrite it.
-  const adopted = adoptExistingLedger(v3Path);
-  if (!adopted.ok) return adopted;
-  return { ...adopted, migratedFromLegacy: true };
-}
-
-/**
  * Read one host's consent record from the v3 ledger (the ONLY authority).
- * A missing v3 file with an existing legacy v2 Codex file triggers the one-way
- * migration. ENOENT on both is the normal never-asked case.
+ * ENOENT is the normal never-asked case.
  */
 export function readConversationIngestionConsent(workspaceDir: string, hostKind: ConversationConsentHostKind): ConversationIngestionConsentRead {
   const filePath = getConversationIngestionConsentPath(workspaceDir);
@@ -443,7 +260,6 @@ export function readConversationIngestionConsent(workspaceDir: string, hostKind:
         ? (error as Record<string, unknown>).code
         : undefined;
     if (codeValue === 'ENOENT') {
-      if (hostKind === 'codex') return migrateLegacyCodexConsent(workspaceDir);
       return { ok: true, existed: false, record: null };
     }
     const code = typeof codeValue === 'string' ? codeValue : String(error);
@@ -630,9 +446,6 @@ export function recordConversationIngestionConsent(
         const code = typeof codeValue === 'string' ? codeValue : String(error);
         return { ok: false, reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`, nextAction: `Check permissions on ${filePath}` };
       }
-      const migrated = migrateLegacyCodexConsent(workspaceDir);
-      if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
-      if (migrated.record !== null) hosts = { codex: migrated.record };
     }
     const nextHosts: Partial<Record<ConversationConsentHostKind, ConversationIngestionConsentRecord>> = { ...hosts };
     if (hostKind === 'codex') nextHosts.codex = record;
@@ -718,9 +531,6 @@ export function grantConsentIfAbsent(
         const code = typeof codeValue === 'string' ? codeValue : String(error);
         return { ok: false, reason: `conversation_ingestion_consent_write_failed: ${code.slice(0, 120)}`, nextAction: `Check permissions on ${filePath}` };
       }
-      const migrated = migrateLegacyCodexConsent(workspaceDir);
-      if (!migrated.ok) return { ok: false, reason: migrated.reason, nextAction: migrated.nextAction };
-      if (migrated.record !== null) hosts = { codex: migrated.record };
     }
 
     const existing = hosts[hostKind];

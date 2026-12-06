@@ -250,13 +250,22 @@ describe('pd codex setup — consent transition state machine (review round 2)',
 
   it('re-running accept after a failed attempt reaches granted (state machine recovers)', async () => {
     const ws = makeWorkspace(PRELUDE + 'features: {}\n');
-    // Simulate the failed state on disk, then accept again.
-    fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
-    fs.writeFileSync(path.join(ws, '.pd', 'codex-ingestion-consent.json'), JSON.stringify({
-      decision: 'failed', disclosureVersion: 'g2a-2026-08-28', decidedAt: new Date().toISOString(),
-      decidedVia: 'pd_codex_setup', failureReason: 'flag activation failed: prior run', schemaVersion: '2',
-    // PRI-1171: legacy v2 file at .pd — setup reads it via the migration and supersedes it.
+    // Simulate a prior failed state in the canonical v3 ledger, then accept again.
+    fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.state', 'conversation-ingestion-consent.json'), JSON.stringify({
+      schemaVersion: '3',
+      hosts: {
+        codex: {
+          decision: 'failed',
+          disclosureVersion: 'g2a-2026-08-28',
+          decidedAt: new Date().toISOString(),
+          decidedVia: 'pd_codex_setup',
+          failureReason: 'flag activation failed: prior run',
+          schemaVersion: '3',
+        },
+      },
     }), 'utf8');
+    expect(readConsent(ws)?.decision).toBe('failed');
     const { json } = await run({ workspace: ws, accept: true, json: true });
     const report = json[0] as Record<string, unknown>;
     expect(report.status, JSON.stringify(report)).toBe('ok');
