@@ -1,5 +1,28 @@
 # @principles/workbuddy-adapter
 
+## 0.11.5
+
+### Patch Changes
+
+- cafca15: Add the SPEC-PD-RULE-POLICY-001 phase 3 gate enforcement. `@principles/core` gains the RulePolicyV2 artifact and validator, the rule expression language with three-valued evaluation, the fact catalog and command classifier, the policy evaluator (obligations, enforcement levels, escalation from reminder to block, waivers), the policy message renderers, and an append-only decision ledger (`policy_decisions`, `policy_session_counters`, label tables) in the `state.db` baseline, plus the `rule-policy-facts` and `rule-policy-gate` subpaths. `RuleHostInput` carries `action.targetPaths` and `action.commandClasses`. `@principles/host-runtime` evaluates an Owner-activated RulePolicyV2 inside the production RuleHost gate in-process (no RuleCode subprocess), reads the enforcement from the activation decision (`enforcement_json`), verifies the approved artifact digest, keeps shadow and challenger policies out of the live decision, and writes one ledger row per judgment; it adds the fact assembler, mode-state facts and advisory delivery. `@principles/pd-cli` enforces the Owner-decided waiver quota in `pd mode waive`. Codex delivers reminders as PreToolUse `additionalContext`, OpenClaw through `tool_result_persist`; WorkBuddy has no advisory channel yet and degrades a reminder to observe with a recorded reason. The `openclaw-plugin` `rulehost-evidence` satellite size budget is rebaselined. Existing workspaces whose `004` database predates these tables fail closed as baseline drift. Owner-opted-in rebuild is available as `pd runtime init --confirm --rebuild-preserve-data`, which recreates the current baseline and imports compatible rows; plain `pd runtime init --confirm` still refuses to overwrite the old database.
+- Updated dependencies [7ffd381]
+- Updated dependencies [ba9ef1a]
+- Updated dependencies [7ff2841]
+- Updated dependencies [02baced]
+- Updated dependencies [03c0c59]
+- Updated dependencies [9ea1cb1]
+- Updated dependencies [617e12f]
+- Updated dependencies [191e788]
+- Updated dependencies [aa5b53f]
+- Updated dependencies [eabffb3]
+- Updated dependencies [cafca15]
+- Updated dependencies [ef18c06]
+- Updated dependencies [7ebeff1]
+- Updated dependencies [dc21e86]
+  - @principles/core@11.1.0
+  - @principles/host-runtime@5.3.0
+  - @principles/install-layout@0.12.1
+
 ## 0.11.4
 
 ### Patch Changes

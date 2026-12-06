@@ -1,5 +1,43 @@
 # @principles/pd-cli
 
+## 4.1.0
+
+### Minor Changes
+
+- eabffb3: Add SPEC-PD-RULE-POLICY-001 Requirement 14 offline RulePolicy testing and replay. `@principles/core` gains the pure policy test runner, fixed evaluator-behavior case matrix, and replay simulation/report contracts; the existing `rule-policy-gate` subpath minimally exposes the replay entry points used across packages. `@principles/host-runtime` gains a read-only trajectory timeline reader and production-parity reconstruction of decision-point actions and facts, sharing the same realpath/unproven-target canonicalizer as the live policy gate. `@principles/pd-cli` adds `pd rule replay`, a read-only replay command with strict single-object `--json` output, artifact/catalog validation, and before/after hash evidence for `trajectory.db` plus its `-wal` sidecar when present. Replay uses the artifact's suggested enforcement (or explicitly reported `observe` fallback), does not simulate reminder escalation, fixes mode state as absent, and writes no database or filesystem state.
+- cafca15: Add the SPEC-PD-RULE-POLICY-001 phase 3 gate enforcement. `@principles/core` gains the RulePolicyV2 artifact and validator, the rule expression language with three-valued evaluation, the fact catalog and command classifier, the policy evaluator (obligations, enforcement levels, escalation from reminder to block, waivers), the policy message renderers, and an append-only decision ledger (`policy_decisions`, `policy_session_counters`, label tables) in the `state.db` baseline, plus the `rule-policy-facts` and `rule-policy-gate` subpaths. `RuleHostInput` carries `action.targetPaths` and `action.commandClasses`. `@principles/host-runtime` evaluates an Owner-activated RulePolicyV2 inside the production RuleHost gate in-process (no RuleCode subprocess), reads the enforcement from the activation decision (`enforcement_json`), verifies the approved artifact digest, keeps shadow and challenger policies out of the live decision, and writes one ledger row per judgment; it adds the fact assembler, mode-state facts and advisory delivery. `@principles/pd-cli` enforces the Owner-decided waiver quota in `pd mode waive`. Codex delivers reminders as PreToolUse `additionalContext`, OpenClaw through `tool_result_persist`; WorkBuddy has no advisory channel yet and degrades a reminder to observe with a recorded reason. The `openclaw-plugin` `rulehost-evidence` satellite size budget is rebaselined. Existing workspaces whose `004` database predates these tables fail closed as baseline drift. Owner-opted-in rebuild is available as `pd runtime init --confirm --rebuild-preserve-data`, which recreates the current baseline and imports compatible rows; plain `pd runtime init --confirm` still refuses to overwrite the old database.
+- ef18c06: Add the SPEC-PD-RULE-POLICY-001 phase 2 mode surface. `@principles/core` gains the cognitive-act registry with verbatim prompts and output validators, mode declaration validators, and an append-only `mode_declarations` table in the `state.db` baseline and the new `@principles/core/runtime/internalization/rule-policy-modes` subpath. `@principles/host-runtime` gains the `rule-policy-paths-fs` subpath. `@principles/pd-cli` gains `pd mode declare|waive|show`. `mode_declare` and `mode_waive` become registered recovery control surfaces; the `pd` command recognizer accepts only an absolute executable path supplied through `trustedPdBinaries` (bare `pd` is not trusted), and the host-runtime recovery probe reports the two new capabilities, and the console activations model (shipped inside create-principles-disciple) lists them. The built-in exemption for rule-policy write targets moves to `.principles/modes/`. Existing `004` workspaces are not migrated automatically: they fail closed as baseline drift. Owner-opted-in rebuild is available as `pd runtime init --confirm --rebuild-preserve-data`, which archives the old database, recreates the current baseline, and imports compatible rows; plain `pd runtime init --confirm` still refuses to overwrite the old database.
+
+### Patch Changes
+
+- 7ffd381: Clean-Slate Wave 1A dead code and overdue compatibility cleanup:
+  
+  - Align `PD_ARCHITECTURE_OVERVIEW.md` §6.5 and `VERSIONING_AND_COMPATIBILITY.md` with `AGENTS.md` §2A Clean-Slate (marking post-GA compatibility/deprecation cycles suspended during Clean-Slate and updating stale `RUNTIME_V2_SCHEMA_VERSION` references).
+  - Re-point live RuleCode sandbox security and replay/live parity guards (`sandbox-escape-regression.test.ts`, `rulecode-replay-live-parity.test.ts`, `architecture-regression.test.ts`, `child-process-windows-hide.test.ts`) onto `@principles/host-runtime/src/rule-implementation-runtime.ts`, and delete the dead OpenClaw plugin copy (`rule-implementation-runtime.ts` + `node-vm-polyfill.ts`).
+  - Delete the obsolete zero-reference `runtime-barrel-surface.json` fixture.
+  - Remove the overdue Core 4.x `@principles/core/runtime-v2` fallbacks in the Codex plugin payload (`pd-setup.cjs`, `verify-pinned-runtime-capability.cjs`, with `.codex-plugin/plugin.json` bumped to `0.3.71`), retire deprecated zero-consumer compatibility aliases (`RUNTIME_V2_EVENT_LOG_CANDIDATE_DIRS`, `isRuntimeV2Exclusive` in `pd demo story-a --json`, `DEFAULT_CAS_LOCK_STALE_MS` / ignored `staleMs` on CAS transition options, and `getLedgerFilePath` in `openclaw-plugin`), and tighten `io-seam-registry.json` (`namingPolicy.exemptFiles` and `allowedIdentifiers`).
+- 03c0c59: Require explicit Owner-confirmed Pain classifications at the MCP submission boundary, add the honest `unclassified` fallback across the shared Pain contract, and preserve principle-deviation anchors during dead-letter replay. Empty diagnostician run stubs no longer by themselves trigger governed-host source-material denial for unbound Pain diagnosis.
+- Updated dependencies [7ffd381]
+- Updated dependencies [ba9ef1a]
+- Updated dependencies [7ff2841]
+- Updated dependencies [02baced]
+- Updated dependencies [03c0c59]
+- Updated dependencies [9ea1cb1]
+- Updated dependencies [617e12f]
+- Updated dependencies [191e788]
+- Updated dependencies [aa5b53f]
+- Updated dependencies [eabffb3]
+- Updated dependencies [cafca15]
+- Updated dependencies [ef18c06]
+- Updated dependencies [7ebeff1]
+- Updated dependencies [dc21e86]
+  - @principles/core@11.1.0
+  - @principles/host-runtime@5.3.0
+  - @principles/install-layout@0.12.1
+  - principles-disciple@7.0.1
+  - @principles/codex-adapter@0.17.5
+  - @principles/workbuddy-adapter@0.11.5
+
 ## 4.0.1
 
 ### Patch Changes
