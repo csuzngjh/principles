@@ -72,7 +72,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function effectiveConfigFor(opts: { agentEnabled: boolean; splitPipeline?: boolean }): EffectivePdConfig {
+function effectiveConfigFor(opts: { agentEnabled: boolean }): EffectivePdConfig {
   const base: PdConfig = getDefaultPdConfig();
   const config: PdConfig = {
     ...base,
@@ -97,9 +97,6 @@ function effectiveConfigFor(opts: { agentEnabled: boolean; splitPipeline?: boole
     },
     features: {
       ...base.features,
-      // splitPipeline stays configurable only to prove it no longer decides
-      // anything about capability.
-      ...(opts.splitPipeline === undefined ? {} : { diagnostician_split_pipeline: { category: 'quiet', enabled: opts.splitPipeline } }),
     },
   };
   return computeEffectivePdConfig(config);
@@ -183,45 +180,42 @@ describe('PRI-638 — unified disabled semantics (capability = internalAgents.di
     expect(startRunSpy.mock.calls).toHaveLength(0);
   });
 
-  it('capability disabled holds for BOTH split flag values (the flag no longer decides capability)', async () => {
-    for (const splitPipeline of [true, false]) {
-      const workspaceDir = makeWorkspace();
-      const stateDir = path.join(workspaceDir, '.state');
-      fs.mkdirSync(stateDir, { recursive: true });
+  it('capability disabled still persists Pain and creates a pending task with structured capability_missing', async () => {
+    const workspaceDir = makeWorkspace();
+    const stateDir = path.join(workspaceDir, '.state');
+    fs.mkdirSync(stateDir, { recursive: true });
 
-      const bridge = await createPainSignalBridge({
+    const bridge = await createPainSignalBridge({
       intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' as const, nextAction: 'test-only disabled intent reader' }) },
       trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
       sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'authorization_unavailable' as const }) },
-        workspaceDir,
-        stateDir,
-        ledgerAdapter: new PrincipleTreeLedgerAdapter({ stateDir }),
-        owner: 'pri638',
-        effectiveConfig: effectiveConfigFor({ agentEnabled: false, splitPipeline }),
-        getEnvVar: readyEnv,
-      });
-      const painId = `pain-pri638-split-${splitPipeline}`;
-      const result = await bridge.onPainDetected({
-        painId,
-        painType: 'user_frustration',
-        source: 'manual',
-        reason: 'PRI-638 probe',
-        score: 80,
-        sessionId: 'pri638-session',
-        agentId: 'pri638',
-        evidence: [{ sourceRef: 'tool_calls:1', note: 'characterization evidence' }],
-      });
+      workspaceDir,
+      stateDir,
+      ledgerAdapter: new PrincipleTreeLedgerAdapter({ stateDir }),
+      owner: 'pri638',
+      effectiveConfig: effectiveConfigFor({ agentEnabled: false }),
+      getEnvVar: readyEnv,
+    });
+    const painId = 'pain-pri638-disabled-persist';
+    const result = await bridge.onPainDetected({
+      painId,
+      painType: 'user_frustration',
+      source: 'manual',
+      reason: 'PRI-638 probe',
+      score: 80,
+      sessionId: 'pri638-session',
+      agentId: 'pri638',
+      evidence: [{ sourceRef: 'tool_calls:1', note: 'characterization evidence' }],
+    });
 
-      expect(result.status).toBe('failed');
-      expect(result.errorCategory).toBe('capability_missing');
-      expect(result.message).toContain('disabled');
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('capability_missing');
+    expect(result.message).toContain('disabled');
 
-      // Pain persisted under BOTH flag values — identical durable outcome.
-      const reader = new RuntimeStateManager({ workspaceDir });
-      managers.push(reader);
-      await reader.initialize();
-      expect(await reader.getTask(`diagnosis_${painId}`)).not.toBeNull();
-    }
+    const reader = new RuntimeStateManager({ workspaceDir });
+    managers.push(reader);
+    await reader.initialize();
+    expect(await reader.getTask(`diagnosis_${painId}`)).not.toBeNull();
   });
 
   it('fully enabled normal path is unchanged: bridge constructs through the normal capability path', async () => {
