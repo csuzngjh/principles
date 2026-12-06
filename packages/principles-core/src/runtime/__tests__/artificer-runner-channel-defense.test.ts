@@ -302,8 +302,9 @@ describe('ArtificerRunner channel-aware evidence defense (PRI-982 / SPEC-PD-IAER
 
     const result = await runArtificer(harness.deps);
 
-    // Injected Owner evidence is protected on every channel.
-    expect(result.status).toBe('failed');
+    // Injected Owner evidence is protected on every channel (output_invalid
+    // triggers bounded retry via BasePeerRunner rather than succeeding).
+    expect(result.status).toBe('retried');
     expect(result.errorCategory).toBe('output_invalid');
     expect(harness.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
   });
