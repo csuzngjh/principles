@@ -38,6 +38,11 @@ import {
   validateLifecycleMetricsData,
   isReversibleChannel,
 } from "./ActivationValidators.js";
+import {
+  isRulePolicyArtifactContent,
+  readSuggestedPolicyEnforcement,
+  resolvePolicyEnforcementSelection,
+} from "./policy-enforcement.js";
 // PRI-1137 final review (P1-3): the activation page validated its payload
 // through a page-local duplicate that silently DROPPED the per-row
 // `promptInjection` facts and `promptInjectionRoute` — the injection-status
@@ -235,31 +240,6 @@ function RuntimeDetails({ children }: { children: ReactNode }) {
   );
 }
 
-type PolicyEnforcementChoice = {
-  start: 'observe' | 'remind' | 'block';
-  escalateAfterReminders: number | null;
-  waiverQuota: number;
-};
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function readSuggestedPolicyEnforcement(content: Record<string, unknown> | null): PolicyEnforcementChoice | null {
-  if (content === null || !isPlainRecord(content.rulePolicy)) return null;
-  const { rulePolicy } = content;
-  if (rulePolicy.version !== 2 || !isPlainRecord(rulePolicy.suggestedEnforcement)) return null;
-  const suggested = rulePolicy.suggestedEnforcement;
-  const start = suggested.start;
-  const escalate = suggested.escalateAfterReminders;
-  const quota = suggested.waiverQuota;
-  if (start !== 'observe' && start !== 'remind' && start !== 'block') return null;
-  if (escalate !== null && (typeof escalate !== 'number' || !Number.isInteger(escalate) || escalate < 1 || escalate > 5)) return null;
-  if (typeof quota !== 'number' || !Number.isInteger(quota) || quota < 0 || quota > 3) return null;
-  if (start !== 'remind' && escalate !== null) return null;
-  return { start, escalateAfterReminders: escalate, waiverQuota: quota };
-}
-
 function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: ActivationRecord; onChanged: () => void; runtimeBasis: ReactNode }) {
   const { t } = useTranslation();
   const [review, setReview] = useState<RuleCodeOwnerReviewData | null>(null);
@@ -292,15 +272,11 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
   }, [nearViewport]);
   useEffect(() => { if (nearViewport) void load(); }, [load, nearViewport]);
   const artifactContent = review?.artifact.content ?? null;
-  const isPolicyArtifact = artifactContent !== null && isPlainRecord(artifactContent.rulePolicy) && artifactContent.rulePolicy.version === 2;
+  const isPolicyArtifact = isRulePolicyArtifactContent(artifactContent);
   const suggestedPolicyEnforcement = readSuggestedPolicyEnforcement(artifactContent);
-  const selectedStart = enforcementStart === 'observe' || enforcementStart === 'remind' || enforcementStart === 'block' ? enforcementStart : null;
-  const selectedEscalation = escalateAfterReminders === 'never' ? null : /^[1-5]$/.test(escalateAfterReminders) ? Number(escalateAfterReminders) : undefined;
-  const selectedQuota = /^[0-3]$/.test(waiverQuota) ? Number(waiverQuota) : null;
-  const enforcementComplete = !isPolicyArtifact || (selectedStart !== null && selectedQuota !== null && (selectedStart !== 'remind' || selectedEscalation !== undefined));
-  const policyEnforcement: PolicyEnforcementChoice | null = isPolicyArtifact && enforcementComplete && selectedStart !== null && selectedQuota !== null
-    ? { start: selectedStart, escalateAfterReminders: selectedStart === 'remind' ? selectedEscalation ?? null : null, waiverQuota: selectedQuota }
-    : null;
+  const enforcementSelection = resolvePolicyEnforcementSelection({ start: enforcementStart, escalateAfterReminders, waiverQuota });
+  const enforcementComplete = !isPolicyArtifact || enforcementSelection.complete;
+  const policyEnforcement = isPolicyArtifact && enforcementSelection.complete ? enforcementSelection.enforcement : null;
   const decide = async (action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow') => {
     if (!review || (action === 'promote' && isPolicyArtifact && policyEnforcement === null)) return; setBusy(true);
     const reasonCode = action === 'promote' && review.readiness.status === 'evidence_insufficient'
@@ -387,7 +363,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
       {suggestedPolicyEnforcement !== null && <p className="mt-1 text-ink-4" data-testid="policy-enforcement-suggestion">{t('pages.activation.policyEnforcement.suggestion', { start: t(`pages.activation.policyEnforcement.start.${suggestedPolicyEnforcement.start}`), escalation: suggestedPolicyEnforcement.escalateAfterReminders === null ? t('pages.activation.policyEnforcement.escalateNever') : t('pages.activation.policyEnforcement.escalateCount', { count: suggestedPolicyEnforcement.escalateAfterReminders }), quota: suggestedPolicyEnforcement.waiverQuota })}</p>}
       {suggestedPolicyEnforcement === null && <p className="mt-1 text-amber" role="alert">{t('pages.activation.policyEnforcement.suggestionUnavailable')}</p>}
       <div className="mt-2 grid gap-2 md:grid-cols-3">
-        <label>{t('pages.activation.policyEnforcement.startLabel')}<select aria-label={t('pages.activation.policyEnforcement.startLabel')} value={enforcementStart} onChange={event => setEnforcementStart(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="">{t('pages.activation.policyEnforcement.choose')}</option><option value="observe">{t('pages.activation.policyEnforcement.start.observe')}</option><option value="remind">{t('pages.activation.policyEnforcement.start.remind')}</option><option value="block">{t('pages.activation.policyEnforcement.start.block')}</option></select></label>
+        <label>{t('pages.activation.policyEnforcement.startLabel')}<select aria-label={t('pages.activation.policyEnforcement.startLabel')} value={enforcementStart} onChange={event => { setEnforcementStart(event.target.value); if (event.target.value !== 'remind') setEscalateAfterReminders(''); }} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="">{t('pages.activation.policyEnforcement.choose')}</option><option value="observe">{t('pages.activation.policyEnforcement.start.observe')}</option><option value="remind">{t('pages.activation.policyEnforcement.start.remind')}</option><option value="block">{t('pages.activation.policyEnforcement.start.block')}</option></select></label>
         <label>{t('pages.activation.policyEnforcement.escalateLabel')}<select aria-label={t('pages.activation.policyEnforcement.escalateLabel')} value={escalateAfterReminders} disabled={enforcementStart !== 'remind'} onChange={event => setEscalateAfterReminders(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink disabled:opacity-60"><option value="">{t('pages.activation.policyEnforcement.choose')}</option><option value="never">{t('pages.activation.policyEnforcement.escalateNever')}</option>{[1, 2, 3, 4, 5].map(count => <option key={count} value={String(count)}>{t('pages.activation.policyEnforcement.escalateCount', { count })}</option>)}</select></label>
         <label>{t('pages.activation.policyEnforcement.quotaLabel')}<select aria-label={t('pages.activation.policyEnforcement.quotaLabel')} value={waiverQuota} onChange={event => setWaiverQuota(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="">{t('pages.activation.policyEnforcement.choose')}</option>{[0, 1, 2, 3].map(count => <option key={count} value={String(count)}>{t('pages.activation.policyEnforcement.quotaCount', { count })}</option>)}</select></label>
       </div>
