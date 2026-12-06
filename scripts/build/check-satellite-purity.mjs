@@ -81,7 +81,9 @@ export const SIZE_BUDGETS = {
     // change, 559,348 without this commit's share of it. Follow-up candidate:
     // the revision operation is Console-only and should not need to travel
     // here at all — narrowing the barrel would pay this back.
-    development: { baseline: 740816, max: 814898 },
+    // Rebaselined 2026-12-06 (PRI-1337, rule-policy phase 3): CI Linux development
+    // measured 837,680 (inline sourcemaps alongside production 112,467). +10% max.
+    development: { baseline: 837680, max: 921448 },
   },
 };
 

@@ -182,7 +182,7 @@ export function writeEvent(workspace: Workspace, file = 'src/a.ts', sessionId = 
     context: { workspaceDir: workspace.gov, sessionId, toolName: 'write_file', toolCallId },
     rawPayload: { toolInput: { toolName: 'write_file', params: { path: target, content: 'x' } } },
     source: 'test',
-  } as unknown as HostEvent;
+  };
 }
 
 export function bashEvent(workspace: Workspace, command: string, toolCallId = `fixture-bash-${nextFixtureToolCall++}`): HostEvent {
@@ -191,7 +191,7 @@ export function bashEvent(workspace: Workspace, command: string, toolCallId = `f
     context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'bash', toolCallId },
     rawPayload: { toolInput: { toolName: 'bash', params: { command } } },
     source: 'test',
-  } as unknown as HostEvent;
+  };
 }
 
 /** Records a valid `verify` declaration, which satisfies the hand-written policy's obligation. */
