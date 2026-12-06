@@ -248,10 +248,9 @@ LedgerWriter.deprecate() / archive()
 
 ### 6.5 版本与兼容（Versioning）
 
-- **Schema 版本号**：`RUNTIME_V2_SCHEMA_VERSION`（语义化版本）
-- **Schema 演化**：仅允许添加可选字段；删除/重命名字段需经 ADR 决议
-- **数据迁移**：所有 schema 变更必须提供 forward migration（旧数据可读）
-- **Deprecation 流程**：`@deprecated` JSDoc → 一个 minor 版本警告 → 下个 major 删除
+- **Schema 版本号**：`RUNTIME_CONTRACT_SCHEMA_VERSION`（`'current'`，`packages/principles-core/src/runtime/schema-version.ts`）
+- **Clean-Slate 期规则（当前生效，`AGENTS.md` §2A）**：无外部存量用户期，schema、CLI、配置或安装布局变更直接替换为单一当前路径并在同一变更中删除旧路径；未经 Owner 书面批准，禁止新增 `legacy` / `compat` / `fallback` / `backfill` 或历史数据迁移分支。
+- **GA 后演进规则（Clean-Slate 期暂停生效）**：多版本共存、forward migration 与 `@deprecated` 周期见 `VERSIONING_AND_COMPATIBILITY.md`，仅在进入外部存量用户阶段后启用。
 - 详见：`VERSIONING_AND_COMPATIBILITY.md`
 
 ### 6.6 可测试性（Testability）

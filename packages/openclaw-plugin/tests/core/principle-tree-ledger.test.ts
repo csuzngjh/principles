@@ -11,7 +11,7 @@ import {
   createRule,
   deleteImplementation,
   deleteRule,
-  getLedgerFilePath,
+  getLedgerFilePathPublic,
   getPrincipleSubtree,
   listImplementationsForRule,
   loadLedger,
@@ -117,7 +117,7 @@ describe('principle-tree-ledger', () => {
     saveLedger(stateDir, ledger);
 
     const rule = createRule(stateDir, createLedgerRule());
-    const raw = JSON.parse(fs.readFileSync(getLedgerFilePath(stateDir), 'utf-8')) as Record<string, unknown>;
+    const raw = JSON.parse(fs.readFileSync(getLedgerFilePathPublic(stateDir), 'utf-8')) as Record<string, unknown>;
 
     expect(rule.principleId).toBe('P-001');
     expect(Object.keys(raw)).toContain('P-001');

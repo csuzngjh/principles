@@ -69,10 +69,6 @@ import {
 // ─── Lock ───────────────────────────────────────────────────────────────────
 
 const CAS_LOCK_SCHEMA = 'pd.background-execution-cas-lock/1';
-/** @deprecated Retired (PRI-1282 review round 4): file age never proves
- * abandonment — reclaim authority is holder-PID liveness only. Kept exported
- * for source compatibility; no code path consults it. */
-export const DEFAULT_CAS_LOCK_STALE_MS = 30_000;
 
 export interface CasLockOwner {
   schema: string;
@@ -88,10 +84,6 @@ export interface CasLockAcquireOptions {
   manifestPath: string;
   operation: string;
   workspaceDir: string;
-  /** @deprecated Retired (PRI-1282 review round 4): file age is never a
-   * reclaim authority — only a provably-dead holder PID is. Accepted and
-   * ignored for source compatibility. */
-  staleMs?: number;
   now?: () => Date;
   /** Test seam: real fs by default. */
   fsOps?: CasFsOps;
@@ -828,7 +820,6 @@ export interface TransitionBackgroundExecutionInput {
   registerWorkspace?: boolean;
   platform?: string;
   now?: () => Date;
-  staleMs?: number;
   fsOps?: CasFsOps;
   /** Realpath probe for alias identity (default: native realpath). */
   realpath?: RealpathProbe;
@@ -933,7 +924,6 @@ export function transitionWorkspaceBackgroundExecution(
     manifestPath: input.manifestPath,
     operation: input.kind,
     workspaceDir: input.workspaceDir,
-    staleMs: input.staleMs,
     now,
     fsOps,
     probes: input.probes,
