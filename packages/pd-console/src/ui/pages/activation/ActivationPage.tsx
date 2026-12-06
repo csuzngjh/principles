@@ -38,6 +38,11 @@ import {
   validateLifecycleMetricsData,
   isReversibleChannel,
 } from "./ActivationValidators.js";
+import {
+  isRulePolicyArtifactContent,
+  readSuggestedPolicyEnforcement,
+  resolvePolicyEnforcementSelection,
+} from "./policy-enforcement.js";
 // PRI-1137 final review (P1-3): the activation page validated its payload
 // through a page-local duplicate that silently DROPPED the per-row
 // `promptInjection` facts and `promptInjectionRoute` — the injection-status
@@ -242,6 +247,9 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [overrideReason, setOverrideReason] = useState('rare_behavior');
+  const [enforcementStart, setEnforcementStart] = useState('');
+  const [escalateAfterReminders, setEscalateAfterReminders] = useState('');
+  const [waiverQuota, setWaiverQuota] = useState('');
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [nearViewport, setNearViewport] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window));
   const load = useCallback(async () => { const result = await fetchRuleCodeOwnerReview(record.activationId); if (result.success) { setReview(result.data); setError(null); } else setError(result.error); }, [record.activationId]);
@@ -263,13 +271,19 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
     return () => observer.disconnect();
   }, [nearViewport]);
   useEffect(() => { if (nearViewport) void load(); }, [load, nearViewport]);
+  const artifactContent = review?.artifact.content ?? null;
+  const isPolicyArtifact = isRulePolicyArtifactContent(artifactContent);
+  const suggestedPolicyEnforcement = readSuggestedPolicyEnforcement(artifactContent);
+  const enforcementSelection = resolvePolicyEnforcementSelection({ start: enforcementStart, escalateAfterReminders, waiverQuota });
+  const enforcementComplete = !isPolicyArtifact || enforcementSelection.complete;
+  const policyEnforcement = isPolicyArtifact && enforcementSelection.complete ? enforcementSelection.enforcement : null;
   const decide = async (action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow') => {
-    if (!review) return; setBusy(true);
+    if (!review || (action === 'promote' && isPolicyArtifact && policyEnforcement === null)) return; setBusy(true);
     const reasonCode = action === 'promote' && review.readiness.status === 'evidence_insufficient'
       ? overrideReason
       : action;
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
-    if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version });
+    if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
     if (action === 'recover-to-shadow') Object.assign(body, { controlVersion: review.controlState?.version });
     const result = await ruleCodeDecision(record.activationId, action, body); setBusy(false);
     if (result.success) { toast.success(t('pages.activation.ownerDecisionRecorded')); onChanged(); await load(); } else { setError(result.error); if (result.nextAction) toast.info(result.nextAction); }
@@ -343,13 +357,25 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
     </RuntimeDetails>
     {record.action === 'code_tool_hook_shadow_activate' && <ApprovedRuleRevisionPanel activationId={record.activationId} onChanged={onChanged} />}
     {review.ownerDecisionEnabled && review.readiness.status === 'evidence_insufficient' && record.action === 'code_tool_hook_shadow_activate' && <label className="mt-3 block text-[12px] text-ink-3">{t('pages.activation.overrideReason')}<select value={overrideReason} onChange={event => setOverrideReason(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="rare_behavior">{t('pages.activation.overrideRareBehavior')}</option><option value="controlled_rollout">{t('pages.activation.overrideControlledRollout')}</option><option value="owner_accepts_limited_evidence">{t('pages.activation.overrideOwnerAccepts')}</option></select></label>}
+    {isPolicyArtifact && record.action === 'code_tool_hook_shadow_activate' && <fieldset className="mt-3 rounded border border-line p-3 text-[12px] text-ink-3" data-testid="policy-enforcement-choice">
+      <legend className="px-1 font-medium text-ink">{t('pages.activation.policyEnforcement.title')}</legend>
+      <p className="mt-1">{t('pages.activation.policyEnforcement.ownerChoiceRequired')}</p>
+      {suggestedPolicyEnforcement !== null && <p className="mt-1 text-ink-4" data-testid="policy-enforcement-suggestion">{t('pages.activation.policyEnforcement.suggestion', { start: t(`pages.activation.policyEnforcement.start.${suggestedPolicyEnforcement.start}`), escalation: suggestedPolicyEnforcement.escalateAfterReminders === null ? t('pages.activation.policyEnforcement.escalateNever') : t('pages.activation.policyEnforcement.escalateCount', { count: suggestedPolicyEnforcement.escalateAfterReminders }), quota: suggestedPolicyEnforcement.waiverQuota })}</p>}
+      {suggestedPolicyEnforcement === null && <p className="mt-1 text-amber" role="alert">{t('pages.activation.policyEnforcement.suggestionUnavailable')}</p>}
+      <div className="mt-2 grid gap-2 md:grid-cols-3">
+        <label>{t('pages.activation.policyEnforcement.startLabel')}<select aria-label={t('pages.activation.policyEnforcement.startLabel')} value={enforcementStart} onChange={event => { setEnforcementStart(event.target.value); if (event.target.value !== 'remind') setEscalateAfterReminders(''); }} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="">{t('pages.activation.policyEnforcement.choose')}</option><option value="observe">{t('pages.activation.policyEnforcement.start.observe')}</option><option value="remind">{t('pages.activation.policyEnforcement.start.remind')}</option><option value="block">{t('pages.activation.policyEnforcement.start.block')}</option></select></label>
+        <label>{t('pages.activation.policyEnforcement.escalateLabel')}<select aria-label={t('pages.activation.policyEnforcement.escalateLabel')} value={escalateAfterReminders} disabled={enforcementStart !== 'remind'} onChange={event => setEscalateAfterReminders(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink disabled:opacity-60"><option value="">{t('pages.activation.policyEnforcement.choose')}</option><option value="never">{t('pages.activation.policyEnforcement.escalateNever')}</option>{[1, 2, 3, 4, 5].map(count => <option key={count} value={String(count)}>{t('pages.activation.policyEnforcement.escalateCount', { count })}</option>)}</select></label>
+        <label>{t('pages.activation.policyEnforcement.quotaLabel')}<select aria-label={t('pages.activation.policyEnforcement.quotaLabel')} value={waiverQuota} onChange={event => setWaiverQuota(event.target.value)} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-ink"><option value="">{t('pages.activation.policyEnforcement.choose')}</option>{[0, 1, 2, 3].map(count => <option key={count} value={String(count)}>{t('pages.activation.policyEnforcement.quotaCount', { count })}</option>)}</select></label>
+      </div>
+      {!enforcementComplete && <p className="mt-2 text-amber" data-testid="policy-enforcement-incomplete">{t('pages.activation.policyEnforcement.incomplete')}</p>}
+    </fieldset>}
     {review.ownerDecisionEnabled && (
       record.action === 'code_tool_hook_shadow_activate' || record.action === 'code_tool_hook_live_activate'
       || review.controlState?.enforcement === 'safety_isolated' || review.globalPause?.status === 'paused'
     ) && <input value={note} onChange={event => setNote(event.target.value)} placeholder={t('pages.activation.ownerReviewNote')} className="mt-3 w-full rounded border border-line bg-panel px-3 py-2 text-[12px] text-ink" />}
     <div className="mt-3 flex flex-wrap gap-2">
       {review.ownerDecisionEnabled && review.globalPause?.status === 'paused' && <Button disabled={busy} variant="outline" onClick={() => void releasePause()}>{t('pages.activation.releaseGlobalPause')}</Button>}
-      {review.ownerDecisionEnabled && record.action === 'code_tool_hook_shadow_activate' && <><Button disabled={busy} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button><Button disabled={busy} variant="outline" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button><Button disabled={busy || (review.readiness.status !== 'ready' && review.readiness.status !== 'evidence_insufficient') || (review.readiness.status === 'evidence_insufficient' && note.trim().length === 0)} onClick={() => void decide('promote')}>{t('pages.activation.confirmLive')}</Button></>}
+      {review.ownerDecisionEnabled && record.action === 'code_tool_hook_shadow_activate' && <><Button disabled={busy} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button><Button disabled={busy} variant="outline" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button><Button disabled={busy || !enforcementComplete || (review.readiness.status !== 'ready' && review.readiness.status !== 'evidence_insufficient') || (review.readiness.status === 'evidence_insufficient' && note.trim().length === 0)} onClick={() => void decide('promote')}>{t('pages.activation.confirmLive')}</Button></>}
       {(record.action === 'code_tool_hook_live_activate' || review.controlState?.enforcement === 'safety_isolated') && <Button disabled={busy} variant="destructive" onClick={() => void decide('emergency-deactivate')}>{t('pages.activation.emergencyDeactivate')}</Button>}
       {review.ownerDecisionEnabled && review.controlState?.enforcement === 'safety_isolated' && <Button disabled={busy} variant="outline" onClick={() => void decide('recover-to-shadow')}>{t('pages.activation.recoverToShadow')}</Button>}
     </div>
