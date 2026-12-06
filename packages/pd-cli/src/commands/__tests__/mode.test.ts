@@ -240,6 +240,15 @@ describe('pd mode declare', () => {
     expect(rowCount()).toBe(0);
   });
 
+  it('does not echo declaration text in a JSON syntax error', async () => {
+    const secret = 'AKIAIOSFODNN7EXAMPLE';
+    const file = writeDeclaration('broken.json', `{"version":1,"situation":"${secret}",}`);
+    const out = parseOnly(await run(declareArgs(file, ['--json'])));
+    expect(out).toMatchObject({ status: 'refused', reason: 'declaration_json_invalid' });
+    expect(JSON.stringify(out)).not.toContain(secret);
+    expect(rowCount()).toBe(0);
+  });
+
   it('redacts secrets: nothing secret is read back through show or found in the table', async () => {
     const declaration = scopeDeclaration();
     declaration.situation = { class: 'substantial', reason: `token ${SECRET} was in the log` };

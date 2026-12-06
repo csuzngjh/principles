@@ -268,7 +268,8 @@ const IS_WINDOWS_HOST = process.platform === 'win32';
  */
 function hasShellExpansionOrControl(command: string): boolean {
   let quote: '"' | "'" | null = null;
-  for (const character of command) {
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index] as string;
     const code = character.charCodeAt(0);
     if (code === 127 || (code < 32 && !(code === 9 && quote === null))) return true;
     if (quote === "'") {
@@ -276,6 +277,10 @@ function hasShellExpansionOrControl(command: string): boolean {
       continue;
     }
     if (quote === '"') {
+      if (character === '\\' && index + 1 < command.length && '"\\$`'.includes(command[index + 1] as string)) {
+        index += 1;
+        continue;
+      }
       if (character === '"') quote = null;
       else if (character === '$' || character === '`') return true;
       continue;

@@ -353,6 +353,24 @@ describe('SqliteModeDeclarationStore', () => {
       expect(rowCount()).toBe(0);
     });
 
+    it('refuses a declaration when tag stripping joins text into an unredactable secret', () => {
+      const error = storeError(() => store.declare(declareInput({
+        declaration: declaration({ situation: { class: 'routine', reason: ' pasted key AKIA<empathy>IOSFODNN7EXAMPLE in the note' } }),
+      })));
+      expect(error.code).toBe('sanitization_invalid');
+      expect(error.message).toMatch(/situation\.reason/);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('refuses a waiver when tag stripping joins text into an unredactable secret', () => {
+      const error = storeError(() => store.waive(waiveInput({
+        waiver: { ruleId: 'rule-a', reason: `${REASON} AKIA<empathy>IOSFODNN7EXAMPLE` },
+      })));
+      expect(error.code).toBe('sanitization_invalid');
+      expect(error.message).toMatch(/reason/);
+      expect(rowCount()).toBe(0);
+    });
+
     it('still accepts ordinary prose that merely mentions keys and tokens', () => {
       const record = store.declare(declareInput({
         declaration: declaration({ situation: { class: 'routine', reason: 'rotate the bearer scheme and the private key policy docs' } }),

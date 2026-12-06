@@ -576,6 +576,7 @@ export class SqliteModeDeclarationStore {
       ).withIssues(sanitized.errors);
     }
     const { declaration } = sanitized;
+    assertNoUnredactableSecret(declaration, '', 0);
     const scope = extractScopeInScope(declaration);
     if (JSON.stringify(scope) !== JSON.stringify(extractScopeInScope(raw.declaration))) {
       throw new ModeDeclarationStoreError(
@@ -629,6 +630,7 @@ export class SqliteModeDeclarationStore {
         'Remove secrets and absolute paths from the reason and add concrete detail, then waive again.',
       ).withIssues(sanitized.errors);
     }
+    assertNoUnredactableSecret(sanitized.waiver, '', 0);
     if (sanitized.waiver.ruleId !== raw.waiver.ruleId) {
       throw new ModeDeclarationStoreError(
         'sanitization_invalid',

@@ -96,6 +96,14 @@ describe('identifyRecoveryControl: an absolute pd path is trusted only when the 
   it('a trusted path never widens the rest of the grammar', () => {
     expect(identifyRecoveryControl(`/usr/local/bin/pd ${REST}; rm x`, ['/usr/local/bin/pd'])).toBeUndefined();
   });
+  it('does not treat an escaped double quote as the end of a quoted recovery argument', () => {
+    const trusted = '/usr/local/bin/pd';
+    const attack = `${trusted} mode waive --workspace w --project p --session s --rule r --reason "a\\" '$(touch /tmp/pwned)"`;
+    expect(identifyRecoveryControl(attack, [trusted])).toBeUndefined();
+    const benign = `${trusted} mode waive --workspace w --project p --session s --rule r --reason "a\\" quoted but shell literal"`;
+    expect(identifyRecoveryControl(benign, [trusted])).toBe('mode_waive');
+  });
+
   it('a trusted Windows path matches case-insensitively with either separator only on win32', () => {
     const trusted = 'C:\\Users\\Me\\.pd\\bin\\pd.exe';
     const command = `"c:/users/me/.pd/bin/PD.EXE" ${REST}`;

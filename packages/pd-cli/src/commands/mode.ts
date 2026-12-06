@@ -393,13 +393,13 @@ function loadDeclarationFile(input: { project: string; file: string; platform: s
   try {
     const parsed: unknown = JSON.parse(read.text.replace(/^\uFEFF/, ''));
     return { ok: true, parsed };
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       refusal: {
         status: 'refused',
         reason: 'declaration_json_invalid',
-        detail: errorMessage(error),
+        detail: 'the declaration file is not valid JSON',
         nextAction: 'Fix the JSON syntax of the declaration file and declare again.',
       },
     };
