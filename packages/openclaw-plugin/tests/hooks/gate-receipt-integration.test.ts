@@ -8,8 +8,8 @@
  * `handleSharedRuleHostResult`. That handler is now the shared path's producer
  * of the owner-facing block copy (PRI-1184 / F4), so these tests pin BOTH the
  * deny accounting (receipt-ledger effect row attribution, ledger flag gate,
- * observable rc-9 skip) AND the receipt copy the OpenClaw adapter surfaces
- * (`principle_receipt_block_copy` on/off).
+ * observable rc-9 skip) AND the unconditional enriched receipt copy surfaced by
+ * the OpenClaw adapter.
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
@@ -60,11 +60,10 @@ vi.mock('../../src/core/workspace-context.js', () => ({
 let workspaceDir = '';
 let conn: SqliteConnection;
 
-function writeConfig(flags: { blockCopy: boolean; ledger: boolean }): void {
+function writeConfig(flags: { ledger: boolean }): void {
   const cfg = getDefaultPdConfig() as unknown as {
     features: Record<string, { category?: string; enabled: boolean }>;
   };
-  cfg.features.principle_receipt_block_copy = { category: 'quiet', enabled: flags.blockCopy };
   cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: flags.ledger };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
@@ -133,7 +132,7 @@ afterEach(() => {
 
 describe('PRI-530/PRI-531 gate-hook integration (shared rule-host path)', () => {
   it('block: deny accounting threads principle attribution into the ledger effect row (flags on)', () => {
-    writeConfig({ blockCopy: true, ledger: true });
+    writeConfig({ ledger: true });
     seedMetadata();
 
     const result = handleSharedRuleHostResult(
@@ -163,8 +162,8 @@ describe('PRI-530/PRI-531 gate-hook integration (shared rule-host path)', () => 
     ]);
   });
 
-  it('block with flags off: no ledger row while the block itself is still accounted', () => {
-    writeConfig({ blockCopy: false, ledger: false });
+  it('block with ledger flag off: no ledger row while unconditional receipt copy and enforcement still apply', () => {
+    writeConfig({ ledger: false });
     seedMetadata();
 
     const result = handleSharedRuleHostResult(
@@ -173,11 +172,10 @@ describe('PRI-530/PRI-531 gate-hook integration (shared rule-host path)', () => 
       makeDenyResult({ ruleId: 'R-integ', principleId: 'princ-integ' }),
     );
 
-    // Switch OFF → generic copy, no principle attribution (contrast case for
-    // the receipt-copy assertions above).
+    // Enriched receipt copy applies unconditionally for RuleHost denies.
     expect(result?.block).toBe(true);
-    expect(result?.blockReason).toContain('Security Gate Blocked');
-    expect(result?.blockReason).not.toContain('PD 原则');
+    expect(result?.blockReason).toContain('「删除前确认目标」');
+    expect(result?.blockReason).toContain('2026-07-30');
     const count = (conn.getDb()
       .prepare('SELECT COUNT(*) AS n FROM principle_applications')
       .get() as { n: number }).n;
@@ -189,7 +187,7 @@ describe('PRI-530/PRI-531 gate-hook integration (shared rule-host path)', () => 
   });
 
   it('PRI-573: block without ruleId/principleId skips the effect row with an observable rc-9 warn', () => {
-    writeConfig({ blockCopy: false, ledger: true });
+    writeConfig({ ledger: true });
 
     const warn = vi.fn();
     const result = handleSharedRuleHostResult(

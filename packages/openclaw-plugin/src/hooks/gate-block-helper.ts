@@ -14,7 +14,6 @@ import { trackBlock } from '../core/session-tracker.js';
 import type { WorkspaceContext } from '../core/workspace-context.js';
 import type { TrajectoryDatabase, TrajectoryGateBlockInput } from '../core/trajectory.js';
 import type { PluginHookBeforeToolCallResult } from '../openclaw-sdk.js';
-import { loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
 import { loadPrincipleReceiptMetadata, type PrincipleReceiptMetadata } from '../core/principle-receipt-metadata.js';
 import {
   TRAJECTORY_GATE_BLOCK_RETRY_DELAY_MS,
@@ -191,8 +190,8 @@ export function recordGateBlockAndReturn(
   persistGateBlock(wctx, blockCtx, logger);
 
   // 5. Return consistent block result with contextual operator guidance
-  // PRI-530: when principle_receipt_block_copy is enabled and this block came
-  // from RuleHost, enrich the copy with principle attribution (SPEC §5.1).
+  // PRI-530: whenever this block came from RuleHost, enrich the copy with
+  // principle attribution unconditionally (SPEC §5.1).
   // PRI-1184 / F4: the SAME builder serves the shared host-runtime path, so
   // both enforcement paths produce the receipt copy from one authority.
   return {
@@ -222,8 +221,9 @@ function isRuleHostBlockSource(source: string | undefined): boolean {
  *
  * Single authority for both enforcement paths (legacy hook path via
  * recordGateBlockAndReturn, shared production path via accountSharedDeny).
- * Receipt copy requires BOTH the flag and a RuleHost source, so a generic gate
- * block never claims principle attribution.
+ * Receipt copy applies unconditionally to RuleHost sources (generic gate
+ * blocks never claim principle attribution; unresolved metadata degrades to
+ * the generic template with an observable rc-9 warning).
  */
 export function buildGateBlockReason(
   wctx: WorkspaceContext,
@@ -231,8 +231,7 @@ export function buildGateBlockReason(
   logger: { warn?: (_message: string) => void },
 ): string {
   const displayPath = blockCtx.filePath ?? '<unresolved>';
-  const receiptFlag = loadFeatureFlagFromConfig(wctx.workspaceDir, 'principle_receipt_block_copy', logger);
-  if (receiptFlag.enabled && isRuleHostBlockSource(blockCtx.blockSource)) {
+  if (isRuleHostBlockSource(blockCtx.blockSource)) {
     const metadata = loadPrincipleReceiptMetadata(wctx.workspaceDir, blockCtx.ruleId, blockCtx.principleId);
     if (metadata) {
       return buildReceiptBlockMessage({

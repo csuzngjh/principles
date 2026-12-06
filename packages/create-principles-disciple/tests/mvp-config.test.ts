@@ -1696,7 +1696,7 @@ describe('generateConfigYamlContent produces valid .pd/config.yaml', () => {
   it('PRI-645: receipt flags follow registry defaults (no snapshot entries)', () => {
     const parsed = yaml.load(generateConfigYamlContent()) as Record<string, unknown>;
     const features = parsed.features as Record<string, unknown>;
-    for (const key of ['principle_receipt_block_copy', 'principle_receipt_ledger', 'principle_receipt_self_report']) {
+    for (const key of ['principle_receipt_ledger', 'principle_receipt_self_report']) {
       expect(Object.hasOwn(features, key)).toBe(false);
     }
   });

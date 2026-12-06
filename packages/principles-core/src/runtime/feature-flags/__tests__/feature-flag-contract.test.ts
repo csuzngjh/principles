@@ -12,8 +12,6 @@ import {
 // rollback path remains an explicit config override in .pd/config.yaml.
 const PRI_571_DEFAULT_ON_FLAGS: readonly string[] = [
   'principle_receipt_ledger',
-  'principle_receipt_block_copy',
-  'diagnostician_llm_degradation',
   'principle_governance_projection_v2',
 ];
 

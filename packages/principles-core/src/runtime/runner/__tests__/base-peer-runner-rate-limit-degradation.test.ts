@@ -1,10 +1,10 @@
 /**
  * ADR-0019: Diagnostician LLM rate-limit graceful degradation tests.
  *
- * Verifies the three acceptance criteria from ADR-0019 §4 (MVP Three Questions):
+ * Verifies the acceptance criteria from ADR-0019 §4 (MVP Three Questions):
  *   1. Rate-limit regex classifies error signatures correctly (rate_limit, not execution_failed)
- *   2. Flag off / no effectiveConfig → rate_limit flows to max_attempts_exceeded (legacy behavior)
- *   3. Flag on → rate_limit degrades with markTaskFailed('rate_limit') + diag_llm_rate_limit_degraded
+ *   2. No effectiveConfig → rate_limit flows to max_attempts_exceeded
+ *   3. effectiveConfig present → rate_limit degrades unconditionally with markTaskFailed('rate_limit') + diag_llm_rate_limit_degraded
  *      telemetry carrying nextAction (rc-9: no silent fallback)
  *
  * Also verifies:
@@ -71,25 +71,17 @@ function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
 }
 
 /**
- * Build an EffectivePdConfig with diagnostician_llm_degradation flag on or off.
- * Mirrors the makeEffectiveConfig pattern from diag-rootcause-intent-tension.test.ts.
+ * Build a plain registry-default EffectivePdConfig.
  */
-function makeEffectiveConfig(opts: { degradationEnabled?: boolean }): EffectivePdConfig {
+function makeEffectiveConfig(): EffectivePdConfig {
   const base = getDefaultPdConfig();
   return {
     config: {
       ...base,
-      features: {
-        ...base.features,
-        diagnostician_llm_degradation: {
-          category: 'quiet',
-          enabled: opts.degradationEnabled === true,
-        },
-      },
     },
     source: 'user_config',
     warnings: [],
-    featuresChangedFromDefault: opts.degradationEnabled ? ['diagnostician_llm_degradation'] : [],
+    featuresChangedFromDefault: [],
     resolvedProfile: resolveProfile({}),
     resolvedContextInjection: {
       thinkingOs: false,
@@ -231,7 +223,7 @@ describe('ADR-0019: rate-limit regex classification', () => {
   });
 });
 
-describe('ADR-0019: rate-limit graceful degradation — flag off / no effectiveConfig (legacy)', () => {
+describe('ADR-0019: rate-limit graceful degradation — no effectiveConfig', () => {
   let mockDeps: PeerRunnerDeps;
   let task: TaskRecord;
 
@@ -241,7 +233,7 @@ describe('ADR-0019: rate-limit graceful degradation — flag off / no effectiveC
   });
 
   it('rate_limit error → max_attempts_exceeded when effectiveConfig is undefined', async () => {
-    // No effectiveConfig passed → isDegradationEnabled() returns false → legacy path
+    // No effectiveConfig passed → isDegradationEnabled() returns false → normal path
     const runner = new DegradationTestRunner(mockDeps);
     runner.bindTestExecution(task);
 
@@ -273,55 +265,9 @@ describe('ADR-0019: rate-limit graceful degradation — flag off / no effectiveC
     const calls = telemetryCalls(mockDeps.eventEmitter.emitTelemetry as ReturnType<typeof vi.fn>);
     expect(calls.find((c) => c.eventType === 'test_diag_llm_rate_limit_degraded')).toBeUndefined();
   });
-
-  it('rate_limit error → max_attempts_exceeded when flag is explicitly off', async () => {
-    const effectiveConfig = makeEffectiveConfig({ degradationEnabled: false });
-    const runner = new DegradationTestRunner(mockDeps, effectiveConfig);
-    runner.bindTestExecution(task);
-
-    const ctx: FailureContext = {
-      taskId: TASK_ID,
-      task,
-      errorCategory: 'rate_limit',
-      failureReason: 'LLM rate limit hit: 429',
-    };
-
-    const result = await runner.callRetryOrFail(ctx);
-
-    expect(result.status).toBe('failed');
-    expect(result.errorCategory).toBe('rate_limit');
-    expect(result.terminalReason).toBe('max_attempts_exceeded');
-    expect(mockDeps.stateManager.markTaskFailed).toHaveBeenCalledWith(
-      TASK_ID,
-      'rate_limit',
-      expect.stringContaining('Max attempts exceeded'),
-      expect.objectContaining({ taskId: TASK_ID, owner: 'test', leaseGeneration: 1 }),
-      'run-001',
-    );
-
-    // P1-3: the terminal mechanism is persisted as SUPPLEMENTARY data, not as
-    // the replaced last_error.
-    const updateTaskCalls = (mockDeps.stateManager.updateTask as ReturnType<typeof vi.fn>).mock.calls;
-    const diagnosticWrite = updateTaskCalls
-      .map((call) => call[1] as { diagnosticJson?: string })
-      .find((payload) => typeof payload.diagnosticJson === 'string');
-    expect(diagnosticWrite).toBeDefined();
-    const persisted = JSON.parse(diagnosticWrite?.diagnosticJson ?? '{}') as {
-      terminal_failure?: { reason?: string; errorCategory?: string; attemptCount?: number; maxAttempts?: number };
-    };
-    expect(persisted.terminal_failure).toMatchObject({
-      reason: 'max_attempts_exceeded',
-      errorCategory: 'rate_limit',
-      attemptCount: 3,
-      maxAttempts: 3,
-    });
-
-    const calls = telemetryCalls(mockDeps.eventEmitter.emitTelemetry as ReturnType<typeof vi.fn>);
-    expect(calls.find((c) => c.eventType === 'test_diag_llm_rate_limit_degraded')).toBeUndefined();
-  });
 });
 
-describe('ADR-0019: rate-limit graceful degradation — flag on (degradation)', () => {
+describe('ADR-0019: rate-limit graceful degradation — effectiveConfig present (unconditional)', () => {
   let mockDeps: PeerRunnerDeps;
   let task: TaskRecord;
   let runner: DegradationTestRunner;
@@ -329,7 +275,7 @@ describe('ADR-0019: rate-limit graceful degradation — flag on (degradation)', 
   beforeEach(() => {
     mockDeps = createMockDeps();
     task = makeTask();
-    const effectiveConfig = makeEffectiveConfig({ degradationEnabled: true });
+    const effectiveConfig = makeEffectiveConfig();
     runner = new DegradationTestRunner(mockDeps, effectiveConfig);
     runner.bindTestExecution(task);
   });
