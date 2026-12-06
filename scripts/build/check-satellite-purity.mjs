@@ -62,7 +62,11 @@ export const SIZE_BUDGETS = {
     // keys, and this satellite bundles that builder. Production measured 91,116 (the
     // builder change alone is +6,407 over 84,709); development measured 810,394, still
     // under its 814,898 max.
-    production: { baseline: 91116, max: 100228 },
+    // Rebaselined 2026-12-06 (rule-policy phase 3 checkpoint): this satellite also
+    // bundles `src/core/trajectory.ts` (session-activity readers, +~37 KB source) and the
+    // phase-2 cognitive-act registry (`cognitive-acts.js`, ~20 KB). Production measured
+    // 112,467 (+21,351 / +23.4% over 91,116). The +10% max follows the precedent above.
+    production: { baseline: 112467, max: 123714 },
     // Rebaselined 2026-11-02: Windows PowerShell read-only query cmdlets
     // (Get-Content / Get-ChildItem / Select-String / …) are classified by the
     // shared bash-risk classifier this satellite bundles. Production measured
