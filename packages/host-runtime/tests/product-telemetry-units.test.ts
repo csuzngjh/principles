@@ -2,7 +2,7 @@
  * Anonymous Product Telemetry v1 — store / eligibility / readers / exporter
  * / workspace-scope unit tests (PRI-597/598/599; review remediation:
  * workspace measurement unit, tri-state facts; PRI-1138 single-format
- * consent-store convergence with real-file migration round-trips).
+ * single-format v2 consent-store contract).
  */
 
 import fs from 'node:fs';
