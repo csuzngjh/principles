@@ -87,9 +87,8 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
     }
   });
 
-  it('vm helper wiring (both runtimes) does not expose plan helpers', () => {
+  it('vm helper wiring (host-runtime and core replay paths) does not expose plan helpers', () => {
     for (const rel of [
-      'packages/openclaw-plugin/src/core/rule-implementation-runtime.ts',
       'packages/host-runtime/src/rule-implementation-runtime.ts',
       'packages/principles-core/src/runtime/internalization/refiner-sandbox-wrapper.ts',
       'packages/principles-core/src/runtime/golden-trace-replay-validator.ts',

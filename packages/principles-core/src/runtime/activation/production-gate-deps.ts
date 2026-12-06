@@ -137,8 +137,8 @@ function isCompiledModuleExports(value: unknown): value is CompiledModuleExports
  *   contract; hard cancellation for the LIVE path stays a plugin/child-process
  *   responsibility.
  * - LOCKSTEP: the helper contract here (five getters over the JSON input)
- *   mirrors the live plugin executor's EVALUATION_PROCESS_SOURCE in
- *   openclaw-plugin/src/core/rule-implementation-runtime.ts. The two copies
+ *   mirrors the live RuleCode executor's EVALUATION_PROCESS_SOURCE in
+ *   packages/host-runtime/src/rule-implementation-runtime.ts. The two copies
  *   are intentionally kept (live path owns process isolation; this file owns
  *   in-process replay) but MUST stay semantically identical — change both or
  *   neither.

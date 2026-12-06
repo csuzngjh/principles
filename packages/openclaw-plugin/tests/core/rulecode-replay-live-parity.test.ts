@@ -12,7 +12,15 @@ import { describe, expect, it } from 'vitest';
 import { compileHardenedRuleEvaluator } from '@principles/core/runtime';
 import { createSyntheticRuleHostInput } from '@principles/core/runtime';
 import type { RuleHostHelpers, RuleHostInput, RuleHostResult } from '@principles/core/runtime';
-import { loadRuleImplementationModule } from '../../src/core/rule-implementation-runtime.js';
+import { createNodeRuleImplementationRuntime } from '@principles/host-runtime';
+
+function evalLive(source: string, filename: string, input: unknown): unknown {
+  const batch = createNodeRuleImplementationRuntime().evaluateBatch([{ source, filename }], input, 2_500);
+  expect(batch.ok, batch.detail ?? batch.reason).toBe(true);
+  expect(batch.results).toHaveLength(1);
+  expect(batch.results![0].ok, batch.results![0].error).toBe(true);
+  return batch.results![0].result;
+}
 
 // PRI-809 review: the parity rule reads every dimension the replay/live
 // contract lists — canonicalKind echo, normalizedPath, evolution — so the
@@ -49,7 +57,7 @@ describe('PRI-809 replay/live semantic parity', () => {
     const input = parityInput('/src/index.ts');
 
     const replay = compileHardenedRuleEvaluator(RULE, 'parity-replay')(input, {} as RuleHostHelpers) as RuleHostResult;
-    const live = loadRuleImplementationModule(RULE, 'parity-live.js').callEvaluate?.(input, {}) as unknown;
+    const live = evalLive(RULE, 'parity-live.js', input);
 
     expect(replay.decision).toBe('allow');
     expect((live as RuleHostResult).decision).toBe('allow');
@@ -65,7 +73,7 @@ describe('PRI-809 replay/live semantic parity', () => {
     const input = parityInput('/etc/passwd');
 
     const replay = compileHardenedRuleEvaluator(RULE, 'parity-replay')(input, {} as RuleHostHelpers) as RuleHostResult;
-    const live = loadRuleImplementationModule(RULE, 'parity-live.js').callEvaluate?.(input, {}) as unknown;
+    const live = evalLive(RULE, 'parity-live.js', input);
 
     expect(replay.decision).toBe('block');
     expect((live as RuleHostResult).decision).toBe('block');
@@ -92,7 +100,7 @@ export function evaluate(input, helpers) {
   return { decision: 'allow', matched: false, reason: 'escape_blocked' };
 }
 `;
-    const live = loadRuleImplementationModule(escapeProbe, 'escape-probe.js').callEvaluate?.({}, {}) as { reason?: string };
+    const live = evalLive(escapeProbe, 'escape-probe.js', {}) as { reason?: string };
     expect(String(live.reason)).toBe('escape_blocked');
   });
 });
