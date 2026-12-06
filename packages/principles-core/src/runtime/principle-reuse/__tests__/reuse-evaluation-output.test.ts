@@ -33,8 +33,7 @@ const VALID_REUSE = {
 
 describe('reuse-evaluation-output schema (reuse-evaluation-output)', () => {
   it('exposes the stable schema ref for OUTPUT_SCHEMA_REGISTRY', () => {
-    // PRI-1139: canonical version-neutral ref; the pre-cutover '-v1' spelling
-    // still resolves through OUTPUT_SCHEMA_REF_ALIASES (see output-schema-ref-alias tests).
+    // Clean-Slate Wave 2C: version-neutral canonical ref is the only schema ref.
     expect(REUSE_EVALUATION_OUTPUT_SCHEMA_REF).toBe('reuse-evaluation-output');
   });
 

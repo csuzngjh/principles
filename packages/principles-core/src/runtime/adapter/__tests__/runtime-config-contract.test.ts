@@ -57,7 +57,7 @@ const VALID_DIAGNOSIS = {
   confidence: 0.9,
 };
 
-// Matches DreamerOutputV1Schema for outputSchemaRef: 'dreamer-output-v1' tests
+// Matches DreamerOutputV1Schema for outputSchemaRef: 'dreamer-output' tests
 const VALID_DREAMER_OUTPUT = {
   valid: true,
   taskId: 'task-contract-dreamer',
@@ -191,7 +191,7 @@ describe('Runtime Config Contract (PRI-103)', () => {
       const adapter = makeAdapter({ provider: 'anthropic', model: 'claude-sonnet-4' });
       await adapter.startRun(makeStartRunInput({
         timeoutMs: 90_000,
-        outputSchemaRef: 'dreamer-output-v1',
+        outputSchemaRef: 'dreamer-output',
       }));
 
       const payload = requireTelemetryPayload('runtime_invocation_started');
@@ -202,7 +202,7 @@ describe('Runtime Config Contract (PRI-103)', () => {
       expect(payload.model).toBe('claude-sonnet-4');
       expect(payload.timeoutMs).toBe(90_000);
       expect(payload.timeoutSource).toBe('runner_input');
-      expect(payload.outputSchemaRef).toBe('dreamer-output-v1');
+      expect(payload.outputSchemaRef).toBe('dreamer-output');
     });
 
     it('defaults outputSchemaRef to "unknown" when not provided', async () => {

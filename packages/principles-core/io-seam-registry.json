@@ -122,7 +122,6 @@
       "/api/v1/"
     ],
     "exemptFiles": [
-      "packages/principles-core/src/runtime/adapter/output-schema-registry.ts",
       "packages/pd-console/src/server/index.ts",
       "packages/principles-core/src/runtime/pain-signal-observability.ts",
       "scripts/check-naming-policy.mjs",

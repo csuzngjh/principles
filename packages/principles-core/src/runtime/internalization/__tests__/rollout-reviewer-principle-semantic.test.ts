@@ -165,13 +165,13 @@ describe('resolveRolloutReviewMode — 结构判定 (PRI-720/AC12)', () => {
 
 describe('真实 LLM 输出路径 — 注册表 schema 与 mode validator 契约一致 (P1-1)', () => {
   // 这是 Owner 评审 P1-1 的回归测试: runner 传给 runtime adapter 的
-  // outputSchemaRef='rollout-reviewer-output-v1' 会先于 mode validator 被
+  // outputSchemaRef='rollout-reviewer-output' 会先于 mode validator 被
   // PiAi/OpenClaw 适配器做结构化校验 (tool-call / JSON mode / repair)。该
   // 注册表 schema 必须接受两种 mode 的合法输出, 否则语义模式的真实 LLM 路径
   // 全部 output_invalid (fake adapter 的 runner 级测试无法暴露这一层)。
-  const schema = resolveOutputSchema('rollout-reviewer-output-v1');
+  const schema = resolveOutputSchema('rollout-reviewer-output');
 
-  it('注册表解析 rollout-reviewer-output-v1', () => {
+  it('注册表解析 rollout-reviewer-output', () => {
     expect(schema).toBeDefined();
   });
 

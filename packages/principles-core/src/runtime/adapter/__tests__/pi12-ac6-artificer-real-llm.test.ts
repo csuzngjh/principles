@@ -92,7 +92,7 @@ describe.skipIf(!config)('SPEC-PD-PI12-COMPAT-001 AC-6 B2 — Artificer L2 on re
       taskRef: { taskId: TASK_ID },
       inputPayload: TASK_INSTRUCTION,
       contextItems: [],
-      outputSchemaRef: 'artificer-rule-output-v2',
+      outputSchemaRef: 'artificer-rule-output',
       timeoutMs: cfg.timeoutMs,
     };
 

@@ -393,7 +393,7 @@ const REAL_D01_MALFORMED_OUTPUT = {
 function makeDiagInput(): StartRunInput {
   return makeInput({
     agentSpec: { agentId: 'diagnostician', schemaVersion: 'v1' },
-    outputSchemaRef: 'diag-rootcause-output-v1',
+    outputSchemaRef: 'diag-rootcause-output',
   });
 }
 
