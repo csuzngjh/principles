@@ -16,10 +16,9 @@
  *   READY / IN_LOCK / READ <json> / RESULT <json>
  *
  * Modes:
- *   migrate                     run migrateLegacyControlState; RESULT {ok}
  *   service-op <enable|disable|reset>
  *                               run the service mutation; RESULT {ok, consent?}
- *   hold <migrate|merge> [scope]
+ *   hold merge [scope]
  *                               withControlStateLock transaction that parks
  *                               INSIDE the lock after readLatest: IN_LOCK →
  *                               (PROCEED) → READ {...} → (FINISH) → apply op
@@ -39,7 +38,7 @@ import readline from 'node:readline';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distModule = (relative) => pathToFileURL(path.join(here, relative)).href;
-const { migrateLegacyControlState, withControlStateLock } = await import(distModule('../../dist/product-telemetry/consent-store.js'));
+const { withControlStateLock } = await import(distModule('../../dist/product-telemetry/consent-store.js'));
 const { createProductTelemetryService } = await import(distModule('../../dist/product-telemetry/service.js'));
 
 const out = (line) => process.stdout.write(`${line}\n`);
@@ -70,11 +69,6 @@ async function main() {
   const args = [config.arg1, config.arg2].filter((value) => value !== undefined);
   out('READY');
   await waitLine('RUN');
-  if (mode === 'migrate') {
-    const result = await migrateLegacyControlState(homeDir);
-    out(`RESULT ${JSON.stringify(result)}`);
-    return;
-  }
   if (mode === 'service-op') {
     const service = createProductTelemetryService({ homeDir });
     const [op] = args;
@@ -91,17 +85,12 @@ async function main() {
       out(
         `READ ${JSON.stringify(
           read.ok
-            ? { ok: true, diskSchemaVersion: read.diskSchemaVersion, consent: read.state.consent, hasSecret: read.state.telemetrySecret !== undefined }
+            ? { ok: true, consent: read.state.consent, hasSecret: read.state.telemetrySecret !== undefined }
             : read,
         )}`,
       );
       await waitLine('FINISH');
       if (!read.ok) return { ok: false, step: 'read', reason: read.reason };
-      if (op === 'migrate') {
-        if (read.diskSchemaVersion !== '1') return { ok: true, applied: false };
-        const written = tx.write(read.state);
-        return written.ok ? { ok: true, applied: true } : { ok: false, step: 'write', reason: written.reason };
-      }
       if (op === 'merge') {
         if (read.state.consent !== 'granted') return { ok: true, applied: false, identityChanged: true };
         const next = {

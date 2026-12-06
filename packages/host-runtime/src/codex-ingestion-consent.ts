@@ -8,10 +8,9 @@
  * Codex-named API stable for existing consumers (pd-cli setup / health) for
  * ONE version cycle; new code reads the seam API directly.
  *
- * Behavior notes vs the pre-PRI-1171 store:
- *   - the active authority file is now under `.state/` — the legacy
- *     `.pd/codex-ingestion-consent.json` (v2) is migrated on first read and
- *     renamed `.superseded` (kept for audit, never read again);
+ * Behavior notes:
+ *   - the sole authority file is `<workspace>/.state/conversation-ingestion-consent.json`
+ *     (v3; legacy `.pd/codex-ingestion-consent.json` v2 migration was retired in Clean-Slate Wave 2A);
  *   - `decidedVia` additionally accepts `owner_directive` (with evidenceRef);
  *   - records gain an optional `evidenceRef`;
  *   - the disclosure version is still stamped from the frozen Codex
@@ -34,7 +33,7 @@ import {
 } from './conversation-ingestion/consent.js';
 
 export const CODEX_INGESTION_CONSENT_FILENAME = 'codex-ingestion-consent.json';
-/** Now the v3 ledger schema version (the v2 file format is legacy/migrating-only). */
+/** Canonical v3 ledger schema version. */
 export const CODEX_INGESTION_CONSENT_SCHEMA_VERSION = CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION;
 
 export type CodexIngestionConsentDecision = ConversationIngestionConsentDecision;
@@ -49,7 +48,7 @@ export function getCodexIngestionConsentPath(workspaceDir: string): string {
   return getConversationIngestionConsentPath(workspaceDir);
 }
 
-/** Read the Codex slot of the v3 ledger (migrating a legacy v2 file when present). */
+/** Read the Codex slot of the v3 ledger. */
 export function readCodexIngestionConsent(workspaceDir: string): CodexIngestionConsentRead {
   return readConversationIngestionConsent(workspaceDir, 'codex');
 }

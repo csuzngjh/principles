@@ -14,27 +14,13 @@
  *   (HMAC(secret, canonical workspace path); never uploaded). One
  *   workspace succeeding must never suppress another workspace's export.
  *
- * Single-format contract (PRI-1138, 6th dual-track convergence):
- * - The ONLY writable/persisted format is the current schema version.
- *   writeProductTelemetryControlState refuses every state whose
- *   schemaVersion is not current, so no code path can persist or
- *   regenerate a legacy v1 file.
- * - Legacy v1 files remain readable through migrateLegacyConsentFile — a
- *   one-way, read-only migrator (legacy reader / one-way migrator, never a
- *   writer). A read parses a v1 file in memory (identity preserved) but
- *   NEVER writes; persistence of the migration happens exclusively inside
- *   withControlStateLock transactions (PRI-1151): the legacy v1→v2
- *   migration write-back, enable/disable/reset, and workspace export
- *   bookkeeping merges all serialize on the same cross-process
- *   `<state>.state-lock`, so no writer can build its write from a stale
- *   read or overwrite a completed authorization change.
- * - Migration from schema v1: consent, consentVersion, and telemetrySecret
- *   are preserved verbatim; legacy machine-global export bookkeeping
- *   (lastSucceededAt, retry state, attempt counters) is DISCARDED — it
- *   cannot be attributed to a workspace, and it is operational state, not a
- *   governance fact. Dropping it can cause at most one extra same-day
- *   snapshot per eligible workspace on the machine (each workspace re-exports
- *   once before its own fresh bookkeeping exists).
+ * Single-format contract (PRI-1138 / Clean-Slate Wave 2A):
+ * - The ONLY accepted and writable format is schema v2 (`'2'`). Any other
+ *   `schemaVersion` (including historical `'1'`) fails loud on read and is
+ *   refused on write.
+ * - All read-modify-write callers serialize through `withControlStateLock`
+ *   (PRI-1151) on `<state>.state-lock`, so no writer can build its write from
+ *   a stale read or overwrite a completed authorization change.
  */
 
 import fs from 'node:fs';
@@ -48,15 +34,8 @@ import {
 import { acquireExclusiveLock, ownsExclusiveLock, releaseExclusiveLock } from './control-state-lock.js';
 
 export const PRODUCT_TELEMETRY_STATE_FILENAME = 'product-telemetry.json';
-/** The ONE writable schema version (single-format contract, PRI-1138). */
+/** The ONE accepted and writable schema version (single-format contract). */
 export const PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION = '2';
-/**
- * Legacy schema v1 — LEGACY-READER SEMANTICS ONLY (PRI-1138): this constant
- * exists solely so the one-way migrator can recognize historical files. It
- * is never a writable target; writeProductTelemetryControlState refuses
- * every state whose schemaVersion is not PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION.
- */
-export const PRODUCT_TELEMETRY_LEGACY_CONTROL_SCHEMA_VERSION = '1';
 
 /** Hard bound on tracked workspaces so the file cannot grow unboundedly. */
 export const MAX_WORKSPACE_EXPORT_ENTRIES = 200;
@@ -163,56 +142,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 /** The single field whitelist of the current persisted format. */
 const CURRENT_ALLOWED_KEYS = ['consent', 'consentVersion', 'telemetrySecret', 'workspaceExports', 'schemaVersion'];
 
-/**
- * Field whitelist of the LEGACY v1 reader only: identity fields plus the
- * retired machine-global export bookkeeping names. Used exclusively inside
- * the legacy branch of parseConsentState to recognize historical files —
- * never for the current format, and never a write shape (those top-level
- * bookkeeping fields are discarded by migrateLegacyConsentFile; no
- * production logic reads them).
- */
-const LEGACY_V1_ALLOWED_KEYS = [
-  'consent',
-  'consentVersion',
-  'telemetrySecret',
-  'lastAttemptedAt',
-  'lastSucceededAt',
-  'lastFailureCode',
-  'nextRetryAt',
-  'dailyAttemptCount',
-  'attemptBucketDate',
-  'schemaVersion',
-];
-
 /** Single parse result for one persisted control-state document. */
 type ParsedControlState =
-  | { ok: true; state: ProductTelemetryControlState; migratedFromLegacy: boolean }
+  | { ok: true; state: ProductTelemetryControlState }
   | { ok: false; errors: string[] };
-
-/**
- * One-way migrator for legacy schema-v1 control files — legacy reader /
- * one-way migrator, never a writer (PRI-1138). Accepts only objects already
- * validated against LEGACY_V1_ALLOWED_KEYS by parseConsentState. The
- * historical authorization identity is carried over VERBATIM — consent,
- * consentVersion, and telemetrySecret are never reset, regenerated, or
- * fabricated — while the retired machine-global export bookkeeping is
- * dropped (it cannot be attributed to a workspace; operational state, not a
- * governance fact). This function never touches the filesystem and never
- * logs the secret; persisting its result happens exclusively through
- * writeProductTelemetryControlState (the normal atomic write).
- */
-function migrateLegacyConsentFile(parsed: Record<string, unknown>): ProductTelemetryControlState {
-  // Post-validation reconstruction from guard-narrowed fields — no `as` on
-  // the untrusted parsed object (rc-2). The ternary fallbacks are
-  // unreachable after parseConsentState's validation and mirror the
-  // defensive reconstruction style of the current-format path.
-  return {
-    consent: isConsent(parsed.consent) ? parsed.consent : 'unset',
-    consentVersion: typeof parsed.consentVersion === 'string' ? parsed.consentVersion : PRODUCT_TELEMETRY_CONSENT_VERSION,
-    ...(isValidTelemetrySecretHex(parsed.telemetrySecret) ? { telemetrySecret: parsed.telemetrySecret } : {}),
-    schemaVersion: PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION,
-  };
-}
 
 /**
  * Reconstruct the current-format state from guard-narrowed fields — no `as`
@@ -256,10 +189,8 @@ function reconstructCurrentState(obj: Record<string, unknown>): ProductTelemetry
 
 /**
  * parseConsentState — the ONE parse entry for the persisted control state
- * (PRI-1138). Current-format files validate against the single current
- * whitelist; legacy v1 files go through the one-way migrator path and are
- * flagged migratedFromLegacy so the caller persists the migration exactly
- * once. Every other shape — missing, malformed, or future schemaVersion —
+ * (PRI-1138). Validates strictly against the current v2 schema whitelist.
+ * Every other shape — missing, malformed, or any non-current schemaVersion —
  * fails loud: versions are never guessed and invalid data is never silently
  * treated as an empty/default consent state.
  */
@@ -268,36 +199,21 @@ function parseConsentState(parsed: unknown): ParsedControlState {
     return { ok: false, errors: ['state must be a JSON object'] };
   }
   const obj = parsed;
-  const { schemaVersion } = obj;
-  const isLegacyV1 = schemaVersion === PRODUCT_TELEMETRY_LEGACY_CONTROL_SCHEMA_VERSION;
-  const isCurrent = schemaVersion === PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION;
-  if (!isLegacyV1 && !isCurrent) {
+  if (obj.schemaVersion !== PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION) {
     return {
       ok: false,
-      errors: [
-        `schemaVersion must be '${PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION}' or legacy '${PRODUCT_TELEMETRY_LEGACY_CONTROL_SCHEMA_VERSION}'`,
-      ],
+      errors: [`schemaVersion must be '${PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION}'`],
     };
   }
-  const allowedKeys = isLegacyV1 ? LEGACY_V1_ALLOWED_KEYS : CURRENT_ALLOWED_KEYS;
   const errors: string[] = [];
   for (const key of Object.keys(obj)) {
-    if (!allowedKeys.includes(key)) {
+    if (!CURRENT_ALLOWED_KEYS.includes(key)) {
       errors.push(`unknown field '${key}'`);
     }
   }
   if (!isConsent(obj.consent)) errors.push('consent must be unset|granted|denied');
   if (typeof obj.consentVersion !== 'string' || obj.consentVersion.length === 0 || obj.consentVersion.length > 8) errors.push('consentVersion must be a short non-empty string');
   if (!isValidTelemetrySecretHex(obj.telemetrySecret) && obj.telemetrySecret !== undefined) errors.push('telemetrySecret must be 64 hex chars when present');
-  if (isLegacyV1) {
-    // Legacy machine-global export fields are migrated by DISCARDING them —
-    // validating values that are about to be dropped would only turn a
-    // smooth migration into a hard failure (the identity fields carry the
-    // user's decision). Only the field-NAME allowlist above still applies to
-    // legacy files.
-    if (errors.length > 0) return { ok: false, errors };
-    return { ok: true, state: migrateLegacyConsentFile(obj), migratedFromLegacy: true };
-  }
   if (obj.workspaceExports !== undefined) {
     if (typeof obj.workspaceExports !== 'object' || obj.workspaceExports === null || Array.isArray(obj.workspaceExports)) {
       errors.push('workspaceExports must be an object');
@@ -322,7 +238,7 @@ function parseConsentState(parsed: unknown): ParsedControlState {
     }
   }
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, state: reconstructCurrentState(obj), migratedFromLegacy: false };
+  return { ok: true, state: reconstructCurrentState(obj) };
 }
 
 /**
@@ -371,20 +287,18 @@ export function writeProductTelemetryControlState(homeDir: string, state: Produc
 }
 
 /**
- * Lock-held read result: the parsed CURRENT disk state plus the schema
- * version the bytes on disk actually carried (so a transaction can tell a
- * migrated-in-memory v1 apart from a genuine v2 and persist the migration).
+ * Lock-held read result: the parsed CURRENT disk state.
  */
 export type LatestControlStateRead =
-  | { ok: true; state: ProductTelemetryControlState; existed: boolean; diskSchemaVersion: '1' | '2' }
+  | { ok: true; state: ProductTelemetryControlState; existed: boolean }
   | { ok: false; reason: string; nextAction: string };
 
 /**
  * Read the raw bytes from disk and parse them — pure, no write, no lock.
  * A missing file is the normal never-configured case (defaults,
- * existed=false, diskSchemaVersion '2'). A malformed file is a loud failure
- * — silently treating it as "unset" could re-prompt or re-export against the
- * user's recorded decision (rc-3/rc-9).
+ * existed=false). A malformed file is a loud failure — silently treating
+ * it as "unset" could re-prompt or re-export against the user's recorded
+ * decision (rc-3/rc-9).
  */
 function loadControlStateFromDisk(filePath: string): LatestControlStateRead {
   let raw: string;
@@ -399,7 +313,7 @@ function loadControlStateFromDisk(filePath: string): LatestControlStateRead {
         : undefined;
     const code = typeof codeValue === 'string' ? codeValue : undefined;
     if (code === 'ENOENT') {
-      return { ok: true, state: defaultProductTelemetryControlState(), existed: false, diskSchemaVersion: PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION };
+      return { ok: true, state: defaultProductTelemetryControlState(), existed: false };
     }
     return {
       ok: false,
@@ -429,19 +343,11 @@ function loadControlStateFromDisk(filePath: string): LatestControlStateRead {
     ok: true,
     state: result.state,
     existed: true,
-    diskSchemaVersion: result.migratedFromLegacy
-      ? PRODUCT_TELEMETRY_LEGACY_CONTROL_SCHEMA_VERSION
-      : PRODUCT_TELEMETRY_CONTROL_SCHEMA_VERSION,
   };
 }
 
 /**
  * Read and validate the control state — PURE READ, never writes (PRI-1151).
- * A legacy v1 file is parsed in memory (identity preserved, bookkeeping
- * dropped) so callers observe the migrated semantics, but persisting the
- * migration happens exclusively inside withControlStateLock transactions;
- * a read-only caller (status/preview) can therefore never race a concurrent
- * authorization change.
  */
 export function readProductTelemetryControlState(homeDir: string): ControlStateRead {
   const loaded = loadControlStateFromDisk(getProductTelemetryStatePath(homeDir));
@@ -531,27 +437,6 @@ export async function withControlStateLock<T>(
   } finally {
     releaseExclusiveLock(lock);
   }
-}
-
-/**
- * One-way legacy v1→v2 migration as a locked transaction (PRI-1151): read
- * the CURRENT disk state under the lock; if it is still v1, persist the
- * migrated state (identity preserved) through the normal atomic write; if it
- * is already the current format, do nothing (idempotent — no rewrite). A
- * concurrent disable/reset/enable serializes on the same lock, so this can
- * never overwrite a completed authorization change.
- */
-export async function migrateLegacyControlState(homeDir: string): Promise<ControlStateWrite> {
-  const outcome = await withControlStateLock(homeDir, (tx) => {
-    const latest = tx.readLatest();
-    if (!latest.ok) return latest;
-    if (latest.diskSchemaVersion !== PRODUCT_TELEMETRY_LEGACY_CONTROL_SCHEMA_VERSION) {
-      return { ok: true as const };
-    }
-    return tx.write(latest.state);
-  });
-  if (!outcome.ok) return outcome;
-  return outcome.value;
 }
 
 /**
