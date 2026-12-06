@@ -54,6 +54,14 @@ export const PLUGIN_SURFACE_REGISTRY: readonly PluginSurfaceEntry[] = [
     description: 'LLM output analysis for pain signal extraction',
   },
   {
+    id: 'hook:tool_result_persist',
+    kind: 'hook',
+    category: 'core',
+    enabledByDefault: true,
+    since: '2026-12-06',
+    description: 'RulePolicyV2 reminder delivery: appends the gate\'s live reminder to the toolResult of the call it allowed (SPEC-PD-RULE-POLICY-001 Requirement 12.5)',
+  },
+  {
     id: 'hook:agent_end',
     kind: 'hook',
     category: 'core',

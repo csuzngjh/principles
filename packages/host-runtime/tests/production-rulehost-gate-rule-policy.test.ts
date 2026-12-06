@@ -105,6 +105,33 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(counter).toEqual({ n: 1 });
   });
 
+  it('judges a reminder as observe on a host without an advisory channel: nothing is delivered, counted or escalated, and the degradation says why', async () => {
+    const lab = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-lab-')));
+    vi.stubEnv('PD_EXPERIMENT_ROOT', lab);
+    try {
+      await arm({ ruleId: 'rule-no-channel', action: LIVE, enforcement: { start: 'remind', escalateAfterReminders: 1, waiverQuota: 1 } });
+      const gate = createProductionRuleHostGate({
+        hostKind: 'workbuddy',
+        projectDir: workspace.project,
+        implementationRuntime: codeRuntime(),
+        rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' }, advisoryChannelAvailable: false },
+      });
+      for (let call = 0; call < 3; call += 1) {
+        const result = await run(gate);
+        expect(result.decision, `call ${call} must never escalate to a block`).toBe('allow');
+        expect(advisoryOf(result)).toBeUndefined();
+        expect(result.warnings?.join('\n')).toContain('advisory_channel_unavailable');
+        expect(result.warnings?.join('\n')).toContain('nextAction=');
+        expect(JSON.stringify(result.metadata?.policyObservations)).toContain('policy_degraded');
+      }
+      expect(decisions().map((row) => [row.conclusion, row.advisoryDelivered])).toEqual([['observe', false], ['observe', false], ['observe', false]]);
+      expect(readDegradedEnforcement(workspace.gov).state).toBe('degraded');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
   it('reads the enforcement from the activation decision, not from the artifact', async () => {
     // The artifact suggests `block`; the Owner decided `observe`.
     await arm({ ruleId: 'rule-observe', action: LIVE, enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 } });

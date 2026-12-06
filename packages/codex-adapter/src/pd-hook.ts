@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, liveAdvisoryOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -849,6 +849,15 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         currentToolUseId: event.context.toolCallId ?? '',
         toolSemantics,
       }),
+      // RulePolicyV2: the earlier tool calls of this session feed the `session.*` facts. Without a
+      // reader every one of them is unknown and the rules that read them can never fire.
+      rulePolicy: {
+        createSessionActivityReader: (request) => createWorkspaceSessionActivityRowReader(request.workspaceDir, {
+          projectDir: requestedCwd,
+          hostKind: 'codex',
+          excludeToolUseId: event.context.toolCallId ?? '',
+        }),
+      },
       events,
     }).dispatch(event);
     // PRI-813: the shared gate's evaluation facts leave through metadata —
@@ -865,7 +874,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // claims only what reached stdout (codex_permission_decision_encoded).
     // V2 rules remain suspended by the shared gate when this provider reports
     // unavailable history; that degraded state is preserved in stderr.
-    let encoded = adapter.encodeOutput(result, event.kind);
+    // RulePolicyV2 reminder (Requirement 12.5): Codex records the `additionalContext` of an allowing
+    // PreToolUse hook as model-visible developer context (codex-rs hooks/src/events/pre_tool_use.rs,
+    // core/src/hook_runtime.rs). It must travel WITHOUT a `permissionDecision`, which the encoder
+    // never writes for an allow: `permissionDecision: "allow"` makes Codex drop the context.
+    const reminder = event.kind === 'before_tool_call' ? liveAdvisoryOf(result) : undefined;
+    let encoded = adapter.encodeOutput(reminder === undefined ? result : { ...result, additionalContext: reminder }, event.kind);
     // CR-07 (A16): the explicit-statement receipt rides as additional context
     // so the model can answer truthfully about what happened (received +
     // queued), instead of guessing or claiming it is still waiting for input.
