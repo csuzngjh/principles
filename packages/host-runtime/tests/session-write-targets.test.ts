@@ -245,4 +245,47 @@ describe('createWorkspaceSessionWriteRowReader (real SQLite)', () => {
     });
     expect(badKey.status).toBe('unavailable');
   });
+
+  it('returns unavailable when a history row carries an out-of-domain outcome', () => {
+    const result = computeSessionWriteTargets({
+      readSessionWriteRows: () => [
+        { id: 42, toolName: 'Write', outcome: 'bogus-outcome', paramsJson: JSON.stringify({ file_path: 'src/a.ts' }) },
+      ],
+      sessionId: 's1',
+      beforeKey: 100,
+      currentTargets: [],
+      exemptPrefixes: [],
+      toolSemantics,
+      projectRoot: project,
+    });
+    expect(result.status).toBe('unavailable');
+    if (result.status === 'unavailable') {
+      expect(result.reason).toContain('session_write_row_invalid_outcome:42');
+    }
+  });
+
+  it('deduplicates directory symlink/junction aliases to the same physical file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-swt-alias-'));
+    try {
+      const realDir = path.join(dir, 'src');
+      fs.mkdirSync(realDir, { recursive: true });
+      fs.writeFileSync(path.join(realDir, 'a.ts'), 'export const a = 1;\n');
+      const linkDir = path.join(dir, 'linked');
+      fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const result = computeSessionWriteTargets({
+        readSessionWriteRows: () => [
+          { id: 1, toolName: 'Write', outcome: 'success', paramsJson: JSON.stringify({ file_path: 'src/a.ts' }) },
+        ],
+        sessionId: 's1',
+        beforeKey: 100,
+        currentTargets: [path.join(linkDir, 'a.ts')],
+        exemptPrefixes: [],
+        toolSemantics,
+        projectRoot: dir,
+      });
+      expect(result).toEqual({ status: 'available', lowerBound: 1, includesCurrent: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

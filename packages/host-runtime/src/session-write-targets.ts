@@ -10,6 +10,8 @@
  * truncated patch headers, out-of-project paths, synthetic labels) is dropped,
  * never counted and never treated as an exemption, so the bound can only be low.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import type { SessionWriteTargets } from '@principles/core/runtime/internalization/rule-context-v2';
 import {
   extractFileHeaderPatchTargets,
@@ -18,10 +20,12 @@ import {
 import { matchesAnyPrefix, toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
 import type { ToolSemanticRegistry } from '@principles/core/runtime';
 import { defaultExemptPrefixes } from './rule-policy-host-defaults.js';
+import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
 import { readWorkspaceSessionWriteRowsBefore } from './workspace-behavior-evidence.js';
 
 const MAX_REASON_LENGTH = 300;
 const TRUNCATION_MARKER = '___TRUNCATED___';
+const VALID_RULE_TOOL_OUTCOMES = new Set(['success', 'failure', 'blocked', 'unknown']);
 
 export interface SessionWriteRow {
   id: number;
@@ -68,7 +72,14 @@ function isSessionWriteRow(value: unknown): value is SessionWriteRow {
 }
 
 /** Project-relative policy key, or null when the target's directory cannot be proven. */
-function provableKey(target: unknown, projectRoot: string, platform: string): string | null {
+interface ProvableKeyScope {
+  readonly projectRoot: string;
+  readonly platform: string;
+  readonly realProjectRoot: string | null;
+}
+
+function provableKey(target: unknown, scope: ProvableKeyScope): string | null {
+  const { projectRoot, platform, realProjectRoot } = scope;
   if (typeof target !== 'string' || target.length === 0) return null;
   if (target.includes(TRUNCATION_MARKER)) return null;
   // Redaction / synthetic labels: <path:basename>, <tool:name>.
@@ -78,7 +89,14 @@ function provableKey(target: unknown, projectRoot: string, platform: string): st
   const absolute = /^(?:[A-Za-z]:[\\/]|[\\/])/.test(target);
   const key = toPolicyPathKey(absolute ? target : `${projectRoot}/${target}`, projectRoot, platform);
   // '' is the project root itself, not a file.
-  return key === null || key === '' ? null : key;
+  if (key === null || key === '') return null;
+  if (realProjectRoot === null) return key;
+  // When the project root exists on this host filesystem, resolve symlinks/junctions
+  // so two aliases to one physical file never inflate lowerBound above the real count.
+  const realTarget = realPathForPolicyTarget(path.resolve(projectRoot, ...key.split('/')));
+  if (!realTarget.ok) return null;
+  const realKey = toPolicyPathKey(realTarget.path, realProjectRoot, platform);
+  return realKey === null || realKey === '' ? null : realKey;
 }
 
 function normalizeExemptPrefixes(prefixes: readonly string[], platform: string): string[] {
@@ -108,9 +126,15 @@ export function computeSessionWriteTargets(query: SessionWriteTargetQuery): Sess
     const platform = query.platform ?? process.platform;
     const registry = query.toolSemantics;
     const exempt = normalizeExemptPrefixes(query.exemptPrefixes, platform);
+    let realProjectRoot: string | null = null;
+    if (platform === process.platform && path.isAbsolute(query.projectRoot) && fs.existsSync(query.projectRoot)) {
+      const resolvedRoot = realPathForPolicyTarget(path.resolve(query.projectRoot));
+      if (!resolvedRoot.ok) throw new Error('session_write_project_root_unresolvable');
+      realProjectRoot = resolvedRoot.path;
+    }
     const keys = new Set<string>();
     const add = (target: unknown): void => {
-      const key = provableKey(target, query.projectRoot, platform);
+      const key = provableKey(target, { projectRoot: query.projectRoot, platform, realProjectRoot });
       if (key !== null && !matchesAnyPrefix(key, exempt)) keys.add(key);
     };
 
@@ -123,6 +147,9 @@ export function computeSessionWriteTargets(query: SessionWriteTargetQuery): Sess
     const untrustedRows: readonly unknown[] = rows;
     for (const row of untrustedRows) {
       if (!isSessionWriteRow(row)) throw new Error('session_write_row_malformed');
+      if (!VALID_RULE_TOOL_OUTCOMES.has(row.outcome)) {
+        throw new Error(`session_write_row_invalid_outcome:${row.id}`);
+      }
       if (row.outcome === 'blocked') continue;
       if (registry.resolve(row.toolName) !== 'write') continue;
       for (const target of historyTargets(row, registry)) add(target);
