@@ -1006,7 +1006,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "./runtime/internalization/rule-policy-facts",
       "kind": "subpath",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1018,7 +1018,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "classifyCommand",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1030,7 +1030,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "CommandClass",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1042,7 +1042,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "FactId",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1054,7 +1054,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "FactValue",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1066,7 +1066,7 @@
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "HistoryRow",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/fact-assembler.ts"
@@ -1176,7 +1176,7 @@
       "entry": "./runtime/internalization/rule-context-v2",
       "symbol": "ModeStateFact",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/mode-state-facts.ts",
@@ -1189,7 +1189,7 @@
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "SqliteDecisionLedgerStore",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/mode-state-facts.ts"
@@ -1201,7 +1201,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "evaluatePolicy",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1213,7 +1213,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "toRuleHostResult",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1225,7 +1225,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "createPolicyMessageRenderer",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1237,7 +1237,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "effectiveExemptPrefixes",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1249,7 +1249,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "referencedFactIds",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1261,7 +1261,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "RULE_HOST_ADVISORY_MAX",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1273,7 +1273,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "validateRulePolicyV2",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1285,7 +1285,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "validatePolicyEnforcement",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1297,7 +1297,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "FACT_CATALOG_VERSION",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1309,7 +1309,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "COGNITIVE_ACT_REGISTRY_VERSION",
       "kind": "value",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1321,7 +1321,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "PolicyEvaluation",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1333,7 +1333,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "PolicyEvaluationRequest",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1345,7 +1345,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "PdLocale",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts"
@@ -1357,7 +1357,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "RulePolicyV2",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1369,7 +1369,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "PolicyEnforcement",
       "kind": "type",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/rule-policy-active.ts"
@@ -1381,7 +1381,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "./runtime/internalization/rule-policy-gate",
       "kind": "subpath",
-      "addedIn": "PRI-0",
+      "addedIn": "PRI-1337",
       "expiresAt": "2027-12-05",
       "consumers": [
         "packages/host-runtime/src/production-policy-gate.ts",
