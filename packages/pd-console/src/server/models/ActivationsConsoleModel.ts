@@ -202,6 +202,8 @@ export interface OwnerMutationInput {
   idempotencyKey: string;
   reasonCode: string;
   note?: string;
+  /** Owner-chosen RulePolicy enforcement, validated by the authoritative promotion service. */
+  enforcement?: unknown;
 }
 
 function isMissingTableError(err: unknown): boolean {
@@ -1008,7 +1010,7 @@ export class ActivationsConsoleModel {
       const result = await service.promote({
         activationId, expectedArtifactId: expected.artifactId, expectedArtifactDigest: expected.artifactDigest,
         expectedControlVersion: expected.controlVersion, idempotencyKey: input.idempotencyKey,
-        reasonCode: input.reasonCode, note: input.note, confirmed: expected.confirmed,
+        reasonCode: input.reasonCode, note: input.note, ...(input.enforcement !== undefined ? { enforcement: input.enforcement } : {}), confirmed: expected.confirmed,
       }, input.actor);
 
       return result;

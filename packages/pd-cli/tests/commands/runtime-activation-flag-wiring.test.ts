@@ -185,6 +185,9 @@ const SPECS: Spec[] = [
       { long: '--artifact-id' },
       { long: '--artifact-digest' },
       { long: '--control-version' },
+      { long: '--enforcement-start' },
+      { long: '--escalate-after-reminders' },
+      { long: '--waiver-quota' },
       { long: '--idempotency-key' },
       { long: '--reason' },
       { long: '--note' },
@@ -202,10 +205,12 @@ const SPECS: Spec[] = [
         argv: [
           '--activation-id', 'act-7',
           '--artifact-id', 'art-1', '--artifact-digest', 'sha256:one', '--control-version', '7',
+          '--enforcement-start', 'remind', '--escalate-after-reminders', '2', '--waiver-quota', '1',
           '--idempotency-key', 'idem-1', '--reason', 'owner_review', '--note', 'reviewed', '--confirm',
         ],
         expect: {
           artifactId: 'art-1', artifactDigest: 'sha256:one', controlVersion: 7,
+          enforcementStart: 'remind', escalateAfterReminders: '2', waiverQuota: 1,
           idempotencyKey: 'idem-1', reason: 'owner_review', note: 'reviewed', confirm: true,
         },
       },

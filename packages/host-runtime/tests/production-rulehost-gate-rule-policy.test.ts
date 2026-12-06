@@ -13,6 +13,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
+import {
+  RuleCodeOwnerDecisionService,
+  SqliteActivationSafetyStore,
+  computeArtifactDigest,
+  mapPiArtifactRow,
+  type PiArtifactRow,
+} from '@principles/core/runtime';
 import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
@@ -309,6 +316,54 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       expect(result.decision).toBe('allow');
       expect(JSON.stringify(result.metadata?.evaluationFaults)).toContain('challenger_requires_rule_policy');
       expect(batches).toBe(0);
+    });
+  });
+
+
+  describe('Owner enforcement production write path', () => {
+    it('promotes through the authoritative service/store and the live gate reads enforcement_json', async () => {
+      const ruleId = 'rule-production-enforcement';
+      await seedPolicy(workspace.connection, { ruleId, action: SHADOW, enforcement: null, omitApproval: true });
+      const artifactId = `art-${ruleId}`;
+      const activationId = `act-${ruleId}`;
+      const row = workspace.connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(artifactId) as PiArtifactRow;
+      const digest = computeArtifactDigest(mapPiArtifactRow(row));
+      const enforcement: EnforcementSeed = { start: 'block', escalateAfterReminders: null, waiverQuota: 1 };
+      const evidenceSnapshot = {
+        snapshotId: 'snapshot-production-policy', snapshotDigest: 'sha256:snapshot', artifactDigest: digest, lineageRefs: ['task-production-policy'], hostRuntimeVersion: 'test-host',
+        safetyGateResults: [{ checkId: 'production_compile_load', status: 'passed' as const }],
+        shadowSummary: { observed: 20, matched: 1, wouldBlock: 1, wouldAllow: 19, requireApproval: 0, autoCorrect: 0, errors: 0, neutralControl: 0, firstObservedAt: null, lastObservedAt: null },
+        configurationVersion: 'config-test', redaction: { version: 'redaction-test', rawParametersStored: false }, createdAt: '2026-12-06T01:00:00.000Z',
+      };
+      const service = new RuleCodeOwnerDecisionService({
+        ownerLiveDecisionEnabled: () => true,
+        safetyControlsEnabled: () => true,
+        evaluateReadiness: async () => ({
+          status: 'ready', evaluationId: 'readiness-production-policy', artifactId, artifactDigest: digest, evidenceSnapshot, failedChecks: [], requiresPolicyEnforcement: true,
+        }),
+        commitPromotion: input => new SqliteActivationSafetyStore(workspace.connection).commitPromotion(input),
+        newDecisionId: () => 'decision-production-policy',
+        now: () => '2026-12-06T01:01:00.000Z',
+      });
+      const promoted = await service.promote({
+        activationId, expectedArtifactId: artifactId, expectedArtifactDigest: digest, expectedControlVersion: 1,
+        idempotencyKey: 'promote-production-policy', reasonCode: 'owner_accepts_shadow_evidence', note: 'Reviewed the policy and chose blocking enforcement.',
+        enforcement, confirmed: true,
+      }, {
+        principal: { kind: 'configured_owner', ownerId: 'owner-test' },
+        authentication: { method: 'cli_owner_credential', credentialId: 'credential-test' },
+        operator: { kind: 'local_user', operatorId: 'tester' },
+      });
+      expect(promoted).toMatchObject({ ok: true, decision: 'promoted' });
+      expect(workspace.connection.getDb().prepare('SELECT enforcement_json FROM activation_decisions WHERE decision_id = ?').get('decision-production-policy'))
+        .toEqual({ enforcement_json: JSON.stringify(enforcement) });
+      expect(workspace.connection.getDb().prepare('SELECT action FROM activations WHERE activation_id = ?').get(activationId))
+        .toEqual({ action: 'code_tool_hook_live_activate' });
+
+      const result = await run(makeGate());
+      expect(result.decision).toBe('deny');
+      expect(result.reason).toContain('Verify before editing');
+      expect(decisions().some(decision => decision.ruleId === ruleId && decision.conclusion === 'block')).toBe(true);
     });
   });
 

@@ -1,3 +1,5 @@
+import type { PolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
+
 export type ActivationDecisionKind =
   | 'continue_observing'
   | 'promote_live'
@@ -38,6 +40,8 @@ export interface ActivationDecisionRecord {
   reasonCode: string;
   note: string | null;
   evidenceSnapshotId: string | null;
+  /** Owner-chosen RulePolicy enforcement; present only on policy promotion decisions. */
+  enforcement?: PolicyEnforcement;
   decidedAt: string;
 }
 

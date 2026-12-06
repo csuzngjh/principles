@@ -555,6 +555,9 @@ export interface ActivationPromoteOptions {
   artifactId?: string;
   artifactDigest?: string;
   controlVersion?: number;
+  enforcementStart?: string;
+  escalateAfterReminders?: string;
+  waiverQuota?: number;
   idempotencyKey?: string;
   reasonCode?: string;
   note?: string;
@@ -759,6 +762,13 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
       newDecisionId: () => `decision-${randomUUID()}`,
       now: () => new Date().toISOString(),
     });
+    const enforcement = opts.enforcementStart === undefined && opts.escalateAfterReminders === undefined && opts.waiverQuota === undefined
+      ? undefined
+      : {
+        start: opts.enforcementStart,
+        escalateAfterReminders: opts.escalateAfterReminders === 'never' ? null : Number(opts.escalateAfterReminders),
+        waiverQuota: opts.waiverQuota,
+      };
     const result = await service.promote({
       activationId,
       expectedArtifactId: opts.artifactId?.trim() ?? '',
@@ -767,6 +777,7 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
       idempotencyKey: opts.idempotencyKey?.trim() ?? '',
       reasonCode: opts.reasonCode?.trim() ?? '',
       note: opts.note,
+      ...(enforcement !== undefined ? { enforcement } : {}),
       confirmed: opts.confirm === true,
       dryRun: opts.dryRun === true,
     }, actor);
@@ -1782,6 +1793,9 @@ export function registerRuntimeActivationPromoteCommand(parent: Command): Comman
     .option('--artifact-id <id>', 'Expected artifact ID from Owner review')
     .option('--artifact-digest <digest>', 'Expected artifact digest from Owner review')
     .option('--control-version <n>', 'Expected activation control version', (value) => Number.parseInt(value, 10))
+    .option('--enforcement-start <level>', 'RulePolicy Owner enforcement start: observe, remind or block')
+    .option('--escalate-after-reminders <n|never>', 'RulePolicy reminder count before block, or never')
+    .option('--waiver-quota <n>', 'RulePolicy waiver quota for the session (0-3)', (value) => Number.parseInt(value, 10))
     .option('--idempotency-key <key>', 'Idempotency key for the Owner decision')
     .option('--reason <code>', 'Owner decision reason code')
     .option('--note <text>', 'Required CLI Owner review note')
@@ -1796,6 +1810,9 @@ export function registerRuntimeActivationPromoteCommand(parent: Command): Comman
         artifactId: opts.artifactId,
         artifactDigest: opts.artifactDigest,
         controlVersion: opts.controlVersion,
+        enforcementStart: opts.enforcementStart,
+        escalateAfterReminders: opts.escalateAfterReminders,
+        waiverQuota: opts.waiverQuota,
         idempotencyKey: opts.idempotencyKey,
         reasonCode: opts.reason,
         note: opts.note,

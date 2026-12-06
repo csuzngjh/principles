@@ -8,6 +8,10 @@ import { scanEvidenceSemanticsCompatibility, evidenceSemanticsNextAction, type E
 import { RECOVERY_CONTROL_SURFACES } from '../recovery-control-surfaces.js';
 import type { GoldenTrace } from '../../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace } from '../../golden-trace.js';
+import { FACT_CATALOG_VERSION } from '../../internalization/rule-policy/fact-catalog.js';
+import { COGNITIVE_ACT_REGISTRY_VERSION } from '../../internalization/rule-policy/cognitive-acts.js';
+import { validateRulePolicyV2 } from '../../internalization/rule-policy/rule-policy.js';
+import { evaluateExpression } from '../../internalization/rule-policy/rule-expression.js';
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
@@ -42,6 +46,42 @@ export interface RuleHostWriterConfig {
 
 /** PRI-484 — the feature flag id that gates v2 rule artifacts. */
 const RULECODE_CONTEXT_V2_FLAG_ID = 'rulecode_context_v2';
+
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+/**
+ * Validate a declarative RulePolicyV2 artifact for activation. Unlike executable
+ * RuleCode, the policy's durable artifact is data: there is no implementationCode
+ * or JavaScript golden trace. The equivalent production admission check is the
+ * deterministic policy validator plus execution of every embedded trigger test.
+ */
+function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): { policy: boolean; ok: boolean; reason?: string } {
+  const candidate = parsed.rulePolicy;
+  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) return { policy: false, ok: false };
+  const {factCatalogVersion} = parsed;
+  const {actRegistryVersion} = parsed;
+  if (!positiveInteger(factCatalogVersion) || !positiveInteger(actRegistryVersion)) {
+    return { policy: true, ok: false, reason: 'policy_catalog_version_missing' };
+  }
+  if (factCatalogVersion > FACT_CATALOG_VERSION || actRegistryVersion > COGNITIVE_ACT_REGISTRY_VERSION) {
+    return { policy: true, ok: false, reason: `policy_catalog_version_unsupported:${factCatalogVersion}/${actRegistryVersion}` };
+  }
+  const validated = validateRulePolicyV2(candidate);
+  if (!validated.ok) {
+    const detail = validated.errors.slice(0, 3).map(error => `${error.path}: ${error.message}`).join('; ');
+    return { policy: true, ok: false, reason: `policy_artifact_invalid:${detail}` };
+  }
+  for (const testCase of validated.policy.tests) {
+    const actual = evaluateExpression(validated.policy.trigger, testCase.facts).result;
+    const expected = testCase.expect === 'trigger' ? 'true' : 'false';
+    if (actual !== expected) {
+      return { policy: true, ok: false, reason: `policy_test_failed:${testCase.id}:${actual}` };
+    }
+  }
+  return { policy: true, ok: true };
+}
 
 function parseContentJson(contentJson: string): Record<string, unknown> | null {
   try {
@@ -236,6 +276,13 @@ export class RuleHostWriter implements ChannelWriter {
     // accepted_shadow decision being activated against v1 expectations.
     // Only literal `2` is treated as a v2 declaration; any other value
     // (including 1, "2", null) falls through to the v1 path unchanged.
+    const policyAdmission = validatePolicyArtifactForActivation(parsed);
+    if (policyAdmission.policy) {
+      return policyAdmission.ok
+        ? { ok: true, riskLevel: 'high' }
+        : { ok: false, reason: policyAdmission.reason ?? 'policy_artifact_invalid', riskLevel: 'high' };
+    }
+
     if (Object.hasOwn(parsed, 'requiresContextVersion') && parsed.requiresContextVersion !== 2) {
       return {
         ok: false,

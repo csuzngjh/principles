@@ -1,4 +1,5 @@
 import type { ActivationDecisionRecord } from './activation-control-types.js';
+import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 
 export interface PromotionEvidenceSnapshot {
   snapshotId: string;
@@ -57,6 +58,8 @@ export interface PromotionReadinessResult {
   artifactDigest: string;
   evidenceSnapshot: PromotionEvidenceSnapshot;
   failedChecks: PromotionFailedCheck[];
+  /** True when the bound artifact carries a RulePolicyV2 payload and therefore requires Owner-chosen policy enforcement. */
+  requiresPolicyEnforcement?: boolean;
   /**
    * Explainable projection of the same evaluation (5B). Optional while 5C has
    * not promoted it to a required field, so existing callers that construct a
@@ -80,6 +83,8 @@ export interface OwnerPromotionRequest {
   reasonCode: string;
   note?: string;
   confirmed: boolean;
+  /** Owner-chosen enforcement for a RulePolicy artifact. Validated here; the durable store refuses a policy promotion without it. */
+  enforcement?: unknown;
   dryRun?: boolean;
 }
 
@@ -136,6 +141,19 @@ export class RuleCodeOwnerDecisionService {
       return refused({ reasonCode: 'promotion_request_invalid', summary: 'Required promotion binding fields are missing.', nextAction: 'Refresh the Owner review and submit all optimistic preconditions.' });
     }
 
+    let enforcement: ActivationDecisionRecord['enforcement'];
+    if (request.enforcement !== undefined) {
+      const validated = validatePolicyEnforcement(request.enforcement);
+      if (!validated.ok) {
+        return refused({
+          reasonCode: 'policy_enforcement_invalid',
+          summary: `The Owner enforcement decision is invalid: ${validated.errors.map(error => `${error.path}: ${error.message}`).join('; ')}`,
+          nextAction: 'Choose observe, remind or block with a valid escalation count and waiver quota, then retry promotion.',
+        });
+      }
+      ({ enforcement } = validated);
+    }
+
     const readiness = await this.deps.evaluateReadiness(request);
     if (readiness.status === 'blocked' || readiness.status === 'unavailable') {
       return refused({
@@ -144,6 +162,20 @@ export class RuleCodeOwnerDecisionService {
         nextAction: 'Review the failed checks, repair them, and refresh the Owner review before retrying.',
         failedChecks: readiness.failedChecks,
         criteria: readiness.criteria,
+      });
+    }
+    if (readiness.requiresPolicyEnforcement === true && enforcement === undefined) {
+      return refused({
+        reasonCode: 'policy_enforcement_required',
+        summary: 'This RulePolicy promotion requires the Owner to choose observe, remind or block enforcement.',
+        nextAction: 'Review the suggested enforcement, explicitly choose the start level, escalation count and waiver quota, then retry promotion.',
+      });
+    }
+    if (readiness.requiresPolicyEnforcement === false && enforcement !== undefined) {
+      return refused({
+        reasonCode: 'policy_enforcement_not_applicable',
+        summary: 'Policy enforcement was supplied for an artifact that is not a RulePolicy.',
+        nextAction: 'Remove the policy enforcement fields and retry the RuleCode promotion.',
       });
     }
     if (readiness.artifactId !== request.expectedArtifactId || readiness.artifactDigest !== request.expectedArtifactDigest
@@ -182,6 +214,7 @@ export class RuleCodeOwnerDecisionService {
       reasonCode: request.reasonCode,
       note: request.note?.trim() || null,
       evidenceSnapshotId: readiness.evidenceSnapshot.snapshotId,
+      ...(enforcement !== undefined ? { enforcement } : {}),
       decidedAt,
     };
     try {
