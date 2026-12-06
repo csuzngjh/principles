@@ -31,6 +31,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
 
 import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, buildDefaultKeywordStore } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
+import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 import { safeRmDir } from '../test-utils.js';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -1665,6 +1666,33 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     await flushAsync();
 
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('buildDefaultKeywordStore shared 32-word store unification', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 32 unique seeds)', () => {
+    expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
+    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(32);
+  });
+
+  it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {
+    const wctx = makeMockWctx();
+    const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: 'ordinary request' }));
+    const host = makeHost(wctx, {
+      keywordStore: buildDefaultKeywordStore(),
+      config: testConfig,
+      llmClassifier,
+    });
+
+    host.detectSync('try again, this time use the config file', 'sess-en-seed', 'user', { captureAuthorized: true, turnIndex: 1 });
+    await flushAsync();
+
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    expect(llmClassifier.mock.calls[0][0]).toBe('try again, this time use the config file');
+    // negative control: unconfirmed candidate must not become a Pain
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 });
 

@@ -5,6 +5,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { TrajectoryDatabase, initTrajectorySchema, TrajectoryRegistry } from '../../src/core/trajectory.js';
 import { TRAJECTORY_SCHEMA_VERSION } from '@principles/core/runtime';
+import { listCorrectionSamples } from '@principles/core/trajectory-store';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 
 describe('TrajectoryDatabase', () => {
@@ -25,10 +26,6 @@ describe('TrajectoryDatabase', () => {
     expect(fs.existsSync(path.join(workspaceDir, '.state', 'blobs'))).toBe(true);
     expect(fs.existsSync(path.join(workspaceDir, '.state', 'exports'))).toBe(true);
 
-    const stats = db.getDataStats();
-    expect(stats.assistantTurns).toBe(0);
-    expect(stats.userTurns).toBe(0);
-    expect(stats.pendingSamples).toBe(0);
     db.dispose();
   });
 
@@ -140,7 +137,7 @@ describe('TrajectoryDatabase', () => {
       outcome: 'success',
     });
 
-    const samples = db.listCorrectionSamples('pending');
+    const samples = listCorrectionSamples(workspaceDir);
     expect(samples).toHaveLength(1);
     expect(samples[0].sessionId).toBe('s1');
     expect(samples[0].badAssistantTurnId).toBe(assistantTurnId);
@@ -172,60 +169,11 @@ describe('TrajectoryDatabase', () => {
       outcome: 'success',
     });
 
-    expect(db.listCorrectionSamples('pending')).toHaveLength(0);
+    expect(listCorrectionSamples(workspaceDir)).toHaveLength(0);
     db.dispose();
   });
 
-  it('raises when reviewing a missing correction sample', () => {
-    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
-    const db = new TrajectoryDatabase({ workspaceDir });
 
-    expect(() => db.reviewCorrectionSample('missing', 'approved')).toThrow('Correction sample not found');
-    db.dispose();
-  });
-
-  it('aggregates daily metrics without multiplying user corrections', () => {
-    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
-    const db = new TrajectoryDatabase({ workspaceDir });
-
-    db.recordToolCall({
-      sessionId: 's1',
-      toolName: 'edit',
-      outcome: 'failure',
-      createdAt: '2026-03-19T10:00:00.000Z',
-    });
-    db.recordToolCall({
-      sessionId: 's1',
-      toolName: 'write',
-      outcome: 'success',
-      createdAt: '2026-03-19T11:00:00.000Z',
-    });
-    db.recordUserTurn({
-      sessionId: 's1',
-      turnIndex: 1,
-      rawText: 'redo',
-      correctionDetected: true,
-      correctionCue: 'redo',
-      createdAt: '2026-03-19T12:00:00.000Z',
-    });
-    db.recordUserTurn({
-      sessionId: 's1',
-      turnIndex: 2,
-      rawText: 'again',
-      correctionDetected: true,
-      correctionCue: 'again',
-      createdAt: '2026-03-19T13:00:00.000Z',
-    });
-
-    const result = db.exportAnalytics();
-    const payload = JSON.parse(fs.readFileSync(result.filePath, 'utf8')) as {
-      dailyMetrics: Array<{ day: string; tool_calls: number; failures: number; user_corrections: number }>;
-    };
-    expect(payload.dailyMetrics).toEqual([
-      { day: '2026-03-19', tool_calls: 2, failures: 1, user_corrections: 2 },
-    ]);
-    db.dispose();
-  });
 
   it('applies busy_timeout and prunes orphaned blobs on startup', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
@@ -247,70 +195,6 @@ describe('TrajectoryDatabase', () => {
     db.dispose();
   });
 
-  it('imports legacy sessions, events, and evolution artifacts idempotently', () => {
-    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
-    const sessionDir = path.join(workspaceDir, '.state', 'sessions');
-    const logsDir = path.join(workspaceDir, '.state', 'logs');
-    const memoryDir = path.join(workspaceDir, 'memory');
-    fs.mkdirSync(sessionDir, { recursive: true });
-    fs.mkdirSync(logsDir, { recursive: true });
-    fs.mkdirSync(memoryDir, { recursive: true });
-
-    fs.writeFileSync(
-      path.join(sessionDir, 'session-a.json'),
-      JSON.stringify({ sessionId: 'legacy-session', lastActivityAt: Date.parse('2026-03-18T10:00:00.000Z') }),
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(logsDir, 'events.jsonl'),
-      [
-        JSON.stringify({
-          type: 'pain_signal',
-          sessionId: 'legacy-session',
-          ts: '2026-03-18T10:01:00.000Z',
-          data: { source: 'legacy_pain', score: 12, reason: 'legacy reason' },
-        }),
-        JSON.stringify({
-          type: 'trust_change',
-          sessionId: 'legacy-session',
-          ts: '2026-03-18T10:02:00.000Z',
-          data: { previousScore: 80, newScore: 82, delta: 2, reason: 'legacy trust' },
-        }),
-      ].join('\n'),
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(memoryDir, 'evolution.jsonl'),
-      `${JSON.stringify({
-        type: 'principle_promoted',
-        ts: '2026-03-18T10:03:00.000Z',
-        data: { principleId: 'p-1', summary: 'legacy principle' },
-      })}\n`,
-      'utf8',
-    );
-
-    const db = new TrajectoryDatabase({ workspaceDir });
-    const firstStats = db.getDataStats();
-    expect(firstStats.painEvents).toBe(1);
-    expect(firstStats.assistantTurns).toBe(0);
-
-    const analytics = JSON.parse(fs.readFileSync(db.exportAnalytics().filePath, 'utf8')) as {
-      stats: { painEvents: number };
-      principleEffectiveness: Array<{ event_type: string; total: number }>;
-    };
-    expect(analytics.stats.painEvents).toBe(1);
-    expect(analytics.principleEffectiveness).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ event_type: 'principle_promoted', total: 1 }),
-      ]),
-    );
-    db.dispose();
-
-    const reopened = new TrajectoryDatabase({ workspaceDir });
-    const secondStats = reopened.getDataStats();
-    expect(secondStats.painEvents).toBe(1);
-    reopened.dispose();
-  });
 
   describe('recordPainEvent with canonical_pain_id (PRI-406)', () => {
     it('inserts pain event without canonical_pain_id successfully', () => {
@@ -1313,51 +1197,6 @@ describe('TrajectoryDatabase — correction turn readers (PRI-844)', () => {
     return new TrajectoryDatabase({ workspaceDir });
   }
 
-  it('getLatestCorrectionTurn returns the latest correction-flagged turn with verbatim text', () => {
-    const db = makeDb();
-    try {
-      db.recordUserTurn({ sessionId: 's-ce', turnIndex: 1, rawText: '普通消息', correctionDetected: false });
-      db.recordUserTurn({
-        sessionId: 's-ce',
-        turnIndex: 2,
-        rawText: '部署脚本漏改了，别只改眼前这一个文件。',
-        correctionDetected: true,
-        referencesAssistantTurnId: 11,
-      });
-      db.recordUserTurn({ sessionId: 's-ce', turnIndex: 3, rawText: '再普通不过的消息', correctionDetected: false });
-
-      const turn = db.getLatestCorrectionTurn('s-ce');
-      expect(turn).toBeDefined();
-      expect(turn?.text).toBe('部署脚本漏改了，别只改眼前这一个文件。');
-      expect(turn?.turnIndex).toBe(2);
-      expect(turn?.referencesAssistantTurnId).toBe(11);
-      expect(turn?.occurredAt).toBeTruthy();
-      db.dispose();
-    } finally {
-      if (workspaceDir) { fs.rmSync(workspaceDir, { recursive: true, force: true }); workspaceDir = null; }
-    }
-  });
-
-  it('getLatestCorrectionTurn returns undefined when no correction was flagged or the only one is stale', () => {
-    const db = makeDb();
-    try {
-      expect(db.getLatestCorrectionTurn('s-none')).toBeUndefined();
-
-      db.recordUserTurn({
-        sessionId: 's-stale',
-        turnIndex: 1,
-        rawText: '很早以前的纠正',
-        correctionDetected: true,
-      });
-      // staleness window applies (default 30 min; use a past occurredAt via maxAgeMs=0)
-      expect(db.getLatestCorrectionTurn('s-stale', { maxAgeMs: 0, nowMs: Date.now() + 1 })).toBeUndefined();
-      // without the window the same turn is returned
-      expect(db.getLatestCorrectionTurn('s-stale', { maxAgeMs: 60_000, nowMs: Date.now() })).toBeDefined();
-      db.dispose();
-    } finally {
-      if (workspaceDir) { fs.rmSync(workspaceDir, { recursive: true, force: true }); workspaceDir = null; }
-    }
-  });
 
   it('getCorrectionTurnByRowid recovers the verbatim turn and falls back to the excerpt', () => {
     const db = makeDb();
@@ -1381,9 +1220,9 @@ describe('TrajectoryDatabase — correction turn readers (PRI-844)', () => {
   });
 
   // PRI-844 review fix (CodeRabbit Major): raw_text may be offloaded to blob
-  // storage — both readers must restore the FULL verbatim text via
+  // storage — the rowid reader must restore the FULL verbatim text via
   // restoreRawText instead of degrading to the ≤200-char excerpt.
-  it('correction readers restore blob-offloaded verbatim text instead of the 200-char excerpt', () => {
+  it('getCorrectionTurnByRowid restores blob-offloaded verbatim text instead of the 200-char excerpt', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-blob-'));
     const db = new TrajectoryDatabase({ workspaceDir, blobInlineThresholdBytes: 64 });
     try {
@@ -1395,11 +1234,6 @@ describe('TrajectoryDatabase — correction turn readers (PRI-844)', () => {
         rawText: longCorrection,
         correctionDetected: true,
       });
-
-      const latest = db.getLatestCorrectionTurn('s-blob');
-      expect(latest).toBeDefined();
-      expect(latest?.text).toBe(longCorrection);
-      expect((latest?.text ?? '').length).toBeGreaterThan(200);
 
       expect(rowid).toBeDefined();
       const byRow = db.getCorrectionTurnByRowid(rowid as number);
@@ -1443,7 +1277,7 @@ describe('initTrajectorySchema (PRI-1135: the module-level entry point delegates
   });
 });
 
-describe('correction export after trajectory retention (review finding 11)', () => {
+describe('trajectory Phase 1.5 persistence', () => {
   let workspaceDir: string | null = null;
 
   afterEach(() => {
@@ -1453,68 +1287,6 @@ describe('correction export after trajectory retention (review finding 11)', () 
     }
   });
 
-  it('keeps a sample whose source turns were purged, flagged instead of dropped', () => {
-    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-export-'));
-    const db = new TrajectoryDatabase({ workspaceDir });
-    const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
-    try {
-      db.recordAssistantTurn({
-        sessionId: 's-export',
-        runId: 'run-export',
-        provider: 'test',
-        model: 'model',
-        rawText: 'assistant answer',
-        sanitizedText: 'assistant answer',
-      });
-      db.recordUserTurn({
-        sessionId: 's-export',
-        turnIndex: 1,
-        rawText: 'correction text',
-        correctionDetected: true,
-      });
-
-      const raw = new Database(dbPath);
-      const assistant = raw.prepare('SELECT id FROM assistant_turns WHERE session_id = ?').get('s-export');
-      const user = raw.prepare('SELECT id FROM user_turns WHERE session_id = ?').get('s-export');
-      const assistantId = (assistant as { id: number }).id;
-      const userId = (user as { id: number }).id;
-      const insert = raw.prepare(`
-        INSERT INTO correction_samples (
-          sample_id, session_id, bad_assistant_turn_id, user_correction_turn_id,
-          recovery_tool_span_json, diff_excerpt, principle_ids_json, quality_score,
-          review_status, export_mode, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, '[]', 'diff', '[]', 0.9, 'approved', 'raw', ?, ?)
-      `);
-      const at = new Date().toISOString();
-      insert.run('sample-live', 's-export', assistantId, userId, at, at);
-      insert.run('sample-purged', 's-export', assistantId, userId, at, at);
-      raw.close();
-
-      // Retention deleted the source turns, exactly as the 90-day sweep does.
-      const purge = new Database(dbPath);
-      purge.prepare('DELETE FROM assistant_turns WHERE id = ?').run(assistantId);
-      purge.prepare('DELETE FROM user_turns WHERE id = ?').run(userId);
-      purge.close();
-
-      const result = db.exportCorrections({ mode: 'raw', approvedOnly: true });
-      expect(result.count).toBe(2);
-      const lines = fs.readFileSync(result.filePath, 'utf8').trim().split('\n');
-      expect(lines).toHaveLength(2);
-      for (const line of lines) {
-        const entry = JSON.parse(line) as {
-          instruction: string;
-          input_context: string;
-          metadata: { source_turns_purged: boolean };
-        };
-        // The sample survives, but its text is empty BY DESIGN and flagged.
-        expect(entry.instruction).toBe('');
-        expect(entry.input_context).toBe('');
-        expect(entry.metadata.source_turns_purged).toBe(true);
-      }
-    } finally {
-      db.dispose();
-    }
-  });
 
   it('Phase 1.5: recordToolCall persists the host turnId exactly and keeps omitted turnId NULL', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));

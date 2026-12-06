@@ -501,7 +501,7 @@ describe('Trajectory: Resilience', () => {
   });
 
   describe('RESILIENCE: Statistics integrity', () => {
-    it('Daily metrics MUST reflect actual data', () => {
+    it('Recorded events MUST be retrievable in the underlying tables', () => {
       const sessionId = 'session-metrics-test';
 
       ctx!.trajectory.recordSession({ sessionId, startedAt: isoNow() });
@@ -511,13 +511,13 @@ describe('Trajectory: Resilience', () => {
       ctx!.trajectory.recordToolCall({ sessionId, toolName: 'write', outcome: 'failure', createdAt: isoNow() });
       ctx!.trajectory.recordPainEvent({ sessionId, source: 'test', score: 50, reason: 'test', origin: 'test', text: '', createdAt: isoNow() });
 
-      // Get stats
-      const stats = ctx!.trajectory.getDataStats();
+      // Independent verification via direct SQL counts
+      const toolCallCount = (ctx!.db!.prepare('SELECT COUNT(*) AS n FROM tool_calls WHERE session_id = ?').get(sessionId) as { n: number }).n;
+      const painCount = (ctx!.db!.prepare('SELECT COUNT(*) AS n FROM pain_events WHERE session_id = ?').get(sessionId) as { n: number }).n;
 
-      // INVARIANT: Stats must reflect actual data
-      expect(stats).toBeDefined();
-      expect(stats.toolCalls).toBeGreaterThanOrEqual(2);
-      expect(stats.painEvents).toBeGreaterThanOrEqual(1);
+      // INVARIANT: Persisted rows must reflect the recorded events
+      expect(toolCallCount).toBe(2);
+      expect(painCount).toBe(1);
     });
   });
 });
