@@ -1,0 +1,332 @@
+/**
+ * RulePolicy Test_Runner and fixed evaluator case matrix (Requirement 14.1; design.md §15).
+ *
+ * Artifact cases are trigger-expression tests: missing facts stay unknown and only
+ * `exprResult === 'true'` is compared with the case expectation. They deliberately do
+ * not invent write targets or Mode_Store state. The fixed matrix, by contrast, builds
+ * concrete RuleHostInput/ModeStateFact inputs and exercises evaluator branches that are
+ * independent of any one rule's wording. Pure, no I/O.
+ */
+import type { ModeStateFact } from '../rule-context-v2.js';
+import type { RuleHostInput } from '../rule-host-contracts.js';
+import { evaluatePolicy, type PolicyEnv } from './policy-evaluator.js';
+import { evaluateExpression, type ExprFacts, type ExprResult } from './rule-expression.js';
+import {
+  foldPolicyPrefixes,
+  type PolicyEnforcement,
+  type PolicyTestCase,
+  type PolicyTestExpect,
+  type PolicyTestOrigin,
+  type RulePolicyV2,
+} from './rule-policy.js';
+
+export interface PolicyTestCaseResult {
+  readonly id: string;
+  readonly origin: PolicyTestOrigin;
+  readonly expected: PolicyTestExpect;
+  readonly actual: ExprResult;
+  readonly pass: boolean;
+  readonly unknownFactIds: readonly string[];
+}
+
+export interface PolicyTestReport {
+  readonly total: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly results: readonly PolicyTestCaseResult[];
+}
+
+function oneTest(policy: RulePolicyV2, test: PolicyTestCase, env: PolicyEnv): PolicyTestCaseResult {
+  const evaluation = evaluateExpression(foldPolicyPrefixes(policy, env.platform).trigger, test.facts);
+  return {
+    id: test.id,
+    origin: test.origin,
+    expected: test.expect,
+    actual: evaluation.result,
+    pass: (evaluation.result === 'true') === (test.expect === 'trigger'),
+    unknownFactIds: evaluation.trace.unknownFacts.map((fact) => fact.id),
+  };
+}
+
+/**
+ * Run artifact tests plus caller-supplied permanent cases. `env` is part of the
+ * design-time signature; the expression itself is platform-independent after the
+ * policy's path prefixes are folded, so the current implementation needs no other
+ * environment field.
+ */
+export function runPolicyTests(
+  policy: RulePolicyV2,
+  extraCases: readonly PolicyTestCase[],
+  _env: PolicyEnv,
+): PolicyTestReport {
+  const results = [...policy.tests, ...extraCases].map((test) => oneTest(policy, test, _env));
+  const passed = results.filter((result) => result.pass).length;
+  return { total: results.length, passed, failed: results.length - passed, results };
+}
+
+/** Host-owned defaults needed by the matrix. Core does not import host-runtime. */
+export interface HostPolicyDefaults {
+  /** Built-in plus host-specific exempt prefixes, as policy path keys. */
+  readonly exemptPrefixes: readonly string[];
+}
+
+export interface MatrixCase {
+  readonly id: string;
+  readonly behavior: string;
+  readonly policy: RulePolicyV2;
+  readonly enforcement: PolicyEnforcement;
+  readonly input: RuleHostInput;
+  readonly facts: ExprFacts;
+  readonly modeState: ModeStateFact;
+  readonly env: PolicyEnv;
+  readonly expected: {
+    readonly conclusion: 'not_triggered' | 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
+    readonly reason?: string;
+  };
+}
+
+export interface MatrixCaseResult {
+  readonly id: string;
+  readonly behavior: string;
+  readonly pass: boolean;
+  readonly expected: MatrixCase['expected'];
+  readonly actual: {
+    readonly conclusion: MatrixCase['expected']['conclusion'];
+    readonly reason: string;
+  };
+}
+
+const BASE_TARGET = 'src/matrix-target.ts';
+const MODE_FILE = '.principles/modes/matrix.json';
+const NOW = '2026-01-02T00:00:00.000Z';
+const BEFORE = '2026-01-01T00:00:00.000Z';
+
+function absentModeState(): ModeStateFact {
+  return {
+    version: 1,
+    status: 'absent',
+    acts: {},
+    scopePaths: null,
+    scopeRevision: null,
+    latestSituationClass: null,
+    waiversByRule: {},
+    remindersByRule: {},
+    declareHint: null,
+    waiveHint: null,
+    suggestedFile: null,
+  };
+}
+
+function declaredModeState(over: Partial<ModeStateFact> = {}): ModeStateFact {
+  return { ...absentModeState(), status: 'declared', ...over };
+}
+
+function matrixInput(over: {
+  readonly kind?: RuleHostInput['action']['canonicalKind'];
+  readonly targetPaths?: readonly string[];
+  readonly recoveryControl?: RuleHostInput['action']['recoveryControl'];
+} = {}): RuleHostInput {
+  return {
+    action: {
+      toolName: 'edit',
+      normalizedPath: BASE_TARGET,
+      paramsSummary: {},
+      canonicalKind: over.kind ?? 'write',
+      targetPaths: over.targetPaths ?? [BASE_TARGET],
+      ...(over.recoveryControl === undefined ? {} : { recoveryControl: over.recoveryControl }),
+    },
+    workspace: { isRiskPath: false },
+    session: { sessionId: 'matrix-session' },
+    evolution: { epTier: 0 },
+    derived: { estimatedLineChanges: 1, bashRisk: 'normal' },
+  };
+}
+
+function triggeringFacts(policy: RulePolicyV2): ExprFacts {
+  const source = policy.tests.find((test) => test.expect === 'trigger');
+  return source === undefined ? {} : source.facts;
+}
+
+function matrixPolicy(policy: RulePolicyV2, trigger: RulePolicyV2['trigger'], scopeEnforce = false): RulePolicyV2 {
+  return {
+    ...policy,
+    trigger,
+    obligation: { ...policy.obligation, scope: { enforce: scopeEnforce } },
+  };
+}
+
+function enforcement(start: PolicyEnforcement['start'], escalateAfterReminders: number | null = null, waiverQuota = 1): PolicyEnforcement {
+  return { start, escalateAfterReminders, waiverQuota };
+}
+
+function matrixEnv(ruleId: string, effectiveExemptPrefixes: readonly string[] = []): PolicyEnv {
+  return { locale: 'en', platform: 'linux', ruleId, effectiveExemptPrefixes };
+}
+
+function addCase(cases: MatrixCase[], testCase: MatrixCase): void {
+  cases.push(testCase);
+}
+
+/**
+ * Build the fixed, rule-independent evaluator matrix. A triggering artifact case
+ * supplies the base facts; the variations cover the evaluator branches listed in
+ * design.md §15 rather than duplicating artifact-specific tests.
+ */
+export function buildPolicyCaseMatrix(
+  policy: RulePolicyV2,
+  enforcementDecision: PolicyEnforcement,
+  host: HostPolicyDefaults,
+): readonly MatrixCase[] {
+  const facts = triggeringFacts(policy);
+  const absent = absentModeState();
+  const cases: MatrixCase[] = [];
+  const env = matrixEnv('matrix-rule', host.exemptPrefixes);
+  const truePolicy = matrixPolicy(policy, { const: true });
+  const falseScopedPolicy = matrixPolicy(policy, { const: false }, true);
+  const trueScopedPolicy = matrixPolicy(policy, { const: true }, true);
+  const base = {
+    policy: truePolicy,
+    facts,
+    modeState: absent,
+    input: matrixInput(),
+    env,
+  };
+
+  addCase(cases, {
+    ...base,
+    id: 'recovery-control',
+    behavior: 'a recovery control is never judged',
+    enforcement: enforcementDecision,
+    input: matrixInput({ recoveryControl: 'mode_declare' }),
+    expected: { conclusion: 'not_triggered', reason: 'recovery_control' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'mode-file-exempt',
+    behavior: 'a .principles/modes write is exempt by the host defaults',
+    enforcement: enforcementDecision,
+    input: matrixInput({ targetPaths: [MODE_FILE] }),
+    expected: { conclusion: 'not_triggered', reason: 'exempt' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'target-unproven',
+    behavior: 'an unproven write target is unknown and never enforced',
+    enforcement: enforcementDecision,
+    input: (() => {
+      const input = matrixInput();
+      const { targetPaths: _targets, ...action } = input.action;
+      return { ...input, action };
+    })(),
+    expected: { conclusion: 'unknown', reason: 'target_unproven' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'unknown-trigger',
+    behavior: 'an unknown trigger never becomes remind or block',
+    policy: matrixPolicy(policy, { fact: 'session.writeTargets' }),
+    enforcement: enforcement('block'),
+    facts: {},
+    expected: { conclusion: 'unknown', reason: 'trigger_unknown' },
+  });
+
+  for (const start of ['observe', 'remind', 'block'] as const) {
+    addCase(cases, {
+      ...base,
+      id: `enforcement-${start}`,
+      behavior: `an unmet obligation uses the ${start} tier`,
+      enforcement: enforcement(start),
+      expected: { conclusion: start, reason: 'obligation_unmet' },
+    });
+  }
+
+  addCase(cases, {
+    ...base,
+    id: 'reminder-below-escalation',
+    behavior: 'reminder escalation stays remind below the threshold',
+    enforcement: enforcement('remind', 2),
+    modeState: declaredModeState({ remindersByRule: { 'matrix-rule': [NOW] } }),
+    expected: { conclusion: 'remind', reason: 'obligation_unmet' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'reminder-at-escalation',
+    behavior: 'reminder escalation becomes block at the threshold',
+    enforcement: enforcement('remind', 2),
+    modeState: declaredModeState({ remindersByRule: { 'matrix-rule': [BEFORE, NOW] } }),
+    expected: { conclusion: 'block', reason: 'obligation_unmet' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'waiver-active',
+    behavior: 'a fresh waiver waives this judgement',
+    enforcement: enforcementDecision,
+    modeState: declaredModeState({ waiversByRule: { 'matrix-rule': [NOW] } }),
+    expected: { conclusion: 'waived', reason: 'waived' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'waiver-stale-freshness',
+    behavior: 'a waiver at or before the freshness base no longer waives',
+    policy: matrixPolicy({ ...policy, obligation: { ...policy.obligation, freshAfter: 'session.lastWriteAt' } }, { const: true }),
+    enforcement: enforcementDecision,
+    facts: { ...facts, 'session.lastWriteAt': NOW },
+    modeState: declaredModeState({ waiversByRule: { 'matrix-rule': [NOW] } }),
+    expected: { conclusion: enforcementDecision.start, reason: 'obligation_unmet' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'freshness-unknown',
+    behavior: 'an unavailable time-valued freshness base is unknown',
+    policy: matrixPolicy({ ...policy, obligation: { ...policy.obligation, freshAfter: 'session.lastWriteAt' } }, { const: true }),
+    enforcement: enforcementDecision,
+    facts: { ...facts, 'session.lastWriteAt': { unknown: true, reason: 'read_failed' } },
+    expected: { conclusion: 'unknown', reason: 'freshness_unknown' },
+  });
+
+  const scopeState = declaredModeState({ scopePaths: ['src/'], scopeRevision: 1 });
+  addCase(cases, {
+    ...base,
+    id: 'scope-inside',
+    behavior: 'a write inside the declared scope does not scope-drift',
+    policy: trueScopedPolicy,
+    enforcement: enforcementDecision,
+    modeState: scopeState,
+    expected: { conclusion: enforcementDecision.start, reason: 'obligation_unmet' },
+  });
+  addCase(cases, {
+    ...base,
+    id: 'scope-outside-trigger-false',
+    behavior: 'scope drift is enforced even when the trigger expression is false',
+    policy: falseScopedPolicy,
+    enforcement: enforcementDecision,
+    input: matrixInput({ targetPaths: ['docs/outside.md'] }),
+    facts: {},
+    modeState: scopeState,
+    expected: { conclusion: enforcementDecision.start, reason: 'scope_drift' },
+  });
+
+  return cases;
+}
+
+/** Evaluate the matrix. The caller supplies the same env used for the policy under review. */
+export function runPolicyCaseMatrix(cases: readonly MatrixCase[], env: PolicyEnv = matrixEnv('matrix-rule')): readonly MatrixCaseResult[] {
+  return cases.map((testCase) => {
+    const evaluation = evaluatePolicy({
+      policy: testCase.policy,
+      enforcement: testCase.enforcement,
+      input: testCase.input,
+      facts: testCase.facts,
+      modeState: testCase.modeState,
+      env: { ...env, ...testCase.env },
+    });
+    const reasonPass = testCase.expected.reason === undefined || evaluation.reason === testCase.expected.reason;
+    return {
+      id: testCase.id,
+      behavior: testCase.behavior,
+      pass: evaluation.conclusion === testCase.expected.conclusion && reasonPass,
+      expected: testCase.expected,
+      actual: { conclusion: evaluation.conclusion, reason: evaluation.reason },
+    };
+  });
+}

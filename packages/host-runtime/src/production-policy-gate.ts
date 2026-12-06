@@ -17,7 +17,6 @@
  * the ledger and returned for telemetry but never contribute a decision or advisory text.
  * Nothing here starts a child process or executes artifact-supplied code.
  */
-import * as path from 'node:path';
 import {
   SqliteConnection,
   type GovernanceHostKind,
@@ -40,7 +39,6 @@ import {
   type PolicyEvaluationRequest,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import {
   assembleFacts,
@@ -51,7 +49,7 @@ import {
 } from './fact-assembler.js';
 import { loadModeStateFact, resolveTrustedPdBinary, type TrustedPdBinary } from './mode-state-facts.js';
 import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-host-defaults.js';
-import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
+import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import type { ActivePolicy, PolicyMode } from './rule-policy-active.js';
 import { unavailableSessionWriteTargets } from './session-write-targets.js';
 
@@ -172,24 +170,9 @@ function errorText(error: unknown): string {
 }
 
 /**
- * Re-derive write targets through realpath (Requirement 10.10): a symlink inside the project
- * that points outside it, or a path that cannot be resolved, makes the whole set unproven
- * (`undefined`), which the evaluator reports as `target_unproven` and never as a block.
+ * Write-target canonicalization lives in rule-policy-paths-fs.ts and is shared
+ * with offline replay: one realpath/unproven semantic, no second implementation.
  */
-function canonicalTargetPaths(targetPaths: readonly string[] | undefined, projectRoot: string, platform: string): readonly string[] | undefined {
-  if (targetPaths === undefined) return undefined;
-  const root = realPathForPolicyTarget(path.resolve(projectRoot));
-  if (!root.ok) return undefined;
-  const keys: string[] = [];
-  for (const key of targetPaths) {
-    const real = realPathForPolicyTarget(path.resolve(projectRoot, ...key.split('/')));
-    if (!real.ok) return undefined;
-    const realKey = toPolicyPathKey(real.path, root.path, platform);
-    if (realKey === null || realKey === '') return undefined;
-    if (!keys.includes(realKey)) keys.push(realKey);
-  }
-  return keys;
-}
 
 function withTargetPaths(input: RuleHostInput, targetPaths: readonly string[] | undefined): RuleHostInput {
   const { targetPaths: _discarded, ...action } = input.action;
@@ -425,7 +408,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     const inputTargetPaths = args.hostInput.action.targetPaths
       ?? normalizedPathTargetKeys(args.hostInput.action.normalizedPath, args.hostInput.action.targetEvidence, platform);
     const targetPaths = args.canonicalKind === 'write'
-      ? canonicalTargetPaths(inputTargetPaths, args.projectRoot, platform)
+      ? canonicalPolicyTargetPaths(inputTargetPaths, args.projectRoot, platform)
       : inputTargetPaths;
     const policyInput = args.canonicalKind === 'write' ? withTargetPaths(args.hostInput, targetPaths) : args.hostInput;
 

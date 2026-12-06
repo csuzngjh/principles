@@ -1389,6 +1389,78 @@
       ],
       "whyNotInternal": "SPEC-PD-RULE-POLICY-001 阶段 3（Requirement 10.13, 10.14）：host-runtime 的 RuleHost gate 与 pd-cli 的 `pd mode` 需要在进程内判定并校验 RulePolicyV2；host-runtime 是独立包，只能经公开子路径取得判定器、校验器与文字渲染器。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
       "alternativeConsidered": "Adding the symbols to the wide ./runtime barrel was rejected (it already carries thousands of symbols); extending rule-policy-modes was rejected (it is the Mode_Store surface, not the judgement surface). The expression checker, FACT_CATALOG, the minimal renderer and the message builders stay core-internal."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEnv",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "ReplayReport",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "ReplayTimelineCall",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-replay-evidence.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "SessionTimeline",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-replay-evidence.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "reconstructSourcePolicyTestCase",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-replay-evidence.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "simulatePolicyReplay",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
+      "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
     }
   ],
   "removals": [

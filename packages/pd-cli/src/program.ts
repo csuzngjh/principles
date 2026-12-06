@@ -75,6 +75,7 @@ import { handleRuntimeFeaturesStatus } from './commands/runtime-features.js';
 import { handleConfigDoctor } from './commands/config-doctor.js';
 import { registerMvpCommands } from './commands/mvp-smoke.js';
 import { registerRulecodeCommand } from './commands/rulecode.js';
+import { registerRuleCommand } from './commands/rule.js';
 import { registerIntentCommand } from './commands/intent.js';
 import { registerModeCommand } from './commands/mode.js';
 import { registerErrorsListCommand } from './commands/errors-list.js';
@@ -1366,6 +1367,7 @@ registerMvpCommands(program);
 // Read-only commands: spec, validate, replay. No DB mutation, no artifact writes.
 
 registerRulecodeCommand(program);
+registerRuleCommand(program);
 
 // ─── Intent Engineering (PRI-466) ───────────────────────────────────────────
 // Owner-authored INTENT.md management: init (create), show (read-only summary).
