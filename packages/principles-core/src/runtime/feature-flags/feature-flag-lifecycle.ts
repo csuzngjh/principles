@@ -56,7 +56,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   automatic_pain_submission: {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin signal-collector-host + emitPainDetectedEvent', 'host-runtime diagnostician-auto-run', 'pd-cli pain retry (dead-letter replay)'],
-    evidence: 'B-class automatic Pain authorization gate (Pain Ingress SPEC §9.6): default-off workspace opt-in; OFF keeps automatic_hook signals observation-only — no LLM classification, no submit, no task, no pending-diagnosis persistence',
+    evidence: 'B-class automatic Pain authorization gate (Pain Ingress SPEC §9.6): default-on workspace opt-in (disableable via config); OFF keeps automatic_hook signals observation-only — no LLM classification, no submit, no task, no pending-diagnosis persistence',
     decided: '2026-11-20',
     graduationCriteria: 'B-class automatic Pain evidence quality proven on dogfood workspaces (precision of automatic submissions at parity with owner-manual)',
     retirementCriteria: 'B-class path retired, or graduated to default-on once Owner evidence shows the authorization step adds no safety',
@@ -69,14 +69,8 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Core-loop closure validated (PR #1358, merged 2026-08-20) — promotion to core optional once stability window passes',
     retirementCriteria: 'Consumer removed from production auto-consumer wiring (would break INV-07 liveness — retire only with replacement)',
   },
-  story_a_approval_completion: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-console/src/server/models/ApprovalsConsoleModel*'],
-    evidence: 'PRI-408 approval-completion orchestrator; default-on, disableable (since 2026-06-18)',
-    decided: '2026-08-27',
-    graduationCriteria: 'Approval queue operates through orchestrator without manual dispatch fallback for a stability window',
-    retirementCriteria: 'Direct-writer activation path permanently removed from approvals surface',
-  },
+  // story_a_approval_completion: RETIRED in Clean-Slate Wave 2B (default-on since
+  // 2026-06-18; ApprovalsConsoleModel now dispatches activation unconditionally).
   feedback_channel: {
     decision: 'KEEP_QUIET',
     consumers: ['pd-console/src/server/routes/feedback-report*', 'openclaw-plugin feedback skill surface'],
@@ -115,14 +109,8 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Stable prompt feature; promotion to core optional',
     retirementCriteria: 'Prompt design drops grounding block',
   },
-  diagnostician_split_pipeline: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-cli/src/commands/diagnose.ts', 'pd-cli/src/commands/pain-retry.ts'],
-    evidence: '3-stage split diagnostician (RootCause→Distiller→Router, since 2026-06-11); default-on',
-    decided: '2026-08-27',
-    graduationCriteria: 'Split pipeline is the operating default; promotion to core optional',
-    retirementCriteria: 'Pipeline re-merged or diagnostician redesigned',
-  },
+  // diagnostician_split_pipeline: RETIRED in Clean-Slate Wave 2B (3-stage split
+  // pipeline is the sole implementation; PRI-638 cutover shim removed).
   diagnostician_llm_degradation: {
     decision: 'GRADUATE',
     consumers: ['pd-cli/src/commands/diagnose.ts', 'principles-core diagnostician retry policy'],
@@ -287,7 +275,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   codex_conversation_ingestion: {
     decision: 'KEEP_QUIET',
     consumers: ['codex-adapter/src/pd-hook.ts ingestion gate', 'codex-adapter/src/ingestion/*', 'host-runtime/src/governance-observation-store.ts'],
-    evidence: 'Codex Governance Closure Slice A (PRI-622; SPEC rev 2 §17, Owner MVP exception ADR-0020 §11 / G0 decision package APPROVED 2026-08-29); default-off opt-in, privacy boundary = flag-off means zero transcript filesystem reads (test-spied)',
+    evidence: 'Codex Governance Closure Slice A (PRI-622; SPEC rev 2 §17, SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6): default-on bounded transcript ingestion (explicit enabled=false disables; requires granted v3 consent ledger, flag-off means zero transcript filesystem reads)',
     decided: '2026-08-29',
     graduationCriteria: 'Slices A–D complete + R1 consent UX verified on installed path + opt-in dogfood release with no privacy/lineage P1 + explicit Owner default-on decision (SPEC §17)',
     retirementCriteria: 'Codex conversation ingestion descoped, or graduated and observability confirms stable default-on (flag collapses into host.codex contract)',
@@ -295,7 +283,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   workbuddy_conversation_ingestion: {
     decision: 'KEEP_QUIET',
     consumers: ['workbuddy-adapter/src/pd-hook.ts', 'workbuddy-adapter/src/ingestion/ingestion.ts', 'workbuddy-adapter/src/worker/workspace-worker.ts'],
-    evidence: 'PRI-1171 P2 unified trajectory ingestion (decoder in PR #2534, wiring in tickets ⑤/⑥); default-off opt-in; three gates = host.workbuddy + this flag + granted v3 consent record; flag-off means zero transcript filesystem reads (port-spy invariant)',
+    evidence: 'PRI-1171 P2 unified trajectory ingestion (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6): default-on when host.workbuddy + granted v3 consent record are both present; flag-off means zero transcript filesystem reads (port-spy invariant)',
     decided: '2026-11-11',
     graduationCriteria: 'End-to-end evidence that WorkBuddy observations reach governance_observations with real Owner utterances, consent UX verified on installed path, no privacy/lineage P1, and an explicit Owner default-on decision',
     retirementCriteria: 'WorkBuddy conversation ingestion descoped, or graduated and observability confirms stable default-on (flag collapses into host.workbuddy contract)',
@@ -311,7 +299,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   workbuddy_live_keyword_pain: {
     decision: 'KEEP_QUIET',
     consumers: ['workbuddy-adapter/src/pd-hook.ts', 'host-runtime/src/governance-signal-admission.ts'],
-    evidence: 'SPEC-PD-CROSS-HOST-KEYWORD-PAIN-001 P0; Owner opt-in; live current user only; no transcript reads. 2026-11-05 audit: WorkBuddy ingress has no persisted observation writer, so automatic candidates always end as observation_only (never a Pain row) — the capability is UNSUPPORTED in WorkBuddy; the explicit "PD记录痛苦：" prefix is the only intake.',
+    evidence: 'SPEC-PD-CROSS-HOST-KEYWORD-PAIN-001 P0 / SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6: default-on per Owner directive (2026-12-02); explicit workspace override enabled=false disables live keyword detection while keeping explicit "PD记录痛苦：" intake active',
     decided: '2026-10-19',
     graduationCriteria: 'A persisted WorkBuddy observation writer + Live host E2E + latency + explicit Owner default-on decision',
     retirementCriteria: 'Feature removed or replaced with explicitly approved migration',

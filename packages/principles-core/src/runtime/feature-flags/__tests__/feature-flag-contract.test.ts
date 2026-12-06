@@ -235,9 +235,7 @@ describe('computeEffectiveFlags', () => {
       if (flag.id === 'correction_observer') continue;
       if (flag.id === 'diagnostician_async_cli') continue;
       if (flag.id === 'diagnostician_core_grounding') continue;
-      if (flag.id === 'diagnostician_split_pipeline') continue;
       if (flag.id === 'internalization_auto_consumer') continue;
-      if (flag.id === 'story_a_approval_completion') continue;
       // P0-D (2026-08-18): repair loop promoted to default-on (INV-02 liveness)
       if (flag.id === 'evaluator_artificer_repair_loop') continue;
       // Task 7: failed_tasks_observability defaults on (quiet flag, default-on)
@@ -387,18 +385,6 @@ describe('computeEffectiveFlags', () => {
       expect(asyncFlag.enabled).toBe(true);
     }
   });
-
-  it('allows diagnostician_split_pipeline to be enabled independently', () => {
-    const userFlags = {
-      diagnostician_split_pipeline: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const splitFlag = result.flags.diagnostician_split_pipeline;
-    if (splitFlag) {
-      expect(splitFlag.enabled).toBe(true);
-    }
-    expect(result.warnings.some(w => w.includes('invalid combo'))).toBe(false);
-  });
 });
 
 describe('DEFAULT_FEATURE_FLAGS', () => {
@@ -517,14 +503,6 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_core_grounding');
     expect(flag).toBeDefined();
     if (!flag) throw new Error('diagnostician_core_grounding flag not found');
-    expect(flag.category).toBe('quiet');
-    expect(flag.enabled).toBe(true);
-  });
-
-  it('PRI-369: diagnostician_split_pipeline is registered as quiet, default-on', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_split_pipeline');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('diagnostician_split_pipeline flag not found');
     expect(flag.category).toBe('quiet');
     expect(flag.enabled).toBe(true);
   });
