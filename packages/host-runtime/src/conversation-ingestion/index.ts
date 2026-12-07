@@ -13,3 +13,4 @@ export * from './text-policy.js';
 export * from './disclosure.js';
 export * from './openclaw-transcript-reader.js';
 export * from './pain-evidence-backfill.js';
+export * from './pain-evidence-recovery-runner.js';

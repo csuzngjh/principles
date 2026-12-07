@@ -105,10 +105,10 @@ export function readOpenclawTranscriptTurns(input: {
   }
   try {
     const rows = db.prepare(
-      `SELECT seq, event_json, event_zstd, message_role FROM transcript_events
+      `SELECT seq, event_json, event_zstd, message_role, created_at FROM transcript_events
        WHERE session_id = ? AND message_role IN ('user', 'assistant')
        ORDER BY seq ASC LIMIT ?`,
-    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string }[];
+    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | null }[];
     if (rows.length === 0) {
       return { status: 'session_not_found' };
     }
@@ -128,7 +128,7 @@ export function readOpenclawTranscriptTurns(input: {
         continue;
       }
       if (textBytes + text.length > maxTextBytes) break;
-      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : null;
+      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : (typeof row.created_at === 'string' ? row.created_at : null);
       turns.push({
         role: row.message_role === 'user' ? 'user' : 'assistant',
         seq: row.seq,
