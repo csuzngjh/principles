@@ -198,7 +198,7 @@ export function extractEvidenceRefs(parsed: Record<string, unknown>): string[] |
  * the BehaviorExamplePack through the artifact chain.
  *
  * Returns `null` when the v2 content is valid, or a rejection reason string
- * describing the first violation. v1 artifacts skip this check entirely.
+ * describing the first violation (Wave 2J-2: all RuleCode artifacts are v2).
  *
  * ERR-009 (rc-3): missing required v2 fields fail loud with an actionable
  * reason rather than a silent skip.
@@ -258,7 +258,7 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: 'content_json_parse_failed', riskLevel: 'high' };
     }
 
-    // PRI-484 / Wave 2I: reject invalid explicit context versions while permitting v2 unconditionally.
+    // PRI-484 / Wave 2J-2: reject missing or non-2 context versions (v2-only admission).
     const policyAdmission = validatePolicyArtifactForActivation(parsed);
     if (policyAdmission.policy) {
       return policyAdmission.ok
@@ -266,7 +266,7 @@ export class RuleHostWriter implements ChannelWriter {
         : { ok: false, reason: policyAdmission.reason ?? 'policy_artifact_invalid', riskLevel: 'high' };
     }
 
-    if (Object.hasOwn(parsed, 'requiresContextVersion') && parsed.requiresContextVersion !== 2) {
+    if (!Object.hasOwn(parsed, 'requiresContextVersion') || parsed.requiresContextVersion !== 2) {
       return {
         ok: false,
         reason: 'unsupported_context_version',
@@ -290,16 +290,13 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: 'gate_decision_not_accepted_shadow', riskLevel: 'high' };
     }
 
-    // PRI-490 — v2 seed-rule content constraints (allow/block-only +
-    // evidenceRefs required). v1 artifacts skip this check entirely, so
-    // v1 behavior is unchanged. This runs BEFORE the sandbox so the owner
-    // sees an actionable reason rather than an opaque sandbox failure
-    // (mirrors the existing extractGoldenTrace defense-in-depth pattern).
-    if (parsed.requiresContextVersion === 2) {
-      const v2Violation = validateV2SeedRuleContent(parsed, goldenTrace);
-      if (v2Violation) {
-        return { ok: false, reason: v2Violation, riskLevel: 'high' };
-      }
+    // PRI-490 / Wave 2J-2 — v2 seed-rule content constraints (allow/block-only +
+    // evidenceRefs required) now run unconditionally for every RuleCode artifact.
+    // This runs BEFORE the sandbox so the owner sees an actionable reason
+    // rather than an opaque sandbox failure.
+    const v2Violation = validateV2SeedRuleContent(parsed, goldenTrace);
+    if (v2Violation) {
+      return { ok: false, reason: v2Violation, riskLevel: 'high' };
     }
 
     // PRI-1326 — evidence-semantics compatibility gate (audit F-2).

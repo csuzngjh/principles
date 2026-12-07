@@ -201,6 +201,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
         contentJson: JSON.stringify({
           principleId: 'P_240',
           ruleHostGateDecision: 'accepted_shadow',
+          requiresContextVersion: 2,
         }),
       };
       const result = await writer.canActivate(badArtifact);
@@ -234,6 +235,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
             version: 1,
           },
           ruleHostGateDecision: 'rejected',
+          requiresContextVersion: 2,
         }),
       };
       const result = await writer.canActivate(badArtifact);

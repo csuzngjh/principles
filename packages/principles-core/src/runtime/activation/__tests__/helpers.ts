@@ -141,6 +141,8 @@ function evaluate(input, helpers) {
       },
       ruleHostGateDecision: 'accepted_shadow',
       affectedTools: ['edit'],
+      requiresContextVersion: 2,
+      evidenceRefs: ['pain:1'],
     }),
     createdAt: '2026-06-18T00:00:00.000Z',
     updatedAt: '2026-06-18T00:00:00.000Z',
