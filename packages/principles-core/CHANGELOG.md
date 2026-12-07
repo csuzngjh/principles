@@ -1,5 +1,21 @@
 # Changelog
 
+## 12.0.0
+
+### Major Changes
+
+- 24eabf1: Remove the free-code RuleCode generation path for SPEC-PD-RULE-POLICY-001 task 21.2. `@principles/core` deletes the `ArtificerL2Adapter` generation assembly, the `artificer-l2-tool-contract` / `artificer-output-typebox` generation-side helpers, and the runner fallback that produced `implementationCode` when no policy evidence was wired; Artificer generation is now exclusively the RulePolicyV2 policy contract introduced in task 21.1. The `./runtime` entry point no longer exports the generation-only symbols `ArtificerL2Adapter`, `ArtificerL2AdapterConfig`, `ArtificerL2OutputCapture`, `ArtificerL2ToolContext`, `ARTIFICER_L2_TOOL_WHITELIST`, `buildArtificerL2Tools`, `ArtificerRuleOutputTypebox`, `ArtificerSourceTraceTypebox`, `GoldenTraceCaseInputTypebox`, and `RULECODE_SPEC_TEXT`. Existing code-bearing artifacts remain reviewable and activatable through the retained evaluation surfaces (`artificer-code-bearing` is intentionally kept until task 35); only the generation branch is removed. `@principles/host-runtime` and `@principles/pd-cli` rewire their internalization assembly and pipeline fixtures onto the policy evidence path with no operator-facing surface change. The telemetry union follows the deletion: `artificer_l2_turn`, `artificer_l2_complete`, `artificer_lineage_echo_corrected`, and `context_budget_trimmed` are pruned with their only emit sites, and the policy generation signals `artificer_policy_generation_unsupported` / `artificer_policy_lineage_artifact_invalid` are registered (PRI-1338); the durable workspace telemetry allowlist drops the dead `artificer_l2_complete` entry.
+
+### Minor Changes
+
+- 12c0476: Add the first RulePolicy generation slice for SPEC-PD-RULE-POLICY-001 task 21.1. `@principles/core` adds the P-5 Artificer policy output contract, workspace strictness configuration, deterministic validate/test/matrix/replay assessment with PD-overridden source-case facts, bounded three-round revision, unsupported/fact-request diagnostics, and policy artifact envelope persistence while leaving the legacy free-code branch in place for task 21.2 removal. `@principles/host-runtime` wires production Artificer execution to read-only trajectory-backed generation evidence using the same fact reconstruction path as replay.
+
+### Patch Changes
+
+- 5b9f568: Clean-Slate Wave 2I: retire the graduated `rulecode_context_v2` feature flag across Core, host adapters, CLI, and Console so Runtime Governance Context assembly and v2 RuleCode activation operate unconditionally while preserving Codex ingestion privacy gating and missing-fact suspension.
+- dd67588: Clean-Slate Wave 2J-1: require v2-only ArtificerRuleOutput (`requiresContextVersion: 2`, `evidenceRefs`, and per-case `ruleContext`) across `@principles/core` schemas, `DefaultArtificerValidator`, and L2 tool contracts.
+- 4b71d93: Clean-Slate Wave 2J-2: require `requiresContextVersion: 2` and unconditional v2 seed-rule validation in `RuleHostWriter.canActivate`, and update `proven-channel-baseline` synthetic rule fixtures accordingly.
+
 ## 11.1.2
 
 ### Patch Changes
