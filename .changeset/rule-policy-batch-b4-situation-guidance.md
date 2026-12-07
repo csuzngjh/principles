@@ -1,6 +1,8 @@
 ---
 '@principles/core': patch
 '@principles/host-runtime': patch
+'@principles/codex-adapter': patch
+'@principles/workbuddy-adapter': patch
 'principles-disciple': patch
 ---
 
