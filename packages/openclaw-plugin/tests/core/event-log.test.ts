@@ -454,8 +454,8 @@ describe('EventLog', () => {
         artifactId: 'art-skip-1',
         ruleId: 'R_SKIP_1',
         mode: 'shadow',
-        reason: 'suspended_by_flag: rulecode_context_v2 is disabled',
-        nextAction: 'Enable rulecode_context_v2 flag or deactivate this activation',
+        reason: 'rule_required_fact_unavailable: design_approval',
+        nextAction: 'Provide the required runtime fact or deactivate this activation',
       });
       eventLog.flush();
 
@@ -470,8 +470,8 @@ describe('EventLog', () => {
       expect(data['artifactId']).toBe('art-skip-1');
       expect(data['ruleId']).toBe('R_SKIP_1');
       expect(data['mode']).toBe('shadow');
-      expect(data['reason']).toContain('suspended_by_flag');
-      expect(data['nextAction']).toContain('Enable rulecode_context_v2');
+      expect(data['reason']).toContain('rule_required_fact_unavailable');
+      expect(data['nextAction']).toContain('Provide the required runtime fact');
     });
 
     it('persists a rulehost_skipped event without mode for unsupported action', () => {
@@ -501,8 +501,8 @@ describe('EventLog', () => {
         artifactId: 'art-a',
         ruleId: 'R_A',
         mode: 'shadow',
-        reason: 'suspended_by_flag: rulecode_context_v2 is disabled',
-        nextAction: 'Enable rulecode_context_v2 flag',
+        reason: 'rule_required_fact_unavailable: design_approval',
+        nextAction: 'Provide the required runtime fact',
       });
       eventLog.recordRuleHostSkipped({
         activationId: 'act-skip-b',
@@ -532,8 +532,8 @@ describe('EventLog', () => {
         artifactId: 'art-cat',
         ruleId: 'R_CAT',
         mode: 'shadow',
-        reason: 'suspended_by_flag',
-        nextAction: 'Enable flag',
+        reason: 'rule_context_v2_unavailable',
+        nextAction: 'Restore trajectory storage',
       });
       eventLog.flush();
 

@@ -72,7 +72,7 @@ export interface CodexRuleContextProviderOptions {
   workspaceDir: string;
   /** Native Codex project cwd; history rows must have this exact stored scope. */
   projectDir: string;
-  /** Existing `rulecode_context_v2` and `codex_conversation_ingestion` gates. */
+  /** Whether ingested trajectory reads are enabled (e.g. `codex_conversation_ingestion`). */
   enabled: boolean;
   /** Timestamp captured immediately after decoding this PreToolUse event. */
   cutoffAt: Date;
@@ -105,10 +105,9 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
     // unknown) and would otherwise throw inside resolveCodexDesignGateFact,
     // surfacing as a provider_failed fault instead of the precise reason.
     // The enabled and workspace-scope checks deliberately stay AFTER
-    // resolution: the design-gate fact is independent of the
-    // rulecode_context_v2 capability (it reads the governance declaration
-    // store directly), so those degraded paths must still carry the resolved
-    // fact for enforcement (SPEC-RULECODE-CODEX-LOCAL-CLOSURE-001 §6).
+    // resolution: the design-gate fact reads the governance declaration store
+    // directly, so degraded paths still carry the resolved fact for enforcement
+    // (SPEC-RULECODE-CODEX-LOCAL-CLOSURE-001 §6).
     if (typeof request.sessionId !== 'string' || request.sessionId.trim().length === 0) {
       return unavailable('session_id_invalid');
     }

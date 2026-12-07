@@ -638,12 +638,11 @@ describe('ActivationsConsoleModel — Owner review', () => {
 describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
   /**
    * Write a valid base config (without a features: section, mimicking a fresh
-   * install) and toggle rulecode_context_v2 via the public updateFeatureFlag
-   * API. Hand-writing a partial config.yaml without
+   * install). Hand-writing a partial config.yaml without
    * version/runtimeProfiles/internalAgents/ui would fail validatePdConfig,
    * causing loadPdConfig to fall back to defaults.
    */
-  function enableV2FlagViaConfig(enabled: boolean): void {
+  function writeBaseConfig(): void {
     const pdDir = path.join(workspaceDir, '.pd');
     fs.mkdirSync(pdDir, { recursive: true });
     const yamlLines = [
@@ -666,8 +665,6 @@ describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
       '    mode: simple',
     ];
     fs.writeFileSync(path.join(pdDir, 'config.yaml'), yamlLines.join('\n') + '\n', 'utf8');
-    const flagResult = updateFeatureFlag(workspaceDir, 'rulecode_context_v2', enabled);
-    expect(flagResult.ok).toBe(true);
   }
 
   function seedV2Artifact(db: ReturnType<SqliteConnection['getDb']>, artifactId: string, evidenceRefs: string[]) {
@@ -726,89 +723,6 @@ describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
       )
     `);
   }
-
-  it('shadow v2 activation with flag off shows status=suspended_by_flag and nextAction to enable flag or deactivate', async () => {
-    // PRI-780: rulecode_context_v2 defaults ON — "flag off" means the explicit
-    // config kill switch, not a missing config entry (rc-9: reason surfaced
-    // via nextAction).
-    enableV2FlagViaConfig(false);
-    const conn = new SqliteConnection({ workspaceDir, readonly: false });
-    const db = conn.getDb();
-    seedV2Artifact(db, 'art-v2-shadow', ['ex-1', 'ex-2']);
-    insertActivation(db, {
-      activationId: 'act-v2-shadow',
-      artifactId: 'art-v2-shadow',
-      action: 'code_tool_hook_shadow_activate',
-    });
-    conn.close();
-
-    const result = await model.getActivations();
-    expect(result.activations).toHaveLength(1);
-
-    const rec = result.activations[0]!;
-    expect(rec.status).toBe('suspended_by_flag');
-    expect(rec.mode).toBe('shadow');
-    expect(rec.contextVersion).toBe('v2');
-    expect(rec.evidenceRefs).toEqual(['ex-1', 'ex-2']);
-    expect(rec.evidenceSummary).toContain('2 evidence ref(s)');
-    expect(rec.nextAction).toContain('Enable rulecode_context_v2 flag');
-    expect(rec.nextAction).toContain('pd activation deactivate --activation-id act-v2-shadow');
-    expect(rec.nextAction).not.toContain('--confirm');
-    expect(rec.deactivatedAt).toBeNull();
-  });
-
-  it('live v2 activation with flag off still shows suspended_by_flag (not silently active)', async () => {
-    enableV2FlagViaConfig(false);
-    const conn = new SqliteConnection({ workspaceDir, readonly: false });
-    const db = conn.getDb();
-    seedV2Artifact(db, 'art-v2-live', ['ex-1']);
-    insertActivation(db, {
-      activationId: 'act-v2-live',
-      artifactId: 'art-v2-live',
-      action: 'code_tool_hook_live_activate',
-      promotedAt: '2026-06-15T10:00:00.000Z',
-    });
-    conn.close();
-
-    const result = await model.getActivations();
-    expect(result.activations).toHaveLength(1);
-
-    const rec = result.activations[0]!;
-    // Even though the action is "live", the v2 flag is off, so the rule is
-    // suspended. ERR-088: assert the unique status field, not only absence
-    // of "active".
-    expect(rec.status).toBe('suspended_by_flag');
-    expect(rec.mode).toBe('live');
-    expect(rec.contextVersion).toBe('v2');
-    expect(rec.promotedAt).toBe('2026-06-15T10:00:00.000Z');
-    expect(rec.nextAction).toContain('Enable rulecode_context_v2 flag');
-  });
-
-  it('PRI-780 B3: unreadable config fail-closes the display — v2 activation shows suspended_by_flag, never active', async () => {
-    // The registry default is ON, but a malformed config means the gate cannot
-    // know the flag state and fails closed (context undefined → v2 skipped).
-    // Status derivation must mirror that: no config-defaulted "active".
-    const pdDir = path.join(workspaceDir, '.pd');
-    fs.mkdirSync(pdDir, { recursive: true });
-    fs.writeFileSync(path.join(pdDir, 'config.yaml'), 'features: [bad', 'utf8');
-
-    const conn = new SqliteConnection({ workspaceDir, readonly: false });
-    const db = conn.getDb();
-    seedV2Artifact(db, 'art-v2-broken-cfg', ['ex-1']);
-    insertActivation(db, {
-      activationId: 'act-v2-broken-cfg',
-      artifactId: 'art-v2-broken-cfg',
-      action: 'code_tool_hook_live_activate',
-      promotedAt: '2026-09-13T10:00:00.000Z',
-    });
-    conn.close();
-
-    const result = await model.getActivations();
-    expect(result.activations).toHaveLength(1);
-    const rec = result.activations[0]!;
-    expect(rec.status).toBe('suspended_by_flag');
-    expect(rec.nextAction).toContain('Enable rulecode_context_v2 flag');
-  });
 
   it('shadow v1 activation (no requiresContextVersion) shows status=active and promote nextAction', async () => {
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
@@ -879,10 +793,8 @@ describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
     expect(rec.nextAction).toBeUndefined();
   });
 
-  it('v2 activation with rulecode_context_v2 flag ON shows status=active (not suspended)', async () => {
-    // PRI-780: the flag defaults ON, but this test pins it explicitly so the
-    // assertion stays meaningful regardless of the registry default.
-    enableV2FlagViaConfig(true);
+  it('v2 activation shows status=active unconditionally (Wave 2I)', async () => {
+    writeBaseConfig();
 
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     const db = conn.getDb();

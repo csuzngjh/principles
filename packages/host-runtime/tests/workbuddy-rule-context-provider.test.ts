@@ -103,7 +103,7 @@ function seedTrajectory(attribution: 'workbuddy' | 'codex' | null = 'workbuddy')
 }
 
 describe('createWorkbuddyRuleContextProvider (SPEC C/H08)', () => {
-  it('returns the precise disabled reason when the rulecode_context_v2 flag is off', () => {
+  it('returns the precise disabled reason when disabled', () => {
     const context = provider({ enabled: false })(request());
     expect(context).toMatchObject({ version: 2, history: { status: 'unavailable', unavailableReason: 'workbuddy_rule_context_disabled' } });
   });

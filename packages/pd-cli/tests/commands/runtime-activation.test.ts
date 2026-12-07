@@ -9,7 +9,6 @@ import path from 'node:path';
 const mockRuleHostWriterConfigs = vi.hoisted(() => [] as Array<{ featureFlagProbe?: (flagId: string) => boolean }>);
 const mockFeatureFlags = vi.hoisted(() => ({
   flags: {
-    rulecode_context_v2: { id: 'rulecode_context_v2', category: 'quiet' as const, enabled: true, since: '2026-06-27', description: 'test' },
     rulecode_owner_live_decision: { id: 'rulecode_owner_live_decision', category: 'core' as const, enabled: false, since: '2026-08-21', description: 'test' },
     rulecode_safety_controls: { id: 'rulecode_safety_controls', category: 'core' as const, enabled: true, since: '2026-08-21', description: 'test' },
   },
@@ -171,7 +170,7 @@ describe('handleRuntimeActivationDispatch', () => {
     });
 
     expect(mockRuleHostWriterConfigs).toHaveLength(1);
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_context_v2')).toBe(true);
+    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_safety_controls')).toBe(true);
   });
 
   afterEach(() => {
@@ -642,8 +641,7 @@ describe('handleRuntimeActivationList', () => {
   //   of "active".
   // - ERR-023/033: --json output must remain a single parseable object.
 
-  it('PRI-491: shadow v2 activation with flag off shows status=suspended_by_flag (JSON)', async () => {
-    // Override the artifact to a v2 artifact with evidenceRefs.
+  it('PRI-491: shadow v2 activation shows status=active (JSON)', async () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact({
       artifactId: 'art-v2-shadow',
       contentJson: JSON.stringify({
@@ -652,7 +650,6 @@ describe('handleRuntimeActivationList', () => {
         implementationCode: 'return { decision: "allow" };',
       }),
     }));
-    // Override listCodeToolHookActivations to return a v2 shadow activation.
     mockListCodeToolHookActivations.mockResolvedValue([
       {
         activationId: 'act-v2-shadow',
@@ -665,11 +662,6 @@ describe('handleRuntimeActivationList', () => {
         deactivatedAt: null,
       },
     ]);
-    // Default mockFeatureFlags has rulecode_context_v2 enabled. Flip it off
-    // to simulate the migration-period kill switch (explicit
-    // features.rulecode_context_v2.enabled: false; the registry default is ON
-    // since PRI-780).
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = false;
 
     await handleRuntimeActivationList({
       workspace: WS,
@@ -680,55 +672,12 @@ describe('handleRuntimeActivationList', () => {
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     expect(output.activations).toHaveLength(1);
     const rec = output.activations[0];
-    expect(rec.status).toBe('suspended_by_flag');
+    expect(rec.status).toBe('active');
     expect(rec.mode).toBe('shadow');
     expect(rec.contextVersion).toBe('v2');
     expect(rec.evidenceRefs).toEqual(['ex-1', 'ex-2']);
     expect(rec.evidenceSummary).toContain('2 evidence ref(s)');
-    expect(rec.nextAction).toContain('Enable rulecode_context_v2 flag');
-    expect(rec.nextAction).toContain('pd activation deactivate --activation-id act-v2-shadow');
     expect(rec.nextAction).not.toContain('--confirm');
-
-    // Restore the mock for subsequent tests.
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = true;
-  });
-
-  it('PRI-491: text output shows [SUSPENDED by flag] for v2 flag-off activation', async () => {
-    mockGetArtifactById.mockResolvedValue(makeArtifact({
-      artifactId: 'art-v2-shadow',
-      contentJson: JSON.stringify({
-        requiresContextVersion: 2,
-        evidenceRefs: ['ex-1'],
-        implementationCode: 'return { decision: "allow" };',
-      }),
-    }));
-    mockListCodeToolHookActivations.mockResolvedValue([
-      {
-        activationId: 'act-v2-shadow',
-        artifactId: 'art-v2-shadow',
-        channel: 'code_tool_hook',
-        action: 'code_tool_hook_shadow_activate',
-        targetRef: 'edit_tool',
-        activatedAt: '2026-06-18T00:00:00.000Z',
-        promotedAt: null,
-        deactivatedAt: null,
-      },
-    ]);
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = false;
-
-    await handleRuntimeActivationList({
-      workspace: WS,
-      channel: 'code_tool_hook',
-    });
-
-    const text = consoleLogSpy.mock.calls.map(c => c[0]).join('\n');
-    expect(text).toContain('[SUSPENDED by flag]');
-    expect(text).toContain('(shadow)');
-    expect(text).toContain('contextVersion: v2');
-    expect(text).toContain('evidence:');
-    expect(text).toContain('nextAction:');
-
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = true;
   });
 
   it('PRI-491: shadow v1 activation shows status=active and promote nextAction (JSON)', async () => {
@@ -847,10 +796,9 @@ describe('handleRuntimeActivationList', () => {
         targetRef: 'edit_tool',
         activatedAt: '2026-06-18T00:00:00.000Z',
         promotedAt: '2026-06-19T00:00:00.000Z',
-        deactivatedAt: '2026-06-20T00:00:00.000Z',
+      deactivatedAt: '2026-06-20T00:00:00.000Z',
       },
     ]);
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = false;
 
     await handleRuntimeActivationList({
       workspace: WS,
@@ -861,13 +809,9 @@ describe('handleRuntimeActivationList', () => {
 
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     const rec = output.activations[0];
-    // deactivated > suspended_by_flag > active — a deactivated record is NOT
-    // reported as suspended_by_flag even when v2 + flag-off.
     expect(rec.status).toBe('deactivated');
     expect(rec.deactivatedAt).toBe('2026-06-20T00:00:00.000Z');
     expect(rec.nextAction).toBeUndefined();
-
-    mockFeatureFlags.flags.rulecode_context_v2.enabled = true;
   });
 
   it('PRI-491: unrecognized action yields undefined mode and undefined nextAction (no false label)', async () => {
@@ -1741,14 +1685,7 @@ describe('handleActivationApprove', () => {
   });
 
   // PRI-489 AP-08: The approve path must inject the real workspace
-  // `rulecode_context_v2` feature flag probe into RuleHostWriter — same
-  // wiring as the dispatch path (tested at line 136-146) and the Console
-  // model (ApprovalsConsoleModel.dispatchActivationAfterApproval).
-  // Previously this path constructed RuleHostWriter without the probe, so a
-  // v2 artifact in a flag-off workspace would pass canActivate here while
-  // being rejected by dispatch/Console — an inconsistent contract that
-  // violated ERR-024 (validator wired in one enforcement path but not
-  // another) and ERR-089 (sibling approval path diverged from dispatch).
+  // feature flag probe into RuleHostWriter.
   it('AP-08: wires the effective workspace feature flags into RuleHostWriter (ERR-024/ERR-089)', async () => {
     mockApprovalApprove.mockResolvedValue({
       ok: true,
@@ -1767,12 +1704,9 @@ describe('handleActivationApprove', () => {
       json: true,
     });
 
-    // The RuleHostWriter mock captures its constructor config — verify the
-    // featureFlagProbe was injected and reflects the mocked feature flags
-    // (rulecode_context_v2: enabled=true, see mockFeatureFlags at top).
     expect(mockRuleHostWriterConfigs).toHaveLength(1);
     expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe).toBeDefined();
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_context_v2')).toBe(true);
+    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_safety_controls')).toBe(true);
     // Unknown flags must not be reported as enabled (rc-2-no-as-bypass).
     expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('nonexistent_flag')).toBe(false);
   });

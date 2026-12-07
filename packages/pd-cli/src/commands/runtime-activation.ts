@@ -839,8 +839,7 @@ interface ActivationListOptions {
 
 export interface ActivationNextActionInput {
   deactivatedAt: string | null;
-  contextVersion: 'v1' | 'v2' | undefined;
-  v2FlagEnabled: boolean;
+  contextVersion?: 'v1' | 'v2' | undefined;
   mode: 'shadow' | 'live' | undefined;
   activationId: string;
 }
@@ -860,15 +859,9 @@ export interface ActivationStatusDerivation {
 export function deriveActivationStatusAndNextAction(
   input: ActivationNextActionInput,
 ): ActivationStatusDerivation {
-  const { deactivatedAt, contextVersion, v2FlagEnabled, mode, activationId } = input;
+  const { deactivatedAt, mode, activationId } = input;
   if (deactivatedAt) {
     return { status: 'deactivated', nextAction: undefined };
-  }
-  if (contextVersion === 'v2' && !v2FlagEnabled) {
-    return {
-      status: 'suspended_by_flag',
-      nextAction: `Enable rulecode_context_v2 flag or deactivate: pd activation deactivate --activation-id ${activationId}`,
-    };
   }
   if (mode === 'shadow') {
     return {
@@ -978,12 +971,6 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
     }
     const hasDangling = danglingArtifactIds.size > 0;
 
-    // PRI-491: Probe rulecode_context_v2 flag to determine suspended_by_flag
-    // status for v2 activations. When the flag is off, v2 activations are
-    // suspended (not executing) even though they remain active in the DB.
-    const featureFlags = computeFlagsFromLoadResult(loadPdConfig(workspaceDir));
-    const v2FlagEnabled = featureFlags.flags.rulecode_context_v2?.enabled === true;
-
     // PRI-491: Enriched activation record with owner-observable fields.
     // mode/status/contextVersion/evidenceRefs/nextAction let the owner
     // understand rule state without reading SQLite or logs.
@@ -1013,11 +1000,10 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
         ? `${evidenceRefs.length} evidence ref(s): ${evidenceRefs.slice(0, 3).join(', ')}${evidenceRefs.length > 3 ? '...' : ''}`
         : undefined;
 
-      // Derive status: deactivated > suspended_by_flag > active
+      // Derive status: deactivated > active
       const { status, nextAction } = deriveActivationStatusAndNextAction({
         deactivatedAt: r.deactivatedAt,
         contextVersion,
-        v2FlagEnabled,
         mode,
         activationId: r.activationId,
       });
@@ -1644,15 +1630,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
         return rec ? toSnapshot(rec) : null;
       },
     };
-    // PRI-489: inject the real workspace `rulecode_context_v2` feature flag
-    // probe into the approve path's RuleHostWriter — same wiring as the
-    // dispatch path (handleRuntimeActivationDispatch) and the Console model
-    // (ApprovalsConsoleModel.dispatchActivationAfterApproval). Previously
-    // this path constructed RuleHostWriter without the probe, so a v2
-    // artifact in a flag-off workspace would pass canActivate here while
-    // being rejected by dispatch/Console — an inconsistent contract that
-    // violated ERR-024 (validator wired in one enforcement path but not
-    // another) and ERR-089 (sibling approval path diverged from dispatch).
+    // PRI-489: inject workspace feature flags into RuleHostWriter.
     const featureFlags = computeFlagsFromLoadResult(loadPdConfig(workspaceDir));
     const dispatcher = new ActivationDispatcher(
       artifactReadModel,

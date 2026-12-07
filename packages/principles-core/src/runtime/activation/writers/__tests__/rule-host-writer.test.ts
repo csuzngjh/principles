@@ -605,7 +605,7 @@ describe('RuleHostWriter', () => {
   });
 });
 
-describe('RuleHostWriter.canActivate — PRI-484 rulecode_context_v2 gating', () => {
+describe('RuleHostWriter.canActivate — PRI-484/490 v2 artifact validation', () => {
   async function importWriter() {
     const { RuleHostWriter } = await import('../rule-host-writer.js');
     return { RuleHostWriter };
@@ -639,38 +639,14 @@ describe('RuleHostWriter.canActivate — PRI-484 rulecode_context_v2 gating', ()
     };
   }
 
-  it('rejects v2 artifact when rulecode_context_v2 flag is OFF (default, no probe)', async () => {
+  it('accepts v2 artifact unconditionally (Wave 2I)', async () => {
     const { RuleHostWriter } = await importWriter();
-    // No featureFlagProbe provided — defaults to "all flags off" (safe default
-    // for quiet-category flags per PRI-239).
     const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
-    const result = await writer.canActivate(makeV2Artifact());
-    expect(result.ok).toBe(false);
-    expect(result.reason).toContain('rulecode_context_v2_disabled');
-  });
-
-  it('rejects v2 artifact when featureFlagProbe reports rulecode_context_v2=false', async () => {
-    const { RuleHostWriter } = await importWriter();
-    const writer = new RuleHostWriter({
-      gateDeps: makeGateDeps(),
-      featureFlagProbe: (_flagId: string) => false,
-    });
-    const result = await writer.canActivate(makeV2Artifact());
-    expect(result.ok).toBe(false);
-    expect(result.reason).toContain('rulecode_context_v2_disabled');
-  });
-
-  it('accepts v2 artifact when featureFlagProbe reports rulecode_context_v2=true', async () => {
-    const { RuleHostWriter } = await importWriter();
-    const writer = new RuleHostWriter({
-      gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
-    });
     const result = await writer.canActivate(makeV2Artifact());
     expect(result.ok).toBe(true);
   });
 
-  it('accepts v1 artifact (no requiresContextVersion) regardless of flag state', async () => {
+  it('accepts v1 artifact (no requiresContextVersion)', async () => {
     const { RuleHostWriter } = await importWriter();
     // Flag OFF — v1 artifact must still pass.
     const writerOff = new RuleHostWriter({ gateDeps: makeGateDeps() });
@@ -684,14 +660,6 @@ describe('RuleHostWriter.canActivate — PRI-484 rulecode_context_v2 gating', ()
     });
     const resultOn = await writerOn.canActivate(makeRuleArtifact());
     expect(resultOn.ok).toBe(true);
-  });
-
-  it('does not invoke the sandbox when rejecting v2 artifact with flag OFF', async () => {
-    const { RuleHostWriter } = await importWriter();
-    const gateDeps = makeGateDeps();
-    const writer = new RuleHostWriter({ gateDeps });
-    await writer.canActivate(makeV2Artifact());
-    expect(gateDeps.evaluateInSandbox).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -757,7 +725,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     // Build a v2 artifact whose negative case expects propose_correction.
     // This is structurally valid (goldenTrace validator accepts it for v1)
@@ -797,7 +764,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     // v2 artifact without evidenceRefs field — should be rejected.
     const artifact = makeV2ArtifactWithContent({});
@@ -813,7 +779,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     const artifact = makeV2ArtifactWithContent({ evidenceRefs: [] });
     const result = await writer.canActivate(artifact);
@@ -825,7 +790,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     const artifact = makeV2ArtifactWithContent({ evidenceRefs: ['pain:1', 42, null] });
     const result = await writer.canActivate(artifact);
@@ -837,7 +801,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     const artifact = makeV2ArtifactWithContent({ evidenceRefs: ['pain:1', '   '] });
     const result = await writer.canActivate(artifact);
@@ -850,7 +813,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const gateDeps = makeGateDeps();
     const writer = new RuleHostWriter({
       gateDeps,
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     const badTrace = {
       ...makeGoldenTrace(),
@@ -882,7 +844,6 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     // makeV2ArtifactWithContent() defaults to a valid v2 artifact.
     const result = await writer.canActivate(makeV2ArtifactWithContent());
@@ -1539,7 +1500,6 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({
       gateDeps: makeGateDeps(),
-      featureFlagProbe: (flagId: string) => flagId === 'rulecode_context_v2',
     });
     const result = await writer.canActivate(makeEvidenceAwareV2Artifact());
     expect(result.ok).toBe(true);

@@ -422,9 +422,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
       {
         writers: [
           new PromptWriter(),
-          // PRI-780: rulecode_context_v2 defaults ON — production callers
-          // inject the real flag probe; mirror that here for the v2 artifact.
-          new RuleHostWriter({ gateDeps: createProductionGateDeps(), featureFlagProbe: (flagId) => flagId === 'rulecode_context_v2' }),
+          new RuleHostWriter({ gateDeps: createProductionGateDeps() }),
           new DeferArchiveWriter(),
         ],
         approvalQueueStore: approvalStore,

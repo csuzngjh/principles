@@ -12,7 +12,7 @@
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { buildGateBlockReason, persistGateBlock, SHARED_RULE_HOST_BLOCK_SOURCE } from './gate-block-helper.js';
 import type { RuleContextV2, RuleHostEvaluatedEventData, RuleHostInput } from '@principles/core/runtime';
-import { buildRuleHostAction, validateCorrectionProposal, validateProposedPathBounds, computeFeatureFlagsFromConfig, UNAVAILABLE_RULE_CONTEXT, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
+import { buildRuleHostAction, validateCorrectionProposal, validateProposedPathBounds, UNAVAILABLE_RULE_CONTEXT, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { CorrectionProposal } from '@principles/core/runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import type { PluginHookBeforeToolCallEvent, PluginHookToolContext, PluginHookBeforeToolCallResult, PluginLogger } from '../openclaw-sdk.js';
@@ -20,7 +20,6 @@ import { BASH_TOOLS_SET } from '../constants/tools.js';
 import { resolveOpenClawHookToolSemantics } from './hook-tool-semantics.js';
 import { trackReceiptAutoCorrect } from '../core/session-tracker.js';
 import { EventLogService, type EventLog } from '../core/event-log.js';
-import { loadPdConfigForPlugin } from '../core/pd-config-loader.js';
 import { recordPrincipleApplication } from '../core/principle-application-ledger.js';
 import { recordGateEnforcementEvidence } from '../core/intervention-evidence-recorder.js';
 import { buildProductionRuleContext } from '../core/rule-context-assembler.js';
@@ -400,17 +399,11 @@ export function buildOpenClawRuleInputEnrichment(event: PluginHookBeforeToolCall
 }
 
 /**
- * PRI-483 Phase 4 — Build RuleContextV2 for RuleHost.evaluate when the
- * `rulecode_context_v2` feature flag is ON. Returns `undefined` when the flag
- * is OFF (v1 zero-change — does NOT touch trajectory) or when config loading
- * fails (conservative fail-soft: can't determine flag state → v1-style).
+ * PRI-483 Phase 4 / Wave 2I — Build RuleContextV2 unconditionally for RuleHost.evaluate.
  *
  * ERR-024 prevention: context assembly failures never skip RuleHost.evaluate.
- * - loadPdConfigForPlugin throws → return undefined (v1-style)
  * - buildProductionRuleContext throws → return UNAVAILABLE_RULE_CONTEXT
  *   (structured unavailable so v2 rules see "context unavailable" and allow)
- *
- * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
  */
 export function buildRuleContextIfEnabled(
   wctx: WorkspaceContext,
@@ -420,33 +413,6 @@ export function buildRuleContextIfEnabled(
   targetEvidence?: RuleHostInput['action']['targetEvidence'],
   currentWriteTargets?: readonly string[],
 ): RuleContextV2 | undefined {
-  // Step 1: load PD config (flag-gated). If this throws, we can't safely
-  // determine whether v2 context is required — fall back to v1 (undefined).
-  let configResult: ReturnType<typeof loadPdConfigForPlugin>;
-  try {
-    configResult = loadPdConfigForPlugin(wctx.workspaceDir);
-  } catch (err) {
-    logger?.warn?.(`[PD_GATE] RuleContext v2: config load failed, skipping context assembly: ${String(err)}`);
-    return undefined;
-  }
-
-  // Step 2: compute effective flags and check rulecode_context_v2.
-  // Explicit ok:false guard (rc-9-no-silent-fallback): when config is malformed,
-  // do NOT silently fall through to flag computation on defaults — log and
-  // return v1-style undefined so config issues surface to the operator.
-  if (!configResult.ok) {
-    const reasons = configResult.errors.map(e => e.reason).join('; ');
-    logger?.warn?.(`[PD_GATE] RuleContext v2: config load returned malformed result, skipping context assembly: ${reasons}`);
-    return undefined;
-  }
-  const flagsResult = computeFeatureFlagsFromConfig(configResult.effective);
-  const v2Flag = flagsResult.flags.rulecode_context_v2;
-  if (!v2Flag?.enabled) {
-    // Flag OFF → v1 zero-change. Do NOT access trajectory (spec §10.1).
-    return undefined;
-  }
-
-  // Step 3: flag ON → assemble context via production data source.
   // buildProductionRuleContext is fail-soft internally (returns unavailable),
   // but wrap in try/catch as defense-in-depth (ERR-024).
   try {

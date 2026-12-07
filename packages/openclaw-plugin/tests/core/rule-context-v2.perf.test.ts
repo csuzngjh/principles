@@ -67,7 +67,6 @@ function setupTempWorkspace(): void {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      rulecode_context_v2: { category: 'quiet', enabled: true },
     },
     runtimeProfiles: { 'openclaw.default': { type: 'openclaw', source: 'default' } },
     internalAgents: { defaultRuntime: 'openclaw.default', agents: { diagnostician: { enabled: true } } },

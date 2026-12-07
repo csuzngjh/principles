@@ -320,11 +320,10 @@ describe('pd-hook executable shared MVP paths', () => {
 
 describe('PRI-780 Codex runtime context capability declaration (v2 rules)', () => {
   const V2_DECL_RULE_CODE = `function evaluate(input) { if (input.action.normalizedPath.indexOf('ctxdecl-always-780') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_V2_LOADED_780' }; return { decision: 'allow', matched: false, reason: 'not target' }; } var meta = { name: 'codex-v2-decl', version: '1', ruleId: 'R_CODEX_V2_DECL_780', coversCondition: 'all' };`;
-  function workspaceWithRuleContext(v2Enabled: boolean): string {
+  function workspaceWithCodex(): string {
     const root = workspace();
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = true;
-    config.features['rulecode_context_v2'].enabled = v2Enabled;
     fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
     return root;
   }
@@ -336,7 +335,7 @@ describe('PRI-780 Codex runtime context capability declaration (v2 rules)', () =
     // Historical artifacts have no system-stamped Codex context contract or
     // matching Owner approval. Even though this code would deny if evaluated,
     // the old activation remains ineligible after the provider is wired.
-    const root = workspaceWithRuleContext(true);
+    const root = workspaceWithCodex();
     await v2Rule(root);
     const suspended = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'ctxdecl-always-780.txt'), content: 'x' }, tool_use_id: 'call-suspended' });
     expect(JSON.parse(suspended.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
@@ -344,19 +343,10 @@ describe('PRI-780 Codex runtime context capability declaration (v2 rules)', () =
     expect(suspended.stderr).not.toContain('rule_context_v2_unavailable');
   });
 
-  it('flag OFF: an unqualified historical v2 rule stays suspended and observable', async () => {
-    const root = workspaceWithRuleContext(false);
-    await v2Rule(root);
-    const suspended = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'ctxdecl-always-780.txt'), content: 'x' }, tool_use_id: 'call-suspended' });
-    expect(JSON.parse(suspended.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
-    expect(suspended.stderr).toContain('codex_rule_context_v2_unqualified');
-  });
-
   it('runs an Owner-approved, system-stamped Codex V2 shadow rule through the real hook with valid same-session history', async () => {
-    const root = workspaceWithRuleContext(true);
+    const root = workspaceWithCodex();
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = true;
-    config.features['rulecode_context_v2'].enabled = true;
     config.features.codex_conversation_ingestion.enabled = true;
     fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
     trajectory(root);

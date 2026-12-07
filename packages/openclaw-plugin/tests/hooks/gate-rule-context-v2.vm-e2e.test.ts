@@ -102,7 +102,7 @@ var meta = { name: 'read-before-write', version: '1', ruleId: '${RULE_ID}', cove
 let tempWorkspaceDir: string;
 let sqliteConn: SqliteConnection;
 
-function setupTempWorkspace(enableV2Flag: boolean): void {
+function setupTempWorkspace(): void {
   tempWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-ctx-v2-vm-'));
   primeOpenclawTestDatabases(tempWorkspaceDir);
   const configDir = path.join(tempWorkspaceDir, '.pd');
@@ -114,11 +114,6 @@ function setupTempWorkspace(enableV2Flag: boolean): void {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      // PRI-780: the flag defaults ON — the OFF branch must set the explicit
-      // config kill switch (not merely omit the feature key).
-      ...(enableV2Flag
-        ? { rulecode_context_v2: { category: 'quiet', enabled: true } }
-        : { rulecode_context_v2: { category: 'quiet', enabled: false } }),
     },
     runtimeProfiles: { 'openclaw.default': { type: 'openclaw', source: 'default' } },
     internalAgents: { defaultRuntime: 'openclaw.default', agents: { diagnostician: { enabled: true } } },
@@ -259,9 +254,9 @@ function recordNonReadToolCall(): void {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe('PRI-486 Phase 7 — RuleContext v2 production VM E2E (spec §10.2 layer-3)', () => {
-  it('Test K1: flag ON + unread write → real VM block (read-before-write)', async () => {
-    // 1. Setup: temp workspace with rulecode_context_v2 flag ON
-    setupTempWorkspace(true);
+  it('Test K1: unread write → real VM block (read-before-write)', async () => {
+    // 1. Setup: temp workspace
+    setupTempWorkspace();
     sqliteConn = new SqliteConnection(tempWorkspaceDir);
     sqliteConn.getDb();
 
@@ -293,8 +288,8 @@ describe('PRI-486 Phase 7 — RuleContext v2 production VM E2E (spec §10.2 laye
     expect(result?.blockReason).toContain('R_RBW_001: read before write required');
   });
 
-  it('Test K2: flag ON + read recorded → real VM allow (read-before-write)', async () => {
-    setupTempWorkspace(true);
+  it('Test K2: read recorded → real VM allow (read-before-write)', async () => {
+    setupTempWorkspace();
     sqliteConn = new SqliteConnection(tempWorkspaceDir);
     sqliteConn.getDb();
 
@@ -327,37 +322,5 @@ describe('PRI-486 Phase 7 — RuleContext v2 production VM E2E (spec §10.2 laye
     expect(mockEventLogInstance.recordRuleHostEvaluated).toHaveBeenCalledWith(
       expect.objectContaining({ activationMode: 'live', decision: 'allow' }),
     );
-  });
-
-  it('Test K3: flag OFF suspends v2 activation without executing it', async () => {
-    // 1. Setup: temp workspace with rulecode_context_v2 flag OFF
-    setupTempWorkspace(false);
-    sqliteConn = new SqliteConnection(tempWorkspaceDir);
-    sqliteConn.getDb();
-
-    // 2. Persist a v2 activation to simulate a previously-enabled workspace.
-    insertV2RuleArtifact();
-    await insertActivation();
-
-    // 3. Record a non-read tool call
-    recordNonReadToolCall();
-
-    // 4. Dispatch a write to the unread path. If the rule executed, the VM
-    // would block; the allow below therefore proves suspension-before-VM.
-    const runtime = makeRuntime();
-    const warn = vi.fn();
-    const result = await runtime.dispatchBeforeToolCall(makeEvent(), makeCtx(warn));
-
-    expect(result).toBeUndefined();
-    // rc-9: the suspension reason is surfaced by the shared gate's warnings,
-    // which the production handler logs.
-    const logged = warn.mock.calls.flat().join(' ');
-    expect(logged).toContain('rule_context_v2_unavailable: provider_returned_undefined');
-    expect(logged).toContain(`(activation=${ACTIVATION_ID})`);
-    // No live rule evaluated → the aggregate evaluation row says so.
-    expect(mockEventLogInstance.recordRuleHostEvaluated).toHaveBeenCalledWith(
-      expect.objectContaining({ activationMode: 'live', decision: 'no_rules_armed' }),
-    );
-    expect(mockEventLogInstance.recordRuleHostRequireApproval).not.toHaveBeenCalled();
   });
 });

@@ -3,21 +3,10 @@
  *
  * PURPOSE: Verify that the PRODUCTION shared gate (`createProductionRuleHostGate`,
  * wired by src/index.ts with `buildRuleContextIfEnabled` as the context provider)
- * assembles RuleContextV2 and hands it to the rule engine when the
- * `rulecode_context_v2` flag is ON, and does NOT pass context when the flag is
- * OFF (v1 zero-change).
- *
- * PR-1 (RuleHost retirement): this file previously drove `handleBeforeToolCall`
- * and asserted against `RuleHost.evaluate`. That path has no production wiring.
- * The assertions now inspect the `input` the gate passes to
- * `implementationRuntime.evaluateBatch` — the exact engine boundary — so the
- * coverage is on the production path, not a test-only orchestration layer.
+ * unconditionally assembles RuleContextV2 and hands it to the rule engine.
  *
  * ERR prevention:
  *   - ERR-024: context assembly failure (throw) must not skip rule evaluation
- *   - v1 regression: flag OFF → engine input.context === undefined
- *
- * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §5.3
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -28,10 +17,9 @@ import { createProductionRuleHostGate } from '@principles/host-runtime';
 import type { RuleImplementationRuntime } from '@principles/host-runtime';
 import type { HostEvent } from '@principles/core/host';
 import { SqliteConnection, SqliteActivationStateStore } from '@principles/core/runtime';
-import type { RuleContextV2, EffectivePdConfig, RuleHostInput } from '@principles/core/runtime';
+import type { RuleContextV2, RuleHostInput } from '@principles/core/runtime';
 import { buildRuleContextIfEnabled } from '../../src/hooks/gate.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
-import { loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
 import { buildProductionRuleContext } from '../../src/core/rule-context-assembler.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
@@ -56,12 +44,6 @@ vi.mock('../../src/core/principle-tree-ledger.js', () => ({
   loadLedger: vi.fn(),
 }));
 
-// Mock pd-config-loader to control feature flag state per test
-vi.mock('../../src/core/pd-config-loader.js', () => ({
-  loadPdConfigForPlugin: vi.fn(),
-  getPdConfigPath: vi.fn(),
-}));
-
 // Mock rule-context-assembler to control buildProductionRuleContext per test
 vi.mock('../../src/core/rule-context-assembler.js', () => ({
   buildProductionRuleContext: vi.fn(),
@@ -71,53 +53,6 @@ vi.mock('../../src/core/rule-context-assembler.js', () => ({
 
 let tempWorkspaceDir: string;
 let sqliteConn: SqliteConnection;
-
-function flagOffConfig(): ReturnType<typeof loadPdConfigForPlugin> {
-  return {
-    ok: true,
-    // PRI-780: the flag defaults ON — "flag OFF" means the explicit config
-    // kill switch (features.rulecode_context_v2.enabled: false).
-    effective: {
-      config: {
-        features: {
-          rulecode_context_v2: { category: 'quiet' as const, enabled: false },
-        },
-      },
-    } as unknown as EffectivePdConfig,
-    source: 'user_config',
-    configPath: '/mock/.pd/config.yaml',
-    warnings: [],
-    errors: [],
-  };
-}
-
-function flagOnConfig(): ReturnType<typeof loadPdConfigForPlugin> {
-  return {
-    ok: true,
-    effective: {
-      config: {
-        features: {
-          rulecode_context_v2: { category: 'quiet' as const, enabled: true },
-        },
-      },
-    } as unknown as EffectivePdConfig,
-    source: 'user_config',
-    configPath: '/mock/.pd/config.yaml',
-    warnings: [],
-    errors: [],
-  };
-}
-
-function malformedConfig(): ReturnType<typeof loadPdConfigForPlugin> {
-  return {
-    ok: false,
-    effective: { config: { features: {} } } as unknown as EffectivePdConfig,
-    source: 'malformed',
-    configPath: '/mock/.pd/config.yaml',
-    warnings: [],
-    errors: [{ path: '', reason: 'YAML parse error: bad indentation', nextAction: 'Fix YAML syntax' }],
-  };
-}
 
 function availableContext(overrides: Partial<RuleContextV2> = {}): RuleContextV2 {
   return {
@@ -252,7 +187,6 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     primeOpenclawTestDatabases(tempWorkspaceDir);
     fs.mkdirSync(path.join(tempWorkspaceDir, '.pd'), { recursive: true });
     await seedLiveActivation();
-    vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());
     vi.mocked(buildProductionRuleContext).mockReturnValue(availableContext());
   });
 
@@ -262,41 +196,8 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     fs.rmSync(tempWorkspaceDir, { recursive: true, force: true });
   });
 
-  describe('flag OFF (v1 zero-change)', () => {
-    it('Test A: engine input.context === undefined when flag is OFF', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());
-
-      const { inputs } = await runGate('src/safe.ts');
-
-      expect(inputs).toHaveLength(1);
-      expect(inputs[0].context).toBeUndefined();
-    });
-
-    it('does not call buildProductionRuleContext when flag is OFF', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());
-
-      const { inputs } = await runGate('src/safe.ts');
-
-      expect(inputs).toHaveLength(1);
-      expect(buildProductionRuleContext).not.toHaveBeenCalled();
-    });
-
-    it('task 3.8 lock: flag OFF yields no context and never opens the trajectory, even with write targets supplied', () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOffConfig());
-      const wctx = WorkspaceContext.fromHookContext({ workspaceDir: tempWorkspaceDir, sessionId: 's-flag-off' });
-      const trajectoryAccess = vi.spyOn(wctx, 'trajectory', 'get');
-
-      const context = buildRuleContextIfEnabled(wctx, 'src/a.ts', 's-flag-off', undefined, 'structured_path', ['src/a.ts']);
-
-      expect(context).toBeUndefined();
-      expect(trajectoryAccess).not.toHaveBeenCalled();
-      expect(buildProductionRuleContext).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('flag ON — current write targets', () => {
+  describe('current write targets', () => {
     it('task 3.8: forwards the current call write targets to the assembler', () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       const wctx = WorkspaceContext.fromHookContext({ workspaceDir: tempWorkspaceDir, sessionId: 's-on' });
 
       buildRuleContextIfEnabled(wctx, 'src/a.ts', 's-on', undefined, 'structured_path', ['src/a.ts']);
@@ -307,18 +208,8 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     });
   });
 
-  describe('flag ON — context assembly', () => {
-    it('PRI-780 AC1: a config with NO feature overrides defaults ON and assembles context', async () => {
-      // The registry default is enabled:true (graduated 2026-09-13) — an
-      // untouched workspace gets context assembly with zero configuration.
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue({
-        ok: true,
-        effective: { config: { features: {} } } as unknown as EffectivePdConfig,
-        source: 'defaults',
-        configPath: '/mock/.pd/config.yaml',
-        warnings: [],
-        errors: [],
-      });
+  describe('context assembly', () => {
+    it('PRI-780 / Wave 2I: an untouched workspace assembles context unconditionally', async () => {
       vi.mocked(buildProductionRuleContext).mockReturnValue(availableContext());
 
       const { inputs } = await runGate('src/default-on.ts');
@@ -328,8 +219,7 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
       expect(inputs[0].context?.version).toBe(2);
     });
 
-    it('Test B: engine input.context.version === 2 when flag is ON and trajectory is empty', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
+    it('Test B: engine input.context.version === 2 when trajectory is empty', async () => {
       vi.mocked(buildProductionRuleContext).mockReturnValue(availableContext());
 
       const { inputs } = await runGate('src/safe.ts');
@@ -347,7 +237,6 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     });
 
     it('passes sessionId, targetPath, trajectory source, and workspaceDir to buildProductionRuleContext', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       vi.mocked(buildProductionRuleContext).mockReturnValue(availableContext());
 
       await runGate('src/target.ts');
@@ -363,7 +252,6 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     });
 
     it('Test E: passes context with priorReadOfTarget=yes when buildProductionRuleContext returns it', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       vi.mocked(buildProductionRuleContext).mockReturnValue(
         availableContext({
           history: {
@@ -398,7 +286,6 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     });
 
     it('Test F: passes context with priorReadOfTarget=no when target not in history', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       vi.mocked(buildProductionRuleContext).mockReturnValue(
         availableContext({
           facts: {
@@ -418,9 +305,8 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
     });
   });
 
-  describe('flag ON — fail-soft (ERR-024)', () => {
+  describe('fail-soft (ERR-024)', () => {
     it('Test C: buildProductionRuleContext throws → engine still called, context is unavailable', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       vi.mocked(buildProductionRuleContext).mockImplementation(() => {
         throw new Error('unexpected DB failure');
       });
@@ -438,35 +324,7 @@ describe('Gate RuleContext v2 — flag-gated context assembly (PRI-483 Phase 4)'
       expect(inputs[0].context?.facts.readCount).toBeNull();
     });
 
-    it('Test D: loadPdConfigForPlugin throws → engine still called, context undefined', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockImplementation(() => {
-        throw new Error('config read failure');
-      });
-
-      const { inputs } = await runGate('src/safe.ts');
-
-      // ERR-024: the engine MUST still be called
-      expect(inputs).toHaveLength(1);
-      // Can't even check the flag → conservative fail-soft: no context (v1-style)
-      expect(inputs[0].context).toBeUndefined();
-    });
-
-    it('Test D2: loadPdConfigForPlugin returns ok:false → engine still called, context undefined (rc-9)', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(malformedConfig());
-
-      const { inputs } = await runGate('src/safe.ts');
-
-      // ERR-024: the engine MUST still be called
-      expect(inputs).toHaveLength(1);
-      // rc-9: malformed config → explicit fail-soft to v1 (undefined), not silent
-      // fall-through into flag computation on defaults
-      expect(inputs[0].context).toBeUndefined();
-      // buildProductionRuleContext must NOT be called when config is malformed
-      expect(buildProductionRuleContext).not.toHaveBeenCalled();
-    });
-
     it('buildProductionRuleContext returns unavailable → context propagated as-is', async () => {
-      vi.mocked(loadPdConfigForPlugin).mockReturnValue(flagOnConfig());
       vi.mocked(buildProductionRuleContext).mockReturnValue(
         unavailableContext('query or assembly failed'),
       );

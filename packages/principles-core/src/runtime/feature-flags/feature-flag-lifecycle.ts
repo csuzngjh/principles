@@ -139,14 +139,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Intent friction validated as owner-valued in dogfood workspace',
     retirementCriteria: 'INTENT.md direction descoped by owner',
   },
-  rulecode_context_v2: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin/src/hooks/gate.ts (buildRuleContextIfEnabled, legacy route)', 'openclaw-plugin/src/index.ts (shared-route ruleContextProvider)', 'openclaw-plugin/src/core/rule-host.ts (suspended_by_flag)', 'principles-core activation/writers/rule-host-writer.ts (canActivate v2 gate)', 'pd-cli runtime-internalization-run-rulehost (contextMode decision)', 'pd-cli runtime-activation (suspended_by_flag status)', 'pd-console ActivationsConsoleModel (suspended_by_flag status)', 'codex-adapter pd-hook (structured-unsupported warning; v2 rules suspended)'],
-    evidence: 'PRI-780 Runtime Governance Context convergence — graduated to default-on 2026-09-13 per SPEC v2 + ADR 2026-06-28 amendment; real trajectory→assembler→RuleHostInput→decision chain verified; Codex structured-unsupported declaration landed before the flip (sequencing precondition)',
-    decided: '2026-09-13',
-    graduationCriteria: 'Executed: graduated to default-on 2026-09-13 (PRI-780). Every phase the original PRI-479 ADR anticipated had landed (schema+validators, trajectory assembler, both-route injection, activation/evaluation gating) and PRI-758 proved action-only rules cannot express complex principles',
-    retirementCriteria: 'Context assembly becomes an unconditional part of the RuleHost contract (quiet flag entry removed) once the migration window closes and no workspace needs the config kill switch',
-  },
+  // rulecode_context_v2: RETIRED in Clean-Slate Wave 2I (graduated default-on
+  // since 2026-09-13 / PRI-780; Runtime Governance Context is now unconditional
+  // while preserving Codex ingestion privacy and missing-fact suspension).
   // failed_tasks_observability: RETIRED in Clean-Slate Wave 2H (default-on
   // since 2026-07-04; Failed Tasks page and routes are now unconditional).
   // evaluator_artificer_repair_loop: RETIRED in Clean-Slate Wave 2G (default-on

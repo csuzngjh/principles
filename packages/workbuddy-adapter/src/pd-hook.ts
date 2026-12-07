@@ -599,7 +599,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       ruleContextProvider: createWorkbuddyRuleContextProvider({
         workspaceDir: resolution.workspaceDir,
         ...(projectDir !== undefined ? { projectDir } : {}),
-        enabled: flags.rulecode_context_v2?.enabled === true,
+        enabled: true,
         cutoffAt: hookEpoch,
         currentToolCallId: event.context.toolCallId ?? '',
         toolSemantics,

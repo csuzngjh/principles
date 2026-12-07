@@ -497,7 +497,7 @@ describe('degraded / unsupported never masquerade as healthy', () => {
 
   it('SPEC §11.3/H13: a v2 artifact NOT stamped for WorkBuddy stays suspended with the structured qualification warning (cross-host artifact refusal)', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, ruleContextV2Flag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     const v2Code = liveRuleCode.replace(/601/g, '606').replace('wb-protected-601', 'wb-v2ctx-606');
     await activationArtifact(governance, {
       id: 'art-v2-606', kind: 'rule', principleId: 'P_WB_V2_606', ruleId: 'R_WB_V2_606',
@@ -517,7 +517,7 @@ describe('degraded / unsupported never masquerade as healthy', () => {
 
   it('SPEC §6/H08: a WorkBuddy-stamped, Owner-approved v2 artifact with no session history suspends via the provider unavailable context — never context-blind', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, ruleContextV2Flag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const v2Code = liveRuleCode.replace(/601/g, '607').replace('wb-protected-601', 'wb-v2ctx-607');
     const artifactId = 'art-v2-607';
@@ -705,7 +705,7 @@ describe('R2 wiring — real producer stamps attribution, provider consumes it, 
 
   it('positive: attributed history from the REAL producer lets a qualified v2 rule EXECUTE (deny, not suspension)', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, ruleContextV2Flag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'r2wire');
     const session = 'wb-r2-wiring-session';
@@ -742,7 +742,7 @@ describe('R2 wiring — real producer stamps attribution, provider consumes it, 
 
   it('missing ids persist NULL and cannot scope a later id-less call; fallback tool_use_id can become valid attributed history', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, ruleContextV2Flag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'r2ids');
     await qualifiedWorkbuddyV2Artifact(governance, 'art-v2-wire-612', v2DenyCode('wb-v2ctx-612', 'WB_V2_DENY_612'));
@@ -834,7 +834,7 @@ describe('R2 wiring — real producer stamps attribution, provider consumes it, 
 
   it('negative: a codex-attributed row in the same session suspends the v2 rule with the precise conflict reason', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, ruleContextV2Flag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'r2conf');
     const session = 'wb-r2-conflict-session';

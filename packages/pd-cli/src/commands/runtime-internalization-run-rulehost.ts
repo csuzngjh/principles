@@ -77,7 +77,6 @@ interface ResolvedRunRuleHostRuntime {
   readonly agentRuntimeProfiles: Partial<Record<InternalAgentName, string>>;
   readonly capability: CodeRuleCapability;
   readonly capabilityStatus: string;
-  readonly contextV2Enabled: boolean;
 }
 
 interface OwnerBehaviorExamplesInput {
@@ -182,7 +181,6 @@ function resolveRunRuleHostRuntime(
 
   const { effective } = configLoadResult;
   const featureFlags = computeFeatureFlagsFromConfig(effective);
-  const contextV2Enabled = isFeatureEnabled(featureFlags, 'rulecode_context_v2');
   const adapterOptions = { workspaceDir, timeoutMs };
   const dreamer = resolvePiAiAgentAdapter(effective, 'dreamer', adapterOptions);
   const philosopher = resolvePiAiAgentAdapter(effective, 'philosopher', adapterOptions);
@@ -198,7 +196,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: readiness.reason },
       capabilityStatus: `code_rule_capability: OFF (${readiness.reason})`,
-      contextV2Enabled,
     };
   }
   if (!isFeatureEnabled(featureFlags, 'code_rule_capability')) {
@@ -207,7 +204,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: 'code_rule_capability feature flag is disabled' },
       capabilityStatus: 'code_rule_capability: OFF (feature flag disabled)',
-      contextV2Enabled,
     };
   }
 
@@ -221,7 +217,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: `artificer agent disabled: ${artificerBinding.reason}` },
       capabilityStatus: `code_rule_capability: OFF (artificer disabled — ${artificerBinding.reason})`,
-      contextV2Enabled,
     };
   }
   if (!evaluatorBinding.ok) {
@@ -230,7 +225,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: `evaluator agent disabled: ${evaluatorBinding.reason}` },
       capabilityStatus: `code_rule_capability: OFF (evaluator disabled — ${evaluatorBinding.reason})`,
-      contextV2Enabled,
     };
   }
 
@@ -243,7 +237,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: `artificer runtime profile is not pi-ai (got '${artificerProfile.type}')` },
       capabilityStatus: `code_rule_capability: OFF (artificer profile type='${artificerProfile.type}', expected pi-ai)`,
-      contextV2Enabled,
     };
   }
 
@@ -254,7 +247,6 @@ function resolveRunRuleHostRuntime(
       agentRuntimeProfiles,
       capability: { enabled: false, disabledReason: `artificer apiKeyEnv '${artificerProfile.apiKeyEnv}' has no key in env or ~/.pd/credentials.yaml` },
       capabilityStatus: `code_rule_capability: OFF (artificer apiKeyEnv '${artificerProfile.apiKeyEnv}' not set)`,
-      contextV2Enabled,
     };
   }
 
@@ -314,7 +306,6 @@ function resolveRunRuleHostRuntime(
     agentRuntimeProfiles,
     capability: { enabled: true, artificerAdapter },
     capabilityStatus: `code_rule_capability: ON (artificer profile='${artificerBinding.profileId}', evaluator profile='${evaluatorBinding.profileId}')`,
-    contextV2Enabled,
   };
 }
 
@@ -533,134 +524,109 @@ export async function handleRunRuleHost(opts: RunRuleHostOptions): Promise<void>
     ? path.resolve(workspaceDir, opts.behaviorExamples)
     : undefined;
 
-  if (!resolvedRuntime.contextV2Enabled && behaviorExamplesPath) {
-    const reason = 'behavior_examples_not_allowed: rulecode_context_v2 is disabled (kill switch) and v2 is the only generation contract (PRI-780)';
-    if (opts.json) {
-      process.stdout.write(JSON.stringify({ status: 'failed', reason, nextAction: 're-enable rulecode_context_v2 or remove --behavior-examples' }) + '\n');
-    } else {
-      console.error(`Error: ${reason}. Re-enable rulecode_context_v2 or remove --behavior-examples.`);
-    }
-    process.exitCode = 1;
-    return;
-  }
-
-  // PRI-780: the generation contract is v2-only. With the kill switch active
-  // (explicit rulecode_context_v2 disable) code-rule generation is refused
-  // with a structured reason — never a silent fallback to an action-only
-  // (v1) rule. Text-principle internalization continues (capability OFF).
-  if (!resolvedRuntime.contextV2Enabled) {
-    effectiveCapability = {
-      enabled: false,
-      disabledReason: 'rulecode_context_v2_disabled: kill switch active — v2 is the only RuleCode generation contract (PRI-780); re-enable the flag to generate code rules',
-    };
+  if (!behaviorExamplesPath) {
+    behaviorExamplesReason = 'behavior_examples_missing';
   } else {
-    if (!behaviorExamplesPath) {
-      behaviorExamplesReason = 'behavior_examples_missing';
-    } else {
-      const examplesResult = readOwnerBehaviorExamples(behaviorExamplesPath);
-      if (!examplesResult.ok) {
-        // P1 fix (CodeRabbit PR2 Comment 1): fail fast on parse failure instead
-        // of silently degrading to text_principle_only (rc-9-no-silent-fallback).
-        // examplesResult.reason already carries a stable prefix
-        // (behavior_examples_unreadable: | behavior_examples_invalid:).
-        const { reason } = examplesResult;
-        if (opts.json) {
-          process.stdout.write(JSON.stringify({
-            status: 'failed',
-            reason,
-            nextAction: 'fix the --behavior-examples JSON payload and retry',
-          }) + '\n');
-        } else {
-          console.error(`Error: ${reason}. Fix the --behavior-examples JSON payload and retry.`);
-        }
-        process.exitCode = 1;
-        return;
+    const examplesResult = readOwnerBehaviorExamples(behaviorExamplesPath);
+    if (!examplesResult.ok) {
+      // P1 fix (CodeRabbit PR2 Comment 1): fail fast on parse failure instead
+      // of silently degrading to text_principle_only (rc-9-no-silent-fallback).
+      // examplesResult.reason already carries a stable prefix
+      // (behavior_examples_unreadable: | behavior_examples_invalid:).
+      const { reason } = examplesResult;
+      if (opts.json) {
+        process.stdout.write(JSON.stringify({
+          status: 'failed',
+          reason,
+          nextAction: 'fix the --behavior-examples JSON payload and retry',
+        }) + '\n');
+      } else {
+        console.error(`Error: ${reason}. Fix the --behavior-examples JSON payload and retry.`);
       }
-      if (opts.confirm) {
-        // Lazy import: avoids loading `principles-disciple` at module init
-        // time. `pd --version` (and the create-principles-disciple smoke
-        // test) loads this file statically via index.ts; a static import
-        // would pull the plugin package into every pd startup even when
-        // `--confirm` is never used. Both install layouts resolve the
-        // package via a `pd-cli/node_modules/principles-disciple` link
-        // (release: installer.ts syncPdCli; local dev: sync-plugin.mjs,
-        // PRI-808).
-        const { BehaviorExamplePackAssembler, RuleHostEvidenceRegistry } = await import('principles-disciple/rulehost-evidence');
-        try {
-          const assembler = new BehaviorExamplePackAssembler({ workspaceDir, stateDir: path.join(workspaceDir, '.state') });
-          // FR-07 (PRI-983): confirm-time assembly goes through the SAME
-          // shared Evidence Readiness judgment as the automatic consumer
-          // preflight (assessEvidenceReadiness + the assembler's typed scope
-          // errors) — identical (selection, trajectory) inputs now produce
-          // identical stable FR-04 reason codes on both production entries.
-          const ownerSelection = {
-            sourcePainId: opts.painId,
-            ownerDesiredOutcome: examplesResult.value.ownerDesiredOutcome,
-            sourceNegativeToolCallId: examplesResult.value.sourceNegativeToolCallId,
-            positiveToolCallIds: examplesResult.value.positiveToolCallIds,
-          };
-          const evidenceReadiness = assessEvidenceReadiness({
-            channelRequiresOwnerEvidence: true,
-            ownerSelection,
-            assemblePack: () => assembler.assemble({ ...ownerSelection, projectDir: workspaceDir }),
-          });
-          if (evidenceReadiness.status !== 'ready') {
-            // P1 fix (CodeRabbit PR2 Comment 1): fail fast on assembly failure
-            // instead of silently degrading to text_principle_only (rc-9).
-            // The refusal carries the stable reason code + bounded detail
-            // (behavior_examples_unreliable: prefix kept for the historical
-            // contract) — and mutates nothing (cli-5). PRI-980 review P2-1:
-            // a typed evidence_source_error (trajectory-store I/O) keeps its
-            // storage reason — never the owner-fault generic (§6.2).
-            const reason = evidenceReadiness.status === 'invalid_evidence'
-              ? `behavior_examples_unreliable: ${evidenceReadiness.reasonCode}: ${evidenceReadiness.detail}`
-              : evidenceReadiness.status === 'evidence_source_error'
-                ? `behavior_examples_unreliable: ${evidenceReadiness.reason}: ${evidenceReadiness.detail}`
-                : `behavior_examples_unreliable: owner_behavior_examples_invalid`;
-            const nextAction = evidenceReadiness.status === 'invalid_evidence' || evidenceReadiness.status === 'owner_evidence_required' || evidenceReadiness.status === 'evidence_source_error'
-              ? evidenceReadiness.nextAction
-              : 'verify pain lineage and tool call IDs reference existing trajectory rows';
-            if (opts.json) {
-              process.stdout.write(JSON.stringify({
-                status: 'failed',
-                reason,
-                nextAction,
-              }) + '\n');
-            } else {
-              console.error(`Error: ${reason}. ${nextAction}`);
-            }
-            process.exitCode = 1;
-            return;
-          }
-          behaviorExamplePack = evidenceReadiness.pack;
-        } catch (error) {
-          // Fail loud on non-evidence errors (module load failure etc.).
-          const reason = `behavior_examples_unreliable: ${error instanceof Error ? error.message : String(error)}`;
+      process.exitCode = 1;
+      return;
+    }
+    if (opts.confirm) {
+      // Lazy import: avoids loading `principles-disciple` at module init
+      // time. `pd --version` (and the create-principles-disciple smoke
+      // test) loads this file statically via index.ts; a static import
+      // would pull the plugin package into every pd startup even when
+      // `--confirm` is never used. Both install layouts resolve the
+      // package via a `pd-cli/node_modules/principles-disciple` link
+      // (release: installer.ts syncPdCli; local dev: sync-plugin.mjs,
+      // PRI-808).
+      const { BehaviorExamplePackAssembler, RuleHostEvidenceRegistry } = await import('principles-disciple/rulehost-evidence');
+      try {
+        const assembler = new BehaviorExamplePackAssembler({ workspaceDir, stateDir: path.join(workspaceDir, '.state') });
+        // FR-07 (PRI-983): confirm-time assembly goes through the SAME
+        // shared Evidence Readiness judgment as the automatic consumer
+        // preflight (assessEvidenceReadiness + the assembler's typed scope
+        // errors) — identical (selection, trajectory) inputs now produce
+        // identical stable FR-04 reason codes on both production entries.
+        const ownerSelection = {
+          sourcePainId: opts.painId,
+          ownerDesiredOutcome: examplesResult.value.ownerDesiredOutcome,
+          sourceNegativeToolCallId: examplesResult.value.sourceNegativeToolCallId,
+          positiveToolCallIds: examplesResult.value.positiveToolCallIds,
+        };
+        const evidenceReadiness = assessEvidenceReadiness({
+          channelRequiresOwnerEvidence: true,
+          ownerSelection,
+          assemblePack: () => assembler.assemble({ ...ownerSelection, projectDir: workspaceDir }),
+        });
+        if (evidenceReadiness.status !== 'ready') {
+          // P1 fix (CodeRabbit PR2 Comment 1): fail fast on assembly failure
+          // instead of silently degrading to text_principle_only (rc-9).
+          // The refusal carries the stable reason code + bounded detail
+          // (behavior_examples_unreliable: prefix kept for the historical
+          // contract) — and mutates nothing (cli-5). PRI-980 review P2-1:
+          // a typed evidence_source_error (trajectory-store I/O) keeps its
+          // storage reason — never the owner-fault generic (§6.2).
+          const reason = evidenceReadiness.status === 'invalid_evidence'
+            ? `behavior_examples_unreliable: ${evidenceReadiness.reasonCode}: ${evidenceReadiness.detail}`
+            : evidenceReadiness.status === 'evidence_source_error'
+              ? `behavior_examples_unreliable: ${evidenceReadiness.reason}: ${evidenceReadiness.detail}`
+              : `behavior_examples_unreliable: owner_behavior_examples_invalid`;
+          const nextAction = evidenceReadiness.status === 'invalid_evidence' || evidenceReadiness.status === 'owner_evidence_required' || evidenceReadiness.status === 'evidence_source_error'
+            ? evidenceReadiness.nextAction
+            : 'verify pain lineage and tool call IDs reference existing trajectory rows';
           if (opts.json) {
             process.stdout.write(JSON.stringify({
               status: 'failed',
               reason,
-              nextAction: 'verify pain lineage and tool call IDs reference existing trajectory rows; rerun pd pain record if needed',
+              nextAction,
             }) + '\n');
           } else {
-            console.error(`Error: ${reason}. Verify pain lineage and tool call IDs reference existing trajectory rows; rerun pd pain record if needed.`);
+            console.error(`Error: ${reason}. ${nextAction}`);
           }
           process.exitCode = 1;
           return;
-        } finally {
-          RuleHostEvidenceRegistry.dispose(workspaceDir);
         }
+        behaviorExamplePack = evidenceReadiness.pack;
+      } catch (error) {
+        // Fail loud on non-evidence errors (module load failure etc.).
+        const reason = `behavior_examples_unreliable: ${error instanceof Error ? error.message : String(error)}`;
+        if (opts.json) {
+          process.stdout.write(JSON.stringify({
+            status: 'failed',
+            reason,
+            nextAction: 'verify pain lineage and tool call IDs reference existing trajectory rows; rerun pd pain record if needed',
+          }) + '\n');
+        } else {
+          console.error(`Error: ${reason}. Verify pain lineage and tool call IDs reference existing trajectory rows; rerun pd pain record if needed.`);
+        }
+        process.exitCode = 1;
+        return;
+      } finally {
+        RuleHostEvidenceRegistry.dispose(workspaceDir);
       }
     }
-    if (behaviorExamplesReason && effectiveCapability.enabled) {
-      // Only override when code-rule generation would actually run — a more
-      // fundamental blocker (text_principle_only readiness, disabled agent,
-      // kill switch) keeps precedence and stays the reported reason.
-      effectiveCapability = { enabled: false, disabledReason: `${behaviorExamplesReason}; nextAction: provide reliable Owner-labelled tool call IDs with --behavior-examples` };
-    }
-    // behaviorExamplesReason is intentionally KEPT even when a more fundamental
-    // blocker takes precedence: the dry-run behaviorExamples field must still
-    // report 'unreliable' (M6 — clearing it here masked the evidence problem).
+  }
+  if (behaviorExamplesReason && effectiveCapability.enabled) {
+    // Only override when code-rule generation would actually run — a more
+    // fundamental blocker (text_principle_only readiness, disabled agent)
+    // keeps precedence and stays the reported reason.
+    effectiveCapability = { enabled: false, disabledReason: `${behaviorExamplesReason}; nextAction: provide reliable Owner-labelled tool call IDs with --behavior-examples` };
   }
 
   // ── Dry-run mode: report what would happen, don't run the pipeline ──
@@ -689,7 +655,7 @@ export async function handleRunRuleHost(opts: RunRuleHostOptions): Promise<void>
         contextMode: 'v2',
         behaviorExamples: behaviorExamplesPath
           ? { path: behaviorExamplesPath, status: behaviorExamplesReason ? 'unreliable' : 'provided' }
-          : { status: resolvedRuntime.contextV2Enabled ? 'missing' : 'not_required' },
+          : { status: 'missing' },
         nextAction: readiness.status === 'ready'
           ? (effectiveCapability.enabled
             ? 'pass --confirm to run the full pipeline'
