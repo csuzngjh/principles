@@ -189,8 +189,37 @@ describe('static regression: no truthiness pattern in runners', () => {
     const source = readFileSync(filePath, 'utf8');
     // The old pattern: if (!(output as unknown as Record<string, unknown>).taskId)
     expect(source).not.toMatch(/!\(output as unknown as Record<string, unknown>\)\.taskId/);
+  });
+
+  it.each([
+    'dreamer-runner.ts',
+    'philosopher-runner.ts',
+    'scribe-runner.ts',
+    'evaluator-runner.ts',
+    'rollout-reviewer-runner.ts',
+  ])('%s runs the shared lineage echo gate', (filename) => {
+    const filePath = resolve(__dirname, '..', filename);
+    const source = readFileSync(filePath, 'utf8');
     // PRI-541: every peer runner runs the shared lineage echo gate
     expect(source).toContain('reconcileLineageEcho');
+  });
+
+  it('artificer-runner.ts policy path is structurally echo-free instead', () => {
+    // Task 21.2: the free-code generation branch (the only artificer path whose
+    // model output carried echoable lineage fields) is deleted. The policy
+    // envelope is assembled entirely by the runner: the model output shape
+    // {kind, policy, rationale} has no lineage fields, and postFetchTransform
+    // replaces the model output wholesale with the runner-assembled artifact
+    // content — model echo is discarded, not reconciled. The echo gate would
+    // have nothing to operate on, so its absence is correct; pin the
+    // structural reason so a future reintroduction of model-controlled lineage
+    // fields must consciously restore the gate.
+    const filePath = resolve(__dirname, '..', 'artificer-runner.ts');
+    const source = readFileSync(filePath, 'utf8');
+    expect(source).not.toContain('reconcileLineageEcho');
+    expect(source).toContain('state.artifactContent');
+    // truthiness guard still applies to the artificer runner as well
+    expect(source).not.toMatch(/!\(output as unknown as Record<string, unknown>\)\.taskId/);
   });
 
   it('peer-runner-contracts.ts keeps the absent-injection semantics (ERR-049)', () => {

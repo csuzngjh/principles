@@ -269,9 +269,14 @@ export interface PrinciplesConfig {
  * Declares the single source of truth for the PD home workspace.
  * Optional — unconfigured setups continue to require explicit --workspace or env var.
  */
+export const WORKSPACE_STRICTNESS_LEVELS = ['loose', 'medium', 'strict'] as const;
+export type WorkspaceStrictnessLevel = (typeof WORKSPACE_STRICTNESS_LEVELS)[number];
+
 export interface WorkspaceConfig {
   /** Absolute path to the default PD workspace directory. */
   default: string;
+  /** RulePolicy generation trigger-share strictness. Absent means medium. */
+  strictness?: WorkspaceStrictnessLevel;
   /**
    * Environment classification of this workspace (PRI-587).
    * Absent is legal and means "unknown" — no default is assumed.

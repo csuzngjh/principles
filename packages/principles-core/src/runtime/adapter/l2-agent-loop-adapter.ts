@@ -281,7 +281,7 @@ function extractLastAssistantText(messages: AgentMessage[]): string | null {
  * PR #1524 review follow-up: the fetch is resolved per model API — the
  * google-generative-ai / google-vertex adapters reject any non-globalThis
  * fetch at entry, so those APIs keep Node's global fetch instead of failing
- * every L2 call. Exported for ArtificerL2Adapter, which runs the same loop.
+ * every L2 call.
  */
 export function pdStreamSimple(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
   return streamSimple(model, context, { ...options, fetch: getPiAiFetchForApi(model.api) });

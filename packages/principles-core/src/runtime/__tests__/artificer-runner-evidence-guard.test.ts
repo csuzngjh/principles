@@ -40,6 +40,7 @@ import type { BehaviorExamplePack } from '../internalization/behavior-example-pa
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
 import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fixturePolicyEvidenceProvider, fixturePolicyModelOutput } from '../internalization/__tests__/fixtures/policy-generation-fixture.js';
 
 const SCRIBE_TASK_ID = 'scribe-001';
 const ARTIFICER_TASK_ID = 'artificer-001';
@@ -138,30 +139,13 @@ const V2_TEST_PACK: BehaviorExamplePack = {
   redactionNotes: [],
 };
 
-function makeArtificerOutput(): Record<string, unknown> {
-  return {
-    taskId: ARTIFICER_TASK_ID,
-    sourceScribeArtifactId: 'pi-art-scribe-001-run-001',
-    requiresContextVersion: 2,
-    evidenceRefs: ['pain://1'],
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
-    goldenTraceCases: [
-      { caseId: 'positive-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: V2_RULE_CONTEXT },
-      { caseId: 'negative-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: V2_RULE_CONTEXT },
-    ],
-    affectedTools: ['write_file'],
-    implementationSummary: 'Add input validation to all async operations',
-    sourceTrace: { scribeArtifactId: 'pi-art-scribe-001-run-001' },
-    risks: ['May add latency'],
-    generatedAt: new Date().toISOString(),
-  };
-}
-
 function makeScribeArtifact(): PIArtifactRecord {
   return {
     artifactId: 'pi-art-scribe-001-run-001',
     artifactKind: 'principle',
     sourceTaskId: SCRIBE_TASK_ID,
+
+    sourcePrincipleId: 'principle-001',
     lineageArtifactIds: [],
     validationStatus: 'pending',
     contentJson: JSON.stringify({
@@ -240,7 +224,7 @@ async function createHarness(depsOverrides: Partial<ArtificerRunnerDeps> = {}): 
   const runtimeAdapter = {
     startRun,
     pollRun: vi.fn().mockResolvedValue(succeededStatus),
-    fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutput() }),
+    fetchOutput: vi.fn().mockResolvedValue({ payload: fixturePolicyModelOutput() }),
     cancelRun: vi.fn().mockResolvedValue(undefined),
   } as unknown as PDRuntimeAdapter;
 
@@ -274,6 +258,7 @@ async function createHarness(depsOverrides: Partial<ArtificerRunnerDeps> = {}): 
       eventEmitter,
       validator: new DefaultArtificerValidator(),
       artifactStore,
+      policyEvidence: fixturePolicyEvidenceProvider(),
       ...depsOverrides,
     },
   };

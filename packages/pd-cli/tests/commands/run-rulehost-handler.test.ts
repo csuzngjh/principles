@@ -705,10 +705,8 @@ describe('handleRunRuleHost — PR #1122 behavior-examples fail-fast (CodeRabbit
 // ArtificerL2Adapter or runRuleHostPipeline must live in its own file.
 
 const hoisted657 = vi.hoisted(() => {
-  const artificerL2Calls: unknown[] = [];
   const gateDepsSentinel = { kind: 'production-gate-deps-stub' };
   return {
-    artificerL2Calls,
     gateDepsSentinel,
     mockResolveWorkspaceHostToolSemantics: vi.fn(() => ({
       ok: false,
@@ -723,14 +721,8 @@ const hoisted657 = vi.hoisted(() => {
 
 vi.mock('@principles/core/runtime', async (importOriginal) => {
   const original = await importOriginal<typeof import('@principles/core/runtime')>();
-  class MockArtificerL2Adapter {
-    constructor(options: unknown) {
-      hoisted657.artificerL2Calls.push(options);
-    }
-  }
   return {
     ...original,
-    ArtificerL2Adapter: MockArtificerL2Adapter,
     createProductionGateDeps: hoisted657.mockCreateProductionGateDeps,
   };
 });
@@ -754,92 +746,6 @@ vi.mock('../../src/services/rulehost-pipeline-runner.js', async (importOriginal)
     createSandboxGateDeps: hoisted657.mockCreateSandboxGateDeps,
   };
 });
-
-describe('handleRunRuleHost — PRI-657 production-identical gateDeps wiring', () => {
-  let workspaceDir: string;
-  let savedEnv: NodeJS.ProcessEnv;
-
-  const fakeRegistry = { resolve: vi.fn(), hostMappings: vi.fn().mockReturnValue([]) };
-  const pipelineReadyResult = {
-    decision: 'candidate_ready_for_owner_review',
-    painId: 'pain-1',
-    stages: [],
-    scribeTaskId: 'scribe-1',
-    ruleArtifactId: 'pi-rule-1' as string | null,
-    principleArtifactId: null as string | null,
-    approvalId: 'apr-1' as string | null,
-    degradationReason: null as string | null,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    hoisted657.artificerL2Calls.length = 0;
-    workspaceDir = mkTmpDir();
-    writeFullReadyConfig(workspaceDir);
-    savedEnv = { ...process.env };
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-test-key';
-    hoisted657.mockRunRuleHostPipeline.mockResolvedValue(pipelineReadyResult);
-  });
-
-  afterEach(() => {
-    process.env = savedEnv;
-    try { fs.rmSync(workspaceDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-
-  function firstArtificerL2Options(): Record<string, unknown> {
-    expect(hoisted657.artificerL2Calls).toHaveLength(1);
-    const options = hoisted657.artificerL2Calls[0];
-    if (!isRecord(options)) throw new Error('ArtificerL2Adapter options are not a record');
-    return options;
-  }
-
-  it('wires the workspace host-tool-semantics registry + projectDir into ArtificerL2 gateDeps (production parity)', async () => {
-    hoisted657.mockResolveWorkspaceHostToolSemantics.mockReturnValue({ ok: true, registry: fakeRegistry, hostKinds: ['codex'] });
-
-    const { stdout, exitCode } = await captureStdio(() =>
-      handleRunRuleHost({ painId: 'pain-1', confirm: true, json: true, workspace: workspaceDir }),
-    );
-
-    expect(hoisted657.mockResolveWorkspaceHostToolSemantics).toHaveBeenCalledWith(workspaceDir);
-    expect(hoisted657.mockCreateProductionGateDeps).toHaveBeenCalledWith({ toolSemantics: fakeRegistry, projectDir: workspaceDir });
-    expect(hoisted657.mockCreateSandboxGateDeps).not.toHaveBeenCalled();
-    expect(firstArtificerL2Options().gateDeps).toBe(hoisted657.gateDepsSentinel);
-
-    // cli-1: stdout stays exactly one parseable JSON result.
-    const payload = parseJsonObject(stdout.trim());
-    expect(payload.status).toBe('candidate_ready_for_owner_review');
-    expect(exitCode).toBeUndefined();
-  });
-
-  it('degrades observably to the baseline gate when workspace host semantics are unresolvable (rc-9 + cli-1)', async () => {
-    hoisted657.mockResolveWorkspaceHostToolSemantics.mockReturnValue({
-      ok: false,
-      reason: 'no_host_declaration: no persisted host tool declaration for this workspace',
-      nextAction: 'run `pd runtime host-declare` (or activate via a host) then re-run',
-    });
-
-    const { stdout, stderr, exitCode } = await captureStdio(() =>
-      handleRunRuleHost({ painId: 'pain-1', confirm: true, json: true, workspace: workspaceDir }),
-    );
-
-    // Baseline gate: createProductionGateDeps with NO options (the registry is
-    // absent, so a wrong-host vocabulary must not be guessed).
-    expect(hoisted657.mockCreateProductionGateDeps).toHaveBeenCalledWith();
-    expect(hoisted657.mockCreateSandboxGateDeps).not.toHaveBeenCalled();
-    expect(firstArtificerL2Options().gateDeps).toBe(hoisted657.gateDepsSentinel);
-
-    // rc-9: the degradation carries reason + nextAction on stderr.
-    expect(stderr).toContain('no_host_declaration');
-    expect(stderr).toContain('host-declare');
-
-    // cli-1: stderr noise must not leak into the machine-readable stdout.
-    const payload = parseJsonObject(stdout.trim());
-    expect(payload.status).toBe('candidate_ready_for_owner_review');
-    expect(exitCode).toBeUndefined();
-  });
-});
-
-// ── Owner Decision v1 review fix (Codex P1): identity-gated publication ─────
 
 describe('describePublicationOutcome — identity-gated refusal reporting (Codex P1)', () => {
   const baseResult = {

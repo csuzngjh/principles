@@ -492,7 +492,15 @@ export async function runAdversarialLoop(input: AdversarialLoopInput): Promise<A
     const failedCases = isEvaluatorOutputV2(evaluatorOutput) && evaluatorOutput.adversarialResult
       ? evaluatorOutput.adversarialResult.failedCases
       : [];
-    adversarialFeedback = formatAdversarialFeedback(failedCases);
+    adversarialFeedback = failedCases.length > 0
+      ? formatAdversarialFeedback(failedCases)
+      : [
+          'Policy revision required by evaluator:',
+          ...evaluatorOutput.evaluation.requiredChanges.map((change, index) => `${index + 1}. ${change}`),
+          ...(evaluatorOutput.evaluation.concerns.length > 0
+            ? ['Concerns:', ...evaluatorOutput.evaluation.concerns.map((concern, index) => `${index + 1}. ${concern}`)]
+            : []),
+        ].join('\n');
     // Loop continues to next round.
     void artificerArtifactId;
   }

@@ -55,6 +55,14 @@ export class MemoryPIArtifactStore implements PIArtifactStore {
     return results;
   }
 
+  async listBySourcePrincipleId(sourcePrincipleId: string): Promise<PIArtifactRecord[]> {
+    const results: PIArtifactRecord[] = [];
+    for (const record of this.artifacts.values()) {
+      if (record.sourcePrincipleId === sourcePrincipleId) results.push(record);
+    }
+    return results;
+  }
+
   async listLineage(artifactId: string): Promise<PIArtifactRecord[]> {
     const artifact = this.artifacts.get(artifactId);
     if (!artifact) return [];

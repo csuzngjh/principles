@@ -20,6 +20,8 @@ export interface PIArtifactStore {
   upsertArtifact(record: PIArtifactRecord): Promise<PIArtifactRecord>;
   getArtifactById(artifactId: string): Promise<PIArtifactRecord | null>;
   listBySourceTaskId(sourceTaskId: string): Promise<PIArtifactRecord[]>;
+  /** Optional generation-lineage query; stores that cannot answer it simply omit it. */
+  listBySourcePrincipleId?(sourcePrincipleId: string): Promise<PIArtifactRecord[]>;
   listLineage(artifactId: string): Promise<PIArtifactRecord[]>;
   updateValidationStatus(artifactId: string, validationStatus: PIArtifactValidationStatus): Promise<boolean>;
 }

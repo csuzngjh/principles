@@ -33,9 +33,11 @@ export interface FencedTerminalWriteInput {
   readonly resultRef?: string;
   /** Required for retry_wait: the ISO time at which the retry becomes due. */
   readonly retryAfterIso?: string;
+  /** Atomic diagnostic payload for needs_human_review (status + review context in one write). */
+  readonly diagnosticJson?: string;
 }
 
-type TerminalStatus = 'succeeded' | 'failed' | 'retry_wait';
+type TerminalStatus = 'succeeded' | 'failed' | 'retry_wait' | 'needs_human_review';
 
 function isValidFence(fence: LeaseFence): boolean {
   try {
@@ -61,6 +63,14 @@ function buildTaskPatch(
     return {
       setSql: 'status = ?, lease_owner = NULL, lease_expires_at = NULL, last_error = ?, updated_at = ?',
       values: ['failed', input.errorCategory, nowIso],
+    };
+  }
+  if (terminal === 'needs_human_review') {
+    return {
+      setSql: `status = ?, lease_owner = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = ?${input.diagnosticJson === undefined ? '' : ', diagnostic_json = ?'}`,
+      values: input.diagnosticJson === undefined
+        ? ['needs_human_review', nowIso]
+        : ['needs_human_review', nowIso, input.diagnosticJson],
     };
   }
   return {
@@ -117,6 +127,11 @@ export class SqliteFencedTaskLifecycle {
   /** Fenced retry: task → retry_wait, the caller's run → failed. */
   async markRetryWait(input: FencedTerminalWriteInput): Promise<TaskRecord> {
     return this.markTerminalSync(input, 'retry_wait');
+  }
+
+  /** Fenced owner-attention terminal: task → needs_human_review, the caller's run closed without artifact publication. */
+  async markNeedsHumanReview(input: FencedTerminalWriteInput): Promise<TaskRecord> {
+    return this.markTerminalSync(input, 'needs_human_review');
   }
 
   /**
@@ -258,7 +273,9 @@ export class SqliteFencedTaskLifecycle {
             ? 'task_completed'
             : terminal === 'failed'
               ? 'task_failed'
-              : (input.failureReason ?? 'task_retry'),
+              : terminal === 'needs_human_review'
+                ? (input.failureReason ?? 'needs_human_review')
+                : (input.failureReason ?? 'task_retry'),
           input.errorCategory,
           input.runId,
           fence.taskId,

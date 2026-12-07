@@ -9,10 +9,11 @@
  * from .pd/config.yaml (same resolution path as run-once).
  *
  * Atomic capability (per user correction 2026-06-18):
- *   ArtificerL2 + Evaluator are atomic — both must run or neither runs.
+ *   policy Artificer + Evaluator are atomic — both must run or neither runs.
  *   The CLI resolves per-agent config (enabled/runtimeProfile) for artificer
- *   and evaluator. When both are enabled, it constructs the ArtificerL2Adapter
- *   via buildArtificerL2GenerateCode and passes CodeRuleCapability.enabled=true.
+ *   and evaluator. When both are enabled, the artificer stage runs the policy
+ *   generation contract through the profile-resolved adapter (task 21.2 deleted
+ *   the free-code L2 assembly) and passes CodeRuleCapability.enabled=true.
  *   When either is disabled, it passes CodeRuleCapability.enabled=false with a
  *   structured reason, and the pipeline degrades to text-principle-only.
  *
@@ -30,9 +31,6 @@ import { runRuleHostPipeline } from '../services/rulehost-pipeline-runner.js';
 import type { RuleHostPipelineResult, CodeRuleCapability, RuleHostAgentAdapters } from '../services/rulehost-pipeline-runner.js';
 import {
   PiAiRuntimeAdapter,
-  ArtificerL2Adapter,
-  DefaultArtificerValidator,
-  createProductionGateDeps,
   resolveAgentRuntimeBinding,
   computeFeatureFlagsFromConfig,
   isFeatureEnabled,
@@ -40,11 +38,10 @@ import {
 } from '@principles/core/runtime';
 import type { EffectivePdConfig, InternalAgentName, PDRuntimeAdapter } from '@principles/core/runtime';
 import type { BehaviorExamplePack } from '@principles/core/runtime';
-import { storeEmitter } from '@principles/core/runtime';
 // FR-07 (PRI-983): the shared Evidence Readiness judgment — same authority as
 // the consumer preflight and the evidence recovery commands.
 import { assessEvidenceReadiness } from '@principles/core/runtime';
-import { WorkspaceTelemetryEmitter, resolveWorkspaceHostToolSemantics } from '@principles/host-runtime';
+
 import { resolveRuntimeFromPdConfig } from '../services/resolve-runtime-from-pd-config.js';
 import { resolveRuleHostReadiness } from '../services/rulehost-readiness.js';
 import type { RuleHostReadinessResult } from '../services/rulehost-readiness.js';
@@ -160,10 +157,10 @@ function resolvePiAiAgentAdapter(
 }
 
 /**
- * Resolve the code-rule capability (atomic: ArtificerL2 + Evaluator).
+ * Resolve the code-rule capability (atomic: policy Artificer + Evaluator).
  *
  * Checks per-agent config for artificer and evaluator. When both are enabled,
- * constructs the ArtificerL2Adapter via buildArtificerL2GenerateCode. When
+ * uses the profile-resolved PiAi adapter. When
  * either is disabled, returns a disabled capability with a structured reason.
  *
  * Returns the capability AND a human-readable status summary for dry-run output.
@@ -228,7 +225,7 @@ function resolveRunRuleHostRuntime(
     };
   }
 
-  // Both enabled — construct the ArtificerL2Adapter.
+  // Both enabled — use the profile-resolved policy generation adapter.
   // Resolve the artificer's runtime profile to get provider/model/apiKeyEnv.
   const { profile: artificerProfile } = artificerBinding;
   if (artificerProfile.type !== 'pi-ai') {
@@ -251,60 +248,15 @@ function resolveRunRuleHostRuntime(
   }
 
   const evaluator = resolvePiAiAgentAdapter(effective, 'evaluator', adapterOptions);
-  agentRuntimeProfiles.artificer = artificerBinding.profileId;
   agentRuntimeProfiles.evaluator = evaluator.profileId;
 
-  // PRI-795 review P1: the CLI process is one-shot — without a durable sink
-  // the artificer_l2_complete evidence (abortOwner/budget/elapsed/stopReason/
-  // tokenUsage) dies with the process, repeating the EP002-R3
-  // "nothing recoverable after a failure" investigation gap. Reuse the
-  // host-runtime workspace-scoped emitter so completions land in
-  // <workspaceDir>/.pd/telemetry/critical-events.jsonl.
-  const artificerEmitter = new WorkspaceTelemetryEmitter(storeEmitter, workspaceDir, (detail) => {
-    console.error(`[run-rulehost] workspace telemetry persist failed: ${detail}`);
-  });
-
-  // PRI-657: production-identical gate deps — the L2 self-validation replay
-  // must cross the same tool semantics as the activation gate (mirrors
-  // internalization-consumer-cycle.ts). An unresolvable workspace host
-  // declaration degrades OBSERVABLY to the baseline gate with reason +
-  // nextAction on stderr (rc-9; stdout stays pure JSON — cli-1). Acceptable
-  // here because this is generation-time self-validation; the activation
-  // gate remains fail-loud downstream.
-  const hostSemantics = resolveWorkspaceHostToolSemantics(workspaceDir);
-  if (!hostSemantics.ok) {
-    console.error(`[run-rulehost] artificer self-validation without host tool semantics: ${hostSemantics.reason} — ${hostSemantics.nextAction}`);
-  }
-  const artificerGateDeps = hostSemantics.ok
-    ? createProductionGateDeps({ toolSemantics: hostSemantics.registry, projectDir: workspaceDir })
-    : createProductionGateDeps();
-
-  const artificerAdapter = new ArtificerL2Adapter({
-    provider: artificerProfile.provider,
-    model: artificerProfile.model,
-    apiKeyEnv: artificerProfile.apiKeyEnv,
-    baseUrl: artificerProfile.baseUrl,
-    gateDeps: artificerGateDeps,
-    validator: new DefaultArtificerValidator(),
-    // PRI-795: fall back to the profile's timeoutMs when --timeout-ms is not
-    // given — parity with resolvePiAiAgentAdapter above. Previously the raw
-    // CLI option (possibly undefined) was passed, silently dropping the L2
-    // loop onto the adapter's 300s default regardless of the profile.
-    totalBudgetMs: timeoutMs ?? artificerProfile.timeoutMs,
-    // Forward profile maxTokens — parity with the consumer-cycle adapter;
-    // omitting it truncates long artificer JSON at the provider's default cap.
-    ...(artificerProfile.maxTokens !== undefined ? { maxTokens: artificerProfile.maxTokens } : {}),
-    // PRI-795: forward profile reasoning so always-thinking models get a
-    // bounded thinking level on the L2 loop too — parity with the
-    // PiAiRuntimeAdapter wiring (it was previously L2-dropped).
-    ...(artificerProfile.reasoning !== undefined ? { reasoning: artificerProfile.reasoning } : {}),
-    eventEmitter: artificerEmitter,
-  });
+  const artificer = resolvePiAiAgentAdapter(effective, 'artificer', adapterOptions);
+  agentRuntimeProfiles.artificer = artificer.profileId;
 
   return {
     agentAdapters: { dreamer: dreamer.adapter, philosopher: philosopher.adapter, scribe: scribe.adapter, evaluator: evaluator.adapter },
     agentRuntimeProfiles,
-    capability: { enabled: true, artificerAdapter },
+    capability: { enabled: true, artificerAdapter: artificer.adapter },
     capabilityStatus: `code_rule_capability: ON (artificer profile='${artificerBinding.profileId}', evaluator profile='${evaluatorBinding.profileId}')`,
   };
 }

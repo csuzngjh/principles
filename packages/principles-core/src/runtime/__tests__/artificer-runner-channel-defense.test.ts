@@ -34,7 +34,6 @@ import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
 import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
-import type { BehaviorExamplePack } from '../internalization/behavior-example-pack.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
 import type { TaskRecord } from '../task-status.js';
@@ -88,27 +87,7 @@ const V2_RULE_CONTEXT = {
   facts: { priorReadOfTarget: 'unknown' as const, readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
 };
 
-const V2_TEST_PACK: BehaviorExamplePack = {
-  sourceNegativeCase: {
-    caseId: 'negative-1',
-    kind: 'negative',
-    toolName: 'write_file',
-    params: { path: '/etc/passwd' },
-    expectedDecision: 'block',
-    ruleContext: V2_RULE_CONTEXT,
-  },
-  ownerDesiredOutcome: 'block writes outside the workspace',
-  positiveCounterexamples: [{
-    caseId: 'positive-1',
-    kind: 'positive',
-    toolName: 'write_file',
-    params: { path: '/project/file.txt' },
-    expectedDecision: 'allow',
-    ruleContext: V2_RULE_CONTEXT,
-  }],
-  evidenceRefs: ['pain://1'],
-  redactionNotes: [],
-};
+;
 
 /** Rule-shaped output with the model's OWN cases (no Owner labels to echo). */
 function makeSelfLabelledOutput(): Record<string, unknown> {
@@ -131,22 +110,6 @@ function makeSelfLabelledOutput(): Record<string, unknown> {
 }
 
 /** Owner-echo violating output: rewrites the Owner-labelled negative case. */
-function makeEchoViolatingOutput(): Record<string, unknown> {
-  const output = makeSelfLabelledOutput();
-  output.goldenTraceCases = [
-    {
-      caseId: 'negative-1',
-      kind: 'negative',
-      toolName: 'write_file',
-      params: { path: '/TOTALLY-REWRITTEN' },
-      expectedDecision: 'block',
-      ruleContext: V2_RULE_CONTEXT,
-    },
-    { caseId: 'positive-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: V2_RULE_CONTEXT },
-  ];
-  return output;
-}
-
 function makeScribeArtifact(): PIArtifactRecord {
   return {
     artifactId: 'pi-art-scribe-001-run-001',
@@ -254,22 +217,6 @@ describe('ArtificerRunner channel-aware evidence defense (PRI-982 / SPEC-PD-IAER
     vi.restoreAllMocks();
   });
 
-  it('prompt channel + missing pack → legal non-L2 pipeline proceeds, task succeeds, no input_invalid', async () => {
-    const harness = await createHarness('prompt', { behaviorExamplePack: undefined });
-
-    const result = await runArtificer(harness.deps);
-
-    expect(result.status).toBe('succeeded');
-    // The runtime adapter WAS invoked — the prompt build did not throw.
-    expect(harness.startRun).toHaveBeenCalledTimes(1);
-    expect(harness.stateManager.markTaskFailed).not.toHaveBeenCalled();
-    expect(harness.stateManager.markTaskRetryWait).not.toHaveBeenCalled();
-    expect(harness.emittedEvents.some((e) => e.eventType === 'artificer_output_invalid')).toBe(false);
-    // No Owner-labelled evidence block in the prompt (pack absent → v2
-    // context instruction omitted; the serialized input carries no pack).
-    const promptPayload = String(harness.startRun.mock.calls[0]?.[0]?.inputPayload ?? '');
-    expect(promptPayload).not.toContain('behaviorExamplePack');
-  });
 
   it('code_tool_hook channel + missing pack → structured input_invalid with stable marker (A1 contract preserved)', async () => {
     const harness = await createHarness('code_tool_hook', { behaviorExamplePack: undefined });
@@ -296,16 +243,4 @@ describe('ArtificerRunner channel-aware evidence defense (PRI-982 / SPEC-PD-IAER
     expect(harness.startRun).not.toHaveBeenCalled();
   });
 
-  it('prompt channel + injected pack → the v2 Owner-echo contract still applies (rewritten case rejected)', async () => {
-    const harness = await createHarness('prompt', { behaviorExamplePack: V2_TEST_PACK });
-    harness.deps.runtimeAdapter.fetchOutput = vi.fn().mockResolvedValue({ payload: makeEchoViolatingOutput() });
-
-    const result = await runArtificer(harness.deps);
-
-    // Injected Owner evidence is protected on every channel (output_invalid
-    // triggers bounded retry via BasePeerRunner rather than succeeding).
-    expect(result.status).toBe('retried');
-    expect(result.errorCategory).toBe('output_invalid');
-    expect(harness.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
-  });
 });

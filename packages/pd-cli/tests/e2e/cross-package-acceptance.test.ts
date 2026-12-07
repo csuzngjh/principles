@@ -30,6 +30,7 @@ import { seedCandidateMaterial } from '../helpers/candidate-identity-fixture.js'
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import Database from 'better-sqlite3';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -39,6 +40,8 @@ import {
 import { evaluateDetailedThroughSharedGate, evaluateThroughSharedGate } from '../../../openclaw-plugin/tests/helpers/shared-gate-eval.js';
 import { OPENCLAW_TOOL_SEMANTIC_MAPPINGS } from '../../../openclaw-plugin/src/constants/tool-semantics.js';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
+import { applyTrajectorySchemaBase, computeArtifactDigest, mapPiArtifactRow } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { CodeRuleCapability } from '../../src/services/rulehost-pipeline-runner.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus, PIArtifactStore, RuntimeCapabilities, RuntimeHealth, RuntimeArtifactRef, ContextItem, StructuredRunOutput, StartRunInput } from '@principles/core/runtime';
 import {
@@ -193,26 +196,53 @@ const XPKG_TEST_PACK = {
   sourceNegativeCase: { caseId: 'neg-1', kind: 'negative' as const, toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' as const, ruleContext: XPKG_RULE_CONTEXT },
   ownerDesiredOutcome: 'block system path writes',
   positiveCounterexamples: [{ caseId: 'pos-1', kind: 'positive' as const, toolName: 'write_file', params: { path: '/project/f.txt' }, expectedDecision: 'allow' as const, ruleContext: XPKG_RULE_CONTEXT }],
-  evidenceRefs: ['pain://xpkg-1'],
+  evidenceRefs: ['pain://xpkg-1', 'tool_call:2'],
   redactionNotes: [],
 };
 
-function artificerV2(taskId: string, priorId?: string): unknown {
+// Task 21.2: the free-code output contract is deleted. The artificer stage emits
+// the RulePolicyV2 policy contract; the pipeline runner wires the trajectory-backed
+// evidence provider internally and PD-overrides the source-case facts from the
+// seeded trajectory (tool_call:2 in session s1 is the second write there).
+function xpkgPolicy() {
+  const testCase = (id: string, origin: 'source' | 'positive' | 'negative', writeTargets: number, expect: 'trigger' | 'no_trigger') => ({
+    id,
+    origin,
+    description: `${origin} ${id}`,
+    facts: { 'session.writeTargets': writeTargets },
+    expect,
+  });
   return {
-    taskId, sourceScribeArtifactId: requireLineage(priorId, 'sourceScribeArtifactId'),
-    requiresContextVersion: 2,
-    evidenceRefs: ['pain://xpkg-1'],
-    // PRI-439/PRI-1326: implementationPlan is a removed v1 field; strict
-    // model-output closure must not see it on the v2 artificer contract.
-    implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; const p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "system path" }; const ctx = input?.context; if (ctx && ctx.facts && ctx.facts.priorReadOfTarget === "no") { return { decision: "block", matched: true, reason: "no prior read" }; } return { decision: "allow", matched: false, reason: "ok" }; }',
-    implementationSummary: 'Block system path writes',
-    goldenTraceCases: [
-      { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/f.txt' }, expectedDecision: 'allow', ruleContext: XPKG_RULE_CONTEXT },
-      { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: XPKG_RULE_CONTEXT },
+    version: 2 as const,
+    principleId: 'model-principle-id',
+    appliesTo: ['write' as const],
+    trigger: { cmp: '>=' as const, left: { fact: 'session.writeTargets' }, right: { const: 2 } },
+    obligation: {
+      label: 'verify repeated writes',
+      acts: ['verify' as const],
+      customChecks: [],
+      freshAfter: 'session' as const,
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    suggestedEnforcement: { start: 'observe' as const, escalateAfterReminders: null, waiverQuota: 0 },
+    extraExemptPrefixes: [],
+    messages: { why: 'Repeated writes need verification.' },
+    tests: [
+      testCase('source-model', 'source', 1, 'trigger'),
+      testCase('positive-a', 'positive', 2, 'trigger'),
+      testCase('positive-b', 'positive', 3, 'trigger'),
+      testCase('negative-a', 'negative', 1, 'no_trigger'),
+      testCase('negative-b', 'negative', 0, 'no_trigger'),
     ],
-    affectedTools: ['write_file'],
-    sourceTrace: { scribeArtifactId: requireLineage(priorId, 'sourceTrace.scribeArtifactId') },
-    risks: [], generatedAt: new Date().toISOString(),
+  };
+}
+
+function artificerV2(_taskId: string, _priorId?: string): unknown {
+  return {
+    kind: 'policy',
+    policy: xpkgPolicy(),
+    rationale: 'Repeated writes are the observable moment that requires verification.',
   };
 }
 
@@ -233,8 +263,10 @@ function evaluatorApproved(taskId: string, artificerArtifactId: string): unknown
 let tmpDir = '';
 
 function makeTmpDir(): string {
-  const dir = path.join(os.tmpdir(), `pd-xpkg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  fs.mkdirSync(dir, { recursive: true });
+  // mkdtempSync creates the directory atomically with an unguessable suffix —
+  // the predictable `os.tmpdir() + Date.now()` shape is flagged as insecure
+  // temp-file creation (CodeQL js/insecure-temporary-file).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-xpkg-'));
   // PRI-661: the pipeline's evaluator replay resolves the production gate
   // context from durable workspace provenance. Seed the declaration the real
   // OpenClaw host would persist on startup (same mapping constants), so the
@@ -245,6 +277,26 @@ function makeTmpDir(): string {
     mappings: OPENCLAW_TOOL_SEMANTIC_MAPPINGS,
     declaredAt: new Date().toISOString(),
   });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  for (const file of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts']) fs.writeFileSync(path.join(dir, 'src', file), 'fixture');
+  // Task 21.2: policy generation evidence is replayed from the trajectory store.
+  // Seed write rows so the source-case reconstruction at tool_call:2 observes
+  // session.writeTargets = 2 (trigger) and the session timelines exist.
+  fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(dir)), { recursive: true });
+  const trajectory = new Database(resolveTrajectoryDbPath(dir));
+  applyTrajectorySchemaBase(trajectory);
+  const insert = trajectory.prepare(`INSERT INTO tool_calls
+    (id, session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind, tool_use_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const row = (id: number, sessionId: string, file: string, createdAt: string) => insert.run(
+    id, sessionId, 'write', 'success', JSON.stringify({ file_path: `src/${file}` }), createdAt, dir, 'openclaw', `tu-${id}`,
+  );
+  row(1, 's1', 'a.ts', '2026-01-01T00:00:00.000Z');
+  row(2, 's1', 'b.ts', '2026-01-01T00:01:00.000Z');
+  row(3, 's2', 'c.ts', '2026-01-01T00:00:00.000Z');
+  row(4, 's3', 'd.ts', '2026-01-01T00:00:00.000Z');
+  row(5, 's4', 'e.ts', '2026-01-01T00:00:00.000Z');
+  trajectory.close();
   return dir;
 }
 
@@ -344,11 +396,20 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     expect(originalArtifact).not.toBeNull();
 
     // Store the revised artifact
-    const revisedContentJson = JSON.stringify({
-      ...JSON.parse(originalArtifact!.contentJson),
-      implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; const p = String(input.action.normalizedPath ?? ""); return (p.startsWith("/etc") || p.startsWith("/boot")) ? { decision: "block", matched: true, reason: "system path blocked (revised)" } : { decision: "allow", matched: false, reason: "ok" }; }',
-      revisionNote: 'Owner expanded coverage to include /boot path',
-    });
+    // Task 21.2: the artifact is a RulePolicyV2 envelope — the owner revision
+    // edits durable policy content (the enforcement start and the owner-facing
+    // message), not free-form code. Strict envelope validation rejects unknown
+    // fields, so the revision stays inside the policy contract.
+    const revisedContentJson = JSON.stringify((() => {
+      const parsed = JSON.parse(originalArtifact!.contentJson) as Record<string, unknown>;
+      const policy = parsed.rulePolicy as Record<string, unknown>;
+      policy.messages = {
+        ...(policy.messages as Record<string, unknown>),
+        why: 'Repeated writes need verification. (Owner revision: block repeated-write patterns immediately.)',
+      };
+      policy.suggestedEnforcement = { start: 'block', escalateAfterReminders: null, waiverQuota: 0 };
+      return parsed;
+    })());
     await artifactStore.upsertArtifact({
       artifactId: revisedArtifactId,
       artifactKind: 'rule',
@@ -467,21 +528,62 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     expect(ourActivation!.deactivatedAt).toBeNull();
     expect(ourActivation!.action).toBe('code_tool_hook_shadow_activate');
 
+    // Task 21.2: policy activations are only evaluated when an Owner decision
+    // row binds the artifact digest + enforcement (policy_digest_unbound skip
+    // otherwise). The production binding is written by the Owner decision
+    // service at promote time; this test exercises the persistence layer
+    // directly, so it writes the same row shape the service would — digest
+    // recomputed from the persisted artifact row, enforcement as Owner-edited.
+    {
+      const artifactRow = sm2.connection.getDb().prepare(
+        'SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at FROM pi_artifacts WHERE artifact_id = ?',
+      ).get(revisedArtifactId) as Parameters<typeof mapPiArtifactRow>[0];
+      const digest = computeArtifactDigest(mapPiArtifactRow(artifactRow));
+      sm2.connection.getDb().prepare(`
+        INSERT INTO activation_decisions (
+          decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+          decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
+        ) VALUES (?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', 'owner-001', 'console_token', 'cred-test', 'xpkg_policy_gate', ?)
+      `).run(
+        `dec-${activationRecord!.activationId}`, activationRecord!.activationId, revisedArtifactId, digest,
+        JSON.stringify({ start: 'block', escalateAfterReminders: null, waiverQuota: 0 }),
+        new Date().toISOString(),
+      );
+    }
+
     // ── Step 7a: Verify shadow activation does NOT block (PRI-489) ────────
     // Shadow mode is observation-only. The RuleHost loads the activation but
     // records shadowDecisions instead of blocking. evaluate() must return
-    // undefined (no block) for shadow activations, even for /etc/passwd.
+    // undefined (no block) for shadow activations, even when the policy triggers.
     // PRI-780: production RuleHostInput always carries context (flag on) —
     // the v2 activation only loads when context.version === 2.
-    const makeRuleHostInput = (targetPath: string): RuleHostInput => ({
-      action: { toolName: 'write_file', normalizedPath: targetPath, targetEvidence: 'structured_path', paramsSummary: { path: targetPath } },
+    // Task 21.2 policy semantics: the production gate assembles policy facts
+    // from the host-provided rule context (`context.facts.sessionWriteTargets`),
+    // exactly as the host enrichment provider supplies them in production. The
+    // writeTargets parameter shapes that session fact: the activated policy
+    // triggers when the session write-target count reaches 2.
+    // Task 21.2 realpath semantics: the gate only judges writes whose target is
+    // realpath-provable, so the evaluation targets are real files in the
+    // workspace. The trigger is the session write-target count, not the path.
+    const triggerTarget = path.join(tmpDir, 'trigger-target.ts');
+    const normalTarget = path.join(tmpDir, 'normal-target.ts');
+    fs.writeFileSync(triggerTarget, 'x');
+    fs.writeFileSync(normalTarget, 'x');
+    const makeRuleHostInput = (targetPath: string, sessionWriteTargets: number): RuleHostInput => ({
+      action: { toolName: 'write', normalizedPath: targetPath, targetEvidence: 'structured_path', paramsSummary: { file_path: targetPath } },
       workspace: { isRiskPath: targetPath.startsWith('/etc') },
       session: { currentGfi: 0 },
       evolution: { epTier: 0 },
       derived: { estimatedLineChanges: 1, bashRisk: 'safe' },
-      context: XPKG_RULE_CONTEXT,
+      context: {
+        ...XPKG_RULE_CONTEXT,
+        facts: {
+          ...XPKG_RULE_CONTEXT.facts,
+          sessionWriteTargets: { status: 'available' as const, lowerBound: sessionWriteTargets, includesCurrent: true },
+        },
+      } as RuleHostInput['context'],
     });
-    const report = await evaluateDetailedThroughSharedGate(tmpDir, makeRuleHostInput('/etc/passwd'));
+    const report = await evaluateDetailedThroughSharedGate(tmpDir, makeRuleHostInput(triggerTarget, 2));
     expect(report.liveDecision).toBeUndefined();
     expect(report.shadowDecisions).toContainEqual(
       expect.objectContaining({ activationId: activationRecord!.activationId }),
@@ -493,6 +595,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     const activationId = activationRecord!.activationId;
     const promoteResult = await stateStore.promoteActivation(activationId, new Date().toISOString());
     expect(promoteResult).toBe(true);
+
 
     // Verify the action is now live
     const liveActivationRecord = await stateStore.getActivationStatus(idempotencyKey);
@@ -507,11 +610,15 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     // 2. Compile the rule code in the production vm sandbox
     // 3. Call evaluate() with system-path and normal-path inputs
     // 4. Verify the rule blocks system paths and allows normal paths
-    const blockResult = await evaluateThroughSharedGate(tmpDir, makeRuleHostInput('/etc/passwd'));
+    // Policy semantics: the live activation blocks the triggering write
+    // (second write target in the session, enforcement start 'block' from the
+    // Owner-edited artifact). A write in a fresh session (first write target,
+    // below the trigger threshold) is not enforced.
+    const blockResult = await evaluateThroughSharedGate(tmpDir, makeRuleHostInput(triggerTarget, 2));
     expect(blockResult).toBeDefined();
     expect(blockResult!.decision).toBe('block');
     expect(blockResult!.matched).toBe(true);
-    expect(await evaluateThroughSharedGate(tmpDir, makeRuleHostInput('/project/src/main.ts'))).toBeUndefined();
+    expect(await evaluateThroughSharedGate(tmpDir, makeRuleHostInput(normalTarget, 1))).toBeUndefined();
 
     // ── Step 8: Owner deactivates (rollback) ───────────────────────────────
     const deactivateResult = await stateStore.deactivateActivation(activationId, new Date().toISOString());
@@ -530,7 +637,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     // (The gate iterates active rules; with zero active rules, no rule can block.)
     const gateActiveRules = activeAfterDeactivate.filter(a => a.deactivatedAt === null);
     expect(gateActiveRules).toHaveLength(0);
-    expect(await evaluateThroughSharedGate(tmpDir, makeRuleHostInput('/etc/passwd'))).toBeUndefined();
+    expect(await evaluateThroughSharedGate(tmpDir, makeRuleHostInput(triggerTarget, 2))).toBeUndefined();
 
     // P2 #5 fix: with includeDeactivated=true, the record IS returned
     const allAfterDeactivate = await stateStore.listCodeToolHookActivations(true);

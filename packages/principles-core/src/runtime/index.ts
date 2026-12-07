@@ -749,8 +749,6 @@ export { runAdversarialLoop, DEFAULT_MAX_ROUNDS } from './adversarial-loop.js';
 export type { AdversarialLoopInput, AdversarialLoopResult } from './adversarial-loop.js';
 
 // RuleHost MVP Activation — Artificer L2 Adapter (PRI-424 / PRI-439 Phase 4)
-export { ArtificerL2Adapter } from './adapter/artificer-l2-adapter.js';
-export type { ArtificerL2AdapterConfig } from './adapter/artificer-l2-adapter.js';
 
 // Pain flood simulation (PRI-208) — pure contract/helpers only; I/O runner lives in pd-cli
 export {
@@ -1449,28 +1447,6 @@ export type {
   L2OutputCapture,
 } from './tools/agent-tool-contract.js';
 export { DreamerOutputV1Typebox, DreamerCandidateTypebox } from './tools/dreamer-output-typebox.js';
-
-// ── Artificer L2 Agent Loop Tools (PRI-439 Phase 4) ────────────────────────────
-//
-// TypeBox redeclaration of ArtificerRuleOutput for pi-agent-core tool parameter
-// schemas, plus the 4-tool contract (read_rulecode_spec, validate_rulecode,
-// replay_rulecode, submit_rulecode) used by ArtificerL2Adapter.
-
-export {
-  ArtificerRuleOutputTypebox,
-  ArtificerSourceTraceTypebox,
-  GoldenTraceCaseInputTypebox,
-} from './tools/artificer-output-typebox.js';
-
-export {
-  buildArtificerL2Tools,
-  ARTIFICER_L2_TOOL_WHITELIST,
-  RULECODE_SPEC_TEXT,
-} from './tools/artificer-l2-tool-contract.js';
-export type {
-  ArtificerL2ToolContext,
-  ArtificerL2OutputCapture,
-} from './tools/artificer-l2-tool-contract.js';
 
 // ── L2 Principle Reader (PRI-431) ─────────────────────────────────────────────
 // Only export the pure-logic entry point from the core barrel.

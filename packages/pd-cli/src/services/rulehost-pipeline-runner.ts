@@ -83,6 +83,7 @@ import { loadPdConfig } from './pd-config-loader.js';
 import {
   createConsentLedgerSourceMaterialAuthorization,
   createEvaluatorRuntimeContext,
+  createRulePolicyGenerationEvidenceProvider,
 } from '@principles/host-runtime';
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after main, matching codebase convention */
 import { compileDemoRule } from './demo-rule-compiler.js';
@@ -98,7 +99,7 @@ import { compileDemoRule } from './demo-rule-compiler.js';
  * pipeline degrades to text-principle-only.
  *
  * The caller (CLI handler) resolves per-agent config (enabled/runtimeProfile)
- * and constructs the ArtificerL2Adapter when both artificer + evaluator are
+ * and uses the policy generation adapter when both artificer + evaluator are
  * enabled. The pipeline runner branches on `enabled` — it does NOT do config
  * resolution itself (separation of concerns: service vs I/O).
  */
@@ -106,7 +107,7 @@ export interface CodeRuleCapability {
   /** Whether the capability is enabled (atomic: both artificer + evaluator enabled in config). */
   readonly enabled: boolean;
   /**
-   * The ArtificerL2Adapter (or test-double) for the artificer stage. Required
+   * The policy generation runtime adapter (or test-double) for the artificer stage. Required
    * when enabled. When enabled, this adapter replaces the base runtimeAdapter
    * for the ArtificerRunner only; EvaluatorRunner still uses the base adapter.
    * Ignored when disabled (may be omitted or set to the base adapter).
@@ -559,6 +560,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
               return new PrincipleTreeLedgerAdapter({ stateDir: `${opts.workspaceDir}/.state` }).resolveCandidatePrincipleIdentity(candidateId, candidate?.rawRecommendationKind);
             } },
         behaviorExamplePack: opts.behaviorExamplePack,
+        policyEvidence: createRulePolicyGenerationEvidenceProvider(opts.workspaceDir),
       },
       {
         ...runnerOptsFor(capability.artificerAdapter),
