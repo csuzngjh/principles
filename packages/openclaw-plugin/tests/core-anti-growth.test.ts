@@ -151,6 +151,12 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // plugin host-config flag via config-health; every capture surface must
     // ask this ONE fail-closed authority (no per-hook weaker gate).
     'conversation-capture-auth.ts',
+    // SPEC-PD-ZERO-CONFIG-LEARNING-001: learning-authorization self-assembly —
+    // plugin I/O boundary. Writes the workspace consent ledger through the
+    // host-runtime grantConsentIfAbsent locked writer (never a direct file
+    // write) and holds the per-process memoization set; the read gates stay
+    // in conversation-capture-auth, this module never participates in them.
+    'learning-authorization.ts',
   ] as const;
 
   // Category 6: Test files

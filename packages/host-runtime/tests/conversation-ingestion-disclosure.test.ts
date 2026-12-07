@@ -11,11 +11,11 @@ describe('conversation ingestion disclosure contract (R1/W1)', () => {
   it('owns one canonical disclosure version per host', () => {
     expect(CODEX_INGESTION_DISCLOSURE_VERSION).toBe('g2b-2026-11-12');
     expect(WORKBUDDY_INGESTION_DISCLOSURE_VERSION).toBe('wb-2026-11-11');
-    expect(OPENCLAW_INGESTION_DISCLOSURE_VERSION).toBe('oc-2026-11-29');
+    expect(OPENCLAW_INGESTION_DISCLOSURE_VERSION).toBe('oc-2026-12-07');
     expect(CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST).toEqual({
       codex: 'g2b-2026-11-12',
       workbuddy: 'wb-2026-11-11',
-      openclaw: 'oc-2026-11-29',
+      openclaw: 'oc-2026-12-07',
     });
   });
 

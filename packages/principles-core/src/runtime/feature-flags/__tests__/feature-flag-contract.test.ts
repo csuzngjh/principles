@@ -265,6 +265,11 @@ describe('computeEffectiveFlags', () => {
       // silent semantic-detection gap — see QUIET_FLAG_LIFECYCLE GRADUATE
       // row; rollback = config override.
       if (flag.id === 'signal_collector') continue;
+      // SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07):
+      // identity metadata defaults on — the off-by-default second gate caused
+      // silent evidence-chain degradation in production; explicit workspace
+      // override enabled=false remains honored.
+      if (flag.id === 'host_identity_minimal_metadata') continue;
       // SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6 (Owner directive 2026-12-02):
       // the 4 pain perception flags default on (rollback = explicit config override).
       if (

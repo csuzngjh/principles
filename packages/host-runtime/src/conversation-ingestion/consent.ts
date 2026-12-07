@@ -52,7 +52,7 @@ export type ConversationConsentHostKind = 'codex' | 'workbuddy' | 'openclaw';
  * that makes every observed flag/consent combination interpretable.
  */
 export type ConversationIngestionConsentDecision = 'pending' | 'granted' | 'revoked' | 'failed';
-export type ConversationIngestionConsentDecidedVia = 'pd_codex_setup' | 'codex_plugin_setup' | 'pd_workbuddy_setup' | 'pd_console' | 'owner_directive';
+export type ConversationIngestionConsentDecidedVia = 'pd_codex_setup' | 'codex_plugin_setup' | 'pd_workbuddy_setup' | 'pd_console' | 'owner_directive' | 'install_default';
 
 export interface ConversationIngestionConsentRecord {
   decision: ConversationIngestionConsentDecision;
@@ -102,7 +102,7 @@ function isDecision(value: unknown): value is ConversationIngestionConsentDecisi
 }
 
 function isDecidedVia(value: unknown): value is ConversationIngestionConsentDecidedVia {
-  return value === 'pd_codex_setup' || value === 'codex_plugin_setup' || value === 'pd_workbuddy_setup' || value === 'pd_console' || value === 'owner_directive';
+  return value === 'pd_codex_setup' || value === 'codex_plugin_setup' || value === 'pd_workbuddy_setup' || value === 'pd_console' || value === 'owner_directive' || value === 'install_default';
 }
 
 function isHostKind(value: unknown): value is ConversationConsentHostKind {
@@ -137,7 +137,7 @@ function validateRecord(hostKind: string, value: unknown): { record: Conversatio
   if (!isDecision(obj.decision)) errors.push(`hosts.${hostKind}.decision must be pending|granted|revoked|failed`);
   if (!isNonShortString(obj.disclosureVersion, 40)) errors.push(`hosts.${hostKind}.disclosureVersion must be a short non-empty string`);
   if (!isIsoTimestamp(obj.decidedAt)) errors.push(`hosts.${hostKind}.decidedAt must be a parseable ISO-8601 string`);
-  if (!isDecidedVia(obj.decidedVia)) errors.push(`hosts.${hostKind}.decidedVia must be pd_codex_setup|codex_plugin_setup|owner_directive`);
+  if (!isDecidedVia(obj.decidedVia)) errors.push(`hosts.${hostKind}.decidedVia must be pd_codex_setup|codex_plugin_setup|owner_directive|install_default`);
   if (obj.failureReason !== undefined && !isNonShortString(obj.failureReason, 200)) {
     errors.push(`hosts.${hostKind}.failureReason must be a non-empty string (≤200 chars) when present`);
   }
@@ -471,9 +471,12 @@ export function recordConversationIngestionConsent(
  *   `{ ok: true, outcome: 'preserved_existing', record }`.
  * - Preserves all sibling host slots.
  *
- * NOTE (W1): Installers must NOT call this autonomously to fabricate Owner
- * consent; it is only called when an explicit Owner confirmation or verified
- * Owner directive is being recorded without risking a revoke race.
+ * NOTE (W1, revised by SPEC-PD-ZERO-CONFIG-LEARNING-001): callers must pass an
+ * honest `decidedVia`. `owner_directive` still requires an evidenceRef proving
+ * an explicit Owner decision. `install_default` records the product's
+ * default-on posture (installing PD is the learning authorization — Owner
+ * directive 2026-12-07) and may be written by activation self-assembly paths.
+ * Neither value may overwrite an existing record — `revoked` is terminal here.
  */
 export function grantConsentIfAbsent(
   workspaceDir: string,
