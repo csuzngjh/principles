@@ -519,7 +519,13 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       contentJson: JSON.stringify({
         taskId: ARTIFICER_ID, sourceScribeArtifactId: SCRIBE_ART,
         implementationCode: 'function evaluate(input) { return { decision: "allow", matched: true, reason: "ok" }; }',
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:d1'],
         goldenTraceCases: [
+          { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/safe.txt' }, expectedDecision: 'allow' },
+          { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
+        ],
+        ownerGoldenTraceCases: [
           { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/safe.txt' }, expectedDecision: 'allow' },
           { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
         ],

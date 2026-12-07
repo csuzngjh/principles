@@ -411,7 +411,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_agent_draft_insert_failed'),
   Type.Literal('evaluator_agent_draft_inserted'),
   Type.Literal('evaluator_artificer_dep_selected'),
-  Type.Literal('evaluator_attribution_scope_resolve_failed'),
   Type.Literal('evaluator_completion_intent_finalize_terminal'),
   Type.Literal('evaluator_completion_intent_read_failed'),
   Type.Literal('evaluator_completion_intent_resumed'),
@@ -430,7 +429,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_formation_context_resolved'),
   Type.Literal('evaluator_formation_context_skipped'),
   Type.Literal('evaluator_formation_dreamer_artifact_missing'),
-  Type.Literal('evaluator_governance_effect_out_of_scope_selected'),
   // PRI-843: Principle↔Pain mismatch disposition selected (the marker concern
   // was honored and the completion routes to Owner review).
   Type.Literal('evaluator_governance_effect_principle_pain_mismatch_selected'),

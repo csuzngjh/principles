@@ -74,7 +74,7 @@ import type { OutputLanguage } from '../language-directive.js';
 import { extractExecutionConditions, extractIntentContract, type IntentContractV1 } from './intent-contract.js';
 // PRI-426: single-round adversarial sandbox replay in succeedTask.
 import { evaluateRefinerRuleHostGate, type RefinerRuleHostGateDeps } from './refiner-rulehost-gate.js';
-import { attributionFromLayer, partitionV2OutOfScopeFailures, resolveRequiresContextVersionFromArtifact } from './rule-reliability-validation.js';
+import { attributionFromLayer } from './rule-reliability-validation.js';
 import { adversarialCasesToGoldenTrace, systemAdversarialCasesToGoldenTrace } from './adversarial-case.js';
 import type { SystemAdversarialCase } from './adversarial-case.js';
 import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
@@ -1638,13 +1638,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // 不依赖任何瞬时变量。派生结果随 intent 持久化 —— fresh 与 resume 由同
     // 一 durable 判据得到同一处置，重启不改变已选定的治理动作 (R2 复现的
     // 治理漂移断点)。
-    const sourceArtificerArtifactIdForGovernance = context.sourceArtificerArtifactId
-      ?? finalOutput.sourceArtificerArtifactId
-      ?? null;
     const governanceEffect = await this.deriveGovernanceEffect(taskId, {
       output: finalOutput,
-      sourceArtificerArtifactId: sourceArtificerArtifactIdForGovernance,
-      diagnosticReplayEvidence,
       formationContextPresent: context.formationContext !== undefined,
     });
 
@@ -1959,70 +1954,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // rejected / needs_revision (repair loop off): 无治理效果 — commit 门的
     // transition decision 依据 durable runnerDecision fail-closed。
     return { kind: 'completed', ruleArtifactId: null };
-  }
-
-  /**
-   * PRI-703 Phase 2: extract failed replay caseIds from the evaluator output.
-   * Trust-boundary (rc-1/rc-4): adversarialResult.failedCases is untrusted
-   * artifact content — validate each element's caseId shape; malformed entries
-   * are skipped (they cannot inform scoping decisions).
-   */
-  private static extractFailedCases(output: EvaluatorOutputV1): readonly { caseId: string; expectedDecision?: string }[] {
-    // rc-1/rc-2 (ERR-001): adversarialResult.failedCases is untrusted
-    // artifact content — narrow via the class's isRecord/Array guards, no `as`.
-    // Round-2 R1: extract the sandbox-carried expectedDecision per case for
-    // the oracle-consistency check in partitionV2OutOfScopeFailures. The
-    // stored value is only ever COMPARED against the compile-time template
-    // oracle — it is never the classification source of truth.
-    if (!EvaluatorRunner.isRecord(output)) return [];
-    const {adversarialResult} = output;
-    if (!EvaluatorRunner.isRecord(adversarialResult)) return [];
-    const {failedCases} = adversarialResult;
-    if (!Array.isArray(failedCases)) return [];
-    const extracted: { caseId: string; expectedDecision?: string }[] = [];
-    for (const entry of failedCases) {
-      if (!EvaluatorRunner.isRecord(entry)) continue;
-      const {caseId} = entry;
-      if (typeof caseId !== 'string' || caseId.trim() === '') continue;
-      const {expectedDecision} = entry;
-      extracted.push(
-        typeof expectedDecision === 'string' && expectedDecision.trim() !== ''
-          ? { caseId, expectedDecision }
-          : { caseId },
-      );
-    }
-    return extracted;
-  }
-
-  /**
-   * PRI-703 Phase 2: resolve the rule's requiresContextVersion from the
-   * DURABLE artificer artifact (never from the LLM-forgible evaluator copy).
-   * Three-way result (see resolveRequiresContextVersionFromArtifact):
-   *   2 / undefined → resolved (v2 / v1) — the scope partition MUST run;
-   *   null → unresolvable (attribution stays inconclusive — fail-open to the
-   *          existing repair path, never blocks the loop on a read error).
-   *
-   * 评审 P1 修正：key-absent on a PARSED artifact is deterministically v1
-   * (artificer schema only ever writes literal 2) and must reach the
-   * partition — collapsing it into null made the out-of-scope routing
-   * unreachable in production for exactly its target population (v1 rules).
-   */
-  private async resolveRequiresContextVersion(
-    artificerArtifactId: string,
-    taskId: string,
-  ): Promise<number | undefined | null> {
-    try {
-      const artifact = await this.artifactStore.getArtifactById(artificerArtifactId);
-      if (!artifact) return null;
-      return resolveRequiresContextVersionFromArtifact(artifact.contentJson);
-    } catch (err) {
-      this.emitEvent('attribution_scope_resolve_failed', taskId, {
-        artificerArtifactId,
-        reason: err instanceof Error ? err.message : String(err),
-        nextAction: 'verify_artifact_store_read_for_failure_attribution',
-      });
-      return null;
-    }
   }
 
   /**
@@ -2665,21 +2596,11 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     evaluatorTaskId: string,
     ctx: {
       output: EvaluatorOutputV1;
-      sourceArtificerArtifactId: string | null;
-      diagnosticReplayEvidence?: { ran: true; passed: boolean; failedCaseCount: number } | undefined;
       /** PRI-843: whether formation evidence was actually injected into the prompt. */
       formationContextPresent: boolean;
     },
   ): Promise<{ selectedEffect?: 'needs_human_review'; effectReasonCode?: string } | undefined> {
     // ── PRI-843: Principle↔Pain mismatch → Owner review ──
-    // A mismatch finding is a PRINCIPLE-level question. The only machine exit
-    // below is the artificer repair loop, which can only regenerate the RULE —
-    // seeding it on a principle-level demand is the structural death loop the
-    // SPEC forbids (same shape as PRI-703's evaluator_test_out_of_scope), and
-    // `requiredChanges` may not carry it either. Route to Owner review
-    // instead, mirroring that precedent. Honored only when formation evidence
-    // was actually injected: without it the model has no pain evidence to
-    // cite, so a marker would be hallucination, not signal.
     if (ctx.formationContextPresent && hasPrinciplePainMismatchFinding(ctx.output)) {
       this.emitEvent('governance_effect_principle_pain_mismatch_selected', evaluatorTaskId, {
         nextAction: 'owner_decision_required_principle_pain_mismatch',
@@ -2687,44 +2608,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       return {
         selectedEffect: 'needs_human_review',
         effectReasonCode: HUMAN_REVIEW_REASON.principlePainMismatch,
-      };
-    }
-    if (ctx.output.evaluation?.decision !== 'needs_revision') return undefined;
-    if (!this.isRepairLoopEnabled()) return undefined;
-
-    // P1 provenance: fresh 要求 ran:true;resume 无 live 重放时等价判据为
-    // durable adversarialResult 形态 (passed:false + failedCases>0)。
-    const freshReplayFailed = ctx.diagnosticReplayEvidence?.ran === true && ctx.diagnosticReplayEvidence.passed === false;
-    let durableReplayFailed = false;
-    if (EvaluatorRunner.isRecord(ctx.output)) {
-      const {adversarialResult} = ctx.output;
-      if (EvaluatorRunner.isRecord(adversarialResult)) {
-        const {passed} = adversarialResult;
-        const {failedCases} = adversarialResult;
-        durableReplayFailed = passed === false && Array.isArray(failedCases) && failedCases.length > 0;
-      }
-    }
-    if (!freshReplayFailed && !durableReplayFailed) return undefined;
-
-    const failedCases = EvaluatorRunner.extractFailedCases(ctx.output);
-    if (failedCases.length === 0) return undefined;
-    const requiresContextVersion = ctx.sourceArtificerArtifactId
-      ? await this.resolveRequiresContextVersion(ctx.sourceArtificerArtifactId, evaluatorTaskId)
-      : null;
-    if (requiresContextVersion === null) return undefined;
-
-    const partition = partitionV2OutOfScopeFailures({
-      requiresContextVersion: requiresContextVersion === 2 ? 2 : undefined,
-      failedCases,
-    });
-    if (partition.isPureOutOfScope) {
-      this.emitEvent('governance_effect_out_of_scope_selected', evaluatorTaskId, {
-        outOfScopeCaseIds: [...partition.outOfScope],
-        nextAction: 'selected_effect_needs_human_review_evaluator_test_out_of_scope',
-      });
-      return {
-        selectedEffect: 'needs_human_review',
-        effectReasonCode: 'evaluator_test_out_of_scope',
       };
     }
     return undefined;
@@ -2800,31 +2683,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const inheritedInputArtifactRefs = inheritedArtificerPi ? [...inheritedArtificerPi.inputArtifactRefs] : [];
     const ownerEvidenceSelection = inheritedArtificerPi?.ownerEvidenceSelection;
 
-    // ── PRI-703 Phase 2 (Owner decision 2026-09-07): deterministic failure
-    // attribution BEFORE seeding a repair round. "测试失败 → 继续改 Rule" is
-    // the wrong default; a needs_revision whose replay failures are ALL
-    // v2-context template cases judging a v1 (action-only) rule is a
-    // TEST-SCOPE problem (FAILED_TEST attribution): the v1 channel
-    // structurally cannot express context semantics, so no rule repair can
-    // ever satisfy those cases (Episode 001's 18/18 death-loop). Route to
-    // owner review with the channel-limitation signal instead of seeding a
-    // doomed repair round.
-    // Provenance: adversarialResult on the output here was written by
-    // executeDeterministicReplay in THIS invocation (diagnosticReplayEvidence
-    // ran:true) or absent — never LLM-forged (the pre-replay LLM copy was
-    // replaced before the effects phase).
-    //
-    // 混合场景 (in-scope ⊕ out-of-scope 并存): 修复任务照常 seed (有真实
-    // Rule 缺陷可修),但归因上下文随 RepairPayload 流动,让修复 LLM 知道
-    // 哪些 case 是通道限制 (不得尝试满足) — "哪里失败/为什么/改哪里" 三问
-    // 在载荷层可回答 (PRI-705)。
-    let repairAttribution: RepairPayload['failureAttribution'] | undefined;
-    // Round-2 R2: 出界处置以持久化的 completion intent 为权威。fresh 路径在
-    // recordCompletionOrThrow 之前已由 deriveGovernanceEffect 写入
-    // selectedEffect='needs_human_review' —— 同一 durable 依据 (R1 oracle 校验
-    // 的 partition) 派生; resume 路径经 recoverIntentOutput 后重读本 intent,
-    // 无需重算也无需任何瞬时变量。瞬时 evidence 门只作 fresh 快路径与
-    // 派生时的 provenance 校验, 不再是出界判定的唯一载体 (R2 漂移断点)。
     const completionIntent = await this.readPendingOrAppliedCompletionIntent(evaluatorTaskId);
     {
       const intent = completionIntent;
@@ -2839,39 +2697,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           nextAction: 'owner_decision_required_channel_upgrade_or_principle_revision',
         });
         return { kind: 'max_iterations_reached', detail: 'test_out_of_scope' };
-      }
-    }
-    if (ctx.diagnosticReplayEvidence?.ran === true && ctx.diagnosticReplayEvidence.passed === false) {
-      const failedCases = EvaluatorRunner.extractFailedCases(output);
-      if (failedCases.length > 0) {
-        const sourceArtificerArtifactIdForScope = ctx.sourceArtificerArtifactId ?? output.sourceArtificerArtifactId;
-        const requiresContextVersion = sourceArtificerArtifactIdForScope
-          ? await this.resolveRequiresContextVersion(sourceArtificerArtifactIdForScope, evaluatorTaskId)
-          : null;
-        if (requiresContextVersion !== null) {
-          const partition = partitionV2OutOfScopeFailures({
-            requiresContextVersion: requiresContextVersion === 2 ? 2 : undefined,
-            failedCases,
-          });
-          if (partition.isPureOutOfScope) {
-            this.emitEvent('repair_loop_test_out_of_scope', evaluatorTaskId, {
-              runId: evaluatorRunId,
-              attribution: attributionFromLayer('test'),
-              outOfScopeCaseIds: [...partition.outOfScope],
-              failedCaseCount: ctx.diagnosticReplayEvidence.failedCaseCount,
-              reason: 'all_replay_failures_are_v2_context_cases_judging_a_v1_rule',
-              nextAction: 'owner_decision_required_channel_upgrade_or_principle_revision',
-            });
-            return { kind: 'max_iterations_reached', detail: 'test_out_of_scope' };
-          }
-          if (partition.outOfScope.length > 0) {
-            repairAttribution = {
-              attribution: attributionFromLayer('rule'),
-              outOfScopeCaseIds: [...partition.outOfScope],
-              reason: `replay failures mix real rule defects (in-scope cases: ${partition.inScope.join(', ')}) with test-scope v2-context cases (${partition.outOfScope.join(', ')}) that the v1 action-only channel structurally cannot express — do NOT attempt to satisfy the out-of-scope cases`,
-            };
-          }
-        }
       }
     }
 
@@ -2979,7 +2804,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       sourceEvaluatorTaskId: evaluatorTaskId,
       sourceEvaluatorRunId: evaluatorRunId,
       ...(ctx.diagnosticReplayEvidence ? { diagnosticReplay: ctx.diagnosticReplayEvidence } : {}),
-      ...(repairAttribution !== undefined ? { failureAttribution: repairAttribution } : {}),
     };
 
     // Delegate to the injected seeder — core peer runners do NOT call
@@ -3167,7 +2991,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       return { updatedOutput: null, skipReason: 'artificer_artifact_unparseable' };
     }
 
-    const { implementationCode, goldenTraceCases, ownerGoldenTraceCases, affectedTools, requiresContextVersion } = artificerParsed;
+    const { implementationCode, ownerGoldenTraceCases, affectedTools, requiresContextVersion } = artificerParsed;
     if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
       // Artificer output is V1 (no code) but the evaluator emitted V2. This is
       // a mismatch — degrade rather than replay against missing code.
@@ -3179,40 +3003,40 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       return { updatedOutput: null, skipReason: 'artificer_artifact_has_no_implementation_code' };
     }
 
-    // Merge positive cases from the Artificer golden trace into the adversarial
-    // trace. buildGoldenTraceFromArtificer validates each case structurally
-    // (Runtime Contract Rule 4) and returns ok=false on any malformed entry.
-    let positiveCases: GoldenTraceCase[];
-    let ownerNegativeCases: GoldenTraceCase[] = [];
-    if (requiresContextVersion === 2) {
-      if (!Array.isArray(ownerGoldenTraceCases)) {
-        this.emitEvent('adversarial_replay_skipped', taskId, {
-          runId,
-          reason: 'owner_golden_trace_stamp_missing_or_invalid',
-          nextAction: 'regenerate_artificer_artifact_from_the_current_validated_owner_behavior_example_pack',
-        });
-        return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_missing_or_invalid' };
-      }
-      const ownerBuild = buildGoldenTraceFromArtificer({ cases: ownerGoldenTraceCases });
-      const ownerPositives = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'positive') : [];
-      ownerNegativeCases = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'negative') : [];
-      if (!ownerBuild.ok || ownerPositives.length === 0 || ownerNegativeCases.length === 0
-        || ownerBuild.trace.cases.some((c) => c.expectedDecision === 'propose_correction')
-        || ownerNegativeCases.some((c) => c.expectedDecision !== 'block')) {
-        this.emitEvent('adversarial_replay_skipped', taskId, {
-          runId,
-          reason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair',
-          nextAction: 'restore_a_validated_owner_pack_with_at_least_one_allow_positive_and_one_block_negative_case',
-        });
-        return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair' };
-      }
-      positiveCases = ownerPositives;
-    } else {
-      // Legacy v1 artifacts predate the system-owned pack stamp and remain
-      // readable. New context-v2 RuleCode never falls back to model-authored
-      // examples as its independent Owner acceptance baseline.
-      positiveCases = this.extractPositiveCases(goldenTraceCases);
+    // Wave 2J-3: deterministic replay requires v2 context contract (no v1 fallback).
+    if (requiresContextVersion !== 2) {
+      this.emitEvent('adversarial_replay_skipped', taskId, {
+        runId,
+        reason: 'unsupported_context_version',
+        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
+      });
+      return { updatedOutput: null, skipReason: 'unsupported_context_version' };
     }
+
+    // Validate the system-stamped Owner-labelled cases. buildGoldenTraceFromArtificer
+    // validates each case structurally (Runtime Contract Rule 4).
+    if (!Array.isArray(ownerGoldenTraceCases)) {
+      this.emitEvent('adversarial_replay_skipped', taskId, {
+        runId,
+        reason: 'owner_golden_trace_stamp_missing_or_invalid',
+        nextAction: 'regenerate_artificer_artifact_from_the_current_validated_owner_behavior_example_pack',
+      });
+      return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_missing_or_invalid' };
+    }
+    const ownerBuild = buildGoldenTraceFromArtificer({ cases: ownerGoldenTraceCases });
+    const ownerPositives = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'positive') : [];
+    let ownerNegativeCases: GoldenTraceCase[] = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'negative') : [];
+    if (!ownerBuild.ok || ownerPositives.length === 0 || ownerNegativeCases.length === 0
+      || ownerBuild.trace.cases.some((c) => c.expectedDecision === 'propose_correction')
+      || ownerNegativeCases.some((c) => c.expectedDecision !== 'block')) {
+      this.emitEvent('adversarial_replay_skipped', taskId, {
+        runId,
+        reason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair',
+        nextAction: 'restore_a_validated_owner_pack_with_at_least_one_allow_positive_and_one_block_negative_case',
+      });
+      return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair' };
+    }
+    let positiveCases: GoldenTraceCase[] = ownerPositives;
     let scribe: unknown = null;
     try { scribe = context.scribeArtifact === null ? null : JSON.parse(context.scribeArtifact); } catch { /* the declaration extraction below fails closed on malformed content */ }
     const verification = deriveRuleCodeVerification(scribe, [...positiveCases, ...ownerNegativeCases], this.hostSemanticContext?.tools ?? []);
@@ -3292,7 +3116,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // PRI-741: host-name parity case — the rule must reach the same decision
     // under the REAL host tool name as under the author's vocabulary.
     const hostAliasCase = this.generateHostAliasCase(
-      verification.required.length > 0 ? verification.replayCases : requiresContextVersion === 2 ? ownerGoldenTraceCases : goldenTraceCases,
+      verification.required.length > 0 ? verification.replayCases : ownerGoldenTraceCases,
       taskId,
       runId,
     );
@@ -3606,21 +3430,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       }
     }
     return { ok: true, principleId };
-  }
-
-  /**
-   * Extract structurally-valid positive GoldenTraceCases from the Artificer
-   * goldenTraceCases array. Uses buildGoldenTraceFromArtificer (which re-
-   * validates each case) and filters for kind='positive'. Returns [] when
-   * the input is missing/malformed — the caller degrades to a skip (ERR-069:
-   * never trust unvalidated candidates).
-   */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  private extractPositiveCases(rawCases: unknown): GoldenTraceCase[] {
-    if (!Array.isArray(rawCases)) return [];
-    const buildResult = buildGoldenTraceFromArtificer({ cases: rawCases });
-    if (!buildResult.ok) return [];
-    return buildResult.trace.cases.filter((c) => c.kind === 'positive');
   }
 
   /**
@@ -4098,6 +3907,14 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     const { implementationCode, goldenTraceCases, affectedTools, requiresContextVersion, evidenceRefs } = artificerParsed;
+    if (requiresContextVersion !== 2) {
+      this.emitEvent('rule_assembly_failed', taskId, {
+        runId,
+        reason: 'unsupported_context_version',
+        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
+      });
+      return null;
+    }
     if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
       this.emitEvent('rule_assembly_failed', taskId, {
         runId,
@@ -4290,8 +4107,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
 
     const hostContext = this.hostSemanticContext;
     const hostKinds = hostContext?.hostKinds;
-    const hasHostInputContract = requiresContextVersion === 2
-      && hostContext !== null
+    const hasHostInputContract = hostContext !== null
       && Array.isArray(hostKinds)
       && hostKinds.length > 0
       && hostKinds.every((kind) => typeof kind === 'string' && kind.trim() !== '')
@@ -4353,7 +4169,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         }
       }
     }
-    if (requiresContextVersion === 2 && !hasHostInputContract) {
+    if (!hasHostInputContract) {
       this.emitEvent('rule_host_input_contract_skipped', taskId, {
         runId,
         reason: hostContext === null ? 'host_semantic_context_missing' : 'host_semantic_context_invalid_or_empty',
@@ -4377,7 +4193,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       ruleHostGateDecision: 'accepted_shadow',
       sourceArtificerArtifactId: assemblyInput.sourceArtificerArtifactId ?? output.sourceArtificerArtifactId,
       adversarialResult: output.adversarialResult,
-      ...(requiresContextVersion === 2 ? { requiresContextVersion } : {}),
+      requiresContextVersion: 2 as const,
       ...(hasHostInputContract ? {
         ruleHostInputContract: {
           // Input v2 adds host-owned recovery-control semantics. Old Codex /
@@ -4390,8 +4206,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         },
       } : {}),
       // PRI-490: preserve evidenceRefs from Artificer artifact into rule artifact.
-      // Only include when the array is valid (non-empty strings) — v1 rules may omit.
-      ...(requiresContextVersion === 2 && Array.isArray(evidenceRefs) && evidenceRefs.every((e: unknown) => typeof e === 'string' && e.trim() !== '')
+      ...(Array.isArray(evidenceRefs) && evidenceRefs.every((e: unknown) => typeof e === 'string' && e.trim() !== '')
         ? { evidenceRefs: evidenceRefs as string[] }
         : {}),
       // PRI-703 Phase 1: forward the principle's intent contract verbatim —
