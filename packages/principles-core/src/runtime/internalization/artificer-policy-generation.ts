@@ -9,6 +9,7 @@ import { FACT_CATALOG, FACT_CATALOG_VERSION } from './rule-policy/fact-catalog.j
 import { validateRulePolicyV2, validatePolicyEnforcement, type PolicyEnforcement, type PolicyTestCase, type RulePolicyV2 } from './rule-policy/rule-policy.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, type HostPolicyDefaults } from './rule-policy/policy-testing.js';
 import { simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './rule-policy/policy-replay.js';
+import type { PolicyArtifactGenerationReport, RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { PolicyEnv } from './rule-policy/policy-evaluator.js';
 import type { WorkspaceStrictnessLevel } from '../config/pd-config-types.js';
 
@@ -46,7 +47,7 @@ export type ArtificerPolicyGenerationOutput =
 export interface PolicyGenerationEvidence {
   readonly sourceCase: PolicyTestCase;
   readonly sessions: readonly SessionTimeline[];
-  readonly host: HostPolicyDefaults;
+  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean };
 }
 
 export interface PolicyGenerationSourceEvidence {
@@ -66,35 +67,9 @@ export interface DraftFailure {
   readonly details?: unknown;
 }
 
-export interface GenerationReport {
-  readonly rounds: number;
-  readonly strictness: WorkspaceStrictness;
-  readonly triggerBudget: number;
-  readonly attempts: readonly {
-    readonly round: number;
-    readonly failures: readonly DraftFailure[];
-  }[];
-  readonly final: {
-    readonly test: ReturnType<typeof runPolicyTests>;
-    readonly matrixFailures: readonly string[];
-    readonly replay: ReplayReport;
-  };
-}
+export type GenerationReport = PolicyArtifactGenerationReport;
 
-export interface ArtificerPolicyArtifactContent {
-  readonly ruleId: string;
-  readonly ruleLineageId: string;
-  readonly rulePolicy: RulePolicyV2;
-  readonly factCatalogVersion: number;
-  readonly actRegistryVersion: number;
-  readonly meta: {
-    readonly ruleId: string;
-    readonly versionSequence: number;
-    readonly ruleLineageId: string;
-  };
-  readonly inputContract: unknown;
-  readonly generationReport: GenerationReport;
-}
+export type ArtificerPolicyArtifactContent = RulePolicyArtifactContent;
 
 export type ArtificerRunnerOutput =
   | ArtificerPolicyArtifactContent
@@ -107,6 +82,7 @@ export interface DraftAssessment {
   readonly test?: ReturnType<typeof runPolicyTests>;
   readonly matrixFailures?: readonly string[];
   readonly replay?: ReplayReport;
+  readonly host?: PolicyGenerationEvidence['host'];
 }
 
 function rec(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
@@ -334,7 +310,7 @@ export async function assessPolicyDraft(input: {
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
   if (replay.triggerShare > budget) failures.push({ kind: 'trigger_budget', summary: `triggerShare ${replay.triggerShare} exceeds ${input.strictness} budget ${budget}` });
-  return { ok: failures.length === 0, policy, failures, test, matrixFailures, replay };
+  return { ok: failures.length === 0, policy, failures, test, matrixFailures, replay, host: evidence.host };
 }
 
 export function policyArtifactContent(input: {
@@ -354,43 +330,5 @@ export function policyArtifactContent(input: {
     meta: { ruleId, versionSequence: input.versionSequence, ruleLineageId: input.ruleLineageId },
     inputContract: input.inputContract ?? null,
     generationReport: input.generationReport,
-  };
-}
-
-/** Validate the persisted artifact envelope at recovery/consumer boundaries. */
-export function validateArtificerPolicyArtifactContent(value: unknown): { ok: true; content: ArtificerPolicyArtifactContent } | { ok: false; errors: string[] } {
-  if (!rec(value)) return { ok: false, errors: ['artifact content must be an object'] };
-  const errors: string[] = [];
-  const allowed = new Set(['ruleId', 'ruleLineageId', 'rulePolicy', 'factCatalogVersion', 'actRegistryVersion', 'meta', 'inputContract', 'generationReport']);
-  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
-  if (unknown.length > 0) errors.push(`unknown fields: ${unknown.join(',')}`);
-  if (!text(value.ruleId)) errors.push('ruleId must be a non-empty string');
-  if (!text(value.ruleLineageId)) errors.push('ruleLineageId must be a non-empty string');
-  if (typeof value.factCatalogVersion !== 'number' || !Number.isSafeInteger(value.factCatalogVersion) || value.factCatalogVersion < 1) errors.push('factCatalogVersion must be a positive integer');
-  if (typeof value.actRegistryVersion !== 'number' || !Number.isSafeInteger(value.actRegistryVersion) || value.actRegistryVersion < 1) errors.push('actRegistryVersion must be a positive integer');
-  const policy = validateRulePolicyV2(value.rulePolicy);
-  if (!policy.ok) errors.push(...policy.errors.map((error) => `rulePolicy.${error.path}: ${error.message}`));
-  if (!rec(value.meta) || value.meta.ruleId !== value.ruleId || value.meta.ruleLineageId !== value.ruleLineageId
-    || typeof value.meta.versionSequence !== 'number' || !Number.isSafeInteger(value.meta.versionSequence) || value.meta.versionSequence < 1) {
-    errors.push('meta must echo ruleId/ruleLineageId and carry a positive integer versionSequence');
-  }
-  if (!rec(value.generationReport)) errors.push('generationReport must be an object');
-  if (errors.length > 0 || !policy.ok) return { ok: false, errors };
-  return {
-    ok: true,
-    content: {
-      ruleId: value.ruleId as string,
-      ruleLineageId: value.ruleLineageId as string,
-      rulePolicy: policy.policy,
-      factCatalogVersion: value.factCatalogVersion as number,
-      actRegistryVersion: value.actRegistryVersion as number,
-      meta: {
-        ruleId: value.ruleId as string,
-        versionSequence: (value.meta as Record<string, unknown>).versionSequence as number,
-        ruleLineageId: value.ruleLineageId as string,
-      },
-      inputContract: value.inputContract,
-      generationReport: value.generationReport as GenerationReport,
-    },
   };
 }

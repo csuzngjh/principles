@@ -22,7 +22,7 @@ import {
   type PolicyReplayTrajectoryRow,
 } from './rule-policy-replay-evidence.js';
 import { resolveWorkspaceHostToolSemantics } from './host-tool-semantic-resolver.js';
-import { defaultExemptPrefixes } from './rule-policy-host-defaults.js';
+import { rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
 
 const ALL_FACT_IDS: ReadonlySet<FactId> = new Set(Object.values(FACT_CATALOG).map((fact) => fact.id));
 
@@ -111,7 +111,7 @@ export function createRulePolicyGenerationEvidenceProvider(workspaceDir: string)
           toolSemantics: current.toolSemantics,
           neededFactIds: ALL_FACT_IDS,
         }),
-        host: { exemptPrefixes: defaultExemptPrefixes(hostKindOf(sourceRow)) },
+        host: rulePolicyHostCapabilities(hostKindOf(sourceRow)),
       });
     },
   };

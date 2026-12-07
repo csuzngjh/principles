@@ -29,3 +29,28 @@ const HOST_EXEMPT_PREFIXES: Readonly<Record<GovernanceHostKind, readonly string[
 export function defaultExemptPrefixes(hostKind: GovernanceHostKind): string[] {
   return [...BUILTIN_EXEMPT_PREFIXES, ...HOST_EXEMPT_PREFIXES[hostKind]];
 }
+export interface RulePolicyHostCapabilities {
+  readonly hasDesignGate: boolean;
+  readonly hasAdvisoryChannel: boolean;
+  readonly exemptPrefixes: readonly string[];
+}
+
+const HOST_CAPABILITIES: Readonly<Record<GovernanceHostKind, Readonly<{ hasDesignGate: boolean; hasAdvisoryChannel: boolean }>>> = Object.freeze({
+  // Codex owns the design-gate attestation reader and a verified allowing-hook additionalContext channel.
+  codex: Object.freeze({ hasDesignGate: true, hasAdvisoryChannel: true }),
+  // OpenClaw owns the before_tool_call/tool_result_persist advisory path but no design-gate attestation source.
+  openclaw: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: true }),
+  // WorkBuddy has neither a design-gate attestation entry point nor a verified PreToolUse advisory channel.
+  workbuddy: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false }),
+});
+
+/** Built-in plus host-specific exemptions and proven host capability facts. Returns fresh array state. */
+export function rulePolicyHostCapabilities(hostKind: GovernanceHostKind): RulePolicyHostCapabilities {
+  const caps = HOST_CAPABILITIES[hostKind];
+  return {
+    hasDesignGate: caps.hasDesignGate,
+    hasAdvisoryChannel: caps.hasAdvisoryChannel,
+    exemptPrefixes: defaultExemptPrefixes(hostKind),
+  };
+}
+

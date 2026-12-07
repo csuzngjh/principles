@@ -2378,6 +2378,66 @@
       "symbol": "LEGACY_ROLLOUT_BUDGET_EXHAUSTED",
       "removedIn": "PRI-629",
       "changeset": ".changeset/clean-slate-owner-context-and-scribe-seed.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ARTIFICER_L2_TOOL_WHITELIST",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2Adapter",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2AdapterConfig",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2OutputCapture",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2ToolContext",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerRuleOutputTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerSourceTraceTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCaseInputTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RULECODE_SPEC_TEXT",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "buildArtificerL2Tools",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
     }
   ]
 }

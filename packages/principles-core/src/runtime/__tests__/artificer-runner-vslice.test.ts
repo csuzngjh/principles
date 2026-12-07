@@ -12,11 +12,10 @@ import type { BehaviorExamplePack } from '../internalization/behavior-example-pa
 import { createPITaskDiagnosticJson, parsePITaskMetadata } from '../internalization/pitask-metadata.js';
 import type { PITaskMetadata, RepairPayload } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
-import { TestDoubleRuntimeAdapter } from '../adapter/test-double-runtime-adapter.js';
-import { FORMATION_CANDIDATE_LIMIT } from '../internalization/formation-context.js';
 
 import { PDRuntimeError } from '../error-categories.js';
 import { installFencedLeaseMock } from './fixtures/fenced-state-manager.js';
+import { fixturePolicyEvidenceProvider, fixturePolicyModelOutput } from '../internalization/__tests__/fixtures/policy-generation-fixture.js';
 
 /** SPEC §5.3: upgrade a state-manager double to the fenced lease API. */
 function fenced(stateManager: Record<string, unknown>): RuntimeStateManager {
@@ -129,6 +128,7 @@ function makeScribeArtifact(): PIArtifactRecord {
     artifactId: 'pi-art-scribe-001-run-001',
     artifactKind: 'principle',
     sourceTaskId: SCRIBE_TASK_ID,
+    sourcePrincipleId: 'principle-001',
     lineageArtifactIds: [],
     validationStatus: 'pending',
     contentJson: JSON.stringify({
@@ -206,7 +206,7 @@ describe('ArtificerRunner (PRI-111)', () => {
       startRun: vi.fn().mockResolvedValue(runHandle),
       pollRun: vi.fn().mockResolvedValue(succeededStatus),
       fetchOutput: vi.fn().mockResolvedValue({
-        payload: makeArtificerOutput(),
+        payload: fixturePolicyModelOutput(),
       }),
       cancelRun: vi.fn().mockResolvedValue(undefined),
     } as unknown as PDRuntimeAdapter;
@@ -236,6 +236,7 @@ describe('ArtificerRunner (PRI-111)', () => {
       validator,
       artifactStore,
       behaviorExamplePack: V2_TEST_PACK,
+      policyEvidence: fixturePolicyEvidenceProvider(),
       ...overrides,
     };
   }
@@ -470,45 +471,6 @@ describe('ArtificerRunner (PRI-111)', () => {
     expect(deps.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
   });
 
-  it('mismatched sourceScribeArtifactId echo is reconciled before artifact commit (PRI-541)', async () => {
-    const store = new MemoryPIArtifactStore();
-    await store.upsertArtifact(makeScribeArtifact());
-    const deps = createMockDeps({ artifactStore: store });
-
-    const mismatchedOutput = makeArtificerOutput();
-    (mismatchedOutput as unknown as Record<string, unknown>).sourceScribeArtifactId = 'wrong-artifact-id';
-    (mismatchedOutput.sourceTrace as unknown as Record<string, unknown>).scribeArtifactId = 'wrong-artifact-id';
-
-    (deps.runtimeAdapter as unknown as Record<string, unknown>).fetchOutput = vi.fn().mockResolvedValue({
-      payload: mismatchedOutput,
-    });
-
-    const runner = new ArtificerRunner(deps, {
-      owner: 'test',
-      runtimeKind: 'artificer',
-      pollIntervalMs: 10,
-      timeoutMs: 1000,
-    });
-
-    const result = await runner.run(ARTIFICER_TASK_ID);
-    // Lineage is runner-owned (rc-6): the corrupted echo is corrected from the
-    // task record before validation/commit instead of dead-ending (PRI-541).
-    expect(result.status).toBe('succeeded');
-
-    const artifacts = await store.listBySourceTaskId(ARTIFICER_TASK_ID);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.contentJson).toContain('pi-art-scribe-001-run-001');
-    expect(deps.stateManager.markTaskSucceeded).toHaveBeenCalled();
-
-    const telemetryCalls = (deps.eventEmitter as unknown as { emitTelemetry: ReturnType<typeof vi.fn> }).emitTelemetry.mock.calls;
-    const correctedEvent = telemetryCalls
-      .map((call) => call[0] as { eventType: string; payload: Record<string, unknown> })
-      .find((evt) => evt.eventType === 'artificer_lineage_echo_corrected');
-    expect(correctedEvent).toBeDefined();
-    expect(correctedEvent?.payload.correctedFields).toEqual(
-      expect.arrayContaining(['sourceScribeArtifactId', 'sourceTrace.scribeArtifactId']),
-    );
-  });
 });
 
 describe('ArtificerRunner.validateOutput — v2 mode-error errorCategory (CodeRabbit PR2 outside-diff)', () => {
@@ -542,9 +504,10 @@ describe('ArtificerRunner.validateOutput — v2 mode-error errorCategory (CodeRa
       timeoutMs: 1000,
     });
 
-    // PRI-780: the base validator passes, but an output that omits
-    // requiresContextVersion: 2 violates the v2-only contract.
-    const output = { ...makeArtificerOutput(), requiresContextVersion: undefined };
+    // Task 21.2: output validation is the policy generation contract. A
+    // structurally malformed generation output must classify output_invalid
+    // (never a silent pass or a retryable category).
+    const output = { kind: 'policy', policy: { version: 2 }, rationale: 42 };
     const context = {
       contextHash: 'test-hash',
       scribeArtifact: null,
@@ -558,7 +521,7 @@ describe('ArtificerRunner.validateOutput — v2 mode-error errorCategory (CodeRa
     const result = await runner.validateOutput(output, ARTIFICER_TASK_ID, context);
     expect(result.valid).toBe(false);
     expect(result.errorCategory).toBe('output_invalid');
-    expect(result.errors.some(e => e.includes('requiresContextVersion'))).toBe(true);
+    expect(result.errors.length).toBeGreaterThan(0);
   });
 });
 
@@ -736,163 +699,7 @@ describe('DefaultArtificerValidator (PRI-111)', () => {
   });
 });
 
-describe('ArtificerRunner integration: test-double captures sourceScribeArtifactId from prompt', () => {
-  it('seed scribe artifact -> run artificer with test-double -> succeeded with correct sourceScribeArtifactId', async () => {
-    const SCRIBE_ART_ID = 'pi-art-scribe-real-001';
-    const artifactStore = new MemoryPIArtifactStore();
 
-    const scribeArtifact: PIArtifactRecord = {
-      artifactId: SCRIBE_ART_ID,
-      artifactKind: 'principle',
-      sourceTaskId: SCRIBE_TASK_ID,
-      lineageArtifactIds: [],
-      validationStatus: 'pending',
-      contentJson: JSON.stringify({
-        taskId: SCRIBE_TASK_ID,
-        sourcePhilosopherArtifactId: 'pi-art-philosopher-001',
-        principleDraft: {
-          title: 'Systematic Error Handling',
-          statement: 'All async operations must include explicit error handling',
-          rationale: 'Uncaught errors cascade into system instability',
-          applicability: ['All async operations'],
-          antiPatterns: ['Ignoring promise rejections'],
-          confidence: 0.9,
-        },
-        intentContract: {
-          ownerIntent: 'async operations must carry explicit error handling',
-          targetBehavior: 'every async operation includes explicit error handling',
-          forbiddenBehavior: 'ignoring promise rejections and async failures',
-          evidenceSource: 'test fixture',
-          validationExpectation: 'rule enforces the error-handling contract on async operations',
-        },
-        executionConditions: { version: 1, requiredFacts: [] },
-        sourceTrace: { philosopherArtifactId: 'pi-art-philosopher-001' },
-        risks: [],
-        generatedAt: new Date().toISOString(),
-      }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await artifactStore.upsertArtifact(scribeArtifact);
-    // R3: the defensive mirror binds upstream (philosopher) material.
-    await artifactStore.upsertArtifact({
-      artifactId: 'pi-art-philosopher-runner-001',
-      artifactKind: 'principle',
-      sourceTaskId: PHILOSOPHER_TASK_ID,
-      lineageArtifactIds: [],
-      validationStatus: 'validated',
-      contentJson: JSON.stringify({ taskId: PHILOSOPHER_TASK_ID, analysis: PHILOSOPHER_ANALYSIS }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-
-    const artificerTask = makeArtificerTask();
-
-    let capturedSourceScribeArtifactId: string = SCRIBE_ART_ID;
-    const runtimeAdapter = new TestDoubleRuntimeAdapter({
-      onStartRun: (input) => {
-        try {
-          const payloadStr = typeof input.inputPayload === 'string' ? input.inputPayload : JSON.stringify(input.inputPayload);
-          const parsed = JSON.parse(payloadStr);
-          if (typeof parsed.sourceScribeArtifactId === 'string' && parsed.sourceScribeArtifactId.trim() !== '') {
-            capturedSourceScribeArtifactId = parsed.sourceScribeArtifactId;
-          }
-        } catch { /* ignore */ }
-        return { runId: 'run-integration-001', runtimeKind: 'test-double', startedAt: new Date().toISOString() };
-      },
-      onPollRun: (_runId: string) => ({
-        runId: _runId,
-        status: 'succeeded',
-        startedAt: new Date().toISOString(),
-        endedAt: new Date().toISOString(),
-      }),
-      onFetchOutput: (_runId: string) => ({
-        runId: _runId,
-        payload: {
-          taskId: ARTIFICER_TASK_ID,
-          sourceScribeArtifactId: capturedSourceScribeArtifactId,
-          requiresContextVersion: 2,
-          evidenceRefs: ['pain://1'],
-          implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
-          goldenTraceCases: [
-            { caseId: 'positive-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: V2_RULE_CONTEXT },
-            { caseId: 'negative-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: V2_RULE_CONTEXT },
-          ],
-          affectedTools: ['write_file'],
-          implementationSummary: 'Add input validation to all async operations',
-          sourceTrace: {
-            scribeArtifactId: capturedSourceScribeArtifactId,
-          },
-          risks: ['May add latency from error checking'],
-          generatedAt: new Date().toISOString(),
-        },
-      }),
-    });
-
-    const stateManager = fenced({
-      acquireLease: vi.fn().mockResolvedValue(artificerTask),
-      getTask: vi.fn().mockImplementation((id: string) => {
-        if (id === ARTIFICER_TASK_ID) return Promise.resolve(artificerTask);
-        if (id === SCRIBE_TASK_ID) return Promise.resolve(makeScribeTask());
-        if (id === PHILOSOPHER_TASK_ID) return Promise.resolve(makeScribeTask({ taskId: PHILOSOPHER_TASK_ID, taskKind: 'philosopher', resultRef: 'philosopher://run-001' }));
-        return Promise.resolve(null);
-      }),
-      getRunsByTask: vi.fn().mockResolvedValue([{
-        runId: 'run-integration-001',
-        taskId: ARTIFICER_TASK_ID,
-        runtimeKind: 'artificer',
-        startedAt: new Date().toISOString(),
-      }]),
-      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({
-        runs: [{ runId: 'run-integration-001', taskId: ARTIFICER_TASK_ID, runtimeKind: 'artificer', startedAt: new Date().toISOString() }],
-        degradedRuns: [],
-      }),
-      updateRunOutput: vi.fn().mockResolvedValue(undefined),
-      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
-      markTaskFailed: vi.fn().mockResolvedValue(undefined),
-      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
-      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
-    });
-
-    const eventEmitter = {
-      emitTelemetry: vi.fn(),
-    } as unknown as StoreEventEmitter;
-
-    const deps: ArtificerRunnerDeps = {
-      stateManager,
-      runtimeAdapter,
-      eventEmitter,
-      validator: new DefaultArtificerValidator(),
-      artifactStore,
-      behaviorExamplePack: V2_TEST_PACK,
-    };
-
-    const runner = new ArtificerRunner(deps, {
-      owner: 'test-integration',
-      runtimeKind: 'artificer',
-      pollIntervalMs: 10,
-      timeoutMs: 5000,
-    });
-
-    const result = await runner.run(ARTIFICER_TASK_ID);
-
-    expect(result.status).toBe('succeeded');
-    expect(capturedSourceScribeArtifactId).toBe(SCRIBE_ART_ID);
-    expect((result.output as ArtificerRuleOutput | undefined)?.sourceScribeArtifactId).toBe(SCRIBE_ART_ID);
-    expect((result.output as ArtificerRuleOutput | undefined)?.sourceTrace.scribeArtifactId).toBe(SCRIBE_ART_ID);
-
-    const artifacts = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.artifactKind).toBe('principle');
-
-    const [storedArtifact] = artifacts;
-    expect(storedArtifact).toBeDefined();
-    if (!storedArtifact) return;
-    const storedOutput = JSON.parse(storedArtifact.contentJson) as ArtificerRuleOutput;
-    expect(storedOutput.sourceScribeArtifactId).toBe(SCRIBE_ART_ID);
-    expect(storedOutput.sourceTrace.scribeArtifactId).toBe(SCRIBE_ART_ID);
-  });
-});
 
 describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scribe.sourceTrace.dreamerArtifactId', () => {
   // Vertical slice 4: end-to-end — dreamer artifact in store → prompt contains dreamerContext 5维字段
@@ -906,6 +713,8 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactId: SCRIBE_ART_ID,
       artifactKind: 'principle',
       sourceTaskId: SCRIBE_TASK_ID_PRI508,
+
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: [DREAMER_ART_ID],
       validationStatus: 'pending',
       contentJson: JSON.stringify({
@@ -931,34 +740,6 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
     };
   }
 
-  function makeDreamerArtifact(): PIArtifactRecord {
-    return {
-      artifactId: DREAMER_ART_ID,
-      artifactKind: 'principle',
-      sourceTaskId: 'dreamer-task-pri508',
-      lineageArtifactIds: [],
-      validationStatus: 'pending',
-      contentJson: JSON.stringify({
-        valid: true,
-        taskId: 'dreamer-task-pri508',
-        candidates: [
-          {
-            candidateIndex: 0,
-            badDecision: 'agent called write_file without resolving parent path',
-            betterDecision: 'agent must resolve and validate parent path before write_file',
-            rationale: 'parent path resolution prevents path traversal exploits',
-            confidence: 0.85,
-            riskLevel: 'medium',
-            strategicPerspective: 'proactive validation beats reactive cleanup',
-          },
-        ],
-        contextRefs: [],
-        generatedAt: new Date().toISOString(),
-      }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  }
 
   function makeScribeTaskPri508(): TaskRecord {
     return {
@@ -999,104 +780,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
     };
   }
 
-  function makeArtificerOutputPri508(): ArtificerRuleOutput {
-    return {
-      taskId: ARTIFICER_TASK_ID_PRI508,
-      sourceScribeArtifactId: SCRIBE_ART_ID,
-      requiresContextVersion: 2,
-      evidenceRefs: ['pain://1'],
-      implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
-      goldenTraceCases: [
-        { caseId: 'positive-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: V2_RULE_CONTEXT },
-        { caseId: 'negative-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: V2_RULE_CONTEXT },
-      ],
-      affectedTools: ['write_file'],
-      implementationSummary: 'Validate parent path before write',
-      sourceTrace: {
-        scribeArtifactId: SCRIBE_ART_ID,
-      },
-      risks: [],
-      generatedAt: new Date().toISOString(),
-    };
-  }
 
-  it('dreamerContext 5维字段透传到 artificer prompt (end-to-end)', async () => {
-    const artifactStore = new MemoryPIArtifactStore();
-    await artifactStore.upsertArtifact(makeScribeArtifactWithDreamer());
-    await artifactStore.upsertArtifact(makeDreamerArtifact());
-
-    const artificerTask = makeArtificerTaskPri508();
-    const scribeTask = makeScribeTaskPri508();
-
-    const stateManager = fenced({
-      acquireLease: vi.fn().mockResolvedValue(artificerTask),
-      getTask: vi.fn().mockImplementation((id: string) => {
-        if (id === ARTIFICER_TASK_ID_PRI508) return Promise.resolve(artificerTask);
-        if (id === SCRIBE_TASK_ID_PRI508) return Promise.resolve(scribeTask);
-        return Promise.resolve(null);
-      }),
-      getRunsByTask: vi.fn().mockResolvedValue([{
-        runId: 'run-pri508',
-        taskId: ARTIFICER_TASK_ID_PRI508,
-        runtimeKind: 'artificer',
-        startedAt: new Date().toISOString(),
-      }]),
-      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({
-        runs: [{ runId: 'run-pri508', taskId: ARTIFICER_TASK_ID_PRI508, runtimeKind: 'artificer', startedAt: new Date().toISOString() }],
-        degradedRuns: [],
-      }),
-      updateRunOutput: vi.fn().mockResolvedValue(undefined),
-      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
-      markTaskFailed: vi.fn().mockResolvedValue(undefined),
-      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
-      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
-    });
-
-    let capturedPrompt: string | undefined;
-    const runtimeAdapter = {
-      startRun: vi.fn().mockImplementation((input: { inputPayload: string }) => {
-        capturedPrompt = typeof input.inputPayload === 'string' ? input.inputPayload : JSON.stringify(input.inputPayload);
-        return Promise.resolve({ runId: 'run-pri508', runtimeKind: 'test-double', startedAt: new Date().toISOString() } as RunHandle);
-      }),
-      pollRun: vi.fn().mockResolvedValue({ status: 'succeeded', runId: 'run-pri508' }),
-      fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutputPri508() }),
-      cancelRun: vi.fn().mockResolvedValue(undefined),
-    } as unknown as PDRuntimeAdapter;
-
-    const eventEmitter = { emitTelemetry: vi.fn() } as unknown as StoreEventEmitter;
-    const validator = new DefaultArtificerValidator();
-
-    const deps: ArtificerRunnerDeps = {
-      stateManager,
-      runtimeAdapter,
-      eventEmitter,
-      artifactStore,
-      validator,
-      behaviorExamplePack: V2_TEST_PACK,
-    };
-
-    const runner = new ArtificerRunner(deps, {
-      owner: 'test',
-      runtimeKind: 'artificer',
-      pollIntervalMs: 10,
-      timeoutMs: 1000,
-    });
-
-    const result = await runner.run(ARTIFICER_TASK_ID_PRI508);
-    expect(result.status).toBe('succeeded');
-
-    // Assert the prompt captured at startRun contains the dreamer candidate set
-    expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext).toBeDefined();
-    expect(parsed.dreamerContext.candidates).toHaveLength(1);
-    expect(parsed.dreamerContext.candidates[0].badDecision).toBe('agent called write_file without resolving parent path');
-    expect(parsed.dreamerContext.candidates[0].betterDecision).toBe('agent must resolve and validate parent path before write_file');
-    expect(parsed.dreamerContext.candidates[0].rationale).toBe('parent path resolution prevents path traversal exploits');
-    expect(parsed.dreamerContext.candidates[0].riskLevel).toBe('medium');
-    expect(parsed.dreamerContext.candidates[0].strategicPerspective).toBe('proactive validation beats reactive cleanup');
-    expect(parsed.dreamerContext.omittedCandidateCount).toBe(0);
-  });
 
   it('dreamerArtifactId 缺失时 dreamerContext undefined (向后兼容)', async () => {
     // scribe artifact 不带 sourceTrace.dreamerArtifactId → dreamerContext 不出现在 prompt
@@ -1105,6 +789,8 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactId: SCRIBE_ART_ID,
       artifactKind: 'principle',
       sourceTaskId: SCRIBE_TASK_ID_PRI508,
+
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: [],
       validationStatus: 'pending',
       contentJson: JSON.stringify({
@@ -1156,7 +842,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
         return Promise.resolve({ runId: 'run-pri508-nodreamer', runtimeKind: 'test-double', startedAt: new Date().toISOString() } as RunHandle);
       }),
       pollRun: vi.fn().mockResolvedValue({ status: 'succeeded', runId: 'run-pri508-nodreamer' }),
-      fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutputPri508() }),
+      fetchOutput: vi.fn().mockResolvedValue({ payload: fixturePolicyModelOutput() }),
       cancelRun: vi.fn().mockResolvedValue(undefined),
     } as unknown as PDRuntimeAdapter;
 
@@ -1170,6 +856,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactStore,
       validator,
       behaviorExamplePack: V2_TEST_PACK,
+        policyEvidence: fixturePolicyEvidenceProvider(),
     };
 
     const runner = new ArtificerRunner(deps, {
@@ -1219,7 +906,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
         return Promise.resolve({ runId: 'run-pri508-missing', runtimeKind: 'test-double', startedAt: new Date().toISOString() } as RunHandle);
       }),
       pollRun: vi.fn().mockResolvedValue({ status: 'succeeded', runId: 'run-pri508-missing' }),
-      fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutputPri508() }),
+      fetchOutput: vi.fn().mockResolvedValue({ payload: fixturePolicyModelOutput() }),
       cancelRun: vi.fn().mockResolvedValue(undefined),
     } as unknown as PDRuntimeAdapter;
 
@@ -1234,6 +921,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactStore,
       validator,
       behaviorExamplePack: V2_TEST_PACK,
+        policyEvidence: fixturePolicyEvidenceProvider(),
     };
 
     const runner = new ArtificerRunner(deps, {
@@ -1307,7 +995,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
         return Promise.resolve({ runId: 'run-pri508-edge', runtimeKind: 'test-double', startedAt: new Date().toISOString() } as RunHandle);
       }),
       pollRun: vi.fn().mockResolvedValue({ status: 'succeeded', runId: 'run-pri508-edge' }),
-      fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutputPri508() }),
+      fetchOutput: vi.fn().mockResolvedValue({ payload: fixturePolicyModelOutput() }),
       cancelRun: vi.fn().mockResolvedValue(undefined),
     } as unknown as PDRuntimeAdapter;
 
@@ -1322,6 +1010,7 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactStore,
       validator,
       behaviorExamplePack: V2_TEST_PACK,
+        policyEvidence: fixturePolicyEvidenceProvider(),
     };
 
     const runner = new ArtificerRunner(deps, {
@@ -1341,6 +1030,8 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
       artifactId: SCRIBE_ART_ID,
       artifactKind: 'principle',
       sourceTaskId: SCRIBE_TASK_ID_PRI508,
+
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: [],
       validationStatus: 'pending',
       contentJson,
@@ -1517,132 +1208,12 @@ describe('PRI-508: ArtificerRunner.buildContext reads dreamer artifact via scrib
     );
   });
 
-  it('edge: dreamer proposal with only required 3 fields + no optional → dreamerContext resolved (explicit nulls)', async () => {
-    // Validates the optional-field path: riskLevel/strategicPerspective/confidence
-    // absent should still yield a valid candidate, with the unresolvable signals
-    // carried as explicit nulls rather than silently dropped (rc-9).
-    const dreamerArtifact = makeDreamerWithContentJson(JSON.stringify({
-      candidates: [{
-        badDecision: 'bad',
-        betterDecision: 'better',
-        rationale: 'why',
-        // riskLevel and strategicPerspective intentionally absent
-      }],
-    }));
-
-    const { result, capturedPrompt } = await runPri508EdgeCase({
-      scribeArtifact: makeScribeWithDreamerRef(),
-      dreamerArtifact,
-    });
-
-    expect(result.status).toBe('succeeded');
-    expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext).toBeDefined();
-    const [candidate] = parsed.dreamerContext.candidates;
-    expect(candidate.badDecision).toBe('bad');
-    expect(candidate.betterDecision).toBe('better');
-    expect(candidate.rationale).toBe('why');
-    expect(candidate.riskLevel).toBeNull();
-    expect(candidate.strategicPerspective).toBeNull();
-    expect(candidate.confidence).toBeNull();
-    expect(parsed.dreamerContext.omittedCandidateCount).toBe(0);
-  });
 
   // ── PRI-839: bounded candidate set (was candidates[0]-only) ──────────────
 
-  it('PRI-839: EVERY dreamer candidate reaches the prompt, priority-ranked by confidence', async () => {
-    const dreamerArtifact = makeDreamerWithContentJson(JSON.stringify({
-      candidates: [
-        { candidateIndex: 0, badDecision: 'bad-0', betterDecision: 'better-0', rationale: 'why-0', confidence: 0.4, riskLevel: 'high', strategicPerspective: 'lens-0' },
-        { candidateIndex: 1, badDecision: 'bad-1', betterDecision: 'better-1', rationale: 'why-1', confidence: 0.9, riskLevel: 'low', strategicPerspective: 'lens-1' },
-        { candidateIndex: 2, badDecision: 'bad-2', betterDecision: 'better-2', rationale: 'why-2', confidence: 0.6, riskLevel: 'medium', strategicPerspective: 'lens-2' },
-      ],
-    }));
 
-    const { result, capturedPrompt } = await runPri508EdgeCase({
-      scribeArtifact: makeScribeWithDreamerRef(),
-      dreamerArtifact,
-    });
 
-    expect(result.status).toBe('succeeded');
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext).toBeDefined();
 
-    // The DC-3 fix: all three alternatives survive — not just candidates[0].
-    expect(parsed.dreamerContext.candidates).toHaveLength(3);
-    // Deterministic priority: confidence DESC, then authored index.
-    expect(parsed.dreamerContext.candidates.map((c: { candidateIndex: number }) => c.candidateIndex)).toEqual([1, 2, 0]);
-    expect(parsed.dreamerContext.candidates.map((c: { priorityRank: number }) => c.priorityRank)).toEqual([1, 2, 3]);
-    expect(parsed.dreamerContext.omittedCandidateCount).toBe(0);
-    expect(parsed.dreamerContext.differenceSummary).toContain('3 mutually distinct proposals');
-    expect(parsed.dreamerContext.differenceSummary).toContain('risk spread');
-  });
-
-  it('PRI-839: candidates beyond the bound are dropped, counted, and announced', async () => {
-    const candidates = Array.from({ length: FORMATION_CANDIDATE_LIMIT + 2 }, (_, index) => ({
-      candidateIndex: index,
-      badDecision: `bad-${index}`,
-      betterDecision: `better-${index}`,
-      rationale: `why-${index}`,
-      confidence: 0.5,
-      riskLevel: 'low',
-      strategicPerspective: `lens-${index}`,
-    }));
-
-    const { result, capturedPrompt, emitTelemetry } = await runPri508EdgeCase({
-      scribeArtifact: makeScribeWithDreamerRef(),
-      dreamerArtifact: makeDreamerWithContentJson(JSON.stringify({ candidates })),
-    });
-
-    expect(result.status).toBe('succeeded');
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext.candidates).toHaveLength(FORMATION_CANDIDATE_LIMIT);
-    expect(parsed.dreamerContext.omittedCandidateCount).toBe(2);
-    // rc-9: the truncation is observable, not silent.
-    expect(emitTelemetry).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventType: expect.stringContaining('dreamer_context_partial'),
-        traceId: ARTIFICER_TASK_ID_PRI508,
-      }),
-    );
-  });
-
-  it('PRI-839 legacy: a malformed candidate is skipped without discarding the valid ones', async () => {
-    const dreamerArtifact = makeDreamerWithContentJson(JSON.stringify({
-      candidates: [
-        { badDecision: 'bad-0', betterDecision: 'better-0', rationale: 'why-0' },
-        { betterDecision: 'b', rationale: 'r' },   // malformed: no badDecision
-        'not-a-record',                            // malformed: not an object
-        { badDecision: 'bad-3', betterDecision: 'better-3', rationale: 'why-3' },
-      ],
-    }));
-
-    const { result, capturedPrompt } = await runPri508EdgeCase({
-      scribeArtifact: makeScribeWithDreamerRef(),
-      dreamerArtifact,
-    });
-
-    expect(result.status).toBe('succeeded');
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext.candidates).toHaveLength(2);
-    expect(parsed.dreamerContext.candidates.map((c: { candidateIndex: number }) => c.candidateIndex)).toEqual([0, 3]);
-  });
-
-  it('PRI-839: single candidate still resolves (no behaviour change from the old path)', async () => {
-    const { result, capturedPrompt } = await runPri508EdgeCase({
-      scribeArtifact: makeScribeWithDreamerRef(),
-      dreamerArtifact: makeDreamerWithContentJson(JSON.stringify({
-        candidates: [{ badDecision: 'only-bad', betterDecision: 'only-better', rationale: 'only-why', confidence: 0.7, riskLevel: 'medium', strategicPerspective: 'lens' }],
-      })),
-    });
-
-    expect(result.status).toBe('succeeded');
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.dreamerContext.candidates).toHaveLength(1);
-    expect(parsed.dreamerContext.candidates[0].badDecision).toBe('only-bad');
-    expect(parsed.dreamerContext.differenceSummary).toContain('no alternatives were proposed');
-  });
 });
 
 // ── PRI-509 Slice 3: ArtificerRunner.buildContext reads repairPayload ────────
@@ -1665,6 +1236,8 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
       artifactId: SCRIBE_ART_ID_PRI509,
       artifactKind: 'principle',
       sourceTaskId: SCRIBE_TASK_ID_PRI509,
+
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: [],
       validationStatus: 'pending',
       contentJson: JSON.stringify({
@@ -1725,24 +1298,6 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
     };
   }
 
-  function makeArtificerOutputPri509(): ArtificerRuleOutput {
-    return {
-      taskId: ARTIFICER_TASK_ID_PRI509,
-      sourceScribeArtifactId: SCRIBE_ART_ID_PRI509,
-      requiresContextVersion: 2,
-      evidenceRefs: ['pain://1'],
-      implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
-      goldenTraceCases: [
-        { caseId: 'positive-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: V2_RULE_CONTEXT },
-        { caseId: 'negative-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: V2_RULE_CONTEXT },
-      ],
-      affectedTools: ['write_file'],
-      implementationSummary: 'Validate parent path before write',
-      sourceTrace: { scribeArtifactId: SCRIBE_ART_ID_PRI509 },
-      risks: [],
-      generatedAt: new Date().toISOString(),
-    };
-  }
 
   function makeScribeTaskPri509(): TaskRecord {
     return {
@@ -1793,7 +1348,7 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
         return Promise.resolve({ runId: 'run-pri509', runtimeKind: 'test-double', startedAt: new Date().toISOString() } as RunHandle);
       }),
       pollRun: vi.fn().mockResolvedValue({ status: 'succeeded', runId: 'run-pri509' }),
-      fetchOutput: vi.fn().mockResolvedValue({ payload: makeArtificerOutputPri509() }),
+      fetchOutput: vi.fn().mockResolvedValue({ payload: fixturePolicyModelOutput() }),
       cancelRun: vi.fn().mockResolvedValue(undefined),
     } as unknown as PDRuntimeAdapter;
 
@@ -1807,6 +1362,7 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
       artifactStore: store,
       validator,
       behaviorExamplePack: V2_TEST_PACK,
+        policyEvidence: fixturePolicyEvidenceProvider(),
     };
 
     const runner = new ArtificerRunner(deps, {
@@ -1834,17 +1390,52 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
     expect(result.status).toBe('succeeded');
 
     expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.repairFeedback).toBeDefined();
+    const prompt = capturedPrompt as string;
+    // The policy payload carries repairFeedback as a labelled text section
+    // appended after the JSON base payload.
+    const feedbackStart = prompt.indexOf('\n\nrepairFeedback:\n');
+    expect(feedbackStart).toBeGreaterThanOrEqual(0);
+    const feedback = prompt.slice(feedbackStart);
     // requiredChanges text must be present so artificer can address each one
-    expect(parsed.repairFeedback).toContain('add path validation');
-    expect(parsed.repairFeedback).toContain('fix case sensitivity');
+    expect(feedback).toContain('add path validation');
+    expect(feedback).toContain('fix case sensitivity');
     // previousScore must be present so artificer knows the prior score
-    expect(parsed.repairFeedback).toContain('0.65');
+    expect(feedback).toContain('0.65');
     // concerns text must be present (PoC-validated format)
-    expect(parsed.repairFeedback).toContain('code quality is poor');
+    expect(feedback).toContain('code quality is poor');
     // Must signal this is a needs_revision retry (not a fresh attempt)
-    expect(parsed.repairFeedback).toMatch(/needs_revision|prior attempt/i);
+    expect(feedback).toMatch(/needs_revision|prior attempt/i);
+  });
+
+  it('repairPayload with Chinese requiredChanges survives verbatim into the repair prompt (PRI-714 encoding contract)', async () => {
+    // Task 21.2 migration note: the end-to-end Chinese-feedback convergence
+    // test lived in evaluator-chinese-feedback-contract.test.ts and was coupled
+    // to free-code generation (buggy RuleCode round-trips). The durable contract
+    // is encoding fidelity: CJK evaluator feedback must reach the artificer
+    // repair prompt byte-verbatim through diagnosticJson hydration and prompt
+    // assembly. The evaluator-side verbatim-ledger contract stays covered by
+    // evaluator-failed-case-input / evaluator-validator-refeed tests.
+    const zhRequiredChange = '修复 paramsSummary 字符串方法崩溃：先用 typeof 守卫取值，再做前缀匹配。';
+    const zhConcern = '规则实现与原则意图不一致：直接对 paramsSummary 调用字符串方法。';
+    const artificerTask = makeArtificerTaskPri509({
+      requiredChanges: [zhRequiredChange],
+      concerns: [zhConcern],
+      previousScore: 0.4,
+      repairIteration: 1,
+      sourceArtificerArtifactId: 'pi-art-artificer-original',
+      sourceEvaluatorTaskId: 'evaluator-r0',
+    });
+
+    const { result, capturedPrompt } = await runPri509RepairLoop(artificerTask);
+    expect(result.status).toBe('succeeded');
+
+    const prompt = capturedPrompt as string;
+    const feedbackStart = prompt.indexOf('\n\nrepairFeedback:\n');
+    expect(feedbackStart).toBeGreaterThanOrEqual(0);
+    const feedback = prompt.slice(feedbackStart);
+    // Byte-verbatim: no mangling, no escaping artifacts, exact CJK text.
+    expect(feedback).toContain(zhRequiredChange);
+    expect(feedback).toContain(zhConcern);
   });
 
   it('repairPayload absent → repairFeedback undefined in prompt (backward compat)', async () => {
@@ -1856,8 +1447,7 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
     expect(result.status).toBe('succeeded');
 
     expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.repairFeedback).toBeUndefined();
+    expect(capturedPrompt as string).not.toContain('\n\nrepairFeedback:\n');
   });
 
   it('repairPayload present → repairFeedback appears in promptInput (typed surface)', async () => {
@@ -1914,13 +1504,13 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
     expect(result.status).toBe('succeeded');
 
     expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    // Both signals must be present
-    expect(parsed.adversarialFeedback).toBeDefined();
-    expect(parsed.adversarialFeedback).toContain('Adversarial probe failed');
-    expect(parsed.repairFeedback).toBeDefined();
-    expect(parsed.repairFeedback).toContain('add input validation');
-    expect(parsed.repairFeedback).toContain('0.6');
+    const prompt = capturedPrompt as string;
+    // Both signals must be present as labelled sections
+    expect(prompt).toContain('\n\nadversarialFeedback:\n');
+    expect(prompt).toContain('Adversarial probe failed');
+    expect(prompt).toContain('\n\nrepairFeedback:\n');
+    expect(prompt).toContain('add input validation');
+    expect(prompt).toContain('0.6');
   });
 
   it('repairPayload with diagnosticReplay → replay evidence rendered in repairFeedback (PRI-634 R4 P1-2)', async () => {
@@ -1940,12 +1530,14 @@ describe('PRI-509: ArtificerRunner.buildContext reads repairPayload → repairFe
     expect(result.status).toBe('succeeded');
 
     expect(capturedPrompt).toBeDefined();
-    const parsed = JSON.parse(capturedPrompt as string);
-    expect(parsed.repairFeedback).toBeDefined();
-    expect(parsed.repairFeedback).toContain('Deterministic adversarial replay');
-    expect(parsed.repairFeedback).toContain('PASSED');
+    const prompt = capturedPrompt as string;
+    const feedbackStart = prompt.indexOf('\n\nrepairFeedback:\n');
+    expect(feedbackStart).toBeGreaterThanOrEqual(0);
+    const feedback = prompt.slice(feedbackStart);
+    expect(feedback).toContain('Deterministic adversarial replay');
+    expect(feedback).toContain('PASSED');
     // The diagnostic note must be explicit that it does NOT change the verdict
-    expect(parsed.repairFeedback).toContain('needs_revision');
+    expect(feedback).toContain('needs_revision');
   });
 
   it('isValidRepairPayload rejects malformed diagnosticReplay (fail-closed hydrate, PRI-634 R4)', () => {
@@ -2036,6 +1628,8 @@ describe('PRI-859: Artificer contextHash covers the dreamer candidate lineage', 
       artifactId: SCRIBE_ART_859,
       artifactKind: 'principle',
       sourceTaskId: SCRIBE_TASK_859,
+
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: dreamerArtifactId ? [dreamerArtifactId] : [],
       validationStatus: 'pending',
       contentJson: JSON.stringify({
@@ -2106,6 +1700,7 @@ describe('PRI-859: Artificer contextHash covers the dreamer candidate lineage', 
       artifactStore,
       validator: new DefaultArtificerValidator(),
       behaviorExamplePack: V2_TEST_PACK,
+        policyEvidence: fixturePolicyEvidenceProvider(),
     }, {
       owner: 'test',
       runtimeKind: 'artificer',
@@ -2189,26 +1784,4 @@ describe('PRI-859: Artificer contextHash covers the dreamer candidate lineage', 
     expect(ctxNoRef.contextHash).not.toBe(ctxWithDreamer.contextHash);
   });
 
-  it('identity fix does NOT change the model-visible prompt shape (no lineage field leaks into dreamerContext)', async () => {
-    const store = new MemoryPIArtifactStore();
-    await store.upsertArtifact(scribeArtifact859(DREAMER_ART_A));
-    await store.upsertArtifact(dreamerArtifact859(DREAMER_ART_A, 'A'));
-    const { runner, captured } = runner859(store);
-
-    const ctx = await runner.buildContext(ARTIFICER_TASK_859);
-    await runner.invokeRuntime(ARTIFICER_TASK_859, ctx);
-
-    expect(captured()).toBeDefined();
-    const parsed = JSON.parse(captured() as string);
-    expect(parsed.dreamerContext).toBeDefined();
-    // Exactly the pre-PRI-859 three-field projection — sourceDreamerArtifactId
-    // is hash input only and must never reach the model.
-    expect(Object.keys(parsed.dreamerContext).sort()).toEqual(
-      ['candidates', 'differenceSummary', 'omittedCandidateCount'],
-    );
-    expect(parsed.dreamerContext.sourceDreamerArtifactId).toBeUndefined();
-    expect(parsed.dreamerContext.dreamerArtifactId).toBeUndefined();
-    // The contextHash field itself is prompt-visible and carries the new identity.
-    expect(parsed.contextHash).toBe(ctx.contextHash);
-  });
 });

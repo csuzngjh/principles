@@ -22,7 +22,6 @@ import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import { EvaluatorRunner } from '../internalization/evaluator-runner.js';
 import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
 import { DefaultEvaluatorValidator } from '../internalization/evaluator-output.js';
-import type { ArtificerRuleOutput } from '../internalization/artificer-output.js';
 import type { BehaviorExamplePack } from '../internalization/behavior-example-pack.js';
 import type { EvaluatorOutputV1, EvaluatorOutputV2 } from '../internalization/evaluator-output.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
@@ -40,6 +39,7 @@ import type { RetryPolicyConfig } from '../store/lifecycle/retry-policy.js';
 
 /* eslint-disable @typescript-eslint/no-non-null-assertion, @typescript-eslint/class-methods-use-this, @typescript-eslint/prefer-destructuring -- test double + guaranteed indexed lookups */
 import { parsePITaskMetadata } from '../internalization/pitask-metadata.js';
+import { fixturePolicyEvidenceProvider, fixturePolicyModelOutput } from '../internalization/__tests__/fixtures/policy-generation-fixture.js';
 
 const SCRIBE_TASK_ID = 'scribe-loop-001';
 const PHILOSOPHER_TASK_ID = 'philosopher-loop-001';
@@ -49,20 +49,9 @@ const PHILOSOPHER_TASK_ID = 'philosopher-loop-001';
 // pipelineMode no longer falls back to the retired full-chain topology.
 const LOOP_CHANNEL = 'code_tool_hook' as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function requireRecord(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) {
-    throw new Error('expected record fixture');
-  }
-  return value;
-}
-
 // ── Scripted adapter with per-round factories ────────────────────────────────
 
-type ArtificerFactory = (taskId: string) => ArtificerRuleOutput;
+type ArtificerFactory = (taskId: string) => unknown;
 type EvaluatorFactory = (taskId: string, artificerArtifactId: string) => EvaluatorOutputV1;
 
 class FactoryAdapter {
@@ -105,19 +94,37 @@ class FactoryAdapter {
     return { runId: `run-${input.taskRef.taskId}`, runtimeKind: 'test-double', startedAt: new Date().toISOString() };
   }
   async pollRun(): Promise<RunStatus> { return { status: 'succeeded', runId: 'run-x' }; }
+  private readonly payloadCache = new Map<number, unknown>();
+
   async fetchOutput(): Promise<{ payload: unknown }> {
     const idx = this.startRunCalls.length - 1;
     const call = this.startRunCalls[idx]!;
+    // Task 21.2: the policy generation loop fetches inside invokeRuntime AND the
+    // base peer runner re-fetches the same run's output for the trust-boundary
+    // validation. Payload production must therefore be idempotent per startRun
+    // call index — a factory is consumed at most once and replayed on refetch.
+    const cached = this.payloadCache.get(idx);
+    if (cached !== undefined) return { payload: structuredClone(cached) };
     if (this.isArtificerCall(call, idx)) {
       const factory = this.artificerFactories.shift();
       if (!factory) throw new Error('artificer factory queue empty');
-      return { payload: factory(call.taskId) };
+      const payload = factory(call.taskId);
+      this.payloadCache.set(idx, structuredClone(payload));
+      return { payload };
     }
     const factory = this.evaluatorFactories.shift();
     if (!factory) throw new Error('evaluator factory queue empty');
-    return { payload: factory(call.taskId, await this.lastArtificerArtifactId()) };
+    const payload = factory(call.taskId, await this.lastArtificerArtifactId());
+    this.payloadCache.set(idx, structuredClone(payload));
+    return { payload };
   }
   async cancelRun(): Promise<void> { /* noop */ }
+
+  /** Clear the call log AND the payload cache together — clearing one without the other misaligns factory consumption. */
+  reset(): void {
+    this.startRunCalls.length = 0;
+    this.payloadCache.clear();
+  }
 }
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -127,6 +134,7 @@ function makeScribeArtifact(): PIArtifactRecord {
     artifactId: 'pi-art-scribe-loop-001',
     artifactKind: 'principle',
     sourceTaskId: SCRIBE_TASK_ID,
+    sourcePrincipleId: 'principle-001',
     lineageArtifactIds: [],
     validationStatus: 'pending',
     contentJson: JSON.stringify({
@@ -176,26 +184,10 @@ const LOOP_TEST_PACK: BehaviorExamplePack = {
   redactionNotes: [],
 };
 
-function makeArtificerOutput(taskId: string, scribeArtifactId = 'pi-art-scribe-loop-001'): ArtificerRuleOutput {
-  return {
-    taskId,
-    sourceScribeArtifactId: scribeArtifactId,
-    requiresContextVersion: 2,
-    evidenceRefs: ['pain://loop-1'],
-    // Positive and negative golden traces are real controls on the
-    // code_tool_hook path: ordinary project writes must remain allowed while
-    // system-path writes are blocked.
-    implementationCode: 'function evaluate(input, helpers) { var targetPath = input.action && input.action.paramsSummary && input.action.paramsSummary.path; if (typeof targetPath === "string" && targetPath.indexOf("/etc/") === 0) return { decision: "block", matched: true, reason: "system path" }; return { decision: "allow", matched: false, reason: "ordinary path" }; }',
-    goldenTraceCases: [
-      { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/project/file.txt' }, expectedDecision: 'allow', ruleContext: LOOP_RULE_CONTEXT },
-      { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: LOOP_RULE_CONTEXT },
-    ],
-    affectedTools: ['write_file'],
-    implementationSummary: 'Block system path writes',
-    sourceTrace: { scribeArtifactId },
-    risks: [],
-    generatedAt: new Date().toISOString(),
-  };
+function makeArtificerOutput(_taskId: string, _scribeArtifactId = 'pi-art-scribe-loop-001'): unknown {
+  // Task 21.2: generation output is the P-5 policy envelope; the runner owns
+  // lineage/artifact assembly (no model echo, no implementation code).
+  return fixturePolicyModelOutput();
 }
 
 function makeEvaluatorApproved(taskId: string, artificerArtifactId: string, scribeArtifactId = 'pi-art-scribe-loop-001'): EvaluatorOutputV2 {
@@ -249,17 +241,6 @@ function makePassingGateDeps(): RefinerRuleHostGateDeps {
   };
 }
 
-function makeFailingGateDeps(): RefinerRuleHostGateDeps {
-  return {
-    evaluateInSandbox: () => ({
-      success: false,
-      failedCases: [{ caseId: 'neg-1', errorType: 'runtime_error', message: 'sandbox blocked /etc/x' }],
-      executionTimeMs: 1,
-      forbiddenPatternViolations: [],
-    }),
-  };
-}
-
 // ── Harness ──────────────────────────────────────────────────────────────────
 
 interface Harness {
@@ -286,7 +267,7 @@ async function makeHarness(opts: { gateDeps?: RefinerRuleHostGateDeps; retryPoli
   adapter.taskKindResolver = async (taskId) => (await stateManager.getTask(taskId))?.taskKind;
 
   const artificerRunner = new ArtificerRunner(
-    { stateManager, runtimeAdapter: adapter as unknown as PDRuntimeAdapter, eventEmitter, validator: new DefaultArtificerValidator(), artifactStore, behaviorExamplePack: LOOP_TEST_PACK },
+    { stateManager, runtimeAdapter: adapter as unknown as PDRuntimeAdapter, eventEmitter, validator: new DefaultArtificerValidator(), artifactStore, behaviorExamplePack: LOOP_TEST_PACK, policyEvidence: fixturePolicyEvidenceProvider() },
     { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000 },
   );
   const evaluatorRunner = new EvaluatorRunner(
@@ -455,46 +436,6 @@ describe('runAdversarialLoop (PRI-428)', () => {
     expect(result.ruleArtifactId).not.toBeNull();
   });
 
-  it('does not report approved when the evaluator produced no rule artifact', async () => {
-    // PRI-634 A2 (authority migration): the fixture Artificer output is
-    // code-bearing (implementationCode + goldenTraceCases), so the
-    // deterministic gate now RUNS for approved verdicts regardless of the
-    // evaluator's V1/V2 output shape. To keep this test's original contract
-    // — approved without a durable rule artifact must degrade to rejected —
-    // we fail the gate instead: adversarialResult.passed=false → rule
-    // assembly is skipped → no rule artifact → rejected.
-    try { fs.rmSync(h.tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
-    h = await makeHarness({ gateDeps: makeFailingGateDeps() });
-    // EP002-R4: approved + failed adversarial replay is now needs_revision
-    // (PRI-758 semantics) — the loop feeds the failed cases into a second
-    // round instead of rejecting with 'evaluator_approved_without_rule_
-    // artifact'. Queue TWO artificer rounds so the loop exhausts its rounds
-    // against the persistently failing gate; the contract under test — never
-    // report approved without a durable rule artifact — is unchanged.
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueEvaluator((taskId, artificerArtifactId) => ({
-      taskId,
-      sourceArtificerArtifactId: artificerArtifactId,
-      evaluation: { decision: 'approved', summary: 'plan only', score: 0.9, strengths: [], concerns: [], requiredChanges: [] },
-      sourceTrace: { artificerArtifactId },
-      risks: [],
-      generatedAt: new Date().toISOString(),
-    }));
-
-    const result = await runAdversarialLoop({
-      artificerRunner: h.artificerRunner,
-      artifactStore: h.artifactStore,
-      evaluatorRunner: h.evaluatorRunner,
-      stateManager: h.stateManager,
-      scribeTaskId: SCRIBE_TASK_ID,
-      channel: LOOP_CHANNEL,
-    });
-
-    expect(result.decision).toBe('rejected');
-    expect(result.ruleArtifactId).toBeNull();
-    expect(result.degradationReason).toBeTruthy();
-  });
 
   it('enforces the two-round hard cap when callers request more rounds', async () => {
     for (let i = 0; i < 3; i += 1) {
@@ -560,14 +501,11 @@ describe('runAdversarialLoop (PRI-428)', () => {
   });
 
   it('adversarialFeedback from Round 1 is injected into Round 2 Artificer prompt', async () => {
-    // PRI-634 R4: 用 makeFailingGateDeps 确保 Round-1 的诊断重放真实产生
-    // failedCases，验证对抗反馈传递链仍工作（反馈来源=真实 gate 结果，非 LLM 声明）。
-    // 旧行为（needs_revision → skip replay）下 feedback 依赖 LLM 声明的
-    // adversarialResult；R4 后真实 gate 执行，feedback 以 gate 观察为准。
-    const oldH = h;
-    h = await makeHarness({ gateDeps: makeFailingGateDeps() });
-    await oldH.stateManager.close();
-    try { fs.rmSync(oldH.tmpDir, { recursive: true, force: true }); } catch { /* temp */ }
+    // Task 21.2: the probe-failure feedback channel is retired with free-code
+    // generation (policy artifacts skip the adversarial gate). The orthogonal
+    // adversarialFeedback channel itself is alive: a needs_revision verdict
+    // seeds it from the evaluator's requiredChanges/concerns, and the Round-2
+    // artificer payload must carry it verbatim.
     h.adapter.queueArtificer(makeArtificerOutput);
     h.adapter.queueEvaluator(makeEvaluatorNeedsRevision);
     h.adapter.queueArtificer(makeArtificerOutput);
@@ -583,103 +521,22 @@ describe('runAdversarialLoop (PRI-428)', () => {
     });
 
     // startRunCalls: [artificer-r1, evaluator-r1, artificer-r2, evaluator-r2]
-    // Round-2 artificer is index 2.
+    // Round-2 artificer is index 2. The policy payload is a JSON base plus
+    // appended labelled text sections, so assertions read the serialized string.
     const round2ArtificerCall = h.adapter.startRunCalls[2];
-    const round2Payload = round2ArtificerCall!.inputPayload;
     expect(round2ArtificerCall).toBeDefined();
-    const promptStr = typeof round2ArtificerCall!.inputPayload === 'string'
-      ? round2ArtificerCall!.inputPayload
-      : JSON.stringify(round2ArtificerCall!.inputPayload);
-    // The feedback must reference the Round-1 failed case (from the real gate).
-    // makeFailingGateDeps 的 failedCases 中 caseId 为 'neg-1'。
-    expect(promptStr).toContain('neg-1');
-    // Legacy shape: this gate failure carries no caseInput — the prompt must
-    // not render an empty caseInput continuation line.
-    expect(promptStr).not.toContain('caseInput:');
-    // Round-1 artificer (index 0) must NOT carry the structured feedback
-    // field. (The protocol instruction text always mentions `adversarialFeedback`
-    // by name; check the parsed JSON field, not the raw substring.)
+    const round2Prompt = String(round2ArtificerCall!.inputPayload);
+    // The feedback section must be present and carry the evaluator's revision
+    // content from Round 1 (makeEvaluatorNeedsRevision: 'fix matcher').
+    expect(round2Prompt).toContain('\n\nadversarialFeedback:\n');
+    const feedbackStart = round2Prompt.indexOf('\n\nadversarialFeedback:\n');
+    const feedback = round2Prompt.slice(feedbackStart);
+    expect(feedback).toContain('fix matcher');
+    // Round-1 artificer (index 0) must NOT carry the feedback section.
     const round1ArtificerCall = h.adapter.startRunCalls[0];
-    const round1Payload = round1ArtificerCall!.inputPayload;
-    const round1Parsed = requireRecord(typeof round1Payload === 'string'
-      ? JSON.parse(round1Payload)
-      : round1Payload);
-    expect(Object.hasOwn(round1Parsed, 'adversarialFeedback')).toBe(false);
-    // Round-2 artificer MUST carry the structured field.
-    const round2Parsed = requireRecord(typeof round2Payload === 'string'
-      ? JSON.parse(round2Payload)
-      : round2Payload);
-    expect(Object.hasOwn(round2Parsed, 'adversarialFeedback')).toBe(true);
+    expect(String(round1ArtificerCall!.inputPayload)).not.toContain('\n\nadversarialFeedback:\n');
   });
 
-  it('P2-1 fidelity: the failed case caseInput (target + facts) reaches the Round-2 Artificer prompt', async () => {
-    // Full production chain under test: real gate replay → mapFailedCases
-    // (caseInput from the matched adversarial case) → evaluator artifact →
-    // formatAdversarialFeedback → Round-2 diagnosticJson → Artificer prompt.
-    // The gate fails the LLM-declared case 'adv-1' as an expected/actual
-    // MISMATCH (the shape that carries actionable caseInput in real chains).
-    const mismatchGateDeps: RefinerRuleHostGateDeps = {
-      evaluateInSandbox: () => ({
-        success: false,
-        failedCases: [{
-          caseId: 'adv-1', errorType: 'validation_failed',
-          message: 'Expected block but got allow',
-          expectedDecision: 'block', actualDecision: 'allow',
-        }],
-        executionTimeMs: 1,
-        forbiddenPatternViolations: [],
-      }),
-    };
-    const oldH = h;
-    h = await makeHarness({ gateDeps: mismatchGateDeps });
-    await oldH.stateManager.close();
-    try { fs.rmSync(oldH.tmpDir, { recursive: true, force: true }); } catch { /* temp */ }
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueEvaluator(makeEvaluatorNeedsRevision);
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueEvaluator(makeEvaluatorApproved);
-
-    await runAdversarialLoop({
-      artificerRunner: h.artificerRunner,
-      artifactStore: h.artifactStore,
-      evaluatorRunner: h.evaluatorRunner,
-      stateManager: h.stateManager,
-      scribeTaskId: SCRIBE_TASK_ID,
-      channel: LOOP_CHANNEL,
-    });
-
-    // Final Round-2 payload (the LLM boundary spy sees exactly what the model
-    // receives; the prompt builder injects the adversarialFeedback field into
-    // the model-visible payload verbatim): the failed case's tool, target
-    // path and context facts must be visible, not just the verdict line.
-    const round2ArtificerCall = h.adapter.startRunCalls[2];
-    expect(round2ArtificerCall).toBeDefined();
-    const round2Payload = round2ArtificerCall!.inputPayload;
-    const round2Parsed = requireRecord(typeof round2Payload === 'string'
-      ? JSON.parse(round2Payload)
-      : round2Payload);
-    const feedbackText = typeof round2Parsed.adversarialFeedback === 'string' ? round2Parsed.adversarialFeedback : '';
-    expect(feedbackText).toContain('caseInput:');
-    expect(feedbackText).toContain('tool=write_file');
-    expect(feedbackText).toContain('target="/etc/x"');
-    expect(feedbackText).toContain('priorReadOfTarget=');
-    // Lineage: the same feedback text stored on the Round-2 task diagnosticJson
-    // is what the payload carried — one source, no divergence.
-    const allTasks = await h.stateManager.listTasks();
-    const artificerTasks = allTasks.filter((t) => t.taskKind === 'artificer');
-    const round2Task = artificerTasks[1]!;
-    const diagJson = typeof round2Task.diagnosticJson === 'string' ? round2Task.diagnosticJson : '';
-    const meta = parsePITaskMetadata(diagJson);
-    expect(meta?.adversarialFeedback).toContain('caseInput:');
-    expect(meta!.adversarialFeedback).toContain('target="/etc/x"');
-    // Full-equality lineage (r6 hardening, 2026-10-12): substring checks above
-    // prove presence in both carriers but not identity between them. The
-    // payload must carry the stored feedback text VERBATIM — one string, zero
-    // divergence — so the repair prompt can never drift from the durable
-    // diagnosticJson record.
-    expect(typeof round2Parsed.adversarialFeedback).toBe('string');
-    expect(feedbackText).toBe(meta!.adversarialFeedback);
-  });
 
   it('adversarialFeedback is stored on the Round-2 artificer task diagnosticJson', async () => {
     h.adapter.queueArtificer(makeArtificerOutput);
@@ -975,39 +832,6 @@ describe('runAdversarialLoop (PRI-428)', () => {
       .toMatchObject({ sourceArtificerArtifactId: revisedArtifactId });
   }, 60_000);
 
-  it('recovers approved-plus-failed-replay evidence as a repair-required round instead of rejecting raw metadata', async () => {
-    const oldH = h;
-    h = await makeHarness({ gateDeps: makeFailingGateDeps() });
-    await oldH.stateManager.close();
-    try { fs.rmSync(oldH.tmpDir, { recursive: true, force: true }); } catch { /* temp */ }
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueEvaluator(makeEvaluatorApproved);
-    h.adapter.queueArtificer(makeArtificerOutput);
-    h.adapter.queueEvaluator(makeEvaluatorApproved);
-    const input = {
-      artificerRunner: h.artificerRunner,
-      artifactStore: h.artifactStore,
-      evaluatorRunner: h.evaluatorRunner,
-      stateManager: h.stateManager,
-      scribeTaskId: SCRIBE_TASK_ID,
-      channel: LOOP_CHANNEL,
-    };
-
-    const first = await runAdversarialLoop(input);
-    expect(first.decision).toBe('rejected');
-    expect(first.degradationReason).toContain('max_rounds_exhausted');
-    const executionsAfterFirst = h.adapter.startRunCalls.length;
-    expect(executionsAfterFirst).toBe(4);
-
-    const second = await runAdversarialLoop(input);
-    expect(second, JSON.stringify(second)).toMatchObject({
-      decision: 'rejected',
-      finalEvaluatorTaskId: first.finalEvaluatorTaskId,
-    });
-    expect(second.degradationReason).toContain('max_rounds_exhausted');
-    expect(second.degradationReason).not.toContain('runner_decision_mismatch');
-    expect(h.adapter.startRunCalls).toHaveLength(executionsAfterFirst);
-  }, 60_000);
 
   it('recovers a partially completed chain: succeeded artificer is reused while evaluator executes once', async () => {
     const creation = await createLogicalSuccessorTask({
@@ -1171,7 +995,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
 
     // The direct setup executions are not part of the loop invocation. Clearing
     // only the harness spy makes any loop execution uniquely attributable.
-    h.adapter.startRunCalls.length = 0;
+    h.adapter.reset();
     h.adapter.queueArtificer((taskId) => makeArtificerOutput(taskId, revisedScribe.artifactId));
     h.adapter.queueEvaluator((taskId, artificerArtifactId) => makeEvaluatorApproved(taskId, artificerArtifactId, revisedScribe.artifactId));
 
@@ -1191,8 +1015,10 @@ describe('runAdversarialLoop (PRI-428)', () => {
     const revisedArtificerArtifactId = `pi-art-${artificerTask.taskId}-${revisedRunId}`;
     const artificerRuns = await h.stateManager.getRunsByTask(artificerTask.taskId);
     const latestArtificerRun = artificerRuns.find((run) => run.runId === revisedRunId);
-    expect(JSON.parse(latestArtificerRun?.outputPayload ?? '{}') as { sourceScribeArtifactId?: string })
-      .toMatchObject({ sourceScribeArtifactId: revisedScribe.artifactId });
+    // Task 21.2: the policy artifact envelope binds its generation input
+    // lineage inside inputContract (there is no model-echoed lineage field).
+    expect(JSON.parse(latestArtificerRun?.outputPayload ?? '{}') as { inputContract?: { sourceScribeArtifactId?: string } })
+      .toMatchObject({ inputContract: { sourceScribeArtifactId: revisedScribe.artifactId } });
     const evaluatorRuns = await h.stateManager.getRunsByTask(first.finalEvaluatorTaskId);
     const evaluatorOutput = JSON.parse(evaluatorRuns.at(-1)?.outputPayload ?? '{}') as { sourceArtificerArtifactId?: string };
     expect(evaluatorOutput.sourceArtificerArtifactId).toBe(revisedArtificerArtifactId);
@@ -1764,7 +1590,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
     // The scripted adapter alternates artificer/evaluator model calls within a
     // loop invocation. Clear only the harness call indices after the direct
     // setup execution; durable SQLite state and artifacts are unchanged.
-    h.adapter.startRunCalls.length = 0;
+    h.adapter.reset();
 
     const reopened = await reopenTaskForRevision(h.stateManager, artificerCreation.task.taskId, {
       reason: 'owner_requested_rule_revision_before_first_evaluation',

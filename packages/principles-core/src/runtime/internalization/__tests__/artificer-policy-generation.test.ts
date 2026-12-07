@@ -7,7 +7,8 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { renderArtificerPolicyPrompt, validateArtificerPolicyArtifactContent } from '../artificer-policy-generation.js';
+import { renderArtificerPolicyPrompt } from '../artificer-policy-generation.js';
+import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
 import { COGNITIVE_ACTS } from '../rule-policy/cognitive-acts.js';
@@ -84,7 +85,7 @@ function evidenceProvider(): PolicyGenerationEvidenceProvider {
         { sessionId: 's3', calls: [call(3, 'read')] },
         { sessionId: 's4', calls: [call(4, 'read')] },
       ],
-      host: { exemptPrefixes: ['.principles/modes/'] },
+      host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
     }),
   };
 }
@@ -209,12 +210,15 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(result.status).toBe('succeeded');
     const artifacts = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
     expect(artifacts).toHaveLength(1);
-    const content = validateArtificerPolicyArtifactContent(JSON.parse(artifacts[0]?.contentJson ?? ''));
+    const content = validateRulePolicyArtifactContent(JSON.parse(artifacts[0]?.contentJson ?? ''));
     expect(content.ok).toBe(true);
     if (content.ok) {
       expect(content.content.rulePolicy.principleId).toBe('principle-001');
       expect(content.content.rulePolicy.tests.find((test) => test.origin === 'source')?.facts).toEqual(facts('write'));
       expect(content.content.ruleLineageId).toBe(artifacts[0]?.artifactId);
+      expect(content.content.inputContract).toMatchObject({
+        hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] },
+      });
     }
     const input = starts[0] as { inputPayload: string; systemPrompt: string; outputSchemaRef: string };
     expect(input.outputSchemaRef).toBe('artificer-policy-output');

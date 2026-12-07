@@ -35,7 +35,6 @@ import {
   hydratePITaskRecord,
   ArtificerRunner,
   DreamerRunner,
-  ArtificerL2Adapter,
   PiAiRuntimeAdapter,
   RuntimeStateManager,
   getDefaultPdConfig,
@@ -273,6 +272,7 @@ async function seedPromptChannelChain(workspaceDir: string): Promise<void> {
 interface CapturedRun {
   taskId: string;
   runtimeAdapter: unknown;
+  policyEvidence?: unknown;
   behaviorExamplePack: BehaviorExamplePack | undefined;
 }
 
@@ -285,8 +285,8 @@ function spyArtificerRun(captured: CapturedRun[]): string[] {
   const runTaskIds: string[] = [];
   vi.spyOn(ArtificerRunner.prototype, 'run').mockImplementation(async function (this: ArtificerRunner, taskId: string) {
     runTaskIds.push(taskId);
-    const self = this as unknown as { runtimeAdapter: unknown; behaviorExamplePack: BehaviorExamplePack | undefined; stateManager: RuntimeStateManager };
-    captured.push({ taskId, runtimeAdapter: self.runtimeAdapter, behaviorExamplePack: self.behaviorExamplePack });
+    const self = this as unknown as { runtimeAdapter: unknown; behaviorExamplePack: BehaviorExamplePack | undefined; policyEvidence: unknown; stateManager: RuntimeStateManager };
+    captured.push({ taskId, runtimeAdapter: self.runtimeAdapter, behaviorExamplePack: self.behaviorExamplePack, policyEvidence: self.policyEvidence });
     await completeTaskAsFencedOwner(self.stateManager, taskId, 'artificer://test-run');
     return { status: 'succeeded' as const, taskId, attemptCount: 0 };
   });
@@ -439,7 +439,10 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
     expect(outcome.runStatus).toBe('succeeded');
     expect(runTaskIds).toEqual([ARTIFICER_TASK_ID]);
     expect(captured).toHaveLength(1);
-    expect(captured[0]?.runtimeAdapter).toBeInstanceOf(ArtificerL2Adapter);
+    // Task 21.2: the ArtificerL2Adapter generation assembly is deleted; the runner
+    // receives the plain host adapter plus the trajectory-backed policy evidence
+    // provider — the single generation contract.
+    expect(captured[0]?.policyEvidence).toBeDefined();
     expect(captured[0]?.behaviorExamplePack).toEqual(VALID_PACK);
     const { task } = await readTask(workspaceDir, ARTIFICER_TASK_ID);
     expect(task?.status).toBe('succeeded');
@@ -510,7 +513,10 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
     expect(assemble).toHaveBeenCalledWith(VALID_SELECTION);
     expect(captured).toHaveLength(1);
     expect(captured[0]?.taskId).toBe(repairTaskId);
-    expect(captured[0]?.runtimeAdapter).toBeInstanceOf(ArtificerL2Adapter);
+    // Task 21.2: the ArtificerL2Adapter generation assembly is deleted; the runner
+    // receives the plain host adapter plus the trajectory-backed policy evidence
+    // provider — the single generation contract.
+    expect(captured[0]?.policyEvidence).toBeDefined();
     expect(captured[0]?.behaviorExamplePack?.sourceNegativeCase.toolName).toBe('Bash');
   });
 

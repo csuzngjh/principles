@@ -22,6 +22,7 @@ import { storeEmitter } from '../../store/event-emitter.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
+import { fixturePolicyEvidenceProvider } from './fixtures/policy-generation-fixture.js';
 
 // PRI-780: v2-only generation — the artificer prompt only builds with a pack.
 // Case-level ruleContext is included so the fixture could also represent an
@@ -214,6 +215,7 @@ describe('P1-1 — artificer 真实消费 rollout requiredChanges', () => {
     const artifactStore = new MemoryPIArtifactStore();
     await artifactStore.upsertArtifact({
       artifactId: 'pi-art-scribe-p11', artifactKind: 'principle', sourceTaskId: SCRIBE_ID,
+      sourcePrincipleId: 'principle-001',
       lineageArtifactIds: [], validationStatus: 'validated',
       contentJson: JSON.stringify({ principleId: 'p11', text: '原则', principleDraft: { title: 'p11', statement: '原则' } }),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -240,6 +242,7 @@ describe('P1-1 — artificer 真实消费 rollout requiredChanges', () => {
       stateManager, runtimeAdapter: adapter, eventEmitter: storeEmitter,
       artifactStore, validator: new DefaultArtificerValidator(),
       behaviorExamplePack: P0_TEST_PACK,
+      policyEvidence: fixturePolicyEvidenceProvider(),
     }, { owner: 'p11', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
 
     // fetchOutput 返回 null → runner 走失败路径;但 prompt 已捕获 — 断言 prompt 内容
@@ -248,6 +251,6 @@ describe('P1-1 — artificer 真实消费 rollout requiredChanges', () => {
     expect(capturedPrompts.length).toBeGreaterThan(0);
     const prompt = capturedPrompts.join('\n');
     expect(prompt).toContain('规则必须覆盖子目录场景');       // requiredChange 原文
-    expect(prompt).toContain('rollout_revision_feedback');     // 注入信封标记
+    expect(prompt).toContain('revisionFeedback:');     // policy payload 追加的反馈段落标签
   });
 });
