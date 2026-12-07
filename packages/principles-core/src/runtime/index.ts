@@ -281,7 +281,10 @@ export { MemoryRunStore } from './store/run/memory-run-store.js';
 export { MemoryCommitStore } from './store/commit/memory-commit-store.js';
 export { MemoryCandidateStore } from './store/candidate/memory-candidate-store.js';
 export { MemoryArtifactStore } from './store/artifact/memory-artifact-store.js';
-export { SqliteConnection } from './store/sqlite-connection.js';
+export {
+  SqliteConnection,
+  STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE,
+} from './store/sqlite-connection.js';
 export {
   SqliteReconciliationCursorStore,
   SUCCEEDED_TRANSITIONS_SCOPE,

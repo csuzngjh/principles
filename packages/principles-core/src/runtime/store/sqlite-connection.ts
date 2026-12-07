@@ -12,6 +12,7 @@ import { guardWorkspaceLeak } from './workspace-leak-guard.js';
 import { resolveStateDbDir, resolveStateDbPath } from './storage-paths.js';
 
 export const STATE_DB_SCHEMA_VERSION = '004';
+export const STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE = 'state_schema_baseline_incompatible';
 
 const STATE_DB_BASELINE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS activation_control_states (
@@ -821,7 +822,10 @@ export class SqliteConnection {
     throw new PDRuntimeError(
       'storage_unavailable',
       `state.db schema baseline is incompatible (found: ${version ?? 'unversioned'}, required: ${STATE_DB_SCHEMA_VERSION}). No automatic migration will be attempted.`,
-      { nextAction: 'Prefer initializing another workspace. If in-place rebuild is unavoidable, stop every host and database writer, create and verify a consistent backup, archive state.db together with state.db-wal and state.db-shm when present, then run "pd runtime init --confirm --rebuild-preserve-data --workspace <dir>". That explicit rebuild archives the old database, recreates the current baseline, and imports rows; without that flag init refuses to overwrite or repair an incompatible existing database.' },
+      {
+        reasonCode: STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE,
+        nextAction: 'Prefer initializing another workspace. If in-place rebuild is unavoidable, stop every host and database writer, create and verify a consistent backup, archive state.db together with state.db-wal and state.db-shm when present, then run "pd runtime init --confirm --rebuild-preserve-data --workspace <dir>". That explicit rebuild archives the old database, recreates the current baseline, and imports rows; without that flag init refuses to overwrite or repair an incompatible existing database.',
+      },
     );
   }
 
