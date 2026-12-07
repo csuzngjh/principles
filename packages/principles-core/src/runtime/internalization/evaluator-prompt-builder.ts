@@ -725,8 +725,8 @@ export class EvaluatorPromptBuilder {
     const policyReview = policyArtifact.ok ? {
       rulePolicy: policyArtifact.content.rulePolicy,
       ruleCard: renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policyArtifact.content), input.outputLanguage ?? 'zh-CN'),
-      testReport: (policyArtifact.content.generationReport.final as { test?: unknown } | undefined)?.test ?? null,
-      replayReport: (policyArtifact.content.generationReport.final as { replay?: unknown } | undefined)?.replay ?? null,
+      testReport: policyArtifact.content.generationReport.final.test,
+      replayReport: policyArtifact.content.generationReport.final.replay,
       generationReport: policyArtifact.content.generationReport,
     } : undefined;
     const promptInput: EvaluatorPromptInput = {

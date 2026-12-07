@@ -5,7 +5,7 @@ import { effectiveExemptPrefixes, type PolicyEnforcement, type RulePolicyV2 } fr
 import type { RulePolicyArtifactContent } from './policy-artifact.js';
 
 export interface RulePolicyCardHost {
-  /** Host default exemption prefixes (the built-in mode exemption is added by the renderer). */
+  /** Effective host exemption prefixes, including built-in protocol exemptions when the host honors them. */
   readonly exemptPrefixes: readonly string[];
   readonly hasDesignGate: boolean;
   readonly hasAdvisoryChannel: boolean;
@@ -24,6 +24,10 @@ const ACTION_NAMES: Readonly<Record<string, { readonly zh: string; readonly en: 
   agent: { zh: '启动子代理', en: 'agent launches' },
 };
 const ALL_ACTIONS = ['write', 'execute', 'agent'] as const;
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function actNames(policy: RulePolicyV2, locale: PdLocale): string {
   return policy.obligation.acts.map((act) => COGNITIVE_ACTS[act].text[locale].name).join(locale === 'en' ? ', ' : '、');
@@ -56,12 +60,8 @@ function limitations(host: RulePolicyCardHost, locale: PdLocale): string {
 
 /** Host capabilities carried by the generation artifact contract. Absent means not proven, never optimistic. */
 export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactContent): RulePolicyCardHost {
-  const input = typeof content.inputContract === 'object' && content.inputContract !== null && !Array.isArray(content.inputContract)
-    ? content.inputContract as Record<string, unknown>
-    : {};
-  const caps = typeof input.hostCapabilities === 'object' && input.hostCapabilities !== null && !Array.isArray(input.hostCapabilities)
-    ? input.hostCapabilities as Record<string, unknown>
-    : {};
+  const input = isRecordValue(content.inputContract) ? content.inputContract : {};
+  const caps = isRecordValue(input.hostCapabilities) ? input.hostCapabilities : {};
   const exempt = Array.isArray(caps.exemptPrefixes) ? caps.exemptPrefixes.filter((item): item is string => typeof item === 'string') : [];
   return {
     exemptPrefixes: exempt,

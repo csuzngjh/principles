@@ -37,7 +37,7 @@ export function validPolicyArtifact(overrides: Record<string, unknown> = {}): Re
     factCatalogVersion: 1,
     actRegistryVersion: 1,
     meta: { ruleId: 'rule-policy-eval', versionSequence: 1, ruleLineageId: 'lineage-policy-eval' },
-    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: [] } },
+    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] } },
     generationReport: {
       rounds: 1,
       strictness: 'medium',
