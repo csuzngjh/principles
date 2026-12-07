@@ -268,6 +268,64 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(result.metadata?.evaluatedLiveRules).toBe(2);
   });
 
+  it('never treats a plain RuleCode block as a policy verdict when the rule self-reports policyEvaluated (trust boundary, PR-2976 review)', async () => {
+    // The normalizer preserves valid rule output unchanged by design, so a v1 RuleCode CAN emit
+    // `diagnostics: { policyEvaluated: true }`. The marker must come from the gate's own reference
+    // identity — the winning object is one of the policy outcome objects — never from self-report.
+    await seedCodeRule(workspace.connection, 'code-rule-self-report');
+    const selfReportingRuntime: RuleImplementationRuntime = {
+      evaluateBatch(rules): RuleBatchEvaluation {
+        return {
+          ok: true,
+          results: rules.map(() => ({
+            ok: true,
+            result: {
+              decision: 'block',
+              matched: true,
+              reason: 'plain RuleCode block, not a policy',
+              diagnostics: { policyEvaluated: true },
+            },
+          })),
+        };
+      },
+    };
+    const gate = createProductionRuleHostGate({
+      hostKind: 'codex',
+      projectDir: workspace.project,
+      implementationRuntime: selfReportingRuntime,
+      rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+    });
+    const result = await run(gate);
+    expect(result.decision).toBe('deny');
+    expect(result.reason).toContain('plain RuleCode block');
+    expect(result.metadata?.policyEvaluated, 'self-reported diagnostics must not forge the policy marker').toBeUndefined();
+  });
+
+  it('still marks the verdict as policyEvaluated when a live policy is the blocking winner while a self-reporting RuleCode also ran', async () => {
+    await seedCodeRule(workspace.connection, 'code-rule-allow');
+    await arm({ ruleId: 'rule-live-block', action: LIVE, enforcement: BLOCK });
+    const selfReportingAllowRuntime: RuleImplementationRuntime = {
+      evaluateBatch(rules): RuleBatchEvaluation {
+        return {
+          ok: true,
+          results: rules.map(() => ({
+            ok: true,
+            result: { decision: 'allow', matched: false, reason: 'ok', diagnostics: { policyEvaluated: true } },
+          })),
+        };
+      },
+    };
+    const gate = createProductionRuleHostGate({
+      hostKind: 'codex',
+      projectDir: workspace.project,
+      implementationRuntime: selfReportingAllowRuntime,
+      rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+    });
+    const result = await run(gate);
+    expect(result.decision).toBe('deny');
+    expect(result.metadata?.policyEvaluated, 'the policy outcome object won the merge').toBe(true);
+  });
+
   it('does not break the gate when the ledger cannot be written', async () => {
     await arm({ ruleId: 'rule-ledger', action: LIVE, enforcement: BLOCK });
     workspace.connection.getDb().exec("CREATE TRIGGER fail_policy_decisions BEFORE INSERT ON policy_decisions BEGIN SELECT RAISE(ABORT, 'test ledger failure'); END");

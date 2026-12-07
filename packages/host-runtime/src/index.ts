@@ -139,6 +139,8 @@ export * from './host-tool-semantic-resolver.js';
 // production-parity fact reconstruction for offline RulePolicy replay.
 export * from './rule-policy-replay-evidence.js';
 export { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
+export { buildSituationGuidanceInjection } from './rule-policy-situation-injection.js';
+export type { SituationGuidanceInjection } from './rule-policy-situation-injection.js';
 // PRI-661: ONE evaluator replay-context builder for host-neutral CLI entries.
 export * from './evaluator-runtime-context.js';
 // PRI-634 A3: workspace-scoped critical telemetry — canonical implementation

@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -910,6 +910,33 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         output.hookSpecificOutput.additionalContext = output.hookSpecificOutput.additionalContext !== undefined
           ? `${output.hookSpecificOutput.additionalContext}\n${explicitReceiptContext}`
           : explicitReceiptContext;
+      }
+    }
+    // Situation self-assessment guidance (SPEC-PD-RULE-POLICY-001 Requirement
+    // 19.2, 19.3; design.md §19, P-1): while at least one RulePolicyV2 rule is
+    // live, the verbatim core-rendered guidance enters every prompt. Shadow-only
+    // or empty rule sets inject nothing. The text is rendered solely by core's
+    // renderSituationGuidance — this hook adds not a single word of its own.
+    if (event.kind === 'before_prompt_build') {
+      try {
+        const situationGuidance = buildSituationGuidanceInjection({
+          workspaceDir: resolution.workspaceDir,
+          hostKind: 'codex',
+          locale: 'zh-CN',
+          warn: (message) => process.stderr.write(`${message}
+`),
+        });
+        if (situationGuidance !== undefined) {
+          const output = encoded as { hookSpecificOutput?: { additionalContext?: string } };
+          if (output.hookSpecificOutput !== undefined) {
+            output.hookSpecificOutput.additionalContext = output.hookSpecificOutput.additionalContext !== undefined
+              ? `${output.hookSpecificOutput.additionalContext}\n\n${situationGuidance.text}`
+              : situationGuidance.text;
+          }
+        }
+      } catch (guidanceError) {
+        // Fail-open; the failure itself stays observable on stderr (rc-9).
+        process.stderr.write(`[PD] situation guidance injection failed: ${String(guidanceError)}\n`);
       }
     }
     const backgroundDiagnostics: string[] = [];
