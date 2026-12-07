@@ -245,8 +245,8 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
       reopened,
       message: `Recovered ${backfill.userTurnsFilled} user turns + ${backfill.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.`,
       nextAction: reopened
-        ? `Run the diagnosis with the recovered evidence: pd pain retry --pain-id ${opts.painId}`
-        : `Run the diagnosis: pd pain retry --pain-id ${opts.painId}`,
+        ? `Run the diagnosis with the recovered evidence: pd diagnose run --task-id ${taskId} -w <workspace> (the re-opened family is pending, not retryable)`
+        : `Run the diagnosis: pd diagnose run --task-id ${taskId} -w <workspace>`,
     }, 0);
   } finally {
     await stateManager.close();
