@@ -342,13 +342,9 @@ export async function initServices(workspaceDir: string): Promise<AppServices> {
   const pdFlags = computeFlagsFromLoadResult(configResult);
   const feedbackChannelEnabled = pdFlags.flags.feedback_channel?.enabled ?? false;
   const failedTasksObservabilityEnabled = pdFlags.flags.failed_tasks_observability?.enabled ?? true;
-  const governanceProjectionEnabled = pdFlags.flags.principle_governance_projection_v2?.enabled ?? false;
   // Governance Recovery Actions v1: fail-closed — recovery stays disabled unless
   // explicitly enabled (default off keeps the Console read-only).
   const failedTaskRecoveryEnabled = pdFlags.flags.failed_task_recovery_console?.enabled ?? false;
-  // Governance Experience Snapshot v1.5.1 (PRI-584~587): default off; flag-off
-  // keeps the legacy Focus experience and 403s the endpoint before any DB access.
-  const governanceExperienceEnabled = pdFlags.flags.governance_experience_v1?.enabled ?? false;
   // SPEC v0.8 §9.4 (L3): OpenClaw auto-execution flag, reported as a
   // configuration fact on the backlog page. Default on; the console never
   // executes it (L3 runs inside the OpenClaw service).
@@ -356,9 +352,7 @@ export async function initServices(workspaceDir: string): Promise<AppServices> {
   const feedbackFlags: Record<string, { enabled: boolean }> = {
     feedback_channel: { enabled: feedbackChannelEnabled },
     failed_tasks_observability: { enabled: failedTasksObservabilityEnabled },
-    principle_governance_projection_v2: { enabled: governanceProjectionEnabled },
     failed_task_recovery_console: { enabled: failedTaskRecoveryEnabled },
-    governance_experience_v1: { enabled: governanceExperienceEnabled },
     openclaw_diagnostician_consumer: { enabled: openclawDiagnosticianConsumerEnabled },
   };
   if (!configResult.ok) {

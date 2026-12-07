@@ -210,14 +210,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Self-report line proven reliable across hosts (agents actually append 📌 when behavior changes)',
     retirementCriteria: 'Self-report mechanism abandoned (ledger covers evidence need)',
   },
-  principle_governance_projection_v2: {
-    decision: 'GRADUATE',
-    consumers: ['pd-console/src/server/routes/principles* (per-principle projection)'],
-    evidence: 'PRI-549 read-only governance projection; graduated default-on PRI-571 (2026-08-24)',
-    decided: '2026-08-24',
-    graduationCriteria: 'MET — PRI-571 graduation executed 2026-08-24',
-    retirementCriteria: 'Pre-projection detail view branch deleted; projection becomes the only view',
-  },
+  // principle_governance_projection_v2: RETIRED in Clean-Slate Wave 2E (graduated
+  // default-on since PRI-571 / 2026-08-24; per-principle governance and owner
+  // decision Console read endpoints are now unconditional).
   failed_task_recovery_console: {
     decision: 'KEEP_QUIET',
     consumers: ['pd-console/src/server/routes/failed-task* recover endpoint', 'pd-console Failed Tasks recovery button'],
@@ -242,14 +237,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Real OpenClaw workspace evidence: at least one pain submitted via pd_submit_pain is automatically diagnosed by the consumer tick (T36 served with a real task transition, not only the reason string) — only then promote to GRADUATE',
     retirementCriteria: 'L3 automatic diagnosis is removed from the product, or the ladder becomes fully request-driven',
   },
-  governance_experience_v1: {
-    decision: 'GRADUATE',
-    consumers: ['pd-console/src/server/routes/governance* experience endpoint', 'pd-console Focus page'],
-    evidence: 'Governance Experience Snapshot v1.5.1 (PRI-584~587, PR #1409 merged); validated on live workspace 2026-08-29 (action-0): flag probe true with user_config, endpoint 200 returning real snapshot (ownerIdentityConfiguration=missing, rulecode_owner_decision=blocked/owner_identity_missing with nextAction configure_owner); explains-only design (ERR-102 guard)',
-    decided: '2026-08-29',
-    graduationCriteria: 'MET — graduated default-on 2026-08-29 after live-workspace validation (flag probe true, endpoint 200 + real snapshot)',
-    retirementCriteria: 'Legacy Focus view deleted (snapshot becomes the only experience) or feature descoped',
-  },
+  // governance_experience_v1: RETIRED in Clean-Slate Wave 2E (graduated
+  // default-on since 2026-08-29; GET /api/governance/experience and Focus
+  // experience UI are now unconditional; legacy !experienceMode UI deleted).
   anonymous_product_telemetry: {
     decision: 'KEEP_QUIET',
     consumers: ['host-runtime/src/product-telemetry/service*', 'pd-cli/src/commands/telemetry.ts'],

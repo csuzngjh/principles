@@ -33,9 +33,7 @@ export async function loadReviewData(options: {
   featureFlags?: Record<string, { enabled: boolean } | undefined>;
   t: Translate;
 }): Promise<ReviewLoadResult> {
-  const { featureFlags, t } = options;
-  const experienceMode = featureFlags?.governance_experience_v1?.enabled === true;
-  const flagsResolved = featureFlags !== undefined;
+  const { t } = options;
 
   const [decisionsResult, approvalsResult, experienceResult] = await Promise.all([
     fetchOwnerDecisions().catch((error: unknown) => ({
@@ -46,12 +44,10 @@ export async function loadReviewData(options: {
       success: false as const,
       error: error instanceof Error ? error.message : 'unknown_error',
     })),
-    experienceMode
-      ? fetchGovernanceExperience().catch((error: unknown) => ({
-        success: false as const,
-        error: error instanceof Error ? error.message : 'unknown_error',
-      }))
-      : Promise.resolve(null),
+    fetchGovernanceExperience().catch((error: unknown) => ({
+      success: false as const,
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })),
   ]);
 
   const unavailable: string[] = [];
@@ -69,16 +65,12 @@ export async function loadReviewData(options: {
     : null;
 
   let lockedReason: string | null = null;
-  if (!flagsResolved) {
+  if (!experienceResult.success) {
     lockedReason = t('pages.focus.workbench.permissionsUnknown');
-  } else if (experienceMode) {
-    if (experienceResult === null || !experienceResult.success) {
-      lockedReason = t('pages.focus.workbench.permissionsUnknown');
-    } else {
-      const { readiness } = experienceResult.data;
-      if (readiness.ownerIdentityConfiguration !== 'configured') {
-        lockedReason = t('pages.review.lockedIdentity');
-      }
+  } else {
+    const { readiness } = experienceResult.data;
+    if (readiness.ownerIdentityConfiguration !== 'configured') {
+      lockedReason = t('pages.review.lockedIdentity');
     }
   }
 

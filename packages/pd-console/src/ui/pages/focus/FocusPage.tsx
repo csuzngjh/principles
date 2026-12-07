@@ -7,17 +7,13 @@ import { SectionTitle } from "../../components/layout/section-title.js";
 import { StatePanel } from "../../components/ui/state-panel.js";
 import { FreshnessStamp } from "../../components/layout/freshness-stamp.js";
 import {
-  fetchGovernanceQueue,
   fetchApprovalsGrouped,
   fetchAllActivations,
   fetchOwnerDecisions,
   fetchRuleBindingQueue,
 } from "../../api.js";
 import type {
-  GovernanceQueueData,
   ApprovalsGroupedData,
-  StagnationSignal,
-  DegradedSignal,
   ActivationRecord,
 } from "../../api.js";
 import type { OwnerDecisionItemData, OwnerDecisionReadIssueData } from "../../utils/validators.js";
@@ -154,50 +150,6 @@ export function deriveConclusionDisplay(input: {
   return { mode: 'ok' };
 }
 
-// ── i18n code mapping helpers ─────────────────────────────────────────────
-
-/** Map a stateReasonCode to an i18n key, with optional interpolation params. */
-function getStateReasonText(
-  code: string,
-  t: (key: string, params?: Record<string, unknown>) => string,
-  pendingReviewCount: number,
-): string {
-  const i18nKey = `pages.focus.stateReason.${code}`;
-  const text = t(i18nKey, { count: pendingReviewCount });
-  // If i18n key is not found, t() returns the key itself — fall back to code
-  return text === i18nKey ? code : text;
-}
-
-/** Map a nextActionCode to an i18n key. */
-function getNextActionText(
-  code: string,
-  t: (key: string) => string,
-): string {
-  const i18nKey = `pages.focus.nextAction.${code}`;
-  const text = t(i18nKey);
-  return text === i18nKey ? code : text;
-}
-
-/** Map a degraded signal reasonCode to an i18n key. */
-function getDegradedReasonText(
-  code: string,
-  t: (key: string) => string,
-): string {
-  const i18nKey = `pages.focus.degradedReason.${code}`;
-  const text = t(i18nKey);
-  return text === i18nKey ? code : text;
-}
-
-/** Map a degraded signal nextActionCode to an i18n key. */
-function getDegradedNextActionText(
-  code: string,
-  t: (key: string) => string,
-): string {
-  const i18nKey = `pages.focus.degradedNextAction.${code}`;
-  const text = t(i18nKey);
-  return text === i18nKey ? code : text;
-}
-
 // ── Owner identity configure guide (PRI-578 PR-3-B) ──────────────────────────
 // Show a copyable command + doc link whenever the snapshot reports the Owner
 // identity as missing — regardless of which issue owns the headline (recovery /
@@ -242,173 +194,6 @@ export function deriveOwnerConfigureGuide(
 
 // ── Sub-components ───────────────────────────────────────────────────────────
 
-function ProseSummary({
-  pendingCount,
-  deviationCount,
-  stagnationCount,
-  evidenceCount,
-}: {
-  pendingCount: number;
-  deviationCount: number;
-  stagnationCount: number;
-  evidenceCount: number;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div
-      className="text-sm leading-relaxed text-ink-2 mb-7 px-[18px] py-[14px] bg-panel border border-line rounded-[6px]"
-      role="status"
-      aria-live="polite"
-    >
-      <span className="text-ink-3">{t("pages.focus.summaryLabel")}</span>{" "}
-      <span className="font-mono font-semibold text-ink">{pendingCount}</span>{" "}
-      <span className="text-ink-3">{t("pages.focus.summaryPending")}</span>{" "}
-      /{" "}
-      {evidenceCount > 0 ? (
-        <>
-          <span className="font-mono font-semibold text-ink">{evidenceCount}</span>{" "}
-          <span className="text-ink-3">{t("pages.focus.summaryEvidence")}</span>{" "}
-        </>
-      ) : (
-        <>
-          <span className="font-mono font-semibold text-ink">{deviationCount}</span>{" "}
-          <span className="text-ink-3">{t("pages.focus.summaryDeviation")}</span>{" "}
-        </>
-      )}
-      /{" "}
-      <span className="font-mono font-semibold text-ink">{stagnationCount}</span>{" "}
-      <span className="text-ink-3">{t("pages.focus.summaryStagnation")}</span>
-    </div>
-  );
-}
-
-// ── Wave 4: Feedback Stratification ──────────────────────────────────────────
-// Shows three feedback layers by timescale, so the Owner sees what the system
-// already handled vs. what actually needs their judgment. Implements the
-// "feedback latency stratification" principle from the co-evolution article.
-
-function FeedbackStratification({
-  gateBlocksToday,
-  inProgressCount,
-  pendingCount,
-}: {
-  gateBlocksToday: number;
-  inProgressCount: number;
-  pendingCount: number;
-}) {
-  const { t } = useTranslation();
-  // Hide entirely when all three are zero — no feedback to stratify.
-  if (gateBlocksToday === 0 && inProgressCount === 0 && pendingCount === 0) {
-    return null;
-  }
-  return (
-    <div className="mb-7 px-[18px] py-[14px] bg-panel border border-line rounded-[6px]">
-      <div className="font-mono text-eyebrow uppercase tracking-[0.08em] text-ink-4 mb-3">
-        {t("pages.focus.stratLabel")}
-      </div>
-      <div className="flex items-stretch gap-3 flex-wrap">
-        {/* Layer 1: seconds-level — auto-blocked, sink down */}
-        <div className="flex-1 min-w-[140px] px-3 py-2 bg-surface/60 border border-line rounded-[4px]">
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-mono font-semibold text-subtitle text-ink-4 tabular-nums">{gateBlocksToday}</span>
-            <span className="text-[12px] text-ink-3">{t("pages.focus.stratGateBlocks")}</span>
-          </div>
-          <div className="text-caption text-ink-4 mt-0.5 leading-snug">{t("pages.focus.stratGateBlocksHint")}</div>
-        </div>
-        {/* Layer 2: minutes/hours — system processing, neutral */}
-        <div className="flex-1 min-w-[140px] px-3 py-2 bg-surface/60 border border-line rounded-[4px]">
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-mono font-semibold text-subtitle text-teal-600 tabular-nums">{inProgressCount}</span>
-            <span className="text-[12px] text-ink-3">{t("pages.focus.stratInProgress")}</span>
-          </div>
-          <div className="text-caption text-ink-4 mt-0.5 leading-snug">{t("pages.focus.stratInProgressHint")}</div>
-        </div>
-        {/* Layer 3: hours/days — needs Owner judgment, lift up */}
-        <div className="flex-1 min-w-[140px] px-3 py-2 bg-gov/5 border border-gov/30 rounded-[4px] relative">
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-mono font-semibold text-subtitle text-gov tabular-nums">{pendingCount}</span>
-            <span className="text-[12px] text-gov">{t("pages.focus.stratPendingReview")}</span>
-          </div>
-          <div className="text-caption text-ink-4 mt-0.5 leading-snug">{t("pages.focus.stratPendingReviewHint")}</div>
-          <span className="absolute -top-2 right-2 inline-flex items-center border border-gov/40 text-gov bg-panel rounded-[2px] px-[6px] py-0.5 font-mono text-caption uppercase tracking-wider">
-            {t("pages.focus.stratYouAreHere")}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function StagnationSignalCard({ signal }: { signal: StagnationSignal }) {
-  const { t } = useTranslation();
-  const label =
-    signal.type === "never_activated"
-      ? t("pages.focus.stagnationNeverActivated")
-      : t("pages.focus.stagnationNoPain");
-
-  return (
-    <article className="relative pl-[22px] py-[14px] pr-[18px] bg-panel border border-amber/20 border-l-[3px] border-l-amber rounded-[6px]">
-      <div className="text-ink-2 text-sm leading-relaxed">
-        <span className="font-medium text-ink">{label}</span>{" "}
-        — {signal.principleId} · {signal.daysSince}{" "}
-        {t("pages.focus.stagnationDaysSince")}
-      </div>
-      <Link
-        to={`/activation`}
-        className="inline-flex items-center mt-2 text-gov text-body hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
-      >
-        {t("pages.focus.viewFullChain")} →
-      </Link>
-    </article>
-  );
-}
-
-function DegradedSignalCard({ signal }: { signal: DegradedSignal }) {
-  const { t } = useTranslation();
-  const sourceLabel = signal.source === "internalization_task"
-    ? t("pages.focus.degradedSourceInternalization")
-    : signal.source === "chain_integrity"
-      ? t("pages.focus.degradedSourceChainIntegrity")
-      : signal.source === "source_unavailable"
-        ? t("pages.focus.degradedSourceUnavailable")
-        : signal.source;
-
-  // Use i18n-mapped text from reasonCode/nextActionCode
-  const reasonText = getDegradedReasonText(signal.reasonCode, t);
-  const nextActionText = getDegradedNextActionText(signal.nextActionCode, t);
-
-  return (
-    <article className="relative pl-[22px] py-[14px] pr-[18px] bg-panel border border-amber/20 border-l-[3px] border-l-amber rounded-[6px]">
-      {/* Source label */}
-      <div className="flex items-center gap-2 mb-2">
-        <span className="inline-flex items-center border border-amber/35 text-amber rounded-[2px] px-[7px] py-1 font-mono text-eyebrow uppercase">
-          {sourceLabel}
-        </span>
-      </div>
-      {/* Reason (i18n) */}
-      <div className="text-ink-2 text-sm leading-relaxed">
-        {reasonText}
-      </div>
-      {/* Raw debug detail — collapsed by default to avoid unsanitized last_error in main view */}
-      {signal.reason && (
-        <details className="mt-1">
-          <summary className="text-ink-4 text-caption font-mono cursor-pointer hover:underline">
-            {t("pages.focus.advancedDiagnostics")}
-          </summary>
-          <div className="text-ink-4 text-[12px] leading-snug mt-1 font-mono bg-surface/40 px-2 py-1 rounded-[3px] break-all">
-            {signal.reason}
-          </div>
-        </details>
-      )}
-      {/* Next action (i18n) */}
-      <div className="mt-2 text-ink-4 text-body leading-snug">
-        <span className="font-medium">{t("pages.focus.degradedNextActionLabel")}</span>{" "}
-        {nextActionText}
-      </div>
-    </article>
-  );
-}
-
 function OnboardingGuide() {
   const { t } = useTranslation();
   const steps = [
@@ -432,71 +217,6 @@ function OnboardingGuide() {
           </li>
         ))}
       </ol>
-    </div>
-  );
-}
-
-/**
- * PRI-332: Shown when all counts are zero and sources are healthy.
- * Explains to the owner that PD has checked everything — not that PD is broken.
- */
-function ZeroStateHealthy() {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-panel border border-line rounded-[6px] p-6">
-      <p className="text-ink-2 text-sm leading-relaxed">
-        {t("pages.focus.zeroStateHealthy")}
-      </p>
-    </div>
-  );
-}
-
-/**
- * PRI-332: Shown when state_db_missing — first-time setup explanation.
- */
-function ZeroStateDbMissing() {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-panel border border-line rounded-[6px] p-6">
-      <p className="text-ink-2 text-sm leading-relaxed">
-        {t("pages.focus.zeroStateDbMissing")}
-      </p>
-      <div className="mt-3 text-ink-4 text-body">
-        <span className="font-medium">{t("pages.focus.nextActionLabel")}</span>{" "}
-        {getNextActionText("run_config_doctor", t)}
-      </div>
-    </div>
-  );
-}
-
-function InProgressGuide({ summary }: { summary: string }) {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-panel border border-line rounded-[6px] p-6">
-      <SectionTitle>{t("pages.focus.inProgressTitle")}</SectionTitle>
-      <p className="text-ink-2 text-sm leading-relaxed mt-2">
-        {summary}
-      </p>
-      <p className="text-ink-4 text-body leading-relaxed mt-3">
-        {t("pages.focus.inProgressDetail")}
-      </p>
-    </div>
-  );
-}
-
-function DegradedSummary({ signals }: { signals: DegradedSignal[] }) {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-panel border border-amber/20 border-l-[3px] border-l-amber rounded-[6px] p-5">
-      <SectionTitle>{t("pages.focus.degradedTitle")}</SectionTitle>
-      <p className="text-ink-2 text-sm leading-relaxed mt-2">
-        {t("pages.focus.degradedStateReason")}
-      </p>
-      <div className="mt-4 space-y-[10px]">
-        {signals.map((signal, i) => (
-          <DegradedSignalCard key={`${signal.source}-${i}`} signal={signal} />
-        ))}
-      </div>
     </div>
   );
 }
@@ -638,27 +358,17 @@ function approvalWorkKind(channel: string): OwnerWorkItemKind {
 const FOCUS_SOURCES: FocusSource[] = ['summary', 'approvals', 'activations', 'bindings', 'decisions', 'inbox'];
 
 export interface FocusPageProps {
-  /** Feature flags from /api/config/summary — gates the experience snapshot path. */
+  /** Legacy unused prop retained for caller compatibility. */
   featureFlags?: Record<string, { enabled: boolean } | undefined>;
 }
 
-export function FocusPage({ featureFlags }: FocusPageProps) {
+export function FocusPage(_props: FocusPageProps) {
   const { t } = useTranslation();
-  // PRI-586: when governance_experience_v1 is enabled the governance summary
-  // comes ONLY from the experience snapshot — the legacy queue endpoint is not
-  // consulted (SPEC §14.2 no old-queue + snapshot merge). Approvals and
-  // activations remain the MUTATION surface (action cards), not a status source.
-  const experienceMode = featureFlags?.governance_experience_v1?.enabled === true;
-  // Flags still loading (undefined): fire NEITHER governance status endpoint —
-  // otherwise a transient legacy queue request goes out before the flag turns
-  // experience mode on (wasted call + legacy-panel flash). Hold in `loading`.
-  const flagsResolved = featureFlags !== undefined;
   const [bindingQueue, setBindingQueue] = useState<RuleBindingQueueView | null>(null);
   const [bindingError, setBindingError] = useState<string | null>(null);
   const [completedMessage, setCompletedMessage] = useState<{ key: string; message: string } | null>(null);
   const requestEpoch = useRef(0);
   const [pendingSources, setPendingSources] = useState<FocusSource[]>(FOCUS_SOURCES);
-  const [queueData, setQueueData] = useState<GovernanceQueueData | null>(null);
   const [experienceData, setExperienceData] = useState<GovernanceExperienceSnapshot | null>(null);
   const [groupedData, setGroupedData] = useState<ApprovalsGroupedData | null>(null);
   const [loadingState, setLoadingState] = useState<LoadingState>("loading");
@@ -704,7 +414,7 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
     const epoch = ++requestEpoch.current;
     setLoadingState("loaded");
     setPendingSources(FOCUS_SOURCES);
-    setExperienceData(null); setQueueData(null); setGroupedData(null);
+    setExperienceData(null); setGroupedData(null);
     setRuleCodeItems([]); setBindingQueue(null); setOwnerDecisionItems([]); setOwnerDecisionReadIssues([]); setOwnerInbox(null);
     setErrorMessage(null);
     setGroupedErrorReason(null);
@@ -735,13 +445,9 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
       }
     }
     await Promise.all([
-      experienceMode
-        ? settle('summary', fetchGovernanceExperience(), result => {
-          if (result.success) setExperienceData(result.data); else setErrorMessage(result.error);
-        }, setErrorMessage)
-        : settle('summary', fetchGovernanceQueue(), result => {
-          if (result.success) setQueueData(result.data); else setErrorMessage(result.error);
-        }, setErrorMessage),
+      settle('summary', fetchGovernanceExperience(), result => {
+        if (result.success) setExperienceData(result.data); else setErrorMessage(result.error);
+      }, setErrorMessage),
       settle('approvals', fetchApprovalsGrouped(promptTargetHost ?? undefined), result => {
         if (!result.success) { setGroupedErrorReason(result.error); return; }
         const data = validateApprovalsGroupedData(result.data);
@@ -777,7 +483,7 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
       return;
     }
     if (epoch === requestEpoch.current) setLoadedAt(new Date());
-  }, [experienceMode, t, promptTargetHost]);
+  }, [t, promptTargetHost]);
 
   function changePromptTargetHost(host: typeof promptTargetHost) {
     if (host === promptTargetHost) return;
@@ -788,10 +494,9 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
   }
 
   useEffect(() => {
-    if (!flagsResolved) return;
     void loadData();
     return () => { requestEpoch.current++; };
-  }, [flagsResolved, loadData]);
+  }, [loadData]);
 
   // ── Loading state ────────────────────────────────────────────────────────
   if (loadingState === "loading") {
@@ -834,26 +539,14 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
   const pendingGroups = groupedData?.groups.filter((g) => g.status === "pending") ?? [];
   const groupedAvailable = groupedData !== null;
   const decisionItems = selectDecisionSurfaceItems(ownerDecisionItems, groupedAvailable);
-  const pendingCount = queueData?.pendingReviewCount ?? 0;
-  const deviationCount = queueData?.behaviorDeviationCount ?? 0;
-  const stagnationSignals = queueData?.stagnationSignals ?? [];
-  const stagnationCount = stagnationSignals.length;
-  const governanceState = queueData?.governanceState ?? "none";
-  const stateReasonCode = queueData?.stateReasonCode ?? "no_pipeline_activity";
-  const nextActionCode = queueData?.nextActionCode ?? "wait_for_pipeline";
-  const inProgressSummary = queueData?.inProgressSummary;
-  const degradedSignals = queueData?.degradedSignals;
-  const evidenceCount = queueData?.evidenceInProgressCount ?? 0;
-  const gateBlocksToday = queueData?.gateBlocksToday ?? 0;
   const ruleCodePending = ruleCodeItems.filter(item => item.action === 'code_tool_hook_shadow_activate' && item.enforcement !== 'safety_isolated');
   const ruleCodeAlerts = ruleCodeItems.filter(item => item.enforcement === 'safety_isolated');
 
   // PRI-787: 决策动作被治理就绪门锁定时，必须在卡片上给出可见原因（rc-9 —
   // 未知就绪状态或新宿主的材料仍在读取时，允许阅读，不放行动作。
-  const ownerActionsLockedReason = pendingSources.includes('summary') || (experienceMode && experienceData === null)
+  const ownerActionsLockedReason = pendingSources.includes('summary') || experienceData === null
     ? t("pages.focus.workbench.permissionsUnknown")
-    : experienceData === null
-    || experienceData.readiness.ownerIdentityConfiguration === "configured"
+    : experienceData.readiness.ownerIdentityConfiguration === "configured"
     ? null
     : t("pages.focus.ownerDecision.actionsLockedIdentity");
 
@@ -893,14 +586,6 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
   // Review round 2 (P2): the headline never claims allClear from the inbox
   // alone; degraded payloads surface their reason — see deriveConclusionDisplay.
   const conclusionDisplay = deriveConclusionDisplay({ ownerInbox, ownerInboxError });
-
-  // Map codes to i18n text
-  // Governance Recovery Actions v1: tasks_need_human_review interpolates the
-  // needs_human_review task count, not the approvals count.
-  const humanReviewCount = queueData?.pendingHumanReviewCount ?? 0;
-  const stateReasonCount = stateReasonCode === "tasks_need_human_review" ? humanReviewCount : pendingCount;
-  const stateReason = getStateReasonText(stateReasonCode, t, stateReasonCount);
-  const nextAction = getNextActionText(nextActionCode, t);
 
   const sourcesUncertain = pendingSources.length > 0 || conclusionDisplay.mode === 'degraded' || experienceData?.dataQuality.degraded === true
     || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null;
@@ -992,22 +677,16 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span
             className={`inline-flex items-center rounded-[3px] px-[7px] py-1 font-mono text-eyebrow uppercase ${
-              experienceMode && experienceData !== null
+              experienceData !== null
                 ? EXPERIENCE_ATTENTION[experienceData.summary.primaryAttention].badgeClass
-                : governanceState === "owner_review_ready"
-                  ? "bg-gov/10 text-gov border border-gov/20"
-                  : governanceState === "degraded"
-                    ? "bg-amber/10 text-amber border border-amber/20"
-                    : governanceState === "in_progress"
-                      ? "bg-green/10 text-green border border-green/20"
-                      : "text-ink-4 border border-line bg-surface/80"
+                : "text-ink-4 border border-line bg-surface/80"
             }`}
             role="status"
             data-testid="focus-conclusion-badge"
           >
-            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : workItems.length > 0 ? t('pages.focus.workbench.title') : experienceMode && experienceData !== null
+            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : workItems.length > 0 ? t('pages.focus.workbench.title') : experienceData !== null
               ? t(EXPERIENCE_ATTENTION[experienceData.summary.primaryAttention].labelKey)
-              : t(`pages.focus.stateLabel.${governanceState}`)}
+              : t('pages.focus.stateLabel.none')}
           </span>
           <div className="text-ink-2 text-body leading-relaxed" data-testid="focus-conclusion-counts">
             <span className="font-medium">{t('pages.focus.workbench.count', { count: workItems.length })}</span>
@@ -1156,140 +835,14 @@ export function FocusPage({ featureFlags }: FocusPageProps) {
           <details className="mb-6"><summary className="cursor-pointer text-sm text-gov">{t('pages.focus.ruleBinding.title')}</summary><RuleCandidateBindingPanel onChanged={() => { void loadData(); }} /></details>
       {/* Governance blocker/recovery follows the actual decision index so the
           first actionable card remains visible in common Companion viewports. */}
-      {experienceMode && experienceData !== null && !(experienceData.summary.primaryAttention === 'all_clear' && (sourcesUncertain || workItems.length > 0)) ? (
+      {experienceData !== null && !(experienceData.summary.primaryAttention === 'all_clear' && (sourcesUncertain || workItems.length > 0)) && (
         <ExperienceSummaryCard snapshot={experienceData} />
-      ) : !experienceMode ? (
-        <div className="mb-7 px-[18px] py-[14px] bg-panel border border-line rounded-[6px]">
-          <div className="flex items-center gap-2 mb-1">
-            <span className={`inline-flex items-center rounded-[2px] px-[7px] py-1 font-mono text-eyebrow uppercase ${
-              governanceState === "owner_review_ready" ? "bg-gov/10 text-gov border border-gov/20"
-                : governanceState === "degraded" ? "bg-amber/10 text-amber border border-amber/20"
-                  : governanceState === "in_progress" ? "bg-green/10 text-green border border-green/20"
-                    : "text-ink-4 border border-line bg-surface/80"
-            }`} role="status">
-              {t(`pages.focus.stateLabel.${governanceState}`)}
-            </span>
-          </div>
-          <div className="text-ink-2 text-body leading-relaxed mt-1">{stateReason}</div>
-          <div className="text-ink-4 text-body leading-relaxed mt-1">
-            <span className="font-medium">{t("pages.focus.nextActionLabel")}</span>{" "}{nextAction}
-          </div>
-        </div>
-      ) : null}
-
-      {/* Queue-derived widgets render only in legacy mode — in experience mode
-          their inputs would be stale zeros, which would misinform (SPEC §14.2). */}
-      {!experienceMode && (
-        <>
-      {/* Prose summary — one line, tabular nums */}
-      <ProseSummary
-        pendingCount={pendingCount}
-        deviationCount={deviationCount}
-        stagnationCount={stagnationCount}
-        evidenceCount={evidenceCount}
-      />
-
-      {/* Wave 4: Feedback stratification — three timescale layers */}
-      <FeedbackStratification
-        gateBlocksToday={gateBlocksToday}
-        inProgressCount={evidenceCount}
-        pendingCount={pendingCount}
-      />
-
-      {/* State-specific guides — PRI-332: distinguish healthy empty from degraded */}
-      {!experienceMode && governanceState === "none" && pendingCount === 0 && deviationCount === 0 && stagnationCount === 0 && (
-        stateReasonCode === "state_db_missing" ? (
-          <ZeroStateDbMissing />
-        ) : (
-          <>
-            <ZeroStateHealthy />
-            <div className="mt-4">
-              <OnboardingGuide />
-            </div>
-          </>
-        )
       )}
 
-      {governanceState === "in_progress" && inProgressSummary && (
-        <InProgressGuide summary={inProgressSummary} />
-      )}
-
-      {/* PRI-332: Always show degraded signals when present, regardless of governance state.
-          Don't hide degraded sources behind state-specific guides (ERR-002). */}
-      {degradedSignals && degradedSignals.length > 0 && (
-        <DegradedSummary signals={degradedSignals} />
-      )}
-        </>
-      )}
-
-      {experienceMode && experienceData !== null && experienceData.summary.primaryAttention === "all_clear" && !sourcesUncertain && workItems.length === 0 && (
+      {experienceData !== null && experienceData.summary.primaryAttention === "all_clear" && !sourcesUncertain && workItems.length === 0 && (
         <div className="mt-4">
           <OnboardingGuide />
         </div>
-      )}
-
-      {/* Layer 2: Why — three sections with evidence summaries */}
-
-      {/* Section 2: Behavior Deviations / Evidence (queue-derived; legacy mode only) */}
-      {!experienceMode && (
-      <section className="mt-8" aria-labelledby="section-deviation">
-        <SectionTitle id="section-deviation">
-          {evidenceCount > 0
-            ? t("pages.focus.sectionEvidenceInProgress")
-            : t("pages.focus.sectionDeviation")}
-        </SectionTitle>
-
-        {deviationCount > 0 ? (
-          <>
-            <div className="text-ink-2 text-sm mb-3">
-              <span className="font-mono font-semibold text-ink">{deviationCount}</span>{" "}
-              {t("pages.focus.deviationCount", { count: deviationCount })}
-            </div>
-            {/* Deviation disclaimer (F.2: no fake aggregation) */}
-            <div className="text-ink-4 text-body bg-surface/60 border-l-2 border-amber px-3 py-2 mb-4">
-              {t("pages.focus.deviationDisclaimer")}
-            </div>
-            {/* Layer 3: Full trajectory — collapsed by default */}
-            <details className="group">
-              <summary className="text-gov text-body cursor-pointer hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2">
-                {t("pages.focus.viewFullChain")}
-              </summary>
-              <div className="mt-2 pl-4 border-l-2 border-line text-ink-3 text-body">
-                {t("pages.focus.deviationDetailPending")}
-              </div>
-            </details>
-          </>
-        ) : evidenceCount > 0 ? (
-          <div className="text-ink-3 text-body leading-relaxed py-3">
-            {t("pages.focus.evidenceInProgress", { count: evidenceCount })}
-          </div>
-        ) : (
-          <div className="text-ink-3 text-body leading-relaxed py-3">
-            {t("pages.focus.emptyDeviation")}
-          </div>
-        )}
-      </section>
-      )}
-
-      {/* Section 3: System Signals (stagnation) — queue-derived; legacy mode only */}
-      {!experienceMode && (
-      <section className="mt-8" aria-labelledby="section-signals">
-        <SectionTitle id="section-signals">
-          {t("pages.focus.sectionSignals")}
-        </SectionTitle>
-
-        {stagnationSignals.length > 0 ? (
-          <div className="space-y-[10px]">
-            {stagnationSignals.map((signal) => (
-              <StagnationSignalCard key={signal.principleId} signal={signal} />
-            ))}
-          </div>
-        ) : (
-          <div className="text-ink-3 text-body leading-relaxed py-3">
-            {t("pages.focus.emptySignals")}
-          </div>
-        )}
-      </section>
       )}
 
         </div>

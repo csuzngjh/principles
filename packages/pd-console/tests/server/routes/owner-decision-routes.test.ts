@@ -11,8 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { computeEffectivePdConfig, createPITaskDiagnosticJson, SqliteConnection } from '@principles/core/runtime';
-import { computeFlagsFromLoadResult, loadPdConfig } from '../../../src/server/config/pd-config-store.js';
+import { createPITaskDiagnosticJson, SqliteConnection } from '@principles/core/runtime';
 import { handleOwnerDecisionInboxRoute, handleOwnerDecisionViewRoute } from '../../../src/server/routes/owner-decision.js';
 
 const AS_OF = '2026-09-18T10:00:00.000Z';
@@ -30,17 +29,8 @@ function response(): ServerResponse & { body: string; statusCode: number } {
   } as unknown as ServerResponse & { body: string; statusCode: number };
 }
 
-function enableFlag(enabled: boolean): Record<string, { enabled: boolean }> {
-  fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-  const defaults = computeEffectivePdConfig(null);
-  fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify({
-    ...defaults.config,
-    features: {
-      ...defaults.config.features,
-      principle_governance_projection_v2: { category: 'quiet', enabled, since: '2026-08-20' },
-    },
-  }));
-  return computeFlagsFromLoadResult(loadPdConfig(workspaceDir)).flags;
+function enableFlag(_enabled?: boolean): Record<string, { enabled: boolean }> {
+  return {};
 }
 
 const HUMAN_TEXT = '主任务未完成前不得推进次要议题：行动焦点必须锚定 Owner 明确表达的当前目标。';
@@ -165,14 +155,6 @@ afterEach(() => {
 });
 
 describe('GET /api/principles/:id/owner-decision-view', () => {
-  it('flag-off is a true no-read path (403, no workspace files created)', async () => {
-    const res = response();
-    await handleOwnerDecisionViewRoute({ req: request(), res, workspaceDir, featureFlags: { principle_governance_projection_v2: { enabled: false } }, now: () => AS_OF, subPath: '/prin-a/owner-decision-view' });
-    expect(res.statusCode).toBe(403);
-    expect(JSON.parse(res.body)).toMatchObject({ success: false, error: 'feature_disabled' });
-    expect(fs.existsSync(path.join(workspaceDir, '.state'))).toBe(false);
-  });
-
   it('T2 — unbound candidate with readable diagnosis: blocked, diagnosis shown, no approve', async () => {
     seedWorkspace();
     const res = response();
@@ -301,13 +283,6 @@ describe('GET /api/principles/owner-decision-inbox', () => {  it('T16 — real c
         expect(Object.keys(item)).not.toContain('decisionSubjects');
       }
     }
-  });
-
-  it('flag-off: 403 without reading the workspace', async () => {
-    const res = response();
-    await handleOwnerDecisionInboxRoute({ req: request(), res, workspaceDir, featureFlags: { principle_governance_projection_v2: { enabled: false } }, now: () => AS_OF });
-    expect(res.statusCode).toBe(403);
-    expect(fs.existsSync(path.join(workspaceDir, '.pd'))).toBe(false);
   });
 
   it('empty workspace (no ledger) degrades observably instead of an empty success', async () => {

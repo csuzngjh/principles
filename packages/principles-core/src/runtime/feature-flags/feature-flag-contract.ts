@@ -347,7 +347,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // principle×session). Governs P1-a's own ledger writes; principle_receipt_ledger
   // governs the P1-b write points. Default off; flag-off = byte-identical template.
   { id: 'principle_receipt_self_report', category: 'quiet', enabled: false, since: '2026-08-16', description: 'Principle Receipt P1-a — agent self-report 📌 line (injection instruction + capture, PRI-532). Default off; flag-off = directive template unchanged, no capture.' },
-  { id: 'principle_governance_projection_v2', category: 'quiet', enabled: true, since: '2026-08-20', description: 'Read-only per-principle Owner governance projection (PRI-549). Default ON (graduated PRI-571, 2026-08-24); flag-off preserves the pre-projection Principle Detail experience.' },
   // Governance Recovery Actions v1 — Console-side recovery for failed /
   // needs_human_review internalization tasks (POST /api/v1/failed-tasks/:id/recover
   // + Recovery button on the Failed Tasks page). Reuses RecoverySweepService and
@@ -374,14 +373,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // pain signal, and flag-off leaves the task pending for L2 (not lost).
   // Roll back = set features.openclaw_diagnostician_consumer.enabled: false.
   { id: 'openclaw_diagnostician_consumer', category: 'quiet', enabled: true, since: '2026-11-11', description: 'L3 automatic diagnosis on the OpenClaw consumer tick (≤1 diagnostician task per 120s). Default on; flag-off = tasks stay pending for the Console request-driven path (L2), nothing is dropped.' },
-  // Governance Experience Snapshot v1.5.1 (PRI-584~587). Read-only workspace
-  // governance experience: batch collector reuses the existing projection
-  // (deriveOwnerGovernanceView) once per workspace; GET /api/v1/governance/experience
-  // serves one snapshot; Console Focus consumes it when enabled. Explains only —
-  // never authorizes (ERR-102). Default on (graduated 2026-08-29 after live-workspace
-  // validation); disable via .pd/config.yaml features.governance_experience_v1.enabled: false
-  // (flag-off = endpoint 403 before any DB access, legacy Focus experience unchanged).
-  { id: 'governance_experience_v1', category: 'quiet', enabled: true, since: '2026-08-24', description: 'Governance Experience Snapshot v1.5.1 — read-only workspace governance experience (batch projection + GET /api/v1/governance/experience + Console Focus integration). Default on (graduated 2026-08-29); flag-off via config = endpoint 403 (no DB access) and legacy Focus behavior preserved.' },
   // Anonymous Product Telemetry v1 (PRI-595~603, "Collect signals, not users").
   // Maintainer release gate — INDEPENDENT of user consent (which lives in
   // ~/.pd/product-telemetry.json and must ALSO be 'granted'). Export requires
