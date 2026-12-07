@@ -14,7 +14,7 @@ import type { ConversationConsentHostKind } from './consent.js';
 export { CODEX_INGESTION_DISCLOSURE_VERSION };
 
 export const WORKBUDDY_INGESTION_DISCLOSURE_VERSION = 'wb-2026-11-11';
-export const OPENCLAW_INGESTION_DISCLOSURE_VERSION = 'oc-2026-11-29';
+export const OPENCLAW_INGESTION_DISCLOSURE_VERSION = 'oc-2026-12-07';
 
 export const CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST: Readonly<Record<ConversationConsentHostKind, string>> = {
   codex: CODEX_INGESTION_DISCLOSURE_VERSION,
@@ -45,21 +45,23 @@ export function getWorkbuddyIngestionDisclosureText(): string {
 
 export function getOpenclawIngestionDisclosureText(): string {
   return [
-    'PD · OpenClaw 会话采集授权（' + OPENCLAW_INGESTION_DISCLOSURE_VERSION + '）',
+    'PD · OpenClaw 会话学习采集（' + OPENCLAW_INGESTION_DISCLOSURE_VERSION + '）',
     '',
-    '开启后，PD 只在 OpenClaw 主动投递的 hook 事件里接收当前会话内容，',
-    '并把以下内容写入本工作区的 trajectory.db，供 Pain 诊断与原则内化使用：',
+    'PD 是一个行为学习工具：安装它即代表授权它从您的工作方式中学习',
+    '（SPEC-PD-ZERO-CONFIG-LEARNING-001，Owner 产品决策 2026-12-07）。',
+    '因此会话采集默认开启，无需任何设置。',
+    '',
+    'PD 只在 OpenClaw 主动投递的 hook 事件里接收当前会话内容，',
+    '并把以下内容写入本工作区本机的 trajectory.db，供 Pain 诊断与原则内化使用：',
     '  - 您本人输入的话语（user_turns）',
     '  - 助手的可见回复（assistant_turns）',
     '',
-    '采集受两道门约束，缺一不可（fail-closed）：',
-    '  1. 宿主配置 plugins.entries.principles-disciple.hooks.allowConversationAccess = true',
-    '  2. 本同意记录 decision=granted（pd openclaw setup --accept）',
+    '数据只存放在您本机的工作区内，用于 PD 的诊断与学习管道。',
     '',
-    '任一门不满足时，PD 只保留会话轮次事实（不含任何正文），不写入、不读取任何对话正文。',
-    '',
-    '随时可用 `pd openclaw setup --decline` 撤销；撤销会立即清退已入库正文',
+    '随时可以一键撤销：`pd openclaw setup --decline`。撤销会立即清退已入库正文',
     '（trajectory 轮次、blob、治理观察、signal_confirmations 摘录与 pain 链中的宿主正文），并阻止后续采集。',
+    '撤销决定会被永久尊重——任何自动机制都不会重新开启采集。',
+    '同样地，若您在宿主配置中显式设置 allowConversationAccess=false，该选择也会被永久尊重。',
     '',
     '共享工作区例外：若同一 workspace 还有其他宿主（如 WorkBuddy）保持授权，',
     '宿主不可归属的轮次/摘录表会被保留（见 sweep 报告 skipped 列表），仅清退可归属部分。',

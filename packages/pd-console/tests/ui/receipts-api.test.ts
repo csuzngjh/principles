@@ -112,8 +112,8 @@ describe('fetchPrincipleReceipts', () => {
   it('passes degraded payloads through with reason + nextAction (ERR-002)', async () => {
     vi.mocked(fetch).mockResolvedValue(okEnvelope({
       status: 'degraded',
-      reason: 'principle_receipt_ledger flag is disabled',
-      nextAction: 'Enable the flag in .pd/config.yaml',
+      reason: 'receipt collection source is disabled by server',
+      nextAction: 'Check .pd/config.yaml or pd runtime diagnostics',
       coverage: coverage({ sourceStatus: 'disabled', observedFrom: null, reasonCode: 'ledger_flag_disabled', nextActionCode: 'enable_ledger_flag' }),
       principleId: 'princ-A',
       effectCount: 0,
@@ -126,7 +126,7 @@ describe('fetchPrincipleReceipts', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.data.status).toBe('degraded');
-      expect(result.data.reason).toContain('principle_receipt_ledger');
+      expect(result.data.reason).toContain('disabled');
       expect(result.data.nextAction).toContain('.pd/config.yaml');
     }
   });
@@ -318,8 +318,8 @@ describe('receipt coverage validation (PRI-590)', () => {
   it('keeps degraded coverage end-to-end (disabled state named, not shown as zero)', async () => {
     vi.mocked(fetch).mockResolvedValue(okEnvelope({
       status: 'degraded',
-      reason: 'principle_receipt_ledger flag is disabled — no receipt history is being recorded',
-      nextAction: 'Enable the flag in .pd/config.yaml: features.principle_receipt_ledger.enabled = true',
+      reason: 'receipt collection source is disabled — no receipt history is being recorded',
+      nextAction: 'Check .pd/config.yaml or pd runtime diagnostics',
       coverage: coverage({ sourceStatus: 'disabled', observedFrom: null, reasonCode: 'ledger_flag_disabled', nextActionCode: 'enable_ledger_flag' }),
       counts: [],
     }));

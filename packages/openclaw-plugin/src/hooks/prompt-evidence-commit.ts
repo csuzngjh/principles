@@ -1,7 +1,6 @@
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from '../core/workspace-context.js';
 import { setInjectedPrincipleIds } from '../core/session-tracker.js';
-import { loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
 import { recordInjectionPresence } from '../core/principle-application-ledger.js';
 import { recordPromptDeliveryEvidence } from '../core/intervention-evidence-recorder.js';
 import {
@@ -70,8 +69,7 @@ export function commitOpenClawRuntimeEvidence(input: CommitOpenClawRuntimeEviden
   }
 
   try {
-    if (runtimePrincipleIds.size > 0
-        && loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_ledger', logger).enabled) {
+    if (runtimePrincipleIds.size > 0) {
       const written = recordInjectionPresence(
         workspaceDir,
         [...runtimePrincipleIds],

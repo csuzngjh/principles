@@ -192,7 +192,6 @@ export function makeProjectDir(home: string, name: string): string {
 
 export interface GovernanceOptions {
   workbuddyFlag?: boolean;
-  receiptLedgerFlag?: boolean;
   ruleContextV2Flag?: boolean;
   /** Write INVALID config yaml (degraded-config tests). */
   malformed?: boolean;
@@ -236,7 +235,6 @@ export function makeGovernance(home: string, options: GovernanceOptions = {}): s
   }
   const config = getDefaultPdConfig();
   if (config.features['host.workbuddy']) config.features['host.workbuddy'].enabled = options.workbuddyFlag ?? false;
-  if (config.features['principle_receipt_ledger']) config.features['principle_receipt_ledger'].enabled = options.receiptLedgerFlag ?? false;
   // B-class automatic Pain submissions need the workspace opt-in (fail-closed
   // default). Governance fixtures represent authorized workspaces.
   config.features.automatic_pain_submission = { category: 'quiet', enabled: true };

@@ -213,7 +213,6 @@ function steps() {
 function governanceSetup() {
   const config = getDefaultPdConfig();
   config.features['host.workbuddy'].enabled = true;
-  config.features['principle_receipt_ledger'].enabled = true;
   config.features['internalization_auto_consumer'].enabled = true;
   const keyEnv = LLM_KEY_ENV;
   if (!process.env[keyEnv]) throw new Error(`real LLM unavailable: ${keyEnv} not set (BLOCKED, not mockable)`);

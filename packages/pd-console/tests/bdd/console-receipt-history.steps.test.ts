@@ -54,15 +54,9 @@ function seedRow(principleId: string, kind: string, level: string, digest: strin
   conn.close();
 }
 
-registry.given(/一个已安装 PD 的工作区，且 \.pd\/config\.yaml (启用|未启用) principle_receipt_ledger/, (_m: string, state: string) => {
+registry.given(/一个已安装 PD 的工作区$/, () => {
   writeBaseConfig();
-  // PRI-571 graduation: the ledger defaults ON, so "未启用" means an explicit
-  // config disable (the documented rollback). The workspace still has state.
-  expect(updateFeatureFlag(workspaceDir, 'principle_receipt_ledger', state === '启用').ok).toBe(true);
   const conn = new SqliteConnection(workspaceDir);
-  // Force the lazy open so state.db actually exists — a workspace with the
-  // flag disabled still has state; without this the scenario trips the
-  // unavailable branch instead of the branch under test.
   conn.getDb().prepare('SELECT 1').get();
   conn.close();
 });

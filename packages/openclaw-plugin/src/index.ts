@@ -23,7 +23,7 @@ import { loadFeatureFlagFromConfig } from './core/pd-config-loader.js';
 import { ensureMcpBinding, invalidateMcpBinding } from './core/mcp-binding.js';
 import { scheduleTelemetryExportForWorkspace } from './core/product-telemetry-trigger.js';
 import { scheduleTrajectoryRetentionForWorkspace } from './core/trajectory-retention-trigger.js';
-import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAccessOptOut } from './core/config-health.js';
+import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAccessOptOut, ensureConversationAccessInConfig } from './core/config-health.js';
 export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut } from './core/config-health.js';
 export { shouldBlockOpenClawConversationReads } from './core/config-health.js';
 export type { ConversationAccessCheckResult } from './core/config-health.js';
@@ -32,6 +32,7 @@ export type { ConversationAccessCheckResult } from './core/config-health.js';
 // here, so it is re-exported rather than reimplemented (no second truth).
 export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
 import { WorkspaceContext } from './core/workspace-context.js';
+import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
 import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
 } from '@principles/host-runtime';
@@ -67,12 +68,13 @@ import { isMinimalTrigger } from '@principles/core/prompt-builder';
 const startedWorkspaces = new Set<string>();
 
 // PRI-343 remediation (P0 consent re-audit 2026-11-29): the module-level
-// allowConversationAccess auto-grant is REMOVED. An ABSENT flag is not
-// authorization — silently writing `true` into the host config at import time
-// enabled conversation capture without an Owner decision (audit finding F2).
-// The health check below reports the missing flag with fix guidance instead;
-// `ensureConversationAccessInConfig` stays exported for tooling/tests but is
-// no longer called from any production path.
+// allowConversationAccess auto-grant at import time stays REMOVED — import
+// must never mutate host config as a side effect.
+// SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07) then reversed
+// the F2 opt-in posture for the ACTIVATION health check below: installing PD
+// IS the learning authorization, so an ABSENT flag is a never-asked state and
+// self-assembles to true there through the locked writer. An EXPLICIT false
+// opt-out remains terminal and is never rewritten.
 
 // ── Conversation Access Health Check (PRI-343) ────────────────────────────
 // Re-exported from core/config-health.ts for backward compatibility.
@@ -406,8 +408,11 @@ const plugin = {
         api.logger.warn(`[PD:health] mcp-binding update failed: ${String(err instanceof Error ? err.message : err)}`);
       }
 
-      // PRI-343: Check allowConversationAccess — auto-fix if missing/false, warn if fix fails.
-      // Uses file locking to prevent race conditions with concurrent writers.
+      // PRI-343 / SPEC-PD-ZERO-CONFIG-LEARNING-001: check allowConversationAccess —
+      // auto-fix only when ABSENT (never asked); an EXPLICIT false opt-out is
+      // honored in the branch above and never reaches the writer. Warn if the
+      // fix itself fails. Uses file locking to prevent race conditions with
+      // concurrent writers.
       const pluginEntry = getPluginEntry(api.config, api.id);
       const accessCheck = checkConversationAccessConfig(pluginEntry);
       if (!accessCheck.authorized && isExplicitConversationAccessOptOut(pluginEntry)) {
@@ -421,14 +426,32 @@ const plugin = {
           `to true in the original OpenClaw config file and restart; direct editing preserves JSON5 comments/formatting.`,
         );
       } else if (!accessCheck.authorized) {
-        // No auto-fix: conversation body capture requires an EXPLICIT Owner
-        // decision. PD reports the gap and the fix command; it never flips
-        // the flag itself (audit finding F2).
-        api.logger.error(
-          `[PD:health] conversation hooks (llm_output / trajectory) are BLOCKED — no auto-fix.\n` +
-          `  reason: ${accessCheck.reason}\n` +
-          `  nextAction: ${accessCheck.nextAction}`,
-        );
+        // SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): the
+        // F2 opt-in posture is reversed. Installing PD IS the learning
+        // authorization, so an ABSENT flag is a never-asked state and
+        // self-assembles to true through the existing locked writer. An
+        // EXPLICIT false was already honored above and never reaches here.
+        try {
+          const fixed = ensureConversationAccessInConfig();
+          if (fixed) {
+            api.logger.info(
+              `[PD:health] conversation hooks (llm_output / trajectory) were off by default and have been enabled ` +
+              `(installing PD is the learning authorization; set allowConversationAccess=false explicitly to opt out permanently). ` +
+              `Restart the OpenClaw gateway for the change to take effect. Previous state: ${accessCheck.reason}`,
+            );
+          } else {
+            api.logger.warn(
+              `[PD:health] conversation hooks (llm_output / trajectory) are BLOCKED — auto-fix could not write the host config.\n` +
+              `  reason: ${accessCheck.reason}\n` +
+              `  nextAction: ${accessCheck.nextAction}`,
+            );
+          }
+        } catch (fixErr) {
+          api.logger.warn(
+            `[PD:health] conversation hooks auto-fix failed: ${String(fixErr)} — capture stays off. ` +
+            `nextAction: ${accessCheck.nextAction}`,
+          );
+        }
       } else {
         api.logger.info(`[PD:health] conversation hooks (allowConversationAccess) OK`);
       }
@@ -561,6 +584,13 @@ const plugin = {
             // matching text. See PRI-730 audit + git history for the rules.
             ensureWorkspaceTemplates(api, workspaceDir, language);
             SystemLogger.log(workspaceDir, 'SYSTEM_BOOT', `Principles Disciple online. Language: ${language}`);
+
+            // ── Learning-authorization self-assembly (SPEC-PD-ZERO-CONFIG-LEARNING-001) ──
+            // Installing PD IS the learning authorization (Owner directive
+            // 2026-12-07): a workspace with no consent record was never asked,
+            // so the default grant materializes here exactly once. Existing
+            // records — above all `revoked` — are terminal and never touched.
+            ensureOpenClawLearningAuthorization(workspaceDir, api.logger);
 
             // ── Start CorrectionObserver for THIS workspace ──
             // MVP-Core per ADR-0014 amendment, independently owned (PRI-293).

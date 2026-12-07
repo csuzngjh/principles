@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -527,6 +527,16 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // duplicate the key already present in every real config.
     return { stdout: {}, exitCode: 0, stderr: [diagnostic('host.codex_disabled', 'Enable PD in the selected Workspace .pd/config.yaml — in the existing "features:" block set host.codex: {enabled: true} (one flat key, not nested).')] };
   }
+  // SPEC-PD-ZERO-CONFIG-LEARNING-001: using PD in this host IS the learning
+  // authorization — first ACTIVE hook invocation with no consent record
+  // materializes the default grant once; any existing decision (above all
+  // `revoked`) is terminal. Placement is deliberate: AFTER the host.codex
+  // gate, because a disabled/misconfigured host must stay strictly
+  // no-side-effect. Never throws, never blocks the hook. Failure surfacing is
+  // inherited: if the grant cannot be written the ledger stays absent and the
+  // ingestion consent gate emits its structured degradation diagnostic on
+  // every turn (fail-loud).
+  ensureLearningAuthorizationSelfAssembled(resolution.workspaceDir, 'codex');
   const ingestionEnabled = flags.codex_conversation_ingestion?.enabled === true;
   // PRI-1196: selection timing. Absent = 'sync' — every existing workspace
   // keeps the historical behavior. Background mode never builds the sync
@@ -695,13 +705,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         }
       }
     }
-    // PD v2 Phase 1: evidence context for this subprocess invocation. The
-    // ledger flag follows the OpenClaw convention (principle_receipt_ledger
-    // gates normalized evidence writes).
+    // PD v2 Phase 1: evidence context for this subprocess invocation
+    // (normalized evidence writes are unconditional after Wave 2F).
     const evidenceDiagnostics: string[] = [];
     const evidenceContext: CodexEvidenceContext = {
       workspaceDir: resolution.workspaceDir,
-      evidenceEnabled: flags.principle_receipt_ledger?.enabled === true,
+      evidenceEnabled: true,
       warn: (line) => evidenceDiagnostics.push(diagnostic(line.replace(/^\[PD:Evidence\] /, 'codex_evidence:'), 'Inspect workspace state.db evidence ledger; the durable raw source allows safe replay.')),
     };
     // PRI-750: emit shared-path injection/tool events with the host's natural

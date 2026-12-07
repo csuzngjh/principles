@@ -194,14 +194,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // principle_receipt_block_copy: RETIRED in Clean-Slate Wave 2D (graduated
   // default-on since PRI-571 / 2026-08-24; OpenClaw RuleHost gate blocks now
   // render enriched receipt copy unconditionally).
-  principle_receipt_ledger: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin ledger writers', 'host-runtime product-telemetry milestone readers'],
-    evidence: 'PRI-531 durable application history; graduated default-on PRI-571 (2026-08-24)',
-    decided: '2026-08-24',
-    graduationCriteria: 'MET — PRI-571 graduation executed 2026-08-24',
-    retirementCriteria: 'Ledger becomes unconditional durability contract; flag-off branch removed',
-  },
+  // principle_receipt_ledger: RETIRED in Clean-Slate Wave 2F (graduated
+  // default-on since PRI-571 / 2026-08-24; receipt ledger and intervention
+  // evidence writes are now unconditional across all hosts).
   principle_receipt_self_report: {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin/src/core/principle-applica* (self-report capture)', 'host-runtime active-principle-prompt*'],
@@ -267,7 +262,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   host_identity_minimal_metadata: {
     decision: 'KEEP_QUIET',
     consumers: ['pd-mcp-server/src/submit-assembly.ts prebind authorization gate', 'codex-adapter/src/ingestion/pain-receipt-fallback.ts receipt fallback authorization gate'],
-    evidence: 'PRI-1274 B1 (SPEC-PD-FEEDBACK-RESILIENCE-001 v0.7 §G2): the one-time Workspace-level minimal identity-metadata disclosure/authorization, deliberately SEPARATE from codex_conversation_ingestion and automatic_pain_submission; default-off = submissions stay legally unbound (blocked_by_consent) and no identity metadata is persisted from _meta prebind or the PostToolUse receipt fallback',
+    evidence: 'PRI-1274 B1 (SPEC-PD-FEEDBACK-RESILIENCE-001 v0.7 §G2): the one-time Workspace-level minimal identity-metadata disclosure/authorization, deliberately SEPARATE from codex_conversation_ingestion and automatic_pain_submission; default-off = submissions stay legally unbound (blocked_by_consent) and no identity metadata is persisted from _meta prebind or the PostToolUse receipt fallback. Default flipped ON by SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): the graduation criterion "Owner default-on decision" is met — the off-by-default gate caused silent evidence-chain degradation in production (pain mcp_1796555542533_9c43734f stayed unbound despite the host session existing); explicit workspace override enabled=false remains honored',
     decided: '2026-11-21',
     graduationCriteria: 'B1 T1/T2 acceptance green on an isolated install with the flag enabled plus revoked-path evidence; Owner default-on decision after dogfooding confirms the metadata-only scope holds (no content persisted)',
     retirementCriteria: 'Identity prebind becomes an unconditional part of the pd_submit_pain contract (Owner decides the disclosure step adds no safety), or the B1 binding design is replaced',

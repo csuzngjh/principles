@@ -20,7 +20,7 @@ import { BASH_TOOLS_SET } from '../constants/tools.js';
 import { resolveOpenClawHookToolSemantics } from './hook-tool-semantics.js';
 import { trackReceiptAutoCorrect } from '../core/session-tracker.js';
 import { EventLogService, type EventLog } from '../core/event-log.js';
-import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
+import { loadPdConfigForPlugin } from '../core/pd-config-loader.js';
 import { recordPrincipleApplication } from '../core/principle-application-ledger.js';
 import { recordGateEnforcementEvidence } from '../core/intervention-evidence-recorder.js';
 import { buildProductionRuleContext } from '../core/rule-context-assembler.js';
@@ -268,33 +268,31 @@ function applyAutoCorrectionDecision(args: {
       // PRI-531: durable receipt ledger row — only after the correction
       // verifiably applied (SPEC honesty rule: no applied row before D2).
       try {
-        // PRI-534: session receipt counter (independent of the ledger flag).
+        // PRI-534: session receipt counter.
         trackReceiptAutoCorrect(sessionId, wctx.workspaceDir);
-        if (loadFeatureFlagFromConfig(wctx.workspaceDir, 'principle_receipt_ledger').enabled) {
-          const ledgerPrincipleId = proposal.principleId != null
-            ? String(proposal.principleId)
-            : String(proposal.ruleId ?? 'unknown');
-          const written = recordPrincipleApplication(wctx.workspaceDir, {
-            principleId: ledgerPrincipleId,
-            // PRI-899: same activation lineage as the block path.
-            activationId,
-            ruleId: String(proposal.ruleId ?? 'unknown'),
-            channel: 'code_tool_hook',
-            level: 'effect',
-            kind: 'auto_correct_applied',
-            sessionId,
-            toolName: event.toolName,
-            filePath,
-            // rc-8: corrected values (e.g. file content) can be huge —
-            // bound the digest preview.
-            digest: appliedFields
-              .map(f => `${f.field}: ${JSON.stringify(f.original)} -> ${JSON.stringify(f.applied)}`)
-              .join(', ')
-              .slice(0, 200),
-          });
-          if (!written) {
-            logger?.warn?.('[PD_GATE] Receipt ledger write failed (auto_correct_applied) — history degraded, correction unaffected (rc-9)');
-          }
+        const ledgerPrincipleId = proposal.principleId != null
+          ? String(proposal.principleId)
+          : String(proposal.ruleId ?? 'unknown');
+        const written = recordPrincipleApplication(wctx.workspaceDir, {
+          principleId: ledgerPrincipleId,
+          // PRI-899: same activation lineage as the block path.
+          activationId,
+          ruleId: String(proposal.ruleId ?? 'unknown'),
+          channel: 'code_tool_hook',
+          level: 'effect',
+          kind: 'auto_correct_applied',
+          sessionId,
+          toolName: event.toolName,
+          filePath,
+          // rc-8: corrected values (e.g. file content) can be huge —
+          // bound the digest preview.
+          digest: appliedFields
+            .map(f => `${f.field}: ${JSON.stringify(f.original)} -> ${JSON.stringify(f.applied)}`)
+            .join(', ')
+            .slice(0, 200),
+        });
+        if (!written) {
+          logger?.warn?.('[PD_GATE] Receipt ledger write failed (auto_correct_applied) — history degraded, correction unaffected (rc-9)');
         }
       } catch (ledgerErr) {
         logger?.warn?.(`[PD_GATE] Receipt ledger write threw (auto_correct_applied): ${String(ledgerErr)}`);
@@ -752,28 +750,26 @@ export function accountSharedDeny(
     logger.warn?.('[PD_GATE] Shared-path deny accounted with unresolved target path (reasonCode=shared_deny_path_unresolved)');
   }
   try {
-    if (loadFeatureFlagFromConfig(wctx.workspaceDir, 'principle_receipt_ledger').enabled) {
-      const ledgerPrincipleId = accounting.principleId ?? accounting.ruleId;
-      if (ledgerPrincipleId) {
-        const written = recordPrincipleApplication(wctx.workspaceDir, {
-          principleId: ledgerPrincipleId,
-          // PRI-899: activation lineage for the shared deny path.
-          activationId: accounting.activationId,
-          ruleId: accounting.ruleId,
-          channel: 'code_tool_hook',
-          level: 'effect',
-          kind: 'rule_blocked',
-          sessionId: accounting.sessionId,
-          toolName: accounting.toolName,
-          filePath: accounting.filePath ?? undefined,
-          digest: accounting.reason,
-        });
-        if (!written) {
-          logger.warn?.('[PD_GATE] Receipt ledger write failed (rule_blocked, shared) — history degraded, block unaffected (rc-9)');
-        }
-      } else {
-        logger.warn?.('[PD_GATE] Receipt ledger row skipped (rule_blocked, shared): decision carries no principleId/ruleId — effect evidence not captured (rc-9)');
+    const ledgerPrincipleId = accounting.principleId ?? accounting.ruleId;
+    if (ledgerPrincipleId) {
+      const written = recordPrincipleApplication(wctx.workspaceDir, {
+        principleId: ledgerPrincipleId,
+        // PRI-899: activation lineage for the shared deny path.
+        activationId: accounting.activationId,
+        ruleId: accounting.ruleId,
+        channel: 'code_tool_hook',
+        level: 'effect',
+        kind: 'rule_blocked',
+        sessionId: accounting.sessionId,
+        toolName: accounting.toolName,
+        filePath: accounting.filePath ?? undefined,
+        digest: accounting.reason,
+      });
+      if (!written) {
+        logger.warn?.('[PD_GATE] Receipt ledger write failed (rule_blocked, shared) — history degraded, block unaffected (rc-9)');
       }
+    } else {
+      logger.warn?.('[PD_GATE] Receipt ledger row skipped (rule_blocked, shared): decision carries no principleId/ruleId — effect evidence not captured (rc-9)');
     }
   } catch (ledgerErr) {
     logger.warn?.(`[PD_GATE] Receipt ledger write threw (rule_blocked, shared): ${String(ledgerErr)}`);

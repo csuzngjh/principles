@@ -18,12 +18,10 @@
  *     what is actually provable, not a host-execution claim);
  *   - self-report text → agent_claimed application only.
  *
- * Every write is best-effort: gated by the existing principle_receipt_ledger
- * flag, failure degrades to a structured warn and NEVER changes the hook's
- * allow/deny decision (rc-9 / ADR-0027 §2.4).
+ * Every write is best-effort: failure degrades to a structured warn and NEVER
+ * changes the hook's allow/deny decision (rc-9 / ADR-0027 §2.4).
  */
 import { getInterventionEvidenceIngress } from '@principles/host-runtime';
-import { loadFeatureFlagFromConfig } from './pd-config-loader.js';
 import type {
   InterventionCapabilityDeclaration,
   InterventionEvidenceBatchInput,
@@ -34,14 +32,6 @@ import type {
 export const OPENCLAW_EVIDENCE_ADAPTER_VERSION = 'openclaw-plugin@2';
 
 type RecorderLogger = { warn?: (message: string) => void; info?: (message: string) => void } | undefined;
-
-function isEvidenceEnabled(workspaceDir: string, logger: RecorderLogger): boolean {
-  try {
-    return loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_ledger', logger).enabled;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * OpenClaw capability matrix (SPEC §13.6). Declared explicitly — never
@@ -123,7 +113,6 @@ export interface PromptInjectionEvidenceInput {
  * host — confirmation 'submitted', outcome 'attempted' (delivery unknown).
  */
 export function recordPromptDeliveryEvidence(input: PromptInjectionEvidenceInput): void {
-  if (!isEvidenceEnabled(input.workspaceDir, input.logger)) return;
   const ingress = getInterventionEvidenceIngress();
   const observations: InterventionObservationInput[] = [];
   for (const entry of input.injected) {
@@ -209,7 +198,6 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
     input.logger?.warn?.('[PD:Evidence] gate enforcement skipped: no toolCallId/runId — episode identity would lack a native event key');
     return;
   }
-  if (!isEvidenceEnabled(input.workspaceDir, input.logger)) return;
   const ingress = getInterventionEvidenceIngress();
   // Replays reuse the refs stored under the native event key. This keeps a
   // successful first mirror idempotent after deactivation or artifact edits.
@@ -333,7 +321,6 @@ export interface SelfReportEvidenceInput {
  * made a claim; nothing here upgrades it to a runtime fact (ADR-0027 §2.3).
  */
 export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
-  if (!isEvidenceEnabled(input.workspaceDir, input.logger)) return;
   const ingress = getInterventionEvidenceIngress();
   const activationRef = input.activationId
     ? ingress.resolveActivationOccurrenceRef(input.workspaceDir, input.activationId)

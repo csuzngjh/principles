@@ -69,11 +69,10 @@ function countRows(where: string): number {
   return row.n;
 }
 
-function writeConfig(enabled: boolean): void {
+function writeConfig(): void {
   const cfg = getDefaultPdConfig() as unknown as {
     features: Record<string, { category?: string; enabled: boolean }>;
   };
-  cfg.features.principle_receipt_ledger = { category: 'quiet', enabled };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
 }
@@ -92,8 +91,8 @@ function runSharedGate(params: Record<string, unknown>, result: HostEventResult)
   );
 }
 
-registry.given(/一个已安装 PD 的工作区，且 \.pd\/config\.yaml (启用|未启用) principle_receipt_ledger/, (_m: string, state: string) => {
-  writeConfig(state === '启用');
+registry.given(/一个已安装 PD 的工作区$/, () => {
+  writeConfig();
 });
 
 registry.when(/RuleHost 拦截一次工具调用（规则 R-531，会话 sess-531）/, () => {

@@ -335,17 +335,12 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // (and is reported as a no-op), but a stale `enabled: true` can never re-open
   // the retired route.
   { id: 'abstraction_layer_v1', category: 'gone', enabled: false, since: '2026-08-13', description: 'Retired by PRI-1137: shared host runtime is the only route for all hosts (OpenClaw legacy route deleted). Gone tombstone; a stale enabled:true is inert.' },
-  // PRI-531: Principle Receipt ledger — durable application history. When off,
-  // no rows are written and console receipt surfaces show a degraded state with
-  // reason + nextAction. Quiet; graduated to default-on (PRI-571, 2026-08-24)
-  // so the Owner sees principle application evidence out of the box.
-  { id: 'principle_receipt_ledger', category: 'quiet', enabled: true, since: '2026-08-15', description: 'Principle Receipt ledger — durable principle_applications history (effect/presence two-level semantics, PRI-531). Default ON (graduated PRI-571, 2026-08-24); flag-off = no ledger writes.' },
   // PRI-532: Principle Receipt P1-a — agent self-report line. When on, the
   // directive block gains a footer instructing the agent to append one 📌 line
   // when a directive actually changes its behavior, and llm_output /
   // before_message_write capture writes self_reported ledger rows (deduped per
-  // principle×session). Governs P1-a's own ledger writes; principle_receipt_ledger
-  // governs the P1-b write points. Default off; flag-off = byte-identical template.
+  // principle×session). Governs P1-a's own ledger writes. Default off;
+  // flag-off = byte-identical template.
   { id: 'principle_receipt_self_report', category: 'quiet', enabled: false, since: '2026-08-16', description: 'Principle Receipt P1-a — agent self-report 📌 line (injection instruction + capture, PRI-532). Default off; flag-off = directive template unchanged, no capture.' },
   // Governance Recovery Actions v1 — Console-side recovery for failed /
   // needs_human_review internalization tasks (POST /api/v1/failed-tasks/:id/recover
@@ -411,7 +406,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // persisted from either path. A single Pain submission consent NEVER
   // implies this authorization, and this flag never implies conversation
   // ingestion.
-  { id: 'host_identity_minimal_metadata', category: 'quiet', enabled: false, since: '2026-11-21', description: 'PRI-1274 B1 minimal identity-metadata authorization — allows persisting host session/turn/tool-call identity metadata (ids only, no content) from trusted MCP request _meta prebinding and the PostToolUse structured-receipt fallback. Default off; flag-off = Pain submissions stay legally unbound (blocked_by_consent), zero identity metadata persisted, no transcript reads.' },
+  { id: 'host_identity_minimal_metadata', category: 'quiet', enabled: true, since: '2026-11-21', description: 'PRI-1274 B1 minimal identity-metadata authorization — allows persisting host session/turn/tool-call identity metadata (ids only, no content) from trusted MCP request _meta prebinding and the PostToolUse structured-receipt fallback. Default ON since SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): session/turn ids are pseudonymous metadata strictly weaker than the conversation bodies the learning authorization already covers, and an off-by-default second gate was the silent-degradation trap the zero-config posture removes. Explicit enabled:false in a workspace config remains honored; flag-off = Pain submissions stay legally unbound (blocked_by_consent), zero identity metadata persisted, no transcript reads.' },
   // MVP-Gone — permanently disabled, cannot be re-enabled
   { id: 'nocturnal', category: 'gone', enabled: false, since: '2026-05-24', description: 'Nocturnal trinity pipeline (retired)' },
   { id: 'idle_trigger', category: 'gone', enabled: false, since: '2026-05-24', description: 'Idle trigger for background processing (retired)' },

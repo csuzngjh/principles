@@ -13,8 +13,7 @@
  *      (retention ~7 days; per-turn fidelity incl. chars/truncation/cross-block
  *      duplicates from the PRI-562 enriched fields).
  *   2. Receipt ledger {workspace}/.pd/state.db table principle_applications —
- *      session×principle presence rows + effect rows (90-day retention;
- *      written only when features.principle_receipt_ledger is enabled).
+ *      session×principle presence rows + effect rows (90-day retention).
  *
  * Coverage honesty (rc-9): per-turn precision (chars/truncation/per-turn
  * duplicates) is only as old as the event log (~7 days). Counts and
@@ -521,11 +520,7 @@ function buildResult(input: BuildResultInput): PrinciplesStatsResult {
   };
 
   if (result.status === 'degraded') {
-    const flagHint =
-      receiptLedgerFlagEnabled === false
-        ? 'Enable features.principle_receipt_ledger and features.principle_receipt_self_report in <workspace>/.pd/config.yaml to start capturing durable receipts.'
-        : 'Run PD with an agent session first — stats appear after prompt builds occur.';
-    result.nextAction = `No injection data found in the last ${windowDays} day(s). ${flagHint}`;
+    result.nextAction = `No injection data found in the last ${windowDays} day(s). Run PD with an agent session first — stats appear after prompt builds occur.`;
   }
   return result;
 }
@@ -621,14 +616,11 @@ export async function handlePrinciplesStats(opts: PrinciplesStatsOptions): Promi
     );
     const ledger = readLedgerAggregate(workspaceDir, cutoffIso, warnings);
 
-    // Effective receipt flag states help interpret an empty ledger (flags off
-    // vs genuinely no traffic). Best-effort: null when config cannot be loaded.
-    let receiptLedgerFlagEnabled: boolean | null = null;
+    const receiptLedgerFlagEnabled = true;
     let receiptSelfReportFlagEnabled: boolean | null = null;
     try {
       const loadResult = loadPdConfig(workspaceDir);
       const { flags } = computeFlagsFromLoadResult(loadResult);
-      receiptLedgerFlagEnabled = flags.principle_receipt_ledger?.enabled ?? null;
       receiptSelfReportFlagEnabled = flags.principle_receipt_self_report?.enabled ?? null;
     } catch {
       warnings.push('feature flag states could not be determined (.pd/config.yaml unreadable?)');

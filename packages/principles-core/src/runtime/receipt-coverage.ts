@@ -45,7 +45,7 @@ export function interventionEvidenceSourcePolicy(sourceKind: string, sourceLocat
  * read right now.
  *
  * - available   — source exists and is readable
- * - disabled    — collection turned off via principle_receipt_ledger flag
+ * - disabled    — legacy status retained for UI/API schema compatibility
  * - unavailable — source cannot be read (state.db missing / table missing /
  *                 state error)
  *

@@ -22,7 +22,6 @@ function writeLedgerEnabledConfig(): void {
   const cfg = getDefaultPdConfig() as unknown as {
     features: Record<string, { category?: string; enabled: boolean }>;
   };
-  cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: true };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
 }

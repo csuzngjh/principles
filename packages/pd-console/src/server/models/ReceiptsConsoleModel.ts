@@ -1,8 +1,7 @@
 /**
  * Receipts Console Model — PRI-533 (SPEC §5.4), coverage disclosure PRI-590..594.
  *
- * Read-side model for the principle receipt ledger (principle_applications,
- * written by the plugin when principle_receipt_ledger is enabled). Serves:
+ * Read-side model for the principle receipt ledger (principle_applications). Serves:
  * - per-principle receipt history (effect/presence counts + bounded timeline)
  * - per-principle counts for the activations page columns
  *
@@ -12,9 +11,8 @@
  * fact source, no behavior change to the legacy status/reason/nextAction
  * contract.
  *
- * Degradation rules (rc-9): state.db missing, table missing (pre-PRI-531
- * workspace), or the ledger flag disabled → status degraded with reason +
- * nextAction. Never throws to the route.
+ * Degradation rules (rc-9): state.db missing or table missing (pre-PRI-531
+ * workspace) → status degraded with reason + nextAction. Never throws to the route.
  *
  * rc-1: SQL rows are typed unknown and narrowed with typeof per column.
  */
@@ -30,7 +28,6 @@ import type {
   ReceiptEvidenceCoverage,
   ReceiptValidationStatus,
 } from '@principles/core/runtime';
-import { computeFlagsFromLoadResult, loadPdConfig } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
 
 export interface ReceiptEvent {
@@ -500,15 +497,6 @@ export class ReceiptsConsoleModel {
         reason: 'state.db not found — workspace may not be initialized',
         nextAction: 'Run pd runtime diagnostics to check workspace state',
         coverage: unreadCoverage('unavailable', 'state_db_missing', 'run_runtime_diagnostics'),
-      };
-    }
-    const flags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
-    if (flags.flags.principle_receipt_ledger?.enabled !== true) {
-      return {
-        status: 'degraded',
-        reason: 'principle_receipt_ledger flag is disabled — no receipt history is being recorded',
-        nextAction: 'Enable the flag in .pd/config.yaml: features.principle_receipt_ledger.enabled = true',
-        coverage: unreadCoverage('disabled', 'ledger_flag_disabled', 'enable_ledger_flag'),
       };
     }
     return null;
