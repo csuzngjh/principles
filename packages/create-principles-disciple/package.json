@@ -1,6 +1,6 @@
 {
   "name": "create-principles-disciple",
-  "version": "1.159.12",
+  "version": "1.159.13",
   "description": "Interactive CLI installer for Principles Disciple OpenClaw plugin",
   "type": "module",
   "bin": {

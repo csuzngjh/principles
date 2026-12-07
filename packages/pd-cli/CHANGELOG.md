@@ -1,5 +1,21 @@
 # @principles/pd-cli
 
+## 4.2.1
+
+### Patch Changes
+
+- 6d27a95: SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001: worker-automatic pain evidence recovery (Owner directive 2026-12-07 — automation is the product; CLI is for host agents; pains never suspend). The OpenClaw worker cycle now patrols recent pipeline pains BEFORE the target-evidence reconcile: evidence incompleteness is detected from existing data (censored skeleton rows, unbound-but-correlatable submissions), at most one recovery executes per cycle through the single shared recovery authority (extracted into host-runtime `runPainEvidenceRecovery`; the CLI is now a thin wrapper), consent is re-read per attempt (fail-closed), retry budgets persist across worker restarts, and unrecoverable pains go to honest terminal states with structured reasons instead of silent limbo. Capture-blocked writes now emit bounded deduped observability events instead of returning silently.
+- Updated dependencies [5654091]
+- Updated dependencies [bddc08f]
+- Updated dependencies [847b5c7]
+- Updated dependencies [6d27a95]
+- Updated dependencies [f0a3baa]
+  - @principles/core@12.0.1
+  - principles-disciple@7.1.0
+  - @principles/host-runtime@5.5.0
+  - @principles/codex-adapter@0.17.8
+  - @principles/workbuddy-adapter@0.11.8
+
 ## 4.2.0
 
 ### Minor Changes
