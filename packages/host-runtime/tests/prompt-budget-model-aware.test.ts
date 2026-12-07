@@ -338,7 +338,7 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     const result = await runtime.dispatch(promptEvent(dir, {
       contextTokenBudget: 256_000,
       contextWindowSource: 'model',
-      modelId: 'claude-sonnet-4-5',
+      modelId: 'claude-opus-4-5',
     }));
     expect(result.decision).toBe('modify');
     expect(injected.length).toBe(1);
@@ -366,7 +366,7 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     await runtime.dispatch(promptEvent(dir, {
       contextTokenBudget: 256_000,
       contextWindowSource: 'model',
-      modelId: 'claude-sonnet-4-5',
+      modelId: 'claude-opus-4-5',
     }));
     const event = injected[0];
     expect(event.budget).toBe(12_500);
@@ -434,7 +434,7 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     const { events, injected } = captureEmitter();
     const runtime = createProductionHostRuntime({ hostKind: 'codex', events });
     // exact provider+model → catalog metadata (not maxTokens, not a guess)
-    await runtime.dispatch(promptEvent(dir, { modelProviderId: 'anthropic', modelId: 'claude-sonnet-4-5' }));
+    await runtime.dispatch(promptEvent(dir, { modelProviderId: 'anthropic', modelId: 'claude-opus-4-5' }));
     expect(injected[0]?.budget).toBe(6250); // 200000-token window
     expect(injected[0]?.budgetCapacitySource).toBe('pi_catalog_exact');
     // conflicting bare model id → honest fallback with the bounded reason code
@@ -443,13 +443,13 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     expect(injected[1]?.budgetCapacitySource).toBe('legacy_fallback');
     expect(injected[1]?.budgetFallbackReason).toBe('catalog_ambiguous_model_id');
     // custom provider id never inherits another provider capacity (AC-05)
-    await runtime.dispatch(promptEvent(dir, { modelProviderId: 'my-private-proxy', modelId: 'claude-sonnet-4-5' }));
+    await runtime.dispatch(promptEvent(dir, { modelProviderId: 'my-private-proxy', modelId: 'claude-opus-4-5' }));
     expect(injected[2]?.budget).toBe(4000);
     expect(injected[2]?.budgetCapacitySource).toBe('legacy_fallback');
     expect(injected[2]?.budgetFallbackReason).toBe('catalog_no_exact_match');
     // v0.3: a provider-less UNANIMOUS name derives its window (weaker tier).
     await runtime.dispatch(promptEvent(dir, { modelId: 'glm-4.7' }));
-    expect(injected[3]?.budget).toBe(6400); // 204800-token window
+    expect(injected[3]?.budget).toBe(6336); // 202752-token window
     expect(injected[3]?.budgetCapacitySource).toBe('pi_catalog_model_id');
     expect(injected[3]?.budgetCapacityStatus).toBe('confirmed');
   });

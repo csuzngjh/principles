@@ -2152,7 +2152,7 @@ describe('PiAiRuntimeAdapter', () => {
     it('completeWithRetry omits maxTokens for deepseek too — provider-name heuristic retired (PRI-621)', async () => {
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_DIAGNOSIS)));
 
-      const adapter = makeAdapter({ outputPathStrategy: 'free_form_only', provider: 'deepseek', model: 'deepseek-v4-flash', baseUrl: 'https://api.deepseek.com' });
+      const adapter = makeAdapter({ outputPathStrategy: 'free_form_only', provider: 'deepseek', model: 'deepseek-v4.1-flash', baseUrl: 'https://api.deepseek.com' });
       await adapter.startRun(makeStartRunInput());
 
       const [, , options] = mockComplete.mock.calls[0] as [unknown, unknown, Record<string, unknown>];
@@ -2160,14 +2160,14 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('PRI-621: custom provider relaying a catalog-known model keeps catalog metadata (catalog-first resolveModel)', async () => {
-      // Bai relay serving deepseek-v4-flash: the catalog entry (reasoning
+      // Bai relay serving deepseek-v4.1-flash: the catalog entry (reasoning
       // model, 384K output ceiling) must survive with only transport fields
       // overridden — the old hardcoded fallback misclassified it as
       // non-reasoning with a 32K ceiling and fed the RC0 budget bug.
       mockGetModel.mockImplementation((_provider: unknown, id: unknown) =>
-        id === 'deepseek-v4-flash'
+        id === 'deepseek-v4.1-flash'
           ? {
-              id: 'deepseek-v4-flash',
+              id: 'deepseek-v4.1-flash',
               name: 'DeepSeek V4 Flash',
               api: 'openai-completions',
               provider: 'deepseek',
@@ -2182,7 +2182,7 @@ describe('PiAiRuntimeAdapter', () => {
       );
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_DIAGNOSIS)));
 
-      const adapter = makeAdapter({ provider: 'Bai', model: 'deepseek-v4-flash', baseUrl: 'https://api.b.ai/v1', outputPathStrategy: 'free_form_only' });
+      const adapter = makeAdapter({ provider: 'Bai', model: 'deepseek-v4.1-flash', baseUrl: 'https://api.b.ai/v1', outputPathStrategy: 'free_form_only' });
       await adapter.startRun(makeStartRunInput());
 
       const [model] = mockComplete.mock.calls[0] as [{ provider: string; baseUrl: string; reasoning: boolean; maxTokens: number }, unknown, unknown];

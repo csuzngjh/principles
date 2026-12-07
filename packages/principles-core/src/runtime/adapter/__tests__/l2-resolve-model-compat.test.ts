@@ -131,7 +131,7 @@ describe('resolveL2Model — catalog-first borrowing (PRI-795 r2)', () => {
     // Review P1-3's second example (B.AI / SenseNova-style relays): the
     // configured provider name is the relay, the model id belongs to another
     // vendor's catalog namespace entirely.
-    const model = resolveL2Model('my-relay', 'deepseek-v4-flash', 'https://relay.example.com/v1');
+    const model = resolveL2Model('my-relay', 'deepseek-v4.1-flash', 'https://relay.example.com/v1');
     expect(model.api).toBe('openai-completions');
     // The entry must come from the deepseek namespace, NOT the hand-built
     // literal (128000/32000).

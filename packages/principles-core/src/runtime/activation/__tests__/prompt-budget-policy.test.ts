@@ -294,15 +294,15 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
   });
 });
 
-describe('getPromptModelCatalog against the installed pi-ai 1.2.0 catalog', () => {
+describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
   it('resolves a real exact provider+model match to its contextWindow', () => {
     const catalog = getPromptModelCatalog();
-    const exact = catalog.exact('anthropic', 'claude-sonnet-4-5');
+    const exact = catalog.exact('anthropic', 'claude-opus-4-5');
     expect(exact).toBeDefined();
     expect(exact?.contextWindowTokens).toBe(200_000);
     // 200K → floor(4000 × 200000 / 128000) = 6250, under the 32000 ceiling.
     const resolved = resolvePromptBudget({
-      modelIdentity: { providerId: 'anthropic', modelId: 'claude-sonnet-4-5' },
+      modelIdentity: { providerId: 'anthropic', modelId: 'claude-opus-4-5' },
       catalog,
     });
     expect(resolved).toMatchObject({
@@ -314,7 +314,7 @@ describe('getPromptModelCatalog against the installed pi-ai 1.2.0 catalog', () =
 
   it('keeps exact() and byModelId() consistent for the same model id', () => {
     const catalog = getPromptModelCatalog();
-    const byId = catalog.byModelId('claude-sonnet-4-5');
+    const byId = catalog.byModelId('claude-opus-4-5');
     expect(byId.length).toBeGreaterThan(1);
     for (const entry of byId) {
       expect(catalog.exact(entry.provider, entry.modelId)?.contextWindowTokens).toBe(entry.contextWindowTokens);
@@ -347,7 +347,7 @@ describe('getPromptModelCatalog against the installed pi-ai 1.2.0 catalog', () =
 
   it('custom/nonexistent provider ids never inherit another provider capacity (SPEC §2.2)', () => {
     const resolved = resolvePromptBudget({
-      modelIdentity: { providerId: 'my-private-proxy', modelId: 'claude-sonnet-4-5' },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'claude-opus-4-5' },
       catalog: getPromptModelCatalog(),
     });
     expect(resolved.capacitySource).toBe('legacy_fallback');

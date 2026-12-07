@@ -56,7 +56,7 @@ function sseAnswer(text: string): { status: number; body: string } {
 function makeAdapter(): PiAiRuntimeAdapter {
   return new PiAiRuntimeAdapter({
     provider: 'sensenova',
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-v4.1-flash',
     baseUrl: 'https://token.sensenova.cn/v1',
     apiKeyEnv: API_KEY_ENV,
     maxRetries: 0,
