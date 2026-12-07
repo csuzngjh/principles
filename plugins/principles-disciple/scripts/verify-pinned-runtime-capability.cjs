@@ -80,7 +80,31 @@ function readPins(pluginRoot) {
   return pins;
 }
 
-function installPinnedRuntime(pins) {
+function sleepSyncImpl(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * npm registry propagation is eventually consistent: a version published
+ * moments ago can ETARGET for several minutes while the CDN invalidates
+ * (production evidence: publish run 47862351060 — core@12.0.3 was live on
+ * npm yet the probe's first install attempt ETARGETed inside the propagation
+ * window, failing the release train on a false negative). deps-preflight.mjs
+ * already carries the same lesson (run 35596275911) with a bounded visibility
+ * window; this mirrors that contract using the install itself as the probe —
+ * an ETARGET install fails in seconds, so retrying the install is cheap, and
+ * the successful attempt is the install we needed anyway.
+ *
+ * Bounded-window semantics: within the window every failure is treated as
+ * possibly-transient; once the window expires the failure is reported as real
+ * with the full attempt evidence, so a genuinely absent pin can never be
+ * hidden by the retry loop.
+ */
+function installPinnedRuntime(pins, seam) {
+  const spawnImpl = (seam && seam.spawnImpl) || spawnSync;
+  const sleepImpl = (seam && seam.sleepImpl) || sleepSyncImpl;
+  const windowMs = (seam && seam.windowMs) || 360_000;
+  const backoffSchedule = (seam && seam.backoffSchedule) || [15_000, 30_000, 60_000, 120_000, 240_000];
   // Pin values come from our own runtime-version.json — enforce a strict
   // version-token shape anyway, so shell assembly below can never be abused.
   for (const key of ['codexAdapter', 'hostRuntime', 'core', 'mcpServer']) {
@@ -95,11 +119,36 @@ function installPinnedRuntime(pins) {
     + ' @principles/host-runtime@' + pins.hostRuntime
     + ' @principles/core@' + pins.core
     + ' @principles/pd-mcp-server@' + pins.mcpServer;
-  const install = spawnSync(command, { cwd: runtimeDir, encoding: 'utf8', timeout: 300_000, shell: true, windowsHide: true });
-  if (install.status !== 0) {
-    fail('probe_runtime_install_failed:' + String(install.stderr || install.stdout || '').slice(0, 300).replace(/\s+/g, ' '), 'check network/npm access, or whether the pinned versions are published');
+  const attempts = [];
+  let waitedMs = 0;
+  for (;;) {
+    const install = spawnImpl(command, { cwd: runtimeDir, encoding: 'utf8', timeout: 300_000, shell: true, windowsHide: true });
+    if (install.status === 0) {
+      return {
+        runtimeDir,
+        installEvidence: {
+          attempts: attempts.length + 1,
+          waitedMs,
+          recoveredAfterRetries: attempts.length > 0,
+          failures: attempts,
+        },
+      };
+    }
+    attempts.push({
+      attempt: attempts.length + 1,
+      detail: String(install.stderr || install.stdout || '').slice(0, 300).replace(/\s+/g, ' '),
+    });
+    const delay = backoffSchedule[Math.min(attempts.length - 1, backoffSchedule.length - 1)];
+    if (waitedMs + delay > windowMs) {
+      fail(
+        'probe_runtime_install_failed:' + attempts[attempts.length - 1].detail,
+        'check network/npm access, or whether the pinned versions are published; if the train JUST published them this is registry propagation lag beyond the bounded ' + Math.round(windowMs / 1000) + 's window — re-running the probe re-enters this check idempotently',
+        { installAttempts: attempts, windowMs, waitedMs },
+      );
+    }
+    sleepImpl(delay);
+    waitedMs += delay;
   }
-  return runtimeDir;
 }
 
 /**
@@ -114,7 +163,12 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   const pins = readPins(pluginRoot);
 
   let runtimeDir = options.runtimeDir;
-  if (useInstall) runtimeDir = installPinnedRuntime(pins);
+  let installEvidence;
+  if (useInstall) {
+    const installed = installPinnedRuntime(pins, options.installSeam);
+    runtimeDir = installed.runtimeDir;
+    installEvidence = installed.installEvidence;
+  }
   if (!runtimeDir || !fs.existsSync(path.join(runtimeDir, 'node_modules'))) {
     fail('runtime_dir_invalid', 'pass --runtime-dir <dir whose node_modules holds the installed @principles/*>, or use --install');
   }
@@ -365,6 +419,10 @@ async function verifyPinnedRuntimeCapability(options = {}) {
     identities,
     coreRuntimeSubpath,
     scenarioResults: results,
+    // ERR-204 discipline: a silent recovery would freeze the release train's
+    // failure evidence — when the install only succeeded after propagation
+    // retries, that fact must be visible on the success path too.
+    ...(installEvidence ? { installEvidence } : {}),
     result: failures === 0
       ? 'installed runtime satisfies Owner-control, Codex V2, and DesignGate capability contracts'
       : failures + ' scenario(s) FAILED — installed packages do not satisfy the pinned capability contract',
@@ -372,7 +430,7 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   return payload;
 }
 
-module.exports = { verifyPinnedRuntimeCapability };
+module.exports = { verifyPinnedRuntimeCapability, installPinnedRuntime };
 
 if (require.main === module) {
   // PRI-810 review: set process.exitCode instead of calling process.exit()
