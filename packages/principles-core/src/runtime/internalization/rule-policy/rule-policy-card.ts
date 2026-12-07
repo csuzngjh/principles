@@ -2,8 +2,11 @@
 import { COGNITIVE_ACTS, type PdLocale } from './cognitive-acts.js';
 import { explainExpression } from './policy-messages.js';
 import { effectiveExemptPrefixes, type PolicyEnforcement, type RulePolicyV2 } from './rule-policy.js';
+import type { RulePolicyArtifactContent } from './policy-artifact.js';
 
 export interface RulePolicyCardHost {
+  /** Host default exemption prefixes (the built-in mode exemption is added by the renderer). */
+  readonly exemptPrefixes: readonly string[];
   readonly hasDesignGate: boolean;
   readonly hasAdvisoryChannel: boolean;
 }
@@ -50,6 +53,23 @@ function limitations(host: RulePolicyCardHost, locale: PdLocale): string {
   return items.length > 0 ? items.join(zh ? '；' : '; ') : (zh ? '无已知宿主限制' : 'no known host limitations');
 }
 
+
+/** Host capabilities carried by the generation artifact contract. Absent means not proven, never optimistic. */
+export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactContent): RulePolicyCardHost {
+  const input = typeof content.inputContract === 'object' && content.inputContract !== null && !Array.isArray(content.inputContract)
+    ? content.inputContract as Record<string, unknown>
+    : {};
+  const caps = typeof input.hostCapabilities === 'object' && input.hostCapabilities !== null && !Array.isArray(input.hostCapabilities)
+    ? input.hostCapabilities as Record<string, unknown>
+    : {};
+  const exempt = Array.isArray(caps.exemptPrefixes) ? caps.exemptPrefixes.filter((item): item is string => typeof item === 'string') : [];
+  return {
+    exemptPrefixes: exempt,
+    hasDesignGate: caps.hasDesignGate === true,
+    hasAdvisoryChannel: caps.hasAdvisoryChannel === true,
+  };
+}
+
 /** Render the P-8 rule card. `enforcement` is null before the Owner chooses it. */
 // eslint-disable-next-line @typescript-eslint/max-params
 export function renderRulePolicyCard(
@@ -63,7 +83,7 @@ export function renderRulePolicyCard(
   const acts = actNames(policy, locale);
   const actions = actionNames(policy.appliesTo, locale);
   const notAffected = actionNames(ALL_ACTIONS.filter((kind) => !policy.appliesTo.includes(kind)), locale) || (zh ? '无' : 'none');
-  const exempt = effectiveExemptPrefixes(policy, { builtin: [], hostDefault: [] });
+  const exempt = effectiveExemptPrefixes(policy, { builtin: [], hostDefault: host.exemptPrefixes });
   const questions = policy.obligation.customChecks.map((check) => check.question).join(zh ? '；' : '; ');
   const freshness = policy.obligation.freshAfter === 'session'
     ? (zh ? '本会话内完成一次即可' : 'once per session')

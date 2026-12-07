@@ -177,6 +177,8 @@ describe('pd rule replay', () => {
     expect(report.simulatedEnforcementSource).toBe('suggested');
     expect(report.sessionsFirstTriggered).toBe(1);
     expect(report.firstTriggers).toEqual([expect.objectContaining({ sequence: 2, cause: 'trigger' })]);
+    expect(output.artifactTests).toMatchObject({ total: 5, passed: 5, failed: 0 });
+    expect(output.fixedMatrix).toMatchObject({ failed: 0, failedCaseIds: [] });
     expect(sha256(dbPath)).toBe(beforeDb);
     expect(fs.existsSync(walPath) ? sha256(walPath) : null).toBe(beforeWal);
     expect(fs.existsSync(resolveStateDbPath(workspace))).toBe(true);

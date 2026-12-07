@@ -13,7 +13,7 @@ export interface ApprovalReviewData {
   approval: ApprovalRecordData;
   expectedReview: ApprovalReviewGuard;
   material: { availability: 'available' | 'missing' | 'unreadable'; artifactId: string; statement: string | null;
-    rationale: string | null; targetBehavior: string | null; scope: string[]; risks: string[] | null; exactBody: { kind: 'principle' | 'rule_code'; text: string } | null };
+    rationale: string | null; targetBehavior: string | null; scope: string[]; risks: string[] | null; exactBody: { kind: 'principle' | 'rule_code' | 'rule_policy'; text: string } | null };
 }
 function record(v: unknown): v is Record<string, unknown> { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 export function validateApprovalReview(value: unknown): ApprovalReviewData | null {
@@ -38,7 +38,7 @@ export function validateApprovalReview(value: unknown): ApprovalReviewData | nul
   const body = material.exactBody;
   let exactBody: ApprovalReviewData['material']['exactBody'] = null;
   if (body !== null) {
-    if (!record(body) || (body.kind !== 'principle' && body.kind !== 'rule_code') || typeof body.text !== 'string') return null;
+    if (!record(body) || (body.kind !== 'principle' && body.kind !== 'rule_code' && body.kind !== 'rule_policy') || typeof body.text !== 'string') return null;
     exactBody = { kind: body.kind, text: body.text };
   }
   const {channel} = guard;
@@ -46,7 +46,7 @@ export function validateApprovalReview(value: unknown): ApprovalReviewData | nul
   // The reader treats a material body as present exactly when availability says so;
   // a payload that disagrees must fail loud rather than render the wrong preview.
   if ((material.availability === 'available') !== (exactBody !== null)) return null;
-  if (exactBody !== null && (channel === 'code_tool_hook') !== (exactBody.kind === 'rule_code')) return null;
+  if (exactBody !== null && (channel === 'code_tool_hook') !== (exactBody.kind === 'rule_code' || exactBody.kind === 'rule_policy')) return null;
   // Echo the guard's own schemaVersion verbatim (PRI-1139): whichever spelling
   // the minting server used must round-trip byte-identically on submission.
   // The value is already constrained to this union by the guards above.

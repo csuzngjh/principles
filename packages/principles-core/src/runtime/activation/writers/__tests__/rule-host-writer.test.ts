@@ -130,7 +130,32 @@ function makeValidPolicyArtifactContent(overrides: Record<string, unknown> = {})
     actRegistryVersion: 1,
     meta: { ruleId, versionSequence: 1, ruleLineageId: 'lineage-policy-writer' },
     inputContract: {},
-    generationReport: { rounds: 1, final: { test: {}, replay: {} } },
+    generationReport: {
+      rounds: 1,
+      strictness: 'medium',
+      triggerBudget: 0.25,
+      attempts: [{ round: 1, failures: [] }],
+      final: {
+        test: { total: 0, passed: 0, failed: 0, results: [] },
+        matrixFailures: [],
+        replay: {
+          sourceCaseTriggered: true,
+          sourceCaseMissingFactIds: [],
+          sessionsWithApplicableActions: 0,
+          sessionsFirstTriggered: 0,
+          triggerShare: 0,
+          unknownShare: 0,
+          targetUnprovenShare: 0,
+          applicableJudgements: 0,
+          unknownJudgements: 0,
+          targetUnprovenJudgements: 0,
+          simulatedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+          simulatedEnforcementSource: 'suggested',
+          firstTriggers: [],
+          samples: [],
+        },
+      },
+    },
     ...overrides,
   };
 }

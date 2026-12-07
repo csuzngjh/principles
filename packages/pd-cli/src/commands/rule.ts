@@ -18,7 +18,15 @@ import {
   effectiveExemptPrefixes,
   simulatePolicyReplay,
   validateRulePolicyV2,
+  runPolicyTests,
+  buildPolicyCaseMatrix,
+  runPolicyCaseMatrix,
+  type HostPolicyDefaults,
+  type MatrixCase,
+  type MatrixCaseResult,
   type PolicyEnv,
+  type PolicyTestCaseResult,
+  type PolicyTestReport,
   type ReplayReport,
   type RulePolicyV2,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
@@ -48,6 +56,8 @@ export interface RuleReplayOutput {
   readonly workspace?: string;
   readonly since?: string;
   readonly report?: ReplayReport;
+  readonly artifactTests?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[] };
+  readonly fixedMatrix?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[] };
   readonly skippedUnscopedRows?: number;
   readonly integrity?: {
     readonly trajectoryDb: 'unchanged';
@@ -169,6 +179,8 @@ function formatReport(output: RuleReplayOutput): string {
     `trigger share: ${report.triggerShare.toFixed(3)}`,
     `unknown share: ${report.unknownShare.toFixed(3)}`,
     `target unproven share: ${report.targetUnprovenShare.toFixed(3)}`,
+    `artifact tests: ${output.artifactTests?.passed ?? 0}/${output.artifactTests?.total ?? 0} passed`,
+    `fixed matrix: ${output.fixedMatrix?.passed ?? 0}/${output.fixedMatrix?.total ?? 0} passed`,
   ];
   for (const sample of report.samples) {
     lines.push(`sample ${sample.sessionIdPrefix} call ${sample.sequence} (${sample.cause}, ${sample.conclusion}): ${sample.explanation.join('; ') || sample.reason}`);
@@ -220,6 +232,12 @@ export async function handleRuleReplay(opts: ReplayOptions): Promise<void> {
       effectiveExemptPrefixes: effectiveExemptPrefixes(loaded.policy, { builtin: BUILTIN_EXEMPT_PREFIXES, hostDefault: [] }),
     };
     const report = simulatePolicyReplay(loaded.policy, timelines.timelines, env);
+    const artifactTests: PolicyTestReport = runPolicyTests(loaded.policy, [], env);
+    const hostDefaults: HostPolicyDefaults = { exemptPrefixes: env.effectiveExemptPrefixes };
+    const matrixCases: readonly MatrixCase[] = buildPolicyCaseMatrix(loaded.policy, loaded.policy.suggestedEnforcement, hostDefaults);
+    const matrixResults: readonly MatrixCaseResult[] = runPolicyCaseMatrix(matrixCases, env);
+    const failedTestIds = artifactTests.results.filter((result: PolicyTestCaseResult) => !result.pass).map((result) => result.id);
+    const matrixPassed = matrixResults.filter((result) => result.pass).length;
     const after = hashSnapshot(workspaceDir);
     if (!sameSnapshot(before, after)) {
       refuse(json, {
@@ -236,6 +254,13 @@ export async function handleRuleReplay(opts: ReplayOptions): Promise<void> {
       workspace: workspaceDir,
       ...(opts.since === undefined ? {} : { since: opts.since }),
       report,
+      artifactTests: { total: artifactTests.total, passed: artifactTests.passed, failed: artifactTests.failed, failedCaseIds: failedTestIds },
+      fixedMatrix: {
+        total: matrixResults.length,
+        passed: matrixPassed,
+        failed: matrixResults.length - matrixPassed,
+        failedCaseIds: matrixResults.filter((result) => !result.pass).map((result) => result.id),
+      },
       skippedUnscopedRows: timelines.skippedUnscopedRows,
       integrity: { trajectoryDb: 'unchanged', wal: before.wal === null ? 'absent' : 'unchanged', shmNote: 'readonly_open_may_create_shm' },
     };

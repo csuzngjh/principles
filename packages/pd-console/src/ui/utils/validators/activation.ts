@@ -261,6 +261,7 @@ interface RuleCodeShadowSummaryData {
   neutralControl: number | null;
   firstObservedAt: string | null;
   lastObservedAt: string | null;
+  unavailableReason?: string;
 }
 
 interface RuleCodeTelemetryWindowData {
@@ -360,6 +361,7 @@ export function validateRuleCodeOwnerReview(v: unknown): RuleCodeOwnerReviewData
   const summaryCounts = ['observed', 'matched', 'wouldBlock', 'wouldAllow', 'requireApproval', 'autoCorrect', 'errors', 'neutralControl'] as const;
   if (!summaryCounts.every(key => summary[key] === null || isNumber(summary[key]))) return null;
   if (![summary.firstObservedAt, summary.lastObservedAt].every(value => value === null || isString(value))) return null;
+  if (Object.hasOwn(summary, 'unavailableReason') && !isString(summary.unavailableReason)) return null;
   let controlState: RuleCodeOwnerReviewData['controlState'] = null;
   if (v.controlState !== null) { if (!isObject(v.controlState) || (v.controlState.enforcement !== 'eligible' && v.controlState.enforcement !== 'safety_isolated') || !isNumber(v.controlState.version)) return null; controlState = { enforcement: v.controlState.enforcement, version: v.controlState.version }; }
   let globalPause: RuleCodeOwnerReviewData['globalPause'] = null;
@@ -383,6 +385,7 @@ export function validateRuleCodeOwnerReview(v: unknown): RuleCodeOwnerReviewData
     neutralControl: typeof summary.neutralControl === 'number' ? summary.neutralControl : null,
     firstObservedAt: typeof summary.firstObservedAt === 'string' ? summary.firstObservedAt : null,
     lastObservedAt: typeof summary.lastObservedAt === 'string' ? summary.lastObservedAt : null,
+    ...(typeof summary.unavailableReason === 'string' ? { unavailableReason: summary.unavailableReason } : {}),
   };
   if (readinessStatus === null) return null;
   // Criteria stay optional: an older server payload (or a readiness result the

@@ -11,6 +11,7 @@ import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-s
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { RefinerRuleHostGateDeps } from '../refiner-rulehost-gate.js';
 import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 let workspaceDir: string;
 let stateManager: RuntimeStateManager;
@@ -40,48 +41,6 @@ async function mkTask(id: string, kind: string, deps: string[]): Promise<void> {
 async function succeed(id: string): Promise<void> {
   const lease = await stateManager.acquireLeaseDetailed({ taskId: id, owner: 'policy-eval', runtimeKind: 'test-double' });
   await stateManager.markTaskSucceeded(id, undefined, { taskId: id, owner: 'policy-eval', leaseGeneration: lease.leaseGeneration }, lease.runId);
-}
-
-function testCase(input: { id: string; origin: 'source' | 'positive' | 'negative'; count: number; expectation: 'trigger' | 'no_trigger' }) {
-  return { id: input.id, origin: input.origin, description: input.id, facts: { 'session.writeTargets': input.count }, expect: input.expectation };
-}
-
-export function validPolicyArtifact(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const policy = {
-    version: 2,
-    principleId: 'a1100000-0000-4000-8000-000000000099',
-    appliesTo: ['write'],
-    trigger: { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
-    obligation: {
-      label: 'investigate broad writes',
-      acts: ['investigate'],
-      customChecks: [],
-      freshAfter: 'session',
-      scope: { enforce: false },
-      requireEvidenceCrossCheck: false,
-    },
-    suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
-    extraExemptPrefixes: [],
-    messages: { why: 'broad writes need investigation' },
-    tests: [
-      testCase({ id: 'source-case', origin: 'source', count: 3, expectation: 'trigger' }),
-      testCase({ id: 'positive-three', origin: 'positive', count: 3, expectation: 'trigger' }),
-      testCase({ id: 'positive-four', origin: 'positive', count: 4, expectation: 'trigger' }),
-      testCase({ id: 'negative-one', origin: 'negative', count: 1, expectation: 'no_trigger' }),
-      testCase({ id: 'negative-two', origin: 'negative', count: 2, expectation: 'no_trigger' }),
-    ],
-  };
-  return {
-    ruleId: 'rule-policy-eval',
-    ruleLineageId: 'lineage-policy-eval',
-    rulePolicy: policy,
-    factCatalogVersion: 1,
-    actRegistryVersion: 1,
-    meta: { ruleId: 'rule-policy-eval', versionSequence: 1, ruleLineageId: 'lineage-policy-eval' },
-    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true } },
-    generationReport: { rounds: 1, strictness: 'medium', triggerBudget: 0.25, final: { test: { passed: 5 }, replay: { triggerShare: 0.1 } } },
-    ...overrides,
-  };
 }
 
 function evaluatorOutput(): unknown {

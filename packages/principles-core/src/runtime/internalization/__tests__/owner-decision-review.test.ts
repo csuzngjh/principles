@@ -6,6 +6,7 @@ import {
   buildOwnerDecisionReview,
   type OwnerDecisionReviewStore,
 } from '../owner-decision-review.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 const EVALUATOR_ID = 'evaluator-review-1';
 const ARTIFICER_TASK_ID = 'artificer-repair-evaluator-review-1-r2';
@@ -124,6 +125,7 @@ function makeStore(options: {
   concern?: string;
   evaluatorExtra?: Record<string, unknown>;
   artificerExtra?: Record<string, unknown>;
+  artificerContent?: Record<string, unknown>;
   scribeExtra?: Record<string, unknown>;
   /** PRI-858: scribe's own lineage ids (real scribe artifacts echo upstream evidence). */
   scribeLineageIds?: string[];
@@ -216,6 +218,10 @@ function makeStore(options: {
     ...(options.includeScribe === false ? [] : [task(SCRIBE_TASK_ID, 'scribe')]),
     ...(options.extraTasks ?? []),
   ];
+  if (options.artificerContent !== undefined) {
+    const target = records.find((entry) => entry.artifactId === ARTIFICER_ARTIFACT_ID);
+    if (target !== undefined) target.contentJson = JSON.stringify(options.artificerContent);
+  }
   const recordsAll = [...records, ...(options.extraArtifacts ?? [])];
   return {
     getTask: async (id) => tasks.find((entry) => entry.taskId === id) ?? null,
@@ -658,5 +664,26 @@ describe('Owner Decision Review formation evidence (PRI-858)', () => {
     expect((evidence?.diagnosis?.recommendations.length ?? 0) <= 5).toBe(true);
     expect(evidence?.notes.length).toBeLessThanOrEqual(8);
     expect(JSON.stringify(evidence ?? {}).length).toBeLessThan(8000);
+  });
+
+  it('projects a RulePolicy artifact through the shared card and its deterministic generation evidence', async () => {
+    const snapshot = await buildOwnerDecisionReview(makeStore({ artificerContent: validPolicyArtifact() }), EVALUATOR_ID);
+    const brief = evaluatorBrief(snapshot);
+
+    expect(snapshot).not.toBeNull();
+    expect(brief.implementation.summary).toContain('要求 AI 先完成');
+    expect(brief.implementation.affectedTools).toEqual(['policy action kind: write']);
+    expect(snapshot?.evidence.completeness).toBe('complete');
+    expect(snapshot?.evidence.deterministicChecks).toEqual([
+      { check: 'policy_artifact_tests', status: 'passed' },
+      { check: 'policy_fixed_case_matrix', status: 'passed' },
+      { check: 'policy_replay_source_case', status: 'passed' },
+    ]);
+    expect(snapshot?.evidence.items.filter((item) => item.evidenceClass === 'deterministic_check').map((item) => item.label)).toEqual([
+      'policy_artifact_tests',
+      'policy_fixed_case_matrix',
+      'policy_replay_source_case',
+    ]);
+    expect(snapshot?.capability.acceptRequirement).toEqual({ kind: 'none' });
   });
 });

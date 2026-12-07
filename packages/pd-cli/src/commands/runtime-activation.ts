@@ -83,6 +83,7 @@ import { authorizeGovernanceAction, writeGovernanceAction } from 'principles-dis
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
 import { resolveWorkspaceToolSemantics } from '../services/workspace-tool-semantics.js';
+import { isRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
 
 /**
  * Type guard for parsed JSON objects (rc-2-no-as-bypass).
@@ -92,11 +93,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
 }
 
-function unavailableShadowSummary(): PromotionEvidenceSnapshot['shadowSummary'] {
+function unavailableShadowSummary(unavailableReason?: string): PromotionEvidenceSnapshot['shadowSummary'] {
   return {
     observed: null, matched: null, wouldBlock: null, wouldAllow: null,
     requireApproval: null, autoCorrect: null, errors: null, neutralControl: null,
     firstObservedAt: null, lastObservedAt: null,
+    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
   };
 }
 
@@ -128,6 +130,17 @@ export function readShadowSummaryForActivation(workspaceDir: string, activationI
   // resolved promotion host, only that host's samples count toward the
   // threshold (legacy unattributed rows count toward none).
   return summarizeRuleCodeShadowEvents(entries, activationId, targetHostKind);
+}
+
+/** Read code shadow telemetry, but make the RulePolicy shape mismatch explicit instead of null-as-zero. */
+export function readShadowSummaryForArtifactActivation(input: { workspaceDir: string; activationId: string; artifactContentJson?: string; targetHostKind?: string }): PromotionEvidenceSnapshot['shadowSummary'] {
+  if (input.artifactContentJson !== undefined) {
+    try {
+      const content: unknown = JSON.parse(input.artifactContentJson);
+      if (isRulePolicyArtifactContent(content)) return unavailableShadowSummary('policy_shadow_evidence_shape_unavailable');
+    } catch { /* malformed artifacts are rejected by validateProductionArtifact before promotion readiness */ }
+  }
+  return readShadowSummaryForActivation(input.workspaceDir, input.activationId, input.targetHostKind);
 }
 
 interface ActivationDispatchOptions {
@@ -738,7 +751,7 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
               expectedArtifactDigest: request.expectedArtifactDigest,
               ownerIdentity: actor,
               hostRuntimeVersion: promotionHost.ok ? promotionHost.hostRuntimeVersion : promotionHost.reason,
-              shadowSummary: readShadowSummaryForActivation(workspaceDir, activationId, promotionHost.ok ? promotionHost.hostKind : undefined),
+              shadowSummary: readShadowSummaryForArtifactActivation({ workspaceDir, activationId, artifactContentJson: artifact?.contentJson, targetHostKind: promotionHost.ok ? promotionHost.hostKind : undefined }),
             });
           },
           newEvaluationId: () => `readiness-${randomUUID()}`,

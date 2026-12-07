@@ -19,6 +19,8 @@ export interface PromotionEvidenceSnapshot {
     neutralControl: number | null;
     firstObservedAt: string | null;
     lastObservedAt: string | null;
+    /** Why a null summary is unavailable (policy shape mismatch, missing telemetry source, ...). */
+    unavailableReason?: string;
   };
   configurationVersion: string;
   redaction: { version: string; rawParametersStored: false };

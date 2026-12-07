@@ -10,7 +10,7 @@ import { buildGoldenTraceFromArtificer, validateGoldenTraceCase, type GoldenTrac
 import { validateRuleContextV2 } from './rule-context-v2.js';
 import { deriveRuleCodeVerification, type RuleCodeVerificationCoverage } from './rulecode-verification-obligations.js';
 import type { RuleContextV2 } from './rule-context-v2.js';
-import { renderRulePolicyCard } from './rule-policy/rule-policy-card.js';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy/rule-policy-card.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 
 export interface EvaluatorPromptBuilderInput {
@@ -724,7 +724,7 @@ export class EvaluatorPromptBuilder {
     const policyArtifact = validateRulePolicyArtifactContent(input.artificerArtifact);
     const policyReview = policyArtifact.ok ? {
       rulePolicy: policyArtifact.content.rulePolicy,
-      ruleCard: renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, { hasDesignGate: true, hasAdvisoryChannel: true }, input.outputLanguage ?? 'zh-CN'),
+      ruleCard: renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policyArtifact.content), input.outputLanguage ?? 'zh-CN'),
       testReport: (policyArtifact.content.generationReport.final as { test?: unknown } | undefined)?.test ?? null,
       replayReport: (policyArtifact.content.generationReport.final as { replay?: unknown } | undefined)?.replay ?? null,
       generationReport: policyArtifact.content.generationReport,

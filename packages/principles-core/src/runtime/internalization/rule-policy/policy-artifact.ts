@@ -1,14 +1,20 @@
 /** Shared RulePolicy artifact envelope contract (Requirement 15.6; design.md §16.5). */
 import { COGNITIVE_ACT_REGISTRY_VERSION } from './cognitive-acts.js';
 import { FACT_CATALOG_VERSION } from './fact-catalog.js';
-import { validateRulePolicyV2, type RulePolicyV2 } from './rule-policy.js';
+import { validateRulePolicyV2, validatePolicyEnforcement, type RulePolicyV2 } from './rule-policy.js';
+import type { PolicyTestReport } from './policy-testing.js';
+import type { ReplayReport } from './policy-replay.js';
 
 export interface PolicyArtifactGenerationReport {
   readonly rounds: number;
-  readonly strictness?: string;
-  readonly triggerBudget?: number;
-  readonly attempts?: readonly unknown[];
-  readonly final?: unknown;
+  readonly strictness: 'loose' | 'medium' | 'strict';
+  readonly triggerBudget: number;
+  readonly attempts: readonly { readonly round: number; readonly failures: readonly unknown[] }[];
+  readonly final: {
+    readonly test: PolicyTestReport;
+    readonly matrixFailures: readonly string[];
+    readonly replay: ReplayReport;
+  };
 }
 
 export interface RulePolicyArtifactContent {
@@ -29,6 +35,64 @@ export interface RulePolicyArtifactContent {
 function rec(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function text(value: unknown): value is string { return typeof value === 'string' && value.trim().length > 0; }
 function positiveInt(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1; }
+
+function nonNegativeInt(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
+function finiteNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value); }
+function stringArray(value: unknown): value is readonly string[] { return Array.isArray(value) && value.every((item) => typeof item === 'string'); }
+
+function validTestResults(value: unknown, total: number): boolean {
+  return Array.isArray(value) && value.length === total && value.every((result) => rec(result)
+    && typeof result.id === 'string'
+    && (result.origin === 'source' || result.origin === 'positive' || result.origin === 'negative')
+    && (result.expected === 'trigger' || result.expected === 'no_trigger')
+    && (result.actual === 'true' || result.actual === 'false' || result.actual === 'unknown')
+    && typeof result.pass === 'boolean'
+    && stringArray(result.unknownFactIds));
+}
+
+function validReplayEntries(value: unknown, sample: boolean): boolean {
+  return Array.isArray(value) && value.every((entry) => rec(entry)
+    && typeof entry.sequence === 'number'
+    && Number.isSafeInteger(entry.sequence)
+    && entry.sequence >= 1
+    && typeof entry.toolCallId === 'number'
+    && Number.isSafeInteger(entry.toolCallId)
+    && (entry.cause === 'trigger' || entry.cause === 'scope')
+    && (entry.conclusion === 'observe' || entry.conclusion === 'remind' || entry.conclusion === 'block')
+    && typeof entry.reason === 'string'
+    && (!sample || stringArray(entry.explanation))
+    && (sample ? typeof entry.sessionIdPrefix === 'string' : typeof entry.sessionId === 'string'));
+}
+
+function validateGenerationReport(value: Record<string, unknown>, errors: string[]): void {
+  if (!positiveInt(value.rounds)) errors.push('generationReport.rounds must be a positive integer');
+  if (value.strictness !== 'loose' && value.strictness !== 'medium' && value.strictness !== 'strict') errors.push('generationReport.strictness must be loose, medium, or strict');
+  if (!finiteNumber(value.triggerBudget) || value.triggerBudget < 0 || value.triggerBudget > 1) errors.push('generationReport.triggerBudget must be in [0,1]');
+  if (!Array.isArray(value.attempts) || !value.attempts.every((attempt) => rec(attempt) && positiveInt(attempt.round) && Array.isArray(attempt.failures))) errors.push('generationReport.attempts must contain round/failures objects');
+  if (!rec(value.final)) { errors.push('generationReport.final must be an object'); return; }
+  const { test } = value.final;
+  if (!rec(test) || !nonNegativeInt(test.total) || !nonNegativeInt(test.passed) || !nonNegativeInt(test.failed) || !validTestResults(test.results, test.total) || test.passed + test.failed !== test.total) errors.push('generationReport.final.test must have consistent total/passed/failed/results');
+  if (!stringArray(value.final.matrixFailures)) errors.push('generationReport.final.matrixFailures must be strings');
+  const { replay } = value.final;
+  if (!rec(replay)) { errors.push('generationReport.final.replay must be an object'); return; }
+  if (typeof replay.sourceCaseTriggered !== 'boolean' || !stringArray(replay.sourceCaseMissingFactIds)) errors.push('generationReport.final.replay source case fields are invalid');
+  for (const key of ['sessionsWithApplicableActions', 'sessionsFirstTriggered', 'applicableJudgements', 'unknownJudgements', 'targetUnprovenJudgements']) {
+    if (!nonNegativeInt(replay[key])) errors.push(`generationReport.final.replay.${key} must be a non-negative integer`);
+  }
+  for (const key of ['triggerShare', 'unknownShare', 'targetUnprovenShare']) {
+    if (!finiteNumber(replay[key]) || replay[key] < 0 || replay[key] > 1) errors.push(`generationReport.final.replay.${key} must be in [0,1]`);
+  }
+  if (!validatePolicyEnforcement(replay.simulatedEnforcement).ok) errors.push('generationReport.final.replay.simulatedEnforcement is invalid');
+  if (replay.simulatedEnforcementSource !== 'suggested' && replay.simulatedEnforcementSource !== 'observe_fallback') errors.push('generationReport.final.replay.simulatedEnforcementSource is invalid');
+  if (!validReplayEntries(replay.firstTriggers, false) || !validReplayEntries(replay.samples, true)) errors.push('generationReport.final.replay firstTriggers/samples must have the replay entry shape');
+}
+
+function isPolicyArtifactGenerationReport(value: unknown): value is PolicyArtifactGenerationReport {
+  if (!rec(value)) return false;
+  const errors: string[] = [];
+  validateGenerationReport(value, errors);
+  return errors.length === 0;
+}
 
 /** Validate the durable policy artifact envelope at evaluator/activation/consumer boundaries. */
 export function validateRulePolicyArtifactContent(value: unknown):
@@ -56,10 +120,11 @@ export function validateRulePolicyArtifactContent(value: unknown):
   }
   if (!rec(value.generationReport)) {
     errors.push('generationReport must be an object');
-  } else if (!positiveInt(value.generationReport.rounds)) {
-    errors.push('generationReport.rounds must be a positive integer');
+  } else {
+    validateGenerationReport(value.generationReport, errors);
   }
-  if (errors.length > 0 || !policy.ok || !rec(value.meta) || !rec(value.generationReport)) return { ok: false, errors };
+  const { generationReport } = value;
+  if (errors.length > 0 || !policy.ok || !rec(value.meta) || !isPolicyArtifactGenerationReport(generationReport)) return { ok: false, errors };
   return {
     ok: true,
     content: {
@@ -74,13 +139,7 @@ export function validateRulePolicyArtifactContent(value: unknown):
         ruleLineageId: value.ruleLineageId as string,
       },
       inputContract: value.inputContract,
-      generationReport: {
-        rounds: value.generationReport.rounds as number,
-        ...(typeof value.generationReport.strictness === 'string' ? { strictness: value.generationReport.strictness } : {}),
-        ...(typeof value.generationReport.triggerBudget === 'number' ? { triggerBudget: value.generationReport.triggerBudget } : {}),
-        ...(Array.isArray(value.generationReport.attempts) ? { attempts: value.generationReport.attempts } : {}),
-        ...(value.generationReport.final !== undefined ? { final: value.generationReport.final } : {}),
-      },
+      generationReport,
     },
   };
 }

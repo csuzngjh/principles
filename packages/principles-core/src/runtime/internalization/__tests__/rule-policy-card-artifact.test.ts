@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from '../rule-policy/rule-policy-card.js';
+import { EvaluatorPromptBuilder, EVALUATOR_POLICY_PROTOCOL_INSTRUCTION } from '../evaluator-prompt-builder.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
+
+describe('RulePolicy artifact envelope and P-8 card', () => {
+  it('validates the common artifact envelope including generation evidence shape', () => {
+    const result = validateRulePolicyArtifactContent(validPolicyArtifact());
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.content.ruleId).toBe('rule-policy-eval');
+      expect(result.content.generationReport.final.matrixFailures).toEqual([]);
+    }
+  });
+
+  it('rejects an envelope whose generation report evidence is incomplete', () => {
+    const artifact = validPolicyArtifact();
+    const report = artifact.generationReport as Record<string, unknown>;
+    delete report.strictness;
+    const result = validateRulePolicyArtifactContent(artifact);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors.join('\n')).toContain('generationReport.strictness');
+  });
+
+  it('renders the formal Chinese and English card with host limitations from the artifact contract', () => {
+    const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const host = rulePolicyCardHostFromArtifact(validated.content);
+    const zh = renderRulePolicyCard(validated.content.rulePolicy, null, host, 'zh-CN');
+    const en = renderRulePolicyCard(validated.content.rulePolicy, validated.content.rulePolicy.suggestedEnforcement, host, 'en');
+    expect(zh.title).toBe('investigate broad writes');
+    expect(zh.summary).toContain('要求 AI 先完成');
+    expect(zh.details.join('\n')).toContain('执行力度: 未定');
+    expect(zh.details.join('\n')).toContain('无已知宿主限制');
+    expect(zh.promptLine).toContain('先完成');
+    expect(en.summary).toContain('the agent must first complete');
+    expect(en.details.join('\n')).toContain('Enforcement');
+    expect(en.details.join('\n')).toContain('no known host limitations');
+  });
+
+  it('lists host limitations automatically instead of hiding them', () => {
+    const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const card = renderRulePolicyCard(validated.content.rulePolicy, null, { exemptPrefixes: [], hasDesignGate: false, hasAdvisoryChannel: false }, 'zh-CN');
+    const text = card.details.join('\n');
+    expect(text).toContain('没有提醒通道');
+    expect(text).toContain('没有设计批准事实');
+  });
+});
+
+describe('Evaluator P-6 policy prompt projection', () => {
+  it('uses the policy protocol and supplies rule JSON, card, test report, and replay report', () => {
+    const result = new EvaluatorPromptBuilder().buildPrompt({
+      taskId: 'eval-policy-prompt',
+      contextHash: 'hash-policy-prompt',
+      sourceArtificerArtifactId: 'pi-art-policy-prompt',
+      artificerArtifact: validPolicyArtifact(),
+      scribeArtifact: { principleDraft: { statement: 'Investigate broad writes.' } },
+    });
+    expect(result.systemPrompt).toContain('Trigger fit');
+    expect(result.systemPrompt).toContain('Negative tests');
+    expect(result.systemPrompt).toContain('test and replay reports from PD are the only evidence');
+    expect(result.systemPrompt.startsWith(EVALUATOR_POLICY_PROTOCOL_INSTRUCTION)).toBe(true);
+    const input = result.promptInput as unknown as { policyReview?: Record<string, unknown> };
+    expect(input.policyReview).toBeDefined();
+    expect(input.policyReview?.rulePolicy).toBeDefined();
+    expect(input.policyReview?.ruleCard).toMatchObject({ title: 'investigate broad writes' });
+    expect(input.policyReview?.testReport).toMatchObject({ total: 0, passed: 0, failed: 0 });
+    expect(input.policyReview?.replayReport).toMatchObject({ sourceCaseTriggered: true });
+  });
+});

@@ -19,6 +19,7 @@ import {
   reviseApprovedRuleOnce,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { isRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
 import { resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
@@ -243,11 +244,12 @@ function makeActivationDecision(value: { activation: ActivationStatusRecord; art
   };
 }
 
-function unavailableShadowSummary(): PromotionEvidenceSnapshot['shadowSummary'] {
+function unavailableShadowSummary(unavailableReason?: string): PromotionEvidenceSnapshot['shadowSummary'] {
   return {
     observed: null, matched: null, wouldBlock: null, wouldAllow: null,
     requireApproval: null, autoCorrect: null, errors: null, neutralControl: null,
     firstObservedAt: null, lastObservedAt: null,
+    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
   };
 }
 
@@ -343,13 +345,13 @@ export function countRuleHostFaultSignatures(
  * read/display-only task is explicitly forbidden from making. Recorded here so
  * nobody later reads the counts as proof that rules loaded.
  */
-function readRuleCodeTelemetry(workspaceDir: string, activationId: string, options: { decisions: readonly ActivationDecisionRecord[]; promotionHostKind?: string }): { shadowSummary: PromotionEvidenceSnapshot['shadowSummary']; metrics: RuleCodeTelemetryMetrics } {
+function readRuleCodeTelemetry(workspaceDir: string, activationId: string, options: { decisions: readonly ActivationDecisionRecord[]; promotionHostKind?: string; policyArtifact?: boolean }): { shadowSummary: PromotionEvidenceSnapshot['shadowSummary']; metrics: RuleCodeTelemetryMetrics } {
   const { decisions } = options;
   const countCircuitTrips = (minimumTime: number, maximumTime: number) => decisions.filter(decision => decision.decision === 'safety_isolate' && isTimestampInWindow(decision.decidedAt, minimumTime, maximumTime)).length;
   const now = Date.now();
   const unavailableWindow = (minimumTime: number, maximumTime: number): RuleCodeTelemetryWindow => ({ eligible: null, matched: null, blocked: null, unhealthy: null, unhealthySignatures: null, unhealthySignatureStatus: 'unknown', circuitTrips: countCircuitTrips(minimumTime, maximumTime), toolDistribution: null });
   const collected = collectRuleCodeEventEntries(workspaceDir);
-  if (collected.sourceDirsFound === 0) return { shadowSummary: unavailableShadowSummary(), metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] } };
+  if (collected.sourceDirsFound === 0) return { shadowSummary: unavailableShadowSummary(options.policyArtifact === true ? 'policy_shadow_evidence_shape_unavailable' : 'rulecode_event_log_source_missing'), metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] } };
   const { entries } = collected;
   const summarizeWindow = (minimumTime: number, maximumTime: number): RuleCodeTelemetryWindow => {
     let eligible = 0; let matched = 0; let blocked = 0; const tools: Record<string, number> = {};
@@ -793,7 +795,9 @@ export class ActivationsConsoleModel {
         workspaceMatched: recoveryCapabilities.every(capability => capability.workspaceMatched),
         capabilities: recoveryCapabilities,
       };
-      const telemetry = readRuleCodeTelemetry(this.workspaceDir, activationId, { decisions, promotionHostKind: promotionHost.ok ? promotionHost.hostKind : undefined });
+      let content: Record<string, unknown> | null = null;
+      try { const parsed: unknown = JSON.parse(artifact.contentJson); if (isRecord(parsed)) content = parsed; } catch { /* readiness reports validation failure */ }
+      const telemetry = readRuleCodeTelemetry(this.workspaceDir, activationId, { decisions, promotionHostKind: promotionHost.ok ? promotionHost.hostKind : undefined, policyArtifact: isRulePolicyArtifactContent(content) });
       const flags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
       // PRI-634-F R3 (SPEC P1-1): promotion readiness evaluates through the
       // SAME workspace host-declaration resolver as CLI/Approvals — the bare
@@ -862,8 +866,6 @@ export class ActivationsConsoleModel {
         },
         newEvaluationId: () => `readiness-${randomUUID()}`,
       });
-      let content: Record<string, unknown> | null = null;
-      try { const parsed: unknown = JSON.parse(artifact.contentJson); if (isRecord(parsed)) content = parsed; } catch { /* readiness reports validation failure */ }
       let approvedBlockRate: number | null = null;
       let promotion: ActivationDecisionRecord | undefined;
       for (let index = decisions.length - 1; index >= 0; index -= 1) {
