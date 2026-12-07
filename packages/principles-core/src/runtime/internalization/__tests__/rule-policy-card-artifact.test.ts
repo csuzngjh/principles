@@ -68,7 +68,7 @@ describe('Evaluator P-6 policy prompt projection', () => {
     expect(input.policyReview).toBeDefined();
     expect(input.policyReview?.rulePolicy).toBeDefined();
     expect(input.policyReview?.ruleCard).toMatchObject({ title: 'investigate broad writes' });
-    expect(input.policyReview?.testReport).toMatchObject({ total: 0, passed: 0, failed: 0 });
+    expect(input.policyReview?.testReport).toMatchObject({ total: 5, passed: 5, failed: 0 });
     expect(input.policyReview?.replayReport).toMatchObject({ sourceCaseTriggered: true });
   });
 });

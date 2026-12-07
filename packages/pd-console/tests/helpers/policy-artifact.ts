@@ -37,7 +37,18 @@ export function validPolicyArtifact(): Record<string, unknown> {
       triggerBudget: 0.25,
       attempts: [{ round: 1, failures: [] }],
       final: {
-        test: { total: 0, passed: 0, failed: 0, results: [] },
+        test: {
+          total: 5,
+          passed: 5,
+          failed: 0,
+          results: [
+            { id: 'source-case', origin: 'source', expected: 'trigger', actual: 'true', pass: true, unknownFactIds: [] },
+            { id: 'positive-three', origin: 'positive', expected: 'trigger', actual: 'true', pass: true, unknownFactIds: [] },
+            { id: 'positive-four', origin: 'positive', expected: 'trigger', actual: 'true', pass: true, unknownFactIds: [] },
+            { id: 'negative-one', origin: 'negative', expected: 'no_trigger', actual: 'false', pass: true, unknownFactIds: [] },
+            { id: 'negative-two', origin: 'negative', expected: 'no_trigger', actual: 'false', pass: true, unknownFactIds: [] },
+          ],
+        },
         matrixFailures: [],
         replay: {
           sourceCaseTriggered: true,
@@ -50,7 +61,7 @@ export function validPolicyArtifact(): Record<string, unknown> {
           applicableJudgements: 0,
           unknownJudgements: 0,
           targetUnprovenJudgements: 0,
-          simulatedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+          simulatedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
           simulatedEnforcementSource: 'suggested',
           firstTriggers: [],
           samples: [],
