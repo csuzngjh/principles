@@ -23,7 +23,12 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as yaml from 'js-yaml';
 import Database from 'better-sqlite3';
-import { SqliteConnection, SchemaConformanceReadModel } from '@principles/core/runtime';
+import {
+  SqliteConnection,
+  SchemaConformanceReadModel,
+  PDRuntimeError,
+  STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE,
+} from '@principles/core/runtime';
 import { getDefaultPdConfig, validatePdConfig } from '@principles/core/runtime';
 import { initTrajectorySchema } from 'principles-disciple';
 import { TRAJECTORY_TABLES } from '@principles/core/runtime';
@@ -245,18 +250,38 @@ function columnNames(db: Database.Database, table: string): string[] {
   return rows.map((row) => row.name);
 }
 
-function isLegacy004WithoutModeDeclarations(dbPath: string): boolean {
+function isSchema004StateDb(dbPath: string): boolean {
   if (!fs.existsSync(dbPath)) return false;
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
-    const versionRow = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get() as { version?: unknown } | undefined;
-    const modeTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mode_declarations'").get();
-    return versionRow?.version === '004' && modeTable === undefined;
+    const versionRow: unknown = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get();
+    if (versionRow === null || typeof versionRow !== 'object') return false;
+    return Reflect.get(versionRow, 'version') === '004';
   } catch {
     return false;
   } finally {
     db.close();
   }
+}
+
+function hasIncompatibleCurrentBaseline(workspaceDir: string): boolean {
+  try {
+    const connection = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      connection.getDb();
+    } finally {
+      connection.close();
+    }
+    return false;
+  } catch (err) {
+    return err instanceof PDRuntimeError
+      && err.category === 'storage_unavailable'
+      && err.details?.reasonCode === STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE;
+  }
+}
+
+function shouldRebuildStateDb(workspaceDir: string, dbPath: string): boolean {
+  return isSchema004StateDb(dbPath) && hasIncompatibleCurrentBaseline(workspaceDir);
 }
 
 function archiveLegacyStateDb(workspaceDir: string, dbPath: string): { backupPath: string; archivedPath: string } {
@@ -339,9 +364,9 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean, r
   // 1. state.db (via SqliteConnection, which triggers initSchema + migrateSchema)
   const stateDbPath = resolveStateDbPath(resolvedWorkspace);
   let archivedLegacy: { backupPath: string; archivedPath: string } | null = null;
-  if (confirm && rebuildPreserveData && isLegacy004WithoutModeDeclarations(stateDbPath)) {
+  if (confirm && rebuildPreserveData && shouldRebuildStateDb(resolvedWorkspace, stateDbPath)) {
     archivedLegacy = archiveLegacyStateDb(resolvedWorkspace, stateDbPath);
-    warnings.push(`state.db: archived schema-004 database without mode_declarations to ${archivedLegacy.archivedPath}`);
+    warnings.push(`state.db: archived incompatible schema-004 database to ${archivedLegacy.archivedPath}`);
   }
   if (!confirm) {
     // dry-run: report what would be initialized without touching disk

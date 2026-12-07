@@ -1,5 +1,17 @@
 # Changelog
 
+## 11.1.2
+
+### Patch Changes
+
+- f92d717: Clean-Slate Wave 2E: retire the graduated `principle_governance_projection_v2` and `governance_experience_v1` feature flags (removing their 403 gates on Console governance/owner-decision endpoints, removing them from `namingPolicy.frozenWireLiterals`, and deleting the legacy `!experienceMode` FocusPage queue UI while keeping `/api/governance/queue` for DebtPage).
+- c84698e: Clean-Slate Wave 2F: retire the graduated `principle_receipt_ledger` feature flag so receipt ledger and intervention evidence collection are always active without per-call flag gating.
+- 9c727c7: Clean-Slate Wave 2G: retire the graduated `evaluator_artificer_repair_loop` and `diagnostician_core_grounding` feature flags so evaluator repair loop wiring and diagnostician core axiom grounding run unconditionally.
+- d60bd6b: Clean-Slate Wave 2H: retire the graduated `failed_tasks_observability` and `failed_task_recovery_console` Console feature flags so failed-task inspection, pipeline health, and Owner task recovery are unconditionally available.
+- 181442e: PRI-1338 task 22: add the shared RulePolicy artifact envelope and P-8 rule-card contract, route evaluator/owner approval review for policy artifacts through deterministic generation evidence while preserving legacy implementationCode artifacts, rerun policy tests and the fixed case matrix during rule activation, and surface policy shadow-evidence shape mismatch explicitly instead of as zero observations.
+- 81a107d: Fix schema-004 data-preserving runtime rebuilds for same-version baseline drift. `pd runtime init --confirm --rebuild-preserve-data` now applies to any incompatible schema-004 `state.db` whose current baseline validation fails closed — including databases that already have `mode_declarations` but drifted on later objects such as `activation_decisions` — while healthy schema-004 databases are left untouched and non-004 databases still refuse rebuild. The core incompatibility error now carries a structured `state_schema_baseline_incompatible` reason code for the CLI repair path.
+- 463b762: SPEC-PD-ZERO-CONFIG-LEARNING-001: zero-configuration learning authorization. Installing and using PD in the Owner's own host is sufficient authorization for PD learning — the plugin now self-assembles the required internal pieces on first activation instead of silently running degraded. `host_identity_minimal_metadata` now defaults to enabled; the OpenClaw plugin grants conversation-ingestion consent on first activation when no record exists (never overwriting `revoked`/`pending`/`failed`), and the activation health check auto-repairs a missing `allowConversationAccess` host flag while never touching an explicit `false` opt-out. Disclosure copy is rewritten in user-facing language (no consent/evidence internals). Explicit opt-out and revocation remain fully honored and are re-read on every capture decision.
+
 ## 11.1.1
 
 ### Patch Changes

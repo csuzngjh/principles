@@ -1682,6 +1682,18 @@
       ],
       "whyNotInternal": "host-runtime owns host-specific exemption composition but must not redefine the built-in mode-declaration exemption; exporting the derived list keeps gate enforcement, session-write accounting, and declaration membership on one core-owned path contract.",
       "alternativeConsidered": "Keeping host-runtime's frozen literal was rejected because it is exactly the duplicate definition the review required converging; a type-only export cannot carry the runtime path value."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE",
+      "kind": "value",
+      "addedIn": "PRI-1339",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-init.ts"
+      ],
+      "whyNotInternal": "pd-cli runs in a separate package and must distinguish the exact fail-closed baseline-incompatibility error emitted by core before it is allowed to archive and rebuild a state.db; keeping the reason code private would force the CLI to duplicate a magic string or parse prose, both of which drift from the storage authority.",
+      "alternativeConsidered": "A narrow new subpath was rejected because it adds a new public entry point requiring owner approval for one stable error constant; duplicating the literal in pd-cli was rejected as a second source of truth."
     }
   ],
   "removals": [
