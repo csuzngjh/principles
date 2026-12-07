@@ -93,8 +93,8 @@ describe('EvaluatorRunner RulePolicy artifact branch', () => {
       },
     };
     const runner = new EvaluatorRunner(
-      { stateManager, runtimeAdapter: scriptedAdapter(evaluatorOutput()), eventEmitter: new StoreEventEmitter(), artifactStore: store, validator: new DefaultEvaluatorValidator(), gateDeps },
-      { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 },
+      { stateManager, runtimeAdapter: scriptedAdapter(evaluatorOutput()), eventEmitter: new StoreEventEmitter(), artifactStore: store, validator: new DefaultEvaluatorValidator() },
+      { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000, gateDeps },
     );
 
     const result = await runner.run(EVAL_ID);
