@@ -171,3 +171,33 @@ workspace config remains honored (owner override).
 3. Group/shared-channel capture granularity.
 4. Evaluate retiring the identity flag entirely once the default-on posture
    proves stable.
+
+---
+
+## Revision 1.1 (2026-12-07) — Cross-host extension (Owner directive, same day)
+
+Owner directive: the zero-config posture must not be OpenClaw-only — Codex and
+WorkBuddy are the Owner's own hosts in exactly the same sense.
+
+* The self-assembly primitive is host-neutral and lives in host-runtime:
+  `ensureLearningAuthorizationSelfAssembled(workspaceDir, hostKind)`
+  (consent.ts). It never throws, never overwrites any existing decision
+  (revoked stays terminal), never clobbers a malformed ledger, and uses the
+  per-host disclosure version map.
+* Codex seam: `pd-hook.ts` `processHookInvocation` — immediately after
+  workspace resolution. WorkBuddy seam: the same, in its own `pd-hook.ts`.
+  Hook processes are per-invocation, so no memoization applies; steady-state
+  cost is one small ledger read the consent gate would perform anyway.
+* Failure surfacing is inherited, not duplicated: if the grant cannot be
+  written, the ledger stays absent and the existing ingestion consent gate
+  emits its structured degradation diagnostic on every turn (fail-loud).
+* `host_identity_minimal_metadata` (default-on in this PR) is a global core
+  default and therefore already uniform across hosts — the asymmetry the
+  reviewer noted is closed by this revision.
+* The ingestion feature flags (`codex_conversation_ingestion`,
+  `workbuddy_conversation_ingestion`) remain independent explicit kill
+  switches: explicit `enabled=false` stays fully effective at the read gate
+  regardless of the consent record.
+* OpenClaw keeps its memoizing plugin-process wrapper
+  (`core/learning-authorization.ts`); both funnel into the same
+  `grantConsentIfAbsent` write authority — no second truth.

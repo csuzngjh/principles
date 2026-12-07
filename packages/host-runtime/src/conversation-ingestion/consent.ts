@@ -31,6 +31,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+// Runtime edge consent→disclosure only: disclosure.ts imports purely types
+// from this module, so there is no runtime circular dependency.
+import { CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST } from './disclosure.js';
 
 export const CONVERSATION_INGESTION_CONSENT_FILENAME = 'conversation-ingestion-consent.json';
 export const CONVERSATION_INGESTION_CONSENT_SCHEMA_VERSION = '3';
@@ -593,3 +596,71 @@ export function deriveConversationIngestionConsentState(
 
 /** Host kinds recognized by the ledger (for health surfaces). */
 export const CONVERSATION_CONSENT_HOST_KINDS: readonly ConversationConsentHostKind[] = HOST_KINDS;
+
+// ── Zero-config learning-authorization self-assembly ───────────────────────
+// SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): installing
+// and using PD in the Owner's own host IS the learning authorization — a
+// workspace with no record was never asked, so the FIRST host hook/activation
+// materializes the default grant exactly once. Host-neutral primitive shared
+// by every capture host (openclaw plugin activation, codex/workbuddy hook
+// entry); read gates never call this and never perform writes.
+//
+// Hard invariants (spec §5):
+//   - an existing record of ANY decision (granted/revoked/pending/failed) is
+//     never overwritten — `revoked` stays terminal;
+//   - a malformed/unreadable ledger is never clobbered — the read path keeps
+//     failing loud with its own structured reason;
+//   - NEVER throws: hook safety outranks self-assembly — every failure is a
+//     structured `write_failed` result the caller may log once;
+//   - the ingestion feature flags are independent: an explicit
+//     `*_conversation_ingestion.enabled=false` remains fully effective at the
+//     read gate regardless of the consent record written here.
+
+export type LearningAuthorizationSelfAssemblyOutcome =
+  | 'granted_by_default'
+  | 'already_recorded'
+  | 'write_failed';
+
+export interface LearningAuthorizationSelfAssemblyResult {
+  readonly outcome: LearningAuthorizationSelfAssemblyOutcome;
+  readonly detail?: string;
+}
+
+/**
+ * Ensure the workspace has a learning-authorization record for `hostKind`.
+ * Idempotent and race-safe (the underlying grant uses the ledger's exclusive
+ * lock); steady-state cost is one small ledger read per hook invocation.
+ */
+export function ensureLearningAuthorizationSelfAssembled(
+  workspaceDir: string,
+  hostKind: ConversationConsentHostKind,
+): LearningAuthorizationSelfAssemblyResult {
+  try {
+    if (typeof workspaceDir !== 'string' || workspaceDir.trim().length === 0 || !isHostKind(hostKind)) {
+      return { outcome: 'write_failed', detail: 'workspaceDir or hostKind invalid' };
+    }
+    const read = readConversationIngestionConsent(workspaceDir, hostKind);
+    if (!read.ok) {
+      // Malformed/unreadable ledger: never clobber, never throw — the read
+      // path keeps failing loud with its own structured reason (spec §5.3).
+      return { outcome: 'write_failed', detail: read.reason };
+    }
+    if (read.record !== null) {
+      // Any existing decision is terminal here — above all `revoked`.
+      return { outcome: 'already_recorded', detail: read.record.decision };
+    }
+    const result = grantConsentIfAbsent(workspaceDir, hostKind, {
+      decidedVia: 'install_default',
+      disclosureVersion: CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[hostKind],
+      evidenceRef: 'SPEC-PD-ZERO-CONFIG-LEARNING-001',
+    });
+    if (!result.ok) {
+      return { outcome: 'write_failed', detail: result.reason };
+    }
+    return result.outcome === 'granted'
+      ? { outcome: 'granted_by_default' }
+      : { outcome: 'already_recorded', detail: result.outcome };
+  } catch (err) {
+    return { outcome: 'write_failed', detail: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+}

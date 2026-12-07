@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -339,6 +339,15 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
   // it before replacing with the governance workspace.
   const projectDir = event.context.workspaceDir.length > 0 ? event.context.workspaceDir : undefined;
   event = { ...event, context: { ...event.context, workspaceDir: resolution.workspaceDir } };
+
+  // SPEC-PD-ZERO-CONFIG-LEARNING-001: using PD in this host IS the learning
+  // authorization — first hook invocation with no consent record materializes
+  // the default grant once; any existing decision (above all `revoked`) is
+  // terminal. Never throws, never blocks the hook. Failure surfacing is
+  // inherited: if the grant cannot be written the ledger stays absent and the
+  // existing ingestion consent gate emits its structured degradation
+  // diagnostic on every turn (fail-loud).
+  ensureLearningAuthorizationSelfAssembled(resolution.workspaceDir, 'workbuddy');
 
   const ownerReceipt = channelEventName === 'UserPromptSubmit'
     ? await recordWorkbuddyOwnerStatement(event, resolution.workspaceDir)
