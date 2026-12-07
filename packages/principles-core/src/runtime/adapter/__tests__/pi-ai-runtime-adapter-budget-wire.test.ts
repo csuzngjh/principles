@@ -113,7 +113,7 @@ function makeAdapter(overrides: Record<string, unknown> = {}): StartedAdapter {
   emitter.onTelemetry((event) => events.push(event));
   const adapter = new PiAiRuntimeAdapter({
     provider: 'sensenova',
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-v4.1-flash',
     baseUrl: 'https://token.sensenova.cn/v1',
     apiKeyEnv: API_KEY_ENV,
     maxRetries: 0,
@@ -167,7 +167,7 @@ describe('per-request output budget reaches the serialized HTTP wire (PRI-966 G2
     expect(wire.requests).toHaveLength(1);
     const { url, body } = wireRequestAt(0, 'requests.length === 1 asserted');
     expect(url.endsWith('/chat/completions')).toBe(true);
-    expect(body.model).toBe('deepseek-v4-flash');
+    expect(body.model).toBe('deepseek-v4.1-flash');
     expect(body.max_tokens).toBe(512); // ← the wire value, not just the options bag
     expect(body.tool_choice).toBe('required'); // proof this is the tool-call path
     const tools = body.tools as { function?: { name?: string } }[];
@@ -231,7 +231,7 @@ describe('per-request output budget reaches the serialized HTTP wire (PRI-966 G2
   });
 
   it('backward compat: absent per-request budget keeps legacy behavior — native ceiling 384000 on the borrowed catalog model', async () => {
-    // deepseek-v4-flash via a custom baseUrl borrows the opencode-go catalog
+    // deepseek-v4.1-flash via a custom baseUrl borrows the opencode-go catalog
     // entry (maxTokens 384000) — pi-ai native defaulting sends model.maxTokens.
     // This is exactly the AC-6 cost-guard finding, now pinned as a test.
     wire.handler = () => sseTextResponse('{"policyText":"legacy"}');

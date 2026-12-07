@@ -19,7 +19,7 @@ describe('pi-ai catalog exact-key normalization (PRI-1066)', () => {
   });
 
   it('keeps name-only lookups case-insensitive and unanimous', () => {
-    const matches = catalog.byModelId('GLM-5.3-Flash');
+    const matches = catalog.byModelId('DeepSeek-V4.1-Flash');
     expect(matches.length).toBeGreaterThan(0);
     expect(new Set(matches.map((entry) => entry.contextWindowTokens)).size).toBe(1);
   });

@@ -67,15 +67,15 @@ describe('Codex decoder carries model identity for the model-aware budget', () =
       modelIdentity: { modelId: event.context.modelContext?.modelId },
       catalog: getPromptModelCatalog(),
     });
-    // glm-4.7 exists only under provider zai (contextWindow 204800). The Codex
+    // glm-4.7 exists only under provider zai (contextWindow 202752). The Codex
     // hook contract carries NO provider identity, so this is the weaker
     // `pi_catalog_model_id` tier: the catalog has exactly one answer, the
     // source label records the weaker basis, and the Owner's tier-0
     // declaration remains the override for a custom endpoint.
     expect(resolution.capacitySource).toBe('pi_catalog_model_id');
     expect(resolution.capacityStatus).toBe('confirmed');
-    expect(resolution.contextWindowTokens).toBe(204800);
-    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(204800));
+    expect(resolution.contextWindowTokens).toBe(202752);
+    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(202752));
     expect(resolution.fallbackReason).toBeUndefined();
   });
 });

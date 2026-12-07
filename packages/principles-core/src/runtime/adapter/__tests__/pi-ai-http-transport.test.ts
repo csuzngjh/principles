@@ -247,7 +247,7 @@ describe('PRI-683: pi-ai HTTP transport inner timeout cap', () => {
     const ctx: Context = {
       messages: [{ role: 'user', content: 'Reply with {"ok":true} only.', timestamp: Date.now() }],
     };
-    for (const [provider, modelId] of [['google', 'gemini-2.5-flash'], ['google-vertex', 'gemini-2.5-flash']] as const) {
+    for (const [provider, modelId] of [['google', 'gemini-3.5-flash'], ['google-vertex', 'gemini-3.5-flash']] as const) {
       const model = getBuiltinModel(provider, modelId);
       const response = await completeSimple(model, ctx, {
         apiKey: throwawayKey,

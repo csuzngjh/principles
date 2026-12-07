@@ -110,7 +110,7 @@ describe('Empty string validation in pi-ai profiles', () => {
     raw.runtimeProfiles['pd.max-tokens-ok'] = {
       type: 'pi-ai',
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-v4.1-flash',
       apiKeyEnv: 'DEEPSEEK_API_KEY',
       maxTokens: 16000,
     };
@@ -123,7 +123,7 @@ describe('Empty string validation in pi-ai profiles', () => {
     raw.runtimeProfiles['pd.max-tokens-string'] = {
       type: 'pi-ai',
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-v4.1-flash',
       apiKeyEnv: 'DEEPSEEK_API_KEY',
       maxTokens: '16000',
     } as unknown as typeof raw.runtimeProfiles[string];
@@ -141,7 +141,7 @@ describe('Empty string validation in pi-ai profiles', () => {
     raw.runtimeProfiles['pd.max-tokens-zero'] = {
       type: 'pi-ai',
       provider: 'deepseek',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-v4.1-flash',
       apiKeyEnv: 'DEEPSEEK_API_KEY',
       maxTokens: 0,
     };

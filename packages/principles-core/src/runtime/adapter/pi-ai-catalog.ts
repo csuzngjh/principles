@@ -113,7 +113,7 @@ export const pdProviderCatalog = {
 
 /**
  * SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: the production PromptModelCatalog
- * binding over the installed pi-ai 1.2.0 static catalog (verified in-repo:
+ * binding over the installed pi-ai static catalog (verified in-repo:
  * pure synchronous generated-JSON reads — no network, no refresh).
  *
  * The by-modelId index is built once and memoized: the generated catalog is

@@ -529,7 +529,7 @@ describe('checkAgentRuntimeReadiness', () => {
       {
         type: 'pi-ai',
         provider: 'deepseek',
-        model: 'deepseek-v4-flash',
+        model: 'deepseek-v4.1-flash',
         apiKeyEnv: 'DEEPSEEK_API_KEY',
       },
       (name) => name === 'DEEPSEEK_API_KEY' ? 'sk-ds-test-key' : undefined,
@@ -545,7 +545,7 @@ describe('checkAgentRuntimeReadiness', () => {
       {
         type: 'pi-ai',
         provider: 'deepseek',
-        model: 'deepseek-v4-flash',
+        model: 'deepseek-v4.1-flash',
         apiKeyEnv: 'DEEPSEEK_API_KEY',
         maxTokens: 16000,
       },
