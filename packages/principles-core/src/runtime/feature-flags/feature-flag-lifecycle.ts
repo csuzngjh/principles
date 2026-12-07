@@ -147,14 +147,8 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Executed: graduated to default-on 2026-09-13 (PRI-780). Every phase the original PRI-479 ADR anticipated had landed (schema+validators, trajectory assembler, both-route injection, activation/evaluation gating) and PRI-758 proved action-only rules cannot express complex principles',
     retirementCriteria: 'Context assembly becomes an unconditional part of the RuleHost contract (quiet flag entry removed) once the migration window closes and no workspace needs the config kill switch',
   },
-  failed_tasks_observability: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-console/src/server/routes/failed-task*', 'pd-console Failed Tasks page'],
-    evidence: 'Task 7 failed-task list/view (since 2026-07-04); default-on for out-of-box operator value',
-    decided: '2026-08-27',
-    graduationCriteria: 'Already the default experience; promotion to core optional',
-    retirementCriteria: 'Failed-task surface redesigned (flag collapses into new surface)',
-  },
+  // failed_tasks_observability: RETIRED in Clean-Slate Wave 2H (default-on
+  // since 2026-07-04; Failed Tasks page and routes are now unconditional).
   // evaluator_artificer_repair_loop: RETIRED in Clean-Slate Wave 2G (default-on
   // INV-02 core-loop liveness; repair loop deps enabled unconditionally).
   // artificer_output_retry: RETIRED in Clean-Slate Wave 2C (graduated default-on
@@ -191,14 +185,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // principle_governance_projection_v2: RETIRED in Clean-Slate Wave 2E (graduated
   // default-on since PRI-571 / 2026-08-24; per-principle governance and owner
   // decision Console read endpoints are now unconditional).
-  failed_task_recovery_console: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-console/src/server/routes/failed-task* recover endpoint', 'pd-console Failed Tasks recovery button'],
-    evidence: 'Governance Recovery Actions v1; owner decision default-on (2026-08-24); flag-off = read-only console',
-    decided: '2026-08-24',
-    graduationCriteria: 'Recovery actions validated without misuse on live workspace',
-    retirementCriteria: 'Recovery becomes core console capability (flag collapses)',
-  },
+  // failed_task_recovery_console: RETIRED in Clean-Slate Wave 2H (default-on
+  // since 2026-08-24; POST /api/failed-tasks/:id/recover and AlertDialog
+  // recovery button are now unconditional).
   pain_diagnosis_persistence: {
     decision: 'KEEP_QUIET',
     consumers: ['principles-core diagnostician stage-A prompt', 'PainSignalBridge persistence'],

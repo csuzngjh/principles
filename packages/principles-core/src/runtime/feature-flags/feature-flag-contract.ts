@@ -285,11 +285,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // quiet so an explicit `enabled: false` in .pd/config.yaml remains the
   // migration-period kill switch (context absent; v2 generation refused).
   { id: 'rulecode_context_v2', category: 'quiet', enabled: true, since: '2026-06-27', description: 'RuleContext v2 — runtime governance context. Default ON since 2026-09-13 (PRI-479 foundation, PRI-780 convergence); explicit config disable = migration kill switch. See ADR 2026-06-28 amendment and docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md' },
-  // Task 7: Failed tasks observability — list/view failed pipeline tasks.
-  // Unsolicited new code defaults to MVP-Quiet (ADR-0014 §2.5). Default-on so
-  // operators can list failed tasks out of the box; disable via .pd/config.yaml:
-  // failed_tasks_observability: { enabled: false }.
-  { id: 'failed_tasks_observability', category: 'quiet', enabled: true, since: '2026-07-04', description: 'Failed tasks observability — list/view failed pipeline tasks' },
+  // Task 7: Failed tasks observability retired in Wave 2H.
   // PRI-819 R-06 (Owner decision 2026-09-18): the three dormant
   // progressive-disclosure flags are retired — their runtime readers and the
   // gated Layer 0/1/2 branches were deleted in the same change. Kept as gone
@@ -330,14 +326,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // principle×session). Governs P1-a's own ledger writes. Default off;
   // flag-off = byte-identical template.
   { id: 'principle_receipt_self_report', category: 'quiet', enabled: false, since: '2026-08-16', description: 'Principle Receipt P1-a — agent self-report 📌 line (injection instruction + capture, PRI-532). Default off; flag-off = directive template unchanged, no capture.' },
-  // Governance Recovery Actions v1 — Console-side recovery for failed /
-  // needs_human_review internalization tasks (POST /api/v1/failed-tasks/:id/recover
-  // + Recovery button on the Failed Tasks page). Reuses RecoverySweepService and
-  // the extracted owner-retry sequence; CLI behavior unchanged. Default on
-  // (owner decision 2026-08-24); flag-off = Console stays read-only
-  // (endpoint 403 + button hidden). Roll back = set enabled: false in
-  // .pd/config.yaml.
-  { id: 'failed_task_recovery_console', category: 'quiet', enabled: true, since: '2026-08-23', description: 'Governance Recovery Actions v1 — Owner-triggered recovery of failed / needs_human_review tasks from Console (failed→pending via RecoverySweepService; needs_human_review→pending via owner authority reset). Default on (2026-08-24 owner decision); flag-off = Console read-only.' },
   // Pain diagnosis persistence (SPEC: PD Pain Diagnosis Persistence Enhancement).
   // Gates BOTH halves of one feature so the disable path is a single flag:
   //   1. Stage A prompt gains the Evidence First Attribution block

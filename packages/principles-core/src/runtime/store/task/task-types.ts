@@ -1,7 +1,7 @@
 /**
  * Task-related types for failed-task observability (Task 8).
  *
- * These types support the failed_tasks_observability feature flag and the
+ * These types support failed-task observability and the
  * /api/v1/failed-tasks route. They summarize task rows whose status is
  * 'failed' or 'needs_human_review' for operator inspection.
  */

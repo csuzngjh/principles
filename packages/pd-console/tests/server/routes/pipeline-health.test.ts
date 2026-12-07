@@ -74,15 +74,6 @@ describe('handlePipelineHealthRoute', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('refuses to read when failed_tasks_observability is disabled', async () => {
-    const res = createMockResponse();
-    await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health'), res, {
-      workspaceDir,
-      featureFlags: { failed_tasks_observability: { enabled: false } },
-    });
-    expect(res.statusCode).toBe(403);
-    expect(rawBody<{ error: string }>(res).error).toBe('failed_tasks_observability_disabled');  });
-
   it('reports UNKNOWN (available:false, never 0) when state.db does not exist yet', async () => {
     const res = createMockResponse();
     await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health'), res, { workspaceDir });

@@ -3274,7 +3274,6 @@
         "loadFailed": "管道指标加载失败"
       },
       "error": "加载失败任务失败",
-      "disabled": "失败任务可观测性已禁用。请在 .pd/config.yaml 中启用 'failed_tasks_observability' 以查看。",
       "createDraft": "创建反馈草稿",
       "recover": "继续演化",
       "recoverConfirmTitle": "恢复此演化任务？",

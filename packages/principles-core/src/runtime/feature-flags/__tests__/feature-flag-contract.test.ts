@@ -225,10 +225,6 @@ describe('computeEffectiveFlags', () => {
       if (flag.id === 'correction_observer') continue;
       if (flag.id === 'diagnostician_async_cli') continue;
       if (flag.id === 'internalization_auto_consumer') continue;
-      // Task 7: failed_tasks_observability defaults on (quiet flag, default-on)
-      if (flag.id === 'failed_tasks_observability') continue;
-      // Governance Recovery v1 (2026-08-24 owner decision): default-on
-      if (flag.id === 'failed_task_recovery_console') continue;
       // SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4 / v0.5 changelog: L3
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
@@ -466,65 +462,6 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
       expect(l2Flag.enabled).toBe(true);
     }
     expect(result.warnings.some(w => w.includes('l2_dreamer') && w.includes('unknown'))).toBe(false);
-  });
-
-  it('Task 7: failed_tasks_observability is registered as quiet, default-on', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'failed_tasks_observability');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('failed_tasks_observability flag not found');
-    expect(flag.category).toBe('quiet');
-    expect(flag.enabled).toBe(true);
-    expect(flag.since).toBe('2026-07-04');
-    expect(flag.description).toContain('Failed tasks observability');
-  });
-
-  it('Governance Recovery v1: failed_task_recovery_console is registered as quiet, default-on (owner decision 2026-08-24)', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'failed_task_recovery_console');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('failed_task_recovery_console flag not found');
-    expect(flag.category).toBe('quiet');
-    // Default on per owner decision (2026-08-24); disable via
-    // .pd/config.yaml features.failed_task_recovery_console.enabled: false.
-    expect(flag.enabled).toBe(true);
-    expect(flag.since).toBe('2026-08-23');
-    expect(flag.description).toContain('recovery');
-  });
-
-  it('Governance Recovery v1: failed_task_recovery_console can be disabled via config', () => {
-    const userFlags = {
-      failed_task_recovery_console: { enabled: false },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    const flag = result.flags.failed_task_recovery_console;
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.enabled).toBe(false);
-    }
-    // unknown-flag warning must not fire for a registered flag
-    expect(result.warnings.some(w => w.includes('failed_task_recovery_console') && w.includes('unknown'))).toBe(false);
-  });
-
-  it('Task 7: failed_tasks_observability can be explicitly disabled via config', () => {
-    const userFlags = {
-      failed_tasks_observability: { enabled: false },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    const flag = result.flags.failed_tasks_observability;
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.enabled).toBe(false);
-    }
-    // quiet flag disable must not emit a core-flag emergency-disable warning
-    expect(result.warnings.some(w => w.includes('failed_tasks_observability') && w.includes('core'))).toBe(false);
-  });
-
-  it('Task 7: failed_tasks_observability is recognized by computeEffectiveFlags (no unknown warning)', () => {
-    const userFlags = {
-      failed_tasks_observability: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    expect(result.flags.failed_tasks_observability).toBeDefined();
-    expect(result.warnings.some(w => w.includes('failed_tasks_observability') && w.includes('unknown'))).toBe(false);
   });
 });
 
