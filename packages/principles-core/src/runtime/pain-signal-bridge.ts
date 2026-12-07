@@ -1628,6 +1628,45 @@ export class PainSignalBridge {
     // contradiction is rejected instead of silently resolved.
     const reentry = validatePersistedIngressFacts(task.diagnosticJson);
     if (reentry.errorCode !== null) {
+      // Deterministic-invalid persisted facts can NEVER succeed on retry —
+      // the payload does not change between cycles. Leaving the task pending
+      // makes every worker cycle fail invisibly forever (incident 2026-12-07:
+      // ingress_payload_mismatch spun 50+ cycles with empty last_error, zero
+      // attempt increments, zero observability). The honest state is the
+      // terminal, scannable, recoverable one: needs_human_review with the
+      // failure recorded durably. A CAS failure (concurrent state change)
+      // must never throw out of the execution path — the skip/failed result
+      // is unchanged either way.
+      try {
+        let detailJson = task.diagnosticJson;
+        if (typeof task.diagnosticJson === 'string' && task.diagnosticJson.length > 0) {
+          const parsed: unknown = JSON.parse(task.diagnosticJson);
+          if (isRecord(parsed)) {
+            detailJson = JSON.stringify({
+              ...parsed,
+              validationFailure: {
+                code: reentry.errorCode,
+                recordedAt: new Date().toISOString(),
+                nextAction: 'Repair the persisted payload facts (or re-run evidence recovery); an explicit recovery authority reopens the family.',
+              },
+            });
+          }
+        }
+        await this.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
+          status: 'needs_human_review',
+          lastError: 'input_invalid',
+          diagnosticJson: detailJson ?? null,
+        }, {
+          expectedStatus: task.status,
+          expectedAttemptCount: task.attemptCount,
+          expectedLeaseOwner: null,
+          expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+          expectedLeaseGeneration: task.leaseGeneration ?? 0,
+        });
+      } catch {
+        // The visibility write is best-effort; the deterministic refusal below
+        // is unchanged either way and the next cycle can retry the transition.
+      }
       return {
         status: 'failed',
         painId,
@@ -1636,6 +1675,7 @@ export class PainSignalBridge {
         ledgerEntryIds: [],
         errorCategory: 'input_invalid',
         message: reentry.errorCode,
+        nextAction: 'Persisted ingress facts are deterministic-invalid; the task was moved to needs_human_review. Repair the payload (or re-run evidence recovery) and reopen the family.',
       };
     }
 

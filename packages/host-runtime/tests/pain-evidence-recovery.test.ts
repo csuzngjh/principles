@@ -9,11 +9,13 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { zstdCompressSync } from 'node:zlib';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readOpenclawTranscriptTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { correlatePainSubmission, backfillSessionTurns } from '../src/conversation-ingestion/pain-evidence-backfill.js';
+import { runPainEvidenceRecovery } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import { createRuntimeStateHandle, parsePainIngressV1Payload, checkIngressTopLevelConsistency } from '@principles/core/runtime';
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), 'pd-recovery-test-'));
@@ -189,6 +191,120 @@ describe('backfillSessionTurns', () => {
       expect(second.userTurnsFilled).toBe(0);
       expect(second.assistantTurnsInserted).toBe(0);
       expect(second.assistantTurnsAlreadyPresent).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe('runPainEvidenceRecovery — payload consistency + reopen discipline (incident 2026-12-07 regressions)', () => {
+  function makeWorkspace(): string {
+    const root = mkdtempSync(join(tmpdir(), 'pd-recovery-runner-'));
+    mkdirSync(join(root, '.pd'), { recursive: true });
+    mkdirSync(join(root, '.state'), { recursive: true });
+    writeFileSync(join(root, '.state', 'conversation-ingestion-consent.json'), JSON.stringify({
+      schemaVersion: '3',
+      hosts: { openclaw: { decision: 'granted', disclosureVersion: 'v1', decidedAt: '2026-12-06T00:00:00Z', decidedVia: 'install_default', schemaVersion: '3' } },
+    }));
+    return root;
+  }
+
+  function seedTrajectory(workspaceDir: string): void {
+    const dbPath = join(workspaceDir, '.state', 'trajectory.db');
+    createTrajectoryDb(dbPath);
+    const db = new Database(dbPath);
+    db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, result_preview, created_at, tool_use_id, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('sess-1', 'pd-recall__pd_submit_pain', 'success', '{}', 'pain-x receipt', '2026-12-06T11:01:00Z', 'tu-2', 'turn-2');
+    // one empty skeleton user row — the censored-capture artifact
+    db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, null, '2026-12-06T10:00:00Z');
+    db.close();
+  }
+
+  const PAIN_INGRESS_UNBOUND = {
+    version: 'v1',
+    origin: { kind: 'owner_manual', channel: 'external_cli_unbound' },
+    correlation: { status: 'unbound', reason: 'missing_host_session' },
+    evidenceClass: { status: 'unavailable', reason: 'not_applicable_unbound' },
+  };
+
+  async function seedTask(workspaceDir: string, status: string): Promise<void> {
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    try {
+      await handle.stateManager.createTask({
+        taskId: 'diagnosis_pain-x', taskKind: 'diagnostician', inputRef: 'pain-x',
+        status, attemptCount: 0, maxAttempts: 3,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: 'pain-x', provenance: 'owner_reported_no_host_trace', evidence: [],
+          painIngress: PAIN_INGRESS_UNBOUND,
+        }),
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  function makeTranscriptStore(dir: string): string {
+    const dbPath = join(dir, 'transcript.db');
+    createTranscriptDb(dbPath);
+    return dbPath;
+  }
+
+  it('writes verifiedHostSession so the payload passes the consistency gate, and a zero-change rerun never reopens the family', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      seedTrajectory(workspaceDir);
+      await seedTask(workspaceDir, 'succeeded');
+      const transcriptDb = makeTranscriptStore(dir);
+
+      const first = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T00:00:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(first.status).toBe('recovered');
+      if (first.status !== 'recovered') return;
+      expect(first.reopened).toBe(true);
+
+      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      try {
+        const task = await handle.stateManager.getTask('diagnosis_pain-x');
+        const payload = JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, unknown>;
+        expect(payload.sessionIdHint).toBe('sess-1');
+        // THE consistency regression assertion: the recovered binding rides the
+        // schema's verified channel, so unbound+hint is no longer a contradiction.
+        const ingress = parsePainIngressV1Payload(payload.painIngress);
+        expect(ingress.ok).toBe(true);
+        if (ingress.ok) {
+          const mismatch = checkIngressTopLevelConsistency({
+            payload: ingress.payload,
+            topLevelProvenance: payload.provenance,
+            topLevelSessionIdHint: payload.sessionIdHint,
+            topLevelEvidenceCount: 0,
+          });
+          expect(mismatch).toBeNull();
+        }
+        // family reopened by the first run: parent is pending again
+        expect(task?.status).toBe('pending');
+        // simulate the re-diagnosis completing
+        await handle.stateManager.updateTask('diagnosis_pain-x', { status: 'succeeded' });
+      } finally {
+        await handle.close();
+      }
+
+      // second run: evidence already recovered, binding already consistent —
+      // nothing changed, so reopening would be pure destruction (the incident).
+      const second = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T01:00:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(second.status).toBe('recovered');
+      if (second.status !== 'recovered') return;
+      expect(second.alreadyRecovered).toBe(true);
+      expect(second.reopened).toBe(false);
+
+      const verify = await createRuntimeStateHandle({ workspaceDir, readonly: true });
+      try {
+        const task = await verify.stateManager.getTask('diagnosis_pain-x');
+        expect(task?.status).toBe('succeeded');
+      } finally {
+        await verify.close();
+      }
+      rmSync(workspaceDir, { recursive: true, force: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

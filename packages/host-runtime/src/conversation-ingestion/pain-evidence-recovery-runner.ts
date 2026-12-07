@@ -169,6 +169,10 @@ export async function runPainEvidenceRecovery(input: {
   readonly painId: string;
   readonly mode: 'preview' | 'execute';
   readonly nowIso?: string;
+  /** Test seam: override transcript-store discovery (production uses
+   *  discoverOpenclawAgentDbs). Real variation axis — the store locations are
+   *  machine-local state no test may depend on. */
+  readonly openclawAgentDbs?: readonly string[];
 }): Promise<PainRecoveryOutcome> {
   const {workspaceDir} = input;
   const taskId = `diagnosis_${input.painId}`;
@@ -196,7 +200,7 @@ export async function runPainEvidenceRecovery(input: {
       return { status: 'refused', reason: 'submission_row_not_found', message: 'No submit_pain tool_call row carries this pain id — binding cannot be recovered first-party.', nextAction: 'A pre-capture-era pain without a submit row is evidence-unrecoverable without falsifying provenance.' };
     }
 
-    const agentDbs = discoverOpenclawAgentDbs();
+    const agentDbs = input.openclawAgentDbs ?? discoverOpenclawAgentDbs();
     if (agentDbs.length === 0) {
       return { status: 'refused', reason: 'host_transcript_missing', message: 'No OpenClaw agent transcript stores found.', nextAction: 'This recovery currently supports OpenClaw only.' };
     }
@@ -268,9 +272,42 @@ export async function runPainEvidenceRecovery(input: {
     } catch {
       payloadParsed = {};
     }
+    // A reopen exists so diagnosis re-runs over NEW material. When neither the
+    // evidence rows nor the binding facts change, reopening is pure destruction
+    // of a healthy family state (incident 2026-12-07: a validation rerun reset
+    // a completed family, and the worker stall hid it for hours).
+    const priorIngress = isPlainRecord(payloadParsed.painIngress) ? payloadParsed.painIngress : undefined;
+    const priorVerified = isPlainRecord(priorIngress?.verifiedHostSession) ? priorIngress.verifiedHostSession : undefined;
+    const nothingChanged = alreadyRecovered
+      && payloadParsed.sessionIdHint === correlation.sessionId
+      && priorVerified?.sessionId === correlation.sessionId;
+    if (nothingChanged) {
+      return {
+        status: 'recovered',
+        sessionId: correlation.sessionId,
+        userTurnsFilled: backfill.userTurnsFilled,
+        assistantTurnsInserted: backfill.assistantTurnsInserted,
+        auditEntries,
+        reopened: false,
+        alreadyRecovered: true,
+      };
+    }
     payloadParsed.sessionIdHint = correlation.sessionId;
     payloadParsed.hostKind = 'openclaw';
     if (correlation.turnId !== null) payloadParsed.targetTurnId = correlation.turnId;
+    // Ingress consistency invariant: an unbound v1 block must not coexist with
+    // a top-level session hint — the persisted-facts validator hard-rejects that
+    // combination (ingress_payload_mismatch:unbound_session_hint) on every
+    // re-entry, which silently stalls the pain forever. The receipt correlation
+    // IS first-party verified evidence of the host-session association, so the
+    // schema's verifiedHostSession channel is the honest carrier — writing it
+    // also HEALS payloads already in the contradictory state.
+    if (isPlainRecord(payloadParsed.painIngress)) {
+      payloadParsed.painIngress = {
+        ...payloadParsed.painIngress,
+        verifiedHostSession: { status: 'verified', sessionId: correlation.sessionId },
+      };
+    }
     payloadParsed.evidenceRecovery = {
       recoveredAt: nowIso,
       source: 'openclaw_transcript',
@@ -280,7 +317,10 @@ export async function runPainEvidenceRecovery(input: {
     };
     const patchedJson = JSON.stringify(payloadParsed);
 
-    const terminal = task.status === 'succeeded' || task.status === 'failed';
+    // needs_human_review is terminal-until-recovered by design (the wake scan
+    // never picks it); recovery is exactly the explicit authority that may
+    // reopen it — otherwise deterministic-invalid payloads would be a dead end.
+    const terminal = task.status === 'succeeded' || task.status === 'failed' || task.status === 'needs_human_review';
     let reopened = false;
     if (terminal) {
       const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
