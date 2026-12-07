@@ -72,10 +72,13 @@ function validateGenerationReport(value: Record<string, unknown>, errors: string
   if (!rec(value.final)) { errors.push('generationReport.final must be an object'); return; }
   const { test } = value.final;
   if (!rec(test) || !nonNegativeInt(test.total) || !nonNegativeInt(test.passed) || !nonNegativeInt(test.failed) || !validTestResults(test.results, test.total) || test.passed + test.failed !== test.total) errors.push('generationReport.final.test must have consistent total/passed/failed/results');
+  if (rec(test) && nonNegativeInt(test.failed) && test.failed !== 0) errors.push('generationReport.final.test.failed must be 0 for a durable approved policy artifact');
   if (!stringArray(value.final.matrixFailures)) errors.push('generationReport.final.matrixFailures must be strings');
+  if (stringArray(value.final.matrixFailures) && value.final.matrixFailures.length > 0) errors.push('generationReport.final.matrixFailures must be empty for a durable approved policy artifact');
   const { replay } = value.final;
   if (!rec(replay)) { errors.push('generationReport.final.replay must be an object'); return; }
   if (typeof replay.sourceCaseTriggered !== 'boolean' || !stringArray(replay.sourceCaseMissingFactIds)) errors.push('generationReport.final.replay source case fields are invalid');
+  if (replay.sourceCaseTriggered === false) errors.push('generationReport.final.replay.sourceCaseTriggered must be true for a durable approved policy artifact');
   for (const key of ['sessionsWithApplicableActions', 'sessionsFirstTriggered', 'applicableJudgements', 'unknownJudgements', 'targetUnprovenJudgements']) {
     if (!nonNegativeInt(replay[key])) errors.push(`generationReport.final.replay.${key} must be a non-negative integer`);
   }

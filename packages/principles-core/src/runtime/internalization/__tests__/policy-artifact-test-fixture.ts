@@ -1,3 +1,4 @@
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../rule-policy/mode-declaration.js';
 /** Shared valid RulePolicy artifact fixture for consumer-boundary tests. */
 export function validPolicyArtifact(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const testCase = (input: { id: string; origin: 'source' | 'positive' | 'negative'; count: number; expectation: 'trigger' | 'no_trigger' }) => ({
@@ -37,7 +38,7 @@ export function validPolicyArtifact(overrides: Record<string, unknown> = {}): Re
     factCatalogVersion: 1,
     actRegistryVersion: 1,
     meta: { ruleId: 'rule-policy-eval', versionSequence: 1, ruleLineageId: 'lineage-policy-eval' },
-    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] } },
+    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: [...MODE_DECLARATION_EXEMPT_PREFIXES] } },
     generationReport: {
       rounds: 1,
       strictness: 'medium',

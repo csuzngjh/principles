@@ -10,6 +10,7 @@
 import type { ModeStateFact } from '../rule-context-v2.js';
 import type { RuleHostInput } from '../rule-host-contracts.js';
 import { evaluatePolicy, type PolicyEnv } from './policy-evaluator.js';
+import { MODE_DECLARATION_EXEMPT_PREFIX } from './mode-declaration.js';
 import { evaluateExpression, type ExprFacts, type ExprResult } from './rule-expression.js';
 import {
   foldPolicyPrefixes,
@@ -97,7 +98,7 @@ export interface MatrixCaseResult {
 }
 
 const BASE_TARGET = 'src/matrix-target.ts';
-const MODE_FILE = '.principles/modes/matrix.json';
+const MODE_FILE = `${MODE_DECLARATION_EXEMPT_PREFIX}matrix.json`;
 const NOW = '2026-01-02T00:00:00.000Z';
 const BEFORE = '2026-01-01T00:00:00.000Z';
 

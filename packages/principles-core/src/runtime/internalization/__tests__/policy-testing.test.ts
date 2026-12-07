@@ -5,6 +5,7 @@ import {
   runPolicyCaseMatrix,
   runPolicyTests,
 } from '../rule-policy/policy-testing.js';
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../rule-policy/mode-declaration.js';
 import type { Expr } from '../rule-policy/rule-expression.js';
 import type { PolicyTestCase, RulePolicyV2 } from '../rule-policy/rule-policy.js';
 
@@ -68,7 +69,7 @@ describe('runPolicyTests', () => {
 describe('buildPolicyCaseMatrix', () => {
   it('covers every fixed evaluator behavior and all generated cases pass', () => {
     const subject = policy({ const: true }, [withOrigin(testCase('source-triggers', 'trigger', {}), 'source')]);
-    const cases = buildPolicyCaseMatrix(subject, { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: ['.principles/modes/'] });
+    const cases = buildPolicyCaseMatrix(subject, { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES });
     expect(cases.map((entry) => entry.id)).toEqual([
       'recovery-control',
       'mode-file-exempt',

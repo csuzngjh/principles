@@ -2759,8 +2759,10 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 8,
+      "count": 10,
       "symbols": [
+        "MODE_DECLARATION_DIR_KEY",
+        "MODE_DECLARATION_EXEMPT_PREFIXES",
         "MODE_DECLARATION_MAX_BYTES",
         "ModeDeclarationStoreError",
         "SqliteDecisionLedgerStore",

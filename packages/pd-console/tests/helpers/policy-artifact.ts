@@ -1,3 +1,5 @@
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '@principles/core/runtime/internalization/rule-policy-modes';
+
 /** Valid RulePolicy artifact fixture shared by Console consumer tests. */
 export function validPolicyArtifact(): Record<string, unknown> {
   return {
@@ -30,7 +32,7 @@ export function validPolicyArtifact(): Record<string, unknown> {
     factCatalogVersion: 1,
     actRegistryVersion: 1,
     meta: { ruleId: 'rule-policy-console', versionSequence: 1, ruleLineageId: 'lineage-policy-console' },
-    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] } },
+    inputContract: { hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: [...MODE_DECLARATION_EXEMPT_PREFIXES] } },
     generationReport: {
       rounds: 1,
       strictness: 'medium',

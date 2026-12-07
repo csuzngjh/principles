@@ -23,6 +23,24 @@ describe('RulePolicy artifact envelope and P-8 card', () => {
     if (!result.ok) expect(result.errors.join('\n')).toContain('generationReport.strictness');
   });
 
+  it('rejects generation evidence that is structurally valid but not approval-clean', () => {
+    const mutate = (edit: (report: { final: { test: { failed: number }; matrixFailures: string[]; replay: { sourceCaseTriggered: boolean } } }) => void) => {
+      const artifact = JSON.parse(JSON.stringify(validPolicyArtifact())) as { generationReport: { final: { test: { failed: number }; matrixFailures: string[]; replay: { sourceCaseTriggered: boolean } } } };
+      edit(artifact.generationReport);
+      return artifact;
+    };
+    const cases = [
+      { artifact: mutate((report) => { report.final.test.failed = 1; }), message: 'final.test.failed must be 0' },
+      { artifact: mutate((report) => { report.final.matrixFailures = ['matrix-case']; }), message: 'matrixFailures must be empty' },
+      { artifact: mutate((report) => { report.final.replay.sourceCaseTriggered = false; }), message: 'sourceCaseTriggered must be true' },
+    ];
+    for (const item of cases) {
+      const result = validateRulePolicyArtifactContent(item.artifact);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.errors.join('\n')).toContain(item.message);
+    }
+  });
+
   it('renders the formal Chinese and English card with host limitations from the artifact contract', () => {
     const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
     expect(validated.ok).toBe(true);

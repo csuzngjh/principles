@@ -10,6 +10,7 @@ import type { GoldenTrace } from '../../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace } from '../../golden-trace.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from '../../internalization/rule-policy/policy-testing.js';
 import { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from '../../internalization/rule-policy/policy-artifact.js';
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../internalization/rule-policy/mode-declaration.js';
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
@@ -63,7 +64,7 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
     locale: 'en' as const,
     platform: process.platform,
     ruleId: content.ruleId,
-    effectiveExemptPrefixes: ['.principles/modes/'],
+    effectiveExemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES,
   };
   const tests = runPolicyTests(content.rulePolicy, [], env);
   const failedTest = tests.results.find((result) => !result.pass);

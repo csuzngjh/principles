@@ -201,7 +201,7 @@ function withoutRecoveryMarker(probeInput: RuleHostInput): RuleHostInput {
  * combination that blocks an official recovery entry can never be promoted.
  */
 export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput): RecoveryCompositionResult {
-  const compiled: { artifactId: string; implId: string; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
+  const compiled: { artifactId: string; implId: string; policy: boolean; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
   for (const artifact of input.artifacts) {
     const policy = parsePolicyArtifact(artifact);
     if (policy !== null) {
@@ -212,6 +212,7 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
       compiled.push({
         artifactId: artifact.artifactId,
         implId: artifact.artifactId,
+        policy: true,
         evaluate: probeInput => {
           const request = {
             policy: policy.rulePolicy,
@@ -232,7 +233,7 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
     }
     try {
       const evaluator = compileHardenedRuleEvaluator(code, `recovery-composition:${artifact.artifactId}`);
-      compiled.push({ artifactId: artifact.artifactId, implId: artifact.artifactId, evaluate: probeInput => evaluator(probeInput, createRuleHostHelpers(probeInput)) });
+      compiled.push({ artifactId: artifact.artifactId, implId: artifact.artifactId, policy: false, evaluate: probeInput => evaluator(probeInput, createRuleHostHelpers(probeInput)) });
     } catch (error: unknown) {
       return { ok: false, probeId: '__compile__', blockerArtifactId: artifact.artifactId, reason: `artifact ${artifact.artifactId} failed to compile: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -253,14 +254,9 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
     // Recovery must remain usable under actionable facts and observed history too.
     for (const variant of recoveryContexts(baseInput)) {
       const trustedInput: RuleHostInput = { ...baseInput, ...(variant.context ? { context: variant.context } : {}) };
-      // The policy evaluator structurally exempts a host-recognized recovery
-      // control. That depends on recognition, so composition also probes the
-      // same command with the marker removed. A policy that would block this
-      // command shape cannot prove that the recovery surface remains usable
-      // under a recognition/path degradation.
-      for (const probeInput of [trustedInput, withoutRecoveryMarker(trustedInput)]) {
+      const evaluateComposed = (probeInput: RuleHostInput, entries: readonly (typeof compiled)[number][]): RecoveryCompositionResult | null => {
         const results: { artifactId: string; result: RuleHostResult }[] = [];
-        for (const entry of compiled) {
+        for (const entry of entries) {
           let result: RuleHostResult;
           try {
             result = entry.evaluate(probeInput);
@@ -289,6 +285,19 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
             reason: `recovery probe ${probe.probeId} would be ${merged.decision === 'block' ? 'blocked' : merged.decision} under the composed rule set (${variant.name})`,
           };
         }
+        return null;
+      };
+      const trustedFailure = evaluateComposed(trustedInput, compiled);
+      if (trustedFailure !== null) return trustedFailure;
+      // The policy evaluator structurally exempts a host-recognized recovery
+      // control. That depends on recognition, so composition also probes the
+      // same command with the marker removed — but only through policy
+      // evaluators. Legacy implementationCode rules must keep their historical
+      // input contract; stripping a field they never owned would create a new,
+      // stricter compatibility requirement for existing live rules.
+      if (hasPolicyArtifact) {
+        const degradedFailure = evaluateComposed(withoutRecoveryMarker(trustedInput), compiled.filter(entry => entry.policy));
+        if (degradedFailure !== null) return degradedFailure;
       }
     }
   }
