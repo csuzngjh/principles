@@ -105,12 +105,27 @@ export interface RecoveryAttemptRecord {
   readonly terminalReason: string | null;
 }
 
+function isRecoveryAttemptRecord(value: unknown): value is RecoveryAttemptRecord {
+  if (!isPlainRecord(value)) return false;
+  return typeof value.attempts === 'number'
+    && typeof value.lastAttemptAt === 'string'
+    && (value.terminalReason === null || typeof value.terminalReason === 'string');
+}
+
 export function readRecoveryAttempts(workspaceDir: string): Record<string, RecoveryAttemptRecord> {
   const path = join(workspaceDir, '.state', RECOVERY_ATTEMPTS_FILE);
   try {
     if (!existsSync(path)) return {};
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return isPlainRecord(parsed) ? parsed as Record<string, RecoveryAttemptRecord> : {};
+    if (!isPlainRecord(parsed)) return {};
+    // rc-1: the attempts file is untrusted input — validate every record's
+    // shape; malformed entries are dropped (treated as no prior attempts),
+    // never trusted blindly.
+    const out: Record<string, RecoveryAttemptRecord> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (isRecoveryAttemptRecord(value)) out[key] = value;
+    }
+    return out;
   } catch {
     return {};
   }
