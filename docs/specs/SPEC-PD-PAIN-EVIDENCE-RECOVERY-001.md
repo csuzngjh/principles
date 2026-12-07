@@ -68,3 +68,13 @@ Out of scope (recorded follow-ups):
 - CLI: real Commander parser tests, dry-run zero-mutation proof, --confirm mutation proof, refusal matrix.
 - Integration: fixture workspace with skeleton rows + fixture host transcript → recover → evidence present in store → audit rows written.
 - Real-world validation: pain `mcp_1796555542533_9c43734f` in the Owner's production workspace — recover, re-run diagnosis, observe evidence-backed admission outcome.
+
+---
+
+## Owner direction addendum (2026-12-07, confirmed verbatim)
+
+1. **CLI commands are for host agents, never for users.** Users will not run CLI and most will never open the PD console. Everything here must become automatic backend behavior: the worker must detect evidence-incomplete pains and execute this recovery autonomously; capture failure must become a first-class tracked event at write time with automatic recovery pursuit; a pain must never rest in a terminal "needs evidence" state — automatic pursuit is the only acceptable steady state.
+2. Pain-capture completeness is existential: incomplete capture is source contamination for the entire pipeline (diagnosis → principles → RuleCode). It is treated as a system incident, not routine degradation.
+3. The manual `pd pain recover-evidence` command delivered in this spec is the host-agent/operator fallback, not the primary path. The primary path is worker-automatic.
+
+Implementation order confirmed by Owner: (1) worker-automatic recovery patrol; (2) capture-failure immediate tracking + self-healing; (3) no-pain-ever-suspended invariant.
