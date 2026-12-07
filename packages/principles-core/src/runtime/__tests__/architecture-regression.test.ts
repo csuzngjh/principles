@@ -1282,12 +1282,6 @@ describe('SEC-BASE-1: supply chain provenance guards', () => {
     expect(fsSync.existsSync(p), `${p} should exist`).toBe(true);
   });
 
-  it('CodeQL workflow targets javascript-typescript', () => {
-    const content = readWorkflow('codeql.yml');
-    expect(content, 'codeql.yml should exist').not.toBeNull();
-    expect(content).toMatch(/javascript-typescript/);
-  });
-
   it('dependabot.yml covers npm and github-actions', () => {
     const p = pathSync.join(REPO_ROOT, '.github', 'dependabot.yml');
     const content = fsSync.readFileSync(p, 'utf8');

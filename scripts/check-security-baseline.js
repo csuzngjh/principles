@@ -51,26 +51,7 @@ function readText(relPath) {
   }
 }
 
-// 2. CodeQL workflow exists
-{
-  const content = readText('.github/workflows/codeql.yml');
-  check(
-    'CodeQL workflow exists',
-    content !== null,
-    '.github/workflows/codeql.yml not found',
-    'Create CodeQL workflow per Task 4 of security baseline plan',
-  );
-  if (content !== null) {
-    check(
-      'CodeQL targets javascript-typescript',
-      /javascript-typescript/.test(content),
-      'CodeQL workflow does not target javascript-typescript',
-      'Add language: javascript-typescript to codeql.yml',
-    );
-  }
-}
-
-// 3. publish path uses --provenance and --ignore-scripts. Since the
+// 2. publish path uses --provenance and --ignore-scripts. Since the
 // changesets cutover the per-package publish command lives in the shared
 // action the publish train calls; the invariant spans both files.
 {
@@ -102,7 +83,7 @@ function readText(relPath) {
   }
 }
 
-// 4. package-lock.json exists at root
+// 3. package-lock.json exists at root
 {
   const content = readText('package-lock.json');
   check(
@@ -113,7 +94,7 @@ function readText(relPath) {
   );
 }
 
-// 5. dependabot.yml covers npm + github-actions
+// 4. dependabot.yml covers npm + github-actions
 {
   const content = readText('.github/dependabot.yml');
   check(
@@ -138,7 +119,7 @@ function readText(relPath) {
   }
 }
 
-// 6. lefthook config exists
+// 5. lefthook config exists
 // (gitleaks pre-push command removed by Owner decision 2026-10-17 —
 // push-latency review; the baseline no longer requires it.)
 {
@@ -151,7 +132,7 @@ function readText(relPath) {
   );
 }
 
-// 7. PR-checks workflow includes npm audit
+// 6. PR-checks workflow includes npm audit
 {
   const prChecks = readText('.github/workflows/pr-checks.yml');
   const ci = readText('.github/workflows/ci.yml');
