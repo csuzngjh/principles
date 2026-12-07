@@ -30,6 +30,11 @@ function buildWorkspace(workspace) {
     const child = spawn(npmCmd, ['run', 'build', `--workspace=${workspace}`], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env,
+      // Windows: since the CVE-2024-27980 Node fix, spawning a .cmd without a
+      // shell throws EINVAL. npm is npm.cmd there, so the shell is required —
+      // the args carry no spaces or shell metacharacters (`@scope/pkg` is inert
+      // to cmd.exe), same precedent as scripts/setup-worktree.mjs.
+      shell: process.platform === 'win32',
     });
     child.stdout.on('data', (d) => chunks.push(d));
     child.stderr.on('data', (d) => chunks.push(d));
