@@ -49,6 +49,7 @@ export function discoverOpenclawAgentDbs(): string[] {
 
 export type EvidenceCompleteness =
   | { readonly status: 'incomplete_empty_skeletons'; readonly sessionId: string; readonly emptyRows: number }
+  | { readonly status: 'incomplete_missing_turns'; readonly sessionId: string; readonly localRows: number; readonly transcriptTurns: number }
   | { readonly status: 'incomplete_unbound_but_correlatable'; readonly sessionId: string }
   | { readonly status: 'complete' }
   | { readonly status: 'unrecoverable_no_correlation' };
@@ -64,7 +65,17 @@ export type EvidenceCompleteness =
 export function classifyPainEvidenceCompleteness(input: {
   readonly trajectoryDbPath: string;
   readonly painId: string;
+  /** The AUTHORITATIVE current binding — the task payload's sessionIdHint when
+   * available, not the capture-time pain_events row (review P2, PR #2968: the
+   * event row is never updated by recovery, so it goes stale and would
+   * re-trigger recovery forever). */
   readonly boundSessionId: string | null;
+  /** Count-only transcript probe result (host user-message count for the
+   * session), or null when the probe was unavailable/not consent-gated-in.
+   * D1(b): zero or few LOCAL rows can never prove completeness on their own —
+   * when the host holds strictly more user turns than the local store, turns
+   * were never even skeletoned and are recoverable. */
+  readonly transcriptUserTurnCount?: number | null;
 }): EvidenceCompleteness {
   let db: Database.Database;
   try {
@@ -80,11 +91,17 @@ export function classifyPainEvidenceCompleteness(input: {
     if (sessionId === null) {
       return { status: 'unrecoverable_no_correlation' };
     }
-    const emptyRows = db.prepare(
-      `SELECT COUNT(*) AS n FROM user_turns WHERE session_id = ? AND (raw_text IS NULL OR raw_text = '')`,
-    ).get(sessionId) as { n: number };
-    if (emptyRows.n > 0) {
-      return { status: 'incomplete_empty_skeletons', sessionId, emptyRows: emptyRows.n };
+    const counts = db.prepare(
+      `SELECT COUNT(*) AS total, SUM(CASE WHEN raw_text IS NULL OR raw_text = '' THEN 1 ELSE 0 END) AS empty
+       FROM user_turns WHERE session_id = ?`,
+    ).get(sessionId) as { total: number; empty: number | null };
+    const emptyRows = counts.empty ?? 0;
+    if (emptyRows > 0) {
+      return { status: 'incomplete_empty_skeletons', sessionId, emptyRows };
+    }
+    if (input.transcriptUserTurnCount !== null && input.transcriptUserTurnCount !== undefined
+      && counts.total < input.transcriptUserTurnCount) {
+      return { status: 'incomplete_missing_turns', sessionId, localRows: counts.total, transcriptTurns: input.transcriptUserTurnCount };
     }
     if ((input.boundSessionId === null || input.boundSessionId === 'cli') && correlation.status === 'ok') {
       return { status: 'incomplete_unbound_but_correlatable', sessionId };
@@ -185,6 +202,11 @@ export async function runPainEvidenceRecovery(input: {
     }
     let transcript = null;
     let transcriptDbPath: string | null = null;
+    // Review P2 (PR #2968): a store that is unreadable must NOT stop the scan —
+    // in multi-agent hosts the target session may live in a later healthy
+    // store. Collect read failures and continue; report them aggregated only
+    // when NO store yields the session.
+    const unreadableStores: string[] = [];
     for (const dbPath of agentDbs) {
       const attempt = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: correlation.sessionId });
       if (attempt.status === 'ok') {
@@ -193,11 +215,14 @@ export async function runPainEvidenceRecovery(input: {
         break;
       }
       if (attempt.status === 'db_unreadable') {
-        return { status: 'refused', reason: 'host_transcript_unreadable', message: `Transcript store ${dbPath} unreadable: ${attempt.reason}`, nextAction: 'Check file permissions; the store is opened read-only.' };
+        unreadableStores.push(`${dbPath}: ${attempt.reason}`);
       }
     }
     if (transcript === null || transcriptDbPath === null) {
-      return { status: 'refused', reason: 'session_not_in_host_transcript', message: `Session ${correlation.sessionId} not found in any OpenClaw transcript store.`, nextAction: 'The host may have purged the session; this pain is evidence-unrecoverable.' };
+      if (unreadableStores.length === agentDbs.length) {
+        return { status: 'refused', reason: 'host_transcript_unreadable', message: `Every transcript store unreadable: ${unreadableStores.join('; ').slice(0, 300)}`, nextAction: 'Check file permissions; the stores are opened read-only.' };
+      }
+      return { status: 'refused', reason: 'session_not_in_host_transcript', message: `Session ${correlation.sessionId} not found in any Openclaw transcript store.${unreadableStores.length > 0 ? ` (${unreadableStores.length} store(s) unreadable — they were not searchable)` : ''}`, nextAction: 'The host may have purged the session; this pain is evidence-unrecoverable.' };
     }
 
     const userCount = transcript.turns.filter((t) => t.role === 'user').length;

@@ -47,6 +47,9 @@ import {
   readRecoveryAttempts,
   writeRecoveryAttempt,
   RECOVERY_MAX_ATTEMPTS,
+  discoverOpenclawAgentDbs,
+  countOpenclawTranscriptUserTurns,
+  readSourceMaterialAuthorization,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -592,13 +595,66 @@ export async function runOpenClawWorkspaceWorkerCycle(
       const pains = scanRecentPipelinePains(trajectoryDbPath, 30);
       patrolReport.scanned = pains.length;
       let executedThisCycle = false;
+      // Review P1/P2 (PR #2968): the patrol consults and writes AUTHORITATIVE
+      // task state through one shared handle — the pain_events capture-time
+      // row is never the binding authority (it goes stale after recovery),
+      // and terminal unrecoverable truth must live in the task payload, not
+      // only in the sidecar attempts file (P4 single source of truth).
+      const patrolHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+      const authoritativeBinding = async (painId: string): Promise<string | null> => {
+        try {
+          const task = await patrolHandle.stateManager.getTask(`diagnosis_${painId}`);
+          if (task?.diagnosticJson) {
+            const parsed: unknown = JSON.parse(task.diagnosticJson);
+            if (isPlainRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
+              return parsed.sessionIdHint;
+            }
+          }
+        } catch { /* fall through to the capture-time row */ }
+        return null;
+      };
+      const writeTerminalToTask = async (painId: string, reason: string): Promise<void> => {
+        try {
+          const taskId = `diagnosis_${painId}`;
+          const task = await patrolHandle.stateManager.getTask(taskId);
+          if (!task) return;
+          let payload: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(task.diagnosticJson ?? '{}');
+            if (isPlainRecord(parsed)) payload = parsed;
+          } catch { payload = {}; }
+          payload.evidenceRecovery = {
+            ...(isPlainRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
+            unrecoverable: { reason, classifiedAt: new Date().toISOString() },
+          };
+          await patrolHandle.stateManager.updateTaskDiagnosticJson(taskId, JSON.stringify(payload));
+        } catch { /* terminal marking is best-effort; the sidecar record remains authoritative for patrol skipping */ }
+      };
+      try {
       for (const pain of pains) {
         const prior = attempts[pain.painId];
         if (prior?.terminalReason) continue;
+        // Authoritative binding first; the capture-time event row is only a
+        // fallback hint for never-recovered pains.
+        const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
+        // D1(b) count-only probe: consent-gated, no content extraction. Probe
+        // failure degrades to null = "unknown", never zero.
+        let transcriptUserTurnCount: number | null = null;
+        if (binding !== null && binding !== 'cli'
+          && readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' }).status === 'authorized') {
+          for (const dbPath of discoverOpenclawAgentDbs()) {
+            const count = countOpenclawTranscriptUserTurns(dbPath, binding);
+            if (count !== null) {
+              transcriptUserTurnCount = count;
+              break;
+            }
+          }
+        }
         const classification = classifyPainEvidenceCompleteness({
           trajectoryDbPath,
           painId: pain.painId,
-          boundSessionId: pain.sessionId,
+          boundSessionId: binding,
+          transcriptUserTurnCount,
         });
         if (classification.status === 'complete') continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
@@ -611,6 +667,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
             lastAttemptAt: new Date().toISOString(),
             terminalReason: 'unrecoverable_no_correlation',
           });
+          await writeTerminalToTask(pain.painId, 'unrecoverable_no_correlation');
           patrolReport.terminal = (patrolReport.terminal as number) + 1;
           emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: 'unrecoverable_no_correlation' }));
           continue;
@@ -622,6 +679,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
             lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),
             terminalReason: 'recovery_budget_exhausted',
           });
+          await writeTerminalToTask(pain.painId, 'recovery_budget_exhausted');
           patrolReport.terminal = (patrolReport.terminal as number) + 1;
           emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: 'recovery_budget_exhausted' }));
           continue;
@@ -660,6 +718,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
               terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
             });
             if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
+              await writeTerminalToTask(pain.painId, outcome.reason);
               patrolReport.terminal = (patrolReport.terminal as number) + 1;
               emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
             } else {
@@ -672,6 +731,9 @@ export async function runOpenClawWorkspaceWorkerCycle(
           // without burning budget.
           patrolReport.skipped = (patrolReport.skipped as number) + 1;
         }
+      }
+      } finally {
+        await patrolHandle.close().catch(() => undefined);
       }
     }
   } catch (error) {
