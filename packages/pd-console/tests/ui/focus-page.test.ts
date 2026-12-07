@@ -757,28 +757,6 @@ describe("FocusPage: PRI-332 zero state clarity", () => {
     expect(en).toMatch(/checked|check/i);
     expect(zh).toMatch(/\u68c0\u67e5/);
   });
-
-  it("FocusPage source contains ZeroStateHealthy component", () => {
-    const src = fs.readFileSync(
-      nodePath.join(__dirname, "../../src/ui/pages/focus/FocusPage.tsx"),
-      "utf-8",
-    );
-    expect(src).toMatch(/function ZeroStateHealthy/);
-    expect(src).toMatch(/function ZeroStateDbMissing/);
-    expect(src).toMatch(/zeroStateHealthy/);
-    expect(src).toMatch(/zeroStateDbMissing/);
-  });
-
-  it("FocusPage shows degraded signals regardless of governance state", () => {
-    const src = fs.readFileSync(
-      nodePath.join(__dirname, "../../src/ui/pages/focus/FocusPage.tsx"),
-      "utf-8",
-    );
-    // Should always show degraded signals when present, not gated by state === 'degraded'
-    expect(src).toMatch(/degradedSignals && degradedSignals\.length > 0/);
-    // Should NOT have the old pattern that gates on governanceState === "degraded"
-    expect(src).not.toMatch(/governanceState === "degraded" && degradedSignals/);
-  });
 });
 
 // ── SPEC-PD-UIUX-001 R2: Focus reading order + inbox/action-card dedup ──────

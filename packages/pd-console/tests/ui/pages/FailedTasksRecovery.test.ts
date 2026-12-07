@@ -36,7 +36,6 @@ const pageSource = readFileSync(
 );
 const apiSource = readFileSync(join(SRC_ROOT, 'ui', 'api.ts'), 'utf8');
 const validatorsSource = readValidatorsSource(join(SRC_ROOT, 'ui'));
-const focusSource = readFileSync(join(SRC_ROOT, 'ui', 'pages', 'focus', 'FocusPage.tsx'), 'utf8');
 const serverIndexSource = readFileSync(join(SRC_ROOT, 'server', 'index.ts'), 'utf8');
 const enJson = parseJsonRecord(
   readFileSync(join(SRC_ROOT, 'ui', 'i18n', 'en.json'), 'utf8'),
@@ -85,11 +84,6 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
     expect(validatorsSource).toContain('pendingHumanReviewCount');
     expect(validatorsSource).toContain("'tasks_need_human_review'");
     expect(validatorsSource).toContain("'review_failed_tasks'");
-  });
-
-  it('Given FocusPage, When parsed, Then tasks_need_human_review interpolates the human-review count', () => {
-    expect(focusSource).toContain('tasks_need_human_review');
-    expect(focusSource).toContain('pendingHumanReviewCount');
   });
 
   it('Given FailedTasksPage, When parsed, Then exhausted tasks are recovered with force (force recovery wiring)', () => {

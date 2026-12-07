@@ -59,11 +59,9 @@ export function resolveOwnerConfigSnapshot(
 
 /**
  * GET /api/governance/experience — read-only Governance Experience Snapshot
- * v1.5.1 (PRI-585).
- *
- * Flag contract (SPEC §14.1): with `governance_experience_v1` disabled the
- * route returns 403 `feature_disabled` BEFORE any DB / ledger / config access.
- * The snapshot explains governance state; it never authorizes mutations.
+ * v1.5.1 (PRI-585). Unconditionally enabled (Clean-Slate Wave 2E retired
+ * `governance_experience_v1`). The snapshot explains governance state; it
+ * never authorizes mutations.
  */
 export async function handleGovernanceExperienceRoute(
   req: IncomingMessage,
@@ -72,18 +70,6 @@ export async function handleGovernanceExperienceRoute(
 ): Promise<void> {
   if (req.method !== 'GET') {
     sendError(res, 405, 'method_not_allowed', 'Use GET for /api/governance/experience.', { nextAction: 'Retry with GET.' });
-    return;
-  }
-
-  // Gate first — flag-off must not touch the database, ledger, or config files.
-  if (ctx.featureFlags?.governance_experience_v1?.enabled !== true) {
-    sendError(
-      res,
-      403,
-      'feature_disabled',
-      'governance_experience_v1 feature flag is disabled. The governance experience snapshot endpoint is inactive.',
-      { nextAction: 'Enable features.governance_experience_v1.enabled: true in .pd/config.yaml and restart the Console server.' },
-    );
     return;
   }
 

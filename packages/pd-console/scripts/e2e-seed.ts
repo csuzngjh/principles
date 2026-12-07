@@ -1143,10 +1143,6 @@ const minimalConfig = {
     intent_engineering: { category: 'quiet', enabled: false },
     rulecode_owner_live_decision: { category: 'core', enabled: ownerIdentityEnabled },
     rulecode_safety_controls: { category: 'core', enabled: true },
-    // PRI-584~587: governance experience snapshot ON for e2e — existing specs
-    // assert API contracts and approve buttons (both preserved in experience
-    // mode), so the whole suite now also covers the new Focus path.
-    governance_experience_v1: { category: 'quiet', enabled: true },
   },
   runtimeProfiles: {
     // ADR-0029: pi-ai is the only internal-agent runtime backend, and an
