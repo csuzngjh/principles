@@ -21,14 +21,15 @@
  */
 import { describe, it, expect } from 'vitest';
 import { DefaultArtificerValidator } from '../artificer-output.js';
+import { UNAVAILABLE_RULE_CONTEXT } from '../rule-context-v2.js';
 
 const ARTIFICER_TASK_ID = 'task-artificer-001';
 const SCRIBE_ARTIFACT_ID = 'pi-art-scribe-001-run-001';
 
 /**
- * Minimal valid ArtificerRuleOutput. Has implementationCode (mandatory),
- * goldenTraceCases (1 positive + 1 negative), affectedTools, and the lineage
- * fields. Does NOT have implementationPlan (removed in PRI-439).
+ * Minimal valid ArtificerRuleOutput (Wave 2J-1 v2-only). Has implementationCode,
+ * requiresContextVersion: 2, evidenceRefs, goldenTraceCases (with ruleContext),
+ * affectedTools, and lineage fields.
  */
 function makeRuleOutput(): Record<string, unknown> {
   return {
@@ -36,6 +37,8 @@ function makeRuleOutput(): Record<string, unknown> {
     sourceScribeArtifactId: SCRIBE_ARTIFACT_ID,
     implementationCode:
       'function evaluate(input, helpers) { return helpers.getToolName(input) === "edit" ? { decision: "block", matched: true, reason: "x" } : { decision: "allow", matched: false, reason: "x" }; }',
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1', 'tool_call:abc'],
     goldenTraceCases: [
       {
         caseId: 'negative-1',
@@ -43,6 +46,7 @@ function makeRuleOutput(): Record<string, unknown> {
         toolName: 'edit',
         params: { path: '/etc/passwd' },
         expectedDecision: 'block',
+        ruleContext: UNAVAILABLE_RULE_CONTEXT,
       },
       {
         caseId: 'positive-1',
@@ -50,6 +54,7 @@ function makeRuleOutput(): Record<string, unknown> {
         toolName: 'read',
         params: { path: '/etc/passwd' },
         expectedDecision: 'allow',
+        ruleContext: UNAVAILABLE_RULE_CONTEXT,
       },
     ],
     affectedTools: ['edit'],
@@ -251,8 +256,8 @@ describe('DefaultArtificerValidator — unified ArtificerRuleOutput (PRI-439)', 
   it('PRI-1187: rejects the reserved host-liveness prefix in goldenTraceCases (caseId / toolName)', async () => {
     const withCaseId = makeRuleOutput();
     withCaseId.goldenTraceCases = [
-      { caseId: 'host-liveness:probe', kind: 'positive', toolName: 'edit', params: { path: '/a' }, expectedDecision: 'allow' },
-      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
+      { caseId: 'host-liveness:probe', kind: 'positive', toolName: 'edit', params: { path: '/a' }, expectedDecision: 'allow', ruleContext: UNAVAILABLE_RULE_CONTEXT },
+      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: UNAVAILABLE_RULE_CONTEXT },
     ];
     const caseIdResult = await validator.validate(withCaseId, ARTIFICER_TASK_ID);
     expect(caseIdResult.valid).toBe(false);
@@ -260,8 +265,8 @@ describe('DefaultArtificerValidator — unified ArtificerRuleOutput (PRI-439)', 
 
     const withToolName = makeRuleOutput();
     withToolName.goldenTraceCases = [
-      { caseId: 'positive-1', kind: 'positive', toolName: 'host-liveness:shell', params: { command: 'true' }, expectedDecision: 'allow' },
-      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
+      { caseId: 'positive-1', kind: 'positive', toolName: 'host-liveness:shell', params: { command: 'true' }, expectedDecision: 'allow', ruleContext: UNAVAILABLE_RULE_CONTEXT },
+      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: UNAVAILABLE_RULE_CONTEXT },
     ];
     const toolNameResult = await validator.validate(withToolName, ARTIFICER_TASK_ID);
     expect(toolNameResult.valid).toBe(false);
@@ -407,9 +412,13 @@ describe('DefaultArtificerValidator — PRI-484 requiresContextVersion + ruleCon
     expect(result.errors).toContain('goldenTraceCases[1].ruleContext is required when requiresContextVersion: 2 is declared');
   });
 
-  it('accepts output without requiresContextVersion (v1 rule, backward compatible)', async () => {
-    const result = await validator.validate(makeOutput({}), ARTIFICER_TASK_ID);
-    expect(result.valid).toBe(true);
+  it('rejects output without requiresContextVersion (Wave 2J-1 v2-only)', async () => {
+    const output = makeOutput({});
+    const cases = output.goldenTraceCases as Record<string, unknown>[];
+    for (const c of cases) c.ruleContext = makeValidRuleContext();
+    const result = await validator.validate(output, ARTIFICER_TASK_ID);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.toLowerCase().includes('requirescontextversion'))).toBe(true);
   });
 
   it('rejects requiresContextVersion other than 2 (only v2 is supported)', async () => {
@@ -426,13 +435,14 @@ describe('DefaultArtificerValidator — PRI-484 requiresContextVersion + ruleCon
 
   // ── ruleContext on golden trace cases ────────────────────────────────────
 
-  it('rejects ruleContext on a case when requiresContextVersion is absent (v1 must not read context)', async () => {
+  it('rejects missing ruleContext even when requiresContextVersion is absent', async () => {
     const result = await validator.validate(
       makeOutput({ attachRuleContextTo: 0 }),
       ARTIFICER_TASK_ID,
     );
     expect(result.valid).toBe(false);
-    expect(result.errors.some((e) => e.toLowerCase().includes('rulecontext') || e.toLowerCase().includes('v1'))).toBe(true);
+    expect(result.errors.some((e) => e.toLowerCase().includes('requirescontextversion'))).toBe(true);
+    expect(result.errors.some((e) => e.toLowerCase().includes('rulecontext'))).toBe(true);
   });
 
   it('rejects malformed ruleContext when requiresContextVersion: 2 is set', async () => {
@@ -590,9 +600,9 @@ describe('DefaultArtificerValidator — PRI-490 v2 seed rules allow/block-only +
     expect(result.errors.some((e) => e.toLowerCase().includes('evidencerefs'))).toBe(true);
   });
 
-  // ── v1 does not require evidenceRefs (backward compatible) ──
+  // ── v1-shaped contextless output without requiresContextVersion/evidenceRefs is rejected ──
 
-  it('accepts v1 output without evidenceRefs (v1 zero-change)', async () => {
+  it('rejects v1-shaped output without requiresContextVersion and evidenceRefs (Wave 2J-1)', async () => {
     const output: Record<string, unknown> = {
       taskId: ARTIFICER_TASK_ID,
       sourceScribeArtifactId: SCRIBE_ARTIFACT_ID,
@@ -609,7 +619,9 @@ describe('DefaultArtificerValidator — PRI-490 v2 seed rules allow/block-only +
       generatedAt: '2026-06-17T00:00:00.000Z',
     };
     const result = await validator.validate(output, ARTIFICER_TASK_ID);
-    expect(result.valid).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((e) => e.toLowerCase().includes('requirescontextversion'))).toBe(true);
+    expect(result.errors.some((e) => e.toLowerCase().includes('evidencerefs'))).toBe(true);
   });
 
   // ── v2 output with valid evidenceRefs is accepted ──

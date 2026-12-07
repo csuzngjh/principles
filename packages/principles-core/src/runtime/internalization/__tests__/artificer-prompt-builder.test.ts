@@ -88,7 +88,7 @@ describe('ArtificerPromptBuilder', () => {
     // PRI-1187 — bumped v16 → v17: affectedTools is an execution upper bound;
     // every trace family must be declared and file-mutation policies must also
     // declare the exec family.
-    expect(ARTIFICER_PROMPT_CONTRACT_VERSION).toBe('artificer-output-v2.prompt.v18');
+    expect(ARTIFICER_PROMPT_CONTRACT_VERSION).toBe('artificer-output-v2.prompt.v19');
   });
 
   // ── PRI-741: canonicalKind-first contract + host semantic projection ──
@@ -258,7 +258,7 @@ describe('PRI-484 / PRI-780 Artificer prompt context contract', () => {
   });
 
   it('declares the contract version bump history v1 → … → v13 (PRI-634 PR-A, PRI-700, PRI-741, PRI-780, PRI-817, PRI-839, PD v2 Phase 1 r3, PD v2 Phase 1 closeout, review round, SPEC-RULECODE-QUALITY-001 A2, PRI-1187)', () => {
-    expect(ARTIFICER_PROMPT_CONTRACT_VERSION).toBe('artificer-output-v2.prompt.v18');
+    expect(ARTIFICER_PROMPT_CONTRACT_VERSION).toBe('artificer-output-v2.prompt.v19');
   });
 
   // PD v2 Phase 1 host acceptance (2026-10-10): validateV2OutputContract rejects

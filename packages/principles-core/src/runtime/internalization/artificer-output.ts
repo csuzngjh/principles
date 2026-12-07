@@ -34,20 +34,19 @@ export interface GoldenTraceCaseInput {
 }
 
 /**
- * ArtificerRuleOutput — the UNIFIED Artificer output (PRI-439).
+ * ArtificerRuleOutput — the unified v2-only Artificer output (PRI-439 / Wave 2J-1).
  *
- * Replaces the former V1/V2 dual-version system. `implementationCode` is now
- * MANDATORY; there is no plan-only (V1) acceptance path and no degradation.
+ * Replaces the former V1/V2 dual-version system. `implementationCode`,
+ * `requiresContextVersion: 2`, and `evidenceRefs` are all MANDATORY; there is
+ * no v1 plan-only or context-less acceptance path and no degradation.
  * Missing, invalid, or replay-failing RuleCode fails loud and creates no rule
  * artifact, approval, or activation.
  *
  * `meta`, `taskId`, lineage, and `generatedAt` are server-injected / model-filled
  * per the existing contract; the validator enforces their presence and consistency.
  *
- * PRI-484 (Phase 5): `requiresContextVersion?: 2` declares a v2 rule that may
- * inspect `input.context` and may carry `ruleContext` on its golden trace cases.
- * When absent, the rule is v1 and MUST NOT read input.context (validator rejects
- * any case-level ruleContext on a v1 rule).
+ * `requiresContextVersion: 2` declares the v2 RuleContext contract that may
+ * inspect `input.context` and requires `ruleContext` on every golden trace case.
  */
 export interface ArtificerRuleOutput {
   readonly taskId: string;
@@ -59,14 +58,13 @@ export interface ArtificerRuleOutput {
   readonly risks: readonly string[];
   readonly sourceTrace: ArtificerSourceTrace;
   readonly generatedAt: string;
-  /** PRI-484 — declare v2 rule that reads input.context. Only `2` is supported. */
-  readonly requiresContextVersion?: 2;
+  /** PRI-484 / Wave 2J-1 — mandatory v2 context declaration. Only `2` is supported. */
+  readonly requiresContextVersion: 2;
   /**
-   * PRI-490 — evidence references from BehaviorExamplePack, preserved through
-   * the full artifact chain. Required when requiresContextVersion: 2; optional
-   * for v1 rules (v1 does not require evidenceRefs).
+   * PRI-490 / Wave 2J-1 — mandatory evidence references from BehaviorExamplePack,
+   * preserved through the full artifact chain.
    */
-  readonly evidenceRefs?: readonly string[];
+  readonly evidenceRefs: readonly string[];
 }
 
 export const ArtificerSourceTraceSchema = Type.Object({
@@ -100,10 +98,10 @@ export const ArtificerRuleOutputSchema = Type.Object({
   risks: Type.Array(Type.String()),
   sourceTrace: ArtificerSourceTraceSchema,
   generatedAt: Type.String({ minLength: 1 }),
-  // PRI-484 — optional v2 context declaration. Only literal `2` is supported.
-  requiresContextVersion: Type.Optional(Type.Literal(2)),
-  // PRI-490 — evidence references, required for v2 rules.
-  evidenceRefs: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  // PRI-484 / Wave 2J-1 — mandatory v2 context declaration. Only literal `2` is supported.
+  requiresContextVersion: Type.Literal(2),
+  // PRI-490 / Wave 2J-1 — mandatory evidence references for v2 rules.
+  evidenceRefs: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
 });
 
 
@@ -333,9 +331,7 @@ export class DefaultArtificerValidator implements ArtificerValidator {
     }
 
     // ── goldenTraceCases (MANDATORY) ──
-    // PRI-484: ruleContext on a case is only allowed when requiresContextVersion === 2.
-    // v1 rules (no requiresContextVersion) MUST NOT carry ruleContext — this is
-    // enforced below after the per-case structural validation runs.
+    // PRI-484 / Wave 2J-1: every case in the v2-only contract requires ruleContext.
     if (!Object.hasOwn(rec, 'goldenTraceCases')) {
       errors.push('goldenTraceCases is required');
     } else {
@@ -343,25 +339,22 @@ export class DefaultArtificerValidator implements ArtificerValidator {
       errors.push(...casesErr);
     }
 
-    // ── requiresContextVersion (PRI-484, optional v2 declaration) ──
-    // Only `2` is supported. Any other value (number or non-number) is rejected.
+    // ── requiresContextVersion (PRI-484 / Wave 2J-1, mandatory v2 declaration) ──
+    // Only `2` is supported. Missing values and any other value are rejected.
     const hasRequiresContextVersion = Object.hasOwn(rec, 'requiresContextVersion');
     const {requiresContextVersion} = rec;
-    const isV2Declared = hasRequiresContextVersion
-      && typeof requiresContextVersion === 'number'
-      && requiresContextVersion === 2;
-    if (hasRequiresContextVersion) {
-      if (typeof requiresContextVersion !== 'number' || requiresContextVersion !== 2) {
-        errors.push(
-          `requiresContextVersion must be 2 (only v2 is supported), got ${String(requiresContextVersion)}`,
-        );
-      }
+    if (!hasRequiresContextVersion) {
+      errors.push('requiresContextVersion is required and must be 2 (only v2 is supported)');
+    } else if (typeof requiresContextVersion !== 'number' || requiresContextVersion !== 2) {
+      errors.push(
+        `requiresContextVersion must be 2 (only v2 is supported), got ${String(requiresContextVersion)}`,
+      );
     }
 
-    // ── ruleContext consistency (PRI-484) + v2 propose_correction ban (PRI-490) ──
-    // Walk the cases once more to enforce the v1/v2 contract on ruleContext.
-    // Only runs when the array shape was already accepted (avoid noise on
-    // malformed arrays that already produced errors above).
+    // ── ruleContext + v2 propose_correction ban (PRI-484 / PRI-490 / Wave 2J-1) ──
+    // Walk the cases once more to enforce the v2 contract on ruleContext and
+    // decision kinds. Only runs when the array shape was already accepted (avoid
+    // noise on malformed arrays that already produced errors above).
     // PRI-490: v2 seed rules must only emit allow/block — propose_correction
     // is forbidden because seed-user MVP does not support auto-correct.
     if (Array.isArray(rec.goldenTraceCases)) {
@@ -372,36 +365,20 @@ export class DefaultArtificerValidator implements ArtificerValidator {
           continue;
         }
         // PRI-490: v2 rules forbid propose_correction
-        if (isV2Declared
-          && Object.hasOwn(entry, 'expectedDecision')
+        if (Object.hasOwn(entry, 'expectedDecision')
           && entry.expectedDecision === 'propose_correction') {
           errors.push(
             `goldenTraceCases[${i}].expectedDecision 'propose_correction' is forbidden in v2 seed rules (only allow/block permitted)`,
           );
         }
-        if (!Object.hasOwn(entry, 'ruleContext')) {
-          if (isV2Declared) {
-            errors.push(
-              `goldenTraceCases[${i}].ruleContext is required when requiresContextVersion: 2 is declared`,
-            );
-          }
-          continue;
-        }
-        const ctxValue = entry.ruleContext;
-        if (!isV2Declared) {
-          errors.push(
-            `goldenTraceCases[${i}].ruleContext is only allowed when requiresContextVersion: 2 is declared (v1 rules must not read input.context)`,
-          );
-          continue;
-        }
-        // v2 declared: validate the ruleContext structurally (ERR-001, ERR-076).
-        if (ctxValue === undefined) {
+        if (!Object.hasOwn(entry, 'ruleContext') || entry.ruleContext === undefined) {
           errors.push(
             `goldenTraceCases[${i}].ruleContext is required when requiresContextVersion: 2 is declared`,
           );
           continue;
         }
-        const ctxResult = validateRuleContextV2(ctxValue);
+        // Validate the ruleContext structurally (ERR-001, ERR-076).
+        const ctxResult = validateRuleContextV2(entry.ruleContext);
         if (!ctxResult.valid) {
           errors.push(`goldenTraceCases[${i}].ruleContext invalid: ${ctxResult.errors.join('; ')}`);
         }
@@ -459,15 +436,12 @@ export class DefaultArtificerValidator implements ArtificerValidator {
       errors.push('generatedAt must be non-empty string');
     }
 
-    // ── evidenceRefs (PRI-490) ──
+    // ── evidenceRefs (PRI-490 / Wave 2J-1) ──
     // v2 rules MUST have evidenceRefs (non-empty array of non-empty strings).
-    // v1 rules MAY have evidenceRefs but are not required to (backward compatible).
-    if (isV2Declared) {
-      if (!Object.hasOwn(rec, 'evidenceRefs') || !Array.isArray(rec.evidenceRefs) || rec.evidenceRefs.length === 0) {
-        errors.push('evidenceRefs is required and must be a non-empty array for v2 rules');
-      } else if (!rec.evidenceRefs.every((e: unknown) => typeof e === 'string' && e.trim() !== '')) {
-        errors.push('evidenceRefs must be an array of non-empty strings');
-      }
+    if (!Object.hasOwn(rec, 'evidenceRefs') || !Array.isArray(rec.evidenceRefs) || rec.evidenceRefs.length === 0) {
+      errors.push('evidenceRefs is required and must be a non-empty array for v2 rules');
+    } else if (!rec.evidenceRefs.every((e: unknown) => typeof e === 'string' && e.trim() !== '')) {
+      errors.push('evidenceRefs must be an array of non-empty strings');
     }
 
     return errors.length > 0

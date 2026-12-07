@@ -29,15 +29,17 @@ import { DefaultArtificerValidator } from '../../internalization/artificer-outpu
 
 const TASK_ID = 'task-artificer-l2-001';
 
-/** A valid ArtificerRuleOutput the model might submit. */
+/** A valid ArtificerRuleOutput (Wave 2J-1 v2-only) the model might submit. */
 function makeRuleOutput(overrides: Partial<ArtificerRuleOutput> = {}): ArtificerRuleOutput {
   return {
     taskId: TASK_ID,
     sourceScribeArtifactId: 'pi-art-scribe-001',
     implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
     goldenTraceCases: [
-      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/x' }, expectedDecision: 'block' },
-      { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/tmp/y' }, expectedDecision: 'allow' },
+      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/x' }, expectedDecision: 'block', ruleContext: UNAVAILABLE_RULE_CONTEXT },
+      { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/tmp/y' }, expectedDecision: 'allow', ruleContext: UNAVAILABLE_RULE_CONTEXT },
     ],
     affectedTools: ['edit'],
     implementationSummary: 'Block writes to system dirs',

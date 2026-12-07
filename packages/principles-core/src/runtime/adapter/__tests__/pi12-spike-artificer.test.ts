@@ -28,6 +28,7 @@ import type { RefinerRuleHostGateDeps } from '../../internalization/refiner-rule
 import type { RefinerSandboxResult } from '../../internalization/refiner-sandbox-wrapper.js';
 import type { ArtificerRuleOutput } from '../../internalization/artificer-output.js';
 import { DefaultArtificerValidator } from '../../internalization/artificer-output.js';
+import { UNAVAILABLE_RULE_CONTEXT } from '../../internalization/rule-context-v2.js';
 
 const emitTelemetryMock = storeEmitter.emitTelemetry as unknown as ReturnType<typeof vi.fn>;
 
@@ -46,9 +47,11 @@ function makeRuleOutput(overrides: Partial<ArtificerRuleOutput> = {}): Artificer
     taskId: TASK_ID,
     sourceScribeArtifactId: 'pi-art-scribe-001',
     implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
     goldenTraceCases: [
-      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/x' }, expectedDecision: 'block' },
-      { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/tmp/y' }, expectedDecision: 'allow' },
+      { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/x' }, expectedDecision: 'block', ruleContext: UNAVAILABLE_RULE_CONTEXT },
+      { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/tmp/y' }, expectedDecision: 'allow', ruleContext: UNAVAILABLE_RULE_CONTEXT },
     ],
     affectedTools: ['edit'],
     implementationSummary: 'Block writes to system dirs',
