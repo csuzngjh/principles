@@ -331,3 +331,52 @@ export function runPolicyCaseMatrix(cases: readonly MatrixCase[], env: PolicyEnv
     };
   });
 }
+
+// ─── Owner label case generation (Requirement 13.5; design.md §14) ───────────
+
+/**
+ * The test case a Policy_Label generates. Facts pass through exactly as the caller
+ * supply them: fidelity means the case exercises the same situation the labeler
+ * looked at — the decision snapshot for correct_block/false_positive, the
+ * trajectory-rebuilt facts for missed — with nothing added, dropped or invented
+ * here. Callers own the filtering to expression-referenced facts and the byte
+ * budget; the store enforces both on write.
+ */
+export type PolicyLabelCaseExpectation = 'trigger' | 'no_trigger';
+
+export interface PolicyLabelCaseSpec {
+  readonly expect: PolicyLabelCaseExpectation;
+  readonly facts: Readonly<Record<string, unknown>>;
+  readonly description: string;
+}
+
+/**
+ * Maps a label to the case expectation it implies. `correct_block` and `missed`
+ * expect the trigger expression to fire; `false_positive` expects it not to.
+ * Registration-only labels (`substantive`, `perfunctory`, `unclear`) generate no
+ * case and return null.
+ */
+export function policyLabelCaseExpectation(label: string): PolicyLabelCaseExpectation | null {
+  if (label === 'correct_block' || label === 'missed') return 'trigger';
+  if (label === 'false_positive') return 'no_trigger';
+  return null;
+}
+
+/**
+ * Builds the case spec for one label, or null when the label is registration-only.
+ * `target` identifies what was labeled so the case stays traceable to its origin.
+ */
+export function buildPolicyLabelCase(args: {
+  readonly label: string;
+  readonly facts: Readonly<Record<string, unknown>>;
+  readonly target:
+    | { readonly kind: 'decision'; readonly decisionId: string }
+    | { readonly kind: 'session'; readonly sessionId: string; readonly toolCallId: string | number };
+}): PolicyLabelCaseSpec | null {
+  const expect = policyLabelCaseExpectation(args.label);
+  if (expect === null) return null;
+  const description = args.target.kind === 'decision'
+    ? `Owner label '${args.label}' on decision ${args.target.decisionId}`
+    : `Owner label '${args.label}' on call ${args.target.toolCallId} in session ${args.target.sessionId}`;
+  return { expect, facts: args.facts, description };
+}

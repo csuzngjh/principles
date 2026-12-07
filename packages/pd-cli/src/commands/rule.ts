@@ -34,6 +34,7 @@ import { readPolicyReplaySessionTimelines } from '@principles/host-runtime';
 import { BUILTIN_EXEMPT_PREFIXES } from '@principles/host-runtime/rule-policy-host-defaults';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { emitResult } from '../services/cli-output.js';
+import { registerRuleLabelCommand } from './rule-label.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 
 interface ReplayOptions {
@@ -291,4 +292,6 @@ export function registerRuleCommand(program: Command): void {
     .action(async (opts: ReplayOptions) => {
       await handleRuleReplay(opts);
     });
+
+  registerRuleLabelCommand(rule);
 }

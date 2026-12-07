@@ -1754,6 +1754,30 @@
       ],
       "whyNotInternal": "The argument type of renderSituationGuidance; same admission as the renderer (SPEC-PD-RULE-POLICY-001 task 23.3, PRI-1338).",
       "alternativeConsidered": "Structural re-declaration in host-runtime was rejected — it would drift from the renderer's own contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "buildPolicyLabelCase",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule-label.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 task 25.1 (Requirement 13.5; design.md §14): the label→case generation (expectation mapping, origin-traceable description, exact fact pass-through) is the ONE authoritative construction every label writer must share; pd rule label is the first consumer and the offline-review path (declaration_audit) becomes the second. Duplicating the mapping in pd-cli would drift from the property-tested core contract. Authorization: Owner-approved batch C1 implementation plan (tasks 25+26). Exit: removed together with the RulePolicy feature if it is ever retired.",
+      "alternativeConsidered": "Re-implementing the mapping in pd-cli was rejected — two mappings drift and Property 26 covers only the core one; exporting through the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyLabelCaseExpectation",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule-label.ts"
+      ],
+      "whyNotInternal": "The expectation union buildPolicyLabelCase returns and pd rule label emits in its JSON output contract; same admission as the generator (SPEC-PD-RULE-POLICY-001 task 25.1, PRI-1338).",
+      "alternativeConsidered": "Structural re-declaration in pd-cli was rejected — it would drift from the generator's own contract."
     }
   ],
   "removals": [
