@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   computePolicyMetrics,
   shouldRefine,
-  STRICTNESS_TRIGGER_BUDGETS,
   POLICY_METRICS_DEFAULT_WINDOW_DAYS,
   type MetricsDecisionInput,
 } from '../rule-policy/policy-metrics.js';
+import { STRICTNESS_TRIGGER_BUDGETS } from '../artificer-policy-generation.js';
 
 const NOW = new Date('2026-12-07T12:00:00.000Z');
 const isoDaysAgo = (days: number, hours = 0) => new Date(NOW.getTime() - days * 86400000 - hours * 3600000).toISOString();
@@ -109,7 +109,7 @@ describe('computePolicyMetrics', () => {
 describe('shouldRefine', () => {
   const base = computePolicyMetrics({ decisions: [], applicableCount: 0, labels: [], appeals: [], now: NOW });
   const run = (metrics: typeof base, over: Record<string, unknown> = {}) =>
-    shouldRefine({ metrics, strictnessBudget: STRICTNESS_TRIGGER_BUDGETS.moderate, ...over });
+    shouldRefine({ metrics, strictnessBudget: STRICTNESS_TRIGGER_BUDGETS.medium, ...over });
 
   it('triggers on appeal rate above 30% with at least 5 appeals', () => {
     const metrics = { ...base, appealRate: 0.31, appealCount: 5 };
@@ -144,6 +144,6 @@ describe('shouldRefine', () => {
   });
 
   it('uses the documented strictness budgets', () => {
-    expect(STRICTNESS_TRIGGER_BUDGETS).toEqual({ lenient: 0.10, moderate: 0.25, strict: 0.50 });
+    expect(STRICTNESS_TRIGGER_BUDGETS).toEqual({ loose: 0.10, medium: 0.25, strict: 0.50 });
   });
 });

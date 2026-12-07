@@ -24,15 +24,6 @@
  */
 export const POLICY_METRICS_DEFAULT_WINDOW_DAYS = 14;
 
-/** Strictness budgets are core constants (design §21): lenient 0.10, moderate 0.25, strict 0.50. */
-export const STRICTNESS_TRIGGER_BUDGETS = {
-  lenient: 0.10,
-  moderate: 0.25,
-  strict: 0.50,
-} as const;
-
-export type StrictnessLevel = keyof typeof STRICTNESS_TRIGGER_BUDGETS;
-
 /** Minimal structural shape of one ledger decision row; store records satisfy it unchanged. */
 export interface MetricsDecisionInput {
   readonly hostSessionId: string;
@@ -140,7 +131,7 @@ export type RefineReason = 'appeal_rate' | 'false_positives' | 'missed' | 'trigg
 
 export interface ShouldRefineInput {
   readonly metrics: PolicyMetrics;
-  /** Trigger-rate budget for the workspace strictness level (see STRICTNESS_TRIGGER_BUDGETS). */
+  /** Trigger-rate budget for the workspace strictness level: the caller resolves it from the single authoritative STRICTNESS_TRIGGER_BUDGETS in artificer-policy-generation (keyed by the workspace strictness levels loose/medium/strict). */
   readonly strictnessBudget: number;
   readonly manualRequest?: boolean;
   /** A challenger trial in flight suppresses every trigger (design §17: no parallel refinement). */

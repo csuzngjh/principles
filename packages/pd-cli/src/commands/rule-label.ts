@@ -77,6 +77,11 @@ type ValidatedArgs = {
   | { readonly targetKind: 'session'; readonly sessionId: string; readonly artifactId: string; readonly toolCallId?: number }
 );
 
+/** Type guard: the trimmed string when present and non-empty, null otherwise. */
+function nonEmptyString(value: string | undefined): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
 /** Validates flag coherence before anything is touched; returns the failure reason or the parsed args. */
 function validateArgs(opts: RuleLabelOptions): { ok: true; args: ValidatedArgs } | { ok: false; reason: string; nextAction: string } {
   if (typeof opts.label !== 'string' || !(LABEL_VALUES as readonly string[]).includes(opts.label)) {
@@ -87,49 +92,50 @@ function validateArgs(opts: RuleLabelOptions): { ok: true; args: ValidatedArgs }
     };
   }
   const label = opts.label as LabelValue;
-  const hasDecision = typeof opts.decision === 'string' && opts.decision.trim().length > 0;
-  const hasSession = typeof opts.session === 'string' && opts.session.trim().length > 0;
-  const hasToolCall = typeof opts.toolCall === 'string' && opts.toolCall.trim().length > 0;
-  const hasArtifact = typeof opts.artifactId === 'string' && opts.artifactId.trim().length > 0;
+  const decisionId = nonEmptyString(opts.decision);
+  const sessionId = nonEmptyString(opts.session);
+  const toolCallRaw = nonEmptyString(opts.toolCall);
+  const artifactId = nonEmptyString(opts.artifactId);
 
-  if (hasDecision && hasSession) {
-    return { ok: false, reason: 'target_ambiguous', nextAction: 'Label either a decision (--decision) or a session call (--session), not both.' };
-  }
-  if (!hasDecision && !hasSession) {
-    return { ok: false, reason: 'target_missing', nextAction: 'Pass --decision <id>, or --session <id> with --artifact-id (and --tool-call <n> for missed).' };
-  }
   if (opts.note !== undefined && (opts.note.trim().length === 0 || opts.note.length > 500)) {
     return { ok: false, reason: 'note_invalid', nextAction: 'The note must be 1 to 500 characters.' };
   }
 
-  if (hasDecision) {
+  if (decisionId !== null) {
+    if (sessionId !== null) {
+      return { ok: false, reason: 'target_ambiguous', nextAction: 'Label either a decision (--decision) or a session call (--session), not both.' };
+    }
     if (label === 'missed') {
       return { ok: false, reason: 'missed_needs_session_target', nextAction: 'A missed label marks a call that was never judged: pass --session <id> --tool-call <n> --artifact-id <id>.' };
     }
-    if (hasToolCall || hasArtifact) {
+    if (toolCallRaw !== null || artifactId !== null) {
       return { ok: false, reason: 'decision_target_extra_flags', nextAction: 'A decision label needs only --decision <id>; the decision row already carries its rule lineage.' };
     }
-    return { ok: true, args: { label, targetKind: 'decision', decisionId: (opts.decision as string).trim(), ...(opts.note === undefined ? {} : { note: opts.note }) } };
+    return { ok: true, args: { label, targetKind: 'decision', decisionId, ...(opts.note === undefined ? {} : { note: opts.note }) } };
+  }
+
+  if (sessionId === null) {
+    return { ok: false, reason: 'target_missing', nextAction: 'Pass --decision <id>, or --session <id> with --artifact-id (and --tool-call <n> for missed).' };
   }
 
   // session target: the rule context always comes from --artifact-id
-  if (!hasArtifact) {
+  if (artifactId === null) {
     return { ok: false, reason: 'artifact_missing', nextAction: 'A session label names the rule it belongs to: pass --artifact-id <id>.' };
   }
   if (label === 'missed') {
-    if (!hasToolCall) {
+    if (toolCallRaw === null) {
       return { ok: false, reason: 'tool_call_missing', nextAction: 'A missed label marks one concrete call: pass --tool-call <n> (the trajectory row id shown in the session view).' };
     }
-    const toolCallId = Number.parseInt(opts.toolCall ?? '', 10);
+    const toolCallId = Number.parseInt(toolCallRaw, 10);
     if (!Number.isInteger(toolCallId) || toolCallId <= 0) {
       return { ok: false, reason: 'tool_call_invalid', nextAction: 'Pass the numeric trajectory row id of the call, e.g. --tool-call 128.' };
     }
-    return { ok: true, args: { label, targetKind: 'session', sessionId: (opts.session as string).trim(), toolCallId, artifactId: (opts.artifactId as string).trim(), ...(opts.note === undefined ? {} : { note: opts.note }) } };
+    return { ok: true, args: { label, targetKind: 'session', sessionId, toolCallId, artifactId, ...(opts.note === undefined ? {} : { note: opts.note }) } };
   }
-  if (hasToolCall) {
+  if (toolCallRaw !== null) {
     return { ok: false, reason: 'tool_call_only_for_missed', nextAction: 'Only a missed label rebuilds one call; drop --tool-call or use --label missed.' };
   }
-  return { ok: true, args: { label, targetKind: 'session', sessionId: (opts.session as string).trim(), artifactId: (opts.artifactId as string).trim(), ...(opts.note === undefined ? {} : { note: opts.note }) } };
+  return { ok: true, args: { label, targetKind: 'session', sessionId, artifactId, ...(opts.note === undefined ? {} : { note: opts.note }) } };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -147,7 +153,8 @@ export async function handleRuleLabel(opts: RuleLabelOptions): Promise<void> {
 
   // Owner identity (ADR-0022): a registered Owner credential is the only authority for a governance write.
   const identity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
-  if (!identity.ownerId || !identity.credentialId) {
+  const { ownerId } = identity;
+  if (!ownerId || !identity.credentialId) {
     refuse(json, {
       reason: 'owner_authentication_required',
       nextAction: 'Register the Owner identity (PD_OWNER_ID + PD_OWNER_CREDENTIAL_ID, or ~/.pd/owner.json) and retry; labeling is an Owner governance write.',
@@ -232,6 +239,22 @@ export async function handleRuleLabel(opts: RuleLabelOptions): Promise<void> {
           return;
         }
         const rows = readPolicyReplayTrajectoryRows(workspaceDir, {});
+        // The call must belong to the labeled session: a session is the
+        // (hostKind, projectDir, sessionId) triple, so the row's session id must match
+        // and its host/project must be consistent with the session's own rows.
+        const targetRow = rows.rows.find((row) => row.id === args.toolCallId);
+        if (targetRow !== undefined) {
+          const belongs = targetRow.sessionId === args.sessionId
+            && !rows.rows.some((row) => row.sessionId === args.sessionId
+              && (row.projectDir !== targetRow.projectDir || row.hostKind !== targetRow.hostKind));
+          if (!belongs) {
+            refuse(json, {
+              reason: 'tool_call_not_in_session',
+              nextAction: 'That call belongs to a different session or scope; pass the trajectory row id of a call inside the session you are labeling.',
+            });
+            return;
+          }
+        }
         const reconstructed = reconstructPolicySourceCaseFromRows({
           rows: rows.rows,
           toolCallId: args.toolCallId ?? 0,
@@ -264,7 +287,7 @@ export async function handleRuleLabel(opts: RuleLabelOptions): Promise<void> {
           label: args.label,
           ...(args.note === undefined ? {} : { note: args.note }),
           actorKind: 'owner',
-          ownerId: identity.ownerId as string,
+          ownerId,
         }, now);
         const caseRecord = spec === null ? null : ledger.addLabelCase({
           ruleLineageId,

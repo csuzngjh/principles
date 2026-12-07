@@ -82,7 +82,7 @@ function policyContent(lineage: string): Record<string, unknown> {
 
 const LINEAGE = 'artifact-label-1';
 
-async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly withTrajectory?: boolean }): Promise<{ workspace: string; project: string; decisionId?: string }> {
+async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly withTrajectory?: boolean; readonly withForeignRow?: boolean }): Promise<{ workspace: string; project: string; decisionId?: string }> {
   const workspace = tempdir('pd-rule-label-gov-');
   const project = tempdir('pd-rule-label-project-');
   let seededDecisionId: string | undefined;
@@ -145,6 +145,10 @@ async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly w
       const base = Date.UTC(2026, 0, 1);
       insert.run('s1', 'write_file', 'success', JSON.stringify({ file_path: 'src/a.ts' }), new Date(base).toISOString(), project, 'codex', 'tu-1');
       insert.run('s1', 'write_file', 'success', JSON.stringify({ file_path: 'src/b.ts' }), new Date(base + 60_000).toISOString(), project, 'codex', 'tu-2');
+      if (opts.withForeignRow === true) {
+        // row id 3: a call that exists in the trajectory but belongs to another session
+        insert.run('s2', 'write_file', 'success', JSON.stringify({ file_path: 'src/c.ts' }), new Date(base + 120_000).toISOString(), project, 'codex', 'tu-3');
+      }
     } finally {
       db.close();
     }
@@ -180,6 +184,12 @@ async function runCommand(args: readonly string[]): Promise<CapturedRun> {
   }
 }
 
+/** Type guard for fixture values that must exist; a missing one is a broken fixture, not a type assertion. */
+function mustString(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) throw new Error('test fixture did not produce the expected string');
+  return value;
+}
+
 function parseSingleJson(stdout: string): Record<string, unknown> {
   const trimmed = stdout.trim();
   expect(trimmed.startsWith('{')).toBe(true);
@@ -210,7 +220,7 @@ describe('pd rule label', () => {
 
   it('correct_block on a decision writes label and trigger case with the decision facts, strict single JSON', async () => {
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
-    const run = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'correct_block', '--note', 'good catch', '--workspace', workspace, '--json']);
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'correct_block', '--note', 'good catch', '--workspace', workspace, '--json']);
     expect(run.exitCode, run.stdout).toBe(0);
     const output = parseSingleJson(run.stdout);
     expect(output).toMatchObject({
@@ -226,12 +236,12 @@ describe('pd rule label', () => {
     const cases = readRows(workspace, 'policy_label_cases');
     expect(cases).toHaveLength(1);
     expect(cases[0]).toMatchObject({ expect: 'trigger', label_id: output.labelId });
-    expect(JSON.parse(cases[0]?.facts_json as string)).toEqual({ 'session.writeTargets': 3 });
+    expect(JSON.parse(mustString(cases[0]?.facts_json))).toEqual({ 'session.writeTargets': 3 });
   });
 
   it('false_positive writes a no_trigger case', async () => {
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
-    const run = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'false_positive', '--workspace', workspace, '--json']);
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'false_positive', '--workspace', workspace, '--json']);
     expect(run.exitCode, run.stdout).toBe(0);
     const output = parseSingleJson(run.stdout);
     expect(output).toMatchObject({ status: 'ok', expect: 'no_trigger' });
@@ -242,7 +252,7 @@ describe('pd rule label', () => {
 
   it('registration-only labels write no case', async () => {
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
-    const run = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'substantive', '--workspace', workspace, '--json']);
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'substantive', '--workspace', workspace, '--json']);
     expect(run.exitCode, run.stdout).toBe(0);
     const output = parseSingleJson(run.stdout);
     expect(output).toMatchObject({ status: 'ok', label: 'substantive' });
@@ -262,7 +272,7 @@ describe('pd rule label', () => {
     });
     const cases = readRows(workspace, 'policy_label_cases');
     expect(cases).toHaveLength(1);
-    const facts = JSON.parse(cases[0]?.facts_json as string) as Record<string, unknown>;
+    const facts = JSON.parse(mustString(cases[0]?.facts_json)) as Record<string, unknown>;
     // rebuilt facts must carry the expression-referenced session fact from the real trajectory
     expect(facts['session.writeTargets']).toBe(2);
     expect(String(cases[0]?.description)).toContain('s1');
@@ -273,7 +283,7 @@ describe('pd rule label', () => {
     process.env[ENV_OWNER] = '';
     process.env[ENV_CRED] = '';
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
-    const run = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'correct_block', '--workspace', workspace, '--json']);
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'correct_block', '--workspace', workspace, '--json']);
     expect(run.exitCode).toBe(1);
     const output = parseSingleJson(run.stdout);
     expect(output).toMatchObject({ status: 'refused', reason: 'owner_authentication_required' });
@@ -292,15 +302,26 @@ describe('pd rule label', () => {
 
   it('refuses incoherent flag combinations before touching the workspace', async () => {
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
-    const ambiguous = await runCommand(['rule', 'label', '--decision', decisionId as string, '--session', 's1', '--label', 'correct_block', '--workspace', workspace, '--json']);
+    const ambiguous = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--session', 's1', '--label', 'correct_block', '--workspace', workspace, '--json']);
     expect(parseSingleJson(ambiguous.stdout)).toMatchObject({ status: 'refused', reason: 'target_ambiguous' });
-    const missedOnDecision = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'missed', '--workspace', workspace, '--json']);
+    const missedOnDecision = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'missed', '--workspace', workspace, '--json']);
     expect(parseSingleJson(missedOnDecision.stdout)).toMatchObject({ status: 'refused', reason: 'missed_needs_session_target' });
     const missedNoCall = await runCommand(['rule', 'label', '--session', 's1', '--artifact-id', LINEAGE, '--label', 'missed', '--workspace', workspace, '--json']);
     expect(parseSingleJson(missedNoCall.stdout)).toMatchObject({ status: 'refused', reason: 'tool_call_missing' });
-    const badLabel = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'wrong', '--workspace', workspace, '--json']);
+    const badLabel = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'wrong', '--workspace', workspace, '--json']);
     expect(parseSingleJson(badLabel.stdout)).toMatchObject({ status: 'refused', reason: 'label_invalid' });
     expect(readRows(workspace, 'policy_labels')).toHaveLength(0);
+  });
+
+  it('refuses a missed label when the call exists but belongs to a different session', async () => {
+    const { workspace } = await seedWorkspace({ withTrajectory: true, withForeignRow: true });
+    // row id 3 belongs to session s2, not s1: the command must refuse without writing any state
+    const run = await runCommand(['rule', 'label', '--session', 's1', '--tool-call', '3', '--artifact-id', LINEAGE, '--label', 'missed', '--workspace', workspace, '--json']);
+    expect(run.exitCode).toBe(1);
+    const output = parseSingleJson(run.stdout);
+    expect(output).toMatchObject({ status: 'refused', reason: 'tool_call_not_in_session' });
+    expect(readRows(workspace, 'policy_labels')).toHaveLength(0);
+    expect(readRows(workspace, 'policy_label_cases')).toHaveLength(0);
   });
 
   it('refuses a missed label for a call absent from the trajectory', async () => {
@@ -315,7 +336,7 @@ describe('pd rule label', () => {
   it('refuses notes outside the 1-500 character contract', async () => {
     const { workspace, decisionId } = await seedWorkspace({ withDecision: true });
     const longNote = 'x'.repeat(501);
-    const run = await runCommand(['rule', 'label', '--decision', decisionId as string, '--label', 'correct_block', '--note', longNote, '--workspace', workspace, '--json']);
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'correct_block', '--note', longNote, '--workspace', workspace, '--json']);
     expect(parseSingleJson(run.stdout)).toMatchObject({ status: 'refused', reason: 'note_invalid' });
     expect(readRows(workspace, 'policy_labels')).toHaveLength(0);
   });
