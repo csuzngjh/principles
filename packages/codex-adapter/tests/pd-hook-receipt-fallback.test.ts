@@ -25,7 +25,10 @@ function workspace(minimalMetadata: boolean): { root: string; env: Record<string
   initializeCodexRuntimeBaseline(root);
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  if (minimalMetadata) config.features['host_identity_minimal_metadata'].enabled = true;
+  // Unconditional assignment: the flag now defaults to enabled, so a
+  // conditional `if (true) ... = true` would leave `workspace(false)`
+  // silently running with the flag ON and the negative assertion vacuous.
+  config.features['host_identity_minimal_metadata'].enabled = minimalMetadata;
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   // Isolate CODEX_HOME so the hook's user-workspace-first resolution cannot
   // adopt THIS machine's real ~/.codex/pd-workspace instead of the fixture.

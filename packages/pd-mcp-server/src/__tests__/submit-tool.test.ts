@@ -1023,7 +1023,10 @@ describe('target-turn evidence read classification (K)', () => {
   async function kWorkspace(flags: { readonly minimalMetadata: boolean }, withObservation: boolean, corruptDb = false): Promise<string> {
     const workspaceDir = await mkdtemp(join(tmpdir(), 'pd-k3-'));
     const config = getDefaultPdConfig();
-    if (flags.minimalMetadata) config.features.host_identity_minimal_metadata.enabled = true;
+    // Unconditional assignment: the flag now defaults to enabled, so a
+    // conditional `if (true) ... = true` would make a future
+    // `minimalMetadata: false` case silently test the wrong configuration.
+    config.features.host_identity_minimal_metadata.enabled = flags.minimalMetadata;
     await mkdir(join(workspaceDir, '.pd'), { recursive: true });
     await writeFile(join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     await mkdir(join(workspaceDir, '.state'), { recursive: true });

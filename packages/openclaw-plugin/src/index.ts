@@ -68,12 +68,13 @@ import { isMinimalTrigger } from '@principles/core/prompt-builder';
 const startedWorkspaces = new Set<string>();
 
 // PRI-343 remediation (P0 consent re-audit 2026-11-29): the module-level
-// allowConversationAccess auto-grant is REMOVED. An ABSENT flag is not
-// authorization — silently writing `true` into the host config at import time
-// enabled conversation capture without an Owner decision (audit finding F2).
-// The health check below reports the missing flag with fix guidance instead;
-// `ensureConversationAccessInConfig` stays exported for tooling/tests but is
-// no longer called from any production path.
+// allowConversationAccess auto-grant at import time stays REMOVED — import
+// must never mutate host config as a side effect.
+// SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07) then reversed
+// the F2 opt-in posture for the ACTIVATION health check below: installing PD
+// IS the learning authorization, so an ABSENT flag is a never-asked state and
+// self-assembles to true there through the locked writer. An EXPLICIT false
+// opt-out remains terminal and is never rewritten.
 
 // ── Conversation Access Health Check (PRI-343) ────────────────────────────
 // Re-exported from core/config-health.ts for backward compatibility.
@@ -407,8 +408,11 @@ const plugin = {
         api.logger.warn(`[PD:health] mcp-binding update failed: ${String(err instanceof Error ? err.message : err)}`);
       }
 
-      // PRI-343: Check allowConversationAccess — auto-fix if missing/false, warn if fix fails.
-      // Uses file locking to prevent race conditions with concurrent writers.
+      // PRI-343 / SPEC-PD-ZERO-CONFIG-LEARNING-001: check allowConversationAccess —
+      // auto-fix only when ABSENT (never asked); an EXPLICIT false opt-out is
+      // honored in the branch above and never reaches the writer. Warn if the
+      // fix itself fails. Uses file locking to prevent race conditions with
+      // concurrent writers.
       const pluginEntry = getPluginEntry(api.config, api.id);
       const accessCheck = checkConversationAccessConfig(pluginEntry);
       if (!accessCheck.authorized && isExplicitConversationAccessOptOut(pluginEntry)) {
@@ -433,7 +437,7 @@ const plugin = {
             api.logger.info(
               `[PD:health] conversation hooks (llm_output / trajectory) were off by default and have been enabled ` +
               `(installing PD is the learning authorization; set allowConversationAccess=false explicitly to opt out permanently). ` +
-              `Previous state: ${accessCheck.reason}`,
+              `Restart the OpenClaw gateway for the change to take effect. Previous state: ${accessCheck.reason}`,
             );
           } else {
             api.logger.warn(
