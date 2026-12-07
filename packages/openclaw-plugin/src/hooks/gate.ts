@@ -536,6 +536,10 @@ export function handleSharedRuleHostResult(
   // PRI-899: shared-path activation lineage — resolve once, use for every deny
   // accounting branch below (resolvable and unresolved target path).
   const liveActivationId = extractLiveActivationId(metadata);
+  // SPEC-PD-RULE-POLICY-001 (task 23.4): the shared gate marks a block whose
+  // winner is a RulePolicyV2 rule — OpenClaw routes that block's own rendered
+  // text verbatim instead of the receipt/generic wrappers.
+  const policyEvaluated = metadata?.['policyEvaluated'] === true;
   const denyReason = result.reason ?? 'RuleHost denied the tool call';
   if (action.normalizedPath === null) {
     if (result.decision === 'deny') {
@@ -549,6 +553,7 @@ export function handleSharedRuleHostResult(
         ruleId,
         principleId,
         activationId: liveActivationId,
+        ...(policyEvaluated ? { policyEvaluated: true } : {}),
         ...evidenceToolIds(event),
       }, logger);
     }
@@ -622,6 +627,7 @@ export function handleSharedRuleHostResult(
       ruleId,
       principleId,
       activationId: liveActivationId,
+      ...(policyEvaluated ? { policyEvaluated: true } : {}),
       ...evidenceToolIds(event),
     }, logger);
   }
@@ -709,6 +715,8 @@ export function accountSharedDeny(
     /** PD v2 Phase 1: host tool-call identity for evidence native refs. */
     toolCallId?: string;
     runId?: string;
+    /** SPEC-PD-RULE-POLICY-001 (task 23.4): the deny winner is a RulePolicyV2 rule — the block copy is the rule's own text, verbatim. */
+    policyEvaluated?: boolean;
   },
   logger: { warn?: (_message: string) => void; error?: (_message: string) => void },
 ): PluginHookBeforeToolCallResult {
@@ -779,6 +787,7 @@ export function accountSharedDeny(
       blockSource: SHARED_RULE_HOST_BLOCK_SOURCE,
       ruleId: accounting.ruleId,
       principleId: accounting.principleId,
+      ...(accounting.policyEvaluated === true ? { policyEvaluated: true } : {}),
     }, logger),
   };
 }

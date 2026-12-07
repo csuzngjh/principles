@@ -1684,16 +1684,6 @@
       "alternativeConsidered": "Keeping host-runtime's frozen literal was rejected because it is exactly the duplicate definition the review required converging; a type-only export cannot carry the runtime path value."
     },
     {
-      "entry": "./runtime",
-      "symbol": "STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE",
-      "kind": "value",
-      "addedIn": "PRI-1339",
-      "expiresAt": "2027-12-07",
-      "consumers": [
-        "packages/pd-cli/src/commands/runtime-init.ts"
-      ],
-      "whyNotInternal": "pd-cli runs in a separate package and must distinguish the exact fail-closed baseline-incompatibility error emitted by core before it is allowed to archive and rebuild a state.db; keeping the reason code private would force the CLI to duplicate a magic string or parse prose, both of which drift from the storage authority.",
-      "alternativeConsidered": "A narrow new subpath was rejected because it adds a new public entry point requiring owner approval for one stable error constant; duplicating the literal in pd-cli was rejected as a second source of truth.",
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "FACT_CATALOG",
       "kind": "value",
@@ -1740,6 +1730,30 @@
       ],
       "whyNotInternal": "host-runtime reconstructs the source decision evidence consumed by the core generation loop; duplicating this contract locally would create a second source-evidence truth.",
       "alternativeConsidered": "A new narrow generation subpath was rejected to avoid expanding the public subpath surface; a local structural copy was rejected because this is the live cross-package contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "renderSituationGuidance",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-situation-injection.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 task 23.3 (Requirement 19.2, 19.3; design.md §19, P-1): every host injects the verbatim situation self-assessment guidance while at least one RulePolicyV2 rule is live, and no host may define its own wording — the shared host-runtime assembly must reach the ONE core renderer through a public subpath. Authorization: Owner-approved batch B4 implementation plan (tasks 23.2–23.4). Exit: removed together with the RulePolicy feature if it is ever retired.",
+      "alternativeConsidered": "Re-implementing the P-1 text in host-runtime or per host was rejected — that is exactly the duplication Requirement 19.3 forbids; exporting through the wide ./runtime barrel was rejected."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "SituationGuidanceArgs",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-situation-injection.ts"
+      ],
+      "whyNotInternal": "The argument type of renderSituationGuidance; same admission as the renderer (SPEC-PD-RULE-POLICY-001 task 23.3, PRI-1338).",
+      "alternativeConsidered": "Structural re-declaration in host-runtime was rejected — it would drift from the renderer's own contract."
     }
   ],
   "removals": [

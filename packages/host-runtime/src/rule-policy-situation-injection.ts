@@ -19,6 +19,7 @@ import {
   renderRulePolicyCard,
   renderSituationGuidance,
   type PdLocale,
+  type SituationGuidanceArgs,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { loadActivePolicies, type PolicyLoadFault } from './rule-policy-active.js';
 import { rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
@@ -58,13 +59,14 @@ export function buildSituationGuidanceInjection(input: {
     const promptLines = live.map(
       (policy) => renderRulePolicyCard(policy.policy, policy.enforcement, host, input.locale).promptLine,
     );
-    const text = renderSituationGuidance({
-      // The P-1 fallback line is the designed behavior when no hint is
-      // supplied: PD's block/reminder messages carry the full declare command.
+    // The P-1 fallback line is the designed behavior when no hint is
+    // supplied: PD's block/reminder messages carry the full declare command.
+    const guidanceArgs: SituationGuidanceArgs = {
       declareHint: null,
       livePromptLines: promptLines,
       locale: input.locale,
-    });
+    };
+    const text = renderSituationGuidance(guidanceArgs);
     return { text, liveCount: live.length, faults };
   } finally {
     connection.close();

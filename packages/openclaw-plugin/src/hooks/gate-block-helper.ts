@@ -41,6 +41,14 @@ export interface BlockContext {
   ruleId?: string;
   /** Principle id from the rule result — enables PRI-530 receipt copy attribution */
   principleId?: string;
+  /**
+   * SPEC-PD-RULE-POLICY-001 (task 23.4): the blocking verdict came from a
+   * RulePolicyV2 rule. Policy blocks use the rule's own rendered text
+   * verbatim — it already carries what is missing, how to continue and the
+   * waiver path; the receipt/generic wrappers would double-narrate and give
+   * the wrong unblocking guidance.
+   */
+  policyEvaluated?: boolean;
 }
 
 /** Payload persisted to trajectory.db gate_blocks for one block decision. */
@@ -231,6 +239,11 @@ export function buildGateBlockReason(
   logger: { warn?: (_message: string) => void },
 ): string {
   const displayPath = blockCtx.filePath ?? '<unresolved>';
+  // RulePolicyV2 blocks route their own rendered reason verbatim; every other
+  // source keeps the existing copy below.
+  if (blockCtx.policyEvaluated === true) {
+    return blockCtx.reason;
+  }
   if (isRuleHostBlockSource(blockCtx.blockSource)) {
     const metadata = loadPrincipleReceiptMetadata(wctx.workspaceDir, blockCtx.ruleId, blockCtx.principleId);
     if (metadata) {
