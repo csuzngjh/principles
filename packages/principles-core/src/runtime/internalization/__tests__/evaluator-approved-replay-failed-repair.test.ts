@@ -49,13 +49,22 @@ const BROKEN_RULE_CODE = `function evaluate(input, helpers) {
 }`;
 
 function artificerArtifactContent(): string {
+  const ruleContext = {
+    version: 2,
+    history: { status: 'unavailable', truncated: false, calls: [] },
+    facts: { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null },
+  };
+  const cases = [
+    { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext },
+    { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/workspace/a.ts' }, expectedDecision: 'allow', ruleContext },
+  ];
   return JSON.stringify({
     implementationSummary: 'broken rule', risks: [],
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:p758'],
     implementationCode: BROKEN_RULE_CODE,
-    goldenTraceCases: [
-      { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-      { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/workspace/a.ts' }, expectedDecision: 'allow' },
-    ],
+    goldenTraceCases: cases,
+    ownerGoldenTraceCases: cases,
     affectedTools: ['write_file'],
   });
 }

@@ -81,12 +81,22 @@ async function succeed(id: string): Promise<void> {
 }
 
 function codeBearingArtificerContent(overrides: Record<string, unknown> = {}): string {
+  const ruleContext = {
+    version: 2,
+    history: { status: 'unavailable', truncated: false, calls: [] },
+    facts: { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null },
+  };
+  const defaultCases = [
+    { caseId: 'c-neg', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext },
+    { caseId: 'c-pos', kind: 'positive', toolName: 'edit_file', params: { path: '/project/src/safe.ts' }, expectedDecision: 'allow', ruleContext },
+  ];
+  const goldenTraceCases = overrides.goldenTraceCases ?? defaultCases;
   return JSON.stringify({
     implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false }; }',
-    goldenTraceCases: [
-      { caseId: 'c-neg', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-      { caseId: 'c-pos', kind: 'positive', toolName: 'edit_file', params: { path: '/project/src/safe.ts' }, expectedDecision: 'allow' },
-    ],
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
+    goldenTraceCases,
+    ownerGoldenTraceCases: overrides.ownerGoldenTraceCases ?? goldenTraceCases,
     affectedTools: ['edit_file'],
     ...overrides,
   });
