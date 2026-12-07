@@ -263,8 +263,10 @@ function evaluatorApproved(taskId: string, artificerArtifactId: string): unknown
 let tmpDir = '';
 
 function makeTmpDir(): string {
-  const dir = path.join(os.tmpdir(), `pd-xpkg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  fs.mkdirSync(dir, { recursive: true });
+  // mkdtempSync creates the directory atomically with an unguessable suffix —
+  // the predictable `os.tmpdir() + Date.now()` shape is flagged as insecure
+  // temp-file creation (CodeQL js/insecure-temporary-file).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-xpkg-'));
   // PRI-661: the pipeline's evaluator replay resolves the production gate
   // context from durable workspace provenance. Seed the declaration the real
   // OpenClaw host would persist on startup (same mapping constants), so the
