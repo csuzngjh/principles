@@ -25,3 +25,9 @@ export type { ReplayReport, ReplayTimelineCall, SessionTimeline } from './policy
 export { FACT_CATALOG_VERSION } from './fact-catalog.js';
 export { COGNITIVE_ACT_REGISTRY_VERSION } from './cognitive-acts.js';
 export type { PdLocale } from './cognitive-acts.js';
+export { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from './policy-testing.js';
+export type { PolicyTestReport, PolicyTestCaseResult, MatrixCase, MatrixCaseResult, HostPolicyDefaults } from './policy-testing.js';
+export { renderRulePolicyCard } from './rule-policy-card.js';
+export type { RulePolicyCard, RulePolicyCardHost } from './rule-policy-card.js';
+export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from './policy-artifact.js';
+export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport } from './policy-artifact.js';
