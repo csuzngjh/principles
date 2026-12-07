@@ -1002,12 +1002,6 @@ describe('Regression: Flag Registry Consistency', () => {
     expect(defaults.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
   });
 
-  it('diagnostician_core_grounding is in defaults', () => {
-    const defaults = getDefaultPdConfig();
-    expect(Object.hasOwn(defaults.features, 'diagnostician_core_grounding')).toBe(true);
-    expect(defaults.features.diagnostician_core_grounding).toEqual({ category: 'quiet', enabled: true });
-  });
-
   it('internalization_core_grounding is a gone tombstone (PRI-751: runners hardcode coreGrounding=true)', () => {
     const defaults = getDefaultPdConfig();
     expect(defaults.features.internalization_core_grounding).toEqual({ category: 'gone', enabled: false });

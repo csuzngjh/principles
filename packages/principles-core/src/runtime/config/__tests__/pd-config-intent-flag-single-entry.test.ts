@@ -61,7 +61,7 @@ describe('isIntentAnchoringEnabled — the single predicate', () => {
       ...base,
       config: {
         ...base.config,
-        features: { ...base.config.features, diagnostician_core_grounding: { category: 'quiet', enabled: true } },
+        features: { ...base.config.features, feedback_channel: { category: 'quiet', enabled: true } },
       },
     };
     expect(isIntentAnchoringEnabled(other)).toBe(false);

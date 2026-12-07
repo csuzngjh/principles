@@ -10,8 +10,7 @@ import { computeEffectivePdConfig, validatePdConfig } from '@principles/core/run
  * 证据链说明 (两层拆分, 因包依赖边界):
  *   层 1 (本文件): installer 产物 YAML 的确切默认值
  *   层 2 (已由 packages/principles-core feature-flag-contract.test.ts 覆盖):
- *     registry 默认 evaluator_artificer_repair_loop=ON、
- *     internalization_auto_consumer=ON、internalization_full_chain=ON。
+ *     registry 默认 internalization_auto_consumer=ON、internalization_full_chain=ON。
  *   installer 不显式覆盖这些 flag (层 1 断言) × registry 默认 (层 2 已测)
  *   ⟹ fresh install 上修复后语义生效。
  *   注: 本包不依赖 @principles/core (打包边界), 不在此 import —
@@ -40,7 +39,6 @@ describe('Journey 12 — fresh install 默认面 (Outcome B)', () => {
     // installer 不显式禁用修复相关 flag → registry 默认生效 (层 2 证据:
     // principles-core feature-flag-contract.test.ts 断言三者默认 ON)
     const features = parsed.features as Record<string, { enabled: boolean }>;
-    expect(features['evaluator_artificer_repair_loop']).toBeUndefined();
     expect(features['internalization_auto_consumer']).toBeUndefined();
     expect(features['internalization_full_chain']).toBeUndefined();
     // PRI-797: signal_collector registry 默认已翻为 ON——fresh config 不物化该

@@ -253,7 +253,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // confirmed zero executable consumers; stale config keys now warn unknown.
 
   { id: 'diagnostician_async_cli', category: 'quiet', enabled: false, since: '2026-06-11', description: 'Async pain-record CLI — submit and return immediately, diagnosis runs in background. Default: false until orchestrator exists.' },
-  { id: 'diagnostician_core_grounding', category: 'quiet', enabled: true, since: '2026-06-11', description: 'Core principle grounding in diagnostician prompt (Arm 2)' },
   // internalization_core_grounding retired in PRI-751 (reality re-verified by
   // PRI-752's audit): no production reader ever materialized — the
   // dreamer/philosopher/scribe runners enable core grounding unconditionally
@@ -291,17 +290,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // operators can list failed tasks out of the box; disable via .pd/config.yaml:
   // failed_tasks_observability: { enabled: false }.
   { id: 'failed_tasks_observability', category: 'quiet', enabled: true, since: '2026-07-04', description: 'Failed tasks observability — list/view failed pipeline tasks' },
-  // PRI-509/P0-D: Evaluator→Artificer repair loop. When evaluator returns needs_revision,
-  // auto-seed an artificer repair task carrying the evaluator's requiredChanges/concerns
-  // as repairPayload. Repair iteration capped at 2 rounds; on the 3rd needs_revision the
-  // task enters needs_human_review (fail loud, EP-03). Default ON since MVP core-loop
-  // closure (MVP_CORE_LOOP_CONTRACT INV-02: needs_revision MUST have an automatic
-  // revision out-edge; INV-07 liveness) and now wired in the production auto-consumer
-  // (previously intentionally NOT wired — audit ISSUE-005). The commit gate
-  // (commitNextTaskProposal single transition decision) guarantees needs_revision
-  // never ALSO seeds a normal successor. Roll back = set enabled: false in config
-  // (restores legacy dead-end behavior for diagnosis only).
-  { id: 'evaluator_artificer_repair_loop', category: 'quiet', enabled: true, since: '2026-07-04', description: 'PRI-509/P0-D: Evaluator→Artificer repair loop — auto-seed artificer repair on needs_revision (2-round cap → needs_human_review). Default ON (INV-02 liveness); production-wired in auto-consumer since 2026-08-18.' },
   // PRI-819 R-06 (Owner decision 2026-09-18): the three dormant
   // progressive-disclosure flags are retired — their runtime readers and the
   // gated Layer 0/1/2 branches were deleted in the same change. Kept as gone

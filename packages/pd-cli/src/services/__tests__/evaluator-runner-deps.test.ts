@@ -38,26 +38,19 @@ import { RuntimeStateManager, type SeedArtificerRepairParams, type TaskRecord } 
 
 // ─── Test workspace helpers ────────────────────────────────────────────────
 
-function createTempWorkspace(featureFlagEnabled: boolean | null): string {
+function createTempWorkspace(): string {
   // CodeQL: use mkdtempSync for atomic, unpredictable temp dir creation
   // (avoids path-prediction risk from Date.now() + Math.random()).
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri-510-'));
   const pdDir = path.join(tmpDir, '.pd');
   fs.mkdirSync(pdDir, { recursive: true });
-  // When featureFlagEnabled is null, write a config WITHOUT the
-  // evaluator_artificer_repair_loop entry (defaults apply → false).
-  // Otherwise include the 3 core features + the repair-loop flag.
-  const repairFlagEntry =
-    featureFlagEnabled === null
-      ? ''
-      : `  evaluator_artificer_repair_loop: { category: quiet, enabled: ${featureFlagEnabled}, since: '2026-07-04' }\n`;
   const yaml = `
 version: 1
 features:
   prompt: { category: core, enabled: true }
   code_tool_hook: { category: core, enabled: true }
   defer_archive: { category: core, enabled: true }
-${repairFlagEntry}workspace:
+workspace:
   default: ${tmpDir.replace(/\\/g, '/')}
 internalAgents:
   defaultRuntime: pi-ai.lmstudio
@@ -169,8 +162,8 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
     tmpWorkspaces = [];
   });
 
-  it('flag enabled → isRepairLoopEnabled() returns true (EP-02: production wiring works)', () => {
-    const workspaceDir = createTempWorkspace(true);
+  it('isRepairLoopEnabled() returns true unconditionally (EP-02: production wiring works)', () => {
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager } = createMockStateManager();
 
@@ -190,46 +183,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
     expect(deps.isRepairLoopEnabled()).toBe(true);
   });
 
-  it('flag disabled → isRepairLoopEnabled() returns false (backward compatible)', () => {
-    const workspaceDir = createTempWorkspace(false);
-    tmpWorkspaces.push(workspaceDir);
-    const { stateManager } = createMockStateManager();
-
-    const deps = createEvaluatorRunnerDeps({
-      stateManager,
-      runtimeAdapter: {} as never,
-      eventEmitter: {} as never,
-      validator: {} as never,
-      artifactStore: {} as never,
-      workspaceDir,
-    });
-
-    expect(typeof deps.isRepairLoopEnabled).toBe('function');
-    if (typeof deps.isRepairLoopEnabled !== 'function') throw new Error('isRepairLoopEnabled missing');
-    expect(deps.isRepairLoopEnabled()).toBe(false);
-  });
-
-  it('flag absent in config → isRepairLoopEnabled() returns true (P0-D: default-on since core-loop closure)', () => {
-    const workspaceDir = createTempWorkspace(null);
-    tmpWorkspaces.push(workspaceDir);
-    const { stateManager } = createMockStateManager();
-
-    const deps = createEvaluatorRunnerDeps({
-      stateManager,
-      runtimeAdapter: {} as never,
-      eventEmitter: {} as never,
-      validator: {} as never,
-      artifactStore: {} as never,
-      workspaceDir,
-    });
-
-    expect(typeof deps.isRepairLoopEnabled).toBe('function');
-    if (typeof deps.isRepairLoopEnabled !== 'function') throw new Error('isRepairLoopEnabled missing');
-    // 契约变更 (2026-08-18, INV-02): registry 默认 ON;flag 缺省 = 默认生效
-    expect(deps.isRepairLoopEnabled()).toBe(true);
-  });
-
-  it('malformed config → isRepairLoopEnabled() falls back to registry defaults (default-on), never throws', () => {
+  it('malformed config → isRepairLoopEnabled() remains enabled, never throws', () => {
     // CodeQL: use mkdtempSync for atomic, unpredictable temp dir creation.
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri-510-malformed-'));
     tmpWorkspaces.push(tmpDir);
@@ -248,15 +202,14 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
       workspaceDir: tmpDir,
     });
 
-    // Malformed config must NOT throw — falls back to registry defaults
-    // (P0-D: evaluator_artificer_repair_loop default-on since core-loop closure).
+    // Repair loop is unconditionally enabled (Wave 2G) and never throws on malformed config.
     expect(typeof deps.isRepairLoopEnabled).toBe('function');
     if (typeof deps.isRepairLoopEnabled !== 'function') throw new Error('isRepairLoopEnabled missing');
     expect(deps.isRepairLoopEnabled()).toBe(true);
   });
 
   it('seedArtificerRepairTask → creates artificer task with repairPayload in diagnosticJson (rc-1, rc-6)', async () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager, createdTasks } = createMockStateManager();
     const params = makeValidSeedParams();
@@ -334,7 +287,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
   });
 
   it('seedArtificerRepairTask → deterministic id + replay reuse (P0-4); 不同 iteration 不同 id (rc-7)', async () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager } = createMockStateManager();
     const params = makeValidSeedParams();
@@ -373,7 +326,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
   });
 
   it('seedArtificerRepairTask → terminal (succeeded/failed/NHR) round refuses reuse (PRI-718 revise ≠ resume)', async () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager, createdTasks } = createMockStateManager();
     const params = makeValidSeedParams();
@@ -402,7 +355,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
   });
 
   it('PRI-1299 clean-slate: 无亲缘 repair row 复用一律 fail-closed 拒绝且零写入 (回填已退役); 来源不可证明同样拒绝', async () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager, createdTasks } = createMockStateManager();
     const params = makeValidSeedParams();
@@ -466,7 +419,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
   });
 
   it('host-runtime 与 pd-cli 并发 seed 同一 Repair — 同一 authority 只落一行', async () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const hostState = new RuntimeStateManager({ workspaceDir });
     const cliState = new RuntimeStateManager({ workspaceDir });
@@ -512,7 +465,7 @@ describe('PRI-510 (DEFECT-004): createEvaluatorRunnerDeps wires repair loop into
   });
 
   it('deps spread contains all required base PeerRunnerDeps fields (EP-02: real path gets full deps)', () => {
-    const workspaceDir = createTempWorkspace(true);
+    const workspaceDir = createTempWorkspace();
     tmpWorkspaces.push(workspaceDir);
     const { stateManager } = createMockStateManager();
     const fakeRuntimeAdapter = { kind: () => 'pi-ai' } as never;

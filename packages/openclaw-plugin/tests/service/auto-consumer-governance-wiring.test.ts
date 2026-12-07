@@ -85,17 +85,10 @@ function writeConfig(features: Record<string, unknown> = {}, agents: Record<stri
 }
 
 describe('createEvaluatorRepairDeps', () => {
-  it('flag 未配置 (config 合法) → registry 默认 (default ON) 生效', () => {
-    // 写一个无关 flag 使 config 合法;repair loop 走 registry 默认
+  it('repair loop 无条件启用 (Wave 2G)', () => {
     writeConfig({ gfi: '{ category: quiet, enabled: false }' });
     const deps = createEvaluatorRepairDeps(workspaceDir, stateManager, logger);
     expect(deps.isRepairLoopEnabled()).toBe(true);
-  });
-
-  it('config 显式 enabled:false → kill-switch 生效', () => {
-    writeConfig({ 'evaluator_artificer_repair_loop': '{ category: quiet, enabled: false }' });
-    const deps = createEvaluatorRepairDeps(workspaceDir, stateManager, logger);
-    expect(deps.isRepairLoopEnabled()).toBe(false);
   });
 
   it('seedArtificerRepairTask 创建 pending repair 任务并携带 payload', async () => {

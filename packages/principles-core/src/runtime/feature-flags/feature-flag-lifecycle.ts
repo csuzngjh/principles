@@ -101,14 +101,8 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Background orchestrator shipped and validated',
     retirementCriteria: 'Async path abandoned (orchestrator descoped) — delete CLI path + flag',
   },
-  diagnostician_core_grounding: {
-    decision: 'KEEP_QUIET',
-    consumers: ['principles-core/src/runtime/internaliz*/diagnostician prompt builders'],
-    evidence: 'Core principle grounding in diagnostician prompt (Arm 2, since 2026-06-11); default-on',
-    decided: '2026-08-27',
-    graduationCriteria: 'Stable prompt feature; promotion to core optional',
-    retirementCriteria: 'Prompt design drops grounding block',
-  },
+  // diagnostician_core_grounding: RETIRED in Clean-Slate Wave 2G (default-on
+  // since 2026-06-11; Stage A/B diagnostician runners enable coreGrounding unconditionally).
   // diagnostician_split_pipeline: RETIRED in Clean-Slate Wave 2B (3-stage split
   // pipeline is the sole implementation; PRI-638 cutover shim removed).
   // diagnostician_llm_degradation: RETIRED in Clean-Slate Wave 2D (graduated
@@ -161,19 +155,8 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'Already the default experience; promotion to core optional',
     retirementCriteria: 'Failed-task surface redesigned (flag collapses into new surface)',
   },
-  evaluator_artificer_repair_loop: {
-    decision: 'KEEP_QUIET',
-    // PRI-779 reality sync: the former 'openclaw-plugin/src/service/auto-consume*'
-    // glob no longer resolves (file renamed/moved). Verified executable reads
-    // (both `isFeatureEnabled(flags, 'evaluator_artificer_repair_loop')`):
-    // host-runtime/src/internalization-consumer-governance.ts:160 and
-    // pd-cli/src/services/rulehost-pipeline-runner.ts:693.
-    consumers: ['host-runtime/src/internalization-consumer-governance.ts', 'pd-cli/src/services/rulehost-pipeline-runner.ts'],
-    evidence: 'PRI-509/P0-D repair loop; MVP_CORE_LOOP_CONTRACT INV-02 (needs_revision out-edge); production-wired since 2026-08-18; default-on',
-    decided: '2026-08-27',
-    graduationCriteria: 'INV-02 liveness depends on it — promotion to core warranted',
-    retirementCriteria: 'Repair loop becomes unconditional part of the consumer contract',
-  },
+  // evaluator_artificer_repair_loop: RETIRED in Clean-Slate Wave 2G (default-on
+  // INV-02 core-loop liveness; repair loop deps enabled unconditionally).
   // artificer_output_retry: RETIRED in Clean-Slate Wave 2C (graduated default-on
   // since 2026-08-29 / PRI-621; ArtificerRunner now retries `output_invalid`
   // unconditionally via BasePeerRunner's bounded retry policy).

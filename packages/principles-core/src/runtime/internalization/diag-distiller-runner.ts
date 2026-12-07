@@ -14,7 +14,7 @@
  *   - No plugin-layer imports (core is infrastructure-agnostic)
  *   - Uses RuntimeStateManager for all state operations
  *   - NO candidate commit — only writes PIArtifact (like DreamerRunner)
- *   - Reads diagnostician_core_grounding flag from effectiveConfig (PRI-371)
+ *   - Core principle grounding is enabled unconditionally (Wave 2G)
  *   - Validates groundedOnCorePrincipleIds against registry (fabricated IDs fail)
  *   - Lineage integrity: output.sourceRootCauseArtifactId must match context
  *
@@ -42,7 +42,6 @@ import {
   type CompressionManifest,
 } from '../diagnostician/prompt-projection.js';
 import { injectRunnerLineageIfAbsent } from './peer-runner-contracts.js';
-import { computeFeatureFlagsFromConfig, isFeatureEnabled } from '../config/pd-config-feature-flags.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import {
   denyAllSourceMaterialAuthorization,
@@ -210,12 +209,8 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
     }
     rootCauseOutput = parsedRootCause;
 
-    // Read coreGrounding flag from effectiveConfig
-    let coreGrounding = false;
-    if (this.effectiveConfig) {
-      const featureFlags = computeFeatureFlagsFromConfig(this.effectiveConfig);
-      coreGrounding = isFeatureEnabled(featureFlags, 'diagnostician_core_grounding');
-    }
+    // Core principle grounding is unconditionally enabled (retired in Wave 2G).
+    const coreGrounding = true;
 
     // Compute contextHash
     const contextRefs: string[] = [rootCauseArtifactId];
