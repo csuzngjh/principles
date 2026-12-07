@@ -2,10 +2,9 @@
  * Source-contract test for Failed Tasks recovery — Governance Recovery
  * Actions v1.
  *
- * Verifies the flag-gated recovery UI wiring:
+ * Verifies the recovery UI wiring:
  * - api.ts exposes the validated recoverFailedTask POST wrapper
- * - FailedTasksPage gates the button behind failed_task_recovery_console
- *   (fail-closed) and uses an explicit AlertDialog confirmation (SPEC §6.3/§8)
+ * - FailedTasksPage requires an explicit AlertDialog confirmation (SPEC §6.3/§8)
  * - success refreshes the list; failures surface reason + next action (rc-9)
  * - FocusPage maps the new tasks_need_human_review state with the correct
  *   count interpolation
@@ -36,7 +35,6 @@ const pageSource = readFileSync(
 );
 const apiSource = readFileSync(join(SRC_ROOT, 'ui', 'api.ts'), 'utf8');
 const validatorsSource = readValidatorsSource(join(SRC_ROOT, 'ui'));
-const serverIndexSource = readFileSync(join(SRC_ROOT, 'server', 'index.ts'), 'utf8');
 const enJson = parseJsonRecord(
   readFileSync(join(SRC_ROOT, 'ui', 'i18n', 'en.json'), 'utf8'),
 );
@@ -51,12 +49,6 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
     expect(apiSource).toContain('/recover');
     expect(apiSource).toContain('validateRecoveryResult');
     expect(apiSource).toContain("'POST'");
-  });
-
-  it('Given FailedTasksPage, When parsed, Then recovery is fail-closed behind the flag', () => {
-    expect(pageSource).toContain('failed_task_recovery_console');
-    // Fail-closed: only an explicitly enabled flag shows the action
-    expect(pageSource).toContain('flag?.enabled === true');
   });
 
   it('Given FailedTasksPage, When parsed, Then recovery requires an explicit AlertDialog confirmation (SPEC §6.3)', () => {
@@ -128,12 +120,6 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
     for (const key of recoveryKeys) {
       expect(String(zhFailed[key]).length).toBeGreaterThan(0);
     }
-  });
-
-  it('Given server/index.ts, When parsed, Then the recovery flag is wired into the route context fail-closed (EP-02)', () => {
-    expect(serverIndexSource).toContain('failed_task_recovery_console');
-    // Fail-closed default: absent config value resolves to false
-    expect(serverIndexSource).toContain("pdFlags.flags.failed_task_recovery_console?.enabled ?? false");
   });
 
   it('Given i18n focus keys, When checked, Then new state codes exist in en + zh', () => {

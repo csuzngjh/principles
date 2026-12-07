@@ -392,7 +392,7 @@ describe('handleFailedTasksRoute', () => {
       await handleFailedTasksRoute(req, res, {
         workspaceDir, subPath: '',
         sqliteTaskStore: store,
-        featureFlags: { failed_tasks_observability: { enabled: true }, internalization_auto_consumer: { enabled: false } },
+        featureFlags: { internalization_auto_consumer: { enabled: false } },
       } as never);
       const data = okEnvelope<{ pipeline: PipelineBlock }>(res);
       expect(data.pipeline.status).toBe('disabled');
@@ -679,69 +679,6 @@ describe('handleFailedTasksRoute', () => {
     });
   });
 
-  describe('feature flag gate', () => {
-    it('returns 403 when failed_tasks_observability flag is disabled', async () => {
-      const store = createMockStore();
-
-      const req = createMockRequest('GET', '/api/failed-tasks');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir,
-        subPath: '',
-        featureFlags: { failed_tasks_observability: { enabled: false } },
-        sqliteTaskStore: store,
-      });
-
-      expect(res.statusCode).toBe(403);
-      const body = errorEnvelope(res);
-      expect(body.error).toBe('failed_tasks_observability_disabled');
-      expect(body.message).toContain('failed_tasks_observability');
-
-      // Verify store was never called (flag check short-circuits before DB access)
-      expect(store.listFailedTasks).not.toHaveBeenCalled();
-      expect(store.countFailedTasks).not.toHaveBeenCalled();
-    });
-
-    it('allows GET /:id when flag is enabled', async () => {
-      const mockDetail = {
-        task: { taskId: 'task-001', taskKind: 'diag', status: 'failed' },
-        runs: [],
-        lastError: null,
-        pendingAgentDraft: null,
-      };
-      const store = createMockStore({
-        getFailedTaskDetail: vi.fn().mockResolvedValue(mockDetail),
-      });
-
-      const req = createMockRequest('GET', '/api/failed-tasks/task-001');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir,
-        subPath: '/task-001',
-        featureFlags: { failed_tasks_observability: { enabled: true } },
-        sqliteTaskStore: store,
-      });
-
-      expect(res.statusCode).toBe(200);
-    });
-
-    it('flag gate also blocks GET /:id when disabled', async () => {
-      const store = createMockStore();
-
-      const req = createMockRequest('GET', '/api/failed-tasks/task-001');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir,
-        subPath: '/task-001',
-        featureFlags: { failed_tasks_observability: { enabled: false } },
-        sqliteTaskStore: store,
-      });
-
-      expect(res.statusCode).toBe(403);
-      expect(store.getFailedTaskDetail).not.toHaveBeenCalled();
-    });
-  });
-
   describe('unsupported methods', () => {
     it('POST / returns 405', async () => {
       const store = createMockStore();
@@ -792,10 +729,7 @@ describe('handleFailedTasksRoute', () => {
   describe('POST /api/failed-tasks/:id/recover', () => {
     let stateManager: RuntimeStateManager;
 
-    const RECOVERY_FLAGS = {
-      failed_tasks_observability: { enabled: true },
-      failed_task_recovery_console: { enabled: true },
-    };
+    const RECOVERY_FLAGS = {};
 
     /** POST request double whose body stream emits the given JSON body. */
     function createMockPostRequest(url: string, body: string): IncomingMessage {
@@ -849,34 +783,6 @@ describe('handleFailedTasksRoute', () => {
 
     afterEach(async () => {
       await stateManager.close();
-    });
-
-    it('403 failed_task_recovery_console_disabled when the recovery flag is explicitly disabled', async () => {
-      const req = createMockPostRequest('/api/failed-tasks/some-task/recover', '{}');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir,
-        subPath: '/some-task/recover',
-        featureFlags: { failed_tasks_observability: { enabled: true }, failed_task_recovery_console: { enabled: false } },
-      });
-
-      expect(res.statusCode).toBe(403);
-      const body = errorEnvelope(res);
-      expect(body.error).toBe('failed_task_recovery_console_disabled');
-      expect(body.message).toContain('failed_task_recovery_console');
-    });
-
-    it('403 (fail-closed) when featureFlags context carries no recovery flag at all', async () => {
-      const req = createMockPostRequest('/api/failed-tasks/some-task/recover', '{}');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir,
-        subPath: '/some-task/recover',
-        featureFlags: { failed_tasks_observability: { enabled: true } },
-      });
-
-      expect(res.statusCode).toBe(403);
-      expect(errorEnvelope(res).error).toBe('failed_task_recovery_console_disabled');
     });
 
     it('404 task_not_found for an unknown task id', async () => {

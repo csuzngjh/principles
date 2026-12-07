@@ -112,14 +112,14 @@ describe('recoverFailedTask (Governance Recovery Actions v1)', () => {
     expect(body.force).toBeUndefined();
   });
 
-  it('surfaces a 403 recovery-disabled error', async () => {
+  it('surfaces a 403 recovery error', async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 403,
       json: async () => ({
         success: false,
-        error: 'failed_task_recovery_console_disabled',
-        message: 'failed_task_recovery_console feature flag is disabled. Enable it via .pd/config.yaml',
+        error: 'forbidden',
+        message: 'Recovery action rejected by server',
       }),
     });
     vi.stubGlobal('fetch', mockFetch);
@@ -131,6 +131,6 @@ describe('recoverFailedTask (Governance Recovery Actions v1)', () => {
     if (result.success) return;
     // request() surfaces the server `message` (falling back to `error`) as
     // ApiResponse.error for the UI to display (rc-9).
-    expect(result.error).toContain('failed_task_recovery_console feature flag is disabled');
+    expect(result.error).toContain('Recovery action rejected by server');
   });
 });

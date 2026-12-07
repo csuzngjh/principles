@@ -79,21 +79,6 @@ export async function handlePipelineHealthRoute(
     return;
   }
 
-  // Same flag as the page that renders this data (failed-tasks observability).
-  // A disabled flag short-circuits before any DB work.
-  const flag = ctx.featureFlags && Object.hasOwn(ctx.featureFlags, 'failed_tasks_observability')
-    ? ctx.featureFlags.failed_tasks_observability
-    : undefined;
-  if (flag && !flag.enabled) {
-    sendError(
-      res,
-      403,
-      'failed_tasks_observability_disabled',
-      'failed_tasks_observability feature flag is disabled. Enable it in .pd/config.yaml (features.failed_tasks_observability.enabled: true) to read pipeline metrics.',
-    );
-    return;
-  }
-
   const urlStr = req.url ?? '';
   const qIdx = urlStr.indexOf('?');
   const params = qIdx >= 0 ? new URLSearchParams(urlStr.slice(qIdx + 1)) : null;

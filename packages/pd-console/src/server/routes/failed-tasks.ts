@@ -2,16 +2,14 @@
 // Server route for /api/failed-tasks/*
 //
 // Lists tasks in 'failed' or 'needs_human_review' status and fetches single-task
-// detail (task record + run history + last error category). Gated by the
-// failed_tasks_observability feature flag.
+// detail (task record + run history + last error category).
 //
 // Governance Recovery Actions v1: POST /api/failed-tasks/:id/recover lets the
 // Owner recover a task from the Console. failed → pending reuses
 // RecoverySweepService.recoverFailedTask; needs_human_review → pending reuses
 // the extracted owner-retry sequence (ownerRetryNeedsHumanReviewTask — the same
 // implementation `pd runtime internalization retry --confirm` calls). No
-// recovery logic is reimplemented here. Gated by failed_task_recovery_console
-// (default off → Console stays read-only). Every successful recovery appends a
+// recovery logic is reimplemented here. Every successful recovery appends a
 // RecoveryAction audit record (.state/recovery_actions.jsonl).
 //
 // Trust boundary (rc-1, rc-2): all query string values are read via
@@ -652,12 +650,6 @@ export type FailedTasksContext = {
  *   GET  /api/failed-tasks/:id          — fetch single task detail (task + runs + lastError)
  *   POST /api/failed-tasks/:id/recover  — Owner recovery (failed | needs_human_review → pending)
  *   other methods                          — 405 Method Not Allowed
- *
- * Feature flag gates (checked before any DB access so a disabled flag
- * short-circuits cleanly — rc-9: error responses include reason + next action):
- *   - `failed_tasks_observability.enabled === false` → 403 for the whole route
- *   - `failed_task_recovery_console.enabled !== true` → 403 for POST recover
- *     (fail-closed mutation gate; default on, explicit disable keeps the Console read-only)
  */
 export async function handleFailedTasksRoute(
   req: IncomingMessage,
@@ -666,21 +658,6 @@ export async function handleFailedTasksRoute(
 ): Promise<void> {
   const { workspaceDir, subPath } = ctx;
   const method = req.method ?? 'GET';
-
-  // Feature flag gate — checked before any DB access so a disabled flag
-  // short-circuits cleanly (rc-9: error response includes reason + next action).
-  if (ctx.featureFlags && Object.hasOwn(ctx.featureFlags, 'failed_tasks_observability')) {
-    const flag = ctx.featureFlags.failed_tasks_observability;
-    if (flag && !flag.enabled) {
-      sendError(
-        res,
-        403,
-        'failed_tasks_observability_disabled',
-        'failed_tasks_observability feature flag is disabled. Enable it in .pd/config.yaml (features.failed_tasks_observability.enabled: true) to list failed tasks.',
-      );
-      return;
-    }
-  }
 
   // Collection: GET /api/failed-tasks
   if (subPath === '' || subPath === '/') {
@@ -800,19 +777,6 @@ export async function handleFailedTasksRoute(
       return;
     }
     const taskId = decodedTaskId.value;
-
-    // Fail-closed gate: this is a mutation endpoint — recovery is enabled by
-    // default (2026-08-24 owner decision) and 403 only when explicitly disabled
-    // via config (features.failed_task_recovery_console.enabled: false).
-    if (ctx.featureFlags?.failed_task_recovery_console?.enabled !== true) {
-      sendError(
-        res,
-        403,
-        'failed_task_recovery_console_disabled',
-        'failed_task_recovery_console feature flag is disabled. Enable it via .pd/config.yaml (features.failed_task_recovery_console.enabled: true) to allow recovery from Console.',
-      );
-      return;
-    }
 
     if (method !== 'POST') {
       sendMethodNotAllowed(res);
