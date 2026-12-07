@@ -92,11 +92,9 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('output_path_fallback'),
   // PRI-1011: provider rejected the requested output budget; the retry downshifts
   Type.Literal('llm_max_tokens_downshift'),
-  // S4: a context block was cut to fit the model window. Emitted exactly when
-  // trimming happens so a cut is never silent (payload: adapter, runId, stage,
-  // reason, originalChars, keptChars, droppedChars, droppedDigest,
-  // estimatedTokensBefore/After, budgetTokens, contextWindowTokens).
-  Type.Literal('context_budget_trimmed'),
+  // (context_budget_trimmed pruned in PRI-1338: its only emit site was the
+  // ArtificerL2Adapter model-window trimmer, deleted with the free-code
+  // generation path in task 21.2.)
   // PRI-67: Dreamer runner events
   Type.Literal('dreamer_task_leased'),
   Type.Literal('dreamer_context_built'),
@@ -291,13 +289,10 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('dreamer_l2_turn'),
   Type.Literal('dreamer_l2_complete'),
   Type.Literal('dreamer_l2_fallback_to_l1'),
-  // PRI-424/PRI-439: Artificer L2 agent loop telemetry.
-  // - artificer_l2_turn: per tool-execution turn inside the L2 agent loop (PRI-439 Phase 4)
-  // - artificer_l2_complete: when the loop finishes (turnCount, toolsInvoked, succeeded, abortOwner, budgetMs, elapsedMs, stopReason, tokenUsage)
   // (artificer_l2_attempt pruned in PRI-773: legacy write-test-fix loop event,
   // zero emit sites since PRI-439 replaced the loop.)
-  Type.Literal('artificer_l2_turn'),
-  Type.Literal('artificer_l2_complete'),
+  // (artificer_l2_turn / artificer_l2_complete pruned in PRI-1338: the L2 agent
+  // loop was the free-code generation path, physically deleted in task 21.2.)
   // PRI-634 PR-A: repair-round deterministic replay evidence resolution
   // (read-only, by reference, from the source Evaluator artifact).
   // - artificer_repair_replay_evidence_resolved: evidence block built
@@ -372,10 +367,20 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('artificer_agent_draft_insert_failed'),
   Type.Literal('artificer_agent_draft_inserted'),
   Type.Literal('artificer_diag_llm_rate_limit_degraded'),
-  Type.Literal('artificer_lineage_echo_corrected'),
+  // (artificer_lineage_echo_corrected pruned in PRI-1338: the lineage echo gate
+  // only ever ran for the free-code output shape; policy envelopes are
+  // runner-assembled with no model-controllable lineage surface.)
   Type.Literal('artificer_no_dependencies'),
   Type.Literal('artificer_no_scribe_artifact'),
   Type.Literal('artificer_prior_validator_errors_suppressed'),
+  // PRI-1338 (task 21.1): policy generation terminal/degradation signals.
+  // - artificer_policy_generation_unsupported: task input cannot be expressed
+  //   as a RulePolicyV2; the terminal outcome is needs_human_review, not a retry.
+  // - artificer_policy_lineage_artifact_invalid: recovered policy artifact
+  //   failed envelope validation; the success claim is refused and the runner
+  //   re-executes against the current input.
+  Type.Literal('artificer_policy_generation_unsupported'),
+  Type.Literal('artificer_policy_lineage_artifact_invalid'),
   Type.Literal('artificer_scribe_dep_selected'),
   // Dreamer runner (expanded surface)
   Type.Literal('dreamer_agent_draft_insert_failed'),

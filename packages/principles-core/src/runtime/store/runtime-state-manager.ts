@@ -430,14 +430,11 @@ export class RuntimeStateManager {
           ? await this.fencedLifecycle.markNeedsHumanReview(input)
           : await this.fencedLifecycle.markRetryWait(input);
 
-    this.emitter.emitTelemetry({
-      eventType: terminal === 'succeeded'
-        ? 'task_succeeded'
-        : terminal === 'failed'
-          ? 'task_failed'
-          : terminal === 'needs_human_review'
-            ? 'task_needs_human_review'
-            : 'task_retried',
+    // The telemetry union guard (check-telemetry-events.cjs) resolves emit
+    // sites from single-line `eventType: '<literal>'` patterns, so each
+    // terminal branch keeps its own literal emit rather than one computed
+    // eventType the static scan cannot see.
+    const telemetryBase = {
       traceId: taskId,
       timestamp: new Date().toISOString(),
       sessionId: fence.owner,
@@ -450,7 +447,16 @@ export class RuntimeStateManager {
         ...(terminal === 'retry_wait' ? { errorCategory: outcome.errorCategory ?? null, attemptCount: updated.attemptCount } : {}),
         ...(terminal === 'needs_human_review' ? { reason: outcome.failureReason ?? 'needs_human_review' } : {}),
       },
-    });
+    };
+    if (terminal === 'succeeded') {
+      this.emitter.emitTelemetry({ eventType: 'task_succeeded', ...telemetryBase });
+    } else if (terminal === 'failed') {
+      this.emitter.emitTelemetry({ eventType: 'task_failed', ...telemetryBase });
+    } else if (terminal === 'needs_human_review') {
+      this.emitter.emitTelemetry({ eventType: 'task_needs_human_review', ...telemetryBase });
+    } else {
+      this.emitter.emitTelemetry({ eventType: 'task_retried', ...telemetryBase });
+    }
 
     return updated;
   }

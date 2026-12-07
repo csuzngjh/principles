@@ -549,10 +549,9 @@ async function executeConsumerCycle(
     // singleton cannot (multi-workspace isolation, see
     // workspace-telemetry-emitter.ts). Persist failures degrade through the
     // host's structured event port, never break the runner.
-    // PRI-795 review P1: shared by the EvaluatorRunner AND the ArtificerL2
-    // adapter so `artificer_l2_complete` evidence (abortOwner/budget/elapsed/
-    // stopReason/tokenUsage) persists durably instead of vanishing with the
-    // process (the EP002-R3 "nothing recoverable after a failure" class).
+    // PRI-795 review P1: shared by the workspace runners so critical
+    // completion/blocking evidence persists durably instead of vanishing with
+    // the process (the EP002-R3 "nothing recoverable after a failure" class).
     const workspaceEmitter = new WorkspaceTelemetryEmitter(storeEmitter, workspaceDir, (detail) => {
       emitEvent('WORKSPACE_TELEMETRY_PERSIST_FAILED', detail);
     });
