@@ -1,5 +1,19 @@
 # @principles/codex-adapter
 
+## 0.17.7
+
+### Patch Changes
+
+- 5b9f568: Clean-Slate Wave 2I: retire the graduated `rulecode_context_v2` feature flag across Core, host adapters, CLI, and Console so Runtime Governance Context assembly and v2 RuleCode activation operate unconditionally while preserving Codex ingestion privacy gating and missing-fact suspension.
+- Updated dependencies [5b9f568]
+- Updated dependencies [dd67588]
+- Updated dependencies [4b71d93]
+- Updated dependencies [360b662]
+- Updated dependencies [12c0476]
+- Updated dependencies [24eabf1]
+  - @principles/core@12.0.0
+  - @principles/host-runtime@5.4.0
+
 ## 0.17.6
 
 ### Patch Changes

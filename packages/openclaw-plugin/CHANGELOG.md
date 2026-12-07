@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 7.0.4
+
+### Patch Changes
+
+- 5b9f568: Clean-Slate Wave 2I: retire the graduated `rulecode_context_v2` feature flag across Core, host adapters, CLI, and Console so Runtime Governance Context assembly and v2 RuleCode activation operate unconditionally while preserving Codex ingestion privacy gating and missing-fact suspension.
+
 ## 7.0.3
 
 ### Patch Changes
