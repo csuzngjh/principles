@@ -655,7 +655,14 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   /** Remaining parent budget in ms (Infinity when no parent deadline applies). */
   protected remainingParentBudgetMs(): number {
     if (this.parentDeadlineMonotonic === undefined) return Number.POSITIVE_INFINITY;
-    return this.parentDeadlineMonotonic - this.monotonicClock();
+    // Incident 2026-12-07: the monotonic clock is performance.now() — a float —
+    // so this difference is fractional. When the value wins the min() against the
+    // stage timeout it flows down to the OpenAI SDK's `timeout` option, whose
+    // integer validation throws synchronously ("timeout must be an integer")
+    // before any request is sent — and the failure is then text-misclassified as
+    // a provider timeout. Floor here: fractional ms are not schedulable anyway,
+    // and rounding down never overestimates the remaining budget.
+    return Math.floor(this.parentDeadlineMonotonic - this.monotonicClock());
   }
 
   /** Fail loud when the parent budget is exhausted (SPEC §5.1). */

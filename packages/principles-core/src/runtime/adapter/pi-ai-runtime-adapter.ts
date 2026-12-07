@@ -869,7 +869,13 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
     // AbortSignal.timeout for clean timeout control
     // Priority: input.timeoutMs (runner) > config.timeoutMs (.pd/config.yaml) > 300_000 (default)
-    const effectiveTimeoutMs = input.timeoutMs ?? this.config.timeoutMs ?? 300_000;
+    // Boundary defense (incident 2026-12-07): pi-ai forwards this value verbatim
+    // into the OpenAI SDK `timeout` option, which throws synchronously unless it
+    // is an integer — crashing the call before any network I/O with a message
+    // that text-classifies as a provider timeout. Producers are fixed at their
+    // own root, but this boundary is the last PD-controlled point before the
+    // SDK: a fractional input must never cross it.
+    const effectiveTimeoutMs = Math.floor(input.timeoutMs ?? this.config.timeoutMs ?? 300_000);
     const timeoutSource: 'runner_input' | 'adapter_config' | 'default' =
       input.timeoutMs !== undefined ? 'runner_input'
         : this.config.timeoutMs !== undefined ? 'adapter_config'
