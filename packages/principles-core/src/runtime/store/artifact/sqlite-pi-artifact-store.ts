@@ -202,6 +202,15 @@ export class SqlitePIArtifactStore implements PIArtifactStore {
     return mapValidatedPiArtifactRows(rows);
   }
 
+  async listBySourcePrincipleId(sourcePrincipleId: string): Promise<PIArtifactRecord[]> {
+    const db = this.connection.getDb();
+    const rows: unknown[] = db.prepare(`
+      SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+      FROM pi_artifacts WHERE source_principle_id = ? ORDER BY created_at ASC, artifact_id ASC
+    `).all(sourcePrincipleId);
+    return mapValidatedPiArtifactRows(rows);
+  }
+
   async listLineage(artifactId: string): Promise<PIArtifactRecord[]> {
     const db = this.connection.getDb();
     const artifact = await this.getArtifactById(artifactId);

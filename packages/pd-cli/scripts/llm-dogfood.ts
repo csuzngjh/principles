@@ -25,8 +25,6 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import {
   PiAiRuntimeAdapter,
-  ArtificerL2Adapter,
-  DefaultArtificerValidator,
   RuntimeStateManager,
   SqliteApprovalQueueStore,
   SqliteActivationStateStore,
@@ -174,29 +172,11 @@ async function main(): Promise<void> {
     workspace: tmpDir,
   });
 
-  // Construct the ArtificerL2Adapter for the artificer stage (PRI-439 Phase 4).
-  // This adapter uses runAgentLoop with 4 tools (read_rulecode_spec,
-  // validate_rulecode, replay_rulecode, submit_rulecode) to generate and
-  // verify RuleCode inside a multi-turn agent loop.
-  // PRI-657: production-identical gate deps — resolve the workspace host
-  // declaration through the same durable resolver run-rulehost uses, so the
-  // self-validation replay crosses the same tool semantics as activation.
-  const hostSemantics = resolveWorkspaceHostToolSemantics(tmpDir);
-  if (!hostSemantics.ok) {
-    log('STEP-2', `Artificer self-validation without host tool semantics (baseline gate): ${hostSemantics.reason} — ${hostSemantics.nextAction}`);
-  }
-  const artificerAdapter = new ArtificerL2Adapter({
-    provider: PROVIDER,
-    model: MODEL_ID,
-    apiKeyEnv: API_KEY_ENV,
-    baseUrl: LM_STUDIO_BASE_URL,
-    gateDeps: hostSemantics.ok
-      ? createProductionGateDeps({ toolSemantics: hostSemantics.registry, projectDir: tmpDir })
-      : createProductionGateDeps(),
-    validator: new DefaultArtificerValidator(),
-    totalBudgetMs: 600_000,
-    maxTokens: 8192,
-  });
+  // Task 21.2: the ArtificerL2Adapter generation assembly is deleted. The
+  // artificer stage now runs the policy generation contract through the plain
+  // runtime adapter; the pipeline runner wires the trajectory-backed policy
+  // evidence provider internally (createRulePolicyGenerationEvidenceProvider).
+  const artificerAdapter = adapter;
 
   const capability: CodeRuleCapability = { enabled: true, artificerAdapter };
 

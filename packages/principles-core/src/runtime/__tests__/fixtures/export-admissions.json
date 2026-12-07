@@ -1693,7 +1693,53 @@
         "packages/pd-cli/src/commands/runtime-init.ts"
       ],
       "whyNotInternal": "pd-cli runs in a separate package and must distinguish the exact fail-closed baseline-incompatibility error emitted by core before it is allowed to archive and rebuild a state.db; keeping the reason code private would force the CLI to duplicate a magic string or parse prose, both of which drift from the storage authority.",
-      "alternativeConsidered": "A narrow new subpath was rejected because it adds a new public entry point requiring owner approval for one stable error constant; duplicating the literal in pd-cli was rejected as a second source of truth."
+      "alternativeConsidered": "A narrow new subpath was rejected because it adds a new public entry point requiring owner approval for one stable error constant; duplicating the literal in pd-cli was rejected as a second source of truth.",
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "FACT_CATALOG",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-generation-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime must enumerate every catalog fact when reconstructing the PD-authoritative generation source case; copying the id list locally would create a second fact-catalog truth.",
+      "alternativeConsidered": "A new narrow generation subpath was rejected to avoid expanding the public subpath surface; a local structural copy was rejected because this is the live cross-package contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyGenerationEvidence",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-generation-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime implements the production evidence provider for the core-owned generation loop; duplicating this cross-package evidence contract locally would let provider semantics drift.",
+      "alternativeConsidered": "A new narrow generation subpath was rejected to avoid expanding the public subpath surface; a local structural copy was rejected because this is the live cross-package contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyGenerationEvidenceProvider",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-generation-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime implements the production evidence provider for the core-owned generation loop; duplicating this cross-package provider contract locally would let generation wiring drift.",
+      "alternativeConsidered": "A new narrow generation subpath was rejected to avoid expanding the public subpath surface; a local structural copy was rejected because this is the live cross-package contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyGenerationSourceEvidence",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-07",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-generation-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime reconstructs the source decision evidence consumed by the core generation loop; duplicating this contract locally would create a second source-evidence truth.",
+      "alternativeConsidered": "A new narrow generation subpath was rejected to avoid expanding the public subpath surface; a local structural copy was rejected because this is the live cross-package contract."
     }
   ],
   "removals": [
@@ -2332,6 +2378,66 @@
       "symbol": "LEGACY_ROLLOUT_BUDGET_EXHAUSTED",
       "removedIn": "PRI-629",
       "changeset": ".changeset/clean-slate-owner-context-and-scribe-seed.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ARTIFICER_L2_TOOL_WHITELIST",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2Adapter",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2AdapterConfig",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2OutputCapture",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerL2ToolContext",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerRuleOutputTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerSourceTraceTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCaseInputTypebox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RULECODE_SPEC_TEXT",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "buildArtificerL2Tools",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
     }
   ]
 }

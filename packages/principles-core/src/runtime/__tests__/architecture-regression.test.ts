@@ -189,9 +189,6 @@ const REQUIRED_SOURCE_FILES = [
   // PRI-419: L2 agent loop tool contract + typebox output redeclaration (pure logic, no I/O)
   'tools/agent-tool-contract.ts',
   'tools/dreamer-output-typebox.ts',
-  // PRI-439: Artificer L2 agent loop tool contract + typebox output redeclaration (pure logic, no I/O)
-  'tools/artificer-l2-tool-contract.ts',
-  'tools/artificer-output-typebox.ts',
   // PRI-408: Production gate deps factory — canonical vm-based rule compilation
   'activation/production-gate-deps.ts',
   // PRI-408: Formal approval-completion production service
@@ -570,13 +567,14 @@ describe('PRI-87 DefaultDreamerValidator strict validation', () => {
 });
 
 describe('PRI-111 ArtificerRunner boundary', () => {
-  it('SCHEMA_REGISTRY: shared output-schema-registry registers unified artificer-rule-output schema', async () => {
-    // Clean-Slate Wave 2C: version-neutral canonical key only; legacy -v1/-v2 fail loud.
+  it('SCHEMA_REGISTRY: shared output-schema-registry registers the policy output schema (free-code key retired)', async () => {
+    // Task 21.2: artificer-rule-output is retired with free-code generation;
+    // artificer-policy-output is the single artificer generation contract.
     const { OUTPUT_SCHEMA_REGISTRY, resolveOutputSchema } = await import('../adapter/output-schema-registry.js');
-    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output')).toBe(true);
-    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output-v1')).toBe(false);
-    expect(resolveOutputSchema('artificer-rule-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('artificer-rule-output'));
-    expect(resolveOutputSchema('artificer-rule-output-v2')).toBeUndefined();
+    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output')).toBe(false);
+    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-policy-output')).toBe(true);
+    expect(resolveOutputSchema('artificer-policy-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('artificer-policy-output'));
+    expect(resolveOutputSchema('artificer-rule-output')).toBeUndefined();
   });
 });
 

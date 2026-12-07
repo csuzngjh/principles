@@ -428,4 +428,41 @@ describe('dual-worker nine-step ownership regression (real SQLite)', () => {
     // B's success never rewrote the stale execution's run.
     expect(runsAfterB.find((run) => run.runId === leaseA.runId)?.executionStatus).toBe('running');
   });
+
+  it('needs_human_review is a fenced terminal write with atomic diagnostics and no lease retained', async () => {
+    const lease = await workerA.acquireLeaseDetailed({ taskId: TASK_ID, owner: OWNER, runtimeKind: 'pi-ai' });
+    const fence: LeaseFence = { taskId: TASK_ID, owner: OWNER, leaseGeneration: lease.leaseGeneration };
+    const diagnosticJson = '{"pi_metadata":{"review":true},"policy_fact_requests":[{"observe":"exit state"}]}';
+
+    const updated = await workerA.markTaskNeedsHumanReview({
+      taskId: TASK_ID,
+      fence,
+      runId: lease.runId,
+      failureReason: 'unsupported:fact_unavailable',
+      diagnosticJson,
+    });
+
+    expect(updated.status).toBe('needs_human_review');
+    expect(updated.leaseOwner ?? null).toBeNull();
+    expect(updated.leaseExpiresAt ?? null).toBeNull();
+    expect(updated.lastError ?? null).toBeNull();
+    expect(updated.diagnosticJson).toBe(diagnosticJson);
+
+    const run = workerA.connection.getDb()
+      .prepare('SELECT execution_status, ended_at, reason, error_category FROM runs WHERE run_id = ?')
+      .get(lease.runId) as { execution_status: string; ended_at: string | null; reason: string | null; error_category: string | null };
+    expect(run.execution_status).toBe('failed');
+    expect(run.ended_at).not.toBeNull();
+    expect(run.reason).toBe('unsupported:fact_unavailable');
+    expect(run.error_category ?? null).toBeNull();
+
+    await expect(workerA.markTaskNeedsHumanReview({
+      taskId: TASK_ID,
+      fence,
+      runId: lease.runId,
+      failureReason: 'stale repeat',
+      diagnosticJson,
+    })).rejects.toMatchObject({ category: 'lease_conflict' });
+  });
+
 });

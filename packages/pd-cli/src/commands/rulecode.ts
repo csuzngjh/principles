@@ -33,7 +33,6 @@ import * as fs from 'node:fs';
 import type { Command } from 'commander';
 import { isPathInside } from '../utils/path-security.js';
 import {
-  RULECODE_SPEC_TEXT,
   checkForbiddenPatterns,
   checkReturnStatementsMissingFields,
   checkMatchedFalseDecisions,
@@ -43,6 +42,7 @@ import {
 } from '@principles/core/runtime';
 import type { GoldenTraceCaseInput } from '@principles/core/runtime';
 import { emitResult } from '../services/cli-output.js';
+import { RULECODE_SPEC_TEXT } from './rulecode-spec-text.js';
 
 // ── Output types ─────────────────────────────────────────────────────────────
 

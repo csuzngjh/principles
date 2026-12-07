@@ -55,15 +55,18 @@ describe('PRI-634 A1 evaluator gateDeps wiring guard (shared cycle construction 
     expect(source).toContain("'WORKSPACE_TELEMETRY_PERSIST_FAILED'");
   });
 
-  it('PRI-795 review P1: ArtificerL2 adapter 在 shared cycle 内接收 workspace emitter（completion 证据落盘）', () => {
-    const source = readSrc(CYCLE_SRC);
-    // The adapter must be constructed AFTER the emitter and receive it —
-    // without this wiring artificer_l2_complete evidence dies with the process.
-    const emitterPos = source.indexOf('const workspaceEmitter = new WorkspaceTelemetryEmitter');
-    const adapterPos = source.indexOf('new ArtificerL2Adapter');
-    expect(emitterPos).toBeGreaterThan(-1);
-    expect(adapterPos).toBeGreaterThan(emitterPos);
-    expect(source).toContain('eventEmitter: workspaceEmitter');
+  it('Task 21.2 wiring guard: artificer 生产装配必须通过共享执行器接线 policy evidence provider', () => {
+    // SPEC-PD-RULE-POLICY-001 21.2: the ArtificerL2Adapter generation assembly
+    // is deleted; policy evidence is the single generation contract. The
+    // durable invariant this guard now protects: the shared executor wires the
+    // trajectory-backed evidence provider into EVERY production ArtificerRunner
+    // construction — removing it makes generation fail loud, so this guard is
+    // the drift tripwire against silent rewiring to a second path.
+    const executor = readSrc(EXECUTOR_SRC);
+    expect(executor).toContain('policyEvidence: createRulePolicyGenerationEvidenceProvider(');
+    expect(executor).not.toContain('ArtificerL2Adapter');
+    // The deleted free-code assembly must never reappear in the consumer cycle.
+    expect(readSrc(CYCLE_SRC)).not.toContain('ArtificerL2Adapter');
   });
 });
 

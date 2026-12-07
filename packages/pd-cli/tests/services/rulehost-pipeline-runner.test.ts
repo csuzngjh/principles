@@ -24,6 +24,9 @@ import type { PDRuntimeAdapter, RunHandle, RunStatus, PIArtifactStore, RuntimeCa
 import { RuntimeStateManager, createPITaskDiagnosticJson, SqliteApprovalQueueStore, MemoryPIArtifactStore, PrincipleTreeLedgerAdapter, resolveLedgerActivationId, hydratePITaskRecord, reopenTaskForRevision, InternalizationOrchestrator } from '@principles/core/runtime';
 import { addPrincipleToLedger, updatePrinciple, appendReuseEvidence } from '@principles/core/principle-tree-ledger';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 type StageFactory = (taskId: string, priorArtifactId?: string) => unknown;
 type EvaluatorFactory = (taskId: string, artificerArtifactId: string) => unknown;
@@ -163,7 +166,7 @@ const PIPE_PACK = {
   sourceNegativeCase: PIPE_NEG_CASE,
   ownerDesiredOutcome: 'block system path writes',
   positiveCounterexamples: [PIPE_POS_CASE],
-  evidenceRefs: ['pain://pipe-1'],
+  evidenceRefs: ['pain://pipe-1', 'tool_call:2'],
   redactionNotes: [],
 };
 
@@ -176,21 +179,45 @@ const LEDGER_PRINCIPLE_002 = '2e5b8c3d-7f41-4a96-b0d5-e6f7a8b9c0d1';
 const LEDGER_ORIGINAL = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
 const LEDGER_REPLACEMENT = 'd2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f6a';
 
-function artificerV2(taskId: string, priorId?: string): unknown {
+function pipePolicy() {
+  const testCase = (id: string, origin: 'source' | 'positive' | 'negative', writeTargets: number, expect: 'trigger' | 'no_trigger') => ({
+    id,
+    origin,
+    description: `${origin} ${id}`,
+    facts: { 'session.writeTargets': writeTargets },
+    expect,
+  });
   return {
-    taskId, sourceScribeArtifactId: requireLineage(priorId, 'sourceScribeArtifactId'),
-    requiresContextVersion: 2,
-    evidenceRefs: ['pain://pipe-1'],
-    // PRI-439/PRI-1326: implementationPlan is a removed v1 field; strict
-    // model-output closure must not see it on the v2 artificer contract.
-    implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") return { decision: "allow", matched: false, reason: "target attribution unproven" }; const p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "system path" }; const ctx = input?.context; if (ctx && ctx.facts && ctx.facts.priorReadOfTarget === "no") { return { decision: "block", matched: true, reason: "no prior read" }; } return { decision: "allow", matched: false, reason: "ok" }; }',
-    implementationSummary: 'Block system path writes',
-    goldenTraceCases: [PIPE_POS_CASE, PIPE_NEG_CASE],
-    // PRI-1187: the implementation blocks by PATH for every tool kind, so the
-    // declaration must also cover path-bearing shell calls, not just writes.
-    affectedTools: ['write_file', 'exec'],
-    sourceTrace: { scribeArtifactId: requireLineage(priorId, 'sourceTrace.scribeArtifactId') },
-    risks: [], generatedAt: new Date().toISOString(),
+    version: 2 as const,
+    principleId: 'model-principle-id',
+    appliesTo: ['write' as const],
+    trigger: { cmp: '>=' as const, left: { fact: 'session.writeTargets' }, right: { const: 2 } },
+    obligation: {
+      label: 'verify repeated writes',
+      acts: ['verify' as const],
+      customChecks: [],
+      freshAfter: 'session' as const,
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    suggestedEnforcement: { start: 'observe' as const, escalateAfterReminders: null, waiverQuota: 0 },
+    extraExemptPrefixes: [],
+    messages: { why: 'Repeated writes need verification.' },
+    tests: [
+      testCase('source-model', 'source', 1, 'trigger'),
+      testCase('positive-a', 'positive', 2, 'trigger'),
+      testCase('positive-b', 'positive', 3, 'trigger'),
+      testCase('negative-a', 'negative', 1, 'no_trigger'),
+      testCase('negative-b', 'negative', 0, 'no_trigger'),
+    ],
+  };
+}
+
+function artificerV2(_taskId: string, _priorId?: string): unknown {
+  return {
+    kind: 'policy',
+    policy: pipePolicy(),
+    rationale: 'Repeated writes are the observable moment that requires verification.',
   };
 }
 
@@ -252,6 +279,23 @@ function makeTmpDir(): string {
     ],
     declaredAt: new Date().toISOString(),
   });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  for (const file of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts']) fs.writeFileSync(path.join(dir, 'src', file), 'fixture');
+  fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(dir)), { recursive: true });
+  const trajectory = new Database(resolveTrajectoryDbPath(dir));
+  applyTrajectorySchemaBase(trajectory);
+  const insert = trajectory.prepare(`INSERT INTO tool_calls
+    (id, session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind, tool_use_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const row = (id: number, sessionId: string, file: string, createdAt: string) => insert.run(
+    id, sessionId, 'Write', 'success', JSON.stringify({ file_path: `src/${file}` }), createdAt, dir, 'codex', `tu-${id}`,
+  );
+  row(1, 's1', 'a.ts', '2026-01-01T00:00:00.000Z');
+  row(2, 's1', 'b.ts', '2026-01-01T00:01:00.000Z');
+  row(3, 's2', 'c.ts', '2026-01-01T00:00:00.000Z');
+  row(4, 's3', 'd.ts', '2026-01-01T00:00:00.000Z');
+  row(5, 's4', 'e.ts', '2026-01-01T00:00:00.000Z');
+  trajectory.close();
   return dir;
 }
 
@@ -373,25 +417,21 @@ describe('runRuleHostPipeline (PRI-429) — atomic capability + exact pain match
     let adapter: ScriptedAdapter;
     let artificerCallCount = 0;
     const artificerPrompts: string[] = [];
+    const artificerOutputs = new Map<string, unknown>();
     adapter = new ScriptedAdapter({
       dreamer: (taskId) => dreamerOut(taskId, 'pain-feedback-001'),
       philosopher: philosopherOut,
       scribe: scribeOut,
       artificer: (taskId, priorId) => {
+        const cached = artificerOutputs.get(taskId);
+        if (cached !== undefined) return cached;
         artificerCallCount++;
         const runId = `run-${taskId}`;
         const inputPayload = adapter.startRunInputs.get(runId)?.inputPayload;
-        if (typeof inputPayload === 'string') artificerPrompts.push(inputPayload);
+        if (typeof inputPayload === 'string' && !artificerPrompts.includes(inputPayload)) artificerPrompts.push(inputPayload);
 
         const base = artificerV2(taskId, priorId);
-        if (artificerCallCount === 1) {
-          // Round 1: code fails the adversarial replay, forcing needs_revision.
-          return {
-            ...base,
-            implementationCode: 'function evaluate() { return { decision: "allow", matched: false, reason: "bug" }; }',
-          };
-        }
-        // Round 2: fixed code passes the evaluator.
+        artificerOutputs.set(taskId, base);
         return base;
       },
       evaluator: (taskId, artificerArtifactId) => {
@@ -429,9 +469,9 @@ describe('runRuleHostPipeline (PRI-429) — atomic capability + exact pain match
     // artificer and the synchronous round-2 artificer are the same logical
     // successor (parent/kind/channel), so RuleHost reuses the repair task
     // rather than duplicating it. The second prompt must still carry the
-    // deterministic replay failure evidence, now through repairFeedback.
+    // semantic repair feedback requiredChanges, now through repairFeedback.
     expect(artificerPrompts[1]).toContain('repairFeedback');
-    expect(artificerPrompts[1]).toContain('Deterministic Replay Evidence');
+    expect(artificerPrompts[1]).toContain('fix matcher');
     expect(result.decision, JSON.stringify(result)).toBe('candidate_ready_for_owner_review');
     expect(result.ruleArtifactId).toMatch(/^pi-rule-/);
     expect(result.approvalId).not.toBeNull();
@@ -1197,7 +1237,15 @@ describe('runRuleHostPipeline — Phase A governance publication boundary (ident
     await verify.initialize();
     const rule = result.ruleArtifactId ? await verify.piArtifactStore.getArtifactById(result.ruleArtifactId) : null;
     expect(rule?.sourcePrincipleId).toBe(targetId);
-    expect(JSON.parse(rule?.contentJson ?? '{}').identityResolution).toMatchObject({ candidateId: 'reused-candidate', basis: 'principle_reuse', principleId: targetId });
+    if (rule) {
+      const resolved = await resolveLedgerActivationId(rule, {
+        ledger: new PrincipleTreeLedgerAdapter({ stateDir: path.join(tmpDir, '.state') }),
+        getCandidateKind: async id => (await verify.getCandidate(id))?.rawRecommendationKind,
+        getArtifactById: id => verify.piArtifactStore.getArtifactById(id),
+        getTaskDiagnosticJson: async id => (await verify.getTask(id))?.diagnosticJson ?? null,
+      });
+      expect(resolved).toMatchObject({ status: 'resolved', principleId: targetId });
+    }
     expect((await verify.getCandidate('reused-candidate'))?.rawRecommendationKind).toBe('principle');
     expect(await ledgerPrincipleCount(tmpDir)).toBe(1);
     await verify.close();

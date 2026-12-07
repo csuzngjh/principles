@@ -649,7 +649,19 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         // judge code intentConsistency/scopePrecision against the principle text.
         // Extract scribeArtifactId from the artificer's sourceTrace (untrusted
         // contentJson — validated via type guards, never as-cast; Runtime Rule 1/2).
-        const scribeRef = extractScribeArtifactId(firstArtifact.contentJson);
+        let scribeRef = extractScribeArtifactId(firstArtifact.contentJson);
+        if (scribeRef === null) {
+          const parsedArtificer = parseArtificerArtifactRecord(firstArtifact.contentJson);
+          if (parsedArtificer !== null && validateRulePolicyArtifactContent(parsedArtificer).ok) {
+            for (const lineageId of firstArtifact.lineageArtifactIds) {
+              const lineageArtifact = await this.artifactStore.getArtifactById(lineageId);
+              if (lineageArtifact?.artifactKind === 'principle') {
+                scribeRef = lineageId;
+                break;
+              }
+            }
+          }
+        }
         let scribeContent: string | null = null;
         if (scribeRef) {
           const scribeArtifact = await this.artifactStore.getArtifactById(scribeRef);
@@ -4047,6 +4059,20 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     if (policyArtifactForAssembly.ok) {
       const ruleArtifactId = `pi-rule-${taskId}-${runId}`;
       const nowIso = new Date().toISOString();
+      const flattenedLineage = new Set(lineageArtifactIds);
+      const pendingLineage = [...lineageArtifactIds];
+      for (let depth = 0; depth < 8 && pendingLineage.length > 0; depth += 1) {
+        const current = pendingLineage.splice(0, pendingLineage.length);
+        for (const artifactId of current) {
+          const lineageArtifact = await this.artifactStore.getArtifactById(artifactId);
+          for (const upstreamId of lineageArtifact?.lineageArtifactIds ?? []) {
+            if (!flattenedLineage.has(upstreamId)) {
+              flattenedLineage.add(upstreamId);
+              pendingLineage.push(upstreamId);
+            }
+          }
+        }
+      }
       try {
         await this.artifactStore.upsertArtifact({
           artifactId: ruleArtifactId,
@@ -4054,7 +4080,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           sourceTaskId: taskId,
           sourcePrincipleId: policyArtifactForAssembly.content.rulePolicy.principleId,
           sourceRuleId: policyArtifactForAssembly.content.ruleId,
-          lineageArtifactIds: [...lineageArtifactIds],
+          lineageArtifactIds: [...flattenedLineage],
           validationStatus: 'validated',
           contentJson: JSON.stringify(policyArtifactForAssembly.content),
           createdAt: nowIso,

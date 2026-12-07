@@ -22,7 +22,7 @@ export type { RulePolicyV2, PolicyEnforcement } from './rule-policy.js';
 export { RULE_HOST_ADVISORY_MAX } from '../rule-host-contracts.js';
 export { simulatePolicyReplay, reconstructSourcePolicyTestCase } from './policy-replay.js';
 export type { ReplayReport, ReplayTimelineCall, SessionTimeline } from './policy-replay.js';
-export { FACT_CATALOG_VERSION } from './fact-catalog.js';
+export { FACT_CATALOG, FACT_CATALOG_VERSION } from './fact-catalog.js';
 export { COGNITIVE_ACT_REGISTRY_VERSION } from './cognitive-acts.js';
 export type { PdLocale } from './cognitive-acts.js';
 export { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from './policy-testing.js';
@@ -31,3 +31,9 @@ export { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-pol
 export type { RulePolicyCard, RulePolicyCardHost } from './rule-policy-card.js';
 export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from './policy-artifact.js';
 export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport } from './policy-artifact.js';
+
+export type {
+  PolicyGenerationEvidence,
+  PolicyGenerationEvidenceProvider,
+  PolicyGenerationSourceEvidence,
+} from '../artificer-policy-generation.js';
