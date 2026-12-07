@@ -311,6 +311,8 @@ insertPiArtifact.run(
     },
     ruleHostGateDecision: 'accepted_shadow',
     affectedTools: ['write_file'],
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:e2e-bad-trace'],
   }),
   now, now,
 );
@@ -333,6 +335,8 @@ function ownerReviewRuleContent(ruleId: string, principleId: string = PRINCIPLE_
     },
     ruleHostGateDecision: 'accepted_shadow',
     affectedTools: ['edit_file'],
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:e2e-1'],
   });
 }
 
