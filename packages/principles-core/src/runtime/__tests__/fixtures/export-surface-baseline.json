@@ -2706,7 +2706,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-gate",
       "source": "src/runtime/internalization/rule-policy/rule-policy-gate-entry.ts",
-      "count": 43,
+      "count": 45,
       "symbols": [
         "COGNITIVE_ACT_REGISTRY_VERSION",
         "FACT_CATALOG",
@@ -2723,6 +2723,7 @@
         "PolicyGenerationEvidence",
         "PolicyGenerationEvidenceProvider",
         "PolicyGenerationSourceEvidence",
+        "PolicyLabelCaseExpectation",
         "PolicyTestCaseResult",
         "PolicyTestReport",
         "RULE_HOST_ADVISORY_MAX",
@@ -2735,6 +2736,7 @@
         "SessionTimeline",
         "SituationGuidanceArgs",
         "buildPolicyCaseMatrix",
+        "buildPolicyLabelCase",
         "createPolicyMessageRenderer",
         "effectiveExemptPrefixes",
         "evaluatePolicy",
