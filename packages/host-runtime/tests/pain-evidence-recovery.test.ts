@@ -1,0 +1,196 @@
+/**
+ * SPEC-PD-PAIN-EVIDENCE-RECOVERY-001 — key invariants of the transcript
+ * reader and the backfill writer:
+ *  - plain + zstd-compressed rows decode; undecodable rows are counted, never fatal;
+ *  - backfill fills ONLY empty skeleton rows, never touches existing text;
+ *  - backfill is idempotent (a second run fills nothing);
+ *  - correlation uses PD's own tool_calls rows and ignores the 'cli' sentinel.
+ */
+import { describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { zstdCompressSync } from 'node:zlib';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readOpenclawTranscriptTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
+import { correlatePainSubmission, backfillSessionTurns } from '../src/conversation-ingestion/pain-evidence-backfill.js';
+
+function makeTempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'pd-recovery-test-'));
+}
+
+function userEvent(text: string, ts: string): string {
+  return JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: text } });
+}
+
+function assistantEvent(text: string, ts: string): string {
+  return JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+}
+
+function createTranscriptDb(path: string): void {
+  const db = new Database(path);
+  db.exec(`CREATE TABLE transcript_events (
+    session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
+    event_utf8_bytes INTEGER, message_role TEXT, created_at TEXT)`);
+  const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)');
+  insert.run('sess-1', 1, userEvent('original task text', '2026-12-06T10:00:00Z'), null, 'user');
+  insert.run('sess-1', 2, assistantEvent('assistant reply', '2026-12-06T10:01:00Z'), null, 'assistant');
+  // zstd-compressed row
+  insert.run('sess-1', 3, null, zstdCompressSync(Buffer.from(userEvent('compressed user follow-up', '2026-12-06T10:02:00Z'), 'utf8')), 'user');
+  // undecodable row — counted, not fatal
+  insert.run('sess-1', 4, 'not-json{{{', null, 'user');
+  // tool results are invisible — skipped
+  insert.run('sess-1', 5, JSON.stringify({ type: 'message', message: { role: 'toolResult', content: 'x' } }), null, 'toolResult');
+  db.close();
+}
+
+function createTrajectoryDb(path: string): void {
+  const db = new Database(path);
+  db.exec(`CREATE TABLE user_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, turn_index INTEGER NOT NULL, raw_text TEXT, blob_ref TEXT, raw_excerpt TEXT, correction_detected INTEGER NOT NULL DEFAULT 0, correction_cue TEXT, references_assistant_turn_id INTEGER, created_at TEXT NOT NULL)`);
+  db.exec(`CREATE TABLE assistant_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, raw_text TEXT, sanitized_text TEXT NOT NULL, usage_json TEXT NOT NULL, empathy_signal_json TEXT NOT NULL, blob_ref TEXT, raw_excerpt TEXT, stop_reason TEXT, thinking_blocks_count INTEGER, created_at TEXT NOT NULL)`);
+  db.exec(`CREATE TABLE tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, tool_name TEXT, outcome TEXT, params_json TEXT, result_preview TEXT, created_at TEXT, tool_use_id TEXT, turn_id TEXT)`);
+  db.close();
+}
+
+describe('readOpenclawTranscriptTurns', () => {
+  it('decodes plain and zstd rows, counts undecodable rows without failing', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'agent.sqlite');
+      createTranscriptDb(dbPath);
+      const result = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'sess-1' });
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') return;
+      expect(result.turns.map((t) => t.text)).toEqual(['original task text', 'assistant reply', 'compressed user follow-up']);
+      expect(result.turns[0]?.timestamp).toBe('2026-12-06T10:00:00Z');
+      expect(result.skippedRows).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports session_not_found for unknown sessions and db_unreadable for missing files — never throws', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'agent.sqlite');
+      createTranscriptDb(dbPath);
+      expect(readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'nope' }).status).toBe('session_not_found');
+      expect(readOpenclawTranscriptTurns({ agentDbPath: join(dir, 'missing.sqlite'), sessionId: 'sess-1' }).status).toBe('db_unreadable');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('correlatePainSubmission', () => {
+  it('finds the submit row by pain id and ignores cli-sentinel sessions', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, result_preview, created_at, tool_use_id, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('cli', 'pd-recall__pd_submit_pain', 'success', '{"painId":"pain-1"}', null, '2026-12-06T11:00:00Z', 'tu-1', 'turn-1');
+      db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, result_preview, created_at, tool_use_id, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('real-session', 'pd-recall__pd_submit_pain', 'success', '{}', 'pain-1 receipt', '2026-12-06T11:01:00Z', 'tu-2', 'turn-2');
+      db.close();
+      const result = correlatePainSubmission(dbPath, 'pain-1');
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') return;
+      expect(result.sessionId).toBe('real-session');
+      expect(result.turnId).toBe('turn-2');
+      expect(correlatePainSubmission(dbPath, 'unknown-pain').status).toBe('not_found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('backfillSessionTurns', () => {
+  it('fills only empty skeleton rows, never touches existing text, inserts assistant rows, and is idempotent', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      const insertUser = db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+      insertUser.run('sess-1', 0, null, '2026-12-06T10:00:00Z');   // skeleton — fillable
+      insertUser.run('sess-1', 1, 'ALREADY CAPTURED', '2026-12-06T10:02:00Z'); // existing text — untouchable
+      db.close();
+
+      const turns = [
+        { role: 'user' as const, seq: 1, timestamp: '2026-12-06T10:00:00Z', text: 'first user text' },
+        { role: 'assistant' as const, seq: 2, timestamp: '2026-12-06T10:01:00Z', text: 'assistant text' },
+        { role: 'user' as const, seq: 3, timestamp: '2026-12-06T10:02:00Z', text: 'second user text' },
+      ];
+      const first = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns, nowIso: '2026-12-07T00:00:00Z' });
+      expect(first.status).toBe('ok');
+      if (first.status !== 'ok') return;
+      expect(first.userTurnsFilled).toBe(1);
+      expect(first.assistantTurnsInserted).toBe(1);
+
+      const check = new Database(dbPath, { readonly: true });
+      const rows = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-1') as { raw_text: string | null }[];
+      // row 0 filled with the FIRST transcript user turn; row 1 untouched
+      expect(rows[0]?.raw_text).toBe('first user text');
+      expect(rows[1]?.raw_text).toBe('ALREADY CAPTURED');
+      const assistants = check.prepare('SELECT run_id, sanitized_text, created_at FROM assistant_turns WHERE session_id = ?').all('sess-1') as { run_id: string; sanitized_text: string; created_at: string }[];
+      expect(assistants.length).toBe(1);
+      expect(assistants[0]?.run_id).toBe('pd-backfill');
+      expect(assistants[0]?.created_at).toBe('2026-12-06T10:01:00Z');
+      check.close();
+
+      // idempotent: second run fills nothing
+      const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns, nowIso: '2026-12-07T01:00:00Z' });
+      expect(second.status).toBe('ok');
+      if (second.status !== 'ok') return;
+      expect(second.userTurnsFilled).toBe(0);
+      expect(second.assistantTurnsInserted).toBe(0);
+      expect(second.assistantTurnsAlreadyPresent).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aligns empty skeletons positionally when earlier turns already have text, and stays idempotent for timestamp-less assistant turns', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      const insertUser = db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+      insertUser.run('sess-align', 0, 'ALREADY CAPTURED FIRST', '2026-12-06T10:00:00Z');
+      insertUser.run('sess-align', 1, null, '2026-12-06T10:02:00Z'); // second turn skeleton
+      db.close();
+
+      const turns = [
+        { role: 'user' as const, seq: 1, timestamp: '2026-12-06T10:00:00Z', text: 'first user text' },
+        { role: 'assistant' as const, seq: 2, timestamp: null, text: 'timestamp-less assistant reply' },
+        { role: 'user' as const, seq: 3, timestamp: '2026-12-06T10:02:00Z', text: 'second user text' },
+      ];
+      const first = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-align', turns, nowIso: '2026-12-07T00:00:00Z' });
+      expect(first.status).toBe('ok');
+      if (first.status !== 'ok') return;
+      expect(first.userTurnsFilled).toBe(1);
+      expect(first.userTurnsAlreadyPresent).toBe(1);
+      expect(first.assistantTurnsInserted).toBe(1);
+
+      const check = new Database(dbPath, { readonly: true });
+      const rows = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-align') as { raw_text: string | null }[];
+      expect(rows[0]?.raw_text).toBe('ALREADY CAPTURED FIRST');
+      // Must receive the SECOND transcript user turn, not the first
+      expect(rows[1]?.raw_text).toBe('second user text');
+      check.close();
+
+      // Re-run with a different nowIso: timestamp-less assistant turn must not duplicate
+      const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-align', turns, nowIso: '2026-12-07T02:00:00Z' });
+      expect(second.status).toBe('ok');
+      if (second.status !== 'ok') return;
+      expect(second.userTurnsFilled).toBe(0);
+      expect(second.assistantTurnsInserted).toBe(0);
+      expect(second.assistantTurnsAlreadyPresent).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

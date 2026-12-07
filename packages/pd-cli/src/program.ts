@@ -9,6 +9,7 @@ import { Command, Option } from 'commander';
 import { handlePainRecord } from './commands/pain-record.js';
 import { handlePainExplicit } from './commands/pain-explicit.js';
 import { registerPainRetryCommand } from './commands/pain-retry.js';
+import { registerPainRecoverEvidenceCommand } from './commands/pain-recover-evidence.js';
 import { handlePainRecall, parsePainRecallLimit } from './commands/pain-recall.js';
 import { handlePainEvidence } from './commands/pain-evidence.js';
 import { handlePainList } from './commands/pain-list.js';
@@ -154,6 +155,7 @@ painCmd
   });
 
 registerPainRetryCommand(painCmd);
+registerPainRecoverEvidenceCommand(painCmd);
 
 painCmd
   .command('list')

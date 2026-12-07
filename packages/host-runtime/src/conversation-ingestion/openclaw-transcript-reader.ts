@@ -1,0 +1,146 @@
+/**
+ * openclaw-transcript-reader.ts — SPEC-PD-PAIN-EVIDENCE-RECOVERY-001 (D1).
+ *
+ * Read-only extraction of ONE session's user/assistant turns from the
+ * OpenClaw agent transcript store (`openclaw-agent.sqlite`,
+ * `transcript_events`). This reverses the historical SPEC TD §1.3 absolute
+ * prohibition under the zero-config authorization model (Owner directive
+ * 2026-12-07): the Owner's learning authorization covers reading the Owner's
+ * own host record of the same conversations — bounded to one session,
+ * correlated to one pain, consent-gated by the CALLER (this module performs
+ * no authorization decision of its own and no writes).
+ *
+ * Defensive contract:
+ *  - rows are untrusted input (rc-1): every event is shape-validated; both
+ *    plain `event_json` and zstd-compressed `event_zstd` encodings are
+ *    supported; undecodable rows are counted and skipped, never fatal,
+ *    never silent;
+ *  - bounded in rows and bytes exactly like live capture;
+ *  - NEVER throws: all failure is one structured discriminated union.
+ */
+import Database from 'better-sqlite3';
+import { zstdDecompressSync } from 'node:zlib';
+
+export interface RecoveredTranscriptTurn {
+  readonly role: 'user' | 'assistant';
+  readonly seq: number;
+  readonly timestamp: string | null;
+  readonly text: string;
+}
+
+export type OpenclawTranscriptReadResult =
+  | {
+      readonly status: 'ok';
+      readonly turns: readonly RecoveredTranscriptTurn[];
+      readonly skippedRows: number;
+      readonly truncated: boolean;
+    }
+  | { readonly status: 'db_unreadable'; readonly reason: string }
+  | { readonly status: 'session_not_found' };
+
+const DEFAULT_MAX_ROWS = 400;
+const DEFAULT_MAX_TEXT_BYTES = 256 * 1024;
+const MAX_SINGLE_TURN_CHARS = 8000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Extract visible text from one validated message event, or null when the
+ * event carries no user/assistant-visible text (tool results, customs). */
+function extractVisibleText(event: Record<string, unknown>): string | null {
+  if (event.type !== 'message' || !isRecord(event.message)) return null;
+  const {message} = event;
+  if (typeof message.content === 'string') {
+    return message.content.length > 0 ? message.content : null;
+  }
+  if (Array.isArray(message.content)) {
+    const parts: string[] = [];
+    for (const block of message.content) {
+      if (isRecord(block) && block.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
+        parts.push(block.text);
+      }
+    }
+    return parts.length > 0 ? parts.join('\n') : null;
+  }
+  return null;
+}
+
+function decodeEvent(row: { event_json: string | null; event_zstd: Buffer | null }): Record<string, unknown> | null {
+  let raw: string | null = null;
+  if (typeof row.event_json === 'string' && row.event_json.length > 0) {
+    raw = row.event_json;
+  } else if (row.event_zstd !== null) {
+    try {
+      raw = zstdDecompressSync(row.event_zstd).toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read one session's user/assistant turns, ordered by seq. Never throws.
+ */
+export function readOpenclawTranscriptTurns(input: {
+  readonly agentDbPath: string;
+  readonly sessionId: string;
+  readonly maxRows?: number;
+  readonly maxTextBytes?: number;
+}): OpenclawTranscriptReadResult {
+  const maxRows = Math.max(1, Math.min(input.maxRows ?? DEFAULT_MAX_ROWS, 2000));
+  const maxTextBytes = Math.max(1024, Math.min(input.maxTextBytes ?? DEFAULT_MAX_TEXT_BYTES, 1024 * 1024));
+  let db: Database.Database;
+  try {
+    db = new Database(input.agentDbPath, { readonly: true, fileMustExist: true });
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT seq, event_json, event_zstd, message_role FROM transcript_events
+       WHERE session_id = ? AND message_role IN ('user', 'assistant')
+       ORDER BY seq ASC LIMIT ?`,
+    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string }[];
+    if (rows.length === 0) {
+      return { status: 'session_not_found' };
+    }
+    const truncated = rows.length > maxRows;
+    const turns: RecoveredTranscriptTurn[] = [];
+    let skippedRows = 0;
+    let textBytes = 0;
+    for (const row of rows.slice(0, maxRows)) {
+      const event = decodeEvent(row);
+      if (event === null) {
+        skippedRows += 1;
+        continue;
+      }
+      const text = extractVisibleText(event);
+      if (text === null) {
+        skippedRows += 1;
+        continue;
+      }
+      if (textBytes + text.length > maxTextBytes) break;
+      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : null;
+      turns.push({
+        role: row.message_role === 'user' ? 'user' : 'assistant',
+        seq: row.seq,
+        timestamp,
+        text: text.slice(0, MAX_SINGLE_TURN_CHARS),
+      });
+      textBytes += text.length;
+    }
+    return { status: 'ok', turns, skippedRows, truncated };
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  } finally {
+    try { db?.close(); } catch { /* close failure is immaterial on a readonly handle */ }
+  }
+}
