@@ -202,7 +202,8 @@ export async function handleRuleLabel(opts: RuleLabelOptions): Promise<void> {
       let metaLineage: unknown;
       let policyRaw: unknown;
       try {
-        const content = JSON.parse(artifactRow.content_json) as Record<string, unknown>;
+        const content: unknown = JSON.parse(artifactRow.content_json);
+        if (!isRecord(content)) throw new Error('artifact content is not an object');
         const meta = isRecord(content.meta) ? content.meta : undefined;
         metaLineage = meta?.ruleLineageId;
         policyRaw = content.rulePolicy;
