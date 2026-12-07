@@ -264,4 +264,88 @@ describe('PainSignalBridge.executePendingDiagnosis (PRI-624)', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(result.message).not.toContain('diagnostic_payload_invalid');
   });
+
+  it('deterministic-invalid persisted facts move the task to needs_human_review — silent-spin regression (incident 2026-12-07)', async () => {
+    // Same contradiction family as the SPEC 12.2.4 test above: nested unbound v1
+    // vs contradictory top-level facts. Before the fix this returned 'failed'
+    // with ZERO durable trace — the task stayed pending and every worker cycle
+    // re-failed invisibly (50+ observed cycles, empty last_error, no attempts).
+    const contradiction = JSON.stringify({
+      sourcePainId: PAIN_ID,
+      provenance: 'host_context_bound',
+      sessionIdHint: null,
+      evidence: [],
+      painIngress: {
+        version: 'v1',
+        origin: { kind: 'owner_manual', channel: 'external_cli_unbound' },
+        correlation: { status: 'unbound', reason: 'external_cli' },
+        evidenceClass: { status: 'unavailable', reason: 'trajectory_unavailable' },
+      },
+    });
+    const task = taskRecord({ diagnosticJson: contradiction });
+    const updateTaskIfDiagnosticJsonUnchanged = vi.fn(async () => task);
+    const stateManager = {
+      getTask: vi.fn(async () => task),
+      getCandidatesByTaskId: vi.fn(async () => []),
+      getRunsByTask: vi.fn(async () => []),
+      updateTask: vi.fn(async () => taskRecord({})),
+      updateTaskIfDiagnosticJsonUnchanged,
+    } as unknown as RuntimeStateManager;
+    const run = vi.fn(async () => SUCCESS);
+    const bridge = new PainSignalBridge({
+      isAutoPainSubmissionAuthorized: () => true,
+      stateManager,
+      runner: { run },
+      intakeService: {} as CandidateIntakeService,
+      ledgerAdapter: { register: vi.fn(), existsForCandidate: vi.fn(), getEntries: vi.fn() } as unknown as LedgerAdapter,
+    });
+    const result = await bridge.executePendingDiagnosis({ taskId: TASK_ID });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('input_invalid');
+    expect(updateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledTimes(1);
+    const [casTaskId, casExpected, casPatch] = updateTaskIfDiagnosticJsonUnchanged.mock.calls[0] as unknown as [
+      string, string, { status: string; lastError: string; diagnosticJson: string },
+    ];
+    expect(casTaskId).toBe(TASK_ID);
+    expect(casExpected).toBe(contradiction);
+    expect(casPatch.status).toBe('needs_human_review');
+    expect(casPatch.lastError).toBe('input_invalid');
+    const patchedPayload = JSON.parse(casPatch.diagnosticJson) as { validationFailure?: { code?: string } };
+    expect(patchedPayload.validationFailure?.code).toContain('ingress_payload_mismatch');
+  });
+
+  it('a validation-failure visibility write failure never breaks the execution path', async () => {
+    const contradiction = JSON.stringify({
+      sourcePainId: PAIN_ID,
+      provenance: 'host_context_bound',
+      sessionIdHint: null,
+      evidence: [],
+      painIngress: {
+        version: 'v1',
+        origin: { kind: 'owner_manual', channel: 'external_cli_unbound' },
+        correlation: { status: 'unbound', reason: 'external_cli' },
+        evidenceClass: { status: 'unavailable', reason: 'trajectory_unavailable' },
+      },
+    });
+    const task = taskRecord({ diagnosticJson: contradiction });
+    const stateManager = {
+      getTask: vi.fn(async () => task),
+      getCandidatesByTaskId: vi.fn(async () => []),
+      getRunsByTask: vi.fn(async () => []),
+      updateTask: vi.fn(async () => taskRecord({})),
+      updateTaskIfDiagnosticJsonUnchanged: vi.fn(async () => { throw new Error('store unavailable'); }),
+    } as unknown as RuntimeStateManager;
+    const run = vi.fn(async () => SUCCESS);
+    const bridge = new PainSignalBridge({
+      isAutoPainSubmissionAuthorized: () => true,
+      stateManager,
+      runner: { run },
+      intakeService: {} as CandidateIntakeService,
+      ledgerAdapter: { register: vi.fn(), existsForCandidate: vi.fn(), getEntries: vi.fn() } as unknown as LedgerAdapter,
+    });
+    const result = await bridge.executePendingDiagnosis({ taskId: TASK_ID });
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('input_invalid');
+  });
 });

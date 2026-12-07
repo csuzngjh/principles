@@ -358,8 +358,18 @@ it.each(['openclaw', 'native-openclaw', 'codex', 'workbuddy'] as const)('recover
     expect(await tick()).toMatchObject({
       served: false, reason: 'execution_failed', message: 'ingress_payload_mismatch:provenance',
     });
-    expect(await sm.getTask(taskId)).toMatchObject({ diagnosticJson: foreign, attemptCount: before.attemptCount });
+    // New visibility contract (incident 2026-12-07): a deterministic-invalid
+    // payload transitions to needs_human_review with the failure recorded —
+    // it must NOT silently stay pending for an infinite invisible spin.
+    const afterMismatch = await sm.getTask(taskId);
+    expect(afterMismatch).toMatchObject({ status: 'needs_human_review', lastError: 'input_invalid', attemptCount: before.attemptCount });
+    expect(afterMismatch?.diagnosticJson).toContain('validationFailure');
+    expect(afterMismatch?.diagnosticJson).toContain('ingress_payload_mismatch:provenance');
     expect(requests.size).toBe(0);
+    // The following gate scenarios exercise one task through several states;
+    // simulate the external repair + requeue cycle that the terminal state
+    // exists to enable (the recovery authority reopens repaired tasks).
+    await sm.updateTask(taskId, { diagnosticJson: foreign, status: 'pending', lastError: null });
 
     // Exact legacy payload with opt-in removed: no mutation or model call.
     const legacyJson = JSON.stringify(legacy);
