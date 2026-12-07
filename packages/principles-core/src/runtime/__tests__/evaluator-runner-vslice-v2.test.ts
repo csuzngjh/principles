@@ -203,8 +203,10 @@ function makeV2ArtificerArtifact(): PIArtifactRecord {
         rolloutNotes: ['Deploy behind feature flag'],
         confidence: 0.85,
       },
-      // V2 fields:
+      // V2 fields (Wave 2J-3 v2-only contract):
       implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: true, reason: "ok" }; }',
+      requiresContextVersion: 2,
+      evidenceRefs: ['pain:1', 'tool_call:abc'],
       goldenTraceCases: [
         {
           caseId: 'artificer-positive-1',
@@ -212,6 +214,11 @@ function makeV2ArtificerArtifact(): PIArtifactRecord {
           toolName: 'write_file',
           params: { path: '/safe/path.txt' },
           expectedDecision: 'allow',
+          ruleContext: {
+            version: 2,
+            history: { status: 'available', truncated: false, calls: [] },
+            facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
+          },
         },
         {
           caseId: 'artificer-negative-1',
@@ -219,6 +226,37 @@ function makeV2ArtificerArtifact(): PIArtifactRecord {
           toolName: 'write_file',
           params: { path: '/etc/passwd' },
           expectedDecision: 'block',
+          ruleContext: {
+            version: 2,
+            history: { status: 'available', truncated: false, calls: [] },
+            facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
+          },
+        },
+      ],
+      ownerGoldenTraceCases: [
+        {
+          caseId: 'artificer-positive-1',
+          kind: 'positive',
+          toolName: 'write_file',
+          params: { path: '/safe/path.txt' },
+          expectedDecision: 'allow',
+          ruleContext: {
+            version: 2,
+            history: { status: 'available', truncated: false, calls: [] },
+            facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
+          },
+        },
+        {
+          caseId: 'artificer-negative-1',
+          kind: 'negative',
+          toolName: 'write_file',
+          params: { path: '/etc/passwd' },
+          expectedDecision: 'block',
+          ruleContext: {
+            version: 2,
+            history: { status: 'available', truncated: false, calls: [] },
+            facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
+          },
         },
       ],
       // PRI-1187: the assembled rule's golden trace also contains the
@@ -621,13 +659,11 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     // fail validateGoldenTrace(). The runner must merge in the positive case.
     const positives = cases.filter((c) => c.kind === 'positive');
     expect(positives.length).toBeGreaterThanOrEqual(1);
-    // All adversarial cases preserved as negative. PRI-485 Phase 6: the runner
-    // auto-generates 2 context-availability cases; PRI-1326 adds the 9-case
-    // universally decidable target-evidence/call-identity matrix. Historical
-    // independent-outcome-confounded dimensions are skipped here because this
-    // legacy fixture has no controlled Owner baseline pair: 5 + 9 = 14 negatives.
+    // All adversarial cases preserved as negative. Owner-restored negative (1) +
+    // LLM adversarial cases (3) + v2 context templates (2) + target-evidence
+    // matrix (9) = 15 negatives.
     const negatives = cases.filter((c) => c.kind === 'negative');
-    expect(negatives.length).toBe(14);
+    expect(negatives.length).toBe(15);
     // PRI-485: the two context-availability templates remain generated.
     const v2CaseIds = ['v2-unavailable', 'v2-truncated'];
     for (const id of v2CaseIds) {
@@ -686,8 +722,12 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
       contentJson: JSON.stringify({
         ...JSON.parse(makeV2ArtificerArtifact().contentJson),
         goldenTraceCases: [
-          { caseId: 'pos-1', kind: 'positive', toolName: 'read_file', params: { path: '/safe/read.txt' }, expectedDecision: 'allow' },
-          { caseId: 'neg-1', kind: 'negative', toolName: 'read_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
+          { caseId: 'pos-1', kind: 'positive', toolName: 'read_file', params: { path: '/safe/read.txt' }, expectedDecision: 'allow', ruleContext: { version: 2, history: { status: 'available', truncated: false, calls: [] }, facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null } } },
+          { caseId: 'neg-1', kind: 'negative', toolName: 'read_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: { version: 2, history: { status: 'available', truncated: false, calls: [] }, facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null } } },
+        ],
+        ownerGoldenTraceCases: [
+          { caseId: 'pos-1', kind: 'positive', toolName: 'read_file', params: { path: '/safe/read.txt' }, expectedDecision: 'allow', ruleContext: { version: 2, history: { status: 'available', truncated: false, calls: [] }, facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null } } },
+          { caseId: 'neg-1', kind: 'negative', toolName: 'read_file', params: { path: '/etc/passwd' }, expectedDecision: 'block', ruleContext: { version: 2, history: { status: 'available', truncated: false, calls: [] }, facts: { priorReadOfTarget: 'no', readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null } } },
         ],
         affectedTools: ['read_file'],
       }),
@@ -711,8 +751,8 @@ describe('EvaluatorRunner V2 — adversarial sandbox replay (PRI-426)', () => {
     expect(capture.trace).toBeDefined();
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const negatives = capture.trace!.cases.filter((c) => c.kind === 'negative');
-    // Only the 3 LLM-supplied adversarial cases — no v2 cases.
-    expect(negatives.length).toBe(3);
+    // Only owner negative + the 3 LLM-supplied adversarial cases — no v2 cases.
+    expect(negatives.length).toBe(4);
     const v2CaseIds = ['v2-unavailable', 'v2-truncated', 'v2-alias', 'v2-path-boundary', 'v2-combination'];
     for (const id of v2CaseIds) {
       expect(negatives.find((c) => c.caseId === id), `v2 case ${id} should be absent for non-write tool`).toBeUndefined();
@@ -1124,6 +1164,28 @@ describe('EvaluatorRunner V2 — rule artifact assembly (PRI-427)', () => {
     const asmFail = events.find((e) => e.eventType === 'evaluator_rule_assembly_failed');
     expect(asmFail).toBeDefined();
     expect(typeof asmFail?.payload?.reason).toBe('string');
+  });
+
+  it('rejects/skips an Artificer artifact lacking requiresContextVersion: 2 (Wave 2J-3 v2-only)', async () => {
+    const store = new MemoryPIArtifactStore();
+    const base = makeV2ArtificerArtifact();
+    const parsed = JSON.parse(base.contentJson) as Record<string, unknown>;
+    delete parsed.requiresContextVersion;
+    await store.upsertArtifact({ ...base, contentJson: JSON.stringify(parsed) });
+    await store.upsertArtifact(makeScribeArtifact());
+    const evaluateInSandbox = vi.fn().mockReturnValue(sandboxResultSuccess());
+    const gateDeps: RefinerRuleHostGateDeps = { evaluateInSandbox };
+    const deps = createMockDeps({ artifactStore: store });
+    const runner = makeRunner(deps, gateDeps);
+    const result = await runner.run(EVALUATOR_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(evaluateInSandbox).not.toHaveBeenCalled();
+    const events = (deps.eventEmitter.emitTelemetry as ReturnType<typeof vi.fn>).mock.calls.map(
+      (call: unknown[]) => call[0] as { eventType: string; payload: Record<string, unknown> },
+    );
+    expect(events.some((e) => e.eventType === 'evaluator_adversarial_replay_skipped' && e.payload.reason === 'unsupported_context_version')).toBe(true);
+    const artifacts = await store.listBySourceTaskId(EVALUATOR_TASK_ID);
+    expect(artifacts.filter((a) => a.artifactKind === 'rule')).toHaveLength(0);
   });
 
   it('produced rule artifact passes RuleHostWriter.canActivate field checks', async () => {
