@@ -1833,7 +1833,7 @@
       "autoCorrect": "Would auto-correct",
       "neutralControl": "Neutral controls",
       "shadowWindow": "Shadow window: {{first}} — {{last}}",
-      "shadowUnavailableReason": "Shadow evidence unavailable: {reason}",
+      "shadowUnavailableReason": "Shadow evidence unavailable: {{reason}}",
       "overrideReason": "Why is limited evidence acceptable?",
       "overrideRareBehavior": "Rare behavior",
       "overrideControlledRollout": "Controlled rollout",
