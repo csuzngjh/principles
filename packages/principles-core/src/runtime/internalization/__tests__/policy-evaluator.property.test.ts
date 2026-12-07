@@ -194,7 +194,7 @@ describe('Property 12: structural properties of the judgement', () => {
         expect(evaluatePolicy(request)).toEqual(e);
         expect(JSON.stringify(request)).toBe(snapshot);
       }),
-      { numRuns: 600 },
+      { numRuns: 600, seed: 20261207 },
     );
     const all: readonly PolicyConclusion[] = ['not_triggered', 'unknown', 'satisfied', 'waived', 'observe', 'remind', 'block'];
     for (const conclusion of all) expect(conclusions.seen.get(conclusion) ?? 0, `generator never produced ${conclusion}`).toBeGreaterThan(0);
