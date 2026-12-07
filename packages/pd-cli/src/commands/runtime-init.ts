@@ -254,8 +254,9 @@ function isSchema004StateDb(dbPath: string): boolean {
   if (!fs.existsSync(dbPath)) return false;
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
-    const versionRow = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get() as { version?: unknown } | undefined;
-    return versionRow?.version === '004';
+    const versionRow: unknown = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get();
+    if (versionRow === null || typeof versionRow !== 'object') return false;
+    return Reflect.get(versionRow, 'version') === '004';
   } catch {
     return false;
   } finally {
