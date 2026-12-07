@@ -24,6 +24,8 @@ import {
 import { loadActivePolicies, type PolicyLoadFault } from './rule-policy-active.js';
 import { rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
 
+const MAX_FAULT_WARNINGS = 5;
+
 export interface SituationGuidanceInjection {
   /** The verbatim P-1 guidance block, ending with one line per live rule. */
   readonly text: string;
@@ -44,6 +46,13 @@ export function buildSituationGuidanceInjection(input: {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceHostKind;
   readonly locale: PdLocale;
+  /**
+   * Observability channel for load faults. Every fault is emitted exactly once
+   * per call — whether or not any guidance ends up injected — because a live
+   * rule the gate cannot enforce (digest mismatch, ineligible control state)
+   * must never degrade silently (rc-9, PR-2976 review).
+   */
+  readonly warn?: (message: string) => void;
 }): SituationGuidanceInjection | undefined {
   // No governance database yet: nothing has ever been activated in this
   // workspace, so there is provably nothing to inject. A database that
@@ -53,6 +62,12 @@ export function buildSituationGuidanceInjection(input: {
   const connection = new SqliteConnection({ workspaceDir: input.workspaceDir, readonly: true, bootstrapIfMissing: false });
   try {
     const { active, faults } = loadActivePolicies(connection);
+    for (const loadFault of faults.slice(0, MAX_FAULT_WARNINGS)) {
+      input.warn?.(`[PD:RulePolicy] a policy the gate cannot enforce was loaded: reason=${loadFault.reason} nextAction=${loadFault.nextAction}`);
+    }
+    if (faults.length > MAX_FAULT_WARNINGS) {
+      input.warn?.(`[PD:RulePolicy] ${faults.length - MAX_FAULT_WARNINGS} further policy load fault(s) suppressed; inspect the activation rows`);
+    }
     const live = active.filter((policy) => policy.mode === 'live');
     if (live.length === 0) return undefined;
     const host = rulePolicyHostCapabilities(input.hostKind);

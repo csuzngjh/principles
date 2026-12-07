@@ -923,6 +923,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           workspaceDir: resolution.workspaceDir,
           hostKind: 'codex',
           locale: 'zh-CN',
+          warn: (message) => process.stderr.write(`${message}
+`),
         });
         if (situationGuidance !== undefined) {
           const output = encoded as { hookSpecificOutput?: { additionalContext?: string } };

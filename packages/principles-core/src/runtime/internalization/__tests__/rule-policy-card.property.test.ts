@@ -45,18 +45,27 @@ const policyArb = (): fc.Arbitrary<RulePolicyV2> => fc.record({
   label: SAFE_TEXT,
   why: SAFE_TEXT,
   questions: fc.array(fc.record({ id: SAFE_TEXT, question: SAFE_TEXT }), { minLength: 0, maxLength: 2 }),
-  freshAfter: fc.constantFrom('session' as const, '1d' as const),
+  freshAfter: fc.constantFrom('session' as const, 'session.lastWriteAt' as const, 'session.previousHighImpactAt' as const),
   scopeEnforce: fc.boolean(),
   extraExempt: fc.array(fc.constantFrom('extra-a/', 'extra-b/'), { minLength: 0, maxLength: 2 }),
-}).map((parts) => ({
+}).map((parts) => {
+  // scope.enforce=true requires the 'scope' act (validator invariant) — correlate the
+  // generator instead of discarding those samples, so the enforced-scope path is covered.
+  const acts = parts.scopeEnforce
+    ? ['scope' as const, ...parts.acts.filter((act) => act !== 'scope')].slice(0, parts.acts.length)
+    : parts.acts;
+  return {
   version: 2,
   principleId: 'a1100000-0000-4000-8000-000000000099',
   appliesTo: parts.appliesTo,
   trigger: { cmp: '>=', left: { fact: parts.factId }, right: { const: parts.threshold } },
   obligation: {
     label: parts.label,
-    acts: parts.acts,
-    customChecks: parts.questions.map((q, i) => ({ id: `check-${i}-${q.id}`, act: parts.acts[0], question: q.question })),
+    acts,
+    // customCheckIdPattern is /^[a-z0-9_]{1,32}$/ — hyphens are illegal, so the id is positional
+    // (unique within the obligation) and never derived from arbitrary generated text. The check's
+    // act must be a member of the final acts list, so it is drawn from `acts`, not the raw draw.
+    customChecks: parts.questions.map((q, i) => ({ id: `check_${i}`, act: acts[0], question: q.question })),
     freshAfter: parts.freshAfter,
     scope: { enforce: parts.scopeEnforce },
     requireEvidenceCrossCheck: false,
@@ -71,7 +80,8 @@ const policyArb = (): fc.Arbitrary<RulePolicyV2> => fc.record({
     { id: 'negative-a', origin: 'negative', description: 'negative-a', facts: { [parts.factId]: 0 }, expect: 'no_trigger' },
     { id: 'negative-b', origin: 'negative', description: 'negative-b', facts: { [parts.factId]: parts.threshold - 1 }, expect: 'no_trigger' },
   ],
-} as unknown as RulePolicyV2));
+  } as unknown as RulePolicyV2;
+});
 
 function flatten(card: ReturnType<typeof renderRulePolicyCard>): string {
   return [card.title, card.summary, ...card.details, card.promptLine].join('\n');

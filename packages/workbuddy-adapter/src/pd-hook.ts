@@ -461,6 +461,8 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         workspaceDir: resolution.workspaceDir,
         hostKind: 'workbuddy',
         locale: 'zh-CN',
+        warn: (message) => process.stderr.write(`${message}
+`),
       })?.text;
     } catch (guidanceError) {
       // Fail-open; the failure itself stays observable on stderr (rc-9).

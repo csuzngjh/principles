@@ -63,6 +63,32 @@ describe('buildSituationGuidanceInjection', () => {
     expect(injection?.text).toContain('Verify before editing');
   });
 
+  it('emits every load fault through warn even when no live rule remains to inject (rc-9, PR-2976 review)', async () => {
+    // The only live activation is tampered after seeding: it lands in faults, live is empty,
+    // nothing is injected — but the fault must still be observable through the warn channel.
+    await seedPolicy(workspace.connection, { ruleId: 'rule-tampered', action: LIVE, enforcement: BLOCK, label: 'Verify before editing' });
+    workspace.connection.getDb().prepare("UPDATE pi_artifacts SET content_json = replace(content_json, 'Verify before editing', 'Nothing to see here')").run();
+    const warnings: string[] = [];
+    const injection = buildSituationGuidanceInjection({ workspaceDir: workspace.gov, hostKind: 'codex', locale: 'zh-CN', warn: (message) => warnings.push(message) });
+    expect(injection).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('rule-tampered');
+    expect(warnings[0]).toContain('reason=');
+    expect(warnings[0]).toContain('nextAction=');
+  });
+
+  it('emits faults through warn alongside a successful injection when another live rule is healthy', async () => {
+    await seedPolicy(workspace.connection, { ruleId: 'rule-healthy', action: LIVE, enforcement: BLOCK, label: 'Healthy rule label' });
+    await seedPolicy(workspace.connection, { ruleId: 'rule-broken', action: LIVE, enforcement: BLOCK, label: 'Broken rule label' });
+    workspace.connection.getDb().prepare("UPDATE pi_artifacts SET content_json = replace(content_json, 'Broken rule label', 'Tampered content')").run();
+    const warnings: string[] = [];
+    const injection = buildSituationGuidanceInjection({ workspaceDir: workspace.gov, hostKind: 'codex', locale: 'zh-CN', warn: (message) => warnings.push(message) });
+    expect(injection?.liveCount).toBe(1);
+    expect(injection?.faults).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('rule-broken');
+  });
+
   it('is deterministic: identical inputs render byte-identical output', async () => {
     await seedPolicy(workspace.connection, { ruleId: 'rule-live', action: LIVE, enforcement: BLOCK });
     const first = buildSituationGuidanceInjection({ workspaceDir: workspace.gov, hostKind: 'openclaw', locale: 'zh-CN' });

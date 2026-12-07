@@ -1141,7 +1141,12 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       ];
       // Policy facts for host adapters: policyEvaluated marks a verdict that came from a RulePolicyV2 (a block whose
       // winner is a policy, or an allow while at least one live policy was judged); observations are bounded and host-neutral.
-      const policyWon = result !== undefined && isRecord(result.diagnostics) && result.diagnostics.policyEvaluated === true;
+      // Trust boundary (CodeRabbit PR-2976): the winner's diagnostics are self-reported — the normalizer preserves
+      // valid rule output unchanged by design, so a plain RuleCode could emit `policyEvaluated: true` and be
+      // misread as a policy verdict. The gate's own authority is reference identity: mergeDecisions returns the
+      // winning candidate's exact object for a block, so the winner is a policy verdict iff it is one of the
+      // policy outcome objects evaluated above.
+      const policyWon = result !== undefined && livePolicyOutcomes.some((outcome) => outcome.result === result);
       const policyMetadata: Record<string, unknown> = {
         ...((result?.decision === 'block' ? policyWon : livePolicyOutcomes.length > 0) ? { policyEvaluated: true } : {}),
         ...(policyRun !== undefined && policyRun.observations.length > 0 ? { policyObservations: policyRun.observations } : {}),

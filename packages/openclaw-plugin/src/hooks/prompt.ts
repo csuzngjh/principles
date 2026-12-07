@@ -978,6 +978,7 @@ export async function handleBeforePromptBuild(
       workspaceDir,
       hostKind: 'openclaw',
       locale: 'zh-CN',
+      warn: (message) => logger?.warn?.(message),
     });
     if (situationGuidance !== undefined) {
       prependSystemContext += (prependSystemContext.length > 0 ? '\n\n' : '') + situationGuidance.text;
