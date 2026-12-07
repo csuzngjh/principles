@@ -149,6 +149,8 @@ export function makeRuleArtifactRecord(runId: string, principleRecord: PIArtifac
       // (see implementationCode), so the declaration must also cover
       // path-bearing shell calls — not just writes.
       affectedTools: ['write_file', 'exec'],
+      requiresContextVersion: 2,
+      evidenceRefs: [`pain:demo-${runId}`],
       painReasonSummary: 'Demo: block writes to system directories',
     }),
     createdAt: new Date().toISOString(),
