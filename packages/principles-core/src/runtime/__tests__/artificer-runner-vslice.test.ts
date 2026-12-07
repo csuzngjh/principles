@@ -430,6 +430,8 @@ describe('ArtificerRunner (PRI-111)', () => {
       },
       risks: 'not-array' as unknown as string[],
       generatedAt: '',
+      requiresContextVersion: 2,
+      evidenceRefs: [],
     };
 
     (deps.runtimeAdapter as unknown as Record<string, unknown>).fetchOutput = vi.fn().mockResolvedValue({

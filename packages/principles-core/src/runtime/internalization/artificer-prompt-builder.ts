@@ -220,7 +220,7 @@ OUTPUT FORMAT (pure JSON, no markdown):
     "philosopherArtifactId": "<from scribe artifact if available, or omit>",
     "dreamerArtifactId": "<from scribe artifact if available, or omit>"
   },
-  "evidenceRefs": ["<copy exactly from the behaviorExamplePack evidenceRefs; every ref, in order>"],
+  "evidenceRefs": ["<copy exactly from input.behaviorExamplePack.evidenceRefs in order; when behaviorExamplePack is absent (prompt channel), copy [input.sourceScribeArtifactId]>"],
   "risks": ["<risk 1>", "<risk 2>"],
   "implementationCode": "function evaluate(input, helpers) { return { decision: 'allow', matched: false, reason: 'placeholder only; implement current Owner-defined behavior' }; }",
   "goldenTraceCases": [
@@ -496,7 +496,23 @@ CONTEXT MODE: v2 (Owner-labelled evidence is present)
  * accepted noise; see the follow-up ticket.
  * Schema-visible fields UNCHANGED.
  */
-export const ARTIFICER_PROMPT_CONTRACT_VERSION = 'artificer-output-v2.prompt.v18';
+/**
+ * Clean-Slate Wave 2J-1 (2026-12-07): bumped v18 → v19. Clarifies the legal
+ * `evidenceRefs` source (`[input.sourceScribeArtifactId]`) and v2 output
+ * obligations on pack-exempt `prompt`-channel tasks (PRI-982) so prompt
+ * guidance matches the unconditional v2-only `DefaultArtificerValidator`.
+ */
+export const ARTIFICER_PROMPT_CONTRACT_VERSION = 'artificer-output-v2.prompt.v19';
+
+const PACK_EXEMPT_PROMPT_CHANNEL_INSTRUCTION = `
+
+PACK-EXEMPT PROMPT CHANNEL (Wave 2J-1 / PRI-982):
+- No \`behaviorExamplePack\` is attached to this prompt-channel task, so there are no Owner-labelled pack examples to echo.
+- You MUST still satisfy the v2-only output contract:
+  - Set \`requiresContextVersion: 2\`.
+  - Set \`evidenceRefs\` to \`["<copy exact input.sourceScribeArtifactId>"]\` (non-empty; never fabricate ungrounded refs).
+  - Every entry in \`goldenTraceCases\` MUST include a valid \`ruleContext\` object (\`version: 2\`, \`history\`, \`facts\`) and use only \`"allow"\` or \`"block"\` for \`expectedDecision\` (never \`"propose_correction"\`).
+`;
 
 /**
  * SPEC-RULECODE-QUALITY-001 A2 (2026-10-16): bumped v12 → v13.
@@ -659,7 +675,7 @@ export class ArtificerPromptBuilder {
       // PRI-982: the v2 CONTEXT instruction teaches the Owner-echo obligation,
       // which only exists when Owner-labelled evidence is actually presented.
       // Absent pack → absent block (prompt-channel builds stay coherent).
-      + (input.behaviorExamplePack !== undefined ? V2_CONTEXT_INSTRUCTION : '')
+      + (input.behaviorExamplePack !== undefined ? V2_CONTEXT_INSTRUCTION : PACK_EXEMPT_PROMPT_CHANNEL_INSTRUCTION)
       // PRI-839: candidate-set guidance (absent = no block, prompt unchanged
       // for formations without resolvable dreamer proposals).
       + (input.dreamerContext !== undefined ? DREAMER_CANDIDATE_SET_INSTRUCTION : '')

@@ -17,11 +17,13 @@ import {
   GoldenTraceCaseInputTypebox,
 } from '../artificer-output-typebox.js';
 
-// Minimal valid sample — extended/modified per test case.
+// Minimal valid v2 sample (Wave 2J-1) — extended/modified per test case.
 const VALID_OUTPUT = {
   taskId: 'task-001',
   sourceScribeArtifactId: 'pi-art-scribe-001',
   implementationCode: 'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
+  requiresContextVersion: 2,
+  evidenceRefs: ['pain:1'],
   goldenTraceCases: [
     { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/etc/x' }, expectedDecision: 'block' },
     { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/tmp/y' }, expectedDecision: 'allow' },
@@ -148,6 +150,27 @@ describe('PRI-439 artificer-output-typebox consistency with @sinclair/typebox sc
     };
     expect(checkSinclair(good)).toBe(true);
     expect(checkTypebox(good)).toBe(true);
+  });
+
+  it('both schemas reject missing requiresContextVersion', () => {
+    const bad = { ...VALID_OUTPUT, requiresContextVersion: undefined };
+    expect(checkSinclair(bad)).toBe(false);
+    expect(checkTypebox(bad)).toBe(false);
+  });
+
+  it('both schemas reject non-2 requiresContextVersion', () => {
+    const bad = { ...VALID_OUTPUT, requiresContextVersion: 1 };
+    expect(checkSinclair(bad)).toBe(false);
+    expect(checkTypebox(bad)).toBe(false);
+  });
+
+  it('both schemas reject missing or empty evidenceRefs', () => {
+    const missing = { ...VALID_OUTPUT, evidenceRefs: undefined };
+    expect(checkSinclair(missing)).toBe(false);
+    expect(checkTypebox(missing)).toBe(false);
+    const empty = { ...VALID_OUTPUT, evidenceRefs: [] };
+    expect(checkSinclair(empty)).toBe(false);
+    expect(checkTypebox(empty)).toBe(false);
   });
 
   it('both schemas accept optional expectedProposedParams + expectedApplicationMode on a case', () => {
