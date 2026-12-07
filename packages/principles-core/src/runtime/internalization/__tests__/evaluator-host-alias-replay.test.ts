@@ -122,12 +122,16 @@ const AUTHOR_UNREAD_CONTEXT = {
 };
 
 function artificerContent(ruleBody: string): string {
+  const cases = [
+    { caseId: 'c-neg', kind: 'negative', toolName: 'edit_file', params: { path: '/system/secret' }, expectedDecision: 'block', ruleContext: AUTHOR_UNREAD_CONTEXT },
+    { caseId: 'c-pos', kind: 'positive', toolName: 'edit_file', params: { path: '/workspace/notes' }, expectedDecision: 'allow', ruleContext: AUTHOR_READ_CONTEXT },
+  ];
   return JSON.stringify({
     implementationCode: `function evaluate(input, helpers) { ${ruleBody} }`,
-    goldenTraceCases: [
-      { caseId: 'c-neg', kind: 'negative', toolName: 'edit_file', params: { path: '/system/secret' }, expectedDecision: 'block', ruleContext: AUTHOR_UNREAD_CONTEXT },
-      { caseId: 'c-pos', kind: 'positive', toolName: 'edit_file', params: { path: '/workspace/notes' }, expectedDecision: 'allow', ruleContext: AUTHOR_READ_CONTEXT },
-    ],
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:alias'],
+    goldenTraceCases: cases,
+    ownerGoldenTraceCases: cases,
     affectedTools: ['edit_file'],
   });
 }

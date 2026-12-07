@@ -35,7 +35,7 @@ export { buildToolSemanticRegistry, validateToolSemanticMappings } from './tool-
 
 // Rule reliability validation & failure attribution (PRI-634-F Phase 3; PRI-705/PRI-703 Phase 2)
 export type { FailureLayer, RuleReliabilityFailure, RuleReliabilityValidationInput, RuleReliabilityValidationResult } from './rule-reliability-validation.js';
-export { validateRuleReliability, classifyReplayFailure, partitionV2OutOfScopeFailures } from './rule-reliability-validation.js';
+export { validateRuleReliability, classifyReplayFailure } from './rule-reliability-validation.js';
 
 // Owner-intent contract (PRI-703 Phase 1; SIA v1.2 V2 extension)
 export type {
