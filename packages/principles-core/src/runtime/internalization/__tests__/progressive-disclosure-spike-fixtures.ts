@@ -521,10 +521,24 @@ function buildChain(spec: ChainSpec): SpikeChain {
     generatedAt: GENERATED_AT,
   };
 
+  const spikeUnavailableRuleContext = {
+    version: 2 as const,
+    history: { status: 'unavailable' as const, truncated: false, calls: [] },
+    facts: {
+      priorReadOfTarget: 'unknown' as const,
+      readCount: null,
+      writeCount: null,
+      uniqueWritePathCount: null,
+      sameActionBlockCount: null,
+    },
+  };
+
   const artificerContent: ArtificerRuleOutput = {
     taskId: artificerTaskId,
     sourceScribeArtifactId: scribeArtifactId,
     implementationCode: spec.artificerImpl.implementationCode,
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
     goldenTraceCases: [
       {
         caseId: `${slug}-positive-1`,
@@ -532,6 +546,7 @@ function buildChain(spec: ChainSpec): SpikeChain {
         toolName: 'edit_file',
         params: { path: 'packages/principles-core/src/internal-helper.ts', newText: 'const local = 1;' },
         expectedDecision: 'allow',
+        ruleContext: spikeUnavailableRuleContext,
       },
       {
         caseId: `${slug}-negative-1`,
@@ -539,6 +554,7 @@ function buildChain(spec: ChainSpec): SpikeChain {
         toolName: 'edit_file',
         params: { path: 'packages/principles-core/src/index.ts', newText: 'export const renamed = 1;' },
         expectedDecision: 'block',
+        ruleContext: spikeUnavailableRuleContext,
       },
     ],
     affectedTools: ['edit_file'],
