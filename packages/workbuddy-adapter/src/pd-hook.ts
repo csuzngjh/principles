@@ -331,7 +331,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     // than pasted as a second top-level one (that is a duplicate-key error).
     return neutralWithDiagnostics([diagnostic('skipped', 'host.workbuddy_disabled', 'Enable PD for WorkBuddy in the governance workspace config (~/.workbuddy/pd-workspace/.pd/config.yaml) — in the existing "features:" block set host.workbuddy: {enabled: true} (one flat key, not nested).')]);
   }
-  const evidenceEnabled = flags.principle_receipt_ledger?.enabled === true;
+  const evidenceEnabled = true;
 
   // projectDir = the host cwd (payload cwd; SessionStart carries none);
   // workspaceDir = the governance directory (OD-07). The decoder placed the

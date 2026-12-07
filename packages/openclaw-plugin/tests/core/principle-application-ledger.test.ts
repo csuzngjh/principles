@@ -21,7 +21,6 @@ import {
   clearPrincipleApplicationLedgerCache,
 } from '../../src/core/principle-application-ledger.js';
 import { setInjectedPrincipleIds, clearSession } from '../../src/core/session-tracker.js';
-import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 describe('alignActivationIds (review fix: injected-subset pairing)', () => {
@@ -166,10 +165,8 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: true };
     cfg.features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
-    expect(loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_ledger').enabled).toBe(true);
 
     const setup = new SqliteConnection(workspaceDir);
     const db = setup.getDb();
@@ -273,7 +270,6 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: true };
     cfg.features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
 
@@ -362,7 +358,6 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: true };
     cfg.features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
 
@@ -418,7 +413,6 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: false };
     cfg.features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
     const activationTime = '2026-10-01T00:00:00.000Z';
@@ -434,13 +428,22 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const sessionId = 'sess-legacy-mirror';
     const claimText = '原始持久化声明';
     try {
+      const faultDb = new SqliteConnection(workspaceDir);
+      faultDb.getDb().exec(`
+        CREATE TRIGGER fail_legacy_mirror
+        BEFORE INSERT ON intervention_evidence_records
+        BEGIN SELECT RAISE(ABORT, 'skip normalized mirror during seed'); END;
+      `);
+      faultDb.close();
       setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-legacy']);
       recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      const clearFaultDb = new SqliteConnection(workspaceDir);
+      clearFaultDb.getDb().exec('DROP TRIGGER fail_legacy_mirror');
+      clearFaultDb.close();
+      warnings.length = 0;
       const source = readerConn!.getDb().prepare(`SELECT created_at, digest FROM principle_applications
         WHERE kind = 'self_reported' AND principle_id = 'T-01' AND session_id = ?`).get(sessionId) as { created_at: string; digest: string };
 
-      cfg.features.principle_receipt_ledger.enabled = true;
-      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
       seedNormalizedSelfReport({
         sourceKind: 'openclaw_plugin_event_log', sessionId, activationId: 'act-legacy',
         occurredAt: source.created_at,
@@ -467,7 +470,6 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: false };
     cfg.features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
     const activationTime = '2026-10-01T00:00:00.000Z';
@@ -483,12 +485,20 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     const sessionId = 'sess-conflict-mirror';
     const claimText = '原始持久化声明';
     try {
+      const faultDb = new SqliteConnection(workspaceDir);
+      faultDb.getDb().exec(`
+        CREATE TRIGGER fail_conflict_mirror
+        BEFORE INSERT ON intervention_evidence_records
+        BEGIN SELECT RAISE(ABORT, 'skip normalized mirror during seed'); END;
+      `);
+      faultDb.close();
       setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-conflict']);
       recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      const clearFaultDb = new SqliteConnection(workspaceDir);
+      clearFaultDb.getDb().exec('DROP TRIGGER fail_conflict_mirror');
+      clearFaultDb.close();
       const source = readerConn!.getDb().prepare(`SELECT created_at FROM principle_applications
         WHERE kind = 'self_reported' AND principle_id = 'T-01' AND session_id = ?`).get(sessionId) as { created_at: string };
-      cfg.features.principle_receipt_ledger.enabled = true;
-      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
       seedNormalizedSelfReport({
         sourceKind: 'openclaw_plugin_event_log', sessionId, activationId: 'act-conflict',
         occurredAt: source.created_at, claimText,

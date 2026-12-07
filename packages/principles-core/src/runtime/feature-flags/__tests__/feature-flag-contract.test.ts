@@ -7,13 +7,6 @@ import {
   VALID_CATEGORIES,
 } from '../feature-flag-contract.js';
 
-// PRI-571 Feature Graduation (2026-08-24): validated governance capabilities
-// promoted to the default experience. Each stays category 'quiet' so the
-// rollback path remains an explicit config override in .pd/config.yaml.
-const PRI_571_DEFAULT_ON_FLAGS: readonly string[] = [
-  'principle_receipt_ledger',
-];
-
 describe('validateFeatureFlagRaw', () => {
   it('accepts valid flag with all fields', () => {
     const raw = {
@@ -243,9 +236,6 @@ describe('computeEffectiveFlags', () => {
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
       if (flag.id === 'openclaw_diagnostician_consumer') continue;
-      // PRI-571 graduation (2026-08-24): validated capabilities promoted to
-      // the default experience; see PRI_571_DEFAULT_ON_FLAGS below.
-      if (PRI_571_DEFAULT_ON_FLAGS.includes(flag.id)) continue;
       // PRI-738 retirement (2026-09-17): both migrated flags are 'gone'
       // tombstones now — observable rejection of stale config, no lifecycle
       // row, no runtime branch.
@@ -275,27 +265,6 @@ describe('computeEffectiveFlags', () => {
         flag.id === 'workbuddy_conversation_ingestion'
       ) continue;
       expect(flag.enabled, `quiet flag ${flag.id} should default off`).toBe(false);
-    }
-  });
-
-  it('PRI-571: graduates validated governance capabilities to default-on while staying quiet (rollback = config override)', () => {
-    const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    for (const id of PRI_571_DEFAULT_ON_FLAGS) {
-      const flag = result.flags[id];
-      expect(flag, `flag ${id} must stay registered`).toBeDefined();
-      expect(flag?.enabled, `graduated flag ${id} should default on`).toBe(true);
-      expect(flag?.category, `graduated flag ${id} stays quiet — rollback path is a config override`).toBe('quiet');
-    }
-  });
-
-  it('PRI-571: each graduated capability can still be disabled via explicit config override', () => {
-    for (const id of PRI_571_DEFAULT_ON_FLAGS) {
-      const result = computeEffectiveFlags(
-        { [id]: { enabled: false, since: '2026-08-24' } },
-        DEFAULT_FEATURE_FLAGS,
-        '/test/.pd/feature-flags.yaml',
-      );
-      expect(result.flags[id]?.enabled, `graduated flag ${id} must remain disableable via config`).toBe(false);
     }
   });
 

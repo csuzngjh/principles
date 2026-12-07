@@ -2,10 +2,10 @@
  * ReceiptsConsoleModel Tests — PRI-533, coverage disclosure PRI-590..594.
  *
  * - ok: counts + timeline from seeded principle_applications rows
- * - degraded: state.db missing / ledger flag disabled / table missing (rc-9: reason + nextAction)
+ * - degraded: state.db missing / table missing (rc-9: reason + nextAction)
  * - effect vs presence counted separately; lastEffectAt only from effect rows
  * - coverage (PRI-590): sourceStatus/validationStatus/observedFrom/retention
- *   across the seven edge scenarios (available+valid, true zero, disabled,
+ *   across the remaining scenarios (available+valid, true zero,
  *   unavailable, partial, malformed, self-report independence)
  *
  * ERR entries: ERR-002 (degradation carries reason), ERR-001/005 (rows narrowed
@@ -90,8 +90,6 @@ function ensureStateDb(): void {
 
 function enableLedgerFlag(): void {
   writeBaseConfig();
-  const result = updateFeatureFlag(workspaceDir, 'principle_receipt_ledger', true);
-  expect(result.ok).toBe(true);
   ensureStateDb();
 }
 
@@ -107,20 +105,7 @@ describe('ReceiptsConsoleModel — degraded paths (rc-9)', () => {
     expect(counts.counts).toEqual([]);
   });
 
-  it('degrades with reason + nextAction when the ledger flag is disabled', async () => {
-    // PRI-571 graduation: the ledger now defaults ON, so the degraded path is
-    // reached via an explicit config disable (the documented rollback).
-    writeBaseConfig();
-    const disable = updateFeatureFlag(workspaceDir, 'principle_receipt_ledger', false);
-    expect(disable.ok).toBe(true);
-    ensureStateDb();
-    const result = await model.getPrincipleReceipts('princ-1');
-    expect(result.status).toBe('degraded');
-    expect(result.reason).toContain('principle_receipt_ledger');
-    expect(result.nextAction).toContain('principle_receipt_ledger');
-  });
-
-  it('degrades fail-closed when a drifted workspace drops the ledger table (flag on)', async () => {
+  it('degrades fail-closed when a drifted workspace drops the ledger table', async () => {
     enableLedgerFlag();
     const conn = new SqliteConnection(workspaceDir);
     conn.getDb().prepare('DROP TABLE principle_applications').run();
@@ -248,26 +233,6 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
     expect(counts.coverage.sourceStatus).toBe('available');
     expect(counts.coverage.validationStatus).toBe('valid');
     expect(counts.coverage.observedFrom).toBeNull();
-  });
-
-  it('case 3 — disabled: ledger flag off → coverage names the disabled state with reasonCode', async () => {
-    writeBaseConfig();
-    const disable = updateFeatureFlag(workspaceDir, 'principle_receipt_ledger', false);
-    expect(disable.ok).toBe(true);
-    ensureStateDb();
-    const detail = await model.getPrincipleReceipts('princ-A');
-    expect(detail.coverage.sourceStatus).toBe('disabled');
-    expect(detail.coverage.reasonCode).toBe('ledger_flag_disabled');
-    expect(detail.coverage.nextActionCode).toBe('enable_ledger_flag');
-    expect(detail.coverage.observedFrom).toBeNull();
-    // Legacy contract unchanged (flag-off behavior compatibility).
-    expect(detail.status).toBe('degraded');
-    expect(detail.reason).toContain('principle_receipt_ledger');
-    expect(detail.nextAction).toContain('principle_receipt_ledger');
-
-    const counts = await model.getReceiptCounts();
-    expect(counts.coverage.sourceStatus).toBe('disabled');
-    expect(counts.coverage.reasonCode).toBe('ledger_flag_disabled');
   });
 
   it('case 4 — unavailable: state.db missing and schema drift are both named, not shown as zero', async () => {

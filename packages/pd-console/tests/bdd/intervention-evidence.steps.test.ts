@@ -152,8 +152,8 @@ async function submitOutcome(body: unknown, ownerIdentity: { ownerId: string; cr
   return res;
 }
 
-registry.given(/一个已安装 PD 的工作区，且启用了 principle_receipt_ledger/, () => {
-  // Ledger defaults ON (PRI-571) — the default generated config enables it.
+registry.given(/一个已安装 PD 的工作区$/, () => {
+  // Receipt ledger collection is unconditionally enabled (Wave 2F).
   const pdDir = path.join(workspaceDir, '.pd');
   fs.mkdirSync(pdDir, { recursive: true });
   fs.writeFileSync(path.join(pdDir, 'config.yaml'), [
@@ -252,8 +252,8 @@ registry.when(/提交体携带 proofMethod=runtime_verified 字段时/, async ()
   }, owner);
 });
 
-registry.given(/一个证据表缺失的漂移 state\.db 工作区，且启用了 principle_receipt_ledger/, () => {
-  // Config exists (ledger on) but the evidence tables were removed after baseline initialization.
+registry.given(/一个证据表缺失的漂移 state\.db 工作区$/, () => {
+  // Config exists but the evidence tables were removed after baseline initialization.
   const conn = new SqliteConnection(workspaceDir);
   const db = conn.getDb();
   for (const name of ['intervention_evidence_records_no_update', 'intervention_evidence_records_no_delete']) {

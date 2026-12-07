@@ -52,7 +52,7 @@ function maxConcurrentWindows(windows: ReadonlyArray<{ start: number; end: numbe
 describe('concurrent real entry processes (SPEC §8 并发档)', () => {
   it('parallel PostToolUse evidence from N processes: every event accounted for, decisions never blocked', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'conc');
 
@@ -109,7 +109,7 @@ describe('concurrent real entry processes (SPEC §8 并发档)', () => {
 
   it('idempotent replay: the same event delivered twice records once', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'replay');
     const payload = JSON.stringify(fixturePayload('post-tool-use-bash-exit7.json', {
@@ -130,7 +130,7 @@ describe('concurrent real entry processes (SPEC §8 并发档)', () => {
 
   it('two independent same-argument calls stay two events (no dedup merge)', async () => {
     const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+    const governance = makeGovernance(home, { workbuddyFlag: true });
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'sameargs');
     // Two REAL calls with identical arguments but distinct call ids (probe
@@ -155,7 +155,7 @@ describe('concurrent real entry processes (SPEC §8 并发档)', () => {
       // tool call shape delivered twice by the engine with DIFFERENT call ids.
       // Each real call keeps its own evidence row.
       const home = makeHome();
-      const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+      const governance = makeGovernance(home, { workbuddyFlag: true });
       makeTrajectory(governance);
       const project = makeProjectDir(home, 'i1');
       const payloads = ['toolu_call_a', 'toolu_call_b'].map((callId) => JSON.stringify(fixturePayload('post-tool-use-bash-exit7.json', {
@@ -175,7 +175,7 @@ describe('concurrent real entry processes (SPEC §8 并发档)', () => {
 
     it('same payload redelivery (same call id) stays one event', async () => {
       const home = makeHome();
-      const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+      const governance = makeGovernance(home, { workbuddyFlag: true });
       makeTrajectory(governance);
       const project = makeProjectDir(home, 'i1replay');
       const payload = JSON.stringify(fixturePayload('post-tool-use-bash-exit7.json', {
@@ -199,7 +199,7 @@ describe('concurrent real entry processes (SPEC §8 并发档)', () => {
       // calls distinguished — PD must not fabricate precision the host does
       // not provide, so the historical merged behavior is preserved.
       const home = makeHome();
-      const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: true });
+      const governance = makeGovernance(home, { workbuddyFlag: true });
       makeTrajectory(governance);
       const project = makeProjectDir(home, 'i1legacy');
       const payloads = [1, 2].map(() => {
