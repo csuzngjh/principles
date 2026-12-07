@@ -52,11 +52,6 @@ import {
   DEFAULT_MAX_ROUNDS,
   SqliteApprovalQueueStore,
   getChannelRiskLevel,
-  // PRI-510: feature-flag resolvers imported from the core barrel (EP-02:
-  // pd-config-loader.ts only re-exports loadPdConfig + computeFlagsFromLoadResult;
-  // computeFeatureFlagsFromConfig / isFeatureEnabled live in core).
-  computeFeatureFlagsFromConfig,
-  isFeatureEnabled,
   // PRI-714: resolve outputLanguage from the same effective config the
   // runners already receive (EP-07: canonical resolved value, not raw input).
   resolveOutputLanguage,
@@ -971,9 +966,8 @@ export interface CreateEvaluatorRunnerDepsInputs {
  * Build the full `EvaluatorRunnerDeps` for CLI production paths, including the
  * PRI-509 repair-loop wiring (EP-02: production path must invoke core logic).
  *
- * - `isRepairLoopEnabled`: reads `.pd/config.yaml` and resolves the
- *   `evaluator_artificer_repair_loop` flag. Defaults to false when the config
- *   is missing or malformed (rc-9: fail safe — legacy path runs, never throws).
+ * - `isRepairLoopEnabled`: unconditionally enabled (Wave 2G retired the
+ *   graduated `evaluator_artificer_repair_loop` flag).
  * - `seedArtificerRepairTask`: creates a new `artificer` task carrying the
  *   `repairPayload` in `diagnosticJson` (rc-1, rc-6: serialized via the
  *   validated `createPITaskDiagnosticJson`, no `as` bypass). Reuses the
@@ -1006,19 +1000,7 @@ export function createEvaluatorRunnerDeps(inputs: CreateEvaluatorRunnerDepsInput
       hasPrinciple: (principleId: string) =>
         new PrincipleTreeLedgerAdapter({ stateDir: path.join(workspaceDir, '.state') }).hasPrinciple(principleId),
     },
-    isRepairLoopEnabled: (): boolean => {
-      // rc-9: never throw on malformed config — fail safe to false so the
-      // legacy (non-repair) path runs. The malformed config is already
-      // surfaced by `pd config doctor` and CLI start-up warnings.
-      try {
-        const result = loadPdConfig(workspaceDir);
-        const effective = result.ok ? result.effective : result.defaults;
-        const flags = computeFeatureFlagsFromConfig(effective);
-        return isFeatureEnabled(flags, 'evaluator_artificer_repair_loop');
-      } catch {
-        return false;
-      }
-    },
+    isRepairLoopEnabled: (): boolean => true,
     seedArtificerRepairTask: async (params: SeedArtificerRepairParams): Promise<string> => {
       // PRI-1299 Phase 1: pd-cli 只转发 SeedArtificerRepairParams 并映射既有
       // throw 语义; create/adopt/conflict/fail-closed 由 principles-core 的

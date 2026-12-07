@@ -95,7 +95,7 @@ function makeContextPayload() {
 }
 
 /** Build an EffectivePdConfig with intent_engineering flag on or off. */
-function makeEffectiveConfig(opts: { intentEngineering?: boolean; coreGrounding?: boolean }): EffectivePdConfig {
+function makeEffectiveConfig(opts: { intentEngineering?: boolean }): EffectivePdConfig {
   const base = getDefaultPdConfig();
   return {
     config: {
@@ -106,9 +106,6 @@ function makeEffectiveConfig(opts: { intentEngineering?: boolean; coreGrounding?
           category: 'quiet',
           enabled: opts.intentEngineering === true,
         },
-        ...(opts.coreGrounding !== undefined
-          ? { diagnostician_core_grounding: { category: 'quiet', enabled: opts.coreGrounding } }
-          : {}),
       },
     },
     source: 'user_config',

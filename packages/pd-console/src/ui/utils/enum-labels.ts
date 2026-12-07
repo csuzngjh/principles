@@ -111,7 +111,6 @@ const LOCAL_LABELS: Record<EnumCategory, Record<string, string>> = {
     'feedback_channel': '反馈通道',
     'evolution_worker': '进化工作器',
     'diagnostician_async_cli': '诊断器异步 CLI',
-    'diagnostician_core_grounding': '诊断器核心锚定',
     'internalization_core_grounding': '内化核心锚定',
     'l2_dreamer': 'L2 Dreamer 循环',
   },

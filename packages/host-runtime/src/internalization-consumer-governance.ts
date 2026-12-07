@@ -171,10 +171,9 @@ export async function dispatchRolloutActivation(
   }
 }
 
-/** flag 探针: config 异常 → 全 false (fail-closed, 不 throw) */
-/** evaluator repair deps (PRI-509 机制的生产接线; flag 语义保留为运行时开关) */
+/** evaluator repair deps (PRI-509 机制的生产接线; INV-02 闭环后无条件启用) */
 export function createEvaluatorRepairDeps(
-  workspaceDir: string,
+  _workspaceDir: string,
   stateManager: RuntimeStateManager,
   logger?: ConsumerGovernanceLogger,
 ): {
@@ -182,14 +181,7 @@ export function createEvaluatorRepairDeps(
   seedArtificerRepairTask: (params: SeedArtificerRepairParams) => Promise<string>;
 } {
   return {
-    isRepairLoopEnabled: () => {
-      // flag evaluator_artificer_repair_loop (registry 默认已改为 ON — 见
-      // feature-flag-contract.ts;此处读取 config 以保留运行时可关闭能力)
-      const configResult = loadPdConfigForPlugin(workspaceDir);
-      if (!configResult.ok) return false;
-      const flags = computeFeatureFlagsFromConfig(configResult.effective);
-      return isFeatureEnabled(flags, 'evaluator_artificer_repair_loop');
-    },
+    isRepairLoopEnabled: () => true,
     seedArtificerRepairTask: async (params) => {
       // PRI-1299 Phase 1: 宿主层只做参数转发与既有错误语义映射; identity、
       // reuse、payload/channel adjudication、lineage proof、insert 与 UNIQUE

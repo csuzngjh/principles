@@ -224,10 +224,7 @@ describe('computeEffectiveFlags', () => {
       if (flag.id === 'feedback_channel') continue;
       if (flag.id === 'correction_observer') continue;
       if (flag.id === 'diagnostician_async_cli') continue;
-      if (flag.id === 'diagnostician_core_grounding') continue;
       if (flag.id === 'internalization_auto_consumer') continue;
-      // P0-D (2026-08-18): repair loop promoted to default-on (INV-02 liveness)
-      if (flag.id === 'evaluator_artificer_repair_loop') continue;
       // Task 7: failed_tasks_observability defaults on (quiet flag, default-on)
       if (flag.id === 'failed_tasks_observability') continue;
       // Governance Recovery v1 (2026-08-24 owner decision): default-on
@@ -447,14 +444,6 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     expect(flag.description).toContain('Async pain-record CLI');
   });
 
-  it('PRI-369: diagnostician_core_grounding is registered as quiet, default-on', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_core_grounding');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('diagnostician_core_grounding flag not found');
-    expect(flag.category).toBe('quiet');
-    expect(flag.enabled).toBe(true);
-  });
-
   it('PRI-419: l2_dreamer is registered as quiet, default-off', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'l2_dreamer');
     expect(flag).toBeDefined();
@@ -536,42 +525,6 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
     expect(result.flags.failed_tasks_observability).toBeDefined();
     expect(result.warnings.some(w => w.includes('failed_tasks_observability') && w.includes('unknown'))).toBe(false);
-  });
-
-  // ── PRI-509: Evaluator→Artificer repair loop ─────────────────────────────
-  it('PRI-509/P0-D: evaluator_artificer_repair_loop is quiet, default-ON since core-loop closure (INV-02)', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'evaluator_artificer_repair_loop');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('evaluator_artificer_repair_loop flag not found');
-    expect(flag.category).toBe('quiet');
-    // 契约变更 (2026-08-18): needs_revision 必须有自动 revision 出边 (INV-02);
-    // flag 保留为运行时 kill-switch (config enabled:false 回滚)
-    expect(flag.enabled).toBe(true);
-    expect(flag.since).toBe('2026-07-04');
-    expect(flag.description).toContain('PRI-509');
-  });
-
-  it('PRI-509: evaluator_artificer_repair_loop can be explicitly enabled via config', () => {
-    const userFlags = {
-      evaluator_artificer_repair_loop: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    const flag = result.flags.evaluator_artificer_repair_loop;
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.enabled).toBe(true);
-    }
-    // quiet flag enable must not emit a core-flag emergency-disable warning
-    expect(result.warnings.some(w => w.includes('evaluator_artificer_repair_loop') && w.includes('core'))).toBe(false);
-  });
-
-  it('PRI-509: evaluator_artificer_repair_loop is recognized by computeEffectiveFlags (no unknown warning)', () => {
-    const userFlags = {
-      evaluator_artificer_repair_loop: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/config.yaml');
-    expect(result.flags.evaluator_artificer_repair_loop).toBeDefined();
-    expect(result.warnings.some(w => w.includes('evaluator_artificer_repair_loop') && w.includes('unknown'))).toBe(false);
   });
 });
 
