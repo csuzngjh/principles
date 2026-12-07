@@ -4,6 +4,7 @@ import { RuleHostWriter } from '../writers/rule-host-writer.js';
 import { collectOpenClawPromotionChecks } from '../openclaw-promotion-checks.js';
 import type { PIArtifactSnapshot } from '../activation-types.js';
 import type { HostLivenessContract } from '../openclaw-promotion-checks.js';
+import { buildToolSemanticRegistry } from '../../internalization/tool-semantic-registry.js';
 
 const OPENCLAW_HOST_LIVENESS_CONTRACT: HostLivenessContract = {
   version: 'openclaw-legacy@1',
@@ -73,8 +74,57 @@ const uniqueWritePathBlockingCode = `function evaluate(input) {
   return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'single write path' : 'neutral' };
 }`;
 
+
+function policyTest(input: { id: string; origin: 'source' | 'positive' | 'negative'; kind: string; expectation: 'trigger' | 'no_trigger' }) {
+  return { id: input.id, origin: input.origin, description: input.id, facts: { 'action.kind': input.kind }, expect: input.expectation };
+}
+
+function policyArtifact(id: string, appliesTo: readonly string[]): PIArtifactSnapshot {
+  const ruleId = `rule-${id}`;
+  return {
+    artifactId: id,
+    artifactKind: 'rule',
+    sourceTaskId: `task-${id}`,
+    sourcePrincipleId: 'principle-1',
+    sourceRuleId: ruleId,
+    lineageArtifactIds: [],
+    validationStatus: 'validated',
+    contentJson: JSON.stringify({
+      ruleId,
+      ruleLineageId: `lineage-${id}`,
+      rulePolicy: {
+        version: 2,
+        principleId: 'principle-1',
+        appliesTo,
+        trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } },
+        obligation: { label: 'investigate execute', acts: ['investigate'], customChecks: [], freshAfter: 'session', scope: { enforce: false }, requireEvidenceCrossCheck: false },
+        suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+        extraExemptPrefixes: [],
+        messages: { why: 'execute commands need investigation' },
+        tests: [
+          policyTest({ id: 'source-execute', origin: 'source', kind: 'execute', expectation: 'trigger' }),
+          policyTest({ id: 'positive-execute-a', origin: 'positive', kind: 'execute', expectation: 'trigger' }),
+          policyTest({ id: 'positive-execute-b', origin: 'positive', kind: 'execute', expectation: 'trigger' }),
+          policyTest({ id: 'negative-write-a', origin: 'negative', kind: 'write', expectation: 'no_trigger' }),
+          policyTest({ id: 'negative-write-b', origin: 'negative', kind: 'write', expectation: 'no_trigger' }),
+        ],
+      },
+      factCatalogVersion: 1,
+      actRegistryVersion: 1,
+      meta: { ruleId, versionSequence: 1, ruleLineageId: `lineage-${id}` },
+      inputContract: {},
+      generationReport: { rounds: 1, final: { test: {}, replay: {} } },
+    }),
+    createdAt: '2026-08-21T00:00:00.000Z',
+    updatedAt: '2026-08-21T00:00:00.000Z',
+  };
+}
+
 describe('OpenClaw Host Liveness promotion checks', () => {
   const writer = new RuleHostWriter({ gateDeps: createProductionGateDeps() });
+  const registryBuild = buildToolSemanticRegistry([{ rawToolName: 'bash', canonicalKind: 'execute' }]);
+  if (!registryBuild.ok) throw new Error(`test registry invalid: ${registryBuild.errors.join(';')}`);
+  const toolSemantics = registryBuild.registry;
 
   it('runs neutral probes through production validation for the candidate and live composition', async () => {
     const checks = await collectOpenClawPromotionChecks(artifact('candidate', safeCode), {
@@ -120,5 +170,36 @@ describe('OpenClaw Host Liveness promotion checks', () => {
       'emergency_controls',
       'runtime_shadow_evidence',
     ]);
+  });
+
+  it('rejects a policy artifact whose evaluator would block a recovery command if recovery recognition is degraded', async () => {
+    const checks = await collectOpenClawPromotionChecks(policyArtifact('policy-blocks-recovery', ['execute']), {
+      ownerIdentityConfigured: true,
+      safetyControlsEnabled: true,
+      hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
+      existingLiveArtifacts: [],
+      toolSemantics,
+      validateProductionArtifact: value => writer.canActivate(value),
+    });
+    expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({
+      checkId: 'host_liveness_composition',
+      status: 'failed',
+      reasonCode: 'recovery_probe_composition_blocked',
+    });
+  });
+
+  it('allows a write-scoped policy artifact in recovery composition because execute recovery commands are not applicable', async () => {
+    const checks = await collectOpenClawPromotionChecks(policyArtifact('policy-write-scoped', ['write']), {
+      ownerIdentityConfigured: true,
+      safetyControlsEnabled: true,
+      hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
+      existingLiveArtifacts: [],
+      toolSemantics,
+      validateProductionArtifact: value => writer.canActivate(value),
+    });
+    expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({
+      checkId: 'host_liveness_composition',
+      status: 'passed',
+    });
   });
 });

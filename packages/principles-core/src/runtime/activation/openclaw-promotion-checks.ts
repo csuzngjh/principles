@@ -226,14 +226,24 @@ export async function collectOpenClawPromotionChecks(
   input: OpenClawPromotionCheckInput,
 ): Promise<PromotionReadinessCheck[]> {
   const content = parseArtifactContent(artifact);
+  const policy = content !== null && isRecord(content.rulePolicy) ? content.rulePolicy : null;
+  const policyAppliesTo = policy !== null && Array.isArray(policy.appliesTo)
+    ? policy.appliesTo.filter(isNonEmptyString)
+    : [];
   const affectedTools = content && Array.isArray(content.affectedTools)
     ? content.affectedTools.filter(isNonEmptyString)
     : [];
-  const bounded = affectedTools.length > 0
-    && affectedTools.every(value => value !== '*' && value.toLowerCase() !== 'all');
+  const bounded = policy !== null
+    ? policyAppliesTo.length > 0
+    : affectedTools.length > 0 && affectedTools.every(value => value !== '*' && value.toLowerCase() !== 'all');
   const protectedCapabilityIds = new Set<string>(RECOVERY_CONTROL_SURFACES.map(surface => surface.capabilityId));
-  const scopeAvoidsProtectedCapabilities = bounded
-    && affectedTools.every(value => !protectedCapabilityIds.has(value));
+  // RulePolicy scope is a closed enum of canonical action kinds, so there is
+  // no wildcard/capability-id overlap to pre-refuse. Whether an execute-scoped
+  // policy is safe for recovery is exactly what verifyRecoveryProbeComposition
+  // proves through the policy evaluator below.
+  const scopeAvoidsProtectedCapabilities = policy !== null
+    ? bounded
+    : bounded && affectedTools.every(value => !protectedCapabilityIds.has(value));
   const contract = validateHostContract(
     input.hostContract,
     input.expectedHostContractVersion ?? DEFAULT_HOST_CONTRACT_VERSION,

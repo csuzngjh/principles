@@ -97,6 +97,44 @@ function makeGateDeps(overrideResult?: Partial<RefinerRuleHostGateResult>): Refi
   };
 }
 
+
+function makePolicyCase(input: { id: string; origin: 'source' | 'positive' | 'negative'; count: number; expectation: 'trigger' | 'no_trigger' }) {
+  return { id: input.id, origin: input.origin, description: input.id, facts: { 'session.writeTargets': input.count }, expect: input.expectation };
+}
+
+function makeValidPolicyArtifactContent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const ruleId = 'rule-policy-writer';
+  return {
+    ruleId,
+    ruleLineageId: 'lineage-policy-writer',
+    rulePolicy: {
+      version: 2,
+      principleId: RULE_PRINCIPLE_ID,
+      appliesTo: ['write'],
+      trigger: { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+      obligation: {
+        label: 'investigate broad writes', acts: ['investigate'], customChecks: [], freshAfter: 'session', scope: { enforce: false }, requireEvidenceCrossCheck: false,
+      },
+      suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+      extraExemptPrefixes: [],
+      messages: { why: 'broad writes need investigation' },
+      tests: [
+        makePolicyCase({ id: 'source-case', origin: 'source', count: 3, expectation: 'trigger' }),
+        makePolicyCase({ id: 'positive-three', origin: 'positive', count: 3, expectation: 'trigger' }),
+        makePolicyCase({ id: 'positive-four', origin: 'positive', count: 4, expectation: 'trigger' }),
+        makePolicyCase({ id: 'negative-one', origin: 'negative', count: 1, expectation: 'no_trigger' }),
+        makePolicyCase({ id: 'negative-two', origin: 'negative', count: 2, expectation: 'no_trigger' }),
+      ],
+    },
+    factCatalogVersion: 1,
+    actRegistryVersion: 1,
+    meta: { ruleId, versionSequence: 1, ruleLineageId: 'lineage-policy-writer' },
+    inputContract: {},
+    generationReport: { rounds: 1, final: { test: {}, replay: {} } },
+    ...overrides,
+  };
+}
+
 describe('RuleHostWriter', () => {
   async function importWriter() {
     const { RuleHostWriter } = await import('../rule-host-writer.js');
@@ -1490,5 +1528,35 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     expect(first.ok).toBe(false);
     expect(second.ok).toBe(false);
     expect(first.reason).toBe(second.reason);
+  });
+
+  it('accepts a valid RulePolicy artifact after rerunning tests and the fixed matrix', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const artifact = makeRuleArtifact({ contentJson: JSON.stringify(makeValidPolicyArtifactContent()) });
+    const result = await writer.canActivate(artifact);
+    expect(result).toMatchObject({ ok: true, riskLevel: 'high' });
+  });
+
+  it('returns policy_missing for a policy-shaped artifact whose envelope is not legal', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const malformed = makeValidPolicyArtifactContent({ factCatalogVersion: 999 });
+    const artifact = makeRuleArtifact({ contentJson: JSON.stringify(malformed) });
+    const result = await writer.canActivate(artifact);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('policy_missing');
+  });
+
+  it('returns policy_tests_failed when an artifact test no longer passes under the canonical runner', async () => {
+    const { RuleHostWriter } = await importWriter();
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const valid = makeValidPolicyArtifactContent();
+    const policy = valid.rulePolicy as { tests: unknown[] };
+    policy.tests[0] = makePolicyCase({ id: 'source-case', origin: 'source', count: 2, expectation: 'trigger' });
+    const artifact = makeRuleArtifact({ contentJson: JSON.stringify(valid) });
+    const result = await writer.canActivate(artifact);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('policy_tests_failed:source-case');
   });
 });
