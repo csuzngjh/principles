@@ -151,4 +151,46 @@ describe('backfillSessionTurns', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('aligns empty skeletons positionally when earlier turns already have text, and stays idempotent for timestamp-less assistant turns', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      const insertUser = db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+      insertUser.run('sess-align', 0, 'ALREADY CAPTURED FIRST', '2026-12-06T10:00:00Z');
+      insertUser.run('sess-align', 1, null, '2026-12-06T10:02:00Z'); // second turn skeleton
+      db.close();
+
+      const turns = [
+        { role: 'user' as const, seq: 1, timestamp: '2026-12-06T10:00:00Z', text: 'first user text' },
+        { role: 'assistant' as const, seq: 2, timestamp: null, text: 'timestamp-less assistant reply' },
+        { role: 'user' as const, seq: 3, timestamp: '2026-12-06T10:02:00Z', text: 'second user text' },
+      ];
+      const first = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-align', turns, nowIso: '2026-12-07T00:00:00Z' });
+      expect(first.status).toBe('ok');
+      if (first.status !== 'ok') return;
+      expect(first.userTurnsFilled).toBe(1);
+      expect(first.userTurnsAlreadyPresent).toBe(1);
+      expect(first.assistantTurnsInserted).toBe(1);
+
+      const check = new Database(dbPath, { readonly: true });
+      const rows = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-align') as { raw_text: string | null }[];
+      expect(rows[0]?.raw_text).toBe('ALREADY CAPTURED FIRST');
+      // Must receive the SECOND transcript user turn, not the first
+      expect(rows[1]?.raw_text).toBe('second user text');
+      check.close();
+
+      // Re-run with a different nowIso: timestamp-less assistant turn must not duplicate
+      const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-align', turns, nowIso: '2026-12-07T02:00:00Z' });
+      expect(second.status).toBe('ok');
+      if (second.status !== 'ok') return;
+      expect(second.userTurnsFilled).toBe(0);
+      expect(second.assistantTurnsInserted).toBe(0);
+      expect(second.assistantTurnsAlreadyPresent).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -50,7 +50,7 @@ function emit(opts: RecoverOpts, result: Record<string, unknown>, exitCode: numb
     console.log(`  ${String(result.message ?? '')}`);
     if (typeof result.nextAction === 'string') console.log(`\n  Next Action:\n  ${result.nextAction}`);
   }
-  if (exitCode !== 0) process.exit(exitCode);
+  if (exitCode !== 0) process.exitCode = exitCode;
 }
 
 function refuse(opts: RecoverOpts, detail: { reason: string; message: string; nextAction: string }): void {
@@ -114,6 +114,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     }
     let transcript = null;
     let transcriptDbPath: string | null = null;
+    const unreadableStores: string[] = [];
     for (const dbPath of agentDbs) {
       const attempt = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: correlation.sessionId });
       if (attempt.status === 'ok') {
@@ -122,11 +123,14 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
         break;
       }
       if (attempt.status === 'db_unreadable') {
-        refuse(opts, { reason: 'host_transcript_unreadable', message: `Transcript store ${dbPath} unreadable: ${attempt.reason}`, nextAction: 'Check file permissions; the store is opened read-only.' });
-        return;
+        unreadableStores.push(`${dbPath}: ${attempt.reason}`);
       }
     }
     if (transcript === null || transcriptDbPath === null) {
+      if (unreadableStores.length > 0) {
+        refuse(opts, { reason: 'host_transcript_unreadable', message: `Session ${correlation.sessionId} was not found and ${unreadableStores.length} transcript store(s) were unreadable (${unreadableStores[0]}).`, nextAction: 'Check file permissions; the store is opened read-only.' });
+        return;
+      }
       refuse(opts, { reason: 'session_not_in_host_transcript', message: `Session ${correlation.sessionId} not found in any OpenClaw transcript store.`, nextAction: 'The host may have purged the session; without contemporaneous evidence this pain cannot be evidence-recovered.' });
       return;
     }

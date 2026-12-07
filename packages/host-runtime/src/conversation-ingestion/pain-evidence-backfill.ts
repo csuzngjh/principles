@@ -53,11 +53,13 @@ export function correlatePainSubmission(trajectoryDbPath: string, painId: string
     return { status: 'not_found' };
   }
   try {
+    const escapedPainId = painId.replace(/[\\%_]/g, '\\$&');
+    const likePattern = `%${escapedPainId}%`;
     const rows = db.prepare(
       `SELECT session_id, turn_id, tool_use_id, created_at FROM tool_calls
-       WHERE tool_name LIKE '%submit_pain%' AND (params_json LIKE ? OR result_preview LIKE ?)
-       ORDER BY created_at ASC`,
-    ).all(`%${painId}%`, `%${painId}%`) as { session_id: string | null; turn_id: string | null; tool_use_id: string | null; created_at: string }[];
+       WHERE tool_name LIKE '%submit_pain%' AND (params_json LIKE ? ESCAPE '\\' OR result_preview LIKE ? ESCAPE '\\')
+       ORDER BY created_at DESC`,
+    ).all(likePattern, likePattern) as { session_id: string | null; turn_id: string | null; tool_use_id: string | null; created_at: string }[];
     const hit = rows.find((row) => typeof row.session_id === 'string' && row.session_id.length > 0 && row.session_id !== 'cli');
     if (!hit) return { status: 'not_found' };
     return {
@@ -122,18 +124,25 @@ export function backfillSessionTurns(input: {
     let alreadyAssistant = 0;
 
     const runTx = db.transaction(() => {
-      // --- user turns: zip skeleton rows (chronological) with transcript user turns ---
+      // --- user turns: align skeletons positionally with transcript user turns ---
+      // Skeleton rows are written in capture order (= transcript order). Aligning
+      // by chronological index ensures an already-captured earlier turn never
+      // shifts later empty skeletons onto the wrong transcript text.
       const skeletons = db.prepare(
         `SELECT id, turn_index, raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC`,
       ).all(input.sessionId) as { id: number; turn_index: number; raw_text: string | null }[];
       const transcriptUsers = input.turns.filter((t) => t.role === 'user');
-      const emptySkeletons = skeletons.filter((s) => s.raw_text === null || s.raw_text.length === 0);
-      const pairCount = Math.min(emptySkeletons.length, transcriptUsers.length);
+      const pairCount = Math.min(skeletons.length, transcriptUsers.length);
       const fillStmt = db.prepare(
         `UPDATE user_turns SET raw_text = ?, raw_excerpt = ? WHERE id = ? AND (raw_text IS NULL OR raw_text = '')`,
       );
-      for (let i = 0; i < pairCount; i += 1) {
-        const row = emptySkeletons[i] as { id: number; turn_index: number; raw_text: string | null };
+      for (let i = 0; i < skeletons.length; i += 1) {
+        const row = skeletons[i] as { id: number; turn_index: number; raw_text: string | null };
+        if (row.raw_text !== null && row.raw_text.length > 0) {
+          alreadyUser += 1;
+          continue;
+        }
+        if (i >= pairCount) continue;
         const turn = transcriptUsers[i] as { role: 'user' | 'assistant'; seq: number; timestamp: string | null; text: string };
         const info = fillStmt.run(turn.text, turn.text.slice(0, EXCERPT_CHARS), row.id);
         if (info.changes > 0) {
@@ -144,24 +153,28 @@ export function backfillSessionTurns(input: {
           });
         }
       }
-      alreadyUser = skeletons.length - emptySkeletons.length;
 
-      // --- assistant turns: insert fresh rows, dedupe per original event timestamp ---
+      // --- assistant turns: insert fresh rows, idempotent with or without timestamp ---
       const transcriptAssistants = input.turns.filter((t) => t.role === 'assistant');
-      const existsStmt = db.prepare(
-        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND run_id = ? AND created_at = ?`,
+      const existsWithTsStmt = db.prepare(
+        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND ((run_id = ? AND created_at = ?) OR raw_text = ?)`,
+      );
+      const existsByTextStmt = db.prepare(
+        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND raw_text = ?`,
       );
       const insertStmt = db.prepare(
         `INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, raw_excerpt, created_at)
          VALUES (?, ?, 'backfill', 'unknown', ?, ?, '{}', '{}', ?, ?)`,
       );
       for (const turn of transcriptAssistants) {
-        const ts = turn.timestamp ?? input.nowIso;
-        const existing = existsStmt.get(input.sessionId, BACKFILL_RUN_ID, ts) as { n: number };
+        const existing = turn.timestamp !== null
+          ? existsWithTsStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.timestamp, turn.text) as { n: number }
+          : existsByTextStmt.get(input.sessionId, turn.text) as { n: number };
         if (existing.n > 0) {
           alreadyAssistant += 1;
           continue;
         }
+        const ts = turn.timestamp ?? input.nowIso;
         const info = insertStmt.run(input.sessionId, BACKFILL_RUN_ID, turn.text, turn.text, turn.text.slice(0, EXCERPT_CHARS), ts);
         insertedAssistant += 1;
         witnesses.push({
