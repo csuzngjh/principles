@@ -41,6 +41,15 @@ import {
   type PendingDiagnosticianRunResult,
   type RunIdleTurnAuditCycleReport,
   type IdleTurnAuditor,
+  runPainEvidenceRecovery,
+  scanRecentPipelinePains,
+  classifyPainEvidenceCompleteness,
+  readRecoveryAttempts,
+  writeRecoveryAttempt,
+  RECOVERY_MAX_ATTEMPTS,
+  discoverOpenclawAgentDbs,
+  countOpenclawTranscriptUserTurns,
+  readSourceMaterialAuthorization,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -113,6 +122,7 @@ const LIVENESS_STAGE_DEADLINE_MS = {
   ownership_check: 60_000,
   declaration: 60_000,
   downstream_cycle: 10 * 60_000,
+  pain_evidence_recovery: 5 * 60_000,
   diagnosis_execution: 15 * 60_000,
 } as const;
 
@@ -566,6 +576,172 @@ export async function runOpenClawWorkspaceWorkerCycle(
     cycleError = error instanceof Error ? error : new Error(String(error));
     logger.error(`[PD:OpenClawWorker] Internalization consumer cycle failed: ${cycleError.message}`);
     emitEvent('INTERNALIZATION_CONSUMER_CYCLE_FAILED', JSON.stringify({ message: cycleError.message.slice(0, 200), driver: openclawWorkerCycleDriver() }));
+  }
+
+  // ── SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 — automatic pain evidence
+  // recovery patrol, BEFORE the target-evidence reconcile. Detection derives
+  // from existing data only (censored skeleton rows / unbound-but-correlatable
+  // pains); at most ONE recovery execution per cycle; consent is re-read per
+  // attempt inside the shared recovery authority (fail-closed). Every outcome
+  // — recovered, skipped, terminal — is a structured witness; nothing is
+  // silent, and no pain may rest in an undocumented middle state (Owner
+  // directive 2026-12-07: automation is the product, pains never suspend).
+  beginStage(workspaceDir, 'pain_evidence_recovery');
+  const patrolReport: Record<string, unknown> = { scanned: 0, incomplete: 0, recovered: 0, skipped: 0, terminal: 0, errors: [] as string[] };
+  try {
+    const trajectoryDbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+    if (fs.existsSync(trajectoryDbPath)) {
+      const attempts = readRecoveryAttempts(workspaceDir);
+      const pains = scanRecentPipelinePains(trajectoryDbPath, 30);
+      patrolReport.scanned = pains.length;
+      let executedThisCycle = false;
+      // Review P1/P2 (PR #2968): the patrol consults and writes AUTHORITATIVE
+      // task state through one shared handle — the pain_events capture-time
+      // row is never the binding authority (it goes stale after recovery),
+      // and terminal unrecoverable truth must live in the task payload, not
+      // only in the sidecar attempts file (P4 single source of truth).
+      const patrolHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+      const authoritativeBinding = async (painId: string): Promise<string | null> => {
+        try {
+          const task = await patrolHandle.stateManager.getTask(`diagnosis_${painId}`);
+          if (task?.diagnosticJson) {
+            const parsed: unknown = JSON.parse(task.diagnosticJson);
+            if (isPlainRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
+              return parsed.sessionIdHint;
+            }
+          }
+        } catch { /* fall through to the capture-time row */ }
+        return null;
+      };
+      const writeTerminalToTask = async (painId: string, reason: string): Promise<void> => {
+        try {
+          const taskId = `diagnosis_${painId}`;
+          const task = await patrolHandle.stateManager.getTask(taskId);
+          if (!task) return;
+          let payload: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(task.diagnosticJson ?? '{}');
+            if (isPlainRecord(parsed)) payload = parsed;
+          } catch { payload = {}; }
+          payload.evidenceRecovery = {
+            ...(isPlainRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
+            unrecoverable: { reason, classifiedAt: new Date().toISOString() },
+          };
+          await patrolHandle.stateManager.updateTaskDiagnosticJson(taskId, JSON.stringify(payload));
+        } catch { /* terminal marking is best-effort; the sidecar record remains authoritative for patrol skipping */ }
+      };
+      try {
+      for (const pain of pains) {
+        const prior = attempts[pain.painId];
+        if (prior?.terminalReason) continue;
+        // Authoritative binding first; the capture-time event row is only a
+        // fallback hint for never-recovered pains.
+        const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
+        // D1(b) count-only probe: consent-gated, no content extraction. Probe
+        // failure degrades to null = "unknown", never zero.
+        let transcriptUserTurnCount: number | null = null;
+        if (binding !== null && binding !== 'cli'
+          && readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' }).status === 'authorized') {
+          for (const dbPath of discoverOpenclawAgentDbs()) {
+            const count = countOpenclawTranscriptUserTurns(dbPath, binding);
+            if (count !== null) {
+              transcriptUserTurnCount = count;
+              break;
+            }
+          }
+        }
+        const classification = classifyPainEvidenceCompleteness({
+          trajectoryDbPath,
+          painId: pain.painId,
+          boundSessionId: binding,
+          transcriptUserTurnCount,
+        });
+        if (classification.status === 'complete') continue;
+        patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
+
+        if (classification.status === 'unrecoverable_no_correlation') {
+          // No first-party anchor exists — retrying can never fix this. Go
+          // terminal immediately so the pain never sits in silent limbo.
+          writeRecoveryAttempt(workspaceDir, pain.painId, {
+            attempts: prior?.attempts ?? 0,
+            lastAttemptAt: new Date().toISOString(),
+            terminalReason: 'unrecoverable_no_correlation',
+          });
+          await writeTerminalToTask(pain.painId, 'unrecoverable_no_correlation');
+          patrolReport.terminal = (patrolReport.terminal as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: 'unrecoverable_no_correlation' }));
+          continue;
+        }
+        if (executedThisCycle) continue;
+        if ((prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
+          writeRecoveryAttempt(workspaceDir, pain.painId, {
+            attempts: prior?.attempts ?? 0,
+            lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),
+            terminalReason: 'recovery_budget_exhausted',
+          });
+          await writeTerminalToTask(pain.painId, 'recovery_budget_exhausted');
+          patrolReport.terminal = (patrolReport.terminal as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: 'recovery_budget_exhausted' }));
+          continue;
+        }
+
+        executedThisCycle = true;
+        const outcome = await runPainEvidenceRecovery({ workspaceDir, painId: pain.painId, mode: 'execute' });
+        if (outcome.status === 'recovered') {
+          writeRecoveryAttempt(workspaceDir, pain.painId, {
+            attempts: (prior?.attempts ?? 0) + 1,
+            lastAttemptAt: new Date().toISOString(),
+            terminalReason: null,
+          });
+          patrolReport.recovered = (patrolReport.recovered as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', JSON.stringify({
+            painId: pain.painId,
+            sessionId: outcome.sessionId,
+            userTurnsFilled: outcome.userTurnsFilled,
+            assistantTurnsInserted: outcome.assistantTurnsInserted,
+            reopened: outcome.reopened,
+            alreadyRecovered: outcome.alreadyRecovered,
+          }));
+        } else if (outcome.status === 'refused') {
+          // Consent-class refusals are the Owner's explicit choice — never
+          // burn retry budget on them. Permanent evidence-loss refusals go
+          // terminal immediately; transient ones consume budget.
+          if (outcome.reason === 'consent_not_granted') {
+            patrolReport.skipped = (patrolReport.skipped as number) + 1;
+            emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
+          } else {
+            const permanent = outcome.reason === 'submission_row_not_found' || outcome.reason === 'session_not_in_host_transcript';
+            const attemptsNow = (prior?.attempts ?? 0) + 1;
+            writeRecoveryAttempt(workspaceDir, pain.painId, {
+              attempts: attemptsNow,
+              lastAttemptAt: new Date().toISOString(),
+              terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
+            });
+            if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
+              await writeTerminalToTask(pain.painId, outcome.reason);
+              patrolReport.terminal = (patrolReport.terminal as number) + 1;
+              emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
+            } else {
+              (patrolReport.errors as string[]).push(`recovery_refused:${pain.painId}:${outcome.reason}`);
+            }
+          }
+        } else if (outcome.status === 'partial_lease_conflict') {
+          // A live lease means the pain is actively progressing — the
+          // never-suspended invariant is already satisfied; retry next cycle
+          // without burning budget.
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+        }
+      }
+      } finally {
+        await patrolHandle.close().catch(() => undefined);
+      }
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 80) : 'unknown';
+    (patrolReport.errors as string[]).push(`pain_evidence_recovery_patrol_failed:${detail}`);
+  }
+  if ((patrolReport.incomplete as number) > 0 || (patrolReport.errors as string[]).length > 0) {
+    emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_PATROL', JSON.stringify(patrolReport));
   }
 
   // ── PRI-1296 — exact target-turn evidence reconcile BEFORE the L3

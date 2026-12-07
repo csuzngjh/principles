@@ -1,0 +1,341 @@
+/**
+ * pain-evidence-recovery-runner.ts — SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 (D2).
+ *
+ * The SINGLE recovery authority: orchestrates correlate → locate → read →
+ * backfill → audit → bind → reopen for one pain. Two callers share it:
+ * `pd pain recover-evidence` (thin wrapper, adds preview/confirm semantics)
+ * and the worker patrol (execute-only, automatic). Zero behavior divergence.
+ *
+ * Extraction of the logic that landed in PR #2964's CLI command, extended:
+ *  - `mode: 'preview'` computes the zero-mutation preview;
+ *  - `mode: 'execute'` performs the mutations (the CALLER owns confirmation
+ *    semantics — the CLI requires --confirm, the worker acts under the
+ *    standing Owner authorization);
+ *  - detection helpers classify evidence incompleteness from existing data
+ *    only (D1); persisted retry budgets enforce the never-suspended
+ *    invariant's bound (D5).
+ */
+import { existsSync, readdirSync, appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { RuntimeStateManager } from '@principles/core/runtime';
+import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
+import { correlatePainSubmission, backfillSessionTurns } from './pain-evidence-backfill.js';
+import { readOpenclawTranscriptTurns } from './openclaw-transcript-reader.js';
+
+const RECOVERY_ATTEMPTS_FILE = 'pain-evidence-recovery-attempts.json';
+export const RECOVERY_MAX_ATTEMPTS = 3;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Discover OpenClaw per-agent transcript stores (`agents/<name>/agent/openclaw-agent.sqlite`). */
+export function discoverOpenclawAgentDbs(): string[] {
+  const agentsDir = join(homedir(), '.openclaw', 'agents');
+  if (!existsSync(agentsDir)) return [];
+  try {
+    return readdirSync(agentsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(agentsDir, entry.name, 'agent', 'openclaw-agent.sqlite'))
+      .filter((candidate) => existsSync(candidate));
+  } catch {
+    return [];
+  }
+}
+
+// ── Detection (D1): evidence incompleteness derived from existing data ──────
+
+export type EvidenceCompleteness =
+  | { readonly status: 'incomplete_empty_skeletons'; readonly sessionId: string; readonly emptyRows: number }
+  | { readonly status: 'incomplete_missing_turns'; readonly sessionId: string; readonly localRows: number; readonly transcriptTurns: number }
+  | { readonly status: 'incomplete_unbound_but_correlatable'; readonly sessionId: string }
+  | { readonly status: 'complete' }
+  | { readonly status: 'unrecoverable_no_correlation' };
+
+/**
+ * Classify one pain's evidence completeness using only trajectory.db data
+ * (cheap SQL — the host transcript is NOT consulted here):
+ *  - empty skeleton rows in the pain's session → recoverable incompleteness;
+ *  - pain bound to the 'cli' sentinel while a first-party submit row exists →
+ *    binding recoverable;
+ *  - neither → either complete or unrecoverable (no correlation anchor).
+ */
+export function classifyPainEvidenceCompleteness(input: {
+  readonly trajectoryDbPath: string;
+  readonly painId: string;
+  /** The AUTHORITATIVE current binding — the task payload's sessionIdHint when
+   * available, not the capture-time pain_events row (review P2, PR #2968: the
+   * event row is never updated by recovery, so it goes stale and would
+   * re-trigger recovery forever). */
+  readonly boundSessionId: string | null;
+  /** Count-only transcript probe result (host user-message count for the
+   * session), or null when the probe was unavailable/not consent-gated-in.
+   * D1(b): zero or few LOCAL rows can never prove completeness on their own —
+   * when the host holds strictly more user turns than the local store, turns
+   * were never even skeletoned and are recoverable. */
+  readonly transcriptUserTurnCount?: number | null;
+}): EvidenceCompleteness {
+  let db: Database.Database;
+  try {
+    db = new Database(input.trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch {
+    return { status: 'unrecoverable_no_correlation' };
+  }
+  try {
+    const correlation = correlatePainSubmission(input.trajectoryDbPath, input.painId);
+    const sessionId = correlation.status === 'ok'
+      ? correlation.sessionId
+      : (input.boundSessionId !== null && input.boundSessionId !== 'cli' ? input.boundSessionId : null);
+    if (sessionId === null) {
+      return { status: 'unrecoverable_no_correlation' };
+    }
+    const counts = db.prepare(
+      `SELECT COUNT(*) AS total, SUM(CASE WHEN raw_text IS NULL OR raw_text = '' THEN 1 ELSE 0 END) AS empty
+       FROM user_turns WHERE session_id = ?`,
+    ).get(sessionId) as { total: number; empty: number | null };
+    const emptyRows = counts.empty ?? 0;
+    if (emptyRows > 0) {
+      return { status: 'incomplete_empty_skeletons', sessionId, emptyRows };
+    }
+    if (input.transcriptUserTurnCount !== null && input.transcriptUserTurnCount !== undefined
+      && counts.total < input.transcriptUserTurnCount) {
+      return { status: 'incomplete_missing_turns', sessionId, localRows: counts.total, transcriptTurns: input.transcriptUserTurnCount };
+    }
+    if ((input.boundSessionId === null || input.boundSessionId === 'cli') && correlation.status === 'ok') {
+      return { status: 'incomplete_unbound_but_correlatable', sessionId };
+    }
+    return { status: 'complete' };
+  } catch {
+    return { status: 'unrecoverable_no_correlation' };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
+// ── Retry budget persistence (D5): survives worker restarts ─────────────────
+
+export interface RecoveryAttemptRecord {
+  readonly attempts: number;
+  readonly lastAttemptAt: string;
+  readonly terminalReason: string | null;
+}
+
+function isRecoveryAttemptRecord(value: unknown): value is RecoveryAttemptRecord {
+  if (!isPlainRecord(value)) return false;
+  return typeof value.attempts === 'number'
+    && typeof value.lastAttemptAt === 'string'
+    && (value.terminalReason === null || typeof value.terminalReason === 'string');
+}
+
+export function readRecoveryAttempts(workspaceDir: string): Record<string, RecoveryAttemptRecord> {
+  const path = join(workspaceDir, '.state', RECOVERY_ATTEMPTS_FILE);
+  try {
+    if (!existsSync(path)) return {};
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!isPlainRecord(parsed)) return {};
+    // rc-1: the attempts file is untrusted input — validate every record's
+    // shape; malformed entries are dropped (treated as no prior attempts),
+    // never trusted blindly.
+    const out: Record<string, RecoveryAttemptRecord> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (isRecoveryAttemptRecord(value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeRecoveryAttempt(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
+  const stateDir = join(workspaceDir, '.state');
+  mkdirSync(stateDir, { recursive: true });
+  const all = readRecoveryAttempts(workspaceDir);
+  all[painId] = record;
+  writeFileSync(join(stateDir, RECOVERY_ATTEMPTS_FILE), `${JSON.stringify(all, null, 2)}\n`, 'utf8');
+}
+
+// ── The recovery runner ─────────────────────────────────────────────────────
+
+export type PainRecoveryOutcome =
+  | { readonly status: 'preview'; readonly sessionId: string; readonly recoverableUserTurns: number; readonly recoverableAssistantTurns: number; readonly skippedRows: number; readonly truncated: boolean; readonly transcriptDb: string }
+  | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean }
+  | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[] }
+  | { readonly status: 'refused'; readonly reason: string; readonly message: string; readonly nextAction: string };
+
+export async function runPainEvidenceRecovery(input: {
+  readonly workspaceDir: string;
+  readonly painId: string;
+  readonly mode: 'preview' | 'execute';
+  readonly nowIso?: string;
+}): Promise<PainRecoveryOutcome> {
+  const {workspaceDir} = input;
+  const taskId = `diagnosis_${input.painId}`;
+  const nowIso = input.nowIso ?? new Date().toISOString();
+
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
+  try {
+    await stateManager.initialize();
+    const task = await stateManager.getTask(taskId);
+    if (task === null) {
+      return { status: 'refused', reason: 'task_not_found', message: `No diagnosis task '${taskId}' in this workspace.`, nextAction: 'Check the pain id and workspace.' };
+    }
+
+    const authorization = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' });
+    if (authorization.status !== 'authorized') {
+      return { status: 'refused', reason: 'consent_not_granted', message: `Recovery requires granted consent: ${authorization.reason} (${authorization.detail})`, nextAction: 'Grant consent first; revoked consent is terminal by design.' };
+    }
+
+    const trajectoryDbPath = join(workspaceDir, '.state', 'trajectory.db');
+    if (!existsSync(trajectoryDbPath)) {
+      return { status: 'refused', reason: 'trajectory_db_missing', message: `No trajectory store at ${trajectoryDbPath}.`, nextAction: 'Run the host in this workspace first.' };
+    }
+    const correlation = correlatePainSubmission(trajectoryDbPath, input.painId);
+    if (correlation.status !== 'ok') {
+      return { status: 'refused', reason: 'submission_row_not_found', message: 'No submit_pain tool_call row carries this pain id — binding cannot be recovered first-party.', nextAction: 'A pre-capture-era pain without a submit row is evidence-unrecoverable without falsifying provenance.' };
+    }
+
+    const agentDbs = discoverOpenclawAgentDbs();
+    if (agentDbs.length === 0) {
+      return { status: 'refused', reason: 'host_transcript_missing', message: 'No OpenClaw agent transcript stores found.', nextAction: 'This recovery currently supports OpenClaw only.' };
+    }
+    let transcript = null;
+    let transcriptDbPath: string | null = null;
+    // Review P2 (PR #2968): a store that is unreadable must NOT stop the scan —
+    // in multi-agent hosts the target session may live in a later healthy
+    // store. Collect read failures and continue; report them aggregated only
+    // when NO store yields the session.
+    const unreadableStores: string[] = [];
+    for (const dbPath of agentDbs) {
+      const attempt = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: correlation.sessionId });
+      if (attempt.status === 'ok') {
+        transcript = attempt;
+        transcriptDbPath = dbPath;
+        break;
+      }
+      if (attempt.status === 'db_unreadable') {
+        unreadableStores.push(`${dbPath}: ${attempt.reason}`);
+      }
+    }
+    if (transcript === null || transcriptDbPath === null) {
+      if (unreadableStores.length === agentDbs.length) {
+        return { status: 'refused', reason: 'host_transcript_unreadable', message: `Every transcript store unreadable: ${unreadableStores.join('; ').slice(0, 300)}`, nextAction: 'Check file permissions; the stores are opened read-only.' };
+      }
+      return { status: 'refused', reason: 'session_not_in_host_transcript', message: `Session ${correlation.sessionId} not found in any Openclaw transcript store.${unreadableStores.length > 0 ? ` (${unreadableStores.length} store(s) unreadable — they were not searchable)` : ''}`, nextAction: 'The host may have purged the session; this pain is evidence-unrecoverable.' };
+    }
+
+    const userCount = transcript.turns.filter((t) => t.role === 'user').length;
+    const assistantCount = transcript.turns.filter((t) => t.role === 'assistant').length;
+
+    if (input.mode === 'preview') {
+      return { status: 'preview', sessionId: correlation.sessionId, recoverableUserTurns: userCount, recoverableAssistantTurns: assistantCount, skippedRows: transcript.skippedRows, truncated: transcript.truncated, transcriptDb: transcriptDbPath };
+    }
+
+    // ── execute ──
+    const backfill = backfillSessionTurns({ trajectoryDbPath, sessionId: correlation.sessionId, turns: transcript.turns, nowIso });
+    if (backfill.status !== 'ok') {
+      return { status: 'refused', reason: 'backfill_failed', message: `Trajectory backfill failed: ${backfill.reason}`, nextAction: 'Inspect the trajectory store; the write is transactional.' };
+    }
+
+    const alreadyRecovered = backfill.userTurnsFilled === 0 && backfill.assistantTurnsInserted === 0;
+
+    // audit ledger — one entry per row, with provenance
+    const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
+    let auditEntries: number = backfill.witnesses.length;
+    try {
+      mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+      for (const witness of backfill.witnesses) {
+        appendFileSync(auditPath, `${JSON.stringify({
+          action: 'pain_evidence_recovery_backfill',
+          painId: input.painId,
+          taskId,
+          source: 'openclaw_transcript',
+          transcriptDb: transcriptDbPath,
+          ...witness,
+          recoveredAt: nowIso,
+        })}\n`, 'utf8');
+      }
+    } catch {
+      auditEntries = -1;
+    }
+
+    // write binding into the pain payload
+    let payloadParsed: Record<string, unknown> = {};
+    try {
+      const raw: unknown = JSON.parse(task.diagnosticJson ?? '{}');
+      if (isPlainRecord(raw)) payloadParsed = raw;
+    } catch {
+      payloadParsed = {};
+    }
+    payloadParsed.sessionIdHint = correlation.sessionId;
+    payloadParsed.hostKind = 'openclaw';
+    if (correlation.turnId !== null) payloadParsed.targetTurnId = correlation.turnId;
+    payloadParsed.evidenceRecovery = {
+      recoveredAt: nowIso,
+      source: 'openclaw_transcript',
+      sessionId: correlation.sessionId,
+      userTurnsFilled: backfill.userTurnsFilled,
+      assistantTurnsInserted: backfill.assistantTurnsInserted,
+    };
+    const patchedJson = JSON.stringify(payloadParsed);
+
+    const terminal = task.status === 'succeeded' || task.status === 'failed';
+    let reopened = false;
+    if (terminal) {
+      const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
+        parentTaskId: taskId,
+        stageTaskIds: [`diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, `diag_router-${taskId}`],
+        parentPatch: { diagnosticJson: patchedJson },
+      });
+      if (!reopen.reopened) {
+        return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: reopen.leased };
+      }
+      reopened = true;
+    } else {
+      await stateManager.updateTaskDiagnosticJson(taskId, patchedJson);
+    }
+
+    return {
+      status: 'recovered',
+      sessionId: correlation.sessionId,
+      userTurnsFilled: backfill.userTurnsFilled,
+      assistantTurnsInserted: backfill.assistantTurnsInserted,
+      auditEntries,
+      reopened,
+      alreadyRecovered,
+    };
+  } finally {
+    await stateManager.close();
+  }
+}
+
+/** Recent pain ids submitted into the pipeline (patrol scan source). */
+export function scanRecentPipelinePains(trajectoryDbPath: string, sinceDays: number): { painId: string; sessionId: string | null; createdAt: string }[] {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch {
+    return [];
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT canonical_pain_id, session_id, created_at FROM pain_events
+       WHERE canonical_pain_id IS NOT NULL AND runtime_task_id IS NOT NULL
+         AND created_at >= datetime('now', ?)
+       ORDER BY created_at DESC LIMIT 100`,
+    ).all(`-${Math.max(1, sinceDays)} days`) as { canonical_pain_id: string; session_id: string | null; created_at: string }[];
+    const seen = new Set<string>();
+    const out: { painId: string; sessionId: string | null; createdAt: string }[] = [];
+    for (const row of rows) {
+      if (seen.has(row.canonical_pain_id)) continue;
+      seen.add(row.canonical_pain_id);
+      out.push({ painId: row.canonical_pain_id, sessionId: row.session_id, createdAt: row.created_at });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}

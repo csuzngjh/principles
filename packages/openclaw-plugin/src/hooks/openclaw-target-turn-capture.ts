@@ -18,6 +18,7 @@
  * prompt path.
  */
 import { ingestGovernanceObservations, readSourceMaterialAuthorization } from '@principles/host-runtime';
+import { SystemLogger } from '../core/system-logger.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 
 function usableHostId(value: unknown): value is string {
@@ -26,6 +27,32 @@ function usableHostId(value: unknown): value is string {
 
 function bounded(value: string): string {
   return Array.from(value).slice(0, 120).join('');
+}
+
+/**
+ * SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 (D6): a consent-blocked capture is a
+ * first-class observable fact, never a silent gap. Emitted at most once per
+ * session per blocking reason per process — the dedupe is deliberate flooding
+ * protection, not the detection mechanism (the patrol detects gaps from the
+ * persisted data itself; this event exists for observability/health surfaces).
+ */
+const captureBlockedNotified = new Set<string>();
+const CAPTURE_BLOCKED_NOTIFY_KEYS_MAX = 500;
+
+function emitCaptureBlockedOnce(workspaceDir: string, sessionId: string, reason: string): void {
+  const key = `${sessionId}|${reason}`;
+  if (captureBlockedNotified.has(key)) return;
+  if (captureBlockedNotified.size < CAPTURE_BLOCKED_NOTIFY_KEYS_MAX) captureBlockedNotified.add(key);
+  try {
+    SystemLogger.log(workspaceDir, 'CAPTURE_BLOCKED', JSON.stringify({
+      sessionId,
+      reason,
+      surface: 'target_turn_capture',
+      note: 'capture gap is observable and recoverable through automatic evidence recovery when authorization exists',
+    }));
+  } catch {
+    /* observability must never break the prompt path */
+  }
 }
 
 export function captureOpenclawUserTurnForTargetEvidence(input: {
@@ -43,7 +70,11 @@ export function captureOpenclawUserTurnForTargetEvidence(input: {
   const hostTurnId = usableHostId(input.hostTurnId) ? input.hostTurnId : input.fallbackHostTurnId;
   if (!usableHostId(input.sessionId) || !usableHostId(hostTurnId) || typeof input.text !== 'string' || input.text.length === 0) return;
   const authorization = readSourceMaterialAuthorization({ workspaceDir: input.workspaceDir, hostKind: 'openclaw' });
-  if (authorization.status === 'blocked') return;
+  if (authorization.status === 'blocked') {
+    emitCaptureBlockedOnce(input.workspaceDir, input.sessionId, authorization.reason);
+    input.logger?.warn?.(`[PD:Prompt] target-turn capture blocked (${bounded(authorization.reason)}) — the gap is recoverable through automatic evidence recovery once authorization exists`);
+    return;
+  }
   try {
     const result = ingestGovernanceObservations({
       workspaceDir: input.workspaceDir,

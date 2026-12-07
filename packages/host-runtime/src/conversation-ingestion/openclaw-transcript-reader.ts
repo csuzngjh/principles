@@ -105,10 +105,10 @@ export function readOpenclawTranscriptTurns(input: {
   }
   try {
     const rows = db.prepare(
-      `SELECT seq, event_json, event_zstd, message_role FROM transcript_events
+      `SELECT seq, event_json, event_zstd, message_role, created_at FROM transcript_events
        WHERE session_id = ? AND message_role IN ('user', 'assistant')
        ORDER BY seq ASC LIMIT ?`,
-    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string }[];
+    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | null }[];
     if (rows.length === 0) {
       return { status: 'session_not_found' };
     }
@@ -128,7 +128,7 @@ export function readOpenclawTranscriptTurns(input: {
         continue;
       }
       if (textBytes + text.length > maxTextBytes) break;
-      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : null;
+      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : (typeof row.created_at === 'string' ? row.created_at : null);
       turns.push({
         role: row.message_role === 'user' ? 'user' : 'assistant',
         seq: row.seq,
@@ -142,5 +142,32 @@ export function readOpenclawTranscriptTurns(input: {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   } finally {
     try { db?.close(); } catch { /* close failure is immaterial on a readonly handle */ }
+  }
+}
+
+/**
+ * Count-only probe: how many user messages does the host transcript hold for
+ * one session. No content extraction, no decoding — used by the evidence-
+ * completeness classifier to detect turns that were never even skeletoned
+ * (SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 D1(b)). Returns null when the store
+ * is unreadable or the query fails — the caller treats null as "probe
+ * unavailable", never as zero.
+ */
+export function countOpenclawTranscriptUserTurns(agentDbPath: string, sessionId: string): number | null {
+  let db: Database.Database;
+  try {
+    db = new Database(agentDbPath, { readonly: true, fileMustExist: true });
+  } catch {
+    return null;
+  }
+  try {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = ? AND message_role = 'user'`,
+    ).get(sessionId) as { n: number };
+    return row.n;
+  } catch {
+    return null;
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
   }
 }

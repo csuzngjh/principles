@@ -77,7 +77,7 @@ export function correlatePainSubmission(trajectoryDbPath: string, painId: string
 }
 
 export interface BackfillWitness {
-  readonly kind: 'user_turn_filled' | 'assistant_turn_inserted' | 'user_turn_already_present' | 'assistant_turn_already_present';
+  readonly kind: 'user_turn_filled' | 'user_turn_inserted' | 'assistant_turn_inserted' | 'user_turn_already_present' | 'assistant_turn_already_present';
   readonly sessionId: string;
   readonly seq: number;
   readonly rowId: number | null;
@@ -88,6 +88,7 @@ export interface BackfillWitness {
 export interface BackfillOutcome {
   readonly status: 'ok';
   readonly userTurnsFilled: number;
+  readonly userTurnsInserted: number;
   readonly userTurnsAlreadyPresent: number;
   readonly userTurnsUnmatched: number;
   readonly assistantTurnsInserted: number;
@@ -119,6 +120,7 @@ export function backfillSessionTurns(input: {
   try {
     const witnesses: BackfillWitness[] = [];
     let filled = 0;
+    let insertedUser = 0;
     let alreadyUser = 0;
     let insertedAssistant = 0;
     let alreadyAssistant = 0;
@@ -150,6 +152,46 @@ export function backfillSessionTurns(input: {
           witnesses.push({
             kind: 'user_turn_filled', sessionId: input.sessionId, seq: turn.seq,
             rowId: row.id, timestamp: turn.timestamp ?? input.nowIso, textBytes: turn.text.length,
+          });
+        }
+      }
+
+      // --- user turns never even skeletoned (D1(b), review P2 PR #2968):
+      // transcript user turns beyond the skeleton count are inserted as fresh
+      // rows continuing after the max existing turn_index; idempotent by
+      // content (raw_text) exactly like assistant turns, since zero local rows
+      // can never prove completeness. Positional zip-filling above is only
+      // exact when skeletons form a prefix of the transcript sequence
+      // (documented limitation); these inserts carry their own original
+      // timestamps, so downstream consumers see honest provenance either way.
+      if (transcriptUsers.length > skeletons.length) {
+        const maxIndex = db.prepare(
+          `SELECT COALESCE(MAX(turn_index), -1) AS m FROM user_turns WHERE session_id = ?`,
+        ).get(input.sessionId) as { m: number };
+        let nextIndex = maxIndex.m + 1;
+        const existsUserStmt = db.prepare(
+          `SELECT COUNT(*) AS n FROM user_turns WHERE session_id = ? AND raw_text = ?`,
+        );
+        const insertUserStmt = db.prepare(
+          `INSERT INTO user_turns (session_id, turn_index, raw_text, raw_excerpt, correction_detected, created_at) VALUES (?, ?, ?, ?, 0, ?)`,
+        );
+        for (let i = skeletons.length; i < transcriptUsers.length; i += 1) {
+          const turn = transcriptUsers[i] as { role: 'user' | 'assistant'; seq: number; timestamp: string | null; text: string };
+          const existing = existsUserStmt.get(input.sessionId, turn.text) as { n: number };
+          if (existing.n > 0) {
+            witnesses.push({
+              kind: 'user_turn_already_present', sessionId: input.sessionId, seq: turn.seq,
+              rowId: null, timestamp: turn.timestamp ?? input.nowIso, textBytes: turn.text.length,
+            });
+            continue;
+          }
+          const ts = turn.timestamp ?? input.nowIso;
+          const info = insertUserStmt.run(input.sessionId, nextIndex, turn.text, turn.text.slice(0, EXCERPT_CHARS), ts);
+          nextIndex += 1;
+          insertedUser += 1;
+          witnesses.push({
+            kind: 'user_turn_inserted', sessionId: input.sessionId, seq: turn.seq,
+            rowId: Number(info.lastInsertRowid), timestamp: ts, textBytes: turn.text.length,
           });
         }
       }
@@ -188,8 +230,9 @@ export function backfillSessionTurns(input: {
     return {
       status: 'ok',
       userTurnsFilled: filled,
+      userTurnsInserted: insertedUser,
       userTurnsAlreadyPresent: alreadyUser,
-      userTurnsUnmatched: Math.max(0, input.turns.filter((t) => t.role === 'user').length - filled - alreadyUser),
+      userTurnsUnmatched: Math.max(0, input.turns.filter((t) => t.role === 'user').length - filled - alreadyUser - insertedUser),
       assistantTurnsInserted: insertedAssistant,
       assistantTurnsAlreadyPresent: alreadyAssistant,
       witnesses,
