@@ -16,7 +16,7 @@ PD 安全基线按四层纵深防御组织，每层均有 CI 守护测试与/或
 
 | 层 | ID | 覆盖 | 守护机制 |
 |---|-----|------|---------|
-| 供应链 | SEC-BASE-1 | npm 包来源、构建溯源、依赖审计、密钥扫描 | `scripts/check-security-baseline.js` + CodeQL + gitleaks pre-push |
+| 供应链 | SEC-BASE-1 | npm 包来源、构建溯源、依赖审计、密钥扫描 | `scripts/check-security-baseline.js` + gitleaks pre-push |
 | 沙箱 | SEC-BASE-2 | RuleCode 执行边界（vm + 子进程 + 静态 forbidden patterns） | `rule-code-validator.ts` + `sandbox-escape-regression.test.ts` + 架构回归 |
 | 数据 | SEC-BASE-3/4 | PII 脱敏、日志密钥遮蔽、SQLite 参数化查询 | 架构回归 SEC-BASE-3/4 |
 | 网络/配置 | SEC-BASE-5 | core 无网络导入、pd-console 不默认监听 0.0.0.0、code_tool_hook 默认 require_approval | 架构回归 SEC-BASE-5 |
@@ -30,7 +30,6 @@ PD 安全基线按四层纵深防御组织，每层均有 CI 守护测试与/或
 | 检查项 | 要求 | 守护位置 |
 |-------|------|---------|
 | SECURITY.md | 仓库根存在漏洞披露政策 | `check-security-baseline.js` |
-| CodeQL | 启用 `javascript-typescript` + `security-extended` 周扫描 | `.github/workflows/codeql.yml` |
 | npm provenance | `.github/workflows/publish-npm.yml` 含 `npm publish --provenance` | `check-security-baseline.js` |
 | ignore-scripts | `.github/workflows/publish-npm.yml` 含 `npm ci --ignore-scripts` | `check-security-baseline.js` |
 | lockfile | 仓库存在 `package-lock.json` | `check-security-baseline.js` |
@@ -201,7 +200,6 @@ PD 执行 RuleCode（owner 批准的行为规则代码）时采用三层防御�
 | 守护机制 | 触发时机 | 阻塞性 | 位置 |
 |---------|---------|--------|------|
 | `check-security-baseline.js` | `verify:merge` / PR | ✅ 阻塞 | `scripts/` |
-| CodeQL 周扫描 | 每周一 + push/PR | ✅ 阻塞（PR） | `.github/workflows/codeql.yml` |
 | npm audit | PR | ❌ 非阻塞 | `.github/workflows/pr-checks.yml` |
 | gitleaks pre-push | `git push` | ✅ 阻塞 | `lefthook.yml` |
 | SEC-BASE-1~5 架构回归 | `npm run test`（principles-core） | ✅ 阻塞 | `architecture-regression.test.ts` |
