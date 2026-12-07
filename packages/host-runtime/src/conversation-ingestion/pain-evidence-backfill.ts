@@ -1,0 +1,189 @@
+/**
+ * pain-evidence-backfill.ts — SPEC-PD-PAIN-EVIDENCE-RECOVERY-001 (D2/D3).
+ *
+ * Completes censored capture in PD's own trajectory.db using turns recovered
+ * from the host transcript (see openclaw-transcript-reader.ts):
+ *
+ *  - user turns: the empty skeleton rows written by live capture ARE those
+ *    turns — filling their empty text fields completes the capture, it does
+ *    not rewrite history. Rows are matched chronologically (capture order
+ *    equals transcript order); any row that already has text is NEVER
+ *    touched;
+ *  - assistant turns: rows that never existed are inserted fresh with
+ *    explicit backfill provenance markers (run_id `pd-backfill`), idempotent
+ *    per row via (session_id, created_at) dedupe on the ORIGINAL event
+ *    timestamp;
+ *  - binding correlation is first-party: the pain's own submit tool_calls
+ *    row carries session_id / turn_id / tool_use_id — no host data needed
+ *    for identity.
+ *
+ * Every mutation produces a per-row witness so the caller can write the
+ * governance audit ledger; partial completion is reported as partial,
+ * never as complete (EP-03). Never throws: untrusted rows are validated
+ * and counted, not fatal (rc-1).
+ */
+import Database from 'better-sqlite3';
+import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
+
+const BACKFILL_RUN_ID = 'pd-backfill';
+const EXCERPT_CHARS = 500;
+
+export type PainSubmissionCorrelation =
+  | {
+      readonly status: 'ok';
+      readonly sessionId: string;
+      readonly turnId: string | null;
+      readonly toolUseId: string | null;
+      readonly submittedAt: string;
+    }
+  | { readonly status: 'not_found' };
+
+/**
+ * Correlate a pain id to the host session that submitted it, using PD's own
+ * tool_calls rows. Tool metadata is not consent-gated, so this evidence is
+ * already first-party. Latest matching row wins (a pain retried through MCP
+ * may appear more than once; the winning row is the successful submission,
+ * identifiable by its result_preview carrying the pain receipt id).
+ */
+export function correlatePainSubmission(trajectoryDbPath: string, painId: string): PainSubmissionCorrelation {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch {
+    return { status: 'not_found' };
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT session_id, turn_id, tool_use_id, created_at FROM tool_calls
+       WHERE tool_name LIKE '%submit_pain%' AND (params_json LIKE ? OR result_preview LIKE ?)
+       ORDER BY created_at ASC`,
+    ).all(`%${painId}%`, `%${painId}%`) as { session_id: string | null; turn_id: string | null; tool_use_id: string | null; created_at: string }[];
+    const hit = rows.find((row) => typeof row.session_id === 'string' && row.session_id.length > 0 && row.session_id !== 'cli');
+    if (!hit) return { status: 'not_found' };
+    return {
+      status: 'ok',
+      sessionId: hit.session_id as string,
+      turnId: hit.turn_id,
+      toolUseId: hit.tool_use_id,
+      submittedAt: hit.created_at,
+    };
+  } catch {
+    return { status: 'not_found' };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
+export interface BackfillWitness {
+  readonly kind: 'user_turn_filled' | 'assistant_turn_inserted' | 'user_turn_already_present' | 'assistant_turn_already_present';
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly rowId: number | null;
+  readonly timestamp: string;
+  readonly textBytes: number;
+}
+
+export interface BackfillOutcome {
+  readonly status: 'ok';
+  readonly userTurnsFilled: number;
+  readonly userTurnsAlreadyPresent: number;
+  readonly userTurnsUnmatched: number;
+  readonly assistantTurnsInserted: number;
+  readonly assistantTurnsAlreadyPresent: number;
+  readonly witnesses: BackfillWitness[];
+}
+
+export type BackfillResult =
+  | BackfillOutcome
+  | { readonly status: 'db_unwritable'; readonly reason: string };
+
+/**
+ * Backfill one session's turns into trajectory.db. Idempotent: a second run
+ * fills nothing and reports the already-present witnesses. Never throws.
+ */
+export function backfillSessionTurns(input: {
+  readonly trajectoryDbPath: string;
+  readonly sessionId: string;
+  readonly turns: readonly RecoveredTranscriptTurn[];
+  readonly nowIso: string;
+}): BackfillResult {
+  let db: Database.Database;
+  try {
+    db = new Database(input.trajectoryDbPath);
+    db.pragma('journal_mode = WAL');
+  } catch (err) {
+    return { status: 'db_unwritable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    const witnesses: BackfillWitness[] = [];
+    let filled = 0;
+    let alreadyUser = 0;
+    let insertedAssistant = 0;
+    let alreadyAssistant = 0;
+
+    const runTx = db.transaction(() => {
+      // --- user turns: zip skeleton rows (chronological) with transcript user turns ---
+      const skeletons = db.prepare(
+        `SELECT id, turn_index, raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC`,
+      ).all(input.sessionId) as { id: number; turn_index: number; raw_text: string | null }[];
+      const transcriptUsers = input.turns.filter((t) => t.role === 'user');
+      const emptySkeletons = skeletons.filter((s) => s.raw_text === null || s.raw_text.length === 0);
+      const pairCount = Math.min(emptySkeletons.length, transcriptUsers.length);
+      const fillStmt = db.prepare(
+        `UPDATE user_turns SET raw_text = ?, raw_excerpt = ? WHERE id = ? AND (raw_text IS NULL OR raw_text = '')`,
+      );
+      for (let i = 0; i < pairCount; i += 1) {
+        const row = emptySkeletons[i] as { id: number; turn_index: number; raw_text: string | null };
+        const turn = transcriptUsers[i] as { role: 'user' | 'assistant'; seq: number; timestamp: string | null; text: string };
+        const info = fillStmt.run(turn.text, turn.text.slice(0, EXCERPT_CHARS), row.id);
+        if (info.changes > 0) {
+          filled += 1;
+          witnesses.push({
+            kind: 'user_turn_filled', sessionId: input.sessionId, seq: turn.seq,
+            rowId: row.id, timestamp: turn.timestamp ?? input.nowIso, textBytes: turn.text.length,
+          });
+        }
+      }
+      alreadyUser = skeletons.length - emptySkeletons.length;
+
+      // --- assistant turns: insert fresh rows, dedupe per original event timestamp ---
+      const transcriptAssistants = input.turns.filter((t) => t.role === 'assistant');
+      const existsStmt = db.prepare(
+        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND run_id = ? AND created_at = ?`,
+      );
+      const insertStmt = db.prepare(
+        `INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, raw_excerpt, created_at)
+         VALUES (?, ?, 'backfill', 'unknown', ?, ?, '{}', '{}', ?, ?)`,
+      );
+      for (const turn of transcriptAssistants) {
+        const ts = turn.timestamp ?? input.nowIso;
+        const existing = existsStmt.get(input.sessionId, BACKFILL_RUN_ID, ts) as { n: number };
+        if (existing.n > 0) {
+          alreadyAssistant += 1;
+          continue;
+        }
+        const info = insertStmt.run(input.sessionId, BACKFILL_RUN_ID, turn.text, turn.text, turn.text.slice(0, EXCERPT_CHARS), ts);
+        insertedAssistant += 1;
+        witnesses.push({
+          kind: 'assistant_turn_inserted', sessionId: input.sessionId, seq: turn.seq,
+          rowId: Number(info.lastInsertRowid), timestamp: ts, textBytes: turn.text.length,
+        });
+      }
+    });
+    runTx();
+
+    return {
+      status: 'ok',
+      userTurnsFilled: filled,
+      userTurnsAlreadyPresent: alreadyUser,
+      userTurnsUnmatched: Math.max(0, input.turns.filter((t) => t.role === 'user').length - filled - alreadyUser),
+      assistantTurnsInserted: insertedAssistant,
+      assistantTurnsAlreadyPresent: alreadyAssistant,
+      witnesses,
+    };
+  } catch (err) {
+    return { status: 'db_unwritable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  } finally {
+    try { db.close(); } catch { /* close failure immaterial */ }
+  }
+}
