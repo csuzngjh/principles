@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DefaultArtificerValidator } from '../artificer-output.js';
 import {
   ARTIFICER_PROMPT_CONTRACT_VERSION,
   ARTIFICER_PROTOCOL_INSTRUCTION,
@@ -137,5 +138,48 @@ describe('ArtificerPromptBuilder V2 contract', () => {
     // PRI-490: prompt must mention evidenceRefs copy requirement
     expect(result.systemPrompt).toContain('evidenceRefs');
     expect(result.systemPrompt).toMatch(/copy.*evidenceRefs/i);
+  });
+
+  // Wave 2J-1 + PRI-982: pack-exempt prompt channel must name a real evidenceRefs
+  // source (`sourceScribeArtifactId`) that passes DefaultArtificerValidator.
+  it('pack-exempt prompt channel names sourceScribeArtifactId as evidenceRefs source and satisfies DefaultArtificerValidator', async () => {
+    const sourceScribeArtifactId = 'pi-art-scribe-prompt-001';
+    const result = new ArtificerPromptBuilder().buildPrompt({
+      channel: 'prompt',
+      taskId: 'task-prompt-no-pack',
+      contextHash: 'hash-prompt-no-pack',
+      sourceScribeArtifactId,
+      scribeArtifact: { principleDraft: { statement: 'Always verify before claiming done.' } },
+    });
+
+    expect(result.promptInput.behaviorExamplePack).toBeUndefined();
+    expect(result.systemPrompt).toContain('PACK-EXEMPT PROMPT CHANNEL');
+    expect(result.systemPrompt).toContain('input.sourceScribeArtifactId');
+    expect(result.systemPrompt).not.toContain('CONTEXT MODE (RuleContext v2');
+
+    const validator = new DefaultArtificerValidator();
+    const validation = await validator.validate(
+      {
+        taskId: 'task-prompt-no-pack',
+        sourceScribeArtifactId,
+        requiresContextVersion: 2,
+        evidenceRefs: [sourceScribeArtifactId],
+        implementationCode:
+          'function evaluate(input, helpers) { return { decision: "allow", matched: false, reason: "ok" }; }',
+        goldenTraceCases: [
+          { caseId: 'negative-1', kind: 'negative', toolName: 'edit', params: { path: '/a' }, expectedDecision: 'block', ruleContext },
+          { caseId: 'positive-1', kind: 'positive', toolName: 'read', params: { path: '/a' }, expectedDecision: 'allow', ruleContext },
+        ],
+        affectedTools: ['edit'],
+        implementationSummary: 'Prompt-channel pack-exempt v2 output',
+        risks: [],
+        sourceTrace: { scribeArtifactId: sourceScribeArtifactId },
+        generatedAt: '2026-12-07T00:00:00.000Z',
+      },
+      'task-prompt-no-pack',
+      sourceScribeArtifactId,
+    );
+    expect(validation.valid).toBe(true);
+    expect(validation.errors).toEqual([]);
   });
 });
