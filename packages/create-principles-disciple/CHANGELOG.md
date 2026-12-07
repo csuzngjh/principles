@@ -1,5 +1,14 @@
 # create-principles-disciple
 
+## 1.159.12
+
+### Patch Changes
+
+- 5b9f568: Clean-Slate Wave 2I: retire the graduated `rulecode_context_v2` feature flag across Core, host adapters, CLI, and Console so Runtime Governance Context assembly and v2 RuleCode activation operate unconditionally while preserving Codex ingestion privacy gating and missing-fact suspension.
+- dd67588: Clean-Slate Wave 2J-1: require v2-only ArtificerRuleOutput (`requiresContextVersion: 2`, `evidenceRefs`, and per-case `ruleContext`) across `@principles/core` schemas, `DefaultArtificerValidator`, and L2 tool contracts.
+- 4b71d93: Clean-Slate Wave 2J-2: require `requiresContextVersion: 2` and unconditional v2 seed-rule validation in `RuleHostWriter.canActivate`, and update `proven-channel-baseline` synthetic rule fixtures accordingly.
+- 360b662: SPEC-PD-PAIN-EVIDENCE-RECOVERY-001: pain evidence recovery from the authorized host transcript. Adds `pd pain recover-evidence` (dry-run by default, --confirm executes): correlates the pain binding first-party from PD's own tool_calls rows, reads the single correlated session from the OpenClaw transcript store read-only/consent-gated/bounded, completes censored skeleton user turns and inserts missing assistant turns into trajectory.db with per-row audit provenance, writes the binding into the pain payload, and re-opens terminal diagnosis families through the CR-06 reopen authority. Reverses the SPEC TD section-1.3 absolute prohibition as deliberate posture change under the zero-config authorization model (Owner directive 2026-12-07).
+
 ## 1.159.11
 
 ### Patch Changes
