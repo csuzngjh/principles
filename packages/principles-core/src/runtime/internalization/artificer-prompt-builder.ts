@@ -379,7 +379,7 @@ CONTEXT MODE: v2 (Owner-labelled evidence is present)
 - facts do NOT establish any of the following, and you MUST NOT treat them as doing so: Owner confirmation (a prior read is not an approval); whether the target file already existed or is newly created; whether the current task is routine or exceptional; whether an earlier read touched a path related (e.g. as a sibling or variant) to THIS target. Those require information the runtime input does not carry — implement only what the rule can actually verify from its input, and state the residual gap in the risks array (observation-gap reporting) instead of letting a read count stand in for an unverified constraint.
 - An empty or truncated history is insufficient evidence; do not infer "not done" from it.
 - You MUST copy evidenceRefs exactly from the behaviorExamplePack into your output. Do not omit, reorder, or rewrite any evidenceRef string.
-- The RuleHost runtime assembles input.context when the rulecode_context_v2 capability is enabled (the default): history (recent tool-call window) and facts (derived behavior evidence). A host may provide a separately supported fact such as designGate while other context remains unavailable; use only fields explicitly present and never infer one capability from another.
+- The RuleHost runtime assembles input.context unconditionally for Runtime Governance Context: history (recent tool-call window) and facts (derived behavior evidence). A host may provide a separately supported fact such as designGate while other context remains unavailable; use only fields explicitly present and never infer one capability from another.
 `;
 
 /**

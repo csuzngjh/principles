@@ -17,13 +17,8 @@ const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete',
 export interface RuleHostWriterConfig {
   gateDeps: RefinerRuleHostGateDeps;
   /**
-   * PRI-484 — feature flag probe used to gate v2 artifacts.
-   *
-   * Returns `true` if the named flag is enabled, `false` otherwise. When
-   * omitted, all flags are treated as disabled (safe default for the
-   * `quiet`-category `rulecode_context_v2` flag, which defaults to off per
-   * PRI-239). The probe is injected (not imported) so this file stays pure
-   * logic — no I/O, no YAML loader.
+   * Retained optional config hook for backward compatibility with callers.
+   * v2 artifacts are unconditionally permitted since Wave 2I.
    */
   featureFlagProbe?: (flagId: string) => boolean;
   /**
@@ -42,10 +37,6 @@ export interface RuleHostWriterConfig {
    */
   projectDir?: string;
 }
-
-/** PRI-484 — the feature flag id that gates v2 rule artifacts. */
-const RULECODE_CONTEXT_V2_FLAG_ID = 'rulecode_context_v2';
-
 
 /**
  * Validate a declarative RulePolicyV2 artifact for activation. Unlike executable
@@ -267,12 +258,7 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: 'content_json_parse_failed', riskLevel: 'high' };
     }
 
-    // PRI-484 — gate v2 artifacts on the rulecode_context_v2 feature flag.
-    // The check runs BEFORE the sandbox call so that a v2 artifact in a
-    // flag-off workspace never pays sandbox cost or risks a stale
-    // accepted_shadow decision being activated against v1 expectations.
-    // Only literal `2` is treated as a v2 declaration; any other value
-    // (including 1, "2", null) falls through to the v1 path unchanged.
+    // PRI-484 / Wave 2I: reject invalid explicit context versions while permitting v2 unconditionally.
     const policyAdmission = validatePolicyArtifactForActivation(parsed);
     if (policyAdmission.policy) {
       return policyAdmission.ok
@@ -286,19 +272,6 @@ export class RuleHostWriter implements ChannelWriter {
         reason: 'unsupported_context_version',
         riskLevel: 'high',
       };
-    }
-
-    if (parsed.requiresContextVersion === 2) {
-      const enabled = this.featureFlagProbe
-        ? this.featureFlagProbe(RULECODE_CONTEXT_V2_FLAG_ID)
-        : false;
-      if (!enabled) {
-        return {
-          ok: false,
-          reason: 'rulecode_context_v2_disabled',
-          riskLevel: 'high',
-        };
-      }
     }
 
     const implementationCode = extractImplementationCode(parsed);

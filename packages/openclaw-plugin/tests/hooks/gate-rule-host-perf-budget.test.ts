@@ -91,14 +91,12 @@ function setupTempWorkspace(): void {
   const configDir = path.join(tempWorkspaceDir, '.pd');
   fs.mkdirSync(configDir, { recursive: true });
 
-  // Enable rulecode_context_v2 (quiet flag, explicitly on for this workspace)
   const config = {
     version: 1,
     features: {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      rulecode_context_v2: { category: 'quiet', enabled: true },
     },
     runtimeProfiles: { 'openclaw.default': { type: 'openclaw', source: 'default' } },
     internalAgents: { defaultRuntime: 'openclaw.default', agents: { diagnostician: { enabled: true } } },

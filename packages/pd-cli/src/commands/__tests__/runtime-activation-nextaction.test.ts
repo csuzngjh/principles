@@ -19,7 +19,6 @@ describe('deriveActivationStatusAndNextAction', () => {
   const base = {
     deactivatedAt: null,
     contextVersion: 'v1' as const,
-    v2FlagEnabled: true,
     activationId: 'act_code_rule-test-123',
   };
 
@@ -55,19 +54,6 @@ describe('deriveActivationStatusAndNextAction', () => {
     });
     expect(status).toBe('deactivated');
     expect(nextAction).toBeUndefined();
-  });
-
-  it('v2 activation with flag off: suspended_by_flag, deactivate hint without --confirm', () => {
-    const { status, nextAction } = deriveActivationStatusAndNextAction({
-      ...base,
-      mode: 'live',
-      contextVersion: 'v2',
-      v2FlagEnabled: false,
-    });
-    expect(status).toBe('suspended_by_flag');
-    expect(nextAction).toBeDefined();
-    expect(nextAction).toContain('pd activation deactivate');
-    expect(nextAction).not.toContain('--confirm');
   });
 
   it('unknown mode: active with no nextAction', () => {

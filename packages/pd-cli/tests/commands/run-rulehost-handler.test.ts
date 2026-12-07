@@ -566,9 +566,6 @@ describe('handleRunRuleHost — PRI-461 readiness integration', () => {
 // CodeRabbit PR2 Comment 2 (P2): the text dry-run branch must use the same
 // v2-aware capabilityStatus source as the JSON branch (behaviorExamplesReason-
 // aware), not the stale resolvedRuntime.capabilityStatus.
-//
-// These tests require `rulecode_context_v2` enabled so the handler enters the
-// v2 path where --behavior-examples is honored.
 
 function writeContextV2EnabledConfig(workspaceDir: string): void {
   const configDir = path.join(workspaceDir, '.pd');
@@ -580,38 +577,6 @@ function writeContextV2EnabledConfig(workspaceDir: string): void {
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
       code_rule_capability: { category: 'core', enabled: true },
-      rulecode_context_v2: { category: 'core', enabled: true },
-    },
-    workspace: { default: workspaceDir },
-    runtimeProfiles: {
-      'pi-ai.default': { type: 'pi-ai', provider: 'anthropic', model: 'claude-sonnet', apiKeyEnv: 'ANTHROPIC_API_KEY' },
-    },
-    internalAgents: {
-      defaultRuntime: 'pi-ai.default',
-      agents: {
-        dreamer: { enabled: true, runtimeProfile: 'pi-ai.default' },
-        philosopher: { enabled: true, runtimeProfile: 'pi-ai.default' },
-        scribe: { enabled: true, runtimeProfile: 'pi-ai.default' },
-        artificer: { enabled: true, runtimeProfile: 'pi-ai.default' },
-        evaluator: { enabled: true, runtimeProfile: 'pi-ai.default' },
-      },
-    },
-  };
-  fs.writeFileSync(path.join(configDir, 'config.yaml'), yaml.dump(cfg), 'utf8');
-}
-
-function writeContextV2KillSwitchConfig(workspaceDir: string): void {
-  const configDir = path.join(workspaceDir, '.pd');
-  fs.mkdirSync(configDir, { recursive: true });
-  const cfg = {
-    version: 1,
-    features: {
-      prompt: { category: 'core', enabled: true },
-      code_tool_hook: { category: 'core', enabled: true },
-      defer_archive: { category: 'core', enabled: true },
-      code_rule_capability: { category: 'core', enabled: true },
-      // PRI-780: explicit kill switch (the flag itself defaults ON).
-      rulecode_context_v2: { category: 'quiet', enabled: false },
     },
     workspace: { default: workspaceDir },
     runtimeProfiles: {
@@ -719,23 +684,6 @@ describe('handleRunRuleHost — PR #1122 behavior-examples fail-fast (CodeRabbit
     );
     expect(stdout).toMatch(/code_rule_capability: OFF \(behavior_examples_missing;/);
     expect(stdout).not.toMatch(/code_rule_capability: ON/);
-  });
-
-  it('PRI-780 M2: kill-switch dry-run reports OFF with the kill-switch reason, never ON', async () => {
-    writeContextV2KillSwitchConfig(workspaceDir);
-    const { stdout } = await captureStdio(() =>
-      handleRunRuleHost({
-        painId: 'pain-1',
-        dryRun: true,
-        workspace: workspaceDir,
-      }),
-    );
-    expect(stdout).toMatch(/code_rule_capability: OFF \(rulecode_context_v2_disabled/);
-    expect(stdout).not.toMatch(/code_rule_capability: ON/);
-    // Codex review round 2 P2: the plain-text "Next" line must derive from the
-    // EFFECTIVE capability too — confirmation cannot run the code-rule pipeline.
-    expect(stdout).not.toMatch(/Next: pass --confirm to actually run the pipeline/);
-    expect(stdout).toMatch(/Next: fix the code-rule capability issue above/);
   });
 });
 

@@ -67,9 +67,7 @@ function isTimestampInWindow(value: unknown, minimumTime: number, maximumTime: n
  *
  * Mirrors the CLI's `AnnotatedActivation` so the Console surfaces the same
  * mode / status / contextVersion / evidenceRefs / nextAction fields the owner
- * sees in `pd activation list`. Without this enrichment the Console would
- * hide suspended-by-flag state, silently showing v2 activations as "active"
- * even when the rulecode_context_v2 flag is off.
+ * sees in `pd activation list`.
  */
 export interface ActivationRecord {
   activationId: string;
@@ -91,10 +89,8 @@ export interface ActivationRecord {
    */
   mode?: 'shadow' | 'live';
   /**
-   * Owner-visible status. Precedence: deactivated > suspended_by_flag > active.
-   * - 'deactivated'      — deactivatedAt is non-null.
-   * - 'suspended_by_flag' — v2 artifact but rulecode_context_v2 flag is off.
-   * - 'active'           — loaded and (for v2) flag is on.
+   * Owner-visible status. Precedence: deactivated > active
+   * ('suspended_by_flag' is retained on the union for schema compatibility).
    */
   status: 'active' | 'deactivated' | 'suspended_by_flag';
   /** Artifact context version derived from requiresContextVersion field. */
@@ -490,11 +486,6 @@ export class ActivationsConsoleModel {
         }
       }
 
-      // PRI-491: Probe rulecode_context_v2 flag to determine suspended_by_flag
-      // status for v2 activations. When the flag is off, v2 activations are
-      // suspended (not executing) even though they remain active in the DB.
-      const featureFlags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
-      const v2FlagEnabled = featureFlags.flags.rulecode_context_v2?.enabled === true;
       const safetyStore = new SqliteActivationSafetyStore(conn);
       const controlByActivation = new Map<string, ActivationControlState>();
       const hasPromotionDecision = new Set<string>();
@@ -520,15 +511,12 @@ export class ActivationsConsoleModel {
             ? 'live'
             : undefined;
 
-        // Derive status: deactivated > suspended_by_flag > active (matches CLI).
+        // Derive status: deactivated > active (matches CLI).
         let status: 'active' | 'deactivated' | 'suspended_by_flag';
         let nextAction: string | undefined;
         if (record.deactivatedAt) {
           status = 'deactivated';
           nextAction = undefined;
-        } else if (contextVersion === 'v2' && !v2FlagEnabled) {
-          status = 'suspended_by_flag';
-          nextAction = `Enable rulecode_context_v2 flag or deactivate: pd activation deactivate --activation-id ${record.activationId}`;
         } else {
           status = 'active';
           if (mode === 'shadow') {

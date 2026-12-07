@@ -278,14 +278,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
 
   // PRI-465: Intent Engineering MVP — default off; quiet flag.
   { id: 'intent_engineering', category: 'quiet', enabled: false, since: '2026-06-25', description: 'INTENT.md-grounded constructive friction and Stage-A intent tension diagnosis (PRI-465). Default off; flag-off = no INTENT read, no prompt injection, no intentTension.' },
-  // PRI-479: RuleContext v2 — foundation flag for the rule-code context vision
-  // (spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md).
-  // PRI-780 (2026-09-13): graduated to default-ON — Runtime Governance Context
-  // is the default governance path (ADR 2026-06-28 amendment). Category stays
-  // quiet so an explicit `enabled: false` in .pd/config.yaml remains the
-  // migration-period kill switch (context absent; v2 generation refused).
-  { id: 'rulecode_context_v2', category: 'quiet', enabled: true, since: '2026-06-27', description: 'RuleContext v2 — runtime governance context. Default ON since 2026-09-13 (PRI-479 foundation, PRI-780 convergence); explicit config disable = migration kill switch. See ADR 2026-06-28 amendment and docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md' },
-  // Task 7: Failed tasks observability retired in Wave 2H.
   // PRI-819 R-06 (Owner decision 2026-09-18): the three dormant
   // progressive-disclosure flags are retired — their runtime readers and the
   // gated Layer 0/1/2 branches were deleted in the same change. Kept as gone

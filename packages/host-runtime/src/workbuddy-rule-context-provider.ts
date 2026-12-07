@@ -43,7 +43,7 @@ export interface WorkbuddyRuleContextProviderOptions {
   workspaceDir: string;
   /** The host project cwd the hook observed (payload cwd); history rows must have this exact stored scope. Absent on channels that carry none. */
   projectDir?: string;
-  /** The existing `rulecode_context_v2` gate. */
+  /** Whether WorkBuddy trajectory context assembly is enabled. */
   enabled: boolean;
   /** Timestamp captured immediately after decoding this hook event. */
   cutoffAt: Date;

@@ -865,7 +865,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       ruleContextProvider: createCodexRuleContextProvider({
         workspaceDir: resolution.workspaceDir,
         projectDir: requestedCwd,
-        enabled: flags.rulecode_context_v2?.enabled === true && ingestionEnabled,
+        enabled: ingestionEnabled,
         cutoffAt: hookEpoch,
         currentToolUseId: event.context.toolCallId ?? '',
         toolSemantics,

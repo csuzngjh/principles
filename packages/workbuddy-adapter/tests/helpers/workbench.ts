@@ -192,7 +192,6 @@ export function makeProjectDir(home: string, name: string): string {
 
 export interface GovernanceOptions {
   workbuddyFlag?: boolean;
-  ruleContextV2Flag?: boolean;
   /** Write INVALID config yaml (degraded-config tests). */
   malformed?: boolean;
   /**
@@ -238,7 +237,6 @@ export function makeGovernance(home: string, options: GovernanceOptions = {}): s
   // B-class automatic Pain submissions need the workspace opt-in (fail-closed
   // default). Governance fixtures represent authorized workspaces.
   config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
-  if (options.ruleContextV2Flag !== undefined && config.features['rulecode_context_v2']) config.features['rulecode_context_v2'].enabled = options.ruleContextV2Flag;
   if (options.readyRuntime) {
     (config.runtimeProfiles as Record<string, unknown>)[WB_READY_PROFILE_ID] = {
       type: 'pi-ai', provider: 'test-provider', model: 'test-model',

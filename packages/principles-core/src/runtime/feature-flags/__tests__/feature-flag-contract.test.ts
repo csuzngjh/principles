@@ -234,10 +234,6 @@ describe('computeEffectiveFlags', () => {
       // row, no runtime branch.
       if (flag.id === 'release_manager_shadow') continue;
       if (flag.id === 'release_manager_write_authority') continue;
-      // PRI-780 graduation (2026-09-13): Runtime Governance Context converged
-      // to the default governance path (ADR 2026-06-28 amendment) — see
-      // QUIET_FLAG_LIFECYCLE GRADUATE row; rollback = config override.
-      if (flag.id === 'rulecode_context_v2') continue;
       // PRI-797 graduation (Owner directive 2026-09-15): signalCollector
       // defaults on — an unconfigured runtime profile degrades to keyword-only
       // with a visible WARN + `pd config doctor` needs_setup instead of a

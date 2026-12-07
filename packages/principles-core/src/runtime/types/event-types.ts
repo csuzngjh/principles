@@ -900,7 +900,7 @@ export type RuleHostUnhealthyEventDataStatic = Static<typeof RuleHostUnhealthyEv
  *
  * PRI-491: Skipped activations must be visible to the owner, not just
  * logger.warn. Skip reasons include:
- *   - flag-off v2 rule suspended (rulecode_context_v2 disabled)
+ *   - context unavailable / host unqualified
  *   - unsupported context version
  *   - unsupported action
  *   - missing target_ref
