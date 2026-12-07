@@ -4,7 +4,12 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { SqliteConnection, STATE_DB_SCHEMA_VERSION } from './sqlite-connection.js';
+import {
+  SqliteConnection,
+  STATE_DB_SCHEMA_VERSION,
+  STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE,
+} from './sqlite-connection.js';
+import { PDRuntimeError } from '../error-categories.js';
 
 const tempDirs: string[] = [];
 
@@ -112,7 +117,16 @@ describe('schema_version clean-slate baseline', () => {
     const dbPath = stateDbPath(dir);
     const before = hashFile(dbPath);
 
-    expect(() => new SqliteConnection(dir).getDb()).toThrow(/drifted object|schema baseline is incompatible/);
+    let reasonCode: unknown;
+    expect(() => {
+      try {
+        new SqliteConnection(dir).getDb();
+      } catch (err) {
+        if (err instanceof PDRuntimeError) reasonCode = err.details?.reasonCode;
+        throw err;
+      }
+    }).toThrow(/drifted object|schema baseline is incompatible/);
+    expect(reasonCode).toBe(STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE);
     expect(hashFile(dbPath)).toBe(before);
   });
 
