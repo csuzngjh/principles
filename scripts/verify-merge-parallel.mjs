@@ -34,7 +34,10 @@ const PRE_BUILD_TASKS = [
 ];
 
 const POST_BUILD_LIGHT_TASKS = [
-  { name: 'test:install-layout', cmd: npmCmd, args: ['test', '--workspace=@principles/install-layout'] },
+  // Stage 2 already built @principles/install-layout; run vitest directly so
+  // `npm run clean` does not wipe packages/install-layout/dist while sibling
+  // post-build tests (e.g. pd-mcp-server) import from it.
+  { name: 'test:install-layout', cmd: npmCmd, args: ['exec', '--workspace=@principles/install-layout', '--', 'vitest', 'run'] },
   { name: 'test:website', cmd: npmCmd, args: ['run', 'test:website'] },
   { name: 'test:pd-mcp-server', cmd: npmCmd, args: ['run', 'test:unit', '--workspace=@principles/pd-mcp-server'] },
   { name: 'check-pipeline-contract', cmd: nodeCmd, args: ['scripts/check-pipeline-contract.mjs'] },
