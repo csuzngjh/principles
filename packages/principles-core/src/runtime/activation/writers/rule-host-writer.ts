@@ -8,10 +8,9 @@ import { scanEvidenceSemanticsCompatibility, evidenceSemanticsNextAction, type E
 import { RECOVERY_CONTROL_SURFACES } from '../recovery-control-surfaces.js';
 import type { GoldenTrace } from '../../golden-trace.js';
 import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace } from '../../golden-trace.js';
-import { FACT_CATALOG_VERSION } from '../../internalization/rule-policy/fact-catalog.js';
-import { COGNITIVE_ACT_REGISTRY_VERSION } from '../../internalization/rule-policy/cognitive-acts.js';
-import { validateRulePolicyV2 } from '../../internalization/rule-policy/rule-policy.js';
-import { evaluateExpression } from '../../internalization/rule-policy/rule-expression.js';
+import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from '../../internalization/rule-policy/policy-testing.js';
+import { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from '../../internalization/rule-policy/policy-artifact.js';
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../internalization/rule-policy/mode-declaration.js';
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
@@ -47,9 +46,6 @@ export interface RuleHostWriterConfig {
 /** PRI-484 — the feature flag id that gates v2 rule artifacts. */
 const RULECODE_CONTEXT_V2_FLAG_ID = 'rulecode_context_v2';
 
-function positiveInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
-}
 
 /**
  * Validate a declarative RulePolicyV2 artifact for activation. Unlike executable
@@ -58,27 +54,28 @@ function positiveInteger(value: unknown): value is number {
  * deterministic policy validator plus execution of every embedded trigger test.
  */
 function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): { policy: boolean; ok: boolean; reason?: string } {
-  const candidate = parsed.rulePolicy;
-  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) return { policy: false, ok: false };
-  const {factCatalogVersion} = parsed;
-  const {actRegistryVersion} = parsed;
-  if (!positiveInteger(factCatalogVersion) || !positiveInteger(actRegistryVersion)) {
-    return { policy: true, ok: false, reason: 'policy_catalog_version_missing' };
+  if (!isRulePolicyArtifactContent(parsed)) return { policy: false, ok: false };
+  const envelope = validateRulePolicyArtifactContent(parsed);
+  if (!envelope.ok) {
+    return { policy: true, ok: false, reason: `policy_missing:${envelope.errors.slice(0, 3).join('; ')}` };
   }
-  if (factCatalogVersion > FACT_CATALOG_VERSION || actRegistryVersion > COGNITIVE_ACT_REGISTRY_VERSION) {
-    return { policy: true, ok: false, reason: `policy_catalog_version_unsupported:${factCatalogVersion}/${actRegistryVersion}` };
+  const { content } = envelope;
+  const env = {
+    locale: 'en' as const,
+    platform: process.platform,
+    ruleId: content.ruleId,
+    effectiveExemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES,
+  };
+  const tests = runPolicyTests(content.rulePolicy, [], env);
+  const failedTest = tests.results.find((result) => !result.pass);
+  if (failedTest !== undefined) {
+    return { policy: true, ok: false, reason: `policy_tests_failed:${failedTest.id}` };
   }
-  const validated = validateRulePolicyV2(candidate);
-  if (!validated.ok) {
-    const detail = validated.errors.slice(0, 3).map(error => `${error.path}: ${error.message}`).join('; ');
-    return { policy: true, ok: false, reason: `policy_artifact_invalid:${detail}` };
-  }
-  for (const testCase of validated.policy.tests) {
-    const actual = evaluateExpression(validated.policy.trigger, testCase.facts).result;
-    const expected = testCase.expect === 'trigger' ? 'true' : 'false';
-    if (actual !== expected) {
-      return { policy: true, ok: false, reason: `policy_test_failed:${testCase.id}:${actual}` };
-    }
+  const matrix = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes });
+  const matrixResults = runPolicyCaseMatrix(matrix, env);
+  const failedMatrix = matrixResults.find((result) => !result.pass);
+  if (failedMatrix !== undefined) {
+    return { policy: true, ok: false, reason: `policy_tests_failed:${failedMatrix.id}` };
   }
   return { policy: true, ok: true };
 }

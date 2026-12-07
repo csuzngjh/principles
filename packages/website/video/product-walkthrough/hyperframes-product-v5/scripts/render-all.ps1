@@ -44,6 +44,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Keep redirected output UTF-8 on Windows hosts so Node/pwsh consumers do not decode Chinese preflight text as the system ANSI codepage.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $pyScript = Join-Path $PSScriptRoot 'build-voiceover.py'
 $voDir = Join-Path $root 'assets/audio/vo'

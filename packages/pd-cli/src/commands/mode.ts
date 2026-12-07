@@ -25,6 +25,7 @@ import { PDRuntimeError, SqliteConnection } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   MODE_DECLARATION_MAX_BYTES,
+  MODE_DECLARATION_DIR_KEY,
   ModeDeclarationStoreError,
   SqliteModeDeclarationStore,
   checkHostSessionId,
@@ -548,7 +549,7 @@ const WAIVE_TEXT = {
 
 function declareHint(input: { workspace: string; project: string; sessionId: string }): string {
   const stem = input.sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 8);
-  return `pd mode declare --workspace "${input.workspace}" --project "${input.project}" --session "${input.sessionId}" --file ".principles/modes/${SUGGESTED_FILE_STEM}-${stem}.json"`;
+  return `pd mode declare --workspace "${input.workspace}" --project "${input.project}" --session "${input.sessionId}" --file "${MODE_DECLARATION_DIR_KEY}/${SUGGESTED_FILE_STEM}-${stem}.json"`;
 }
 
 type WaiveOutcome =

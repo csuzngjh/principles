@@ -86,6 +86,7 @@ import { deriveRuleCodeVerification } from './rulecode-verification-obligations.
 import { SYNTHETIC_TRUSTED_PD_BINARY } from '../activation/recovery-control-surfaces.js';
 import { extractFileHeaderPatchTargets } from './rule-host-input-builder.js';
 import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
+import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
 
 /** PRI-741: length of the shared case-insensitive prefix of two tool names. */
@@ -286,6 +287,15 @@ interface RuleAssemblyInput {
  *   1. top-level sourceTrace.scribeArtifactId (ArtificerRuleOutput contract)
  *   2. top-level sourceScribeArtifactId (ArtificerRuleOutput contract)
  */
+function parseArtificerArtifactRecord(contentJson: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(contentJson);
+    return isRecordValue(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function extractScribeArtifactId(artificerContentJson: string): string | null {
   let parsed: unknown;
   try {
@@ -1317,6 +1327,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // guard below: a code-bearing artifact without gateDeps fails loud
     // (capability_missing, permanent) instead of succeeding un-gated.
     let finalOutput: EvaluatorOutputV1 = output;
+    const artificerRecordForPolicy = context.artificerArtifact ? parseArtificerArtifactRecord(context.artificerArtifact) : null;
+    const policyArtifact = artificerRecordForPolicy === null ? null : validateRulePolicyArtifactContent(artificerRecordForPolicy);
+    const policyArtifactOk = policyArtifact?.ok === true;
+    if (policyArtifactOk) finalOutput = withoutAdversarialResult(finalOutput);
 
     // PRI-634 R4 (P1 provenance): diagnostic replay evidence is an
     // EXECUTION-TIME authoritative fact — set only when the deterministic
@@ -1330,7 +1344,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     let ownerStampRecoveryRequired = false;
 
     const gateAssessment = assessArtificerCodeBearing(context.artificerArtifact);
-    const outputWantsGate = isEvaluatorOutputV2(output);
+    const outputWantsGate = !policyArtifactOk && isEvaluatorOutputV2(output);
     const evaluatorDecision = output.evaluation.decision;
 
     if (evaluatorDecision !== 'approved') {
@@ -1763,6 +1777,11 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     | { kind: 'completed'; ruleArtifactId: string | null }
   > {
     const { taskId, runId, finalOutput, task, artifactId, contextHash, sourceArtificerArtifactId, diagnosticReplayEvidence } = args;
+    const assemblyArtificerRecord = args.ruleAssemblyInput.artificerArtifact
+      ? parseArtificerArtifactRecord(args.ruleAssemblyInput.artificerArtifact)
+      : null;
+    const policyArtifactOk = assemblyArtificerRecord !== null
+      && validateRulePolicyArtifactContent(assemblyArtificerRecord).ok;
 
     // ── PRI-843: Principle↔Pain mismatch preempts all decision effects ──
     // Both exits below are wrong for a Principle-level finding: `approved`
@@ -1858,7 +1877,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       // ── PRI-758: transitionDecisionOverride 已把 approved+replay-failed
       // 路由为 needs_revision (上方分支处理 repair/NHR)。能到达本分支的
       // approved 必然 replay PASSED —— 强制 rule 工件组装,绝不静默跳过。
-      if (isEvaluatorOutputV2(finalOutput) && finalOutput.adversarialResult?.passed === true) {
+      if ((isEvaluatorOutputV2(finalOutput) && finalOutput.adversarialResult?.passed === true) || (policyArtifactOk && finalOutput.evaluation.decision === 'approved')) {
         let lineageIds: readonly string[] = [];
         try {
           lineageIds = (await this.resolveLineageArtifactIds(taskId)).ids;
@@ -4013,6 +4032,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       return null;
     }
 
+    const artificerRecord = parseArtificerArtifactRecord(assemblyInput.artificerArtifact);
     const artificerParsed = this.parseArtificerArtifact(assemblyInput.artificerArtifact);
     if (!artificerParsed) {
       this.emitEvent('rule_assembly_failed', taskId, {
@@ -4021,6 +4041,34 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         nextAction: 'verify_artificer_artifact_contentJson',
       });
       return null;
+    }
+
+    const policyArtifactForAssembly = artificerRecord === null ? { ok: false as const, errors: ['artificer record unavailable'] } : validateRulePolicyArtifactContent(artificerRecord);
+    if (policyArtifactForAssembly.ok) {
+      const ruleArtifactId = `pi-rule-${taskId}-${runId}`;
+      const nowIso = new Date().toISOString();
+      try {
+        await this.artifactStore.upsertArtifact({
+          artifactId: ruleArtifactId,
+          artifactKind: 'rule',
+          sourceTaskId: taskId,
+          sourcePrincipleId: policyArtifactForAssembly.content.rulePolicy.principleId,
+          sourceRuleId: policyArtifactForAssembly.content.ruleId,
+          lineageArtifactIds: [...lineageArtifactIds],
+          validationStatus: 'validated',
+          contentJson: JSON.stringify(policyArtifactForAssembly.content),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        return ruleArtifactId;
+      } catch (error: unknown) {
+        this.emitEvent('rule_assembly_failed', taskId, {
+          runId,
+          reason: `policy_rule_artifact_write_failed: ${error instanceof Error ? error.message : String(error)}`,
+          nextAction: 'verify the artifact store write path; the policy was revalidated before assembly',
+        });
+        return null;
+      }
     }
 
     const { implementationCode, goldenTraceCases, affectedTools, requiresContextVersion, evidenceRefs } = artificerParsed;

@@ -335,6 +335,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
           <span>{t('pages.activation.evaluationErrors')}: {value(summary.errors)}</span>
         </div>
         <div className="mt-2 text-caption text-ink-4">{t('pages.activation.shadowWindow', { first: summary.firstObservedAt ?? t('pages.activation.notCollected'), last: summary.lastObservedAt ?? t('pages.activation.notCollected') })}</div>
+        {summary.unavailableReason !== undefined && <div className="mt-1 text-caption text-amber" data-testid="shadow-summary-unavailable-reason">{t('pages.activation.shadowUnavailableReason', { reason: summary.unavailableReason })}</div>}
         <div className="mt-2 text-[12px] text-ink-3">{t('pages.activation.runtimeCapability', { version: review.runtimeCapability.hostRuntimeVersion, supported: t(review.runtimeCapability.shadowEvidence ? 'pages.activation.supported' : 'pages.activation.unsupported') })}</div>
         <div className="mt-3 grid gap-2 text-caption text-ink-3 md:grid-cols-2">{renderWindow(t('pages.activation.live24Hours'), review.liveMetrics.last24Hours)}{renderWindow(t('pages.activation.live7Days'), review.liveMetrics.last7Days)}</div>
         <div className="mt-2 text-caption text-ink-3">{t('pages.activation.behaviorDrift', { approved: value(review.behaviorDrift.approvedBlockRate), live: value(review.behaviorDrift.liveBlockRate), delta: value(review.behaviorDrift.delta) })}</div>

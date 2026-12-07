@@ -13,9 +13,10 @@
  * counted set and the enforced set cannot drift apart.
  */
 import type { GovernanceHostKind } from '@principles/core/runtime';
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 /** Exempt on every host: mode registration must never itself be gated. */
-export const BUILTIN_EXEMPT_PREFIXES: readonly string[] = Object.freeze(['.principles/modes/']);
+export const BUILTIN_EXEMPT_PREFIXES: readonly string[] = Object.freeze([...MODE_DECLARATION_EXEMPT_PREFIXES]);
 
 const HOST_EXEMPT_PREFIXES: Readonly<Record<GovernanceHostKind, readonly string[]>> = Object.freeze({
   // OpenClaw keeps its own agent memory and PD state inside the project root.

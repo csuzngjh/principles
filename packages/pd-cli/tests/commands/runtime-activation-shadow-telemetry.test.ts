@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import {
   collectRuleCodeEventEntries,
   readShadowSummaryForActivation,
+  readShadowSummaryForArtifactActivation,
 } from '../../src/commands/runtime-activation.js';
 
 /**
@@ -108,6 +109,19 @@ describe('PRI-577 shadow telemetry dual-directory reading', () => {
       requireApproval: null, autoCorrect: null, errors: null, neutralControl: null,
       firstObservedAt: null, lastObservedAt: null,
     });
+  });
+
+  it('marks RulePolicy artifacts explicitly unavailable instead of reading code shadow telemetry', () => {
+    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ rulePolicy: { version: 2 } }) });
+    expect(summary.observed).toBeNull();
+    expect(summary.unavailableReason).toBe('policy_shadow_evidence_shape_unavailable');
+  });
+
+  it('keeps legacy code artifacts on the original shadow telemetry path', () => {
+    writeEventsFile('.state/logs', '2026-08-21', [makeEventLine()]);
+    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ implementationCode: 'legacy' }) });
+    expect(summary.observed).toBe(1);
+    expect(summary.unavailableReason).toBeUndefined();
   });
 
   it('does not report an unreadable candidate path as a healthy zero-event channel', () => {

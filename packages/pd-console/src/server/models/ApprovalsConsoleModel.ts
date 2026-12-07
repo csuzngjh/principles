@@ -35,7 +35,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import type { ApprovalWithContext, ActivationDecision, PIArtifactSnapshot } from '@principles/core/runtime';
 import { resolveLedgerPrincipleId } from './principle-id-resolution.js';
 import { createArtifactPrincipleResolutionDeps } from './artifact-principle-resolver.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
+import { loadPdConfig, computeFlagsFromLoadResult, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
 import {
   resolveWorkspaceHostToolSemantics,
@@ -255,7 +255,8 @@ export class ApprovalsConsoleModel {
       const expectedReview: ApprovalReviewGuard = artifact
         ? { ...common, artifactState: 'present', artifactDigest: computeArtifactDigest(artifact) }
         : { ...common, artifactState: 'missing' };
-      const material = approvalReviewMaterial(record.artifactId, record.channel, artifact?.contentJson ?? null);
+      const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
+      const material = approvalReviewMaterial({ artifactId: record.artifactId, channel: record.channel, contentJson: artifact?.contentJson ?? null, locale: outputLanguage.ok ? outputLanguage.outputLanguage : 'zh-CN' });
       db.exec('COMMIT');
       return { ...record, confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
         writeGuardVersion: 'approval-review', review: { expectedReview, material } };

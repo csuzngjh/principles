@@ -1833,6 +1833,7 @@
       "autoCorrect": "本会自动纠正",
       "neutralControl": "中性对照样本",
       "shadowWindow": "影子观察窗口：{{first}} — {{last}}",
+      "shadowUnavailableReason": "影子证据不可用：{{reason}}",
       "overrideReason": "为何有限证据仍可接受？",
       "overrideRareBehavior": "低频行为",
       "overrideControlledRollout": "受控上线",

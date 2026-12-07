@@ -24,6 +24,7 @@ import { updateFeatureFlag } from '../../src/server/config/pd-config-store.js';
 import { SqliteConnection, collectOpenClawPromotionChecks } from '@principles/core/runtime';
 import { saveHostToolDeclaration, OPENCLAW_HOST_LIVENESS_CONTRACT } from '@principles/host-runtime';
 import type { GovernanceAuditWriter } from 'principles-disciple/governance-audit';
+import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 
 // ── Test Setup ───────────────────────────────────────────────────────────────
 
@@ -434,8 +435,31 @@ describe('ActivationsConsoleModel — Owner review', () => {
     expect(review.activation.activationId).toBe('act-review');
     expect(review.artifact.artifactId).toBe('artifact-review');
     expect(review.artifact.digest).toMatch(/^sha256:/);
-    expect(review.readiness.evidenceSnapshot.shadowSummary).toEqual({ observed: null, matched: null, wouldBlock: null, wouldAllow: null, requireApproval: null, autoCorrect: null, errors: null, neutralControl: null, firstObservedAt: null, lastObservedAt: null });
+    expect(review.readiness.evidenceSnapshot.shadowSummary).toEqual({ observed: null, matched: null, wouldBlock: null, wouldAllow: null, requireApproval: null, autoCorrect: null, errors: null, neutralControl: null, firstObservedAt: null, lastObservedAt: null, unavailableReason: 'rulecode_event_log_source_missing' });
     expect(review.readiness.status).not.toBe('ready');
+  });
+
+  it('reports policy shadow evidence as explicitly unavailable with a reason instead of zero counts', async () => {
+    const conn = new SqliteConnection({ workspaceDir, readonly: false });
+    const db = conn.getDb();
+    const now = '2026-08-21T06:00:00.000Z';
+    db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-policy-review', 'artificer', 'succeeded', ?, ?)").run(now, now);
+    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+      VALUES ('artifact-policy-review', 'rule', 'task-policy-review', 'rule-policy-console', '["parent-1"]', 'validated', ?, ?, ?)`)
+      .run(JSON.stringify(validPolicyArtifact()), now, now);
+    db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+      VALUES ('act-policy-review', 'idem-policy-review', 'artifact-policy-review', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-policy-console', ?, NULL)`).run(now);
+    db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-policy-review', 'eligible', 1, ?)`).run(now);
+    conn.close();
+
+    const review = await model.getOwnerReview('act-policy-review');
+    expect(review.readiness.evidenceSnapshot.shadowSummary).toMatchObject({
+      observed: null,
+      matched: null,
+      wouldBlock: null,
+      unavailableReason: 'policy_shadow_evidence_shape_unavailable',
+    });
+    expect(review.readiness.evidenceSnapshot.shadowSummary.observed).not.toBe(0);
   });
 
   it('SPEC-HOST-PROMOTION B: a Codex-declared workspace resolves its OWN evidence-backed contract — never the OpenClaw claim; wrong-host contracts still fail runtime_compatibility', async () => {

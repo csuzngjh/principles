@@ -18,6 +18,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PROMPT_BUDGET_MAX_CHARS, PrincipleTreeLedgerAdapter, SqliteConnection } from "@principles/core/runtime";
 import { ApprovalsGroupedConsoleModel } from "../../src/server/models/ApprovalsGroupedConsoleModel.js";
+import { validPolicyArtifact } from "../helpers/policy-artifact.js";
 
 const REPLACEMENT_CHAR = "\uFFFD";
 
@@ -161,6 +162,20 @@ describe("R1 — extractCandidateDescription 静态乱码（生产路径 getAppr
     expect(description.includes(REPLACEMENT_CHAR)).toBe(false);
     expect(description.includes(principleText)).toBe(true);
     expect(description.includes(ruleText)).toBe(true);
+  });
+
+  it("RulePolicy 分支：审批描述使用同一 P-8 卡片渲染，不是空卡片或第二套投影", async () => {
+    const principleId = "55555555-5555-4555-8555-555555555555";
+    seedArtifact("art-r1-policy", principleId, JSON.stringify(validPolicyArtifact()));
+    seedApproval("apr-r1-policy", "art-r1-policy", "code_tool_hook");
+
+    const model = new ApprovalsGroupedConsoleModel(tmpDir);
+    const result = await model.getApprovalsGrouped("openclaw");
+    const group = result.groups.find((g) => g.records.some((r) => r.artifactId === "art-r1-policy"));
+    expect(group).toBeDefined();
+    const description = group?.candidateDescription as string;
+    expect(description).toContain("investigate broad writes");
+    expect(description).toContain("要求 AI 先完成");
   });
 
   it("text 分支（提取函数级验证）：纯 text 工件逐字返回", async () => {

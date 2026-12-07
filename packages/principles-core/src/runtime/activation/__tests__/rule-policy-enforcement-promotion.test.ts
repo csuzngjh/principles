@@ -8,30 +8,12 @@ import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js'
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import type { PIArtifactSnapshot } from '../activation-types.js';
 import type { PromotionCommitInput } from '../rulecode-owner-decision-service.js';
+import { validPolicyArtifact } from '../../internalization/__tests__/policy-artifact-test-fixture.js';
 
 const ENFORCEMENT = { start: 'block', escalateAfterReminders: null, waiverQuota: 1 } as const;
 
-function policy(): Record<string, unknown> {
-  return {
-    version: 2,
-    principleId: 'P-1', appliesTo: ['write'],
-    trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
-    obligation: { label: 'Verify before editing', acts: ['verify'], customChecks: [], freshAfter: 'session', scope: { enforce: false }, requireEvidenceCrossCheck: false },
-    suggestedEnforcement: ENFORCEMENT,
-    extraExemptPrefixes: [],
-    messages: { why: 'Edits need verification.' },
-    tests: [
-      { id: 'source-1', origin: 'source', description: 'source', facts: { 'action.kind': 'write' }, expect: 'trigger' },
-      { id: 'pos-1', origin: 'positive', description: 'positive', facts: { 'action.kind': 'write' }, expect: 'trigger' },
-      { id: 'pos-2', origin: 'positive', description: 'positive two', facts: { 'action.kind': 'write' }, expect: 'trigger' },
-      { id: 'neg-1', origin: 'negative', description: 'negative', facts: { 'action.kind': 'read' }, expect: 'no_trigger' },
-      { id: 'neg-2', origin: 'negative', description: 'negative two', facts: { 'action.kind': 'execute' }, expect: 'no_trigger' },
-    ],
-  };
-}
-
 function content(extra?: (value: Record<string, unknown>) => void): string {
-  const value: Record<string, unknown> = { ruleId: 'rule-1', rulePolicy: policy(), factCatalogVersion: 1, actRegistryVersion: 1 };
+  const value = JSON.parse(JSON.stringify(validPolicyArtifact())) as Record<string, unknown>;
   extra?.(value);
   return JSON.stringify(value);
 }
@@ -48,9 +30,9 @@ describe('RulePolicy activation admission', () => {
   it('fails closed when an embedded policy test disagrees with the trigger', async () => {
     const result = await writer.canActivate(artifact(content(value => {
       const wrapper = value.rulePolicy as { tests: { facts: Record<string, unknown> }[] };
-      const [first] = wrapper.tests; if (first !== undefined) first.facts = { 'action.kind': 'read' };
+      const [first] = wrapper.tests; if (first !== undefined) first.facts = { 'session.writeTargets': 1 };
     })));
-    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_test_failed:source-1') });
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_tests_failed:source-case') });
   });
 });
 

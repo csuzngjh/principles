@@ -8,6 +8,10 @@ import type { LoadedImplementation, RuleHostInput, RuleHostResult } from '../int
 import { computeConservativeBehaviorFacts, UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow } from '../internalization/rule-context-v2.js';
 import type { DesignGateFact } from '../internalization/design-gate-facts.js';
 import type { ToolSemanticRegistry } from '../internalization/tool-semantic-registry.js';
+import { validateRulePolicyArtifactContent } from '../internalization/rule-policy/policy-artifact.js';
+import { evaluatePolicy, toRuleHostResult } from '../internalization/rule-policy/policy-evaluator.js';
+import type { ExprFacts, HistoryOutcome } from '../internalization/rule-policy/rule-expression.js';
+import type { ModeStateFact } from '../internalization/rule-context-v2.js';
 
 /**
  * SPEC-RULECODE-HOST-PROMOTION-001 review round 3 (P1): "composition
@@ -121,6 +125,75 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
   ];
 }
 
+function parsePolicyArtifact(artifact: RecoveryCompositionArtifact) {
+  if (typeof artifact.contentJson !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(artifact.contentJson);
+    const validated = validateRulePolicyArtifactContent(parsed);
+    return validated.ok ? validated.content : null;
+  } catch {
+    return null;
+  }
+}
+
+function historyOutcomeOf(outcome: string): HistoryOutcome {
+  if (outcome === 'success') return 'success';
+  if (outcome === 'failure') return 'failure';
+  return 'unknown';
+}
+
+function syntheticPolicyFacts(probeInput: RuleHostInput): ExprFacts {
+  const historyRows = probeInput.context?.history.status === 'available'
+    ? probeInput.context.history.calls.map((call) => ({
+      kind: call.canonicalKind,
+      tool: call.toolName,
+      outcome: historyOutcomeOf(call.outcome),
+      commandClasses: [],
+      targets: typeof call.normalizedPath === 'string' ? [call.normalizedPath] : [],
+    }))
+    : [];
+  const designResolution = probeInput.context?.facts.designGate?.resolution;
+  return {
+    'action.kind': probeInput.action.canonicalKind ?? 'other',
+    'action.tool': probeInput.action.toolName,
+    'action.targets': Array.isArray(probeInput.action.targetPaths) ? probeInput.action.targetPaths : [],
+    'action.commandClasses': Array.isArray(probeInput.action.commandClasses) ? probeInput.action.commandClasses : [],
+    'action.bashRisk': probeInput.derived.bashRisk,
+    'action.isSensitivePath': probeInput.workspace.isRiskPath,
+    'session.writeTargets': 0,
+    'session.hasWrites': false,
+    'session.lastWriteAt': '1970-01-01T00:00:00.000Z',
+    'session.toolFailureStreak': 0,
+    'session.toolFailureStreakStartAt': '1970-01-01T00:00:00.000Z',
+    'session.previousHighImpactAt': '1970-01-01T00:00:00.000Z',
+    'mode.latestSituationClass': probeInput.context?.facts.modeState?.latestSituationClass ?? 'routine',
+    'designGate.resolution': typeof designResolution === 'string' ? designResolution : 'unknown',
+    history: historyRows,
+  };
+}
+
+function emptyModeState(): ModeStateFact {
+  return {
+    version: 1,
+    status: 'absent',
+    acts: {},
+    scopePaths: null,
+    scopeRevision: null,
+    latestSituationClass: null,
+    waiversByRule: {},
+    remindersByRule: {},
+    declareHint: null,
+    waiveHint: null,
+    suggestedFile: null,
+  };
+}
+
+function withoutRecoveryMarker(probeInput: RuleHostInput): RuleHostInput {
+  const action = { ...probeInput.action };
+  delete action.recoveryControl;
+  return { ...probeInput, action };
+}
+
 /**
  * Verify that the COMPOSED rule set (candidate + existing live) allows every
  * rule-interceptable recovery probe. Any rule that blocks (or escalates) a
@@ -128,20 +201,48 @@ function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; c
  * combination that blocks an official recovery entry can never be promoted.
  */
 export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput): RecoveryCompositionResult {
-  const compiled: { artifactId: string; implId: string; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
+  const compiled: { artifactId: string; implId: string; policy: boolean; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
   for (const artifact of input.artifacts) {
+    const policy = parsePolicyArtifact(artifact);
+    if (policy !== null) {
+      // Proof uses the strictest Owner tier. The selected enforcement lives in
+      // activation_decisions, not the artifact, so the artifact's suggestion
+      // would under-test a later block choice.
+      const worstCaseEnforcement = { start: 'block' as const, escalateAfterReminders: null, waiverQuota: 0 };
+      compiled.push({
+        artifactId: artifact.artifactId,
+        implId: artifact.artifactId,
+        policy: true,
+        evaluate: probeInput => {
+          const request = {
+            policy: policy.rulePolicy,
+            enforcement: worstCaseEnforcement,
+            input: probeInput,
+            facts: syntheticPolicyFacts(probeInput),
+            modeState: emptyModeState(),
+            env: { locale: 'en' as const, platform: process.platform, ruleId: policy.ruleId, effectiveExemptPrefixes: [] },
+          };
+          return toRuleHostResult(evaluatePolicy(request), request);
+        },
+      });
+      continue;
+    }
     const code = parseImplementationCode(artifact);
     if (code === null || code.trim().length === 0) {
       return { ok: false, probeId: '__compile__', blockerArtifactId: artifact.artifactId, reason: `artifact ${artifact.artifactId} carries no implementationCode` };
     }
     try {
       const evaluator = compileHardenedRuleEvaluator(code, `recovery-composition:${artifact.artifactId}`);
-      compiled.push({ artifactId: artifact.artifactId, implId: artifact.artifactId, evaluate: probeInput => evaluator(probeInput, createRuleHostHelpers(probeInput)) });
+      compiled.push({ artifactId: artifact.artifactId, implId: artifact.artifactId, policy: false, evaluate: probeInput => evaluator(probeInput, createRuleHostHelpers(probeInput)) });
     } catch (error: unknown) {
       return { ok: false, probeId: '__compile__', blockerArtifactId: artifact.artifactId, reason: `artifact ${artifact.artifactId} failed to compile: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
   if (compiled.length === 0) return { ok: true };
+  const hasPolicyArtifact = input.artifacts.some(artifact => parsePolicyArtifact(artifact) !== null);
+  if (hasPolicyArtifact && input.toolSemantics === undefined) {
+    return { ok: false, probeId: '__policy_tool_semantics__', blockerArtifactId: input.artifacts[0]?.artifactId, reason: 'policy recovery composition requires the host tool semantic registry; without it canonical execute/write applicability cannot be proved' };
+  }
 
   for (const probe of input.probes) {
     const baseInput = createSyntheticRuleHostInput(
@@ -152,38 +253,51 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
     // A missing context alone exercises only neutral passthrough in V2 rules.
     // Recovery must remain usable under actionable facts and observed history too.
     for (const variant of recoveryContexts(baseInput)) {
-      const probeInput: RuleHostInput = { ...baseInput, ...(variant.context ? { context: variant.context } : {}) };
-      const results: { artifactId: string; result: RuleHostResult }[] = [];
-      for (const entry of compiled) {
-        let result: RuleHostResult;
-        try {
-          result = entry.evaluate(probeInput);
-        } catch (error: unknown) {
-          return { ok: false, probeId: probe.probeId, blockerArtifactId: entry.artifactId, reason: `rule threw during recovery probe ${probe.probeId}: ${error instanceof Error ? error.message : String(error)}` };
+      const trustedInput: RuleHostInput = { ...baseInput, ...(variant.context ? { context: variant.context } : {}) };
+      const evaluateComposed = (probeInput: RuleHostInput, entries: readonly (typeof compiled)[number][]): RecoveryCompositionResult | null => {
+        const results: { artifactId: string; result: RuleHostResult }[] = [];
+        for (const entry of entries) {
+          let result: RuleHostResult;
+          try {
+            result = entry.evaluate(probeInput);
+          } catch (error: unknown) {
+            return { ok: false, probeId: probe.probeId, blockerArtifactId: entry.artifactId, reason: `rule threw during recovery probe ${probe.probeId}: ${error instanceof Error ? error.message : String(error)}` };
+          }
+          const validation = validateRuleHostResult(result);
+          if (!validation.valid) {
+            return { ok: false, probeId: probe.probeId, blockerArtifactId: entry.artifactId, reason: `rule returned an invalid result on recovery probe ${probe.probeId}: ${validation.errors.join('; ')}` };
+          }
+          results.push({ artifactId: entry.artifactId, result });
         }
-        const validation = validateRuleHostResult(result);
-        if (!validation.valid) {
-          return { ok: false, probeId: probe.probeId, blockerArtifactId: entry.artifactId, reason: `rule returned an invalid result on recovery probe ${probe.probeId}: ${validation.errors.join('; ')}` };
+        const implementations: LoadedImplementation[] = results.map((entry) => ({
+          implId: entry.artifactId,
+          ruleId: entry.artifactId,
+          meta: { name: entry.artifactId, version: '1', ruleId: entry.artifactId, coversCondition: 'all' },
+          evaluate: () => entry.result,
+        }));
+        const merged = mergeDecisions(implementations, probeInput);
+        if (merged !== undefined && merged.decision !== 'allow') {
+          const winner = results.find(entry => entry.result === merged);
+          return {
+            ok: false,
+            probeId: probe.probeId,
+            ...(winner !== undefined ? { blockerArtifactId: winner.artifactId } : {}),
+            reason: `recovery probe ${probe.probeId} would be ${merged.decision === 'block' ? 'blocked' : merged.decision} under the composed rule set (${variant.name})`,
+          };
         }
-        results.push({ artifactId: entry.artifactId, result });
-      }
-      const implementations: LoadedImplementation[] = results.map((entry) => ({
-        implId: entry.artifactId,
-        ruleId: entry.artifactId,
-        meta: { name: entry.artifactId, version: '1', ruleId: entry.artifactId, coversCondition: 'all' },
-        evaluate: () => entry.result,
-      }));
-      const merged = mergeDecisions(implementations, probeInput);
-      if (merged !== undefined && merged.decision !== 'allow') {
-        // Attribute the winning decision back to its artifact by reference
-        // identity (the merge returns the winning rule's own result object).
-        const winner = results.find(entry => entry.result === merged);
-        return {
-          ok: false,
-          probeId: probe.probeId,
-          ...(winner !== undefined ? { blockerArtifactId: winner.artifactId } : {}),
-          reason: `recovery probe ${probe.probeId} would be ${merged.decision === 'block' ? 'blocked' : merged.decision} under the composed rule set (${variant.name})`,
-        };
+        return null;
+      };
+      const trustedFailure = evaluateComposed(trustedInput, compiled);
+      if (trustedFailure !== null) return trustedFailure;
+      // The policy evaluator structurally exempts a host-recognized recovery
+      // control. That depends on recognition, so composition also probes the
+      // same command with the marker removed — but only through policy
+      // evaluators. Legacy implementationCode rules must keep their historical
+      // input contract; stripping a field they never owned would create a new,
+      // stricter compatibility requirement for existing live rules.
+      if (hasPolicyArtifact) {
+        const degradedFailure = evaluateComposed(withoutRecoveryMarker(trustedInput), compiled.filter(entry => entry.policy));
+        if (degradedFailure !== null) return degradedFailure;
       }
     }
   }

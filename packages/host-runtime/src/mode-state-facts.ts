@@ -21,6 +21,7 @@ import {
   SqliteDecisionLedgerStore,
   SqliteModeDeclarationStore,
   checkHostSessionId,
+  MODE_DECLARATION_DIR_KEY,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
 import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
@@ -28,7 +29,6 @@ import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
 const REASON_MAX = 300;
 const LABEL_SLUG_MAX = 40;
 const SESSION_PREFIX_LENGTH = 8;
-const MODES_DIR = '.principles/modes';
 const RULE_ID_PLACEHOLDER = '{ruleId}';
 const REASON_PLACEHOLDER = {
   'zh-CN': '<写明为什么这次不适用>',
@@ -130,7 +130,7 @@ interface Hints {
 function buildHints(q: ModeStateQuery, sessionId: string): Hints | null {
   const values = [q.governanceWorkspaceDir, q.projectRoot, sessionId];
   if (q.pdBin === null || !isSafePdBin(q.pdBin) || !values.every(isSafeQuotedValue)) return null;
-  const suggestedFile = `${MODES_DIR}/${slug(q.labelHint)}-${sessionPrefix(sessionId)}.json`;
+  const suggestedFile = `${MODE_DECLARATION_DIR_KEY}/${slug(q.labelHint)}-${sessionPrefix(sessionId)}.json`;
   const common = `--workspace "${q.governanceWorkspaceDir}" --project "${q.projectRoot}" --session "${sessionId}"`;
   const reason = REASON_PLACEHOLDER[q.locale ?? 'zh-CN'];
   return {

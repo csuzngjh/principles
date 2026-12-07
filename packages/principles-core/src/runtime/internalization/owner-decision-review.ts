@@ -9,6 +9,8 @@ import {
 } from './owner-review.js';
 import { hydratePITaskRecord, type OwnerResolutionAction } from './pitask-metadata.js';
 import { assessArtificerCodeBearing } from './artificer-code-bearing.js';
+import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy/rule-policy-card.js';
 import {
   FORMATION_CONTEXT_VERSION,
   resolveFormationContext,
@@ -240,6 +242,42 @@ function deterministicStatus(content: Record<string, unknown> | null): Determini
   return 'unavailable';
 }
 
+
+function statusFromPassValue(value: unknown): DeterministicCheckStatus {
+  if (value === true) return 'passed';
+  if (value === false) return 'failed';
+  return 'unavailable';
+}
+
+/** Project the deterministic generation evidence already stored inside a policy artifact. */
+function policyDeterministicChecks(content: Record<string, unknown> | null): readonly { check: string; status: DeterministicCheckStatus }[] | null {
+  if (content === null) return null;
+  const artifact = validateRulePolicyArtifactContent(content);
+  if (!artifact.ok) return null;
+  const final = readRecord(artifact.content.generationReport, 'final');
+  if (final === null) {
+    return [
+      { check: 'policy_artifact_tests', status: 'unavailable' },
+      { check: 'policy_fixed_case_matrix', status: 'unavailable' },
+      { check: 'policy_replay_source_case', status: 'unavailable' },
+    ];
+  }
+  const test = readRecord(final, 'test');
+  const testStatus = test === null || typeof test.passed !== 'number' || typeof test.failed !== 'number' || typeof test.total !== 'number'
+    ? 'unavailable'
+    : test.failed === 0 && test.passed === test.total ? 'passed' : 'failed';
+  const matrixStatus = Array.isArray(final.matrixFailures)
+    ? final.matrixFailures.length === 0 ? 'passed' : 'failed'
+    : 'unavailable';
+  const replay = readRecord(final, 'replay');
+  const replayStatus = replay === null ? 'unavailable' : statusFromPassValue(replay.sourceCaseTriggered);
+  return [
+    { check: 'policy_artifact_tests', status: testStatus },
+    { check: 'policy_fixed_case_matrix', status: matrixStatus },
+    { check: 'policy_replay_source_case', status: replayStatus },
+  ];
+}
+
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
   if (!isRecord(value)) return value;
@@ -433,6 +471,10 @@ export async function buildOwnerDecisionReview(
     declaredLineageId(decisionContent, 'sourceArtificerArtifactId', 'artificerArtifactId'),
   );
   const artificerContent = artificer ? parseRecord(artificer.contentJson) : null;
+  const policyArtifact = artificerContent === null ? null : validateRulePolicyArtifactContent(artificerContent);
+  const policyCard = policyArtifact?.ok === true
+    ? renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policyArtifact.content), 'zh-CN')
+    : null;
   const artificerLineage = artificer ? await collectCanonicalArtifacts(store, artificer) : [];
   const scribe = selectLineageArtifact(
     artificerLineage,
@@ -443,8 +485,9 @@ export async function buildOwnerDecisionReview(
     && artificer !== null
     && assessArtificerCodeBearing(artificer.contentJson).codeBearing;
 
+  const policyChecks = policyArtifact?.ok === true ? policyDeterministicChecks(artificerContent) : null;
   const checkStatus = deterministicStatus(decisionContent);
-  const deterministicChecks = [{ check: 'adversarial_hard_gate', status: checkStatus }] as const;
+  const deterministicChecks: readonly { check: string; status: DeterministicCheckStatus }[] = policyChecks ?? [{ check: 'adversarial_hard_gate', status: checkStatus }];
   const evaluation = readRecord(decisionContent, 'evaluation');
 
   let brief: OwnerDecisionBrief;
@@ -457,10 +500,12 @@ export async function buildOwnerDecisionReview(
     const principleStatement = scribeSummary?.ok
       ? scribeSummary.value.fields.principleText
       : readString(draft, 'statement');
-    const implementationSummary = artificerSummary?.ok
+    const implementationSummary = policyCard?.summary ?? (artificerSummary?.ok
       ? artificerSummary.value.fields.apiSurface
-      : readString(artificerContent, 'implementationSummary');
-    const affectedTools = readStringArray(artificerContent, 'affectedTools', 20);
+      : readString(artificerContent, 'implementationSummary'));
+    const affectedTools = policyArtifact?.ok === true
+      ? policyArtifact.content.rulePolicy.appliesTo.map((kind) => `policy action kind: ${kind}`)
+      : readStringArray(artificerContent, 'affectedTools', 20);
     // r6 review fix (P2-1): the structured mismatchFindings channel is the
     // governance signal — surface it FIRST on the Owner decision brief so the
     // divergences that routed the run here are the first thing the Owner reads.
@@ -588,9 +633,10 @@ export async function buildOwnerDecisionReview(
   const baseAllowedActions = [...capability.allowedActions];
   let finalOfferedActions = [...baseAllowedActions];
   let acceptRequirement: OwnerDecisionReviewSnapshot['capability']['acceptRequirement'] = { kind: 'none' };
-  if (checkStatus === 'failed') {
+  const failedDeterministic = deterministicChecks.find((check) => check.status === 'failed');
+  if (failedDeterministic !== undefined) {
     finalOfferedActions = finalOfferedActions.filter((action) => action !== 'accept_current');
-    acceptRequirement = { kind: 'forbidden', reasonCode: 'adversarial_hard_gate_failed' };
+    acceptRequirement = { kind: 'forbidden', reasonCode: `${failedDeterministic.check}_failed` };
   } else if (codeBearingArtificer && checkStatus !== 'passed') {
     finalOfferedActions = finalOfferedActions.filter((action) => action !== 'accept_current');
     acceptRequirement = { kind: 'forbidden', reasonCode: 'adversarial_hard_gate_not_passed' };
@@ -606,11 +652,13 @@ export async function buildOwnerDecisionReview(
     for (const value of brief.strengths) items.push({ evidenceClass: 'automated_review', label: 'strength', value });
     for (const value of brief.concerns) items.push({ evidenceClass: 'automated_review', label: 'concern', value });
   }
-  items.push({
-    evidenceClass: 'deterministic_check',
-    label: 'adversarial_hard_gate',
-    value: checkStatus,
-  });
+  for (const check of deterministicChecks) {
+    items.push({
+      evidenceClass: 'deterministic_check',
+      label: check.check,
+      value: check.status,
+    });
+  }
 
   const sources: BoundEvidenceManifestV1['sources'][number][] = [
     sourceEntry(facts.task.taskKind === 'evaluator' ? 'evaluator' : 'rollout', decision),

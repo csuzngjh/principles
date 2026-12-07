@@ -1394,7 +1394,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "PolicyEnv",
       "kind": "type",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/pd-cli/src/commands/rule.ts"
@@ -1406,7 +1406,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "ReplayReport",
       "kind": "type",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/pd-cli/src/commands/rule.ts"
@@ -1418,7 +1418,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "ReplayTimelineCall",
       "kind": "type",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/host-runtime/src/rule-policy-replay-evidence.ts"
@@ -1430,7 +1430,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "SessionTimeline",
       "kind": "type",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/host-runtime/src/rule-policy-replay-evidence.ts"
@@ -1442,7 +1442,7 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "reconstructSourcePolicyTestCase",
       "kind": "value",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/host-runtime/src/rule-policy-replay-evidence.ts"
@@ -1454,13 +1454,234 @@
       "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "simulatePolicyReplay",
       "kind": "value",
-      "addedIn": "PRI-1337",
+      "addedIn": "PRI-1338",
       "expiresAt": "2027-12-06",
       "consumers": [
         "packages/pd-cli/src/commands/rule.ts"
       ],
       "whyNotInternal": "Requirement 14 replay crosses the core/host-runtime/pd-cli package boundary; duplicating these evaluator and report contracts locally would let replay semantics drift from the single production evaluator.",
       "alternativeConsidered": "A new narrow replay subpath was rejected because the supervisor required minimal additions to the existing rule-policy-gate entry only."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "HostPolicyDefaults",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "MatrixCase",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "MatrixCaseResult",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyArtifactGenerationReport",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyTestCaseResult",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyTestReport",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RulePolicyArtifactContent",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RulePolicyCard",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RulePolicyCardHost",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "buildPolicyCaseMatrix",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "isRulePolicyArtifactContent",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/ActivationsConsoleModel.ts",
+        "packages/pd-cli/src/commands/runtime-activation.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "renderRulePolicyCard",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts",
+        "packages/pd-console/src/server/models/ApprovalsGroupedConsoleModel.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "rulePolicyCardHostFromArtifact",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts",
+        "packages/pd-console/src/server/models/ApprovalsGroupedConsoleModel.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "runPolicyCaseMatrix",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "runPolicyTests",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
+      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "validateRulePolicyArtifactContent",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/pd-console/src/server/models/approval-review-material.ts",
+        "packages/pd-console/src/server/models/ApprovalsGroupedConsoleModel.ts"
+      ],
+      "whyNotInternal": "Evaluator review and Console approval surfaces in different packages must render the same P-8 rule card and artifact envelope; local projections would diverge and could show the Owner a second truth.",
+      "alternativeConsidered": "A Console-local rendering projection was rejected because it would become a second P-8 implementation; a new subpath was rejected in favor of the existing rule-policy-gate entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "MODE_DECLARATION_DIR_KEY",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts",
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "host-runtime and pd-cli both render the canonical declaration path in owner-facing recovery hints; duplicating the Modes_Dir key outside the mode-declaration owner would let declaration validation, exemptions, and hints drift.",
+      "alternativeConsidered": "Keeping separate package-local literals was rejected because the path is one durable product contract; no narrower existing public entry owns it."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "MODE_DECLARATION_EXEMPT_PREFIXES",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-06",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-host-defaults.ts"
+      ],
+      "whyNotInternal": "host-runtime owns host-specific exemption composition but must not redefine the built-in mode-declaration exemption; exporting the derived list keeps gate enforcement, session-write accounting, and declaration membership on one core-owned path contract.",
+      "alternativeConsidered": "Keeping host-runtime's frozen literal was rejected because it is exactly the duplicate definition the review required converging; a type-only export cannot carry the runtime path value."
     }
   ],
   "removals": [
