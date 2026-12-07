@@ -206,7 +206,9 @@ export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationCo
   return { ok: true, declaration: { version: 1, situation, mode, acts } };
 }
 
-const DECLARATION_DIR_KEY = '.principles/modes';
+export const MODE_DECLARATION_DIR_KEY = '.principles/modes';
+export const MODE_DECLARATION_EXEMPT_PREFIX = `${MODE_DECLARATION_DIR_KEY}/`;
+export const MODE_DECLARATION_EXEMPT_PREFIXES = [MODE_DECLARATION_EXEMPT_PREFIX] as const;
 
 /**
  * String-level check that `absFilePath` names a declaration file: a `.json`
@@ -215,7 +217,7 @@ const DECLARATION_DIR_KEY = '.principles/modes';
  */
 export function isDeclarationFilePath(absFilePath: string, projectRoot: string, platform: string): boolean {
   const key = toPolicyPathKey(absFilePath, projectRoot, platform);
-  if (key === null || key === DECLARATION_DIR_KEY || !isWithinPrefix(key, DECLARATION_DIR_KEY)) return false;
+  if (key === null || key === MODE_DECLARATION_DIR_KEY || !isWithinPrefix(key, MODE_DECLARATION_DIR_KEY)) return false;
   return key.endsWith('.json');
 }
 

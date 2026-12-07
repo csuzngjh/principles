@@ -1,3 +1,4 @@
+import { MODE_DECLARATION_DIR_KEY } from '../internalization/rule-policy/mode-declaration.js';
 import type { HostLivenessContract } from './openclaw-promotion-checks.js';
 
 /**
@@ -63,7 +64,7 @@ export const RECOVERY_CONTROL_SURFACES: readonly RecoveryControlSurface[] = Obje
   Object.freeze({
     capabilityId: 'mode_declare',
     channel: 'cli',
-    cliCommand: 'pd mode declare --workspace w --project p --session s --file .principles/modes/probe.json',
+    cliCommand: `pd mode declare --workspace w --project p --session s --file ${MODE_DECLARATION_DIR_KEY}/probe.json`,
   } satisfies RecoveryControlSurface),
   Object.freeze({
     capabilityId: 'mode_waive',

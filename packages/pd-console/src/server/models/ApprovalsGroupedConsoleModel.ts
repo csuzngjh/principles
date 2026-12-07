@@ -22,8 +22,9 @@ import {
 } from '@principles/host-runtime';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, validateRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ApprovalRecord, PIArtifactRecord, StrategicConflictView } from '@principles/core/runtime';
-import { loadPdConfig } from '../config/pd-config-store.js';
+import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
 import {
   createArtifactPrincipleResolutionDeps,
@@ -185,7 +186,7 @@ function isMissingTableError(err: unknown): boolean {
  *
  * Returns null if no readable description can be extracted.
  */
-function extractCandidateDescription(contentJson: string): string | null {
+function extractCandidateDescription(contentJson: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(contentJson);
@@ -195,7 +196,14 @@ function extractCandidateDescription(contentJson: string): string | null {
   if (!isRecord(parsed)) return null;
   const obj = parsed;
 
-  // rule artifact: extract from implementationCode comments
+  // RulePolicy artifact: use the same P-8 card renderer as evaluator review.
+  const policy = validateRulePolicyArtifactContent(obj);
+  if (policy.ok) {
+    const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale);
+    return `${card.title} — ${card.summary}`;
+  }
+
+  // legacy rule artifact: extract from implementationCode comments
   if (typeof obj.implementationCode === 'string') {
     const principleMatch = /\/\/\s*Principle:\s*(.+)/.exec(obj.implementationCode);
     const ruleMatch = /\/\/\s*Rule:\s*(.+)/.exec(obj.implementationCode);
@@ -439,6 +447,7 @@ export class ApprovalsGroupedConsoleModel {
       // SAME server predicate the approval write path enforces (TECH §8.5).
       const artifactStrategicMap = new Map<string, StrategicConflictView>();
       const stateDir = path.join(this.workspaceDir, '.state');
+      const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
       const resolutionDeps = createArtifactPrincipleResolutionDeps(conn, artifactStore, this.workspaceDir);
       for (const approval of allApprovals) {
         if (!artifactPrincipleMap.has(approval.artifactId)) {
@@ -452,7 +461,7 @@ export class ApprovalsGroupedConsoleModel {
             const identityUnresolvedReason = resolution?.status === 'unresolved' ? resolution.reason : undefined;
             artifactPrincipleMap.set(approval.artifactId, mappedId);
             if (artifact?.contentJson) {
-              artifactDescriptionMap.set(approval.artifactId, extractCandidateDescription(artifact.contentJson));
+              artifactDescriptionMap.set(approval.artifactId, extractCandidateDescription(artifact.contentJson, outputLanguage.ok ? outputLanguage.outputLanguage : 'zh-CN'));
             } else {
               artifactDescriptionMap.set(approval.artifactId, null);
             }

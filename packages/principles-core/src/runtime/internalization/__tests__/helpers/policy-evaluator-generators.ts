@@ -17,13 +17,14 @@ import type { CognitiveActId } from '../../rule-policy/cognitive-acts.js';
 import type { PolicyConclusion, PolicyEnv, PolicyEvaluationRequest } from '../../rule-policy/policy-evaluator.js';
 import { evaluateExpression, type Expr, type ExprFacts } from '../../rule-policy/rule-expression.js';
 import { effectiveExemptPrefixes, type PolicyActionKind, type PolicyEnforcement, type RulePolicyV2 } from '../../rule-policy/rule-policy.js';
+import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../rule-policy/mode-declaration.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 export const RULE_ID = 'rule-1';
 export const OTHER_RULE_ID = 'rule-2';
 export const BASE_MS = Date.parse('2026-01-01T10:00:00.000Z');
-export const BUILTIN_EXEMPT: readonly string[] = ['.principles/modes/'];
+export const BUILTIN_EXEMPT: readonly string[] = MODE_DECLARATION_EXEMPT_PREFIXES;
 export const HOUR_MS = 3_600_000;
 
 export const SELF_ACTS: readonly CognitiveActId[] = ['clarify', 'investigate', 'weigh', 'anticipate', 'diagnose', 'scope', 'verify'];
