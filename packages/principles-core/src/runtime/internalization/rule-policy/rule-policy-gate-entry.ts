@@ -11,7 +11,8 @@
  */
 export { evaluatePolicy, toRuleHostResult } from './policy-evaluator.js';
 export type { PolicyEnv, PolicyEvaluation, PolicyEvaluationRequest } from './policy-evaluator.js';
-export { createPolicyMessageRenderer } from './policy-messages.js';
+export { createPolicyMessageRenderer, renderSituationGuidance } from './policy-messages.js';
+export type { SituationGuidanceArgs } from './policy-messages.js';
 export {
   validateRulePolicyV2,
   validatePolicyEnforcement,

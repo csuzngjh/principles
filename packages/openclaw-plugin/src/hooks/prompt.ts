@@ -22,7 +22,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
 import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
@@ -966,6 +966,28 @@ export async function handleBeforePromptBuild(
     adaptiveJournalContext,
     recordAdaptive,
   });
+
+  // Situation self-assessment guidance (SPEC-PD-RULE-POLICY-001 Requirement
+  // 19.2, 19.3; design.md §19, P-1): while at least one RulePolicyV2 rule is
+  // live, the verbatim core-rendered guidance enters every prompt. Shadow-only
+  // or empty rule sets inject nothing. The text is rendered solely by core's
+  // renderSituationGuidance — this hook adds not a single word of its own.
+  // Appended after adaptive finalization so packing can never drop it.
+  try {
+    const situationGuidance = buildSituationGuidanceInjection({
+      workspaceDir,
+      hostKind: 'openclaw',
+      locale: 'zh-CN',
+    });
+    if (situationGuidance !== undefined) {
+      prependSystemContext += (prependSystemContext.length > 0 ? '\n\n' : '') + situationGuidance.text;
+    }
+  } catch (guidanceError) {
+    // Fail-open like every injection concern in this hook; the failure itself
+    // must stay observable (rc-9) — a live rule without guidance is a
+    // degradation the Owner must be able to trace.
+    logger?.warn?.(`[PD:RulePolicy] situation guidance injection failed: ${String(guidanceError)}`);
+  }
 
   return {
     prependSystemContext,

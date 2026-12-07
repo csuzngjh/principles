@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -449,8 +449,27 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     }
   }
 
-  const receiptOutput = (output: WorkBuddyHookOutput | null): WorkBuddyHookOutput | null => ownerReceipt === undefined ? output : {
-    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [ownerReceipt, output?.hookSpecificOutput.additionalContext].filter(Boolean).join('\n\n') },
+  // Situation self-assessment guidance (SPEC-PD-RULE-POLICY-001 Requirement
+  // 19.2, 19.3; design.md §19, P-1): while at least one RulePolicyV2 rule is
+  // live, the verbatim core-rendered guidance enters every prompt. Shadow-only
+  // or empty rule sets inject nothing. The text is rendered solely by core's
+  // renderSituationGuidance — this hook adds not a single word of its own.
+  let situationGuidanceText: string | undefined;
+  if (event.kind === 'before_prompt_build') {
+    try {
+      situationGuidanceText = buildSituationGuidanceInjection({
+        workspaceDir: resolution.workspaceDir,
+        hostKind: 'workbuddy',
+        locale: 'zh-CN',
+      })?.text;
+    } catch (guidanceError) {
+      // Fail-open; the failure itself stays observable on stderr (rc-9).
+      process.stderr.write(`[PD] situation guidance injection failed: ${String(guidanceError)}\n`);
+    }
+  }
+
+  const receiptOutput = (output: WorkBuddyHookOutput | null): WorkBuddyHookOutput | null => ownerReceipt === undefined && situationGuidanceText === undefined ? output : {
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [ownerReceipt, situationGuidanceText, output?.hookSpecificOutput.additionalContext].filter(Boolean).join('\n\n') },
   };
 
   try {
