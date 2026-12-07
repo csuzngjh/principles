@@ -194,14 +194,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // principle_receipt_block_copy: RETIRED in Clean-Slate Wave 2D (graduated
   // default-on since PRI-571 / 2026-08-24; OpenClaw RuleHost gate blocks now
   // render enriched receipt copy unconditionally).
-  principle_receipt_ledger: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin ledger writers', 'host-runtime product-telemetry milestone readers'],
-    evidence: 'PRI-531 durable application history; graduated default-on PRI-571 (2026-08-24)',
-    decided: '2026-08-24',
-    graduationCriteria: 'MET — PRI-571 graduation executed 2026-08-24',
-    retirementCriteria: 'Ledger becomes unconditional durability contract; flag-off branch removed',
-  },
+  // principle_receipt_ledger: RETIRED in Clean-Slate Wave 2F (graduated
+  // default-on since PRI-571 / 2026-08-24; receipt ledger and intervention
+  // evidence writes are now unconditional across all hosts).
   principle_receipt_self_report: {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin/src/core/principle-applica* (self-report capture)', 'host-runtime active-principle-prompt*'],

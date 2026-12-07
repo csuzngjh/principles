@@ -705,13 +705,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         }
       }
     }
-    // PD v2 Phase 1: evidence context for this subprocess invocation. The
-    // ledger flag follows the OpenClaw convention (principle_receipt_ledger
-    // gates normalized evidence writes).
+    // PD v2 Phase 1: evidence context for this subprocess invocation
+    // (normalized evidence writes are unconditional after Wave 2F).
     const evidenceDiagnostics: string[] = [];
     const evidenceContext: CodexEvidenceContext = {
       workspaceDir: resolution.workspaceDir,
-      evidenceEnabled: flags.principle_receipt_ledger?.enabled === true,
+      evidenceEnabled: true,
       warn: (line) => evidenceDiagnostics.push(diagnostic(line.replace(/^\[PD:Evidence\] /, 'codex_evidence:'), 'Inspect workspace state.db evidence ledger; the durable raw source allows safe replay.')),
     };
     // PRI-750: emit shared-path injection/tool events with the host's natural

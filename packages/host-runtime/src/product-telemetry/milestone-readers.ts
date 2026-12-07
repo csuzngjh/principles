@@ -39,9 +39,8 @@
  * An unreadable DB is an UNKNOWN, never a reported initialization failure —
  * a read failure must not fabricate release-health signal.
  *
- * Receipt gating: when the `principle_receipt_ledger` flag is disabled, no
- * receipt rows are being written, so absence of rows proves nothing — the
- * receipt milestones render `null` (unavailable), not false.
+ * Receipt milestones are read unconditionally from state.db whenever state.db
+ * is initialized and readable.
  *
  * Every connection is closed before return (leaked handles would block
  * Windows file cleanup and accumulate in the gateway process).
@@ -52,11 +51,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
 import type { ProductTelemetryMilestoneInput, TelemetryFact } from '@principles/core/runtime';
-import { loadFeatureFlagFromConfig } from '../pd-config.js';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-
-/** Feature flag whose absence of writes makes receipt absence unprovable. */
-const RECEIPT_LEDGER_FLAG = 'principle_receipt_ledger';
 
 export interface MilestoneFacts extends ProductTelemetryMilestoneInput {
   initializationFailed: TelemetryFact;
@@ -196,17 +191,8 @@ export function readMilestoneFacts(workspaceDir: string): MilestoneReadResult {
   facts.principleObserved = stateResults.principleCandidates ?? null;
   facts.activationObserved = stateResults.activations ?? null;
 
-  // Receipt gating: with the ledger flag off, no receipt rows are written,
-  // so "no rows" is not evidence of "no receipts" — unavailable, not false.
-  const receiptFlag = loadFeatureFlagFromConfig(workspace, RECEIPT_LEDGER_FLAG);
-  if (!receiptFlag.enabled) {
-    facts.presenceReceiptObserved = null;
-    facts.effectReceiptObserved = null;
-    notes.push('receipt_collection_disabled');
-  } else {
-    facts.presenceReceiptObserved = stateResults.presenceReceipts ?? null;
-    facts.effectReceiptObserved = stateResults.effectReceipts ?? null;
-  }
+  facts.presenceReceiptObserved = stateResults.presenceReceipts ?? null;
+  facts.effectReceiptObserved = stateResults.effectReceipts ?? null;
 
   const trajectoryResults = existsQueries(
     resolveTrajectoryDbPath(workspace),

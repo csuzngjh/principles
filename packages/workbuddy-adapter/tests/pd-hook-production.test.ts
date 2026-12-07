@@ -48,9 +48,9 @@ const PROMPT_PRINCIPLE = 'P_WB_PROMPT_601';
 const LIVE_RULE = 'R_WB_LIVE_601';
 const liveRuleCode = `function evaluate(input) { if (input.action.normalizedPath.indexOf('wb-protected-601') >= 0) return { decision: 'block', matched: true, reason: 'WB_RULE_DENY_601' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'wb',version:'1',ruleId:'R_WB_LIVE_601',coversCondition:'all'};`;
 
-function productionHome(options: { receiptLedger?: boolean } = {}): { home: string; governance: string } {
+function productionHome(): { home: string; governance: string } {
   const home = makeHome();
-  const governance = makeGovernance(home, { workbuddyFlag: true, receiptLedgerFlag: options.receiptLedger ?? false });
+  const governance = makeGovernance(home, { workbuddyFlag: true });
   return { home, governance };
 }
 
@@ -192,7 +192,7 @@ describe('three MVP paths through the real production runtime', () => {
 
 
   it('PRI-1333 Stop close observation is captured before ingestion can return early, but never emits NO_PAIN_SIGNAL', async () => {
-    const { home, governance } = productionHome({ receiptLedger: false });
+    const { home, governance } = productionHome();
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'forward-close');
     const prePayload = fixturePayload('pre-tool-use-write.json', { cwd: project });
@@ -226,7 +226,7 @@ describe('three MVP paths through the real production runtime', () => {
   });
 
   it('PRI-1333 real-shape PreToolUse creates one pre-gate opportunity/environment row and PostToolUseFailure links exactly', async () => {
-    const { home, governance } = productionHome({ receiptLedger: false });
+    const { home, governance } = productionHome();
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'forward');
     const prePayload = fixturePayload('pre-tool-use-write.json', { cwd: project });
@@ -286,7 +286,7 @@ describe('three MVP paths through the real production runtime', () => {
   });
 
   it('records real PostToolUse failures into the shared evidence chain (exitCode AND is_error shapes)', async () => {
-    const { home, governance } = productionHome({ receiptLedger: false });
+    const { home, governance } = productionHome();
     makeTrajectory(governance);
     const project = makeProjectDir(home, 'post');
 
@@ -322,7 +322,7 @@ describe('three MVP paths through the real production runtime', () => {
     // pre-workbuddy CHECK was migrated in principles-core); this test pins
     // the full success contract: injection + durable evidence rows + the
     // capability declarations for the WorkBuddy host, and NO degradation.
-    const { home, governance } = productionHome({ receiptLedger: true });
+    const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-ev-603', kind: 'principle', principleId: 'P_WB_EV_603',
       content: { principleId: 'P_WB_EV_603', text: 'UNIQUE_WB_EVIDENCE_603' },
@@ -360,7 +360,7 @@ describe('three MVP paths through the real production runtime', () => {
   });
 
   it('deny chain evidence failure never touches the encoded deny (P02 boundary)', async () => {
-    const { home, governance } = productionHome({ receiptLedger: true });
+    const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-604', kind: 'rule', principleId: 'P_WB_RULE_604', ruleId: 'R_WB_LIVE_604',
       content: { principleId: 'P_WB_RULE_604', ruleId: 'R_WB_LIVE_604', implementationCode: liveRuleCode.replace(/601/g, '604') },

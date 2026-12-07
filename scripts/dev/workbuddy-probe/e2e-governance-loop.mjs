@@ -152,7 +152,6 @@ async function governanceSetup() {
   fs.mkdirSync(path.join(GOV, '.state'), { recursive: true });
   const config = getDefaultPdConfig();
   config.features['host.workbuddy'].enabled = true;
-  config.features['principle_receipt_ledger'].enabled = true;
   fs.writeFileSync(path.join(GOV, '.pd', 'config.yaml'), JSON.stringify(config));
 
   const trajectory = new Database(path.join(GOV, '.state', 'trajectory.db'));

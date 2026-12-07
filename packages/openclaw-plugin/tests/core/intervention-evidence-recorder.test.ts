@@ -3,8 +3,7 @@
  *
  * Real temp workspaces, real ingress + state.db — no mocks. Covers the
  * recorder's honesty boundaries (submitted-not-delivered prompt attempts,
- * runtime_verified enforcement chains, agent_claimed self-reports) and the
- * flag gate (principle_receipt_ledger off → zero evidence rows).
+ * runtime_verified enforcement chains, agent_claimed self-reports).
  */
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -292,31 +291,6 @@ describe('intervention evidence recorder (openclaw adapter)', () => {
     });
     const row = evidenceRows().find((item) => item.record_kind === 'application');
     expect(row?.occurred_at).toBe(sourceTime);
-  });
-
-  it('writes nothing when principle_receipt_ledger is disabled', () => {
-    const cfg = getDefaultPdConfig() as unknown as {
-      features: Record<string, { category?: string; enabled: boolean }>;
-    };
-    cfg.features.principle_receipt_ledger = { category: 'quiet', enabled: false };
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(cfg));
-    // Re-open so the config read sees the fresh file (config loader reads per call).
-    conn.close();
-    conn = new SqliteConnection(workspaceDir);
-    seedActivation('act-x', 'art-x');
-
-    recordPromptDeliveryEvidence({
-      workspaceDir,
-      sessionId: 'sess-1',
-      injected: [{ principleId: 'T-01', activationId: 'act-x' }],
-    });
-    recordGateEnforcementEvidence({
-      workspaceDir, sessionId: 'sess-1', toolName: 'write_file', filePath: 'a.ts',
-      activationId: 'act-x', principleId: 'T-01', decision: 'block',
-    });
-    recordSelfReportEvidence({ workspaceDir, sessionId: 'sess-1', principleId: 'T-01', claimText: 'x' });
-    expect(evidenceRows()).toHaveLength(0);
   });
 
   it('declares the OpenClaw capability matrix on every append', () => {

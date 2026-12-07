@@ -747,17 +747,6 @@ describe('milestone readers', () => {
     expect(notes.join()).toContain('state_db_unreadable');
   });
 
-  it('renders receipt milestones unknown when receipt collection is disabled (flag off ≠ no receipts)', () => {
-    seedWorkspace();
-    writeWorkspaceFlagConfig('principle_receipt_ledger', false);
-    const { facts, notes } = readMilestoneFacts(workspaceDir);
-    // The seeded presence receipt exists, but collection being disabled means
-    // absence is unprovable — unknown, never false.
-    expect(facts.presenceReceiptObserved).toBeNull();
-    expect(facts.effectReceiptObserved).toBeNull();
-    expect(notes).toContain('receipt_collection_disabled');
-  });
-
   it('keeps receipt milestones evaluable when only the self-report sub-flag is disabled', () => {
     seedWorkspace();
     writeWorkspaceFlagConfig('principle_receipt_self_report', false);
