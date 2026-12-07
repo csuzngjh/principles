@@ -64,6 +64,10 @@ function runTask(task) {
     const child = spawn(task.cmd, task.args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: task.env ? { ...process.env, ...task.env } : process.env,
+      // Windows: since the CVE-2024-27980 Node fix, spawning a .cmd without a
+      // shell throws EINVAL. Only npm.cmd tasks need shell: true; node tasks
+      // invoke process.execPath directly.
+      shell: isWin && task.cmd === npmCmd,
     });
     child.stdout.on('data', (d) => chunks.push(d));
     child.stderr.on('data', (d) => chunks.push(d));
