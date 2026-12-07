@@ -2,8 +2,8 @@
  * runRuleHost production-wiring test (PRI-429) — DETERMINISTIC, NO REAL LLM.
  *
  * Replaces the skippable e2e test (G fix). This test verifies the production
- * wiring is real: the CLI handler resolves per-agent config, constructs the
- * ArtificerL2Adapter when both artificer+evaluator are enabled, and passes the
+ * wiring is real: the CLI handler resolves per-agent config, wires the policy
+ * generation adapter when both artificer+evaluator are enabled, and passes the
  * CodeRuleCapability to the pipeline. It does NOT require a real LLM — it tests
  * the dry-run path which resolves config + capability status without running
  * the pipeline.

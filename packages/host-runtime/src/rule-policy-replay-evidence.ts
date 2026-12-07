@@ -21,6 +21,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
+import type { FactId } from '@principles/core/runtime/internalization/rule-policy-facts';
 import type { ModeStateFact } from '@principles/core/runtime/internalization/rule-context-v2';
 import { assembleBehaviorHistory } from './behavior-history.js';
 import { assembleFacts, normalizedPathTargetKeys } from './fact-assembler.js';
@@ -163,6 +164,7 @@ interface ReplayCallContext {
   readonly policy: RulePolicyV2;
   readonly toolSemantics: ToolSemanticRegistry;
   readonly platform: string;
+  readonly neededFactIds?: ReadonlySet<FactId>;
 }
 
 function replayCall(context: ReplayCallContext): ReplayTimelineCall {
@@ -220,7 +222,7 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall {
     platform,
   });
   const facts = assembleFacts({
-    needed: referencedFactIds(policy),
+    needed: context.neededFactIds ?? referencedFactIds(policy),
     current: {
       kind: canonicalKind,
       toolName: row.toolName,
@@ -252,7 +254,7 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall {
 export function buildPolicyReplaySessionTimelines(
   rows: readonly PolicyReplayTrajectoryRow[],
   policy: RulePolicyV2,
-  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string },
+  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId> },
 ): readonly SessionTimeline[] {
   const platform = options.platform ?? process.platform;
   const groups = new Map<string, PolicyReplayTrajectoryRow[]>();
@@ -298,7 +300,7 @@ export function reconstructPolicySourceCaseFromRows(args: {
   readonly rows: readonly PolicyReplayTrajectoryRow[];
   readonly toolCallId: number;
   readonly policy: RulePolicyV2;
-  readonly options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string };
+  readonly options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId> };
 }): ReturnType<typeof reconstructSourcePolicyTestCase> | null {
   const { rows, toolCallId, policy, options } = args;
   const row = rows.find((candidate) => candidate.id === toolCallId);
@@ -306,7 +308,7 @@ export function reconstructPolicySourceCaseFromRows(args: {
   const sessionRows = rows.filter((candidate) => candidate.sessionId === row.sessionId && candidate.projectDir === row.projectDir && candidate.hostKind === row.hostKind);
   const ordered = [...sessionRows].sort((left, right) => left.createdAt === right.createdAt ? left.id - right.id : left.createdAt.localeCompare(right.createdAt));
   const sequence = ordered.findIndex((candidate) => candidate.id === row.id) + 1;
-  const call = replayCall({ rows: ordered, row, sequence, policy, toolSemantics: options.toolSemantics, platform: options.platform ?? process.platform });
+  const call = replayCall({ rows: ordered, row, sequence, policy, toolSemantics: options.toolSemantics, platform: options.platform ?? process.platform, ...(options.neededFactIds === undefined ? {} : { neededFactIds: options.neededFactIds }) });
   return reconstructSourcePolicyTestCase({
     id: `source-${toolCallId}`,
     description: `Reconstructed decision point from trajectory tool call ${toolCallId}`,

@@ -84,6 +84,8 @@ function evaluate(input, helpers) {
   },
   ruleHostGateDecision: 'accepted_shadow',
   affectedTools: ['edit'],
+  requiresContextVersion: 2,
+  evidenceRefs: ['pain:canary-approval'],
 };
 
 afterEach(async () => {

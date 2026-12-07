@@ -1128,7 +1128,7 @@ describe('EvaluatorRunner V2 — rule artifact assembly (PRI-427)', () => {
 
   it('produced rule artifact passes RuleHostWriter.canActivate field checks', async () => {
     const store = new MemoryPIArtifactStore();
-    await store.upsertArtifact(makeV2ArtificerArtifact());
+    await store.upsertArtifact(makeRuleContextV2ArtificerArtifact());
     await store.upsertArtifact(makeScribeArtifact());
 
     const gateDeps = makeRecordingGate({}, {

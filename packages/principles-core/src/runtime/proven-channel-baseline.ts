@@ -130,6 +130,8 @@ function makeRuleArtifact(): PIArtifactSnapshot {
       goldenTrace,
       ruleHostGateDecision: 'accepted_shadow',
       affectedTools: ['write_file'],
+      requiresContextVersion: 2,
+      evidenceRefs: ['pain:synth-240'],
       painReasonSummary: 'Synthetic: prevent writing to system directories',
     }),
     createdAt: '2026-05-24T00:00:00.000Z',

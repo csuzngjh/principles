@@ -27,12 +27,9 @@ import {
   InternalizationOrchestrator,
   buildArtificerHostSemanticContext,
   // PRI-1301: 六种 Peer Runner 与 Default<X>Validator 的 executor 专用导入
-  // 已随执行器本体迁往 ./internalization-task-executor.js — 本文件只保留
-  // ArtificerL2Adapter 装配自用的 DefaultArtificerValidator。
-  DefaultArtificerValidator,
+  // 已随执行器本体迁往 ./internalization-task-executor.js。
   PiAiRuntimeAdapter,
   L2AgentLoopAdapter,
-  ArtificerL2Adapter,
   buildL2PrincipleReaderFromLedger,
   storeEmitter,
   createProductionGateDeps,
@@ -552,10 +549,9 @@ async function executeConsumerCycle(
     // singleton cannot (multi-workspace isolation, see
     // workspace-telemetry-emitter.ts). Persist failures degrade through the
     // host's structured event port, never break the runner.
-    // PRI-795 review P1: shared by the EvaluatorRunner AND the ArtificerL2
-    // adapter so `artificer_l2_complete` evidence (abortOwner/budget/elapsed/
-    // stopReason/tokenUsage) persists durably instead of vanishing with the
-    // process (the EP002-R3 "nothing recoverable after a failure" class).
+    // PRI-795 review P1: shared by the workspace runners so critical
+    // completion/blocking evidence persists durably instead of vanishing with
+    // the process (the EP002-R3 "nothing recoverable after a failure" class).
     const workspaceEmitter = new WorkspaceTelemetryEmitter(storeEmitter, workspaceDir, (detail) => {
       emitEvent('WORKSPACE_TELEMETRY_PERSIST_FAILED', detail);
     });
@@ -822,49 +818,7 @@ async function executeConsumerCycle(
       // PRI-419: when l2_dreamer flag is on AND this is a dreamer task, route
       // through the L2 multi-turn agent loop. Non-dreamer runners always use PiAi.
       const l2Flag = loadFeatureFlagFromConfig(workspaceDir, 'l2_dreamer');
-      // PRI-758: code_rule Artificer tasks on code_tool_hook channel route
-      // through the L2 multi-turn agent loop (write→validate→replay→submit_rulecode)
-      // so the model can self-iterate before submitting. Honors the
-      // code_rule_capability emergency-disable flag (PR #1661 CodeRabbit P1).
-      const codeRuleFlag = loadFeatureFlagFromConfig(workspaceDir, 'code_rule_capability');
-      // PRI-982 (SPEC-PD-IAER-001 §4.2): the authoritative TARGET CHANNEL is
-      // part of the L2 selection — `pi_metadata.channel === 'code_tool_hook'`
-      // (the seed-time bridge authority). prompt-channel artificer tasks are
-      // misroutes on L2 (production: 54 failures) and keep the legal non-L2
-      // PiAi pipeline below; unresolvable channels never enter L2.
-      if (
-        wakeResult.taskKind === 'artificer'
-        && taskRuntimeKind === 'pi-ai'
-        && codeRuleFlag.enabled
-        && authoritativeChannel === 'code_tool_hook'
-      ) {
-        adapter = new ArtificerL2Adapter({
-          // Profile readiness check guarantees these are non-undefined for
-          // pi-ai runtime kind (validatePdLocalProfile enforces provider/model/apiKeyEnv).
-          provider: taskRuntimeConfig.provider ?? '',
-          model: taskRuntimeConfig.model ?? '',
-          apiKeyEnv: taskRuntimeConfig.apiKeyEnv ?? '',
-          baseUrl: taskRuntimeConfig.baseUrl,
-          // PRI-758 CodeRabbit P1: pass toolSemantics + projectDir so the L2
-          // replay uses production-identical gate context (not baseline).
-          gateDeps: createProductionGateDeps({
-            toolSemantics: ports.toolSemantics,
-            projectDir: workspaceDir,
-          }),
-          validator: new DefaultArtificerValidator(),
-          totalBudgetMs: taskRuntimeConfig.timeoutMs,
-          // PRI-758 CodeRabbit P2: forward maxTokens + systemPrompt from profile.
-          ...(taskRuntimeConfig.maxTokens !== undefined ? { maxTokens: taskRuntimeConfig.maxTokens } : {}),
-          ...(taskRuntimeConfig.systemPrompt ? { systemPrompt: taskRuntimeConfig.systemPrompt } : {}),
-          // PRI-795: forward the profile reasoning level — the PiAiRuntimeAdapter
-          // branch below already receives it; the L2 loop was silently dropping
-          // it, leaving always-thinking models at their most expensive default.
-          ...(taskRuntimeConfig.reasoning !== undefined ? { reasoning: taskRuntimeConfig.reasoning } : {}),
-          // PRI-795 review P1: the completion evidence must land in the
-          // workspace's durable telemetry sink, not the in-process singleton.
-          eventEmitter: workspaceEmitter,
-        });
-      } else if (l2Flag.enabled && wakeResult.taskKind === 'dreamer') {
+      if (l2Flag.enabled && wakeResult.taskKind === 'dreamer') {
         const stateDir = `${workspaceDir}/.state`;
         const principleReader = buildL2PrincipleReaderFromLedger(loadLedger(stateDir), {
           logger: { warn: (msg: string) => logger.warn(msg) },
@@ -950,7 +904,7 @@ async function executeConsumerCycle(
     // isolation, see workspace-telemetry-emitter.ts). Persist failures
     // degrade through the host's structured event port, never break the runner.
     // (PRI-795 review P1: the emitter itself is constructed above, before the
-    // adapter dispatch, so the ArtificerL2 adapter can share it.)
+    // runner dispatch so workspace-scoped runner evidence can share it.)
 
     // PRI-1293 Phase 2B: 构造执行器输入并交由唯一权威实现执行。逐 kind 的
     // 差异只剩「哪些类型化依赖由本入口提供」(eventEmitter 选择、evidence

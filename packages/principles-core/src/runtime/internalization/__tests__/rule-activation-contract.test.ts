@@ -54,6 +54,8 @@ function validRuleContent(): string {
     affectedTools: ['edit'],
     ruleHostGateDecision: 'accepted_shadow',
     sourceArtificerArtifactId: 'pi-art-artificer-1',
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
   });
 }
 
@@ -70,6 +72,8 @@ function pseudoCandidateContent(): string {
     goldenTraceCases: buildValidTrace().cases,
     affectedTools: ['edit'],
     sourceArtifactId: 'pi-art-artificer-1',
+    requiresContextVersion: 2,
+    evidenceRefs: ['pain:1'],
   });
 }
 

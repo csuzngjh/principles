@@ -20,7 +20,6 @@ const RETIRED_VERSIONED_PAIRS: readonly (readonly [string, string])[] = [
   ['dreamer-output', 'dreamer-output-v1'],
   ['philosopher-output', 'philosopher-output-v1'],
   ['scribe-output', 'scribe-output-v1'],
-  ['artificer-rule-output', 'artificer-rule-output-v2'],
   ['evaluator-output', 'evaluator-output-v1'],
   ['rollout-reviewer-output', 'rollout-reviewer-output-v1'],
   ['correction-observer-output', 'correction-observer-output-v1'],
@@ -31,11 +30,16 @@ const RETIRED_VERSIONED_PAIRS: readonly (readonly [string, string])[] = [
 
 describe('output schema registry version-neutral single contract', () => {
   it('owns exactly the 14 version-neutral canonical keys', () => {
-    expect(OUTPUT_SCHEMA_REGISTRY.size).toBe(RETIRED_VERSIONED_PAIRS.length + 2);
+    // 11 retired-pair survivors + diagnostician-output + adaptive-selection-output
+    // + artificer-policy-output (the free-code artificer-rule-output key is retired
+    // with task 21.2; policy generation is the only artificer contract).
+    expect(OUTPUT_SCHEMA_REGISTRY.size).toBe(RETIRED_VERSIONED_PAIRS.length + 3);
     for (const [neutral, versioned] of RETIRED_VERSIONED_PAIRS) {
       expect(OUTPUT_SCHEMA_REGISTRY.has(neutral), neutral).toBe(true);
       expect(OUTPUT_SCHEMA_REGISTRY.has(versioned), versioned).toBe(false);
     }
+    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-rule-output')).toBe(false);
+    expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-policy-output')).toBe(true);
     expect(OUTPUT_SCHEMA_REGISTRY.has('diagnostician-output')).toBe(true);
     expect(OUTPUT_SCHEMA_REGISTRY.has('adaptive-selection-output')).toBe(true);
   });

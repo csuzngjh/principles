@@ -218,3 +218,46 @@ describe('validatePdConfig workspace.environment (PRI-587)', () => {
     }
   });
 });
+
+// ── RulePolicy generation strictness (PRI-1338) ─────────────────────────────
+
+describe('validatePdConfig workspace.strictness (RulePolicy generation)', () => {
+  it('accepts workspace without strictness key; medium is the behavioral default', () => {
+    const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace' }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.workspace).toEqual({ default: '/home/user/workspace' });
+    }
+  });
+
+  for (const strictness of ['loose', 'medium', 'strict'] as const) {
+    it(`accepts valid strictness '${strictness}' and preserves it in effective config`, () => {
+      const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', strictness }));
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.workspace).toEqual({ default: '/home/user/workspace', strictness });
+        const effective = computeEffectivePdConfig(result.value);
+        expect(effective.config.workspace).toEqual({ default: '/home/user/workspace', strictness });
+      }
+    });
+  }
+
+  it('rejects invalid strictness with path-qualified error and next action', () => {
+    const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', strictness: 'hard' }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      const strictnessError = result.errors.find(e => e.path === 'workspace.strictness');
+      expect(strictnessError).toBeDefined();
+      expect(strictnessError?.reason).toContain('loose|medium|strict');
+      expect(strictnessError?.nextAction).toContain('medium');
+    }
+  });
+
+  it('rejects non-string strictness', () => {
+    const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', strictness: 2 }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some(e => e.path === 'workspace.strictness')).toBe(true);
+    }
+  });
+});

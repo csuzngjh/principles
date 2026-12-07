@@ -66,6 +66,8 @@ function makeRuleArtifact(overrides: Partial<PIArtifactSnapshot> = {}): PIArtifa
       goldenTrace,
       ruleHostGateDecision: 'accepted_shadow',
       affectedTools: ['read_file'],
+      requiresContextVersion: 2,
+      evidenceRefs: ['pain:1', 'tool_call:abc'],
     }),
     createdAt: '2026-05-17T00:00:00.000Z',
     updatedAt: '2026-05-17T00:00:00.000Z',
@@ -186,7 +188,7 @@ describe('RuleHostWriter', () => {
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
     const artifact = makeRuleArtifact({
-      contentJson: JSON.stringify({ goldenTrace: makeGoldenTrace() }),
+      contentJson: JSON.stringify({ goldenTrace: makeGoldenTrace(), requiresContextVersion: 2 }),
     });
     const result = await writer.canActivate(artifact);
     expect(result.ok).toBe(false);
@@ -199,6 +201,7 @@ describe('RuleHostWriter', () => {
     const artifact = makeRuleArtifact({
       contentJson: JSON.stringify({
         implementationCode: 'function evaluate() {}',
+        requiresContextVersion: 2,
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -226,6 +229,7 @@ describe('RuleHostWriter', () => {
         implementationCode: 'function evaluate() {}',
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'rejected_validation_failed',
+        requiresContextVersion: 2,
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -269,6 +273,8 @@ describe('RuleHostWriter', () => {
         implementationCode: legacyCode,
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -365,6 +371,7 @@ describe('RuleHostWriter', () => {
       contentJson: JSON.stringify({
         implementationCode: 'function evaluate() {}',
         goldenTrace: emptyTrace,
+        requiresContextVersion: 2,
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -394,6 +401,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['edit_file', 'write_file', 'bash'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -410,6 +419,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['read_file', 'grep'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -441,6 +452,7 @@ describe('RuleHostWriter', () => {
       contentJson: JSON.stringify({
         implementationCode: 'function evaluate() {}',
         goldenTrace: 'not_an_object',
+        requiresContextVersion: 2,
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -488,6 +500,8 @@ describe('RuleHostWriter', () => {
         implementationCode: 'function evaluate() { return { decision: "requireApproval", matched: true, reason: "test" }; }',
         goldenTrace: badTrace,
         ruleHostGateDecision: 'accepted_shadow',
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -509,6 +523,7 @@ describe('RuleHostWriter', () => {
       contentJson: JSON.stringify({
         implementationCode: 42,
         goldenTrace: makeGoldenTrace(),
+        requiresContextVersion: 2,
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -525,6 +540,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: [],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -542,6 +559,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['my-edit-wrapper', 'pre-write-hook', 'post-delete-callback'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -558,6 +577,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['search', 'grep', 'list_files'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -574,6 +595,8 @@ describe('RuleHostWriter', () => {
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: [123, null, undefined, {}],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
     const result = await writer.canActivate(artifact);
@@ -646,20 +669,17 @@ describe('RuleHostWriter.canActivate — PRI-484/490 v2 artifact validation', ()
     expect(result.ok).toBe(true);
   });
 
-  it('accepts v1 artifact (no requiresContextVersion)', async () => {
+  it('rejects artifact missing requiresContextVersion (Wave 2J-2 v2-only admission)', async () => {
     const { RuleHostWriter } = await importWriter();
-    // Flag OFF — v1 artifact must still pass.
-    const writerOff = new RuleHostWriter({ gateDeps: makeGateDeps() });
-    const resultOff = await writerOff.canActivate(makeRuleArtifact());
-    expect(resultOff.ok).toBe(true);
-
-    // Flag ON — v1 artifact still passes (flag doesn't affect v1).
-    const writerOn = new RuleHostWriter({
-      gateDeps: makeGateDeps(),
-      featureFlagProbe: () => true,
+    const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
+    const parsed = JSON.parse(makeRuleArtifact().contentJson) as Record<string, unknown>;
+    delete parsed.requiresContextVersion;
+    const result = await writer.canActivate(makeRuleArtifact({ contentJson: JSON.stringify(parsed) }));
+    expect(result).toEqual({
+      ok: false,
+      reason: 'unsupported_context_version',
+      riskLevel: 'high',
     });
-    const resultOn = await writerOn.canActivate(makeRuleArtifact());
-    expect(resultOn.ok).toBe(true);
   });
 
   it.each([
@@ -850,11 +870,9 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
     expect(result.ok).toBe(true);
   });
 
-  it('does not run v2 content checks on v1 artifacts (v1 behavior unchanged)', async () => {
+  it('rejects missing requiresContextVersion even when content looks like legacy v1 (Wave 2J-2)', async () => {
     const { RuleHostWriter } = await importWriter();
-    // No featureFlagProbe — v1 path must still pass.
     const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
-    // v1 artifact with propose_correction is allowed (v1 contract unchanged).
     const v1TraceWithPropose = {
       ...makeGoldenTrace(),
       cases: [
@@ -882,11 +900,14 @@ describe('RuleHostWriter.canActivate — PRI-490 v2 seed rule allow/block-only +
         goldenTrace: v1TraceWithPropose,
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['read_file'],
-        // Note: no requiresContextVersion, no evidenceRefs — v1 path.
       }),
     });
     const result = await writer.canActivate(artifact);
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({
+      ok: false,
+      reason: 'unsupported_context_version',
+      riskLevel: 'high',
+    });
   });
 });
 
@@ -1310,6 +1331,7 @@ describe('RuleHostWriter dispatcher integration', () => {
         implementationCode: 'function evaluate() {}',
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'rejected_validation_failed',
+        requiresContextVersion: 2,
       }),
     });
     artifactStore.addArtifact(gateFailedArtifact);
@@ -1353,6 +1375,8 @@ describe('legacy-signature RuleCode anti-regression (2026-08-19 validator harden
         goldenTrace: makeGoldenTrace(),
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['write_file'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
     });
 
@@ -1376,7 +1400,7 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     return { decision: 'allow', matched: false, reason: 'ok' };
   }`;
 
-  /** v1-shaped artifact with raw-path target logic (the audit F-1 class). */
+  /** v2-declaring artifact with raw-path target logic (the audit F-1 class). */
   function makeRawPathArtifact(overrides: Partial<PIArtifactSnapshot> = {}): PIArtifactSnapshot {
     const goldenTrace = makeGoldenTrace();
     return makeRuleArtifact({
@@ -1386,6 +1410,8 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
         goldenTrace,
         ruleHostGateDecision: 'accepted_shadow',
         affectedTools: ['edit_file'],
+        requiresContextVersion: 2,
+        evidenceRefs: ['pain:1'],
       }),
       ...overrides,
     });
@@ -1453,7 +1479,7 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     expect(gateDeps.evaluateInSandbox).not.toHaveBeenCalled();
   });
 
-  it('rejects a v1 rule reading input.context (hidden context read, fail closed)', async () => {
+  it('rejects an un-declared rule reading input.context fail-closed with unsupported_context_version (Wave 2J-2)', async () => {
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
     const goldenTrace = makeGoldenTrace();
@@ -1473,10 +1499,10 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     });
     const result = await writer.canActivate(artifact);
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain('evidence_semantics_incompatible:hidden_context_read');
+    expect(result.reason).toBe('unsupported_context_version');
   });
 
-  it('rejects fail-closed when requiresContextVersion is missing but context is read', async () => {
+  it('rejects fail-closed when requiresContextVersion is missing even with minimal context read', async () => {
     const { RuleHostWriter } = await importWriter();
     const writer = new RuleHostWriter({ gateDeps: makeGateDeps() });
     const goldenTrace = makeGoldenTrace();
@@ -1493,7 +1519,7 @@ describe('RuleHostWriter.canActivate — PRI-1326 evidence-semantics gate', () =
     });
     const result = await writer.canActivate(artifact);
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain('hidden_context_read');
+    expect(result.reason).toBe('unsupported_context_version');
   });
 
   it('accepts an evidence-aware v2 rule when the flag is on (healthy rules unaffected, AC-14)', async () => {

@@ -268,7 +268,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'l2_dreamer', category: 'quiet', enabled: false, since: '2026-06-16', description: 'L2 multi-turn agent loop for the dreamer runner (PRI-419) — read-only tools + submit_output, scoped to dreamer only' },
   // PRI-435: Code-rule capability promoted to MVP-Core, default ON.
   // Atomic: ArtificerL2 + Evaluator. The RuleHost pipeline runs the adversarial
-  // write-test-fix loop with the ArtificerL2Adapter when enabled. As a core flag
+  // validate-test-replay loop through the policy generation contract when
+  // enabled (task 21.2 deleted the free-code L2 assembly). As a core flag
   // it defaults ON and cannot be disabled by omission; explicit emergency disable
   // via `enabled: false` is honored with a warning (see computeEffectiveFlags).
   // The CLI handler still checks per-agent config (artificer + evaluator enabled)

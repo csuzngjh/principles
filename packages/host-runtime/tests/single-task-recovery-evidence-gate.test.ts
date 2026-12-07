@@ -27,7 +27,6 @@ import {
   resumeOwnerEvidenceTask,
   recoverSingleFailedTask,
   ArtificerRunner,
-  ArtificerL2Adapter,
   PiAiRuntimeAdapter,
   RuntimeStateManager,
   StoreEventEmitter,
@@ -355,8 +354,8 @@ describe('single-task recovery → IAER evidence gate', () => {
     // Cycle 2: the task runs through L2 with the assembled pack.
     const captured: CapturedRun[] = [];
     vi.spyOn(ArtificerRunner.prototype, 'run').mockImplementation(async function (this: ArtificerRunner, taskId: string) {
-      const self = this as unknown as { runtimeAdapter: unknown; behaviorExamplePack: BehaviorExamplePack | undefined; stateManager: RuntimeStateManager };
-      captured.push({ taskId, runtimeAdapter: self.runtimeAdapter, behaviorExamplePack: self.behaviorExamplePack });
+      const self = this as unknown as { runtimeAdapter: unknown; behaviorExamplePack: BehaviorExamplePack | undefined; policyEvidence: unknown; stateManager: RuntimeStateManager };
+      captured.push({ taskId, runtimeAdapter: self.runtimeAdapter, behaviorExamplePack: self.behaviorExamplePack, ...( { policyEvidence: self.policyEvidence } as object) });
       await completeTaskAsFencedOwner(self.stateManager, taskId, 'artificer://test-run');
       return { status: 'succeeded' as const, taskId, attemptCount: 0 };
     });
@@ -364,7 +363,9 @@ describe('single-task recovery → IAER evidence gate', () => {
     expect(cycle2.ran).toBe(true);
     expect(captured).toHaveLength(1);
     expect(captured[0].behaviorExamplePack).toBeDefined();
-    expect(captured[0].runtimeAdapter).toBeInstanceOf(ArtificerL2Adapter);
+    // Task 21.2: the L2 generation assembly is deleted; the runner receives the
+    // plain host adapter plus the trajectory-backed policy evidence provider.
+    expect((captured[0] as unknown as { policyEvidence?: unknown }).policyEvidence).toBeDefined();
   });
 
   it('T14: code_rule_capability OFF → the recovered task is not executed (T15: no PiAi fallback)', async () => {
@@ -390,16 +391,12 @@ describe('single-task recovery → IAER evidence gate', () => {
       await completeTaskAsFencedOwner(self.stateManager, taskId, 'artificer://test-run');
       return { status: 'succeeded' as const, taskId, attemptCount: 0 };
     });
-    const l2Spy = vi.spyOn(ArtificerL2Adapter.prototype as unknown as { constructor: unknown }, 'constructor');
-    const piAiSpy = vi.fn();
-
     const cycle = await runInternalizationConsumerCycle(workspaceDir, makePorts({ behaviorEvidence: assemblingPort() }));
     expect(cycle.ran).toBe(false);
     expect(cycle.skipReason).toBe('code_rule_capability_disabled');
     expect(captured).toHaveLength(0);
-    // T15: never handed to the non-L2 pipeline either.
-    expect(l2Spy).not.toHaveBeenCalled();
-    expect(piAiSpy).not.toHaveBeenCalled();
+    // T15: never handed to any alternate pipeline — task 21.2 deleted the
+    // non-policy generation path entirely, so non-execution is the only shape.
     const { task } = await readTask(workspaceDir, ARTIFICER_TASK_ID);
     expect(task?.status).toBe('pending');
     void PiAiRuntimeAdapter;
