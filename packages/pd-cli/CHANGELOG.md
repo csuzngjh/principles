@@ -1,5 +1,26 @@
 # @principles/pd-cli
 
+## 4.1.1
+
+### Patch Changes
+
+- c84698e: Clean-Slate Wave 2F: retire the graduated `principle_receipt_ledger` feature flag so receipt ledger and intervention evidence collection are always active without per-call flag gating.
+- 9c727c7: Clean-Slate Wave 2G: retire the graduated `evaluator_artificer_repair_loop` and `diagnostician_core_grounding` feature flags so evaluator repair loop wiring and diagnostician core axiom grounding run unconditionally.
+- 181442e: PRI-1338 task 22: add the shared RulePolicy artifact envelope and P-8 rule-card contract, route evaluator/owner approval review for policy artifacts through deterministic generation evidence while preserving legacy implementationCode artifacts, rerun policy tests and the fixed case matrix during rule activation, and surface policy shadow-evidence shape mismatch explicitly instead of as zero observations.
+- 81a107d: Fix schema-004 data-preserving runtime rebuilds for same-version baseline drift. `pd runtime init --confirm --rebuild-preserve-data` now applies to any incompatible schema-004 `state.db` whose current baseline validation fails closed — including databases that already have `mode_declarations` but drifted on later objects such as `activation_decisions` — while healthy schema-004 databases are left untouched and non-004 databases still refuse rebuild. The core incompatibility error now carries a structured `state_schema_baseline_incompatible` reason code for the CLI repair path.
+- Updated dependencies [f92d717]
+- Updated dependencies [c84698e]
+- Updated dependencies [9c727c7]
+- Updated dependencies [d60bd6b]
+- Updated dependencies [181442e]
+- Updated dependencies [81a107d]
+- Updated dependencies [463b762]
+  - @principles/core@11.1.2
+  - @principles/host-runtime@5.3.1
+  - @principles/codex-adapter@0.17.6
+  - @principles/workbuddy-adapter@0.11.6
+  - principles-disciple@7.0.3
+
 ## 4.1.0
 
 ### Minor Changes
