@@ -85,7 +85,7 @@ export function visibleTechnicalNavItems() {
  * unchanged; `onNavigate` lets the drawer close after a selection.
  */
 function SidebarContent({
-  featureFlags,
+  featureFlags: _featureFlags,
   onNavigate,
   touchTargets,
 }: {
@@ -174,9 +174,7 @@ function SidebarContent({
             path. B2-05: collapsed by default, and an empty group renders
             nothing at all. */}
         {(() => {
-          const items = technicalNavItems.filter((item) =>
-            item.id === "failed-tasks" ? featureFlags?.failed_tasks_observability?.enabled === true : true,
-          );
+          const items = technicalNavItems;
           if (items.length === 0) return null;
           return (
             <details className="mt-4 border-t border-line mx-4 pt-3" data-testid="nav-group-technical">

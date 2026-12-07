@@ -3274,7 +3274,6 @@
         "loadFailed": "Failed to load pipeline metrics"
       },
       "error": "Failed to load failed tasks",
-      "disabled": "Failed tasks observability is disabled. Enable 'failed_tasks_observability' in .pd/config.yaml to view.",
       "createDraft": "Create Feedback Draft",
       "recover": "Resume Evolution",
       "recoverConfirmTitle": "Recover this evolution task?",

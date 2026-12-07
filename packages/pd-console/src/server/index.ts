@@ -341,18 +341,12 @@ export async function initServices(workspaceDir: string): Promise<AppServices> {
   const configResult = loadPdConfig(workspaceDir);
   const pdFlags = computeFlagsFromLoadResult(configResult);
   const feedbackChannelEnabled = pdFlags.flags.feedback_channel?.enabled ?? false;
-  const failedTasksObservabilityEnabled = pdFlags.flags.failed_tasks_observability?.enabled ?? true;
-  // Governance Recovery Actions v1: fail-closed — recovery stays disabled unless
-  // explicitly enabled (default off keeps the Console read-only).
-  const failedTaskRecoveryEnabled = pdFlags.flags.failed_task_recovery_console?.enabled ?? false;
   // SPEC v0.8 §9.4 (L3): OpenClaw auto-execution flag, reported as a
   // configuration fact on the backlog page. Default on; the console never
   // executes it (L3 runs inside the OpenClaw service).
   const openclawDiagnosticianConsumerEnabled = pdFlags.flags.openclaw_diagnostician_consumer?.enabled ?? true;
   const feedbackFlags: Record<string, { enabled: boolean }> = {
     feedback_channel: { enabled: feedbackChannelEnabled },
-    failed_tasks_observability: { enabled: failedTasksObservabilityEnabled },
-    failed_task_recovery_console: { enabled: failedTaskRecoveryEnabled },
     openclaw_diagnostician_consumer: { enabled: openclawDiagnosticianConsumerEnabled },
   };
   if (!configResult.ok) {

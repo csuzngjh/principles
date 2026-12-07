@@ -3,15 +3,11 @@
  * needs_human_review tasks, grouped by taskKind.
  *
  * Part of the PD feedback-pipeline observability spec (Task 10).
- * Gated by the `failed_tasks_observability` feature flag. When the flag is
- * disabled, the backend returns 403 and this page shows a "disabled" state
- * with guidance on how to enable the flag.
  *
  * Each row exposes a "Create Feedback Draft" button that deep-links into the
  * Report Problem page with the task/pain context pre-filled.
  *
- * Governance Recovery Actions v1: when the `failed_task_recovery_console`
- * feature flag is enabled, each row also exposes a "Resume Evolution" button.
+ * Governance Recovery Actions v1: each row also exposes a "Resume Evolution" button.
  * Recovery is an Owner governance action (never auto-triggered on load): it
  * always goes through an explicit confirmation dialog before POSTing
  * /api/failed-tasks/:id/recover. The success state means "Recovery
@@ -54,7 +50,7 @@ import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError, humanizeRuntimeText } from "../../utils/technical-detail.js";
 import { formatDate } from "../../utils/format-date.js";
 import i18n from "../../i18n/index.js";
-import { recoverFailedTask, fetchConfigSummary, fetchFailedTaskDetail, request } from "../../api.js";
+import { recoverFailedTask, fetchFailedTaskDetail, request } from "../../api.js";
 import type { FailedTaskDetailData } from "../../utils/validators.js";
 import { deriveFailureSummary } from "./failure-summary.js";
 
@@ -168,8 +164,7 @@ interface PipelineMetricsView {
 type PageState =
   | { status: "loading" }
   | { status: "loaded"; data: FailedTasksData }
-  | { status: "error"; message: string; nextAction?: string }
-  | { status: "disabled" };
+  | { status: "error"; message: string; nextAction?: string };
 
 // ── Runtime validators (rc-1, rc-2, rc-5) ───────────────────────────────────
 //
@@ -488,9 +483,7 @@ export function FailedTasksPage() {
     { status: "loading" } | { status: "loaded"; metrics: PipelineMetricsView } | { status: "error"; error: string }
   >({ status: "loading" });
 
-  // Governance Recovery Actions v1 — flag-gated recovery UI (fail-closed:
-  // absent/false → no recovery entry, Console stays read-only).
-  const [recoveryEnabled, setRecoveryEnabled] = useState(false);
+  // Governance Recovery Actions v1 — confirmed via AlertDialog before POST.
   const [recoverTarget, setRecoverTarget] = useState<FailedTask | null>(null);
   const [recoverLoading, setRecoverLoading] = useState(false);
   // Exhausted targets recover with force: the dialog warns first and the
@@ -502,25 +495,6 @@ export function FailedTasksPage() {
   } else if (recoverExhausted) {
     recoverConfirmLabel = t("pages.failedTasks.recoverConfirmForceButton");
   }
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchConfigSummary()
-      .then((result) => {
-        if (cancelled) return;
-        // Fail-closed: only an explicitly enabled flag shows the action
-        if (result.success && result.data) {
-          const flag = result.data.features.find((f) => f.id === "failed_task_recovery_console");
-          setRecoveryEnabled(flag?.enabled === true);
-        }
-      })
-      .catch(() => {
-        // rc-9: flag probe failure keeps recovery hidden (fail-closed)
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const loadData = useCallback(async () => {
     setState({ status: "loading" });
@@ -536,11 +510,6 @@ export function FailedTasksPage() {
     if (result.success) {
       setLoadedAt(new Date());
       setState({ status: "loaded", data: result.data });
-      return;
-    }
-    // 403 = feature flag disabled — show disabled state (rc-9: surface reason)
-    if (result.status === 403) {
-      setState({ status: "disabled" });
       return;
     }
     setState({ status: "error", message: result.error, nextAction: result.nextAction });
@@ -632,17 +601,6 @@ export function FailedTasksPage() {
         <PageLoading cardCount={3} label={t("common.loading")} />
       )}
 
-      {state.status === "disabled" && (
-        <div className="py-8">
-          <StatePanel
-            kind="empty"
-            title={t("pages.failedTasks.disabled")}
-            action={{ label: t("common.refresh"), onClick: () => { void loadData(); } }}
-            testId="failed-tasks-disabled-state"
-          />
-        </div>
-      )}
-
       {state.status === "error" && (() => {
         const ownerError = describeApiError(state.message, state.nextAction);
         return (
@@ -673,7 +631,7 @@ export function FailedTasksPage() {
               key={page}
               data={state.data}
               onCreateDraft={handleCreateDraft}
-              onRecover={recoveryEnabled ? (task) => setRecoverTarget(task) : undefined}
+              onRecover={(task) => setRecoverTarget(task)}
               initialExpandedTaskId={deepLinkTaskId}
               t={t}
             />
@@ -779,7 +737,7 @@ export function FailedTasksPage() {
 interface LoadedContentProps {
   data: FailedTasksData;
   onCreateDraft: (task: FailedTask) => void;
-  /** Present only when failed_task_recovery_console is enabled (undefined = hidden) */
+  /** Owner recovery handler confirmed via AlertDialog */
   onRecover?: (task: FailedTask) => void;
   /** ?taskId= deep link: auto-expand this task's row once data is loaded. */
   initialExpandedTaskId?: string;
@@ -1038,7 +996,7 @@ function LoadedContent({ data, onCreateDraft, onRecover, initialExpandedTaskId, 
 interface TaskTableProps {
   tasks: FailedTask[];
   onCreateDraft: (task: FailedTask) => void;
-  /** Present only when failed_task_recovery_console is enabled (undefined = hidden) */
+  /** Owner recovery handler confirmed via AlertDialog */
   onRecover?: (task: FailedTask) => void;
   /** ?taskId= deep link — only honoured by the table that holds the task. */
   initialExpandedTaskId?: string;

@@ -116,7 +116,7 @@ const agentDraftFixture: AgentDraftPayload = {
 const diagnostics = {
   versions: { pd: '1.0.0', node: '20.10.0' },
   platform: { os: 'darwin', arch: 'arm64' },
-  featureFlags: { failed_tasks_observability: { enabled: true } },
+  featureFlags: {},
   canary: { status: 'available', summary: 'all systems go' },
   recentEvents: [
     {
