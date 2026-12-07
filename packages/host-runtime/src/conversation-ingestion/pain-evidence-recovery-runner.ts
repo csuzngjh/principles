@@ -279,8 +279,9 @@ export async function runPainEvidenceRecovery(input: {
     const priorIngress = isPlainRecord(payloadParsed.painIngress) ? payloadParsed.painIngress : undefined;
     const priorVerified = isPlainRecord(priorIngress?.verifiedHostSession) ? priorIngress.verifiedHostSession : undefined;
     const nothingChanged = alreadyRecovered
+      && task.status !== 'needs_human_review'
       && payloadParsed.sessionIdHint === correlation.sessionId
-      && priorVerified?.sessionId === correlation.sessionId;
+      && (!priorIngress || priorVerified?.sessionId === correlation.sessionId);
     if (nothingChanged) {
       return {
         status: 'recovered',
@@ -308,6 +309,9 @@ export async function runPainEvidenceRecovery(input: {
         verifiedHostSession: { status: 'verified', sessionId: correlation.sessionId },
       };
     }
+    // Clear any stale validationFailure recorded prior to recovery so the
+    // healed payload does not carry obsolete failure diagnostics forward.
+    delete payloadParsed.validationFailure;
     payloadParsed.evidenceRecovery = {
       recoveredAt: nowIso,
       source: 'openclaw_transcript',

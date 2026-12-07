@@ -309,4 +309,86 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('reopens needs_human_review even when evidence+binding already match, clears stale validationFailure, and skips reopen on unchanged legacy payloads', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      seedTrajectory(workspaceDir);
+      const transcriptDb = makeTranscriptStore(dir);
+
+      // 1) Seed a needs_human_review task whose binding already matches + stale validationFailure
+      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      try {
+        await handle.stateManager.createTask({
+          taskId: 'diagnosis_pain-x', taskKind: 'diagnostician', inputRef: 'pain-x',
+          status: 'needs_human_review', attemptCount: 0, maxAttempts: 3,
+          diagnosticJson: JSON.stringify({
+            sourcePainId: 'pain-x', provenance: 'owner_reported_no_host_trace', evidence: [],
+            sessionIdHint: 'sess-1',
+            painIngress: { ...PAIN_INGRESS_UNBOUND, verifiedHostSession: { status: 'verified', sessionId: 'sess-1' } },
+            validationFailure: { code: 'ingress_payload_mismatch:unbound_session_hint', recordedAt: '2026-12-06T12:00:00Z' },
+          }),
+        });
+      } finally {
+        await handle.close();
+      }
+      // Pre-fill the skeleton so alreadyRecovered is true on recovery run
+      const first = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T00:00:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(first.status).toBe('recovered');
+      // Move back to needs_human_review with stale validationFailure to exercise the alreadyRecovered=true path
+      const h2 = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      try {
+        await h2.stateManager.updateTask('diagnosis_pain-x', {
+          status: 'needs_human_review',
+          diagnosticJson: JSON.stringify({
+            sourcePainId: 'pain-x', provenance: 'owner_reported_no_host_trace', evidence: [],
+            sessionIdHint: 'sess-1',
+            painIngress: { ...PAIN_INGRESS_UNBOUND, verifiedHostSession: { status: 'verified', sessionId: 'sess-1' } },
+            validationFailure: { code: 'stale_failure', recordedAt: '2026-12-06T12:00:00Z' },
+          }),
+        });
+      } finally {
+        await h2.close();
+      }
+
+      const healed = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T01:00:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(healed.status).toBe('recovered');
+      if (healed.status !== 'recovered') return;
+      expect(healed.reopened).toBe(true);
+
+      const h3 = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+      try {
+        const task = await h3.stateManager.getTask('diagnosis_pain-x');
+        expect(task?.status).toBe('pending');
+        const payload = JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, unknown>;
+        expect(payload.validationFailure).toBeUndefined();
+
+        // 2) Legacy payload without painIngress: alreadyRecovered + matching sessionIdHint must NOT reopen a succeeded family
+        await h3.stateManager.updateTask('diagnosis_pain-x', {
+          status: 'succeeded',
+          diagnosticJson: JSON.stringify({ sourcePainId: 'pain-x', sessionIdHint: 'sess-1', evidence: [] }),
+        });
+      } finally {
+        await h3.close();
+      }
+
+      const legacyRerun = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T02:00:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(legacyRerun.status).toBe('recovered');
+      if (legacyRerun.status !== 'recovered') return;
+      expect(legacyRerun.alreadyRecovered).toBe(true);
+      expect(legacyRerun.reopened).toBe(false);
+
+      const h4 = await createRuntimeStateHandle({ workspaceDir, readonly: true });
+      try {
+        const task = await h4.stateManager.getTask('diagnosis_pain-x');
+        expect(task?.status).toBe('succeeded');
+      } finally {
+        await h4.close();
+      }
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
