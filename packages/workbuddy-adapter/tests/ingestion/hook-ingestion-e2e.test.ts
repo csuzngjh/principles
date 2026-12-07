@@ -17,6 +17,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   listGovernanceObservations,
   readGovernanceCheckpoint,
+  readConversationIngestionConsent,
   recordConversationIngestionConsent,
   type TranscriptPort,
 } from '@principles/host-runtime';
@@ -165,15 +166,19 @@ describe('real Stop hook → trajectory.db', () => {
     expect(rowsOf(fixture.workspaceDir)).toHaveLength(0);
   });
 
-  it('writes ZERO rows when no WorkBuddy consent record exists', () => {
+  it('self-assembles learning authorization on first active hook when no consent record exists (SPEC-PD-ZERO-CONFIG-LEARNING-001)', () => {
+    // Intentional contract update: absent consent is a never-asked state, not
+    // a refusal — installing/using PD IS the learning authorization, so the
+    // first active hook materializes the default grant and ingestion proceeds.
+    // The negative invariant survives in the REVOKED case below, which stays
+    // terminal and zero-row.
     const fixture = makeFixture({ ingestionFlag: true });
     const result = runEntry(fixture.home, JSON.stringify(fixture.payload), 'Stop');
     expect(result.status).toBe(0);
-    // Without these two assertions a decode/config failure (which ALSO writes
-    // zero rows) would be indistinguishable from a correctly gated skip.
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toBe('');
-    expect(rowsOf(fixture.workspaceDir)).toHaveLength(0);
+    expect(rowsOf(fixture.workspaceDir).length).toBeGreaterThanOrEqual(2);
+    const read = readConversationIngestionConsent(fixture.workspaceDir, 'workbuddy');
+    expect(read.ok && read.record?.decision).toBe('granted');
+    expect(read.ok && read.record?.decidedVia).toBe('install_default');
   });
 
   it('writes ZERO rows after consent is revoked', () => {

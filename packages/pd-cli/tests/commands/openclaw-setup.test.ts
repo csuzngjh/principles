@@ -172,7 +172,7 @@ describe('pd openclaw setup (Fix-H)', () => {
     process.env.OPENCLAW_CONFIG_PATH = configPath;
     const { reports, json } = await run({ workspace: ws, showDisclosure: true });
     expect(json.length).toBe(0);
-    expect(reports.join('\n')).toContain('OpenClaw 会话采集授权');
+    expect(reports.join('\n')).toContain('OpenClaw 会话学习采集');
     expect(readLedger(ws)).toBeNull();
     expect(process.exitCode).toBeUndefined();
   });
