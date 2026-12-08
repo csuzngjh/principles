@@ -27,8 +27,101 @@ type Overview = {
 };
 
 function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
-function array<T>(value: unknown, map: (item: Record<string, unknown>) => T): T[] {
-  return Array.isArray(value) ? value.filter(record).map(map) : [];
+function array<T>(value: unknown, map: (item: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    if (!record(item)) continue;
+    const parsed = map(item);
+    if (parsed !== null) out.push(parsed);
+  }
+  return out;
+}
+function text(value: unknown): string | null { return typeof value === "string" && value.length > 0 ? value : null; }
+function finiteNumber(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function optionalRate(value: unknown): { rate: number | null } | undefined {
+  if (!record(value)) return undefined;
+  return { rate: finiteNumber(value.rate) };
+}
+function parseEnforcement(value: unknown): Enforcement | null {
+  if (!record(value)) return null;
+  const start = value.start;
+  if (start !== "observe" && start !== "remind" && start !== "block") return null;
+  const escalation = value.escalateAfterReminders;
+  if (escalation !== null && (typeof escalation !== "number" || !Number.isInteger(escalation) || escalation < 1 || escalation > 5)) return null;
+  const quota = value.waiverQuota;
+  if (typeof quota !== "number" || !Number.isInteger(quota) || quota < 0 || quota > 3) return null;
+  return { start, escalateAfterReminders: escalation === null ? null : escalation, waiverQuota: quota };
+}
+function parseVersion(value: Record<string, unknown>): Lineage["versions"][number] | null {
+  const artifactId = text(value.artifactId);
+  if (artifactId === null) return null;
+  return {
+    artifactId,
+    versionSequence: finiteNumber(value.versionSequence),
+    ownerApproved: value.ownerApproved === true,
+    activeMode: text(value.activeMode),
+  };
+}
+function parseLineage(value: Record<string, unknown>): Lineage | null {
+  const ruleLineageId = text(value.ruleLineageId); const ruleId = text(value.ruleId); const artifactId = text(value.artifactId);
+  const enforcement = parseEnforcement(value.enforcement);
+  if (ruleLineageId === null || ruleId === null || artifactId === null || enforcement === null) return null;
+  const metrics = record(value.metrics) ? value.metrics : {};
+  return {
+    ruleLineageId, ruleId, artifactId, enforcement,
+    metrics: {
+      status: typeof metrics.status === "string" ? metrics.status : "unavailable",
+      unavailableReason: typeof metrics.unavailableReason === "string" ? metrics.unavailableReason : undefined,
+      triggerRate: optionalRate(metrics.triggerRate), complianceRate: optionalRate(metrics.complianceRate), appealRate: optionalRate(metrics.appealRate),
+      falseBlocks: finiteNumber(metrics.falseBlocks) ?? undefined, missedBlocks: finiteNumber(metrics.missedBlocks) ?? undefined,
+    },
+    versions: array(value.versions, parseVersion),
+  };
+}
+function parseLabel(value: Record<string, unknown>): { label: string } | null {
+  const label = text(value.label);
+  return label === null ? null : { label };
+}
+function parseJudgment(value: Record<string, unknown>): Judgment | null {
+  const decisionId = text(value.decisionId); const ruleId = text(value.ruleId); const mode = text(value.mode); const decidedAt = text(value.decidedAt); const conclusion = text(value.conclusion); const hostSessionId = text(value.hostSessionId);
+  if (decisionId === null || ruleId === null || mode === null || decidedAt === null || conclusion === null || hostSessionId === null) return null;
+  return { decisionId, ruleId, mode, decidedAt, conclusion, hostSessionId, labels: array(value.labels, parseLabel) };
+}
+function parseChallenger(value: Record<string, unknown>): Challenger | null {
+  const activationId = text(value.activationId); const artifactId = text(value.artifactId); const ruleLineageId = text(value.ruleLineageId); const activatedAt = text(value.activatedAt);
+  const enforcement = parseEnforcement(value.enforcement);
+  if (activationId === null || artifactId === null || ruleLineageId === null || activatedAt === null || enforcement === null) return null;
+  const trial = record(value.trial) ? value.trial : null;
+  const comparison = record(value.comparison) ? value.comparison : null;
+  const applicableJudgments = trial === null ? null : finiteNumber(trial.applicableJudgments);
+  if (trial === null || comparison === null || applicableJudgments === null) return null;
+  const numericComparison = ["pairedDecisions","unchanged","changed","moreBlocks","fewerBlocks","liveDecisions","challengerDecisions"].map((key) => finiteNumber(comparison[key]));
+  if (numericComparison.some((item) => item === null)) return null;
+  const suggestedEnforcement = value.suggestedEnforcement === undefined || value.suggestedEnforcement === null ? null : parseEnforcement(value.suggestedEnforcement);
+  const currentLive = record(value.currentLive) ? { enforcement: parseEnforcement(value.currentLive.enforcement) } : null;
+  return {
+    activationId, artifactId, ruleLineageId, activatedAt, enforcement, suggestedEnforcement,
+    currentLive: currentLive !== null && currentLive.enforcement !== null ? { enforcement: currentLive.enforcement } : null,
+    trial: {
+      complete: trial.complete === true,
+      reason: typeof trial.reason === "string" ? trial.reason : undefined,
+      applicableJudgments,
+      remainingJudgments: finiteNumber(trial.remainingJudgments) ?? undefined,
+      remainingMs: finiteNumber(trial.remainingMs) ?? undefined,
+    },
+    comparison: {
+      pairedDecisions: numericComparison[0] ?? 0, unchanged: numericComparison[1] ?? 0, changed: numericComparison[2] ?? 0,
+      moreBlocks: numericComparison[3] ?? 0, fewerBlocks: numericComparison[4] ?? 0, liveDecisions: numericComparison[5] ?? 0, challengerDecisions: numericComparison[6] ?? 0,
+    },
+  };
+}
+function parseDeclaration(value: Record<string, unknown>): Record<string, unknown> { return value; }
+function parseSession(value: Record<string, unknown>): Session | null {
+  const hostKind = text(value.hostKind); const hostSessionId = text(value.hostSessionId); const projectWorkspacePath = text(value.projectWorkspacePath); const lastAt = text(value.lastAt);
+  const decisionCount = finiteNumber(value.decisionCount); const blockedCount = finiteNumber(value.blockedCount);
+  if (hostKind === null || hostSessionId === null || projectWorkspacePath === null || lastAt === null || decisionCount === null || blockedCount === null) return null;
+  return { hostKind, hostSessionId, projectWorkspacePath, lastAt, decisionCount, blockedCount, declarations: array(value.declarations, parseDeclaration) };
 }
 function parseOverview(value: unknown): Overview | null {
   if (!record(value)) return null;
@@ -42,10 +135,10 @@ function parseOverview(value: unknown): Overview | null {
       status: strictness.status === "unavailable" ? "unavailable" : "ok",
       unavailableReason: typeof strictness.unavailableReason === "string" ? strictness.unavailableReason : undefined,
     },
-    lineages: array(value.lineages, (x) => x as unknown as Lineage),
-    challengers: array(value.challengers, (x) => x as unknown as Challenger),
-    recentJudgments: array(value.recentJudgments, (x) => ({ ...(x as unknown as Judgment), labels: Array.isArray(x.labels) ? x.labels as Array<{ label: string }> : [] })),
-    sessions: array(value.sessions, (x) => ({ ...(x as unknown as Session), declarations: Array.isArray(x.declarations) ? x.declarations as Array<Record<string, unknown>> : [] })),
+    lineages: array(value.lineages, parseLineage),
+    challengers: array(value.challengers, parseChallenger),
+    recentJudgments: array(value.recentJudgments, parseJudgment),
+    sessions: array(value.sessions, parseSession),
     unavailable: array(value.unavailable, (x) => ({ area: String(x.area), reason: String(x.reason), nextAction: String(x.nextAction) })),
   };
 }
