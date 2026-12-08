@@ -51,6 +51,12 @@ describe('RulePolicyConsoleModel strictness', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe('strictness_invalid');
   });
+  it('does not treat break-glass as authority for rule governance writes', () => {
+    const breakGlass: OwnerPromotionActor = { principal: { kind: 'break_glass', reason: 'emergency' }, authentication: { method: 'local_break_glass' } };
+    const result = new RulePolicyConsoleModel(workspace(), breakGlass).updateStrictness('strict');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('owner_authentication_required');
+  });
 });
 
 describe('RulePolicyConsoleModel mutation authorization and honest strictness state', () => {
