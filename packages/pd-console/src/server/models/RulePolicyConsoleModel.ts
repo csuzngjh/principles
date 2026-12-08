@@ -1,0 +1,539 @@
+/**
+ * RulePolicy Console model — Owner-facing activation/session governance reads
+ * and writes. All mutations require the authenticated configured Owner actor
+ * supplied by the route; the Console never invents a break-glass identity.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import * as yaml from 'js-yaml';
+import {
+  RuntimeStateManager,
+  SqliteActivationSafetyStore,
+  RuleCodeOwnerDecisionService,
+  SqlitePIArtifactStore,
+  SqliteConnection,
+  computeArtifactDigest,
+  isFeatureEnabled,
+  validatePdConfig,
+  type ActivationDecisionRecord,
+  type OwnerPromotionActor,
+  type OwnerPromotionResult,
+  type PromotionRollbackActivationBinding,
+} from '@principles/core/runtime';
+import {
+  evaluatePolicyChallengerPromotionReadiness,
+  evaluatePolicyRollbackPromotionReadiness,
+  loadActivePolicies,
+  policyRollbackActivationIdentity,
+  readPolicyChallengerStatuses,
+  readPolicyReplayTrajectoryRows,
+  reconstructPolicySourceCaseFromRows,
+  resolveWorkspaceHostToolSemantics,
+} from '@principles/host-runtime';
+import {
+  SqliteDecisionLedgerStore,
+  SqliteModeDeclarationStore,
+  computePolicyMetrics,
+} from '@principles/core/runtime/internalization/rule-policy-modes';
+import {
+  buildPolicyLabelCase,
+  referencedFactIds,
+  validateRulePolicyArtifactContent,
+  validatePolicyEnforcement,
+  validateRulePolicyV2,
+  type PolicyEnforcement,
+} from '@principles/core/runtime/internalization/rule-policy-gate';
+import { authorizeGovernanceAction } from 'principles-disciple/governance-audit';
+import { computeFlagsFromLoadResult, loadPdConfig } from '../config/pd-config-store.js';
+
+export interface StrictnessInfo {
+  readonly value: 'loose' | 'medium' | 'strict';
+  readonly configured: boolean;
+  readonly triggerBudget: number;
+  readonly status: 'ok' | 'unavailable';
+  readonly unavailableReason?: string;
+}
+
+export interface RulePolicyDecisionView {
+  readonly decisionId: string;
+  readonly ruleId: string;
+  readonly ruleLineageId: string;
+  readonly artifactId: string;
+  readonly mode: string;
+  readonly hostKind: string;
+  readonly projectWorkspacePath: string;
+  readonly hostSessionId: string;
+  readonly toolCallId: string;
+  readonly decidedAt: string;
+  readonly conclusion: string;
+  readonly exprResult: string;
+  readonly labels: readonly { label: string; note: string | null; createdAt: string }[];
+}
+
+export interface RulePolicyVersionView {
+  readonly artifactId: string;
+  readonly versionSequence: number | null;
+  readonly validationStatus: string;
+  readonly createdAt: string;
+  readonly ownerApproved: boolean;
+  readonly activeMode: string | null;
+  readonly activationId: string | null;
+}
+
+export interface RulePolicyLineageView {
+  readonly ruleLineageId: string;
+  readonly ruleId: string;
+  readonly activationId: string;
+  readonly artifactId: string;
+  readonly mode: 'live' | 'shadow' | 'challenger';
+  readonly enforcement: PolicyEnforcement;
+  readonly metrics: {
+    readonly status: 'ok' | 'unavailable';
+    readonly unavailableReason?: string;
+    readonly totals?: Record<string, number>;
+    readonly triggerRate?: { rate: number | null; denominator: number };
+    readonly complianceRate?: { rate: number | null; denominator: number };
+    readonly appealRate?: { rate: number | null; denominator: number };
+    readonly falseBlocks?: number;
+    readonly missedBlocks?: number;
+  };
+  readonly versions: readonly RulePolicyVersionView[];
+}
+
+export interface RulePolicySessionView {
+  readonly hostKind: string;
+  readonly projectWorkspacePath: string;
+  readonly hostSessionId: string;
+  readonly lastAt: string;
+  readonly decisionCount: number;
+  readonly blockedCount: number;
+  readonly declarations: readonly Record<string, unknown>[];
+}
+
+export interface RulePolicyOverview {
+  readonly generatedAt: string;
+  readonly strictness: StrictnessInfo;
+  readonly lineages: readonly RulePolicyLineageView[];
+  readonly challengers: readonly unknown[];
+  readonly recentJudgments: readonly RulePolicyDecisionView[];
+  readonly sessions: readonly RulePolicySessionView[];
+  readonly unavailable: readonly { area: string; reason: string; nextAction: string }[];
+}
+
+export type MutationResult =
+  | { ok: true; [key: string]: unknown }
+  | { ok: false; statusCode: number; reason: string; nextAction: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(statusCode: number, reason: string, nextAction: string): MutationResult {
+  return { ok: false, statusCode, reason, nextAction };
+}
+
+function validEnforcement(value: unknown): { ok: true; enforcement: PolicyEnforcement } | { ok: false } {
+  const validated = validatePolicyEnforcement(value);
+  return validated.ok ? { ok: true, enforcement: validated.enforcement } : { ok: false };
+}
+
+export class RulePolicyConsoleModel {
+  constructor(
+    private readonly workspaceDir: string,
+    private readonly ownerActor: OwnerPromotionActor | null,
+  ) {}
+
+  private requireOwner(): MutationResult | null {
+    return this.ownerActor === null
+      ? fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console; rule governance writes have no break-glass path.')
+      : null;
+  }
+
+  private ownerId(): string {
+    const principal = this.ownerActor?.principal;
+    return principal !== undefined && principal.kind === 'configured_owner' ? principal.ownerId : '';
+  }
+
+  private connection(readonly: boolean): SqliteConnection {
+    return new SqliteConnection({ workspaceDir: this.workspaceDir, readonly, bootstrapIfMissing: false });
+  }
+
+  private strictness(): StrictnessInfo {
+    const config = loadPdConfig(this.workspaceDir);
+    const raw = config.ok ? config.effective.config.workspace?.strictness : undefined;
+    const value: 'loose' | 'medium' | 'strict' = raw === 'loose' || raw === 'strict' || raw === 'medium' ? raw : 'medium';
+    const budgets: Record<StrictnessInfo['value'], number> = { loose: 0.1, medium: 0.25, strict: 0.5 };
+    if (!config.ok) {
+      return {
+        value,
+        configured: false,
+        triggerBudget: budgets[value],
+        status: 'unavailable',
+        unavailableReason: config.errors.map((error) => `${error.path}: ${error.reason}`).join('; '),
+      };
+    }
+    return { value, configured: raw === 'loose' || raw === 'strict' || raw === 'medium', triggerBudget: budgets[value], status: 'ok' };
+  }
+
+  private static metricsFor(connection: SqliteConnection, ruleLineageId: string, ruleId: string): RulePolicyLineageView['metrics'] {
+    try {
+      const now = new Date();
+      const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const modeStore = new SqliteModeDeclarationStore(connection);
+      const decisions = ledger.listDecisionsForRuleVersionInWindow(ruleId, 'live', since);
+      const labels = ledger.listLabelsForRuleInWindow(ruleLineageId, since);
+      const waivers = modeStore.listWaiversForRuleSince(ruleId, since);
+      const metrics = computePolicyMetrics({
+        decisions,
+        applicableCount: ledger.countApplicableSessions(ruleId, 'live', since),
+        labels,
+        appeals: waivers.map((waiver) => ({ appealedAt: waiver.recordedAt })),
+        now,
+      });
+      return {
+        status: 'ok',
+        totals: {
+          applicableSessions: metrics.applicableCount,
+          triggeredSessions: metrics.triggeredCount,
+          remindedSessions: metrics.remindedSessionCount,
+          appealEligible: metrics.appealEligibleCount,
+          appeals: metrics.appealCount,
+        },
+        triggerRate: { rate: metrics.triggerRate, denominator: metrics.applicableCount },
+        complianceRate: { rate: metrics.complianceRate, denominator: metrics.remindedSessionCount },
+        appealRate: { rate: metrics.appealRate, denominator: metrics.appealEligibleCount },
+        falseBlocks: metrics.falsePositiveCount,
+        missedBlocks: metrics.missedCount,
+      };
+    } catch (error: unknown) {
+      return { status: 'unavailable', unavailableReason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private static versionsFor(connection: SqliteConnection, lineageId: string): readonly RulePolicyVersionView[] {
+    const rows: unknown = connection.getDb().prepare(`
+      SELECT artifact_id, validation_status, content_json, created_at FROM pi_artifacts
+      WHERE json_extract(content_json, '$.ruleLineageId') = ?
+      ORDER BY json_extract(content_json, '$.meta.versionSequence') ASC, created_at ASC
+    `).all(lineageId);
+    if (!Array.isArray(rows)) return [];
+    const { active } = loadActivePolicies(connection);
+    const approvedRows: unknown = connection.getDb().prepare(`
+      SELECT DISTINCT artifact_id FROM activation_decisions WHERE decision = 'promote_live' AND principal_kind = 'configured_owner'
+    `).all();
+    const approved = new Set(Array.isArray(approvedRows) ? approvedRows.filter(isRecord).map((row) => String(row.artifact_id)) : []);
+    return rows.filter(isRecord).map((row) => {
+      let versionSequence: number | null;
+      try {
+        const content: unknown = JSON.parse(String(row.content_json));
+        const sequence = isRecord(content) && isRecord(content.meta) ? content.meta.versionSequence : null;
+        versionSequence = typeof sequence === 'number' && Number.isSafeInteger(sequence) ? sequence : null;
+      } catch { versionSequence = null; }
+      const artifactId = String(row.artifact_id);
+      const activation = active.find((policy) => policy.artifactId === artifactId);
+      return {
+        artifactId,
+        versionSequence,
+        validationStatus: String(row.validation_status),
+        createdAt: String(row.created_at),
+        ownerApproved: approved.has(artifactId),
+        activeMode: activation?.mode ?? null,
+        activationId: activation?.activationId ?? null,
+      };
+    });
+  }
+
+  private static decisionView(row: Record<string, unknown>, labels: readonly { label: string; note: string | null; createdAt: string }[]): RulePolicyDecisionView {
+    return {
+      decisionId: String(row.decision_id), ruleId: String(row.rule_id), ruleLineageId: String(row.rule_lineage_id),
+      artifactId: String(row.artifact_id), mode: String(row.mode), hostKind: String(row.host_kind),
+      projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
+      toolCallId: String(row.tool_call_id), decidedAt: String(row.decided_at), conclusion: String(row.conclusion),
+      exprResult: String(row.expr_result), labels,
+    };
+  }
+
+  getOverview(): RulePolicyOverview {
+    const unavailable: RulePolicyOverview['unavailable'][number][] = [];
+    const strictness = this.strictness();
+    if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
+      unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
+      return { generatedAt: new Date().toISOString(), strictness, lineages: [], challengers: [], recentJudgments: [], sessions: [], unavailable };
+    }
+    const connection = this.connection(true);
+    try {
+      const { active, faults } = loadActivePolicies(connection);
+      for (const fault of faults) unavailable.push({ area: 'policies', reason: fault.reason, nextAction: fault.nextAction });
+      const lineages = active.filter((policy) => policy.mode === 'live').map((policy) => ({
+        ruleLineageId: policy.ruleLineageId,
+        ruleId: policy.ruleId,
+        activationId: policy.activationId,
+        artifactId: policy.artifactId,
+        mode: policy.mode,
+        enforcement: policy.enforcement,
+        metrics: RulePolicyConsoleModel.metricsFor(connection, policy.ruleLineageId, policy.ruleId),
+        versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId),
+      }));
+      const decisionRows: unknown = connection.getDb().prepare(`
+        SELECT * FROM policy_decisions ORDER BY decided_at DESC LIMIT 30
+      `).all();
+      const labelRows: unknown = connection.getDb().prepare(`
+        SELECT target_id, label, note, created_at FROM policy_labels WHERE target_kind='decision'
+      `).all();
+      const labelsByDecision = new Map<string, { label: string; note: string | null; createdAt: string }[]>();
+      if (Array.isArray(labelRows)) for (const row of labelRows.filter(isRecord)) {
+        const list = labelsByDecision.get(String(row.target_id)) ?? [];
+        list.push({ label: String(row.label), note: typeof row.note === 'string' ? row.note : null, createdAt: String(row.created_at) });
+        labelsByDecision.set(String(row.target_id), list);
+      }
+      const recentJudgments = Array.isArray(decisionRows)
+        ? decisionRows.filter(isRecord).map((row) => RulePolicyConsoleModel.decisionView(row, labelsByDecision.get(String(row.decision_id)) ?? []))
+        : [];
+      const sessionRows: unknown = connection.getDb().prepare(`
+        SELECT host_kind, project_workspace_path, host_session_id,
+          COUNT(*) AS decision_count,
+          SUM(CASE WHEN conclusion='block' THEN 1 ELSE 0 END) AS blocked_count,
+          MAX(decided_at) AS last_at
+        FROM policy_decisions GROUP BY host_kind, project_workspace_path, host_session_id
+        ORDER BY last_at DESC LIMIT 10
+      `).all();
+      const declarationStore = new SqliteModeDeclarationStore(connection);
+      const sessions = Array.isArray(sessionRows) ? sessionRows.filter(isRecord).map((row) => {
+        let declarations: Record<string, unknown>[] = [];
+        try {
+          const records = declarationStore.listForSession(String(row.host_kind), String(row.project_workspace_path), String(row.host_session_id));
+          declarations = records.map((record) => ({
+            recordKind: record.recordKind,
+            revision: record.revision,
+            recordedAt: record.recordedAt,
+            content: record.recordKind === 'declaration' ? record.declaration : record.waiver,
+          }));
+        } catch (error: unknown) {
+          unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
+        }
+        return {
+          hostKind: String(row.host_kind), projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
+          lastAt: String(row.last_at), decisionCount: typeof row.decision_count === 'number' ? row.decision_count : 0,
+          blockedCount: typeof row.blocked_count === 'number' ? row.blocked_count : 0,
+          declarations,
+        };
+      }) : [];
+      let challengers: readonly unknown[] = [];
+      try { challengers = readPolicyChallengerStatuses(this.workspaceDir); }
+      catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
+      return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, unavailable };
+    } finally { connection.close(); }
+  }
+
+  labelDecision(input: { decisionId: string; label: string; note?: string }): MutationResult {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    if (!['correct_block', 'false_positive'].includes(input.label)) return fail(400, 'label_invalid', 'A decision judgment can be labeled correct_block or false_positive.');
+    const connection = this.connection(false);
+    try {
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const decision = ledger.getDecision(input.decisionId);
+      if (decision === null) return fail(404, 'decision_not_found', 'Label a decision still present in the 7-day decision ledger.');
+      const now = new Date();
+      const spec = buildPolicyLabelCase({ label: input.label, facts: decision.facts, target: { kind: 'decision', decisionId: decision.decisionId } });
+      if (spec === null) return fail(400, 'label_case_invalid', 'The decision facts cannot form a permanent label case.');
+      const written = connection.getDb().transaction(() => {
+        const label = ledger.addLabel({
+          ruleLineageId: decision.ruleLineageId, targetKind: 'decision', targetId: decision.decisionId,
+          label: input.label as 'correct_block' | 'false_positive', ...(input.note === undefined ? {} : { note: input.note }),
+          actorKind: 'owner', ownerId: actor.principal.kind === 'configured_owner' ? actor.principal.ownerId : '',
+        }, now);
+        const labelCase = ledger.addLabelCase({ ruleLineageId: decision.ruleLineageId, labelId: label.labelId, facts: spec.facts, expect: spec.expect, description: spec.description }, now);
+        return { label, labelCase };
+      }).immediate();
+      return { ok: true, labelId: written.label.labelId, caseId: written.labelCase.caseId, expect: written.labelCase.expect };
+    } catch (error: unknown) { return fail(500, 'label_write_failed', error instanceof Error ? error.message : String(error)); }
+    finally { connection.close(); }
+  }
+
+  labelMissed(input: { sessionId: string; toolCallId: number; artifactId: string; note?: string }): MutationResult {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const connection = this.connection(false);
+    try {
+      const artifactRow: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
+      if (!isRecord(artifactRow) || typeof artifactRow.content_json !== 'string') return fail(404, 'artifact_not_found', 'Choose a rule artifact present in this workspace.');
+      const content: unknown = JSON.parse(artifactRow.content_json);
+      const meta = isRecord(content) && isRecord(content.meta) ? content.meta : null;
+      const ruleLineageId = meta !== null && typeof meta.ruleLineageId === 'string' ? meta.ruleLineageId : null;
+      if (!isRecord(content) || ruleLineageId === null) return fail(400, 'artifact_lineage_missing', 'Only generated RulePolicyV2 artifacts can own session labels.');
+      const policyValidated = validateRulePolicyV2(content.rulePolicy);
+      if (!policyValidated.ok) return fail(400, 'policy_artifact_invalid', 'Inspect the artifact rulePolicy before labeling misses.');
+      const semantics = resolveWorkspaceHostToolSemantics(this.workspaceDir);
+      if (!semantics.ok) return fail(409, 'tool_semantics_unavailable', semantics.reason);
+      const rows = readPolicyReplayTrajectoryRows(this.workspaceDir, {});
+      const target = rows.rows.find((row) => row.id === input.toolCallId && row.sessionId === input.sessionId);
+      if (target === undefined) return fail(404, 'tool_call_not_found', 'Pass the trajectory row id of a call inside the session being labeled.');
+      const reconstructed = reconstructPolicySourceCaseFromRows({
+        rows: rows.rows, toolCallId: input.toolCallId, policy: policyValidated.policy,
+        options: { toolSemantics: semantics.registry, neededFactIds: referencedFactIds(policyValidated.policy) },
+      });
+      if (reconstructed === null) return fail(400, 'tool_call_reconstruction_failed', 'The selected call cannot be reconstructed as policy facts.');
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const now = new Date();
+      const spec = buildPolicyLabelCase({ label: 'missed', facts: reconstructed.facts, target: { kind: 'session', sessionId: input.sessionId, toolCallId: input.toolCallId } });
+      if (spec === null) return fail(400, 'label_case_invalid', 'The reconstructed call cannot form a permanent label case.');
+      const written = connection.getDb().transaction(() => {
+        const label = ledger.addLabel({
+          ruleLineageId, targetKind: 'session', targetId: input.sessionId,
+          label: 'missed', ...(input.note === undefined ? {} : { note: input.note }), actorKind: 'owner', ownerId: actor.principal.kind === 'configured_owner' ? actor.principal.ownerId : '',
+        }, now);
+        const labelCase = ledger.addLabelCase({ ruleLineageId, labelId: label.labelId, facts: spec.facts, expect: spec.expect, description: spec.description }, now);
+        return { label, labelCase };
+      }).immediate();
+      return { ok: true, labelId: written.label.labelId, caseId: written.labelCase.caseId, expect: written.labelCase.expect };
+    } catch (error: unknown) { return fail(500, 'missed_label_write_failed', error instanceof Error ? error.message : String(error)); }
+    finally { connection.close(); }
+  }
+
+  private async promotionService(input: { evaluator: 'challenger' | 'rollback'; action: 'promote' | 'rollback'; activationId: string; reasonCode: string; actor: OwnerPromotionActor }): Promise<{ service: RuleCodeOwnerDecisionService; close: () => Promise<void> }> {
+    const { evaluator, action, activationId, reasonCode, actor } = input;
+    let manager: RuntimeStateManager | null = null;
+    const flags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
+    const service = new RuleCodeOwnerDecisionService({
+      ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
+      safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
+      evaluateReadiness: async (request) => evaluator === 'challenger'
+        ? evaluatePolicyChallengerPromotionReadiness({ workspaceDir: this.workspaceDir, ownerIdentity: actor }, request)
+        : evaluatePolicyRollbackPromotionReadiness({ workspaceDir: this.workspaceDir, ownerIdentity: actor }, request),
+      commitPromotion: async (commit) => {
+        manager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: this.workspaceDir, readonly: false });
+        await manager.initialize();
+        const activeManager = manager;
+        return authorizeGovernanceAction(
+          path.join(this.workspaceDir, '.pd'),
+          { action, activationId, actor: 'owner', reasonCode, outcome: 'authorized' },
+          () => new SqliteActivationSafetyStore(activeManager.connection).commitPromotion(commit),
+        );
+      },
+      newDecisionId: () => `decision-${randomUUID()}`,
+      now: () => new Date().toISOString(),
+    });
+    return { service, close: async () => { if (manager !== null) await manager.close(); } };
+  }
+
+  async approveChallenger(input: { activationId: string; note: string; enforcement: unknown; reasonCode?: string }): Promise<MutationResult> {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const enforcement = validEnforcement(input.enforcement);
+    if (!enforcement.ok) return fail(400, 'enforcement_invalid', 'Choose start, escalation and waiver quota explicitly.');
+    try {
+      const status = readPolicyChallengerStatuses(this.workspaceDir).find((item) => item.activationId === input.activationId);
+      if (status === undefined) return fail(404, 'challenger_not_active', 'Only an active challenger trial can be approved.');
+      const reasonCode = input.reasonCode ?? 'challenger_trial_completed';
+      const { service, close } = await this.promotionService({ evaluator: 'challenger', action: 'promote', activationId: input.activationId, reasonCode, actor });
+      try {
+        const result: OwnerPromotionResult = await service.promote({
+          activationId: input.activationId,
+          expectedArtifactId: status.artifactId,
+          expectedArtifactDigest: status.artifactDigest,
+          expectedControlVersion: status.controlVersion,
+          idempotencyKey: `console-rule-challenger-approve:${input.activationId}`,
+          reasonCode,
+          note: input.note,
+          enforcement: enforcement.enforcement,
+          confirmed: true,
+          dryRun: false,
+        }, actor);
+        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+
+      } finally { await close(); }
+    } catch (error: unknown) { return fail(500, 'challenger_approve_failed', error instanceof Error ? error.message : String(error)); }
+  }
+
+  async rejectChallenger(input: { activationId: string; reason: string; reasonCode?: string }): Promise<MutationResult> {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const connection = this.connection(false);
+    try {
+      const status = readPolicyChallengerStatuses(this.workspaceDir).find((item) => item.activationId === input.activationId);
+      if (status === undefined) return fail(404, 'challenger_not_active', 'Only an active challenger trial can be rejected.');
+      const decision: ActivationDecisionRecord = {
+        decisionId: `decision-${randomUUID()}`,
+        subject: { kind: 'activation', activationId: input.activationId, artifactId: status.artifactId, artifactDigest: status.artifactDigest },
+        decision: 'reject_after_shadow', principal: actor.principal, authentication: actor.authentication,
+        reasonCode: input.reasonCode ?? 'owner_rejected_challenger', note: input.reason, evidenceSnapshotId: null, decidedAt: new Date().toISOString(),
+      };
+      const committed = await authorizeGovernanceAction(
+        path.join(this.workspaceDir, '.pd'),
+        { action: 'reject', activationId: input.activationId, actor: 'owner', reasonCode: decision.reasonCode, outcome: 'authorized' },
+        () => new SqliteActivationSafetyStore(connection).rejectPolicyChallenger(decision, `console-rule-challenger-reject:${input.activationId}`),
+      );
+      return { ok: true, decisionId: committed.decisionId, deactivatedAt: committed.deactivatedAt };
+    } catch (error: unknown) { return fail(500, 'challenger_reject_failed', error instanceof Error ? error.message : String(error)); }
+    finally { connection.close(); }
+  }
+
+  async rollback(input: { targetArtifactId: string; currentArtifactId: string; note: string; enforcement: unknown; reasonCode?: string }): Promise<MutationResult> {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const enforcement = validEnforcement(input.enforcement);
+    if (!enforcement.ok) return fail(400, 'enforcement_invalid', 'Choose enforcement explicitly; rollback never silently reuses old values.');
+    const readConnection = this.connection(true);
+    try {
+      const artifact = await new SqlitePIArtifactStore(readConnection).getArtifactById(input.targetArtifactId);
+      if (artifact === null) return fail(404, 'rollback_target_invalid', 'Choose a retained, valid rule artifact.');
+      const parsed: unknown = JSON.parse(artifact.contentJson);
+      const validated = validateRulePolicyArtifactContent(parsed);
+      if (!validated.ok) return fail(400, 'rollback_target_invalid', 'The target artifact does not contain a valid RulePolicy artifact.');
+      const { active } = loadActivePolicies(readConnection);
+      const current = active.find((policy) => policy.mode === 'live' && policy.artifactId === input.currentArtifactId && policy.ruleLineageId === validated.content.ruleLineageId);
+      if (current === undefined) return fail(409, 'current_live_mismatch', 'Refresh the version chain and choose the current live artifact.');
+      const idempotencyKey = `console-rule-rollback:${input.targetArtifactId}:${input.currentArtifactId}`;
+      const identity = policyRollbackActivationIdentity(validated.content.ruleId, input.targetArtifactId, idempotencyKey);
+      const reasonCode = input.reasonCode ?? 'owner_rollback_to_approved_version';
+      const { service, close } = await this.promotionService({ evaluator: 'rollback', action: 'rollback', activationId: identity.activationId, reasonCode, actor });
+      try {
+        const result = await service.promote({
+          activationId: identity.activationId,
+          expectedArtifactId: input.targetArtifactId,
+          expectedArtifactDigest: computeArtifactDigest(artifact),
+          expectedControlVersion: 1,
+          idempotencyKey,
+          reasonCode,
+          note: input.note,
+          enforcement: enforcement.enforcement,
+          rollbackActivation: { currentActivationId: current.activationId, currentArtifactId: input.currentArtifactId, targetRef: identity.targetRef } satisfies PromotionRollbackActivationBinding,
+          confirmed: true,
+          dryRun: false,
+        }, actor);
+        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+
+      } finally { await close(); }
+    } catch (error: unknown) { return fail(500, 'rollback_failed', error instanceof Error ? error.message : String(error)); }
+    finally { readConnection.close(); }
+  }
+
+  updateStrictness(value: unknown): MutationResult {
+    const auth = this.requireOwner(); if (auth !== null) return auth;
+    if (value !== 'loose' && value !== 'medium' && value !== 'strict') return fail(400, 'strictness_invalid', 'Choose loose, medium or strict.');
+    const configPath = path.join(this.workspaceDir, '.pd', 'config.yaml');
+    try {
+      let raw: Record<string, unknown> = {};
+      if (fs.existsSync(configPath)) {
+        const parsed: unknown = yaml.load(fs.readFileSync(configPath, 'utf8'));
+        if (!isRecord(parsed)) return fail(409, 'config_malformed', 'Fix .pd/config.yaml manually before changing strictness.');
+        raw = { ...parsed };
+      }
+      const workspace = isRecord(raw.workspace) ? { ...raw.workspace } : {};
+      workspace.strictness = value;
+      raw.workspace = workspace;
+      const validation = validatePdConfig(raw);
+      if (!validation.ok) return fail(400, 'validation_error', validation.errors.map((error) => error.reason).join('; '));
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      const tmpPath = `${configPath}.tmp`;
+      fs.writeFileSync(tmpPath, yaml.dump(raw, { lineWidth: 120, noRefs: true, sortKeys: false }), 'utf8');
+      fs.renameSync(tmpPath, configPath);
+      const confirmed = this.strictness();
+      if (confirmed.value !== value) return fail(500, 'confirm_read_failed', 'Inspect .pd/config.yaml; the strictness write could not be confirmed.');
+      return { ok: true, strictness: confirmed };
+    } catch (error: unknown) { return fail(500, 'strictness_write_failed', error instanceof Error ? error.message : String(error)); }
+  }
+}

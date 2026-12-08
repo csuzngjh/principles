@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RulePolicyGovernancePanel } from '../../src/ui/pages/activation/RulePolicyGovernancePanel.js';
+import { fetchRulePolicyOverview, mutateRulePolicy } from '../../src/ui/api.js';
+
+vi.mock('../../src/ui/api.js', () => ({
+  fetchRulePolicyOverview: vi.fn(),
+  mutateRulePolicy: vi.fn(async () => ({ success: true, data: { ok: true } })),
+}));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+const enforcement = { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 };
+function overview(patch: Record<string, unknown> = {}) {
+  return {
+    strictness: { value: 'medium', triggerBudget: 0.25, configured: true, status: 'ok' },
+    lineages: [], challengers: [], recentJudgments: [], sessions: [], unavailable: [], ...patch,
+  };
+}
+function renderPanel() {
+  return render(React.createElement(MemoryRouter, null, React.createElement(RulePolicyGovernancePanel)));
+}
+
+afterEach(() => cleanup());
+
+beforeEach(() => {
+  vi.mocked(fetchRulePolicyOverview).mockReset();
+  vi.mocked(mutateRulePolicy).mockClear();
+  vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview() });
+});
+
+describe('RulePolicyGovernancePanel', () => {
+  it('renders strictness and honest empty states instead of zero-like evidence', async () => {
+    renderPanel();
+    expect(await screen.findByTestId('rule-policy-panel')).toBeTruthy();
+    expect(screen.getByTestId('strictness-medium')).toBeTruthy();
+    expect(screen.getByText('pages.rulePolicy.noLiveRules')).toBeTruthy();
+    expect(screen.getByText('pages.rulePolicy.noJudgments')).toBeTruthy();
+    expect(screen.getByText('pages.rulePolicy.noSessions')).toBeTruthy();
+  });
+
+  it('shows challenger as not live and uses the authoritative comparison fields', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [{
+      activationId: 'chal-1', artifactId: 'art-c', ruleLineageId: 'lineage-1', activatedAt: '2026-01-01T00:00:00Z', enforcement,
+      trial: { complete: false, applicableJudgments: 7, remainingJudgments: 43, remainingMs: 1000 },
+      comparison: { pairedDecisions: 5, unchanged: 4, changed: 1, moreBlocks: 1, fewerBlocks: 0, liveDecisions: 5, challengerDecisions: 5 },
+    }] }) });
+    renderPanel();
+    expect((await screen.findByTestId('challenger-chal-1')).textContent).toContain('pages.rulePolicy.notLiveYet');
+    expect(screen.getByTestId('challenger-chal-1').textContent).toContain('pages.rulePolicy.comparisonAgree');
+  });
+
+  it('requires the Owner to choose the artifact before labeling a missed block', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      lineages: [
+        { ruleLineageId: 'lin-1', ruleId: 'rule-a', artifactId: 'art-a', enforcement, metrics: { status: 'ok' }, versions: [] },
+        { ruleLineageId: 'lin-2', ruleId: 'rule-b', artifactId: 'art-b', enforcement, metrics: { status: 'ok' }, versions: [] },
+      ],
+      sessions: [{ hostKind: 'codex', hostSessionId: 'sess-1', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0, declarations: [] }],
+    }) });
+    renderPanel();
+    const session = await screen.findByTestId('session-sess-1');
+    const button = Array.from(session.querySelectorAll('button')).find((item) => item.textContent === 'pages.rulePolicy.missedBlock');
+    expect(button).toBeTruthy();
+    expect(button?.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(session.querySelector('input')!, { target: { value: '42' } });
+    fireEvent.change(screen.getByTestId('missed-rule-sess-1'), { target: { value: 'art-b' } });
+    fireEvent.click(button!);
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith('/labels/missed', expect.objectContaining({ artifactId: 'art-b', toolCallId: 42, sessionId: 'sess-1' })));
+  });
+
+  it('disables strictness writes when config state is unavailable', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ strictness: { value: 'medium', triggerBudget: 0.25, configured: false, status: 'unavailable', unavailableReason: 'bad config' } }) });
+    renderPanel();
+    expect((await screen.findByTestId('strictness-medium')).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText('pages.rulePolicy.strictnessUnavailable')).toBeTruthy();
+  });
+});

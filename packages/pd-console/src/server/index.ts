@@ -34,6 +34,7 @@ import { handlePrinciplesRoute, handleCorePrinciplesRoute, disposePrinciplesMode
 import { handleLifecycleRoute, disposeLifecycleModels } from './routes/lifecycle.js';
 import { handleExaminerRoute } from './routes/examiner.js';
 import { handleActivationsRoute, disposeActivationsModels } from './routes/activations.js';
+import { handleRulePolicyRoute } from './routes/rule-policy.js';
 import { handleReceiptsRoute, disposeReceiptsModels } from './routes/receipts.js';
 import { handleApprovalsGroupedRoute, disposeApprovalsGroupedModels } from './routes/approvals-grouped.js';
 import { handleGovernanceRoute, handleGovernanceExperienceRoute, resolveOwnerConfigSnapshot, disposeGovernanceModels } from './routes/governance.js';
@@ -648,6 +649,17 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/examiner' || routePath.startsWith('/api/examiner/')) {
         const subPath = routePath.slice('/api/examiner'.length);
         asyncHandler(() => handleExaminerRoute(req, res, services.workspaceDir, subPath))(req, res);
+        return;
+      }
+
+      // RulePolicy activation/session governance (read-only overview plus Owner-gated writes)
+      if (routePath === '/api/rule-policy' || routePath.startsWith('/api/rule-policy/')) {
+        const subPath = routePath.slice('/api/rule-policy'.length);
+        const identity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
+        const ownerActor = identity.ownerId && identity.credentialId
+          ? { principal: { kind: 'configured_owner' as const, ownerId: identity.ownerId }, authentication: { method: 'local_owner_session' as const, credentialId: identity.credentialId } }
+          : null;
+        asyncHandler(() => handleRulePolicyRoute(req, res, { workspaceDir: services.workspaceDir, subPath, ownerActor }))(req, res);
         return;
       }
 
