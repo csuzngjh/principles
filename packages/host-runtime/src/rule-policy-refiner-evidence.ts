@@ -1,0 +1,152 @@
+/** Host evidence adapter for the RulePolicy refiner (Requirement 17). Read-only; all state is re-read per round. */
+import {
+  SqliteConnection,
+  type PolicyRefinerInputEvidence,
+  type PolicyRefinerInputProvider,
+} from '@principles/core/runtime';
+import {
+  SqliteDecisionLedgerStore,
+  computePolicyMetrics,
+  type PolicyMetrics,
+} from '@principles/core/runtime/internalization/rule-policy-modes';
+import {
+  validateRulePolicyArtifactContent,
+  renderRulePolicyCard,
+  type RulePolicyArtifactContent,
+  type RulePolicyV2,
+} from '@principles/core/runtime/internalization/rule-policy-gate';
+import { loadActivePolicies } from './rule-policy-active.js';
+import { readPolicyReplaySessionTimelines } from './rule-policy-replay-evidence.js';
+import { loadPdConfigForPlugin } from './pd-config.js';
+import { readRecentPolicyAppeals } from './rule-policy-appeals.js';
+
+function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
+function nonEmptyString(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
+
+interface ArtifactSnapshot {
+  readonly content: RulePolicyArtifactContent;
+  readonly sourceScribeArtifactId: string | null;
+}
+
+function readArtifact(connection: SqliteConnection, artifactId: string): ArtifactSnapshot {
+  const row: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
+  if (!isRecord(row) || typeof row.content_json !== 'string') throw new Error(`policy_refiner_artifact_missing:${artifactId}`);
+  let parsed: unknown;
+  try { parsed = JSON.parse(row.content_json); } catch { throw new Error(`policy_refiner_artifact_content_invalid:${artifactId}`); }
+  const validated = validateRulePolicyArtifactContent(parsed);
+  if (!validated.ok) throw new Error(`policy_refiner_artifact_invalid:${validated.errors.join(';')}`);
+  const contract = isRecord(validated.content.inputContract) ? validated.content.inputContract : {};
+  const source = nonEmptyString(contract.sourceScribeArtifactId);
+  return { content: validated.content, sourceScribeArtifactId: source };
+}
+
+function readJsonArtifact(connection: SqliteConnection, artifactId: string | null): unknown {
+  if (artifactId === null) return null;
+  const row: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
+  if (!isRecord(row) || typeof row.content_json !== 'string') return null;
+  try { return JSON.parse(row.content_json); } catch { return null; }
+}
+
+function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean } {
+  if (!isRecord(contract) || !isRecord(contract.hostCapabilities)) {
+    throw new Error('policy_refiner_host_capabilities_missing');
+  }
+  const caps = contract.hostCapabilities;
+  const exempt = Array.isArray(caps.exemptPrefixes) ? caps.exemptPrefixes.filter((item): item is string => typeof item === 'string') : null;
+  if (exempt === null || typeof caps.hasDesignGate !== 'boolean' || typeof caps.hasAdvisoryChannel !== 'boolean') {
+    throw new Error('policy_refiner_host_capabilities_invalid');
+  }
+  return { exemptPrefixes: exempt, hasDesignGate: caps.hasDesignGate, hasAdvisoryChannel: caps.hasAdvisoryChannel };
+}
+
+function buildRefinerSamples(input: {
+  readonly decisions: readonly { readonly decisionId: string; readonly hostSessionId: string; readonly decidedAt: string; readonly conclusion: string; readonly facts: Readonly<Record<string, unknown>> }[];
+  readonly appeals: readonly { readonly appealedAt: string; readonly hostSessionId: string; readonly reason: string }[];
+  readonly labels: readonly { readonly labelId: string; readonly targetId: string; readonly label: string; readonly note: string | null }[];
+  readonly labelCases: readonly { readonly labelId: string; readonly facts: Readonly<Record<string, unknown>>; readonly description: string }[];
+}): readonly unknown[] {
+  const samples: unknown[] = [];
+  const decisionsById = new Map(input.decisions.map((decision) => [decision.decisionId, decision]));
+  const latestBySession = new Map<string, (typeof input.decisions)[number]>();
+  for (const decision of input.decisions) {
+    const current = latestBySession.get(decision.hostSessionId);
+    if (current === undefined || decision.decidedAt > current.decidedAt) latestBySession.set(decision.hostSessionId, decision);
+  }
+  for (const appeal of input.appeals) {
+    const decision = latestBySession.get(appeal.hostSessionId);
+    samples.push({ kind: 'waiver', appealedAt: appeal.appealedAt, hostSessionId: appeal.hostSessionId, reason: appeal.reason, decisionId: decision?.decisionId ?? null, facts: decision?.facts ?? null, conclusion: decision?.conclusion ?? null });
+  }
+  for (const label of input.labels.filter((item) => item.label === 'false_positive')) {
+    const decision = decisionsById.get(label.targetId);
+    samples.push({ kind: 'false_positive', labelId: label.labelId, note: label.note, decisionId: label.targetId, facts: decision?.facts ?? null, conclusion: decision?.conclusion ?? null, decidedAt: decision?.decidedAt ?? null });
+  }
+  for (const label of input.labels.filter((item) => item.label === 'missed')) {
+    const testCase = input.labelCases.find((item) => item.labelId === label.labelId);
+    samples.push({ kind: 'missed', labelId: label.labelId, note: label.note, targetId: label.targetId, facts: testCase?.facts ?? null, description: testCase?.description ?? null });
+  }
+  return samples.slice(0, 20);
+}
+
+/** Production provider. It never writes; refinement tasks read the live artifact and ledger fresh. */
+export function createPolicyRefinerEvidenceProvider(workspaceDir: string): PolicyRefinerInputProvider {
+  return {
+    async prepareInput({ artifactId }): Promise<PolicyRefinerInputEvidence> {
+      const connection = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+      try {
+        const active = loadActivePolicies(connection).active.find((policy) => policy.artifactId === artifactId && policy.mode === 'live');
+        if (active === undefined) throw new Error(`policy_not_current_live:${artifactId}`);
+        const artifact = readArtifact(connection, artifactId);
+        const ledger = new SqliteDecisionLedgerStore(connection);
+        const now = new Date();
+        const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+        const decisions = ledger.listDecisionsForRule(active.ruleLineageId, since, 1000).filter((decision) => decision.mode === 'live');
+        const labels = ledger.listLabels(active.ruleLineageId, 1000);
+        const cases = ledger.listLabelCases(active.ruleLineageId);
+        const appeals = readRecentPolicyAppeals(connection, active.ruleId);
+        const metrics: PolicyMetrics = computePolicyMetrics({
+          decisions,
+          applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),
+          labels,
+          appeals,
+          now,
+        });
+        const inputContract = isRecord(artifact.content.inputContract) ? artifact.content.inputContract : {};
+        const strictness = loadPdConfigForPlugin(workspaceDir).effective.config.workspace?.strictness ?? 'medium';
+        return {
+          currentArtifactId: artifactId,
+          ruleLineageId: active.ruleLineageId,
+          versionSequence: artifact.content.meta.versionSequence,
+          currentPolicy: active.policy,
+          enforcement: active.enforcement,
+          strictness,
+          principle: readJsonArtifact(connection, artifact.sourceScribeArtifactId),
+          intentContract: inputContract.intentContract ?? null,
+          ruleCard: renderRulePolicyCard(active.policy, active.enforcement, readHostCapabilities(artifact.content.inputContract), 'en'),
+          currentInputContract: artifact.content.inputContract,
+          host: readHostCapabilities(artifact.content.inputContract),
+          metrics,
+          samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases }),
+          rejectionReasons: [],
+          labelCases: cases.map((testCase) => ({
+            caseId: testCase.caseId,
+            labelId: testCase.labelId,
+            facts: testCase.facts,
+            expect: testCase.expect,
+            description: testCase.description,
+          })),
+        };
+      } finally { connection.close(); }
+    },
+    async prepare({ policy, host }: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean } }) {
+      // The matrix must run in the same host-capability context as the artifact being refined.
+      // The runner passes the artifact-carried capabilities; guessing a host here would make a
+      // multi-host matrix silently wrong, so a missing context is a programming error.
+      if (host === undefined) throw new Error('policy_refiner_host_capabilities_required');
+      const effectiveHost = host;
+      return {
+        sessions: readPolicyReplaySessionTimelines(workspaceDir, policy, {}).timelines,
+        host: effectiveHost,
+      };
+    },
+  };
+}

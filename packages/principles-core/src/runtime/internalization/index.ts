@@ -130,6 +130,7 @@ export type {
   InternalizationChannel,
   PeerRunnerKind,
   DiagnosticianStageKind,
+  CalibrationRunnerKind,
   RunnerKind,
   PIArtifactKind,
   PIArtifactValidationStatus,
@@ -142,10 +143,12 @@ export type {
 export {
   PEER_RUNNER_KINDS,
   DIAGNOSTICIAN_STAGE_KINDS,
+  CALIBRATION_RUNNER_KINDS,
   INTERNALIZATION_CHANNELS,
   PI_ARTIFACT_KINDS,
   isPeerRunnerKind,
   isDiagnosticianStageKind,
+  isCalibrationRunnerKind,
   isRunnerKind,
   isInternalizationChannel,
   isPIArtifactKind,
@@ -298,6 +301,17 @@ export {
   resolveArtificerRunnerOptions,
   DEFAULT_ARTIFICER_RUNNER_OPTIONS,
 } from './artificer-runner.js';
+
+export type {
+  PolicyRefinerRunnerDeps,
+  PolicyRefinerRunnerOptions,
+  PolicyRefinerRunnerResult,
+  PolicyRefinerRunnerOutput,
+  PolicyRefinerInputEvidence,
+  PolicyRefinerInputProvider,
+} from './policy-refiner-runner.js';
+
+export { PolicyRefinerRunner } from './policy-refiner-runner.js';
 
 // PRI-741: host semantic projection DTO builder (sanitized for prompt use).
 export { buildArtificerHostSemanticContext } from './artificer-prompt-builder.js';

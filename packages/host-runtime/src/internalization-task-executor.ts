@@ -30,6 +30,7 @@ import {
   ArtificerRunner,
   EvaluatorRunner,
   RolloutReviewerRunner,
+  PolicyRefinerRunner,
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
@@ -58,10 +59,12 @@ import {
   type EvaluatorRunnerResult,
   type EvaluatorRunnerOptions,
   type RolloutReviewerRunnerResult,
+  type PolicyRefinerRunnerResult,
   type SourceMaterialAuthorizationPort,
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
+import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
 
 /**
  * Runner 遥测窄端口 — 与 core `PeerRunnerTelemetryEmitter` 结构等价
@@ -142,7 +145,8 @@ export type ExecuteSelectedInternalizationTaskInput =
   | ({
       readonly taskKind: 'rollout_reviewer';
       readonly governanceDeps: SelectedRolloutGovernanceDeps;
-    } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
+    } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
+  | ({ readonly taskKind: 'policy_refiner' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
 
 export type SelectedInternalizationTaskRunResult =
   | DreamerRunnerResult
@@ -150,7 +154,8 @@ export type SelectedInternalizationTaskRunResult =
   | ScribeRunnerResult
   | ArtificerRunnerResult
   | EvaluatorRunnerResult
-  | RolloutReviewerRunnerResult;
+  | RolloutReviewerRunnerResult
+  | PolicyRefinerRunnerResult;
 
 /**
  * Scribe/Artificer/Evaluator 共用的 ledger 身份装配 — 与两个入口此前内联的
@@ -268,6 +273,11 @@ export async function executeSelectedInternalizationTask(
         },
       ).run(taskId);
     }
+    case 'policy_refiner':
+      return new PolicyRefinerRunner(
+        { stateManager, runtimeAdapter, eventEmitter, artifactStore, refinerEvidence: createPolicyRefinerEvidenceProvider(workspaceDir) },
+        runnerOptions,
+      ).run(taskId);
     case 'rollout_reviewer':
       return new RolloutReviewerRunner(
         {

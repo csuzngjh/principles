@@ -69,6 +69,7 @@ import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGo
 // PRI-1301: 单步 Runner 执行器唯一权威实现 (PRI-1293 Phase 2B 收编本体)
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
 import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
+import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
@@ -471,6 +472,15 @@ async function executeConsumerCycle(
       { stateManager, sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir) },
       { owner, runtimeKind, dryRun: true },
     );
+
+    try {
+      const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
+      if (refinementScan.enqueued.length > 0) {
+        emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
+      }
+    } catch (error) {
+      emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
+    }
 
     const readModel = new InternalizationQueueReadModel(stateManager);
     readModel.setPolicy({

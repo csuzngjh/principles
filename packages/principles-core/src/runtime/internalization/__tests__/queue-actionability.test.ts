@@ -102,4 +102,13 @@ describe('MVP_CORE_TASK_KINDS constant', () => {
   it('includes rollout_reviewer (terminal AI review stage — visible in queue and auto-consumed under full chain)', () => {
     expect(MVP_CORE_TASK_KINDS).toContain('rollout_reviewer');
   });
+
+  it('includes policy_refiner so queued calibration work is actionable in the same snapshot', () => {
+    expect(MVP_CORE_TASK_KINDS).toContain('policy_refiner');
+    const result = classifyTaskActionability(
+      { taskId: 'policy-refiner-test', taskKind: 'policy_refiner', channel: 'code_tool_hook' },
+      { enabledChannels: new Set(['code_tool_hook']), actionableTaskKinds: new Set(MVP_CORE_TASK_KINDS) },
+    );
+    expect(result.actionable).toBe(true);
+  });
 });

@@ -21,6 +21,7 @@ import {
   ArtificerRunner,
   EvaluatorRunner,
   RolloutReviewerRunner,
+  PolicyRefinerRunner,
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
@@ -76,6 +77,7 @@ beforeEach(async () => {
   spyRun(ArtificerRunner, 'artificer');
   spyRun(EvaluatorRunner, 'evaluator');
   spyRun(RolloutReviewerRunner, 'rollout_reviewer');
+  spyRun(PolicyRefinerRunner, 'policy_refiner');
 });
 
 afterEach(async () => {
@@ -155,6 +157,8 @@ function consumerInput(kind: ExecuteSelectedInternalizationTaskInput['taskKind']
       };
     case 'rollout_reviewer':
       return { taskKind: kind, ...common, governanceDeps: rolloutDeps };
+    case 'policy_refiner':
+      return { taskKind: kind, ...common };
   }
 }
 
@@ -180,6 +184,8 @@ function runOnceInput(kind: ExecuteSelectedInternalizationTaskInput['taskKind'],
         runnerOptions: { owner: OWNER_RUN_ONCE, runtimeKind: 'pi-ai', pollIntervalMs: 100, timeoutMs: 300_000, outputLanguage: 'zh-CN' as const },
         governanceDeps: rolloutDeps,
       };
+    case 'policy_refiner':
+      return { taskKind: kind, ...common };
   }
 }
 
@@ -298,6 +304,22 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     // 事件口差异 (§2.5.6): consumer evaluator 用 workspace-scoped emitter。
     expect(consumer.eventEmitter).toBeInstanceOf(WorkspaceTelemetryEmitter);
     expect(runOnce.eventEmitter).toBeInstanceOf(StoreEventEmitter);
+  });
+
+  it('PolicyRefinerRunner: both entries assemble the calibration runner with the production evidence provider and shared options', async () => {
+    await runExecutor(consumerInput('policy_refiner', 'task-pr1'));
+    await runExecutor(runOnceInput('policy_refiner', 'task-pr2'));
+    const consumer = capturedAt('policy_refiner', 0);
+    const runOnce = capturedAt('policy_refiner', 1);
+    for (const runner of [consumer, runOnce]) {
+      expect(runner.stateManager).toBe(stateManager);
+      expect(runner.runtimeAdapter).toBe(adapter);
+      expect(runner.refinerEvidence).toBeDefined();
+      expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepareInput).toBe('function');
+      expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepare).toBe('function');
+    }
+    expect((consumer.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_CONSUMER);
+    expect((runOnce.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_RUN_ONCE);
   });
 
   it('RolloutReviewerRunner: dispatchActivation/reopenRevisionTarget 治理接线必在 — Owner 审批不可绕过', async () => {

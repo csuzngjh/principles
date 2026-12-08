@@ -29,11 +29,12 @@ const RETIRED_VERSIONED_PAIRS: readonly (readonly [string, string])[] = [
 ];
 
 describe('output schema registry version-neutral single contract', () => {
-  it('owns exactly the 14 version-neutral canonical keys', () => {
+  it('owns exactly the 15 version-neutral canonical keys', () => {
     // 11 retired-pair survivors + diagnostician-output + adaptive-selection-output
     // + artificer-policy-output (the free-code artificer-rule-output key is retired
-    // with task 21.2; policy generation is the only artificer contract).
-    expect(OUTPUT_SCHEMA_REGISTRY.size).toBe(RETIRED_VERSIONED_PAIRS.length + 3);
+    // with task 21.2; policy generation is the only artificer contract)
+    // + policy-refiner-output (RulePolicy calibration contract).
+    expect(OUTPUT_SCHEMA_REGISTRY.size).toBe(RETIRED_VERSIONED_PAIRS.length + 4);
     for (const [neutral, versioned] of RETIRED_VERSIONED_PAIRS) {
       expect(OUTPUT_SCHEMA_REGISTRY.has(neutral), neutral).toBe(true);
       expect(OUTPUT_SCHEMA_REGISTRY.has(versioned), versioned).toBe(false);
@@ -42,6 +43,7 @@ describe('output schema registry version-neutral single contract', () => {
     expect(OUTPUT_SCHEMA_REGISTRY.has('artificer-policy-output')).toBe(true);
     expect(OUTPUT_SCHEMA_REGISTRY.has('diagnostician-output')).toBe(true);
     expect(OUTPUT_SCHEMA_REGISTRY.has('adaptive-selection-output')).toBe(true);
+    expect(OUTPUT_SCHEMA_REGISTRY.has('policy-refiner-output')).toBe(true);
   });
 
   for (const [neutral, versioned] of RETIRED_VERSIONED_PAIRS) {
@@ -58,6 +60,11 @@ describe('output schema registry version-neutral single contract', () => {
 
   it('retired v1 classification ref stays unresolvable (fail-loud contract preserved)', () => {
     expect(resolveOutputSchema('signal-classification-output-v1')).toBeUndefined();
+  });
+
+  it('resolves the policy refiner calibration contract', () => {
+    expect(resolveOutputSchema('policy-refiner-output')).toBe(OUTPUT_SCHEMA_REGISTRY.get('policy-refiner-output'));
+    expect(resolveOutputSchema('policy-refiner-output-v1')).toBeUndefined();
   });
 
   it('unknown, absent and empty refs still resolve to undefined', () => {

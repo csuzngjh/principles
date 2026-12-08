@@ -1778,6 +1778,116 @@
       ],
       "whyNotInternal": "The expectation union buildPolicyLabelCase returns and pd rule label emits in its JSON output contract; same admission as the generator (SPEC-PD-RULE-POLICY-001 task 25.1, PRI-1338).",
       "alternativeConsidered": "Structural re-declaration in pd-cli was rejected — it would drift from the generator's own contract."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PolicyRefinerRunner",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/internalization-task-executor.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 task 27: the host-runtime shared internalization executor is the production dispatch point for policy_refiner tasks and must construct the one core runner that owns lease, generation rounds, deterministic no-regression assessment, telemetry, and candidate artifact commit. Reimplementing that lifecycle in host-runtime would create a second runner authority.",
+      "alternativeConsidered": "A host-local runner was rejected because it would duplicate BasePeerRunner fencing and the Property 27 gate; a new narrow subpath was rejected to avoid expanding the public subpath surface for one runner class already exported beside the other internalization runners."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PolicyRefinerRunnerResult",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/internalization-task-executor.ts",
+        "packages/pd-cli/src/commands/runtime-internalization-run-once.ts"
+      ],
+      "whyNotInternal": "The shared executor and the run-once CLI must type their policy_refiner branch against the runner's real result union; structural local copies would drift from the core runner contract.",
+      "alternativeConsidered": "Using a generic PeerRunnerResult or redeclaring the union locally was rejected because both hide the revision/no_change distinction at the production dispatch boundary."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PolicyRefinerInputEvidence",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-refiner-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime implements the production evidence provider consumed by the core refiner; the input evidence shape is the cross-package port and must remain the single core-owned contract.",
+      "alternativeConsidered": "A host-local structural type was rejected because it could silently drift from the runner's required evidence; a new subpath was rejected because this type travels with the already-public runner port."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PolicyRefinerInputProvider",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-refiner-evidence.ts"
+      ],
+      "whyNotInternal": "host-runtime supplies the production implementation of this core port; the runner depends on it to re-read current live policy evidence and replay input at execution time.",
+      "alternativeConsidered": "A host-local interface was rejected because the core runner would then consume a structurally copied contract with no compile-time authority."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "computePolicyMetrics",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/policy-refinement-scan.ts",
+        "packages/host-runtime/src/rule-policy-refiner-evidence.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-001 task 27: scan-time enqueue decisions and runner-time evidence must use the same pure metric computation over the decision ledger; duplicating rate/count semantics in host-runtime would let queueing and refinement evidence drift.",
+      "alternativeConsidered": "Keeping the function core-internal was rejected because host-runtime is the first production cross-package consumer; duplicating it locally was rejected as a second metrics truth."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "shouldRefine",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/policy-refinement-scan.ts"
+      ],
+      "whyNotInternal": "The refinement trigger thresholds are product policy, not host mechanics; the scan must call the one core pure decision function so every entry point applies the same Owner-approved trigger semantics.",
+      "alternativeConsidered": "Inlining thresholds in the scan was rejected because strictness-budget and challenger-suppression semantics would diverge from the property-tested core implementation."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "STRICTNESS_TRIGGER_BUDGETS",
+      "kind": "value",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/policy-refinement-scan.ts"
+      ],
+      "whyNotInternal": "The scan passes the strictness budget into shouldRefine; the budget values are the same generation/refinement product constants and must not be copied into host-runtime.",
+      "alternativeConsidered": "A host-local budget table was rejected because it is exactly a second source of truth for strictness semantics."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "PolicyMetrics",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-refiner-evidence.ts"
+      ],
+      "whyNotInternal": "The evidence provider returns the core runner's metric input shape; this type is required to implement that cross-package port without structural duplication.",
+      "alternativeConsidered": "A host-local structural metric type was rejected because it would drift from computePolicyMetrics and shouldRefine."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "ShouldRefineResult",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/policy-refinement-scan.ts"
+      ],
+      "whyNotInternal": "The scan consumes the structured result of shouldRefine; exporting the result type keeps the trigger decision contract explicit across the package boundary.",
+      "alternativeConsidered": "Inferring the type locally was rejected because the scan is a production cross-package consumer of the core trigger contract."
     }
   ],
   "removals": [

@@ -91,6 +91,20 @@ describe('TelemetryEvent schema — runner event registration', () => {
     expect(result.event?.eventType).toBe('replay_review_source_invalid');
   });
 
+  it('accepts policy_refiner candidate lifecycle events', () => {
+    for (const eventType of ['policy_refiner_task_succeeded', 'policy_refiner_candidate_written', 'policy_refiner_no_change', 'policy_refiner_completed']) {
+      const result = validateTelemetryEvent({
+        eventType,
+        traceId: 'trace-policy-refiner',
+        timestamp: new Date().toISOString(),
+        sessionId: 'session-policy-refiner',
+        payload: {},
+      });
+      expect(result.valid, eventType).toBe(true);
+      expect(result.errors).toEqual([]);
+    }
+  });
+
   it('rejects unknown event type artificer_nonexistent_event', () => {
     const event = {
       eventType: 'artificer_nonexistent_event',

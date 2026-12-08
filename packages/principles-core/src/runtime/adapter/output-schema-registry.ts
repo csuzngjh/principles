@@ -25,6 +25,7 @@ import { DreamerOutputV1Schema } from '../internalization/dreamer-output.js';
 import { PhilosopherOutputV1Schema } from '../internalization/philosopher-output.js';
 import { ScribeOutputV1Schema } from '../internalization/scribe-output.js';
 import { ArtificerPolicyGenerationOutputSchema } from '../internalization/artificer-policy-generation.js';
+import { PolicyRefinerOutputSchema } from '../internalization/rule-policy/policy-refiner.js';
 import { EvaluatorOutputV1Schema } from '../internalization/evaluator-output.js';
 import { RolloutReviewerOutputV1Schema } from '../internalization/rollout-reviewer-output.js';
 import { CorrectionObserverOutputV1Schema } from '../observer/correction-observer.js';
@@ -48,6 +49,7 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   ['philosopher-output', PhilosopherOutputV1Schema],
   ['scribe-output', ScribeOutputV1Schema],
   ['artificer-policy-output', ArtificerPolicyGenerationOutputSchema],
+  ['policy-refiner-output', PolicyRefinerOutputSchema],
   ['evaluator-output', EvaluatorOutputV1Schema],
   ['rollout-reviewer-output', RolloutReviewerOutputV1Schema],
   ['correction-observer-output', CorrectionObserverOutputV1Schema],
