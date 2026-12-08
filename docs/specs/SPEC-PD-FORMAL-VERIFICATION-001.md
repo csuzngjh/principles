@@ -1,81 +1,152 @@
-# SPEC-PD-FORMAL-VERIFICATION-001 — PD Verified Core Formal Verification
+# SPEC-PD-FORMAL-VERIFICATION-001 — PD Core Invariant & Stateful Verification Hardening
 
-Status: DRAFT v0.1 (2026-12-07)
-Depends on: SPEC-PD-RULE-POLICY-001-v0.4, SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001
+- **Status**: DRAFT v0.2 (2026-12-08, revised per EGM review of PR #2994)
+- **Depends on**: [SPEC-PD-RULE-POLICY-001-v0.4](SPEC-PD-RULE-POLICY-001-v0.4.md), [SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001](SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001.md)
+
+---
 
 ## 1. Problem & Motivation
 
-After Clean-Slate Wave 2 and the policy-only convergence (PR #2965 removing the free-code generation path), Principles Disciple's real-time enforcement gate has converged into a compact, pure, side-effect-free evaluation kernel (`rule-policy-paths.ts`, `rule-expression.ts`, `policy-evaluator.ts`), which has remained stable across 50+ PRs since PR #2940.
+After Clean-Slate Wave 2 and PR #2965 (removing the free-code generation path), Principles Disciple's synchronous enforcement gate uses a pure TypeScript evaluation kernel (`rule-policy-paths.ts`, `rule-expression.ts`, `policy-evaluator.ts`) that has remained unchanged since PR #2940. Meanwhile, the asynchronous pain-evidence recovery pipeline (`#2968`, `#2980`, `#2989`) has experienced production state-interleaving defects.
 
-At the same time:
-1. **Random property testing only samples finite points.** `policy-evaluator.property.test.ts` samples 600 generated inputs per run (and previously flaked on `Property 12` when the generator failed to hit `remind`), which cannot prove universal safety properties across all inputs.
-2. **State-machine blind spots escape unit tests.** Production incidents such as 2026-12-07 (PR #2980: contradictory `painIngress` + `sessionIdHint` spinning silently for 50+ worker cycles, and `needs_human_review` / reopen edge cases) stem from multi-step state interleavings rather than single-function logic errors.
-3. **High-velocity AI-assisted iteration needs an unbypassable guardrail.** As PD continues rapid iteration (including the upcoming `pd-console` UI overhaul), a machine-checked mathematical core ensures refactors can never silently weaken safety invariants.
+Three concrete gaps remain in current verification:
 
-## 2. Architectural Principle — Verified Core + Untrusted Shell
+1. **Multi-step state-machine interleavings escape unit tests.** The 2026-12-07 production incident (PR #2980: contradictory `painIngress` + `sessionIdHint` spinning across worker cycles, plus `needs_human_review` / reopen edge cases) stemmed from multi-step async transitions across SQLite CAS operations and filesystem state rather than single-function logic errors. Code inspection also surfaced live concurrency/atomicity defects in `pain-signal-bridge.ts`, `pain-evidence-recovery-runner.ts`, `recovery-sweep.ts`, and `sqlite-family-reopen.ts`.
+2. **Existing property generators under-sample key policy branches.** In `packages/principles-core/src/runtime/internalization/__tests__/policy-evaluator.property.test.ts`, 8 `fc.assert` properties run `NUM_RUNS = 400` and `Property 12` runs `numRuns: 600` (pinned with `seed: 20261207` after generator bias under-sampled `remind`). Meanwhile, `policy-evaluator-generators.ts` hardcodes `platform: 'linux'`, omits `history` rows, and exercises only 5 of 12 `Expr` shapes.
+3. **Runtime-only boundary invariants lack mechanized checks.** Purity (no `Date.now()`, no input mutation), timezone-independent timestamp handling, `win32` path case folding, `PolicyMessageRenderer` failure degradation, and post-`realpath` host filesystem boundaries are enforced by convention rather than dedicated boundary tests and lint rules.
 
-PD does **not** attempt full-repository formal verification. Following the Verified Core + Untrusted Shell pattern (comparable to AWS Cedar), verification is scoped strictly to the minimal safety-critical core and state-machine invariants:
+---
 
-| Layer | Target Modules | Verification Method | Rationale |
+## 2. Goals & Non-Goals
+
+### Goals
+- **Fix live recovery atomicity bugs first** and verify invariants **S1–S4** directly against production TypeScript and real in-memory SQLite using `fast-check` stateful model-based testing (`fc.commands` / `fc.modelRun`).
+- **Harden the policy evaluation kernel** by extending existing in-repo TypeScript reference oracles (`referenceJudge`, `referenceEvaluate`), adding exhaustive decision-matrix tests for the 8-step evaluator and `toRuleHostResult` degradation paths, and enforcing runtime purity/boundary checks (**T1–T8**).
+- **Zero new foreign toolchains or CI overhead**: run all verification inside the existing Node.js / Vitest / ESLint CI pipeline without Lean 4, Lake, binary JSON IPC, or JVM/Apalache gates.
+
+### Non-Goals
+- **No parallel Lean 4 re-implementation or external binary oracle (`pd-policy-oracle`)**: maintaining a hand-written Lean mirror bridged by finite differential sampling re-introduces the exact finite-sampling ceiling it claims to solve while imposing dual-truth maintenance on an evolving `FACT_CATALOG` (`SPEC-PD-RULE-POLICY-001-v0.4` §3.2, §6.4).
+- **No CI-gated Quint / Apalache workflow**: an abstract `.qnt` model without code-level execution drifts from SQLite CAS queries and misses concrete file/DB atomicity bugs. (An optional, non-gating local Quint scratchpad may be used informally for protocol design, but is not a deliverable or CI gate.)
+- **Explicitly Out of Scope**: host adapters (OpenClaw / Codex / WorkBuddy), CLI argument parsing, `pd-console` Web UI, LLM prompts, and bundling owner-admission governance (**S5**, governed separately in `activation-dispatcher.ts`) into the pain-recovery state machine.
+
+---
+
+## 3. Architectural Principle — Native Verified Core + Boundary Hardening
+
+Rather than duplicating logic in an external theorem prover, PD verifies **production TypeScript and SQLite directly** using existing in-repo reference oracles, exhaustive finite-matrix tests, stateful interleaving tests, and static purity guards:
+
+| Layer | Target Modules (Repo-Relative) | Verification Method | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Phase 1: Policy Evaluation Kernel** | `packages/principles-core/src/runtime/internalization/rule-policy/` (`rule-policy-paths.ts`, `rule-expression.ts`, `policy-evaluator.ts`) | **Lean 4 theorem proving + TS differential testing** | Pure functions, zero I/O, zero LLM nondeterminism, directly on the real-time interception hot path, and already stabilized since PR #2940. |
-| **Phase 2: Pipeline State Machine** | `runtime-state-manager.ts`, `pain-signal-bridge.ts`, `pain-evidence-recovery-runner.ts`, `recovery-sweep.ts`, `activation-types.ts` | **Quint / TLA+ model checking** | Multi-stage async lifecycle with CAS leases, recovery reopen, and `needs_human_review`; prone to livelock/deadlock blind spots. |
-| **Explicitly Out of Scope** | Host adapters (OpenClaw / Codex / WorkBuddy), SQLite I/O glue, CLI argument parsing, `pd-console` Web UI, LLM prompts | Existing unit, contract, and integration tests | External host protocols and UI evolve rapidly; formalizing them yields negative ROI. |
+| **Phase 1 (Immediate): Recovery Pipeline & Atomicity** | `packages/principles-core/src/runtime/pain-signal-bridge.ts`<br>`packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts`<br>`packages/principles-core/src/runtime/store/runtime-state-manager.ts`<br>`packages/principles-core/src/runtime/store/lifecycle/recovery-sweep.ts`<br>`packages/principles-core/src/runtime/store/sqlite-family-reopen.ts`<br>`packages/principles-core/src/runtime/store/task-status.ts` | **Bug fixes + `fast-check` stateful testing (`fc.commands` / `fc.modelRun`) over real TS + in-memory SQLite** | Directly targets the active production incident surface and catches real SQLite CAS, lease, and file-atomicity races with zero spec–code drift. |
+| **Phase 2: Policy Evaluation Kernel & Contracts** | `packages/principles-core/src/runtime/internalization/rule-policy/` (`rule-policy-paths.ts`, `rule-expression.ts`, `policy-evaluator.ts`, `rule-policy.ts`, `fact-catalog.ts`) + direct contract imports (`../rule-host-contracts.ts`, `../rule-context-v2.ts`, `../command-class.ts`) | **Extended TS reference oracles (`referenceJudge`, `referenceEvaluate`) + exhaustive decision-matrix tests + AST purity lint + multi-`TZ` / `realpath` boundary tests** | Reuses existing zero-internal-import TS oracles, covers all 12 `Expr` shapes / `win32` / `history`, and checks actual V8/Node runtime semantics. |
+| **Activation Governance (Separate Scope)** | `packages/principles-core/src/runtime/activation/activation-dispatcher.ts`<br>`packages/principles-core/src/runtime/activation/activation-types.ts` | **Dedicated unit & contract tests (S5)** | Kept separate from recovery state-machine testing to avoid state-space coupling; PRI-811 Phase B already removed auto-activation. |
 
-## 3. Phase 1 — Lean 4 Formalization of the Policy Evaluation Kernel
+---
 
-### 3.1 Modeled Surface (3 Pure Modules)
-1. **Path normalization & prefix matching** (`rule-policy-paths.ts`): `toPolicyPathKey`, `isWithinPrefix`, `matchesAnyPrefix`.
-2. **3-valued Kleene expression evaluator** (`rule-expression.ts`): all 12 `Expr` AST constructors, `ExprResult = 'true' | 'false' | 'unknown'`, and `EXPRESSION_LIMITS` (`maxDepth = 12`, `maxNodes = 200`).
-3. **8-step policy decision procedure** (`policy-evaluator.ts`): `evaluatePolicy` producing the 7 `PolicyConclusion` values (`not_triggered | unknown | satisfied | waived | observe | remind | block`) and `toRuleHostResult` mapping.
+## 4. Phase 1 — Recovery Pipeline Stateful Verification & Live Bug Fixes (Immediate)
 
-### 3.2 Mandatory Theorems (`sorry`-Free)
+### 4.1 Pre-Work: Concrete Codebase Defects to Fix Immediately
 
-| ID | Theorem | Formal Invariant | Product / Safety Guarantee |
+Code audit against `main@72fd45afb` identified concrete defects that violate recovery invariants and must be fixed before/alongside stateful testing:
+
+1. **Invalid `diagnosticJson` infinite spin (`pain-signal-bridge.ts:1629–1669`)**: When `validatePersistedIngressFacts` returns `diagnostic_payload_invalid:unparseable`, `executePendingDiagnosisInner` runs `JSON.parse(task.diagnosticJson)` inside the same `try` block *before* `updateTaskIfDiagnosticJsonUnchanged`, and `catch {}` swallows the `SyntaxError`—skipping the `needs_human_review` transition so the task remains `pending`. Also gate `onPainDetectedInner` (`pain-signal-bridge.ts:1498–1503`) so un-repaired `needs_human_review` tasks are not blindly reset to `pending`.
+2. **Unfenced non-CAS overwrite (`pain-evidence-recovery-runner.ts:413`)**: Non-terminal tasks (`pending | retry_wait | leased`) call `stateManager.updateTaskDiagnosticJson(taskId, patchedJson)` without lease/CAS fencing, creating a lost-update race against leased workers.
+3. **Non-atomic retry tracking (`pain-evidence-recovery-runner.ts:168–174`)**: `.state/pain-evidence-recovery-attempts.json` uses a non-atomic read-modify-write; replace with atomic temp-file+rename or persist retry counters inside the SQLite transaction.
+4. **Premature `trajectory.db` mutation (`pain-evidence-recovery-runner.ts:240–265`)**: `applyPainSessionReanchor` mutates `trajectory.db` before verifying transcript availability, leaving partial writes on `refused` outcomes.
+5. **Unrecovered `succeeded` family regression (`pain-evidence-recovery-runner.ts:351–368`)**: A `succeeded` family carrying `painIngress` that was never previously recovered (`verifiedHostSession` absent) evaluates `nothingChanged === false` and regresses `succeeded → pending`.
+6. **Lease generation & expired-lease reopen (`recovery-sweep.ts:78–144`, `sqlite-family-reopen.ts:29`)**: `DefaultRecoverySweep.atomicRecover` does not check or increment `lease_generation`; `sqlite-family-reopen.ts` rejects expired `leased` rows if sweep has not run first.
+
+### 4.2 Mandatory Pipeline Invariants (S1–S4)
+
+Modeled over `PD_TASK_STATUSES` (`pending | leased | succeeded | retry_wait | failed | needs_human_review`), lease fencing (`leaseOwner`, `leaseExpiresAt`, `leaseGeneration`), CAS writes (`updateTaskIfDiagnosticJsonUnchanged`, `reopenDiagnosticianFamilyAtomic`), and `diag_rootcause / diag_distiller / diag_router` family stages:
+
+| ID | Invariant | Formal Condition | Verification Method |
 | :--- | :--- | :--- | :--- |
-| **T1** | Path Containment & No Root Wildcard | `toPolicyPathKey` never returns a key escaping `projectRoot` (`..` cannot escape anchor); for every key `k`, `isWithinPrefix(k, "") = false`. | Scopes and exemptions can never silently match the entire workspace root or escape project boundaries. |
-| **T2** | Expression Termination & Kleene Laws | Every `Expr` accepted by `checkExpression` terminates deterministically; `and`, `or`, `not` satisfy Kleene 3-valued absorption and De Morgan laws. | Complex policy expressions cannot hang the hot path or evaluate ambiguously. |
-| **T3** | Recovery & Exemption Non-Interference | Whenever `input.action.recoveryControl` is set, action kind is outside `appliesTo`, or all write targets are exempt, `evaluatePolicy` returns `not_triggered` and `toRuleHostResult.decision = 'allow'`. | Emergency recovery actions and exempt paths can never be blocked by any rule. |
-| **T4** | Fail-Safe Unknown (Requirement 10.4) | Whenever write targets are unproven (`target_unproven`), trigger evaluates to `unknown`, freshness base `t0` is unparseable, or obligation check is `unknown`, `conclusion = 'unknown'` and `toRuleHostResult` never emits `block` or `advisory`. | Missing or ambiguous observations never cause false-positive blocks. |
-| **T5** | Conclusion–Decision Bijection | `toRuleHostResult.decision = 'block'` iff `conclusion = 'block'`; non-empty `advisory` iff `conclusion = 'remind'`. | Evaluator judgements and host enforcement commands stay strictly isomorphic. |
-| **T6** | Escalation Monotonicity (Property 24) | For an unmet, unwaived obligation, as live reminders strictly after `t0` increase monotonically, conclusion escalates monotonically (`observe → remind → block`) and reaches `block` once `live >= escalateAfterReminders`. | Escalation cannot skip, regress, or stall in `remind`. |
-| **T7** | Waiver Freshness & Precedence | A waiver strictly newer than freshness base `t0` converts an unmet obligation to `waived`; a waiver at or before `t0` never suppresses enforcement. | Old waivers cannot leak across fresh workspace changes. |
-| **T8** | Purity & Determinism | Identical `PolicyEvaluationRequest` inputs always produce identical `PolicyEvaluation` outputs without external state or clock reads. | Audit replay and live enforcement are 100% reproducible. |
+| **S1** | Bounded Invalid-Fact Transition (PR #2980 Guard) | When a leased task carries persisted facts failing `validatePersistedIngressFacts` (including unparseable JSON), the worker transitions it to `needs_human_review` within 1 cycle; the scheduler never re-leases `needs_human_review` until an authorized reopen transitions it to `pending`. | `fc.commands` interleaving + regression test on `pain-signal-bridge.ts` |
+| **S2** | Recoverable `needs_human_review` | For any `needs_human_review` task with authorized OpenClaw host evidence, first-party `submit_pain` correlation in `trajectory.db`, and no active lease in its family (per S3), `runPainEvidenceRecovery` transitions the task to `pending` and clears `validationFailure` without returning `nothingChanged`. | `fc.commands` + in-memory SQLite & mock `trajectory.db` |
+| **S3** | Atomic Family Reopen | `reopenDiagnosticianFamilyAtomic` rejects the reopen if any member of the family (parent or `diag_rootcause / diag_distiller / diag_router` stage tasks) holds an unexpired `leased` status. | Concurrent lease + reopen command sequences |
+| **S4** | Idempotent Zero-Change Recovery | Re-running `runPainEvidenceRecovery` on a `succeeded` family (with or without `painIngress`) never regresses its status from `succeeded` to `pending`. | `fc.commands` repeated-recovery sequences |
 
-### 3.3 Anti-Drift Contract (Differential Testing Oracle)
-To prevent Spec–Code Drift between the Lean 4 model and the TypeScript runtime:
-1. Compile the Lean 4 specification under `formal/lean/` into an executable reference oracle (`pd-policy-oracle`) reading JSON requests from stdin and writing `PolicyEvaluation` JSON to stdout.
-2. Add a differential test suite (`packages/principles-core/src/runtime/internalization/__tests__/policy-evaluator.oracle.test.ts`) feeding curated boundary cases and deterministic seeded `fast-check` inputs to both TS `evaluatePolicy` and `pd-policy-oracle`, asserting exact equality on `conclusion`, `reason`, `missing`, and `outOfScope`.
-3. Any TS behavior change that diverges from the proven model fails CI until the Lean model and proofs are updated in lockstep.
+*(Note: **S5 — No Unapproved Rule Activation** is verified separately against `activation-dispatcher.ts` `dispatch` / `verifyApprovedDispatch`: only records with `ApprovalStatus === 'approved'` enter active enforcement, with no auto-activation bypass per PRI-811 Phase B.)*
 
-## 4. Phase 2 — Quint / TLA+ Model Checking of the Pipeline State Machine
+---
 
-Model the abstract task lifecycle (`pending | leased | retry_wait | succeeded | failed | needs_human_review`), lease fencing (`leaseOwner`, `leaseGeneration`, `leaseExpiresAt`), CAS writes (`updateTaskIfDiagnosticJsonUnchanged`, `reopenDiagnosticianFamilyAtomic`), and approval statuses (`pending | approved | rejected | cancelled`) in `formal/quint/pd_pipeline.qnt`, verifying 5 core invariants:
+## 5. Phase 2 — Policy Evaluation Kernel Exhaustive & Boundary Hardening
 
-1. **S1 (No Silent Infinite Spin — 2026-12-07 Incident Guard)**: A task with deterministic-invalid persisted facts transitions to `needs_human_review` within 1 worker cycle and is never re-picked until explicitly repaired.
-2. **S2 (Recoverable `needs_human_review`)**: Any `needs_human_review` task with authorized host evidence can be reopened to `pending` by `runPainEvidenceRecovery`, clearing stale `validationFailure` (never prematurely blocked by `nothingChanged`).
-3. **S3 (Atomic Family Reopen)**: `reopenDiagnosticianFamilyAtomic` rejects the reopen if any member of the family (parent or `rootcause / distiller / router` stage tasks) holds an active lease.
-4. **S4 (Idempotent Zero-Change Recovery)**: Re-running recovery on an already-recovered `succeeded` family (with or without `painIngress`) never regresses its status.
-5. **S5 (No Unapproved Rule Activation)**: No rule artifact enters active enforcement without an `approved` Owner decision (or explicit policy-admitted authority).
+### 5.1 Modeled Surface & Pre-Work Asymmetries
 
-## 5. Repository Layout & CI Latency Budget
+The verification surface covers `rule-policy-paths.ts`, `rule-expression.ts` (all 12 `Expr` constructors, `EXPRESSION_LIMITS`, `MAX_NODE_KEYS = 12`, `STEPS_PER_NODE = 100`), `policy-evaluator.ts` (8-step `evaluatePolicy`, 7 `PolicyConclusion` values, `toRuleHostResult`), `rule-policy.ts` (`foldPolicyPrefixes`), and `fact-catalog.ts` (15-fact `FACT_CATALOG`).
 
-- **Directories**:
-  - `formal/lean/`: Lean 4 Lake project (`lakefile.lean`, `PdPolicy/Paths.lean`, `PdPolicy/Expr.lean`, `PdPolicy/Evaluator.lean`, `PdPolicy/Theorems.lean`, `PdPolicy/OracleMain.lean`).
-  - `formal/quint/`: Quint state-machine specification (`pd_pipeline.qnt`).
-- **CI Latency Budget (Zero Overhead on Unrelated PRs)**:
-  - Dedicated workflow (`formal-verify.yml`) path-filtered strictly to `formal/**` and `packages/principles-core/src/runtime/internalization/rule-policy/**`. Unrelated PRs (95%+ of daily changes) incur **0 seconds**.
-  - Cache Lean 4 toolchain + `.lake` build artifacts so triggered runs complete within **2–3 minutes**; Quint model checking completes within **30 seconds**.
+Pre-work TS asymmetries to reconcile before locking boundary tests:
+- Align `MAX_TIME_MS` (`8.64e15`) enforcement between `policy-evaluator.ts:131` and `rule-expression.ts:808–809`.
+- Fix `win32` case folding on `modeState.scopePaths` in `policy-evaluator.ts:353–359` (matching `foldExemptPrefixes` at `L200`) and confirm `darwin` path case-sensitivity semantics (`rule-policy-paths.ts:20`).
+- Fix `countHistory` step accounting (`rule-expression.ts:1016` consumes up to 101 steps vs `STEPS_PER_NODE = 100`) and cap/audit `anyUnder` target × prefix scans (`rule-expression.property.test.ts:406–427`).
+- Explicitly decide whether `trigger === 'false'` + unparseable `t0` + `scope_drift` (`policy-evaluator.ts:424–428`) should fail-safe to `unknown` or remain `scope_drift`, and whether one corrupt sibling entry in `waiversByRule[ruleId]` should poison valid newer waivers (`timesFor`, `L317–329`).
+- Fix `Property 12` generator weights in `policy-evaluator-generators.ts` so `remind` is sampled organically without relying solely on a pinned seed.
 
-## 6. Phased Delivery & Timing Strategy
+### 5.2 Mandatory Kernel Invariants (T1–T8, Calibrated to Code)
 
-Based on repository activity as of `v7.1.0` (2026-12-07):
-- **Phase 1 starts now (M0 pilot first)**: the 3 policy evaluation kernel files have been stable for 50+ PRs and can be verified on an independent track without interfering with the `pd-console` UI overhaul.
-- **Phase 2 defers 2–3 weeks**: the pain evidence auto-recovery pipeline (`#2968`, `#2980`, `#2989`) is still actively evolving in production; lock its state machine in Quint once field patches stabilize.
-
-| Milestone | Deliverable | Acceptance Criteria | Target Effort |
+| ID | Invariant | Calibrated Condition & Guarantee | Verification Method |
 | :--- | :--- | :--- | :--- |
-| **M0: Bootstrap & Path Proof** | Initialize `formal/lean/`, model `rule-policy-paths.ts`, prove **T1** | `lake build` passes with 0 warnings, 0 `sorry` | 2–3 days |
-| **M1: Kernel Full Proofs** | Model `Expr` and `evaluatePolicy`, prove **T2–T8** | `lake build` passes with 0 `sorry` | 1 week |
-| **M2: Differential Oracle & CI** | Build `pd-policy-oracle`, wire TS differential test + path-filtered CI | 0 mismatches across ≥ 2,000 boundary + seeded random inputs | 2–3 days |
-| **M3: Pipeline State Machine** | Author `formal/quint/pd_pipeline.qnt`, verify **S1–S5** | Quint passes with 0 counterexamples and reproduces pre-PR-#2980 defect when invariant is relaxed | 1 week (after recovery stabilizes) |
+| **T1** | Post-Realpath Path Containment & No Root Wildcard | For already-resolved paths, `toPolicyPathKey` returns either `null` or a normalized relative key with no `.`/`..`/empty segments, rejecting `\0` and `\\?\UNC\` on `win32`; for every string `k`, `isWithinPrefix(k, "") = false` and `isWithinPrefix(k, "///") = false`. *(Symlink/junction `realpathSync` remains tested in `host-runtime`.)* | `fast-check` property suite in `rule-policy-paths.test.ts` (Linux + `win32`) |
+| **T2** | Bounded Expression Evaluation & Kleene K3 Laws | Every `Expr` accepted by `checkExpression` terminates within default `maxSteps = countNodes(expr) * 100` without `step_budget_exceeded`; under non-exhausted budgets, `.result` satisfies Kleene K3 absorption and De Morgan laws for `and`, `or`, `not`. | Extended `rule-expression.property.test.ts` + `referenceEvaluate` |
+| **T3** | Recovery & Exemption Non-Interference | Whenever `input.action.recoveryControl` is set, action kind is outside `appliesTo`, `targetPaths = []` (`no_targets`), or `targetPaths` is proven non-empty and all write targets are exempt (`exempt`), `evaluatePolicy` returns `not_triggered` and `toRuleHostResult` returns `{ decision: 'allow', matched: false, advisory: undefined }`. | Exhaustive decision-matrix + `referenceJudge` |
+| **T4** | Fail-Safe Unknown | When T3 short-circuits and `trigger === 'false'` do not apply, `target_unproven`, `trigger === 'unknown'`, unparseable `t0`, `mode_state_unavailable`, `obligation.unknownReason`, `waiver_time_unparseable`, `reminder_time_unparseable`, or `evaluator_internal_error` yields `conclusion = 'unknown'`; unconditionally, `conclusion = 'unknown'` maps to `decision = 'allow'` and `advisory = undefined`. | Exhaustive decision-matrix + `referenceJudge` |
+| **T5** | Conclusion–Host-Action Equivalence | `toRuleHostResult.decision = 'block'` iff `conclusion = 'block'`; `toRuleHostResult.advisory` is non-empty iff `conclusion = 'remind'`, `PolicyMessageRenderer` succeeds with non-empty text, and `RULE_HOST_ADVISORY_MAX > 0` (otherwise `remindResult` degrades to `decision: 'allow'`, `policy_remind_render_failed`). | `toRuleHostResult` unit + renderer fault-injection tests |
+| **T6** | Escalation Monotonicity (`Property 24`) | Under `observe < remind < block`, for an unmet, unwaived obligation with `start === 'remind'`, `escalateAfterReminders = some k`, and parseable `remindersByRule` timestamps, conclusion is monotonic in live reminders strictly after `t0` and reaches `block` once `live >= k`. (`start === 'observe'` never escalates; `escalateAfterReminders === null` stays `remind`.) | `policy-evaluator.property.test.ts` + exhaustive matrix |
+| **T7** | Waiver Freshness & Precedence | Keyed by `env.ruleId`, when T3/T4 and `obligation.unknownReason` do not apply and an obligation is unmet, a waiver strictly newer than `t0` (or any parseable waiver when `t0 === null`) yields `waived` and suppresses `scope_drift`; waivers `<= t0` match the no-waiver outcome. | `policy-evaluator.property.test.ts` + boundary cases |
+| **T8** | Runtime Purity & Non-Interference | `evaluatePolicy` is independent of `waiverQuota` (`Property 25`), `env.locale`, `declareHint`/`waiveHint`/`suggestedFile`, and `input.context.history`; TS runtime never mutates inputs or reads ambient clock/timezone state. | `Object.freeze` deep-input tests, multi-`TZ` test runs (`UTC` vs `UTC+8`), ESLint/AST purity rules |
+
+### 5.3 Generator & Coverage Extensions
+Extend `policy-evaluator-generators.ts` to cover:
+- Both `'linux'` and `'win32'` platforms;
+- All 12 `Expr` AST constructors (`const`, `known`, `and`, `or`, `not`, `in`, `anyUnder`, `allUnder`, `countHistory`, numeric/time `cmp`, etc.);
+- `history` rows, numeric/ISO/timezone-less/unparseable timestamps, and `PolicyMessageRenderer` failure injection.
+
+---
+
+## 6. Alternatives Considered
+
+| Option | Summary | Verdict & Concrete Trade-Offs |
+| :--- | :--- | :--- |
+| **Dual-Implementation Lean 4 + JSON IPC Oracle + CI-Gated Quint** *(Original v0.1)* | Re-implement kernel in Lean 4, prove T1–T8, diff against TS via `pd-policy-oracle` (`≥ 2,000` inputs); model pipeline in Quint. | **Rejected.** Creates two sources of truth while leaving production TS still bounded by finite differential sampling; introduces Lean/Lake + Quint/Apalache/JVM toolchains, NDJSON IPC, `Date.parse`/float/Unicode translation layers, `scripts/ci/impact.mjs` `'broad'` fan-out, and proof maintenance friction on every `FACT_CATALOG` PR. |
+| **Single-Source Verified Core (WASM/JS Extraction or Mechanical TS→SMT-LIB)** | Compile verified core directly to WASM/JS (eliminating TS mirror) or translate restricted TS AST to Z3/SMT-LIB. | **Deferred (Future Trigger Only).** Eliminates dual-implementation drift, but adds cross-compilation/WASM marshaling overhead or SMT solver CI complexity that is premature for a local single-owner tool during Clean-Slate iteration. |
+| **Native TS Verification Hardening** *(Selected)* | Fix live recovery bugs + `fc.commands` stateful tests over real TS/SQLite; extend existing TS reference oracles + exhaustive matrix + purity/TZ boundary tests. | **Accepted.** Zero new toolchains, zero spec–code drift, directly catches real SQLite/file atomicity bugs and V8 runtime semantics within existing Vitest CI. |
+
+---
+
+## 7. Risks, Limits & Mitigations
+
+| Risk / Limit | Impact | Mitigation |
+| :--- | :--- | :--- |
+| **TCB Boundary (Host FS & JSON)** | `rule-policy-paths.ts` assumes pre-resolved paths; `realpathSync`, NTFS junctions, and TOCTOU races live in `host-runtime`. | Keep `host-runtime/src/rule-policy-paths-fs.ts` covered by dedicated integration tests; document T1 strictly as post-`realpath` lexical containment. |
+| **Stateful Test Runtime & Flakiness** | In-memory SQLite `fc.commands` suites can become slow or non-deterministic under unbounded random seeds. | Cap command sequence length and `numRuns`, log failing seeds for deterministic replay, and run inside existing `test-principles-core` Vitest job. |
+| **Future Multi-Tenant / Untrusted Policy Trigger** | If PD evolves into a multi-tenant engine executing untrusted external policies where finite + exhaustive TS testing is insufficient. | Revisit Single-Source Verified Core (WASM/JS extraction or mechanical AST→SMT-LIB) via a dedicated ADR/SPEC. |
+| **Complexity Delta** | New source of truth: **NO**; New persisted state: **NO**; New subsystem: **NO**; New public interface: **NO**; New dependency: **NO**. | Zero toolchain or deployment footprint added. |
+
+---
+
+## 8. Target Scope, Rollout & Acceptance Criteria
+
+### Target File Boundary
+- **Modify (Phase 1 Bug Fixes & Stateful Tests)**:
+  - `packages/principles-core/src/runtime/pain-signal-bridge.ts`
+  - `packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts`
+  - `packages/principles-core/src/runtime/store/lifecycle/recovery-sweep.ts`
+  - `packages/principles-core/src/runtime/store/sqlite-family-reopen.ts`
+  - New/updated Vitest stateful tests under `packages/principles-core/tests/` and `packages/host-runtime/tests/`
+- **Modify (Phase 2 Kernel Hardening & Tests)**:
+  - `packages/principles-core/src/runtime/internalization/rule-policy/policy-evaluator.ts` (reconcile `MAX_TIME_MS` / `win32` `scopePaths` / `t0` fail-safe decision)
+  - `packages/principles-core/src/runtime/internalization/rule-policy/rule-expression.ts` (fix `countHistory` step budget accounting)
+  - `packages/principles-core/src/runtime/internalization/__tests__/helpers/policy-evaluator-generators.ts`
+  - `packages/principles-core/src/runtime/internalization/__tests__/policy-evaluator.property.test.ts`
+  - `packages/principles-core/src/runtime/internalization/__tests__/rule-expression.property.test.ts`
+  - `packages/principles-core/src/runtime/internalization/__tests__/rule-policy-paths.test.ts`
+
+### Milestones & Exit Gates
+
+| Milestone | Deliverable | Acceptance Criteria |
+| :--- | :--- | :--- |
+| **M0: Recovery Atomicity Fixes** | Fix §4.1 defects (1–6) with targeted Vitest regression tests | All 6 regression tests pass; `npm run lint` and `test-principles-core` / `test-host-runtime` green. |
+| **M1: Stateful Recovery Suite** | `fc.commands` / `fc.modelRun` suite over real TS + in-memory SQLite verifying **S1–S4** | 0 invariant violations across seeded command sequences (including simulated crashes, lease expiry, concurrent reopen); reproduces pre-fix `pain-signal-bridge.ts` spin bug when fix is reverted. |
+| **M2: Policy Kernel Hardening** | Reconcile §5.1 asymmetries, extend generators (12 `Expr`s, `win32`, `history`), add exhaustive matrix + **T1–T8** purity/multi-`TZ` tests | 0 discrepancies against `referenceJudge` / `referenceEvaluate`; `Property 12` hits `remind` without seed pinning; multi-`TZ` (`UTC` vs `UTC+8`) and `Object.freeze` checks pass in CI. |
