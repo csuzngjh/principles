@@ -193,8 +193,13 @@ function seedHostSemantics(): void {
   if (!result.ok) throw new Error(`host declaration fixture failed: ${result.reason}`);
 }
 
-function stubAdapter(payload: unknown = { label: 'substantive', reason: 'The declaration cites src/a.ts and the later actions stay specific. The check was run after the write.' }) {
+function stubAdapter(
+  payload: unknown = { label: 'substantive', reason: 'The declaration cites src/a.ts and the later actions stay specific. The check was run after the write.' },
+  options: { pollStatuses?: readonly string[] } = {},
+) {
   const prompts: string[] = [];
+  const pollStatuses = options.pollStatuses ?? ['succeeded'];
+  let pollCount = 0;
   const adapter = {
     kind: () => 'pi-ai',
     getCapabilities: vi.fn(),
@@ -203,7 +208,11 @@ function stubAdapter(payload: unknown = { label: 'substantive', reason: 'The dec
       prompts.push(input.inputPayload);
       return { runId: `audit-run-${prompts.length}`, runtimeKind: 'pi-ai', startedAt: NOW };
     }),
-    pollRun: vi.fn(),
+    pollRun: vi.fn(async (runId: string) => {
+      const status = pollStatuses[Math.min(pollCount, pollStatuses.length - 1)] ?? 'succeeded';
+      pollCount += 1;
+      return { runId, status, startedAt: NOW, endedAt: NOW };
+    }),
     cancelRun: vi.fn(),
     fetchOutput: vi.fn(async (runId: string) => ({ runId, payload })),
     fetchArtifacts: vi.fn(async () => []),
@@ -275,6 +284,15 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     expect(decisionsAfter.n).toBe(decisionsBefore.n);
     const activations = openState().getDb().prepare('SELECT COUNT(*) AS n FROM activations').get() as { n: number };
     expect(activations.n).toBe(0);
+  });
+
+  it('polls a running audit run to completion before fetching output', async () => {
+    seedDecision();
+    const { adapter } = stubAdapter(undefined, { pollStatuses: ['running', 'succeeded'] });
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result).toMatchObject({ labeled: 1, failures: [] });
+    expect(adapter.pollRun).toHaveBeenCalledTimes(2);
+    expect(adapter.fetchOutput).toHaveBeenCalledTimes(1);
   });
 
   it('does not call the model or write a duplicate label for an already audited declaration', async () => {

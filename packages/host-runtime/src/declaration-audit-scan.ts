@@ -209,6 +209,19 @@ function errorReason(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 160);
 }
 
+async function fetchCompletedAuditOutput(adapter: PDRuntimeAdapter, runId: string, timeoutMs: number) {
+  let status = await adapter.pollRun(runId);
+  const deadline = performance.now() + timeoutMs;
+  while ((status.status === 'queued' || status.status === 'running') && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    status = await adapter.pollRun(runId);
+  }
+  if (status.status !== 'succeeded') throw new Error(`audit_run_not_succeeded:${status.status}`);
+  const output = await adapter.fetchOutput(runId);
+  if (output === null) throw new Error('audit_output_missing');
+  return output;
+}
+
 /** Scan unaudited declarations and write offline_review labels; never changes any judgment or activation state. */
 export async function scanDeclarationAudits(input: {
   workspaceDir: string;
@@ -272,8 +285,7 @@ export async function scanDeclarationAudits(input: {
             timeoutMs: 60_000,
             idempotencyKey: `declaration_audit:${id}:${decision.ruleLineageId}`,
           });
-          const output = await input.adapter.fetchOutput(started.runId);
-          if (output === null) throw new Error('audit_output_missing');
+          const output = await fetchCompletedAuditOutput(input.adapter, started.runId, 60_000);
           const classification = outputPayload(output.payload);
           ledger.addLabel({
             ruleLineageId: decision.ruleLineageId,
