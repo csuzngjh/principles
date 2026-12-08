@@ -35,10 +35,12 @@ PD 的内化通过 5 个通道生效：
 │ 审批    审批            审批*       审批+shadow   审批+二次          ││
 │  │          │             │             │              │              ││
 │  ▼          ▼             ▼             ▼              ▼              ││
-│ Ledger    Ledger       Skill File   Implementation  Training Export   ││
-│ active    archive      .principles/ Code File       .pd/training/     ││
-│                        skills/      .principles/                       ││
-│                                     implementations/                    ││
+│ Ledger    Ledger       Skill File   activations +  Training Export   ││
+│ active    archive      .principles/ activation_     .pd/training/     ││
+│                        skills/      decisions                          ││
+│                                     (RulePolicy 时代：                  ││
+│                                      数据 artifact，                    ││
+│                                      不再写实现代码文件)                  ││
 └─────────────────────────────────────────────────────────────────────────┘
 
 *自 PRI-811 Phase B（2026-09-19）起，任何通道的 rollout 推荐都一律入队 Owner 审批，
@@ -509,133 +511,37 @@ Skill 是文档型内化，风险中等：
 - 无论 RolloutReviewer 输出什么，**都强制走审批队列**
 - ActivationDispatcher 自动设 `riskLevel = 'high'`
 
-#### 前置校验（canActivate）
+#### 前置校验（canActivate）——RulePolicy 时代现状（2026-12-08 修订）
 
-```typescript
-class RuleHostWriter implements ChannelWriter {
-  channel = 'code_tool_hook' as const;
+> 以下为**实现现状**。RulePolicyV2 artifact 是数据不是代码：准入校验是确定性的规则校验器 + 执行全部内嵌测试，**没有 GoldenTrace / forbidden-pattern / vm 编译**；那些机制只属于存量 code 类 artifact 的保留路径（SPEC-PD-RULE-POLICY-001 v0.4 §8，退役前提确认后删除）。
 
-  async canActivate(artifact: PIArtifact): Promise<CanActivateResult> {
-    const result = { ok: true, riskAssessment: { estimatedImpact: 'high' as const, affectedScope: [] } };
+`packages/principles-core/src/runtime/activation/writers/rule-host-writer.ts`：
 
-    // 1. GoldenTrace replay 测试（详见 ADR-0004）
-    const replayResult = await replayGoldenTrace(artifact);
-    if (!replayResult.allPassed) {
-      return { ok: false, reason: `GoldenTrace replay failed: ${replayResult.failures}` };
-    }
-
-    // 2. Forbidden pattern 检查
-    const code = extractImplementationCode(artifact);
-    const forbiddenCheck = checkForbiddenPatterns(code);
-    if (!forbiddenCheck.passed) {
-      return { ok: false, reason: `Forbidden patterns: ${forbiddenCheck.violations}` };
-    }
-
-    // 3. Lineage 完整性
-    if (!verifyLineageComplete(artifact)) {
-      return { ok: false, reason: 'Source lineage incomplete' };
-    }
-
-    // 4. 评估影响范围
-    result.riskAssessment.affectedScope = extractAffectedTools(code);
-    if (result.riskAssessment.affectedScope.includes('edit') ||
-        result.riskAssessment.affectedScope.includes('write')) {
-      result.riskAssessment.estimatedImpact = 'critical';
-    }
-
-    return result;
-  }
-
-  // ... activate
-}
-```
+1. **RulePolicyV2 artifact**（`contentJson.rulePolicy` 存在）：
+   - `validateRulePolicyArtifactContent`：envelope 结构校验——失败即 `policy_missing`；
+   - `runPolicyTests` 执行 artifact 内全部测试用例——任一失败即 `policy_tests_failed`；
+   - `buildPolicyCaseMatrix` + `runPolicyCaseMatrix` 跑固定行为矩阵——任一失败即 `policy_tests_failed`；
+   - `validateRuleReliability`：声明治理的工具族必须在宿主词表中可派发（`tool_not_host_dispatchable`）；`host-liveness:*` 保留前缀的探针规则有有限豁免。
+2. **存量 code 类 artifact**（含 `implementationCode`）：GoldenTrace replay + forbidden pattern + sandbox gate 的原有链路继续适用，且只服务存量激活。
+3. 任一失败 → dispatch 直接 `rejected`，不入队审批。
 
 #### 入队审批
 
-```typescript
-// ActivationDispatcher.dispatch() 路径
-const canActivate = await ruleHostWriter.canActivate(artifact);
-if (!canActivate.ok) {
-  return { decision: 'rejected', reason: canActivate.reason };
-}
-
-const approval = await approvalQueue.enqueue({
-  artifactId: artifact.artifactId,
-  channel: 'code_tool_hook',
-  riskLevel: canActivate.riskAssessment.estimatedImpact === 'critical' ? 'critical' : 'high',
-  requiresSecondConfirmation: false,  // code_tool_hook 不要求二次确认（除 critical 外）
-  metadata: {
-    proposedRuleId: artifact.sourceRuleId,
-    goldenTraceReport: replayResult,
-    forbiddenPatternCheckResult: forbiddenCheck,
-    riskAssessment: canActivate.riskAssessment,
-  },
-});
-
-return { decision: 'queued_for_approval', approvalId: approval.approvalId, ... };
-```
+审批队列行为不变：code_tool_hook 一律强制人工审批，`riskLevel` 至少 `high`。Owner 审批 RulePolicy 规则时在批准中**决定执行力度**——`pd activation approve` 的 `--enforcement-start`（observe/remind/block）、`--escalate-after-reminders`（n/never）、`--waiver-quota`（0-3）——写入 `activation_decisions` 的 `enforcement_json`；LLM 生成的 `suggestedEnforcement` 只是建议，不产生效力。
 
 #### 审批通过后激活（Shadow Mode）
 
-```typescript
-async activate(artifact, context): Promise<ActivationOutcome> {
-  const implId = artifact.sourceRuleId;
-  const implDir = path.join(workspaceDir, '.principles/implementations/code', implId);
+现状（`rule-host-writer.ts` `activate`）：
 
-  // 1. 写入实现代码
-  fs.mkdirSync(implDir, { recursive: true });
-  atomicWriteFileSync(
-    path.join(implDir, 'entry.ts'),
-    artifact.contentJson.implementationCode
-  );
-  atomicWriteFileSync(
-    path.join(implDir, 'manifest.json'),
-    JSON.stringify({
-      implId,
-      ruleId: artifact.sourceRuleId,
-      principleId: artifact.sourcePrincipleId,
-      activatedAt: context.approvedAt,
-      activatedBy: context.approvedBy,
-      shadowMode: context.shadowMode ?? true,
-      shadowModeCycles: context.shadowModeCycles ?? 30,
-      shadowModeStartedAt: new Date().toISOString(),
-    })
-  );
+1. 写入 `activations` 行，`action = code_tool_hook_shadow_activate`，`target_ref = impl://<ruleId>`；**不写任何实现代码文件**——`.principles/implementations/code/` 目录不再是 RulePolicy 规则的产物。
+2. 执行力度三元组存于 `activation_decisions`（含 artifact digest 绑定；artifact 被篡改则 digest 不匹配、规则被跳过并记录 evaluationFault）。
+3. shadow → live 的转换是 `pd activation promote --activation-id <id> --confirm`（Owner 显式操作）。
 
-  // 2. 标记 ledger.implementations[implId] 为 active
-  await mutateLedger(stateDir, (store) => {
-    const impl = store.tree.implementations[implId];
-    impl.lifecycleState = 'active';
-    impl.shadowMode = true;  // ★ 默认启用 shadow mode
-    impl.shadowModeRemaining = 30;
-  });
+#### Shadow 与 Challenger 的关系（2026-12-08 修订）
 
-  return {
-    activationId: `act_code_${ruleId}_${sha256(artifactId)}`, // versioned per immutable artifact (SPEC-RULECODE-APPROVED-REVISION-001)
-    channelTarget: `ledger://${implId}`,
-    activatedAt: new Date().toISOString(),
-  };
-}
-```
-
-#### Shadow Mode 行为
-
-详见 ADR-0004。要点：
-
-1. **Shadow 期间**（默认 30 个调用周期）：
-   - RuleHost 加载实现并执行
-   - **不**应用 `decision`（不 block / 不 propose_correction）
-   - 每次执行写 `CorrectionAuditEvent`，记录"如果应用，会发生什么"
-
-2. **Shadow 期满**：
-   - 自动生成 shadow report
-   - 写入 ledger：`shadowMode = false`
-   - 进入 live 模式
-
-3. **Shadow 期间发现异常**（如误杀率高）：
-   - 自动 deactivate
-   - 写 RejectionFeedback
-   - 触发新的 Dreamer task（修正建议）
+- **初始激活 shadow**：新规则首次批准后以 shadow 运行——只写 shadow 模式的 `policy_decisions` 行，不影响 live 判决、不送达提醒。转 live 由 Owner promote。
+- **改进版 challenger 试跑**：Refiner 候选通过验收门后以 challenger 身份与 live 并行试跑（预算：7 天或 50 次适用判定，先到为准），试跑完成后由 Owner 经 `pd rule challenger approve/reject` 决定；**未经 Owner 批准，挑战者在任何情况下都不会成为 live**。回滚用 `pd rule rollback`（版本链见 `pd rule versions`）。
+- 两者的运行时语义一致：非 live 模式只记录、不影响判决；差异在治理闭环——challenger 有明确的试跑预算与对比报告。
 
 #### 配置
 
@@ -644,22 +550,21 @@ activation:
   channels:
     code_tool_hook:
       mode: require_approval         # 不可改
-      shadow_mode_default: true       # 不可改
-      shadow_mode_cycles: 30          # 可调
-      shadow_max_false_positive_rate: 0.05  # 超过即自动 deactivate
-      max_active_implementations: 100  # 总量限制
 ```
+
+> 旧配置键 `shadow_mode_cycles` / `shadow_max_false_positive_rate` / `max_active_implementations` 已退役：RulePolicy 的 shadow 不做周期性自动转正，也没有"误杀率自动 deactivate"——替换/退役永远由 Owner 决定。
 
 #### 回滚
 
 ```bash
-# pd-cli
-pd impl rollback <implId> --reason "false positive too high"
+# 紧急下线单条激活（幂等）
+pd activation deactivate --activation-id <id>
 
-# 自动回滚条件：
-# - shadow mode 期间误杀率 > 阈值
-# - active 期间触发 RuleHost 异常超过 N 次
+# 回滚到版本链中任一已批准版本（RulePolicy 治理路径）
+pd rule rollback --target-artifact-id <id> --current-artifact-id <id> --confirm
 ```
+
+> `pd impl rollback` 已退役。自动回滚条件不存在：一切替换与回滚须经 Owner。
 
 ---
 

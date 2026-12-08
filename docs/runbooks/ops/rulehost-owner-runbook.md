@@ -1,344 +1,355 @@
 # RuleHost Owner Runbook
 
 > **状态**: Active
-> **最后更新**: 2026-07-02
-> **关联代码**: `packages/openclaw-plugin/src/core/rule-host.ts`
-> **关联文档**: `docs/architecture/ACTIVATION_CHANNELS.md`、`docs/runbooks/ops/rulehost-seed-mvp-playbook.md`（种子用户 release smoke + rollback）
+> **最后更新**: 2026-12-08（RulePolicy 时代重写）
+> **关联代码**: `packages/host-runtime/src/production-policy-gate.ts`、`packages/principles-core/src/runtime/internalization/rule-policy/`
+> **关联文档**: `docs/architecture/ACTIVATION_CHANNELS.md`、`docs/specs/SPEC-PD-RULE-POLICY-001-v0.4.md`、`.kiro/specs/rule-policy-precondition-evidence/design.md`（实现权威设计）
 > **适用角色**: RuleHost owner / oncall
-> **编号说明**: R2-RH-001 = 本 runbook；R2-RH-002 = armed-but-empty warn（代码侧已落地）；R2-RH-004 = principleId lineage（代码侧已落地）
 
 ---
 
 ## 1. 概述与适用范围
 
-RuleHost 是 PD（Principles Disciple）`code_tool_hook` 激活通道的运行时执行器。它在 `before_tool_call` 钩子中被调用，加载并执行 owner 审批通过的实现代码，对工具调用产出 `block` / `requireApproval` / `allow`（no-opinion）决策。
+RuleHost 是 PD `code_tool_hook` 激活通道的运行时执行器。它在宿主 `before_tool_call` 钩子中被调用，对**新生成的规则**做进程内判定并产出执行结论。
 
-本 runbook 覆盖 owner 日常运维 RuleHost 时会遇到的核心场景：
+**RulePolicy 时代的根本事实**（与 2026-12 之前的旧世界不同）：
 
-- **armed-but-empty 警告**（R2-RH-002）：RuleHost 已武装但加载到 0 条激活
-- **principleId lineage 排障**（R2-RH-004）：`recordRuleEnforced` 记录了错误的 principleId
-- **四通道激活与回滚**：如何查看、promote、停用激活
-- **Shadow mode 与人审流程**：shadow → live 的转换路径
+- 新生成的规则产物是 **RulePolicyV2 数据**（触发表达式 + 认知动作义务 + 测试用例），**不是可执行代码**。PD 判定器在进程内求值规则表达式；**不执行任何 LLM 写的代码**，没有 vm、没有沙箱、没有子进程。
+- 规则的执行力度（`observe` / `remind` / `block`）、会话内升级阈值、申辩额度**由 Owner 在批准时决定**，存于 `activation_decisions`，不在 artifact 里；LLM 只能给建议值。
+- 每次判定写入 Decision_Ledger（`policy_decisions`，只追加、不可变）；Owner 标注（`pd rule label`）把判断或漏拦转成规则的**永久回归用例**。
+- 改进由 Refiner（LLM）提案，经确定性验收门（全部测试 + 标注用例 + 固定矩阵 + 回放）后成为**挑战者**并行试跑，**只有 Owner 批准才替换 live**；未经批准的挑战者在任何情况下都不会成为 live。
 
-**不在本 runbook 范围**：`prompt` / `defer_archive` 通道的内部实现（低风险通道，不经过 RuleHost；激活同样须经 owner 审批队列，见第 3 节）、`skill` / `model_training` 通道（MVP 未落地）。
+本 runbook 覆盖 Owner 日常运维的排障场景：
 
-**种子用户 release smoke / 首次开启 `rulecode_context_v2` / BehaviorExamplePack 准备 / seed-MVP verification matrix**：见 [`rulehost-seed-mvp-playbook.md`](./rulehost-seed-mvp-playbook.md)。本 runbook 是日常运维参考；playbook 是 release 前一次性 smoke gate。
+- **登记**（`pd mode declare`）：会话找不到、声明文件被拒、动作不被认可
+- **申辩**（`pd mode waive`）：额度、不允许申辩、理由长度
+- **标注**（`pd rule label`）：decision 与 session 两类目标、用例生成
+- **改进**（Refiner）：何时触发、候选为何被拒绝、Fact_Request
+- **回放**（`pd rule replay`）：只读回放的读法
+- **挑战者与版本治理**：status / approve / reject / rollback / versions
+- **运行环境**：裸 `pd` 不被信任、会话身份复合键、数据库重建、登记抽查默认关闭
+
+**不在本 runbook 范围**：`prompt` / `defer_archive` 低风险通道（不经过 RuleHost）、`skill` / `model_training` 通道（未落地）、存量 code 类激活的退役（SPEC-PD-RULE-POLICY-001 v0.4 §8，由专门任务处理）。
 
 ---
 
 ## 2. 架构速览
 
-### 调用链
+### 判定调用链
 
 ```
 Agent 发起 tool_call
     │
     ▼
-hooks/gate.ts (before_tool_call)
-    │  line 62: wctx.getRuleHost(logger)
-    │  line 93: ruleHost.evaluateDetailed(...)
-    ▼
-rule-host.ts: _loadActiveCodeImplementations()   ← line 233
-    │  从 SQLite activations 表加载 active code_tool_hook 激活
-    │  JOIN pi_artifacts 取 content_json → 提取 implementationCode → 隔离 vm 编译
-    ▼
-对每条激活执行 evaluate() → 合并决策
+宿主适配层 before_tool_call
     │
     ▼
-返回 { decision: 'block' | 'requireApproval' | undefined, ruleId, principleId }
-    │
+production-policy-gate.ts（进程内）
+    │  1. 加载激活的 RulePolicyV2 规则（按 digest 校验 artifact 未被篡改）
+    │  2. 装配事实（事实目录版本化；缺失 → 三值逻辑的 unknown）
+    │  3. 读取本会话 Mode_State（登记 / 申辩 / 已送达提醒次数）
+    │  4. 逐规则 evaluatePolicy（纯函数）
     ▼
-gate.ts: 根据决策阻断 / 要求人审 / 放行
+结论 → 写 policy_decisions（live / shadow / challenger 各一行，互不混淆）
+    │
+    ├─ block → decision: 'deny'，拦截文字含缺失动作、登记指引、申辩入口
+    ├─ remind → decision: 'allow' + metadata.advisory（提醒文字，经宿主 Advisory_Channel 送达模型）
+    └─ 其余 → decision: 'allow'
 ```
 
 ### 关键不变量
 
-- **PRI-436**：每个 `target_ref` 至多一条 active 激活；重复的会被 skip 并 warn
-- **rc-9**（no silent fallback）：RuleHost 加载失败或空载时必须发 warn，不能静默降级
-- **rc-6**（lineage consistency）：`recordRuleEnforced` 记录的 principleId 必须是真正的 principle ID，不能是 rule ID
+- **不执行生成的代码**：规则的触发条件是 PD 规则表达式——只读事实目录、类型检查、有节点数/深度/长度上限、无循环/递归/正则/I/O。
+- **会话身份是复合键**：`(host_kind, project_workspace_path, host_session_id)`。同一个宿主会话 id 在不同项目目录下是**不同的治理会话**；登记、申辩、提醒计数、申辩额度都按复合键隔离。`pd mode` 命令的 `--project` 必须与宿主报告的项目根一致（realpath 规范化后比较）。
+- **提醒只有送达才计数**：gate 只产出提醒文字；宿主适配层送达模型后调用 `confirmPolicyAdvisoryDelivered` 回执，只有 `advisory_delivered = 1` 的提醒计入升级。未送达的提醒永远不升级。同一物理 `tool_call_id` 去重，重放不重复计数。
+- **未知不拦**：事实缺失、mode state 读取失败、时间不可解析都产出 `unknown`，只记录观测，从不导致提醒或拦截。
+- **shadow / challenger 不影响 live**：shadow 与挑战者规则只写各自模式的判断行，不改变 live 的判决与提醒文字。
+- **登记与申辩永远不会被拦截**：写 `.principles/modes/` 的调用与 `pd mode` 命令本身是豁免目标。
 
 ---
 
-## 3. 四激活通道
+## 3. 核心机制速查
 
-> 详见 `docs/architecture/ACTIVATION_CHANNELS.md`。此处仅列 owner 运维相关摘要。
+### 3.1 执行力度与会话内升级
 
-| 通道 | 实现入口 | 风险等级 | Owner 介入点 |
-|---|---|---|---|
-| `prompt` | `low-risk-writers.ts` `PromptWriter` | 低 | 在审批队列批准激活推荐后生效；`pd activation list --channel prompt` 可查看 |
-| `defer_archive` | `low-risk-writers.ts` `DeferArchiveWriter` | 低 | 在审批队列批准激活推荐后生效；`pd activation list`（不带 `--channel`）可查看，含 defer_archive |
-| `code_tool_hook` | `writers/rule-host-writer.ts` `RuleHostWriter` | **高（强制人审 + shadow）** | **本 runbook 主要对象** |
-| `RuleHost`（运行时执行器） | `openclaw-plugin/src/core/rule-host.ts` | — | 加载并执行 active impl |
+| 档位 | 触发且义务未满足时 |
+|---|---|
+| `observe` | 只记录，不提醒不拦截（也不计提醒次数） |
+| `remind` | 放行并送达提醒；若升级阈值为 N，本会话**已送达**提醒达 N 次后升级为 `block` |
+| `block` | 拦下，说明缺什么、怎么登记、能否申辩 |
 
-`LOW_RISK_CHANNELS = ['prompt', 'defer_archive']`（`activation-types.ts`）现在只是风险分级：自 PRI-811 Phase B（2026-09-19）起，这两个通道的激活推荐同样一律入队 owner 审批，不再自动生效——但它们不经过 RuleHost，获批后直接写 Ledger。`code_tool_hook` 通道的激活必须经过人审 + shadow mode，最终由 RuleHost 在运行时执行。
+- 升级只在本会话有效，是确定性计算（`policy-evaluator.ts`），不由模型决定。
+- 宿主没有可用的 Advisory_Channel 时，规则按 `observe` 处理并记录降级——**不会因为送不出提醒而升级**。
 
----
+### 3.2 登记（declare）与新鲜度
 
-## 4. armed-but-empty 警告诊断（R2-RH-002）
+- 义务动作（如 `verify`）的满足条件：本会话存在晚于新鲜度基准 `t0` 的登记，且回答了规则附带的全部追问（custom check）。
+- 新鲜度基准由规则的 `obligation.freshAfter` 决定：`'session'` 表示本会话内登记即有效；其他取值以指定时间事实为基准。
+- `escalate`（请示）动作**不由登记满足**，只认 Owner 在 designGate 的批准。
 
-### 4.1 警告含义
+### 3.3 申辩（waiver）的语义（Requirement 10.6 / Property 25）
 
-RuleHost 已武装（被 gate.ts 调用）但加载到 0 条 active `code_tool_hook` 激活。这是一个**可观测性信号，不是降级**——RuleHost 在空载时正确返回 no-opinion（`undefined`），gate 放行。warn 的目的是让 owner 能区分"RuleHost 工作正常但无规则"与"RuleHost 坏了"。
+- 判定器给出 `waived` 当且仅当：义务未满足，且本会话存在晚于新鲜度基准的该规则申辩。
+- **新鲜度为会话时，一次有效申辩覆盖本会话后续触发**；额度（每会话 0–3 次）限制的是申辩**次数**，不是覆盖时长。
+- 申辩理由不在运行时评判；进入判断记录，由校准循环和 Owner 审阅。申辩率过高（>30% 且 ≥5 次）是改进触发条件之一。
 
-### 4.2 触发条件
+### 3.4 标注与永久回归用例
 
-两种情况都会触发 warn（`rule-host.ts:233-249`）：
-
-| 条件 | 代码位置 | 原因 |
+| 标注 | 目标 | 生成的用例 |
 |---|---|---|
-| (a) `workspaceDir` 未配置 | line 234-239 | RuleHost 构造时未传 workspaceDir，无法定位 SQLite |
-| (b) 已配置但 `loaded.length === 0` | line 244-249 | 有 workspaceDir，但 activations 表无 active code_tool_hook 记录 |
+| `correct_block`（拦对了） | 一条 decision | 期望**触发**（事实快照来自原判断） |
+| `false_positive`（拦错了） | 一条 decision | 期望**不触发** |
+| `missed`（该拦没拦） | 会话内一次未被判断的调用 | 期望**触发**（事实由轨迹重建） |
+| `substantive` / `perfunctory` / `unclear` | 登记质量标注 | 不生成触发用例，用于校准 |
 
-### 4.3 警告消息
-
-```
-[RuleHost] armed but empty — 0 active code_tool_hook activations loaded (RuleHost will not block or require approval). nextAction=If this is unexpected, run `pd activation list --channel code_tool_hook` to inspect activations, or `pd activation promote --activation-id <id> --confirm` to enable a live rule
-```
-
-> 命令均为 promoted 顶层命令（PRI-455）。`pd runtime activation list/promote` 仍作为 hidden alias 可用，但 `--help` 不展示，新文档统一使用 promoted 形式。
-
-### 4.4 去重机制
-
-`emptyLoadWarnEmitted` 布尔标志（line 270-271）保证每个 RuleHost 实例最多发一次 warn。重复 evaluate 调用不会刷屏。**重启 agent / 重建 RuleHost 实例会重置该标志**，warn 会复现。
-
-### 4.5 诊断流程
-
-```
-[观察到 armed-but-empty warn]
-        │
-        ▼
-[这是预期空载吗?]  ──── 否 ────►  [pd activation list --channel code_tool_hook]
-        │                                    │
-        是                                   ▼
-        │                            [有 shadow activation?]
-        ▼                                    │
-[可忽略 — 去重已生效，                       │
- 不再刷屏]                          ┌───────┴───────┐
-                                    ▼               ▼
-                                   是              否
-                                    │               │
-                                    ▼               ▼
-                          [pd activation promote    [检查 dispatch 流程：
-                           --activation-id <id>      artifact validationStatus
-                           --confirm]                是否 = validated？
-                           → shadow 转 live]        approval 是否 pending？]
-                                    │
-                                    ▼
-                          [重新触发 tool_call 验证
-                           warn 不再复现，RuleHost
-                           开始产出决策]
-```
-
-**判断"预期空载"**：如果当前 workspace 确实没有任何 validated 的 code_tool_hook artifact，或所有激活都已 deactivate，则空载是正确的，warn 提示你去确认——确认无误后可忽略。
-
-### 4.6 常见根因与处置
-
-| 根因 | 症状 | 处置 |
-|---|---|---|
-| workspaceDir 未配置 | warn 消息含 "workspaceDir not configured" | 检查 RuleHost 构造参数；确认 OpenClaw workspace 已正确初始化（`pd runtime init --confirm`） |
-| 无 validated artifact | `pd activation list` 返回空 | 跑 `pd trace show --pain-id <id>` 确认 pain→artifact 链路是否走通；artifact validationStatus 是否 = validated |
-| artifact validated 但未 dispatch | activations 表无记录 | `pd runtime activation dispatch --artifact-id <id> --channel code_tool_hook --confirm` |
-| dispatch 了但还在 shadow | `pd activation list` 显示 action=`code_tool_hook_shadow_activate` | `pd activation promote --activation-id <id> --confirm` 转 live |
-| activation 被 deactivate | `--include-deactivated` 能看到但默认 list 看不到 | 重新 dispatch 或确认是否误 deactivate |
+用例一旦生成就是**永久**的：规则的任何改进版都必须通过全部标注用例，否则验收门拒绝。
 
 ---
 
-## 5. principleId lineage 诊断（R2-RH-004）
+## 4. 登记（declare）排障
 
-### 5.1 问题背景
+命令形态：
 
-`gate.ts:135/164` 调用 `eventLog.recordRuleEnforced()` 时会记录 `principleId`。该 ID 必须是真正的 **principle ID**（来自 Ledger `principles[id]`），不能是 rule ID。R2-RH-004 之前，`result.principleId` 总是被设为 `meta.ruleId`（一个 rule ID），违反 rc-6（lineage consistency）。
-
-### 5.2 修复后的 precedence 链
-
-`rule-host.ts:591`：
-```
-result.principleId = contentPrincipleId ?? sourcePrincipleId ?? meta.ruleId ?? ruleId
+```bash
+pd mode declare --workspace <gov> --project <proj> --session <id> --file .principles/modes/<name>.json
 ```
 
-优先级（从高到低）：
+声明文件必须是 `<project>/.principles/modes/` 内的 `.json` 普通文件（realpath 含于该目录），不超过 32 KiB。
 
-| 优先级 | 来源 | 代码位置 | 说明 |
-|---|---|---|---|
-| 1 | `contentJson.principleId` | line 533-535 | artifact payload 中显式声明的 principleId（最权威） |
-| 2 | `pi_artifacts.source_principle_id` | line 399-404 | DB lineage 字段（artifact 创建时写入） |
-| 3 | `meta.ruleId` | line 591 | rule ID（fallback，非 principle ID） |
-| 4 | `ruleId` | line 591 | 最后兜底（ruleId 本身来自 contentJson.ruleId ?? sourceRuleId ?? artifactId） |
+| 拒绝原因 | 含义 | 处置 |
+|---|---|---|
+| `session_not_present_in_trajectory` | 治理工作区的 trajectory.db 里没有这个会话 | 确认 `--session` 是宿主报告的会话 id（不是自己编的）；确认 `--workspace` 指向该宿主动用的治理工作区；会话在第一次记录工具调用时才 upsert，宿主还没写入任何轨迹前登记会被拒 |
+| `host_unattributed` / `host_ambiguous` | 轨迹里的工具调用没有唯一宿主归属 | 显式传 `--host openclaw\|codex\|workbuddy`；不要猜宿主 |
+| `declaration_file_outside_modes_dir` | 文件不在 `<project>/.principles/modes/` 内 | 把声明文件放进该项目目录；`--file` 相对路径相对于 `--project` 解析 |
+| `declaration_schema_invalid` | 结构校验失败（带逐字段错误） | 按 errors 修改；注意义务动作上的**追问必须全部回答**（`customAnswerIds` 覆盖规则要求的 custom check） |
+| `declaration_too_large` | 超过 32 KiB | 缩短声明 |
+| `declaration_json_invalid` | JSON 语法错误 | 修正 JSON（BOM 容忍） |
 
-### 5.3 排障步骤
+**登记后仍被拦？** 按顺序检查：
 
-**症状**：`recordRuleEnforced` 日志 / eventLog 中 principleId 看起来像 rule ID（如 `rule-xxx`）而非 principle ID（如 `principle-xxx` 或 UUID）。
-
-1. **查 artifact payload**：`pd trace show --pain-id <id>` → 找到对应 artifact → 检查 `content_json.principleId` 字段是否存在且正确
-2. **查 DB lineage**：artifact 的 `source_principle_id` 列是否被正确写入（由 artifact 创建链路负责）
-3. **确认 fallback 层级**：如果前两级都缺失，principleId 会退化到 `meta.ruleId`——这是设计内的 fallback，但说明 artifact 创建时未携带 principleId，应回溯 artifact 生成链路
-
-### 5.4 预防
-
-新建 code_tool_hook artifact 时，确保 `content_json` 包含 `principleId` 字段，或 artifact 创建链路正确写入 `source_principle_id`。这是上游 dreamer/philosopher/scribe 的职责，不在本 runbook 范围。
+1. 登记的会话复合键是否与触发调用一致——`--project` 必须 realpath 后等于宿主报告的项目根；写错项目目录等于在另一个会话里登记。
+2. 义务动作是否全部覆盖：规则要求哪些动作（拦截文字里列出），声明的 `acts` 是否都有；追问是否全部回答。
+3. 新鲜度：`freshAfter` 非 `'session'` 时，登记必须晚于基准时间（例如上一次高影响命令之后）。
+4. 规则开启 `requireEvidenceCrossCheck` 时，`investigate` / `verify` 还需要交叉核对分 > 0——分数来自登记内容与会话轨迹的确定性比对，空白轨迹得 0 分但不阻塞登记写入。
+5. 用 `pd mode show --workspace <gov> --session <id>` 确认记录真的写入了。
 
 ---
 
-## 6. Shadow mode 与人审流程
+## 5. 申辩（waive）排障
 
-### 6.1 为什么需要 shadow
+命令形态：
 
-`code_tool_hook` 通道的激活会执行 owner 提供的实现代码（在隔离 vm 中）。为防止未验证的规则破坏 agent 行为，所有 code_tool_hook 激活必须：
-
-1. **经过人审**：artifact validationStatus = validated 后，进入 ApprovalQueue 等待 owner approve
-2. **先 shadow 后 live**：approve 后默认以 `shadow` 模式激活（`action = code_tool_hook_shadow_activate`），RuleHost 加载但不真正阻断；owner 确认效果后再 promote 为 live
-
-### 6.2 shadow → live 转换
-
-```
-pd activation list --channel code_tool_hook
-    → 找到 action = code_tool_hook_shadow_activate 的激活
-    → 记下 activation-id
-
-pd activation promote --activation-id <id> --confirm
-    → action 变为 code_tool_hook_live_activate
-    → RuleHost 下次 evaluate 时产出真实 block/requireApproval 决策
+```bash
+pd mode waive --workspace <gov> --project <proj> --session <id> --rule <ruleId> --reason "<20-1000 字符>"
 ```
 
-### 6.3 人审流程
+| 拒绝原因 | 含义 | 处置 |
+|---|---|---|
+| `waiver_quota_exhausted` | 本会话该规则的申辩次数已用完 | 完成义务动作并登记（输出里带 declareHint）；额度按会话复合键计，新会话重新计 |
+| `waiver_not_allowed` | 该规则额度为 0 或不是 active RulePolicyV2 | 确认 `--rule` 是准确的规则 id；额度由 Owner 在批准时设定，想放开须 Owner 改批准 |
+| `waiver_reason_invalid` | 理由长度不在 20–1000 字符 | 写清为什么这一步本次不适用 |
+| `session_not_present_in_trajectory` / 宿主归属失败 | 同 §4 | 同 §4 |
 
-```
-artifact validationStatus = validated
-    │
-    ▼
-[ApprovalQueue 入队]  ← 自动
-    │
-    ▼
-pd activation approve --approval-id <id> --decided-by <name>
-    │
-    ▼
-[ApprovalCompletionService 触发 dispatch]
-    │
-    ▼
-[以 shadow 模式写入 activations 表]
-    │
-    ▼
-[owner 观察 shadow 效果]
-    │
-    ▼
-pd activation promote --activation-id <id> --confirm
-    → live
-```
-
-**修改 artifact**：approve 前如需修改 artifact，可用 `pd runtime activation edit --approval-id <id> --new-artifact-id <new>`（P1 #2 owner edit 入口）。
+**注意**：申辩成功只影响**当前会话复合键**。换项目目录或换会话后，同一规则重新计算。
 
 ---
 
-## 7. CLI 命令清单
+## 6. 标注（label）排障
 
-> 所有命令支持 `-w, --workspace <path>` 指定工作目录（默认：`D:\.openclaw\workspace` 或当前目录 `.pd/`）和 `--json` 输出机器可读格式。
+命令形态：
 
-### 7.1 激活管理（promoted 顶层命令）
+```bash
+# 对一条已发生的判断（correct_block / false_positive / 登记质量标注）
+pd rule label --decision <decisionId> --label correct_block --note "..." --workspace <gov>
 
-| 命令 | 用途 | 关键 flag |
+# 对一次"该拦没拦"的调用（从未被判断，无 decision 行）
+pd rule label --session <id> --tool-call <n> --artifact-id <id> --label missed --note "..." --workspace <gov>
+```
+
+| 拒绝/异常 | 含义 | 处置 |
 |---|---|---|
-| `pd activation list` | 列出所有激活（默认仅 active） | `-c, --channel <channel>` 过滤通道；`--include-deactivated` 含已停用 |
-| `pd activation deactivate` | 停用一条激活（回滚） | `--activation-id <id>`（必填）；幂等（PRI-408 Contract E） |
-| `pd activation approve` | 审批 pending approval 并触发 dispatch | `-a, --approval-id <id>`（必填）；`--decided-by <name>`；`--note <text>` |
-| `pd activation promote` | shadow → live（R2-RH-002 修复路径） | `--activation-id <id>`；`--confirm` 实际执行（默认 dry-run） |
+| `missed_needs_session_target` | `missed` 标注必须给 session + tool-call + artifact-id | decision 行不存在正是 missed 的含义；从 trajectory.db 取工具调用行号 |
+| decision id 不存在 | id 抄错或查错工作区 | decision id 在 `policy_decisions` 表；Console 激活页与 `pd rule challenger status` 都能查到最近判断 |
+| 用例未生成 | 标注写入但 `policy_label_cases` 无行 | 用例生成与标注写入是同一事务；极少见——检查 stderr 与 `pd rule label --json` 输出 |
 
-### 7.2 激活派工（hidden runtime 子命令）
+**标注的事实快照**：correct_block / false_positive 的用例事实来自**原判断落库时的快照**，不是事后重建——标注忠实于当时的判定现场。
 
-| 命令 | 用途 | 关键 flag |
+---
+
+## 7. 改进（Refiner）排障
+
+### 7.1 何时触发
+
+满足任一条件（`shouldRefine`，`policy-metrics.ts`）：
+
+- 申辩率 > 30% 且申辩 ≥ 5 次
+- Owner 标注误判（false_positive）≥ 2
+- 漏拦（missed）≥ 1
+- 触发率超出严格度预算
+- Owner 主动要求
+
+同一规则在一个挑战者试跑期间不再创建新的 Refiner 任务。扫描与执行走现有内化任务队列（`runInternalizationConsumerCycle`），不是实时触发。
+
+### 7.2 候选为何被拒绝（验收门）
+
+Refiner 提案经**确定性**验收门（`assessPolicyRevision`，最多 3 轮修订）。常见拒绝类别：
+
+| 类别 | 含义 | 典型根因 |
 |---|---|---|
-| `pd runtime activation dispatch` | 为 validated artifact 派工激活 | `-a, --artifact-id <id>`；`-c, --channel <channel>`（默认 prompt）；`--confirm` 实际写入 |
-| `pd runtime activation edit` | 修改 pending approval 的 artifact（P1 #2） | `-a, --approval-id <id>`；`-n, --new-artifact-id <id>` |
+| `test_removed_or_weakened` | 候选丢失或改写了现有规则的任一测试用例 | 模型试图删除用例而不是修触发条件——用例是永久约束 |
+| `test`（rule/labeled case failed） | 候选上跑全部规则用例 + **全部标注用例**，任一失败 | 标"拦错了"的用例在新版仍然触发；或**现有用例与修改方向冲突**（例如正例用了将被排除的工具——改进方向与该用例矛盾时规则需要 Owner 先处理用例） |
+| `label_case_not_evaluable` | 标注用例在候选上求值为 unknown | 用例事实快照缺候选需要的事实；改进不能靠让用例变 unknown 过关 |
+| `matrix` | 固定行为矩阵失败（与规则无关的判定器行为） | Recovery_Marker / modes 目录豁免 / unknown 不拦 等不变量被破坏 |
+| `source_case` | 来源用例未触发 | 规则必须仍然覆盖最初痛点 |
+| `trigger_budget` | 回放触发占比超过严格度预算 | 触发条件太宽 |
+| `enforcement_changed` / `principle_mismatch` | 候选改了执行力度或原则 id | 执行力度只能由 Owner 改；Refiner 只能建议 |
 
-### 7.3 观测与诊断
+拒绝原因持久化在任务的 `diagnostic_json` 与 `generationReport`，并作为下一轮 Refiner 的输入。
+
+### 7.3 Fact_Request（事实需求）
+
+当 Refiner / Artificer 判断**现有事实目录下无法改进**时，输出 `no_change` 并可附一条 Fact_Request（想观察什么、为什么、可能来源）。Fact_Request 持久化在治理工作区 `fact_requests` 表，**状态由 Owner 维护**；Console 激活页（task 30 数据接口）是 Owner 审阅入口。CLI 暂无查看命令，可直接查表确认记录。
+
+### 7.4 登记抽查（declaration audit，默认关闭）
+
+离线抽查任务 `declaration_audit` 抽样比对登记内容与会话轨迹证据，给登记打质量标签。**默认关闭**：`workspace.declarationAuditSampleRatio` 默认 `0`（不消耗任何 LLM 额度）。开启方式：`.pd/config.yaml` 设 `workspace.declarationAuditSampleRatio: 0.2`（或 0–1 间其他值）。扫描按"存在未审计关联 lineage 优先、同组最近优先"取候选，不会因历史行积压而永远看不到新登记。
+
+---
+
+## 8. 回放（replay）排障
+
+```bash
+pd rule replay --artifact-id <id> [--since 7d|30d] [--workspace <gov>] [--json]
+```
+
+- **只读**：在保留的轨迹会话上重放某条规则 artifact 的判定器结果，不写任何判断记录。
+- 用途：评估"如果这条规则当时生效，会拦/提醒多少次"，辅助审批与改进评审。
+- 失败 `replay_failed`：artifact 不是合法 RulePolicyV2，或 trajectory.db 不存在/不可读。什么都不写。
+- 回放与生产使用同一真实宿主词表、同一 projectDir 规范化与同一判定器——回放结果对生产行为有代表性；但回放**不模拟**会话内升级与申辩覆盖（那取决于运行时登记/送达序列）。
+
+---
+
+## 9. 挑战者试跑与版本治理
+
+### 9.1 生命周期
+
+```
+Refiner 候选通过验收门（artifact validation_status = pending）
+    │  syncPolicyChallengerCandidates（宿主启动/周期同步）
+    ▼
+挑战者激活（不成为 live；trial 预算 7 天或 50 次适用判定，先到为准）
+    │
+    ▼
+pd rule challenger status   → 对比：触发增减、标注用例结果、来源用例、挑战者触发样例
+    │
+    ├─ pd rule challenger approve --activation-id <id> --confirm \
+    │      --enforcement-start remind --escalate-after-reminders never --waiver-quota 1
+    │      → 原子替换 live，旧版退役，版本链保留
+    ├─ pd rule challenger reject --activation-id <id> --confirm
+    │      → live 不变；拒绝理由成为下一轮 Refiner 输入
+    └─ pd rule rollback --target-artifact-id <id> --current-artifact-id <id> --confirm
+           → 回滚到版本链中任一已批准版本
+```
+
+### 9.2 硬性保证
+
+- **未经 Owner 批准，挑战者在任何情况下都不会成为 live**——试跑完成、指标再好也不行；批准必须带 `--confirm` 与 Owner 凭证。
+- 挑战者与 shadow 规则**不改变 live 的判决与提醒文字**；它们的判断只写各自模式的 `policy_decisions` 行。
+- `pd rule versions --lineage-id <id>` 列出保留的版本链（含退役版本），供回滚评审。
+
+### 9.3 排障
+
+| 症状 | 检查 |
+|---|---|
+| 候选通过验收但试跑没开始 | 宿主同步是否运行；`activations` 表是否有该 artifact 的挑战者行 |
+| `challenger approve` 被拒 | 试跑必须完成（预算达标）；activation-id 必须是挑战者激活行；需要 `--confirm` 与 Owner 凭证 |
+| 批准后旧版仍在拦 | 检查 `activations`：旧版 `deactivated_at` 应已置位；gate 进程缓存会在下次加载时刷新 |
+
+---
+
+## 10. 运行环境排障
+
+### 10.1 裸 `pd` 不被信任
+
+拦截/提醒文字里的登记与申辩指引（declareHint / waiveHint）使用**安装器拥有的绝对路径 shim**（`~/.pd/runtime/bin/pd`）。裸 `pd` 命令字可能被 agent 自己的 PATH/文件系统重定向，因此：
+
+- `identifyRecoveryControl` 只认绝对 shim 路径；shim 无法证明存在时 `trusted` 为空，恢复控制识别**失败关闭**。
+- 排障时如果你看到指引里仍是裸 `pd`，说明安装 shim 未被证明——检查 `~/.pd/runtime/bin/pd`（Windows 为 `pd.cmd`）是否存在，不要把裸 `pd` 当作可信恢复入口。
+
+### 10.2 数据库重建
+
+治理工作区 state.db 损坏或 schema 漂移时的权威重建命令：
+
+```bash
+pd runtime init --confirm --rebuild-preserve-data
+```
+
+`--rebuild-preserve-data` 在重建中逐表保留治理数据（含 `fact_requests` 等派生表）；不带该标志的重建不保留。重建前先用 `pd runtime health snapshot` 确认损坏面。
+
+### 10.3 会话身份复合键
+
+所有运行时事实（登记、申辩、提醒计数、判断）按 `(host_kind, project_workspace_path, host_session_id)` 隔离。排障时三个分量缺一不可：
+
+- `host_kind`：`openclaw` / `codex` / `workbuddy`
+- `project_workspace_path`：宿主报告的项目根（realpath 规范化；Windows 大小写不敏感）
+- `host_session_id`：宿主会话 id
+
+`pd mode show --workspace <gov> --session <id>` 按会话列出全部登记与申辩。
+
+### 10.4 宿主没有 Advisory_Channel
+
+提醒档位规则在该宿主按 `observe` 处理并记录降级（`policy_decisions` 的观测），**不累计提醒、不升级**。如果这条规则必须在该宿主执行，Owner 应把起始档位改为 `block`。
+
+---
+
+## 11. CLI 命令清单
+
+### 11.1 规则治理（promoted 顶层命令）
 
 | 命令 | 用途 |
 |---|---|
-| `pd trace show --pain-id <id>` | 追溯完整 pain → artifact → activation → ledger 链 |
-| `pd runtime features` | 查看 feature flag 状态（PRI-239） |
-| `pd runtime health snapshot` | owner 健康快照（chain + ledger + pruning） |
-| `pd config doctor` | PD + OpenClaw 配置位置、feature flag、provider 连通性诊断 |
+| `pd rule replay --artifact-id <id>` | 只读回放（§8） |
+| `pd rule label` | Owner 标注（§6） |
+| `pd rule challenger status` | 挑战者试跑对比 |
+| `pd rule challenger approve` | 批准替换 live（需 `--confirm` + 执行力度参数） |
+| `pd rule challenger reject` | 拒绝挑战者，理由回馈 Refiner |
+| `pd rule rollback` | 回滚到已批准版本 |
+| `pd rule versions` | 版本链列表 |
 
-### 7.4 回滚
+### 11.2 登记与申辩
 
-| 命令 | 用途 | 说明 |
-|---|---|---|
-| `pd activation deactivate --activation-id <id>` | 停用 code_tool_hook 激活 | **RuleHost 回滚的首选方式**；停用后 RuleHost 重新加载，warn 复现 |
-
----
-
-## 8. 回滚流程
-
-### 8.1 停用单条 code_tool_hook 激活
-
-```bash
-# 1. 找到要回滚的 activation
-pd activation list --channel code_tool_hook
-
-# 2. 停用（幂等，重复调用安全）
-pd activation deactivate --activation-id <id>
-
-# 3. 验证
-pd activation list --channel code_tool_hook  # 该 activation 不再出现
-# 或含已停用：
-pd activation list --channel code_tool_hook --include-deactivated  # 显示 deactivated_at 已置位
-```
-
-停用后 RuleHost 在下次 evaluate 时重新加载，该规则不再产出决策。如果这是最后一条 active 激活，**armed-but-empty warn 会复现**（因为新建了 RuleHost 实例或 emptyLoadWarnEmitted 逻辑触发）——这是预期行为。
-
-### 8.2 全量回滚 workspace 的所有 code_tool_hook 激活
-
-```bash
-# 列出所有 active code_tool_hook 激活
-pd activation list --channel code_tool_hook --json
-
-# 逐条 deactivate（无批量命令，需脚本循环）
-for id in $(pd activation list --channel code_tool_hook --json | jq -r '.activations[].activation_id'); do
-  pd activation deactivate --activation-id "$id"
-done
-```
-
-> ⚠️ 全量回滚后 RuleHost 完全空载，所有 tool_call 放行。仅在确认规则有严重问题时使用。
-
----
-
-## 9. 常见问题（FAQ）
-
-### Q1: armed-but-empty warn 反复出现怎么办？
-
-**A**：检查是否每次 agent 会话都重建了 RuleHost 实例。`emptyLoadWarnEmitted` 是实例级标志，新实例会重置。如果 warn 每次会话出现一次，是正常的（去重只在单实例内生效）。如果同一会话内反复出现，说明 RuleHost 实例被重复构造——检查 gate.ts 是否缓存了 RuleHost 实例。
-
-### Q2: promote 后 RuleHost 还是 no-opinion？
-
-**A**：确认 promote 成功（`pd activation list` 显示 action = `code_tool_hook_live_activate`）。然后检查实现代码的 `evaluate` 是否真的 match 当前 tool_call——shadow 模式下 RuleHost 也会加载并执行 evaluate，只是不阻断。如果 shadow 期间 evaluate 从未 match，说明规则条件不匹配当前场景，promote 后依然不会阻断。
-
-### Q3: principleId 记录成了 rule ID 怎么办？
-
-**A**：见 §5.3 排障步骤。通常是 artifact 的 `content_json.principleId` 和 `source_principle_id` 都缺失导致 fallback 到 `meta.ruleId`。回溯 artifact 创建链路，确认 dreamer/philosopher/scribe 是否正确写入了 principleId。
-
-### Q4: shadow 模式会写 eventLog 吗？
-
-**A**：会。RuleHost 在 shadow 模式下同样执行 evaluate 并产出 result，gate.ts 会记录 `recordRuleEnforced`。区别仅在于 shadow 时 decision 不真正阻断 tool_call。这是设计内的——shadow 期间的 eventLog 用于 owner 评估规则效果。
-
-### Q5: workspaceDir 没配置怎么修？
-
-**A**：RuleHost 由 OpenClaw plugin 在 `hooks/gate.ts` 中通过 `wctx.getRuleHost(logger)` 构造。workspaceDir 来自 OpenClaw workspace 配置。确认：
-1. `pd runtime init --confirm` 已执行（初始化 workspace .pd/ 目录）
-2. OpenClaw workspace 路径正确（默认 `D:\.openclaw\workspace`，或 pd-console dev server 启动时的 workspace）
-3. `pd config doctor` 检查配置连通性
-
----
-
-## 附录：关键代码位置速查
-
-| 关注点 | 文件:行 |
+| 命令 | 用途 |
 |---|---|
-| RuleHost 主类 | `packages/openclaw-plugin/src/core/rule-host.ts:110` |
-| 加载 active 激活 | `rule-host.ts:233` `_loadActiveCodeImplementations` |
-| armed-but-empty warn | `rule-host.ts:269` `_emitEmptyLoadWarn` |
-| principleId precedence | `rule-host.ts:591` |
-| source_principle_id 提取 | `rule-host.ts:399-404` |
-| contentJson.principleId 提取 | `rule-host.ts:527-535` |
-| gate 调用入口 | `packages/openclaw-plugin/src/hooks/gate.ts:62,93` |
-| RuleHostWriter（激活写入） | `packages/principles-core/src/runtime-v2/activation/writers/rule-host-writer.ts:171` |
-| promote 命令注册 | `packages/pd-cli/src/index.ts:467` `registerRuntimeActivationPromoteCommand` |
-| promote handler | `packages/pd-cli/src/commands/runtime-activation.ts:317-403` |
+| `pd mode declare` | 登记认知动作完成（§4） |
+| `pd mode waive` | 申辩（§5） |
+| `pd mode show` | 只读列出会话登记与申辩 |
+
+### 11.3 激活与运维
+
+| 命令 | 用途 |
+|---|---|
+| `pd activation list [--channel code_tool_hook]` | 列出激活（`--include-deactivated` 含退役） |
+| `pd activation approve` | 审批 pending approval；RulePolicy 规则在此用 `--enforcement-start` / `--escalate-after-reminders` / `--waiver-quota` 定执行力度 |
+| `pd activation deactivate --activation-id <id>` | 停用一条激活（幂等；紧急下线某条规则的首选） |
+| `pd runtime init --confirm --rebuild-preserve-data` | 重建 state.db 并保留数据（§10.2） |
+| `pd runtime health snapshot` | 健康快照 |
+| `pd config doctor` | 配置连通性诊断 |
+
+---
+
+## 12. 关键代码位置速查
+
+| 关注点 | 位置 |
+|---|---|
+| 生产 gate（进程内判定编排） | `packages/host-runtime/src/production-policy-gate.ts` |
+| 判定器（纯函数） | `packages/principles-core/src/runtime/internalization/rule-policy/policy-evaluator.ts` |
+| 提醒送达回执 | `packages/host-runtime/src/advisory-delivery.ts` |
+| Mode_State 读取（登记/申辩/提醒） | `packages/host-runtime/src/mode-state-facts.ts` |
+| Decision_Ledger（policy_decisions） | `packages/principles-core/src/runtime/store/rule-policy/sqlite-decision-ledger-store.ts` |
+| Mode_Store（mode_declarations） | `packages/principles-core/src/runtime/store/mode-declaration/sqlite-mode-declaration-store.ts` |
+| `pd mode` 命令 | `packages/pd-cli/src/commands/mode.ts` |
+| `pd rule` 命令族 | `packages/pd-cli/src/commands/rule.ts`、`rule-label.ts`、`rule-challenger.ts` |
+| 验收门（Refiner） | `packages/principles-core/src/runtime/internalization/rule-policy/policy-refiner.ts` |
+| 挑战者治理 | `packages/principles-core/src/runtime/internalization/rule-policy/policy-challenger.ts` |
+| 可信 pd shim 解析 | `packages/host-runtime/src/trusted-pd-binary.ts` |
+| 登记抽查扫描 | `packages/host-runtime/src/policy-refinement-scan.ts` |
