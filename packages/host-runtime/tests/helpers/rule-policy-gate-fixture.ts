@@ -123,7 +123,16 @@ function insertArtifact(connection: SqliteConnection, row: PiArtifactRow): void 
   `).run(row.artifact_id, row.artifact_kind, row.source_task_id, row.source_principle_id, row.source_rule_id, row.lineage_artifact_ids, row.validation_status, row.content_json, row.created_at, row.updated_at);
 }
 
-function insertDecision(connection: SqliteConnection, input: { activationId: string; artifactId: string; digest: string; enforcement: EnforcementSeed | null }): void {
+function insertDecision(connection: SqliteConnection, input: { activationId: string; artifactId: string; digest: string; enforcement: EnforcementSeed | null; action: SeedAction }): void {
+  if (input.action === 'code_tool_hook_challenger_activate') {
+    connection.getDb().prepare(`
+      INSERT INTO activation_decisions (
+        decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+        decision, principal_kind, owner_id, authentication_method, credential_id, policy_version, reason_code, decided_at
+      ) VALUES (?, 'activation', ?, ?, ?, ?, 'continue_observing', 'system_safety', NULL, 'system', NULL, 'rule-policy-challenger-trial-v1', 'policy_challenger_trial_start', ?)
+    `).run(`dec-${input.activationId}`, input.activationId, input.artifactId, input.digest, input.enforcement === null ? null : JSON.stringify(input.enforcement), '2026-12-05T00:00:01.000Z');
+    return;
+  }
   connection.getDb().prepare(`
     INSERT INTO activation_decisions (
       decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
@@ -159,7 +168,7 @@ export async function seedPolicy(connection: SqliteConnection, seed: PolicySeed)
   insertArtifact(connection, row);
   await activate(connection, { activationId, artifactId, ruleId: seed.ruleId, action: seed.action });
   if (seed.omitApproval === true) return { artifactId, activationId };
-  insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: seed.enforcement });
+  insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: seed.enforcement, action: seed.action });
   return { artifactId, activationId };
 }
 

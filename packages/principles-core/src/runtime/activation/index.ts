@@ -64,7 +64,7 @@ export type { ActivationDecisionRecord, ActivationDecisionSubject, ActivationDec
 export { RuleCodeOwnerDecisionService } from './rulecode-owner-decision-service.js';
 export type {
   PromotionEvidenceSnapshot, PromotionFailedCheck, PromotionReadinessResult, PromotionReadinessCriterion,
-  OwnerPromotionActor, OwnerPromotionRequest, PromotionCommitInput, OwnerPromotionResult,
+  OwnerPromotionActor, OwnerPromotionRequest, PromotionRollbackActivationBinding, PromotionCommitInput, OwnerPromotionResult,
   RuleCodeOwnerDecisionServiceDeps,
 } from './rulecode-owner-decision-service.js';
 export {

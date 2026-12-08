@@ -59,6 +59,30 @@ function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: rea
   return { exemptPrefixes: exempt, hasDesignGate: caps.hasDesignGate, hasAdvisoryChannel: caps.hasAdvisoryChannel };
 }
 
+
+function readOwnerRejectionReasons(connection: SqliteConnection, ruleLineageId: string): readonly string[] {
+  const rows: unknown = connection.getDb().prepare(`
+    SELECT d.reason_code, d.note, d.decided_at
+    FROM activation_decisions d
+    JOIN activations a ON a.activation_id = d.activation_id AND a.artifact_id = d.artifact_id
+    JOIN pi_artifacts p ON p.artifact_id = d.artifact_id
+    WHERE d.decision = 'reject_after_shadow'
+      AND d.principal_kind = 'configured_owner'
+      AND a.action = 'code_tool_hook_challenger_activate'
+      AND json_extract(p.content_json, '$.ruleLineageId') = ?
+    ORDER BY d.decided_at DESC
+    LIMIT 10
+  `).all(ruleLineageId);
+  if (!Array.isArray(rows)) throw new Error('policy_refiner_rejection_feedback_query_invalid');
+  return rows.map((row) => {
+    if (!isRecord(row)) throw new Error('policy_refiner_rejection_feedback_row_invalid');
+    const note = nonEmptyString(row.note) ?? '(no note)';
+    const reasonCode = nonEmptyString(row.reason_code) ?? 'owner_rejected_challenger';
+    const decidedAt = nonEmptyString(row.decided_at) ?? 'unknown-time';
+    return `${decidedAt} ${reasonCode}: ${note}`;
+  });
+}
+
 function buildRefinerSamples(input: {
   readonly decisions: readonly {
     readonly decisionId: string;
@@ -154,7 +178,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
           host: readHostCapabilities(artifact.content.inputContract),
           metrics,
           samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases }),
-          rejectionReasons: [],
+          rejectionReasons: readOwnerRejectionReasons(connection, active.ruleLineageId),
           labelCases: cases.map((testCase) => ({
             caseId: testCase.caseId,
             labelId: testCase.labelId,

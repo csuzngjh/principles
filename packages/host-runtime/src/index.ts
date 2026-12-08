@@ -651,3 +651,5 @@ export {
   type CorrectionTrajectoryReader,
   type GovernanceCorrectionTrajectoryInput,
 } from './correction-trajectory-reader.js';
+export * from './rule-policy-active.js';
+export * from './rule-policy-challenger.js';

@@ -70,6 +70,7 @@ import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGo
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
 import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
+import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
@@ -482,6 +483,10 @@ async function executeConsumerCycle(
 
     if (fullChainFlag.enabled) {
       try {
+        const challengerSync = await syncPolicyChallengerCandidates(workspaceDir);
+        if (challengerSync.started.length > 0) {
+          emitEvent('policy_challenger_sync', JSON.stringify({ started: challengerSync.started, skipped: challengerSync.skipped }));
+        }
         const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
         if (refinementScan.enqueued.length > 0) {
           emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
