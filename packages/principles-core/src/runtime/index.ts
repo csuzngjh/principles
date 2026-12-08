@@ -1627,6 +1627,7 @@ export type {
   PromotionReadinessResult,
   OwnerPromotionActor,
   OwnerPromotionRequest,
+  PromotionRollbackActivationBinding,
   PromotionCommitInput,
   OwnerPromotionResult,
   RuleCodeOwnerDecisionServiceDeps,

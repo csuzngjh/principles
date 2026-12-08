@@ -35,6 +35,7 @@ import { BUILTIN_EXEMPT_PREFIXES } from '@principles/host-runtime/rule-policy-ho
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { emitResult } from '../services/cli-output.js';
 import { registerRuleLabelCommand } from './rule-label.js';
+import { registerRuleChallengerCommands } from './rule-challenger.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 
 interface ReplayOptions {
@@ -294,4 +295,5 @@ export function registerRuleCommand(program: Command): void {
     });
 
   registerRuleLabelCommand(rule);
+  registerRuleChallengerCommands(rule);
 }
