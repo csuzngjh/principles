@@ -175,7 +175,7 @@ function seedTrajectory(): void {
       (session_id, host_kind, tool_name, outcome, params_json, project_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     insert.run(SESSION, HOST, 'Write', 'success', JSON.stringify({ file_path: '.principles/modes/plan.json', content: '{}' }), projectDir, '2026-12-08T12:11:00.000Z');
     insert.run(SESSION, HOST, 'Write', 'success', JSON.stringify({ file_path: 'memory/note.md', content: 'x' }), projectDir, '2026-12-08T12:12:00.000Z');
-    insert.run(SESSION, HOST, 'Write', 'success', JSON.stringify({ file_path: 'MEMORY.md.bak', content: 'x' }), projectDir, '2026-12-08T12:13:00.000Z');
+    insert.run(SESSION, HOST, 'Write', 'success', JSON.stringify({ file_path: 'memory.md.bak', content: 'x' }), projectDir, '2026-12-08T12:13:00.000Z');
     insert.run(SESSION, HOST, 'Bash', 'success', JSON.stringify({ command: 'npm test' }), projectDir, '2026-12-08T12:14:00.000Z');
     insert.run('other-session', HOST, 'Write', 'success', JSON.stringify({ file_path: 'src/other.ts', content: 'x' }), projectDir, '2026-12-08T12:15:00.000Z');
   } finally {
