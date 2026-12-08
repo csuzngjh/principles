@@ -1,5 +1,31 @@
 # @principles/pd-cli
 
+## 4.4.0
+
+### Minor Changes
+
+- 675bd3a: SPEC-PD-RULE-POLICY-001 task 27.1 + 27.3 (PRI-1338): RulePolicy refinement runner, trigger scan, and queue/entry-point wiring.
+  
+  Adds the core `policy_refiner` calibration runner. It reads the current live policy fresh, invokes the model only through `PDRuntimeAdapter` with the P-11 contract, runs at most three revision rounds with fresh deterministic feedback, enforces the no-regression gate over permanent rule tests, Owner-labeled cases, the fixed matrix, replay, strictness budget, and `label_case_not_evaluable`, and writes only a pending candidate artifact — never activates or replaces the live policy. A valid `no_change` result writes no artifact.
+  
+  The host consumer cycle now scans live policies through the same metrics/trigger pure functions, deduplicates queued refinement work, and enqueues executable `policy_refiner` tasks. The shared executor and `pd runtime internalization run-once --runner policy_refiner` dispatch them; queue actionability and full-chain runner scope include the calibration kind. Host evidence assembly joins current artifact provenance, host capabilities, live-mode decisions, labels/cases, waiver reasons, replay timelines, and rendered rule cards without mutating governance state.
+- 552d51c: SPEC-PD-RULE-POLICY-001 task 27.2 (PRI-1338): RulePolicy challenger trials, Owner approval/rejection, rollback, and rejection feedback.
+  
+  Adds the 7-day/50-applicable-judgment challenger trial contract, same-physical-call live/challenger comparison, automatic activation of pending Refiner candidates as non-enforcing challengers, Owner-approved atomic replacement through the existing Owner decision service, atomic challenger rejection with feedback into later Refiner input, rollback to previously approved versions through the same promotion authority, and `pd rule challenger status|approve|reject` plus `pd rule rollback` / `pd rule versions` operator surfaces. Challenger trials remain evidence-only until an authenticated configured Owner explicitly promotes them.
+- f5fc0fd: SPEC-PD-RULE-PRECONDITION-EVIDENCE tasks 28/29: declaration credibility evidence, durable Fact_Request capture, and offline declaration audit inputs.
+  
+  Computes investigate/verify cross-check scores for `pd mode declare` from the same host-semantics/path normalization used by production evidence, persists them with the declaration, and returns them in the CLI result. Adds the durable `fact_requests` store keyed by normalized observe fingerprints, wires Artificer `fact_unavailable` and Refiner `no_change` fact requests into production runner assembly, and exposes a read-only list port for Console/Owner inspection. Adds the sampled offline `declaration_audit` scan using the verbatim P-12 judge prompt; it writes `offline_review` Policy_Label evidence only and never changes judgments, decisions, or activation state. `workspace.declarationAuditSampleRatio` controls sampling (default 0/disabled; set a value in `(0,1]` such as `0.2` to opt in).
+
+### Patch Changes
+
+- Updated dependencies [e3f55fd]
+- Updated dependencies [675bd3a]
+- Updated dependencies [552d51c]
+- Updated dependencies [f5fc0fd]
+- Updated dependencies [27f4b58]
+  - @principles/core@12.2.0
+  - @principles/host-runtime@5.6.0
+
 ## 4.3.1
 
 ### Patch Changes
