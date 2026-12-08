@@ -135,6 +135,22 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     expect(input.samples.filter((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'decisionId') === 'call-shadow')).toEqual([]);
   });
 
+  it('does not reuse a previous version\'s same-lineage decisions as evidence metrics for the current ruleId', async () => {
+    const { workspace, artifactId } = await seedEvidenceWorkspace();
+    workspace.ledger.recordDecision({
+      ruleId: 'rule-evidence-v1', ruleLineageId: 'lineage-evidence', artifactId: 'art-rule-evidence-v1', activationId: 'act-rule-evidence-v1',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: SESSION, toolCallId: 'old-version-call',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
+    }, new Date());
+
+    const provider = createPolicyRefinerEvidenceProvider(workspace.gov);
+    const input = await provider.prepareInput({ artifactId });
+
+    expect(input.metrics.triggeredCount).toBe(0);
+    expect(input.metrics.applicableCount).toBe(0);
+  });
+
   it('keeps the full appeal window and binds each appeal to the pre-appeal decision of its exact host/project/session', async () => {
     const { workspace, artifactId } = await seedEvidenceWorkspace();
     const base = Date.now() - 60_000;

@@ -855,19 +855,22 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
-   * Every decision of one mode in one rule lineage's window, newest first.
+   * Every decision of one mode in one rule version's window, newest first.
    * Metrics must not derive from a bounded mixed-mode list: newer shadow rows
    * would otherwise crowd older live rows out before the caller filters.
+   * The key is the versioned ruleId, not the lineage: evidence from a superseded
+   * version must not make its replacement look refinement-worthy before the
+   * replacement has accumulated behavior of its own.
    */
-  listDecisionsForRuleInWindow(ruleLineageId: string, mode: PolicyDecisionMode, since: Date): PolicyDecisionRecord[] {
-    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+  listDecisionsForRuleVersionInWindow(ruleId: string, mode: PolicyDecisionMode, since: Date): PolicyDecisionRecord[] {
+    const rule = checkId(ruleId, 'ruleId');
     if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
     const from = checkClock(since);
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT * FROM policy_decisions
-      WHERE rule_lineage_id = ? AND mode = ? AND decided_at >= ?
+      WHERE rule_id = ? AND mode = ? AND decided_at >= ?
       ORDER BY decided_at DESC, rowid DESC
-    `).all(lineage, mode, from);
+    `).all(rule, mode, from);
     return rows.map(parseDecisionRow);
   }
 

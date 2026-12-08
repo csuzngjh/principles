@@ -82,13 +82,25 @@ function buildRefinerSamples(input: {
   const samples: unknown[] = [];
   const decisionsById = new Map(input.decisions.map((decision) => [decision.decisionId, decision]));
   const sessionKey = (value: { readonly hostKind: string; readonly projectWorkspacePath: string; readonly hostSessionId: string }): string => `${value.hostKind}\0${value.projectWorkspacePath}\0${value.hostSessionId}`;
-  for (const appeal of input.appeals) {
-    const appealKey = sessionKey(appeal);
-    let decision: (typeof input.decisions)[number] | undefined;
-    for (const candidate of input.decisions) {
-      if (sessionKey(candidate) !== appealKey || candidate.decidedAt > appeal.appealedAt) continue;
-      if (decision === undefined || candidate.decidedAt > decision.decidedAt) decision = candidate;
-    }
+  type AppealDecision = (typeof input.decisions)[number];
+  const decisionsBySession = new Map<string, AppealDecision[]>();
+  for (const decision of input.decisions) {
+    const key = sessionKey(decision);
+    const bucket = decisionsBySession.get(key);
+    if (bucket === undefined) decisionsBySession.set(key, [decision]);
+    else bucket.push(decision);
+  }
+  for (const bucket of decisionsBySession.values()) {
+    bucket.sort((left, right) => (left.decidedAt > right.decidedAt ? -1 : left.decidedAt < right.decidedAt ? 1 : 0));
+  }
+  // Only the first twenty appeals can survive the final display budget, so the
+  // model never pays the cost of associating older undisplayed appeals. Metrics
+  // still use the complete arrays passed to prepareInput; this subset is only
+  // for bounded model samples. Per-session buckets keep association roughly
+  // proportional to decisions-per-session instead of appeals × all decisions.
+  for (const appeal of input.appeals.slice(0, 20)) {
+    const bucket = decisionsBySession.get(sessionKey(appeal)) ?? [];
+    const decision = bucket.find((candidate) => candidate.decidedAt <= appeal.appealedAt);
     samples.push({ kind: 'waiver', appealedAt: appeal.appealedAt, hostSessionId: appeal.hostSessionId, reason: appeal.reason, decisionId: decision?.decisionId ?? null, facts: decision?.facts ?? null, conclusion: decision?.conclusion ?? null });
   }
   for (const label of input.labels.filter((item) => item.label === 'false_positive')) {
@@ -114,7 +126,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const ledger = new SqliteDecisionLedgerStore(connection);
         const now = new Date();
         const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-        const decisions = ledger.listDecisionsForRuleInWindow(active.ruleLineageId, 'live', since);
+        const decisions = ledger.listDecisionsForRuleVersionInWindow(active.ruleId, 'live', since);
         const labels = ledger.listLabels(active.ruleLineageId, 1000);
         const metricLabels = ledger.listLabelsForRuleInWindow(active.ruleLineageId, since);
         const cases = ledger.listLabelCases(active.ruleLineageId);

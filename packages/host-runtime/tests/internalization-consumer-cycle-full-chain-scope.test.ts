@@ -27,6 +27,7 @@ import path from 'node:path';
 import {
   createRuntimeStateHandle,
   createPITaskDiagnosticJson,
+  SqliteConnection,
   DreamerRunner,
   PhilosopherRunner,
   ScribeRunner,
@@ -38,6 +39,8 @@ import {
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
 import { completeTaskAsFencedOwner } from './fixtures/fenced-task-completion.js';
+import { seedPolicy } from './helpers/rule-policy-gate-fixture.js';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 const dirs: string[] = [];
 
@@ -166,6 +169,38 @@ describe('internalization_full_chain scan scope — real cycle config compositio
         expect(task.status).toBe('pending');
         expect(task.attemptCount).toBe(0);
       }
+    });
+  });
+
+  it('flag explicitly OFF: refinement triggers are not auto-enqueued even when scan evidence crosses the threshold', async () => {
+    const workspace = makeWorkspace((config) => {
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      config.features.internalization_full_chain = { category: 'core', enabled: false };
+    });
+    const connection = new SqliteConnection({ workspaceDir: workspace });
+    try {
+      await seedPolicy(connection, {
+        ruleId: 'rule-cycle-scan-off',
+        action: 'code_tool_hook_live_activate',
+        enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+        rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-cycle-scan-off' }),
+      });
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      for (const targetId of ['session-scan-off-a', 'session-scan-off-b']) {
+        ledger.addLabel({
+          ruleLineageId: 'lineage-cycle-scan-off', targetKind: 'session', targetId,
+          label: 'false_positive', actorKind: 'owner', ownerId: 'owner-test', note: 'threshold evidence',
+        }, new Date());
+      }
+    } finally {
+      connection.close();
+    }
+
+    await cycle(workspace);
+
+    await withState(workspace, async (sm) => {
+      const refiners = (await sm.listTasks({})).filter((task) => task.taskKind === 'policy_refiner');
+      expect(refiners).toEqual([]);
     });
   });
 

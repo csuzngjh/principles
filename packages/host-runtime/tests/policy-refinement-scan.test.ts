@@ -120,6 +120,46 @@ describe('scanPolicyRefinementTriggers', () => {
     } finally { await handle.close(); }
   });
 
+  it('does not count a previous version\'s same-lineage decisions toward the current ruleId trigger rate', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const seeded = await seedPolicy(workspace.connection, {
+      ruleId: 'rule-scan-v2',
+      action: 'code_tool_hook_live_activate',
+      enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-versioned' }),
+    });
+    const baseMs = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (const [index, hostSessionId] of ['old-triggered-a', 'old-triggered-b'].entries()) {
+      workspace.ledger.recordDecision({
+        ruleId: 'rule-scan-v1',
+        ruleLineageId: 'lineage-scan-versioned',
+        artifactId: 'art-rule-scan-v1',
+        activationId: 'act-rule-scan-v1',
+        mode: 'live',
+        hostKind: 'codex',
+        projectWorkspacePath: workspace.project,
+        hostSessionId,
+        toolCallId: `old-call-${index}`,
+        exprResult: 'true',
+        conclusion: 'remind',
+        missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] },
+        facts: { 'action.kind': 'write' },
+        advisoryDelivered: true,
+      }, new Date(baseMs + index));
+    }
+    for (const hostSessionId of ['current-a', 'current-b', 'current-c', 'current-d']) {
+      workspace.ledger.bumpApplicable({ ruleId: 'rule-scan-v2', mode: 'live', hostSessionId }, new Date());
+    }
+
+    const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
+    try {
+      const result = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(result.enqueued).toEqual([]);
+    } finally { await handle.close(); }
+  });
+
   it('suppresses refinement while a challenger activation exists for the same lineage', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);

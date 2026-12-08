@@ -473,13 +473,22 @@ async function executeConsumerCycle(
       { owner, runtimeKind, dryRun: true },
     );
 
-    try {
-      const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
-      if (refinementScan.enqueued.length > 0) {
-        emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
+    // PRI-419 amendment: when internalization_full_chain is ON (default), the
+    // consumer advances the full dreamer→…→evaluator→rollout_reviewer chain
+    // so artifacts reach validation_status='validated' and the approval queue is
+    // populated unattended. The human gate is the approval queue (Console), not
+    // the rollout_reviewer step. flag-off reverts to dreamer-only.
+    const fullChainFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_full_chain');
+
+    if (fullChainFlag.enabled) {
+      try {
+        const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
+        if (refinementScan.enqueued.length > 0) {
+          emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
+        }
+      } catch (error) {
+        emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
       }
-    } catch (error) {
-      emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
     }
 
     const readModel = new InternalizationQueueReadModel(stateManager);
@@ -498,12 +507,6 @@ async function executeConsumerCycle(
       logger.warn(`[PD:${logLabel}] Backlog detected: ${snapshot.readyTasks.length} tasks ready. Processing only one task.`);
     }
 
-    // PRI-419 amendment: when internalization_full_chain is ON (default), the
-    // consumer advances the full dreamer→…→evaluator→rollout_reviewer chain
-    // so artifacts reach validation_status='validated' and the approval queue is
-    // populated unattended. The human gate is the approval queue (Console), not
-    // the rollout_reviewer step. flag-off reverts to dreamer-only.
-    const fullChainFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_full_chain');
     const consumerRunnerKinds = fullChainFlag.enabled
       ? FULL_CHAIN_CONSUMER_RUNNER_KINDS
       : DEFAULT_CONSUMER_RUNNER_KINDS;
