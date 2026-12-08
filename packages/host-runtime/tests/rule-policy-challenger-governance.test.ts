@@ -180,6 +180,50 @@ describe('RulePolicy challenger governance', () => {
     expect(JSON.stringify(decisions)).toContain('promote_live');
   });
 
+  it('starts at most one challenger per lineage even when multiple pending candidates are scanned in one cycle', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    const secondContent = envelope(3, { refinementOfArtifactId: ids.liveArtifactId, suggestedEnforcement: ENFORCEMENT });
+    insertArtifact(workspace, artifactRow('art-candidate-policy-second', 'principle', 'pending', secondContent));
+
+    const sync = await syncPolicyChallengerCandidates(workspace.gov);
+    expect(sync.started).toHaveLength(1);
+    expect(sync.skipped).toEqual([expect.objectContaining({ reason: 'challenger_already_active' })]);
+    const count: unknown = workspace.connection.getDb().prepare(`
+      SELECT COUNT(*) AS n FROM activations WHERE action = 'code_tool_hook_challenger_activate' AND deactivated_at IS NULL
+    `).get();
+    expect(count).toMatchObject({ n: 1 });
+  });
+
+  it('keeps live/challenger comparison pairs when newer shadow noise exceeds the legacy 1000-row display bound', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    await syncPolicyChallengerCandidates(workspace.gov);
+    const status = (await readPolicyChallengerStatuses(workspace.gov))[0];
+    if (status === undefined) throw new Error('challenger status missing');
+    const activatedMs = Date.parse(status.activatedAt);
+    const liveRuleId = envelope(1, {}).ruleId;
+    const record = (input: { readonly mode: 'live' | 'shadow' | 'challenger'; readonly ruleId: string; readonly artifactId: string; readonly toolCallId: string; readonly offsetMs: number; readonly conclusion: 'observe' | 'block' }) => workspace.ledger.recordDecision({
+      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: `activation-${input.mode}`,
+      mode: input.mode, hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'session-compare', toolCallId: input.toolCallId,
+      exprResult: 'true', conclusion: input.conclusion, missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: input.mode !== 'challenger',
+    }, new Date(activatedMs + input.offsetMs));
+
+    record({ mode: 'live', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: 'same-physical-call', offsetMs: 1, conclusion: 'block' });
+    record({ mode: 'challenger', ruleId: ids.candidateRuleId, artifactId: ids.candidateArtifactId, toolCallId: 'same-physical-call', offsetMs: 2, conclusion: 'observe' });
+    for (let index = 0; index < 1001; index += 1) {
+      record({ mode: 'shadow', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: `shadow-noise-${index}`, offsetMs: 10 + index, conclusion: 'observe' });
+    }
+
+    const compared = (await readPolicyChallengerStatuses(workspace.gov))[0];
+    expect(compared?.comparison.pairedDecisions).toBe(1);
+    expect(compared?.comparison.moreBlocks).toBe(0);
+    expect(compared?.comparison.fewerBlocks).toBe(1);
+  });
+
   it('rejects a challenger atomically without touching live and feeds the Owner reason into the next Refiner input', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
