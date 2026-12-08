@@ -404,16 +404,24 @@ given('两次 false_positive 标注已写入账本', async () => {
   }
   const decisions = world.connection.getDb().prepare(
     `SELECT decision_id FROM policy_decisions WHERE rule_id = ? AND mode = 'live' ORDER BY rowid`,
-  ).all(world.ruleId) as readonly { decision_id: string }[];
-  expect(decisions.length).toBe(2);
+  ).all(world.ruleId);
   for (const row of decisions) {
+    if (typeof row !== 'object' || row === null || !('decision_id' in row) || typeof row.decision_id !== 'string') {
+      throw new Error('policy_decisions row missing decision_id');
+    }
+  }
+  // runtime-contract-exempt: ERR-001 rows shape-guarded above (test-only sqlite rows written by this scenario)
+  const decisionRows = decisions as readonly { decision_id: string }[];
+  expect(decisions.length).toBe(2);
+  for (const row of decisionRows) {
     await parsePd([
       'rule', 'label', '--decision', row.decision_id, '--label', 'false_positive',
       '--note', 'edit_file already reviewed elsewhere', '--workspace', world.gov,
     ]);
     expect(world.lastExitCode ?? 0).toBe(0);
   }
-  const cases = world.connection.getDb().prepare(`SELECT case_id FROM policy_label_cases`).all() as readonly unknown[];
+  const cases: unknown = world.connection.getDb().prepare(`SELECT case_id FROM policy_label_cases`).all();
+  if (!Array.isArray(cases)) throw new Error('expected array from policy_label_cases');
   expect(cases.length).toBe(2);
 });
 
@@ -446,10 +454,17 @@ when('改进流程用桩模型产出缩窄触发器的候选版本', async () =>
   expect(outcome.taskKind).toBe('policy_refiner');
   const tasks = world.connection.getDb().prepare(
     `SELECT task_id, status, last_error, diagnostic_json FROM tasks WHERE task_kind = 'policy_refiner'`,
-  ).all() as readonly { task_id: string; status: string; last_error: string | null; diagnostic_json: string | null }[];
+  ).all();
+  for (const row of tasks) {
+    if (typeof row !== 'object' || row === null || !('status' in row) || typeof row.status !== 'string') {
+      throw new Error('tasks row missing status');
+    }
+  }
+  // runtime-contract-exempt: ERR-001 rows shape-guarded above (test-only sqlite rows written by this scenario)
+  const taskRows = tasks as readonly { task_id: string; status: string; last_error: string | null; diagnostic_json: string | null }[];
   expect(
-    tasks.map((task) => task.status),
-    `refiner task diagnostics: ${tasks.map((task) => `${task.status} ${task.last_error ?? ''} ${task.diagnostic_json ?? ''}`).join(' | ').slice(0, 3000)}`,
+    taskRows.map((task) => task.status),
+    `refiner task diagnostics: ${taskRows.map((task) => `${task.status} ${task.last_error ?? ''} ${task.diagnostic_json ?? ''}`).join(' | ').slice(0, 3000)}`,
   ).toEqual(['succeeded']);
 });
 
@@ -457,9 +472,18 @@ then('候选版本的持久化报告显示全部标注用例通过', () => {
   if (!world) throw new Error('world missing');
   const candidates = world.connection.getDb().prepare(
     `SELECT artifact_id, content_json FROM pi_artifacts WHERE artifact_id != ?`,
-  ).all(world.artifactId) as readonly { artifact_id: string; content_json: string }[];
-  expect(candidates.length).toBe(1);
-  const candidate = candidates[0];
+  ).all(world.artifactId);
+  for (const row of candidates) {
+    if (typeof row !== 'object' || row === null
+      || !('artifact_id' in row) || typeof row.artifact_id !== 'string'
+      || !('content_json' in row) || typeof row.content_json !== 'string') {
+      throw new Error('pi_artifacts row missing artifact_id/content_json');
+    }
+  }
+  // runtime-contract-exempt: ERR-001 rows shape-guarded above (test-only sqlite rows written by this scenario)
+  const candidateRows = candidates as readonly { artifact_id: string; content_json: string }[];
+  expect(candidateRows.length).toBe(1);
+  const candidate = candidateRows[0];
   if (candidate === undefined) throw new Error('candidate missing');
   world.candidateArtifactId = candidate.artifact_id;
   const content = JSON.parse(candidate.content_json) as {
