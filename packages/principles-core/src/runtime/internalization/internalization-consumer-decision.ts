@@ -29,6 +29,7 @@ export const FULL_CHAIN_CONSUMER_RUNNER_KINDS: readonly RunnerKind[] = [
   'artificer',
   'evaluator',
   'rollout_reviewer',
+  'policy_refiner',
 ] as const;
 
 export interface ConsumerDecision {

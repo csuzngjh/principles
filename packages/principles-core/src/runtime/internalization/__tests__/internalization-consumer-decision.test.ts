@@ -121,6 +121,7 @@ describe('computeConsumerDecision — boundary conditions', () => {
     expect(fullChain.shouldConsume).toBe(true);
     expect(fullChain.runnerKinds).toEqual(FULL_CHAIN_CONSUMER_RUNNER_KINDS);
     expect(fullChain.runnerKinds).toContain('rollout_reviewer');
+    expect(fullChain.runnerKinds).toContain('policy_refiner');
 
     // No-ready-tasks path also echoes the override (used in SKIP telemetry).
     const noTasks = computeConsumerDecision({

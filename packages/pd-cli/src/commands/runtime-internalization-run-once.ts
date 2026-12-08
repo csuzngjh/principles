@@ -8,7 +8,7 @@ import {
   TestDoubleRuntimeAdapter,
   piTaskBelongsToCandidates,
 } from '@principles/core/runtime';
-import type { WakeOnceResult, DreamerRunnerResult, PhilosopherRunnerResult, ScribeRunnerResult, ArtificerRunnerResult, EvaluatorRunnerResult, RolloutReviewerRunnerResult, PDRuntimeAdapter, PeerRunnerKind, OutputLanguage, ArtificerHostSemanticContext, PITaskRecord } from '@principles/core/runtime';
+import type { WakeOnceResult, DreamerRunnerResult, PhilosopherRunnerResult, ScribeRunnerResult, ArtificerRunnerResult, EvaluatorRunnerResult, RolloutReviewerRunnerResult, PolicyRefinerRunnerResult, PDRuntimeAdapter, PeerRunnerKind, OutputLanguage, ArtificerHostSemanticContext, PITaskRecord } from '@principles/core/runtime';
 import { resolveRuntimeConfigForAgent, AGENT_NAME_FOR_TASK_KIND, isRuntimeConfigError, buildArtificerHostSemanticContext } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { readOutputLanguageFromWorkspace } from '../config-reader.js';
@@ -61,7 +61,7 @@ const RUNTIME_KIND = 'local-worker';
 // Owner approval queue (the human gate), whether it runs here or in the
 // auto-consumer. Historical topology evidence (pre-full-chain, superseded):
 // docs/plans/2026-06-mvp-slimming-candidates-1-2/c2-live-runner-chain.md
-const SUPPORTED_RUNNERS = new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer']);
+const SUPPORTED_RUNNERS = new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer', 'policy_refiner']);
 
 interface RunOnceOutput {
   decision: string;
@@ -72,7 +72,7 @@ interface RunOnceOutput {
   runId?: string;
   artifactId?: string;
   resultRef?: string;
-  runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult;
+  runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult;
   skipReason?: string;
   conflictReason?: string;
   reason?: string;
@@ -88,7 +88,7 @@ interface RunOnceOutput {
   timeoutSource?: string;
 }
 
-function buildOutput(wakeResult: WakeOnceResult, runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult, skipReason?: string): RunOnceOutput {
+function buildOutput(wakeResult: WakeOnceResult, runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult, skipReason?: string): RunOnceOutput {
   const base: RunOnceOutput = { decision: wakeResult.decision };
 
   switch (wakeResult.decision) {
@@ -426,6 +426,27 @@ function buildTestDoubleAdapter(runnerKind: string, taskId: string): PDRuntimeAd
       }),
     });
   }
+  if (runnerKind === 'policy_refiner') {
+    // Calibration test double: a valid no_change outcome. This exercises lease,
+    // validation, task completion and telemetry without pretending that the
+    // CLI can assemble a candidate artifact outside the host evidence path.
+    return new TestDoubleRuntimeAdapter({
+      onPollRun: (_runId: string) => ({
+        runId: _runId,
+        status: 'succeeded',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+      }),
+      onFetchOutput: (_runId: string) => ({
+        runId: _runId,
+        payload: {
+          kind: 'no_change',
+          reason: 'Test-double refiner has no evidence-backed revision.',
+          factRequest: null,
+        },
+      }),
+    });
+  }
   // dreamer / default
   return new TestDoubleRuntimeAdapter({
     onPollRun: (_runId: string) => ({
@@ -671,7 +692,7 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
       return;
     }
 
-    let runnerResult: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | undefined = undefined;
+    let runnerResult: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult | undefined = undefined;
 
     if (wakeResult.decision === 'would_lease') {
       if (wakeResult.taskKind !== runnerKind) {
@@ -809,6 +830,9 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
             };
             break;
           }
+          case 'policy_refiner':
+            executionInput = { taskKind: 'policy_refiner', ...baseInput, runnerOptions: runnerOptionsWithConfig };
+            break;
           case 'rollout_reviewer': {
             // PRI-708 / PRI-713: canonical rollout governance — the SAME
             // dispatchActivation + reopenRevisionTarget factory the consumer

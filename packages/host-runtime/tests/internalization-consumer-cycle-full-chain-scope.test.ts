@@ -27,9 +27,11 @@ import path from 'node:path';
 import {
   createRuntimeStateHandle,
   createPITaskDiagnosticJson,
+  SqliteConnection,
   DreamerRunner,
   PhilosopherRunner,
   ScribeRunner,
+  PolicyRefinerRunner,
   getDefaultPdConfig,
   type RuntimeStateManager,
   type PdConfig,
@@ -37,6 +39,8 @@ import {
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
 import { completeTaskAsFencedOwner } from './fixtures/fenced-task-completion.js';
+import { seedPolicy } from './helpers/rule-policy-gate-fixture.js';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 const dirs: string[] = [];
 
@@ -105,6 +109,7 @@ beforeEach(() => {
   markSucceeded(DreamerRunner);
   markSucceeded(PhilosopherRunner);
   markSucceeded(ScribeRunner);
+  markSucceeded(PolicyRefinerRunner);
 });
 
 afterEach(() => {
@@ -167,6 +172,38 @@ describe('internalization_full_chain scan scope — real cycle config compositio
     });
   });
 
+  it('flag explicitly OFF: refinement triggers are not auto-enqueued even when scan evidence crosses the threshold', async () => {
+    const workspace = makeWorkspace((config) => {
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      config.features.internalization_full_chain = { category: 'core', enabled: false };
+    });
+    const connection = new SqliteConnection({ workspaceDir: workspace });
+    try {
+      await seedPolicy(connection, {
+        ruleId: 'rule-cycle-scan-off',
+        action: 'code_tool_hook_live_activate',
+        enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+        rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-cycle-scan-off' }),
+      });
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      for (const targetId of ['session-scan-off-a', 'session-scan-off-b']) {
+        ledger.addLabel({
+          ruleLineageId: 'lineage-cycle-scan-off', targetKind: 'session', targetId,
+          label: 'false_positive', actorKind: 'owner', ownerId: 'owner-test', note: 'threshold evidence',
+        }, new Date());
+      }
+    } finally {
+      connection.close();
+    }
+
+    await cycle(workspace);
+
+    await withState(workspace, async (sm) => {
+      const refiners = (await sm.listTasks({})).filter((task) => task.taskKind === 'policy_refiner');
+      expect(refiners).toEqual([]);
+    });
+  });
+
   it('sparse config features:{} — registry default ON yields full-chain scan behavior', async () => {
     const workspace = makeWorkspace((config) => {
       // Extreme sparse shape: the features section exists (required by the
@@ -207,5 +244,29 @@ describe('internalization_full_chain scan scope — real cycle config compositio
     expect(outcome.ran).toBe(true);
     expect(outcome.taskKind).toBe('philosopher');
     expect(outcome.taskId).toBe('philosopher-1-corr-scope-prompt');
+  });
+
+  it('dispatches a ready policy_refiner task through the real consumer switch, then continues to later ready work', async () => {
+    const workspace = makeWorkspace((config) => {
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      config.features.internalization_full_chain = { category: 'core', enabled: true };
+    });
+    await seedTask(workspace, 'policy-refiner-oldest-corr-scope-prompt', 'policy_refiner', 'pending', []);
+    await seedTask(workspace, 'dreamer-after-refiner-corr-scope-prompt', 'dreamer', 'pending', []);
+
+    const first = await cycle(workspace);
+    expect(first.ran).toBe(true);
+    expect(first.taskKind).toBe('policy_refiner');
+    expect(first.taskId).toBe('policy-refiner-oldest-corr-scope-prompt');
+
+    const second = await cycle(workspace);
+    expect(second.ran).toBe(true);
+    expect(second.taskKind).toBe('dreamer');
+    expect(second.taskId).toBe('dreamer-after-refiner-corr-scope-prompt');
+
+    await withState(workspace, async (sm) => {
+      expect((await sm.getTask('policy-refiner-oldest-corr-scope-prompt'))?.status).toBe('succeeded');
+      expect((await sm.getTask('dreamer-after-refiner-corr-scope-prompt'))?.status).toBe('succeeded');
+    });
   });
 });

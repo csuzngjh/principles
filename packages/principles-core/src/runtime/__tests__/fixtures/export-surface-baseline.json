@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 2051,
+      "count": 2055,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1351,6 +1351,10 @@
         "PiAiRuntimeAdapterConfig",
         "PiArtifactRow",
         "PluginSurfaceEntry",
+        "PolicyRefinerInputEvidence",
+        "PolicyRefinerInputProvider",
+        "PolicyRefinerRunner",
+        "PolicyRefinerRunnerResult",
         "Principle",
         "PrincipleAdherenceResult",
         "PrincipleAssociation",
@@ -2758,16 +2762,21 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 10,
+      "count": 15,
       "symbols": [
         "MODE_DECLARATION_DIR_KEY",
         "MODE_DECLARATION_EXEMPT_PREFIXES",
         "MODE_DECLARATION_MAX_BYTES",
         "ModeDeclarationStoreError",
+        "PolicyMetrics",
+        "STRICTNESS_TRIGGER_BUDGETS",
+        "ShouldRefineResult",
         "SqliteDecisionLedgerStore",
         "SqliteModeDeclarationStore",
         "checkHostSessionId",
+        "computePolicyMetrics",
         "isDeclarationFilePath",
+        "shouldRefine",
         "validateModeDeclarationV1",
         "validateWaiverV1"
       ]

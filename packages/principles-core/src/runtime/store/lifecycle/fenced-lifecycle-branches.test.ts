@@ -124,6 +124,56 @@ describe('fenced lifecycle guards (real SQLite)', () => {
     expect(task?.status).toBe('leased');
   });
 
+  it('commits a policy candidate artifact and task success atomically under a live fence', async () => {
+    const result = await mgr.commitPIArtifactAndFinalize({
+      fence,
+      runId,
+      resultRef: `policy_refiner://${runId}`,
+      artifact: {
+        artifactId: 'pi-art-atomic-success',
+        artifactKind: 'principle',
+        sourceTaskId: TASK_ID,
+        sourceRuleId: 'rule-atomic',
+        sourcePrincipleId: 'principle-atomic',
+        lineageArtifactIds: [],
+        validationStatus: 'pending',
+        contentJson: '{"ruleId":"rule-atomic"}',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+
+    expect(result.task.status).toBe('succeeded');
+    expect((await mgr.piArtifactStore.getArtifactById('pi-art-atomic-success'))?.artifactId).toBe('pi-art-atomic-success');
+  });
+
+  it('rolls back both the policy candidate artifact and task success when the fence is stale', async () => {
+    mgr.connection.getDb()
+      .prepare('UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?')
+      .run(new Date(Date.now() - 60_000).toISOString(), TASK_ID);
+
+    await expect(mgr.commitPIArtifactAndFinalize({
+      fence,
+      runId,
+      resultRef: `policy_refiner://${runId}`,
+      artifact: {
+        artifactId: 'pi-art-atomic-stale',
+        artifactKind: 'principle',
+        sourceTaskId: TASK_ID,
+        sourceRuleId: 'rule-atomic',
+        sourcePrincipleId: 'principle-atomic',
+        lineageArtifactIds: [],
+        validationStatus: 'pending',
+        contentJson: '{"ruleId":"rule-atomic"}',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    })).rejects.toMatchObject({ category: 'lease_conflict' });
+
+    expect((await mgr.getTask(TASK_ID))?.status).toBe('leased');
+    expect(await mgr.piArtifactStore.getArtifactById('pi-art-atomic-stale')).toBeNull();
+  });
+
   it('refuses an atomic commit whose payload belongs to another task', async () => {
     // The commit unit is addressed by the fence; a payload for a different task
     // would publish artifacts under the wrong lineage, so it is rejected before

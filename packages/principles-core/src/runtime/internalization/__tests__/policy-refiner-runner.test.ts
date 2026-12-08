@@ -1,0 +1,366 @@
+import { describe, expect, it, vi } from 'vitest';
+import { PolicyRefinerRunner, type PolicyRefinerInputEvidence, type PolicyRefinerInputProvider } from '../policy-refiner-runner.js';
+import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
+import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
+import type { RulePolicyV2, PolicyTestCase, PolicyEnforcement } from '../rule-policy/rule-policy.js';
+import type { PolicyMetrics } from '../rule-policy/policy-metrics.js';
+import type { TaskRecord } from '../../task-status.js';
+import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
+import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
+import { installFencedLeaseMock } from '../../__tests__/fixtures/fenced-state-manager.js';
+
+const TASK_ID = 'policy-refiner-task-001';
+const CURRENT_ARTIFACT_ID = 'pi-art-current-policy-001';
+const ENFORCEMENT: PolicyEnforcement = { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 };
+
+function facts(kind: string): { readonly 'action.kind': string } {
+  return { 'action.kind': kind };
+}
+
+function testCase(id: string, origin: PolicyTestCase['origin'], kind: string): PolicyTestCase {
+  return { id, origin, description: id, facts: facts(kind), expect: kind === 'write' ? 'trigger' : 'no_trigger' };
+}
+
+function basePolicy(overrides: Partial<RulePolicyV2> = {}): RulePolicyV2 {
+  return {
+    version: 2,
+    principleId: 'principle-1',
+    appliesTo: ['write'],
+    trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+    obligation: {
+      label: 'verify writes',
+      acts: ['verify'],
+      customChecks: [],
+      freshAfter: 'session',
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    suggestedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+    extraExemptPrefixes: [],
+    messages: { why: 'Writes need verification.' },
+    tests: [
+      testCase('source-1', 'source', 'write'),
+      testCase('positive-1', 'positive', 'write'),
+      testCase('positive-2', 'positive', 'write'),
+      testCase('negative-1', 'negative', 'read'),
+      testCase('negative-2', 'negative', 'search'),
+    ],
+    ...overrides,
+  };
+}
+
+const METRICS: PolicyMetrics = {
+  windowDays: 14,
+  applicableCount: 10,
+  triggeredCount: 4,
+  triggerRate: 0.4,
+  remindedSessionCount: 2,
+  compliantSessionCount: 1,
+  complianceRate: 0.5,
+  appealCount: 0,
+  appealEligibleCount: 2,
+  appealRate: 0,
+  falsePositiveCount: 2,
+  missedCount: 0,
+};
+
+function inputEvidence(labelFacts: Record<string, unknown> = facts('write')): PolicyRefinerInputEvidence {
+  return {
+    currentArtifactId: CURRENT_ARTIFACT_ID,
+    ruleLineageId: 'lineage-1',
+    versionSequence: 2,
+    currentPolicy: basePolicy(),
+    enforcement: ENFORCEMENT,
+    strictness: 'medium',
+    principle: { statement: 'Verify writes' },
+    intentContract: { ownerIntent: 'verify writes' },
+    ruleCard: { title: 'Verify writes' },
+    currentInputContract: {
+      intentContract: { ownerIntent: 'verify writes' },
+      sourceScribeArtifactId: 'scribe-artifact-1',
+      hostCapabilities: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+    },
+    host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+    metrics: METRICS,
+    samples: [],
+    rejectionReasons: [],
+    labelCases: [{
+      caseId: 'case-1',
+      labelId: 'label-1',
+      facts: labelFacts,
+      expect: 'trigger',
+      description: 'Owner missed case',
+    }],
+  };
+}
+
+function provider(evidence: PolicyRefinerInputEvidence): PolicyRefinerInputProvider {
+  return {
+    prepareInput: () => Promise.resolve(evidence),
+    prepare: () => Promise.resolve({
+      sessions: [],
+      host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+    }),
+  };
+}
+
+function task(): TaskRecord {
+  return {
+    taskId: TASK_ID,
+    taskKind: 'policy_refiner',
+    status: 'pending',
+    attemptCount: 0,
+    maxAttempts: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    diagnosticJson: createPITaskDiagnosticJson({
+      dependencyTaskIds: [],
+      channel: 'code_tool_hook',
+      timeoutMs: 300000,
+      inputArtifactRefs: [{ artifactType: 'rule_policy', ref: CURRENT_ARTIFACT_ID }],
+      outputArtifactRefs: [],
+    }),
+  };
+}
+
+function stateManager(): RuntimeStateManager {
+  const current = task();
+  return installFencedLeaseMock({
+    acquireLease: vi.fn().mockResolvedValue(current),
+    getTask: vi.fn().mockImplementation((id: string) => Promise.resolve(id === TASK_ID ? current : null)),
+    getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [], degradedRuns: [] }),
+    updateRunOutput: vi.fn().mockResolvedValue(undefined),
+    markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+    markTaskFailed: vi.fn().mockResolvedValue(undefined),
+    markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+    markTaskNeedsHumanReview: vi.fn().mockResolvedValue(undefined),
+    getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+  }) as unknown as RuntimeStateManager;
+}
+
+async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerInputEvidence = inputEvidence(), evidenceProvider?: PolicyRefinerInputProvider) {
+  const artifactStore = new MemoryPIArtifactStore();
+  const queue = [...outputs];
+  const starts: unknown[] = [];
+  const payloads = new Map<string, unknown>();
+  const runtimeAdapter = new TestDoubleRuntimeAdapter({
+    onStartRun: (input) => {
+      starts.push(input);
+      const runId = `run-${starts.length}`;
+      const payload = queue.length > 0 ? queue.shift() : outputs[outputs.length - 1];
+      payloads.set(runId, payload);
+      return { runId, runtimeKind: 'test-double', startedAt: new Date().toISOString() };
+    },
+    onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
+  });
+  const manager = stateManager();
+  Object.defineProperty(manager, 'commitPIArtifactAndFinalize', {
+    value: vi.fn().mockImplementation(async (input: {
+      readonly resultRef: string;
+      readonly artifact: Parameters<MemoryPIArtifactStore['upsertArtifact']>[0];
+    }) => {
+      const artifact = await artifactStore.upsertArtifact(input.artifact);
+      return { artifact, task: { ...task(), status: 'succeeded', resultRef: input.resultRef }, resultRef: input.resultRef };
+    }),
+  });
+  const runner = new PolicyRefinerRunner({
+    stateManager: manager,
+    runtimeAdapter,
+    eventEmitter: { emitTelemetry: vi.fn() },
+    artifactStore,
+    refinerEvidence: evidenceProvider ?? provider(evidence),
+  }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000 });
+  return { runner, artifactStore, starts, manager };
+}
+
+describe('PolicyRefinerRunner', () => {
+  it('accepts a passing revision and writes a candidate artifact without activation', async () => {
+    const { runner, artifactStore, starts } = await makeRunner([{ kind: 'revision', policy: basePolicy(), changeSummary: 'No semantic change; evidence insufficient for a narrower trigger.', evidenceUsed: ['label-1'], suggestedEnforcement: null }]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(1);
+    const artifacts = await artifactStore.listBySourceTaskId(TASK_ID);
+    expect(artifacts).toHaveLength(1);
+    const content = JSON.parse(artifacts[0]?.contentJson ?? '{}') as { ruleId?: string; meta?: { versionSequence?: number; ruleLineageId?: string }; inputContract?: { refinementOfArtifactId?: string; sourceScribeArtifactId?: string; hostCapabilities?: { exemptPrefixes?: readonly string[] } } };
+    expect(content.meta?.versionSequence).toBe(3);
+    expect(content.meta?.ruleLineageId).toBe('lineage-1');
+    expect(content.inputContract?.refinementOfArtifactId).toBe(CURRENT_ARTIFACT_ID);
+    expect(content.inputContract?.sourceScribeArtifactId).toBe('scribe-artifact-1');
+    expect(content.inputContract?.hostCapabilities?.exemptPrefixes).toEqual(['.principles/modes/']);
+    expect(artifacts[0]?.validationStatus).toBe('pending');
+  });
+
+  it('succeeds with no_change and writes no artifact', async () => {
+    const { runner, artifactStore } = await makeRunner([{ kind: 'no_change', reason: 'Evidence does not support a safe change.', factRequest: null }]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('revises once after a failing labeled case and includes the fresh round report', async () => {
+    const bad = basePolicy({ trigger: { const: false } });
+    const { runner, starts } = await makeRunner([
+      { kind: 'revision', policy: bad, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const second = starts[1] as { inputPayload: string };
+    expect(second.inputPayload).toContain('<pd_generation_report>');
+    expect(second.inputPayload).toContain('"kind": "test"');
+  });
+
+  it('feeds each round only its own fresh failure: validation failure then deterministic test failure', async () => {
+    const bad = basePolicy({ trigger: { const: false } });
+    const { runner, starts } = await makeRunner([
+      { kind: 'not-a-refiner-output' },
+      { kind: 'revision', policy: bad, changeSummary: 'bad deterministic revision', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(3);
+    const second = (starts[1] as { inputPayload: string }).inputPayload;
+    const third = (starts[2] as { inputPayload: string }).inputPayload;
+    expect(second).toContain('kind must be revision or no_change');
+    expect(third).toContain('"kind": "test"');
+    expect(third).not.toContain('kind must be revision or no_change');
+  });
+
+  it('exhausts three rounds when every revision fails the labeled case and writes no artifact', async () => {
+    const bad = basePolicy({ trigger: { const: false } });
+    const output = { kind: 'revision', policy: bad, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const { runner, artifactStore, starts } = await makeRunner([output, output, output]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_refinement_failed_after_3_rounds');
+    expect(starts).toHaveLength(3);
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('refuses to write the candidate when the source artifact stops being current before commit', async () => {
+    const evidence = inputEvidence();
+    let prepareInputCalls = 0;
+    const staleAfterFirstRead: PolicyRefinerInputProvider = {
+      prepareInput: () => {
+        prepareInputCalls += 1;
+        return prepareInputCalls === 1
+          ? Promise.resolve(evidence)
+          : Promise.reject(new Error(`policy_not_current_live:${CURRENT_ARTIFACT_ID}`));
+      },
+      prepare: () => Promise.resolve({
+        sessions: [],
+        host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+      }),
+    };
+    const { runner, artifactStore } = await makeRunner([
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ], evidence, staleAfterFirstRead);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_not_current_live');
+    expect(prepareInputCalls).toBe(2);
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('invalidates the candidate without writing when the permanent label-case set changes during execution', async () => {
+    const evidence = inputEvidence();
+    let prepareInputCalls = 0;
+    const changedCasesAfterFirstRead: PolicyRefinerInputProvider = {
+      prepareInput: () => {
+        prepareInputCalls += 1;
+        if (prepareInputCalls === 1) return Promise.resolve(evidence);
+        return Promise.resolve({
+          ...evidence,
+          labelCases: [
+            ...evidence.labelCases,
+            {
+              caseId: 'case-added-during-run',
+              labelId: 'label-added-during-run',
+              facts: facts('write'),
+              expect: 'trigger',
+              description: 'Owner added this case while the model was running',
+            },
+          ],
+        });
+      },
+      prepare: () => Promise.resolve({
+        sessions: [],
+        host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+      }),
+    };
+    const { runner, artifactStore } = await makeRunner([
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ], evidence, changedCasesAfterFirstRead);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_refiner_label_cases_changed');
+    expect(prepareInputCalls).toBe(2);
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('increments the version beyond an already written candidate in the same lineage', async () => {
+    const output = { kind: 'revision', policy: basePolicy(), changeSummary: 'first', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const secondOutput = structuredClone(output);
+    const first = await makeRunner([output]);
+    await first.runner.run(TASK_ID);
+    const secondTaskId = 'policy-refiner-task-002';
+    const firstTask = task();
+    const secondManager = installFencedLeaseMock({
+      acquireLease: vi.fn().mockResolvedValue({ ...firstTask, taskId: secondTaskId }),
+      getTask: vi.fn().mockImplementation((id: string) => Promise.resolve(id === secondTaskId ? { ...firstTask, taskId: secondTaskId } : null)),
+      getValidRunsByTaskTolerant: vi.fn().mockResolvedValue({ runs: [], degradedRuns: [] }),
+      updateRunOutput: vi.fn().mockResolvedValue(undefined),
+      markTaskSucceeded: vi.fn().mockResolvedValue(undefined),
+      markTaskFailed: vi.fn().mockResolvedValue(undefined),
+      markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
+      markTaskNeedsHumanReview: vi.fn().mockResolvedValue(undefined),
+      getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
+    }) as unknown as RuntimeStateManager;
+    Object.defineProperty(secondManager, 'commitPIArtifactAndFinalize', {
+      value: vi.fn().mockImplementation(async (input: {
+        readonly resultRef: string;
+        readonly artifact: Parameters<MemoryPIArtifactStore['upsertArtifact']>[0];
+      }) => {
+        const artifact = await first.artifactStore.upsertArtifact(input.artifact);
+        return { artifact, task: { ...firstTask, taskId: secondTaskId, status: 'succeeded', resultRef: input.resultRef }, resultRef: input.resultRef };
+      }),
+    });
+    const starts: unknown[] = [];
+    const runtimeAdapter = new TestDoubleRuntimeAdapter({
+      onStartRun: (input) => {
+        starts.push(input);
+        return { runId: 'run-second', runtimeKind: 'test-double', startedAt: new Date().toISOString() };
+      },
+      onFetchOutput: () => ({ runId: 'run-second', payload: structuredClone(secondOutput) }),
+    });
+    const second = new PolicyRefinerRunner({
+      stateManager: secondManager,
+      runtimeAdapter,
+      eventEmitter: { emitTelemetry: vi.fn() },
+      artifactStore: first.artifactStore,
+      refinerEvidence: provider(inputEvidence()),
+    }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000 });
+    const result = await second.run(secondTaskId);
+    expect(result.status).toBe('succeeded');
+    const artifacts = await first.artifactStore.listBySourceTaskId(secondTaskId);
+    const content = JSON.parse(artifacts[0]?.contentJson ?? '{}') as { meta?: { versionSequence?: number } };
+    expect(content.meta?.versionSequence).toBe(4);
+  });
+
+  it('feeds label_case_not_evaluable back when the candidate references facts missing from the label snapshot', async () => {
+    const candidate = basePolicy({ trigger: { and: [
+      { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+      { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 1 } },
+    ] } });
+    const { runner, starts } = await makeRunner([
+      { kind: 'revision', policy: candidate, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    expect((starts[1] as { inputPayload: string }).inputPayload).toContain('label_case_not_evaluable');
+  });
+});

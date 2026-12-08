@@ -87,11 +87,17 @@ export type DiagnosticianStageKind =
   | 'diag_router';
 
 /**
- * Broad execution-kind union — used by orchestrator for task dispatch.
- * Preserves the "6 peer runners" invariant: PeerRunnerKind and
- * DiagnosticianStageKind are disjoint sets.
+ * Calibration task kinds carried by the same internalization task queue but
+ * outside both the peer-generation DAG and the diagnostician pipeline.
  */
-export type RunnerKind = PeerRunnerKind | DiagnosticianStageKind;
+export type CalibrationRunnerKind = 'policy_refiner';
+
+/**
+ * Broad execution-kind union — used by orchestrator for task dispatch.
+ * Preserves the "6 peer runners" invariant: PeerRunnerKind,
+ * DiagnosticianStageKind, and CalibrationRunnerKind are disjoint sets.
+ */
+export type RunnerKind = PeerRunnerKind | DiagnosticianStageKind | CalibrationRunnerKind;
 
 // ── Artifact Types ────────────────────────────────────────────────────────────
 
@@ -303,10 +309,24 @@ export function isDiagnosticianStageKind(value: string): value is DiagnosticianS
 }
 
 /**
- * Type guard for RunnerKind (either PeerRunnerKind or DiagnosticianStageKind).
+ * All valid calibration runner kinds.
+ */
+export const CALIBRATION_RUNNER_KINDS: readonly CalibrationRunnerKind[] = [
+  'policy_refiner',
+] as const;
+
+/**
+ * Type guard for CalibrationRunnerKind.
+ */
+export function isCalibrationRunnerKind(value: string): value is CalibrationRunnerKind {
+  return CALIBRATION_RUNNER_KINDS.includes(value as CalibrationRunnerKind);
+}
+
+/**
+ * Type guard for RunnerKind (PeerRunnerKind, DiagnosticianStageKind, or CalibrationRunnerKind).
  */
 export function isRunnerKind(value: string): value is RunnerKind {
-  return isPeerRunnerKind(value) || isDiagnosticianStageKind(value);
+  return isPeerRunnerKind(value) || isDiagnosticianStageKind(value) || isCalibrationRunnerKind(value);
 }
 
 /**

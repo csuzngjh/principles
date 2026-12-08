@@ -747,6 +747,26 @@ export class SqliteModeDeclarationStore {
     });
   }
 
+  /** Every waiver for one rule at or after `since`, newest first. Metrics use the complete window; display callers may sample afterwards. */
+  listWaiversForRuleSince(ruleId: string, since: Date): ModeWaiverRecord[] {
+    if (!isNonEmptyString(ruleId)) {
+      throw new ModeDeclarationStoreError('invalid_input', 'ruleId must be a non-empty string.', 'Pass the rule id being counted.');
+    }
+    if (!(since instanceof Date) || !Number.isFinite(since.getTime())) {
+      throw new ModeDeclarationStoreError('invalid_input', 'since must be a valid Date.', 'Pass the start of the evidence window.');
+    }
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM mode_declarations
+      WHERE record_kind = 'waiver' AND waived_rule_id = ? AND recorded_at >= ?
+      ORDER BY sequence DESC
+    `).all(ruleId, since.toISOString());
+    return rows.map((row) => {
+      const parsed = parseRow(row, this.platform);
+      if (parsed.recordKind !== 'waiver') throw corrupt(parsed, 'waiver window query returned a non-waiver row');
+      return parsed;
+    });
+  }
+
   countWaiversForRule({ hostKind, projectWorkspacePath, hostSessionId, ruleId }: { hostKind: unknown; projectWorkspacePath: string; hostSessionId: string; ruleId: string }): number {
     const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
     if (!isNonEmptyString(ruleId)) {

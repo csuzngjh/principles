@@ -218,6 +218,7 @@ export const AGENT_NAME_FOR_TASK_KIND: Readonly<Record<string, InternalAgentName
   artificer: 'artificer',
   evaluator: 'evaluator',
   rollout_reviewer: 'rolloutReviewer',
+  policy_refiner: 'artificer',
 };
 
 interface ResolveRuntimeConfigForAgentOptions {

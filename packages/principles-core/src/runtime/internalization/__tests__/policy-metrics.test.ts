@@ -27,6 +27,22 @@ describe('computePolicyMetrics', () => {
     expect(metrics.triggerRate).toBeCloseTo(0.1);
   });
 
+  it('counts a session at most once in the trigger-rate numerator', () => {
+    const metrics = computePolicyMetrics({
+      decisions: [
+        decision({ hostSessionId: 'same-session', decidedAt: isoDaysAgo(2) }),
+        decision({ hostSessionId: 'same-session', decidedAt: isoDaysAgo(1) }),
+        decision({ hostSessionId: 'other-session', exprResult: 'false', conclusion: 'satisfied' }),
+      ],
+      applicableCount: 10,
+      labels: [],
+      appeals: [],
+      now: NOW,
+    });
+    expect(metrics.triggeredCount).toBe(1);
+    expect(metrics.triggerRate).toBeCloseTo(0.1);
+  });
+
   it('returns null trigger rate when the rule was never applicable', () => {
     const metrics = computePolicyMetrics({ decisions: [decision({})], applicableCount: 0, labels: [], appeals: [], now: NOW });
     expect(metrics.triggerRate).toBeNull();

@@ -10,7 +10,7 @@
  * files or loads configuration.
  */
 
-import type { RunnerKind, PeerRunnerKind, InternalizationChannel } from './peer-runner-contracts.js';
+import type { RunnerKind, InternalizationChannel } from './peer-runner-contracts.js';
 
 // ── MVP-Core task kinds ──────────────────────────────────────────────────────
 
@@ -25,13 +25,16 @@ import type { RunnerKind, PeerRunnerKind, InternalizationChannel } from './peer-
  * Manual advancement via `pd runtime internalization run-once --runner
  * rollout_reviewer` remains available for operators.
  */
-export const MVP_CORE_TASK_KINDS: readonly PeerRunnerKind[] = [
+export const MVP_CORE_TASK_KINDS: readonly RunnerKind[] = [
   'dreamer',
   'philosopher',
   'scribe',
   'artificer',
   'evaluator',
   'rollout_reviewer',
+  // RulePolicy calibration is queue-visible and auto-consumable; it is outside
+  // the peer DAG but remains an operator-relevant internalization task.
+  'policy_refiner',
 ] as const;
 
 // ── Types ────────────────────────────────────────────────────────────────────

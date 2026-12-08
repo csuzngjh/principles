@@ -854,6 +854,26 @@ export class SqliteDecisionLedgerStore {
     return rows.map(parseDecisionRow);
   }
 
+  /**
+   * Every decision of one mode in one rule version's window, newest first.
+   * Metrics must not derive from a bounded mixed-mode list: newer shadow rows
+   * would otherwise crowd older live rows out before the caller filters.
+   * The key is the versioned ruleId, not the lineage: evidence from a superseded
+   * version must not make its replacement look refinement-worthy before the
+   * replacement has accumulated behavior of its own.
+   */
+  listDecisionsForRuleVersionInWindow(ruleId: string, mode: PolicyDecisionMode, since: Date): PolicyDecisionRecord[] {
+    const rule = checkId(ruleId, 'ruleId');
+    if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
+    const from = checkClock(since);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions
+      WHERE rule_id = ? AND mode = ? AND decided_at >= ?
+      ORDER BY decided_at DESC, rowid DESC
+    `).all(rule, mode, from);
+    return rows.map(parseDecisionRow);
+  }
+
   /** Decisions of one session, newest first. */
   listDecisionsForSession(projectWorkspacePath: string, hostSessionId: string, limit: number): PolicyDecisionRecord[] {
     const key = checkSession(projectWorkspacePath, hostSessionId);
@@ -984,6 +1004,21 @@ export class SqliteDecisionLedgerStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT * FROM policy_labels WHERE rule_lineage_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
     `).all(lineage, checkLimit(limit));
+    return rows.map(parseLabelRow);
+  }
+
+  /**
+   * Every label of one rule lineage at or after `since`, newest first.
+   * Metrics must not derive from a bounded list: newer non-triggering labels
+   * would otherwise crowd older in-window evidence out before the caller filters.
+   */
+  listLabelsForRuleInWindow(ruleLineageId: string, since: Date): PolicyLabelRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_labels
+      WHERE rule_lineage_id = ? AND created_at >= ?
+      ORDER BY created_at DESC, rowid DESC
+    `).all(lineage, checkClock(since));
     return rows.map(parseLabelRow);
   }
 

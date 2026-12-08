@@ -1317,6 +1317,14 @@ export {
   DEFAULT_ARTIFICER_RUNNER_OPTIONS,
 } from './internalization/artificer-runner.js';
 
+export type {
+  PolicyRefinerRunnerResult,
+  PolicyRefinerInputEvidence,
+  PolicyRefinerInputProvider,
+} from './internalization/policy-refiner-runner.js';
+
+export { PolicyRefinerRunner } from './internalization/policy-refiner-runner.js';
+
 // PRI-741: host semantic projection DTO builder (sanitized for prompt use).
 export { buildArtificerHostSemanticContext } from './internalization/artificer-prompt-builder.js';
 

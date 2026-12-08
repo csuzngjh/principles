@@ -128,6 +128,9 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
   RolloutReviewerRunner: vi.fn().mockImplementation(function () {
     return { run: mockRun };
   }),
+  PolicyRefinerRunner: vi.fn().mockImplementation(function () {
+    return { run: mockRun };
+  }),
   StoreEventEmitter: vi.fn().mockImplementation(function () {
     return { emitTelemetry: vi.fn() };
   }),
@@ -193,6 +196,7 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     artificer: 'artificer',
     evaluator: 'evaluator',
     rollout_reviewer: 'rolloutReviewer',
+    policy_refiner: 'artificer',
   },
   resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
   };
@@ -1507,6 +1511,37 @@ describe('handleRuntimeInternalizationRunOnce', () => {
     expect(output.runnerResult.status).toBe('succeeded');
   });
 
+
+  it('--runner policy_refiner dispatches PolicyRefinerRunner through the shared executor', async () => {
+    mockWakeOnce.mockResolvedValue({
+      decision: 'would_lease',
+      taskId: 'task-policy-refiner-001',
+      taskKind: 'policy_refiner',
+    });
+    mockRun.mockResolvedValue({
+      status: 'succeeded',
+      taskId: 'task-policy-refiner-001',
+      runId: 'run-policy-refiner-001',
+      resultRef: 'policy_refiner://run-policy-refiner-001',
+      contextHash: 'ctx-policy-refiner',
+      output: { kind: 'no_change', reason: 'Test-double refiner has no evidence-backed revision.', factRequest: null },
+      attemptCount: 1,
+    });
+
+    await handleRuntimeInternalizationRunOnce({ workspace: WS, runner: 'policy_refiner', runtime: 'test-double', allowTestDouble: true, json: true });
+
+    const PolicyRefinerRunnerMock = vi.mocked(
+      await import('@principles/core/runtime').then(m => m.PolicyRefinerRunner),
+    );
+    expect(PolicyRefinerRunnerMock).toHaveBeenCalled();
+    expect(mockRun).toHaveBeenCalledWith('task-policy-refiner-001');
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+    expect(output.runnerKind).toBe('policy_refiner');
+    expect(output.taskId).toBe('task-policy-refiner-001');
+    expect(output.resultRef).toBe('policy_refiner://run-policy-refiner-001');
+    expect(output.runnerResult.status).toBe('succeeded');
+  });
+
   it('auto-enqueue: --runner rollout_reviewer returns no_successor for prompt channel', async () => {
     mockWakeOnce.mockResolvedValue({
       decision: 'would_lease',
@@ -1919,7 +1954,7 @@ describe('PRI-1221: run-once auto-discovery when --runner omitted', () => {
   let consoleLogSpy: ReturnType<typeof vi.spyOn>;
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
-  const SUPPORTED = new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer']);
+  const SUPPORTED = new Set(['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer', 'policy_refiner']);
   const idle = { decision: 'no_ready_tasks', inspectedCount: 0, reason: 'no_candidates' };
 
   beforeEach(() => {
