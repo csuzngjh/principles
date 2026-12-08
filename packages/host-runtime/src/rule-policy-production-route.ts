@@ -20,17 +20,39 @@ export type RulePolicyProductionRouteReason =
 
 type RoutedRuleHostAction = Omit<ReturnType<typeof buildRuleHostAction>, 'normalizedPath'> & { readonly normalizedPath: string };
 
-export interface RulePolicyProductionRouteAssessment {
+interface RulePolicyProductionRouteAssessmentBase {
   readonly toolName: string;
   readonly canonicalKind: ReturnType<ToolSemanticRegistry['resolve']>;
-  readonly ruleHostEvaluableKind: boolean;
-  /** Null when routing rejected the canonical kind before action-target assessment. */
-  readonly actionTargetPresent: boolean | null;
-  readonly admitted: boolean;
-  readonly reason: RulePolicyProductionRouteReason;
-  /** Present only when the call is admitted to rule evaluation. */
-  readonly action?: RoutedRuleHostAction;
 }
+
+/**
+ * The route verdict is a discriminated union because the report fields are not
+ * independent: a non-evaluable kind never reaches target assessment, and only
+ * an admitted route carries the constructed action.
+ */
+export type RulePolicyProductionRouteAssessment = RulePolicyProductionRouteAssessmentBase & (
+  | {
+      readonly ruleHostEvaluableKind: false;
+      readonly actionTargetPresent: null;
+      readonly admitted: false;
+      readonly reason: 'canonical_kind_not_evaluable';
+      readonly action?: never;
+    }
+  | {
+      readonly ruleHostEvaluableKind: true;
+      readonly actionTargetPresent: false;
+      readonly admitted: false;
+      readonly reason: 'action_target_missing';
+      readonly action?: never;
+    }
+  | {
+      readonly ruleHostEvaluableKind: true;
+      readonly actionTargetPresent: true;
+      readonly admitted: true;
+      readonly reason: 'admitted';
+      readonly action: RoutedRuleHostAction;
+    }
+);
 
 /**
  * Assess the current production routing gate without performing any I/O.
@@ -49,6 +71,8 @@ export function assessRulePolicyProductionRoute(input: {
   readonly projectDir: string;
   readonly toolSemantics: ToolSemanticRegistry;
   readonly trustedPdBinaries?: readonly string[];
+  /** Platform used for policy path keys; defaults to the caller's process platform inside the action builder. */
+  readonly platform?: string;
 }): RulePolicyProductionRouteAssessment {
   const canonicalKind = input.toolSemantics.resolve(input.toolName);
   if (!isRuleHostEvaluableKind(canonicalKind)) {
@@ -71,15 +95,25 @@ export function assessRulePolicyProductionRoute(input: {
     ...(input.trustedPdBinaries !== undefined && input.trustedPdBinaries.length > 0
       ? { trustedPdBinaries: input.trustedPdBinaries }
       : {}),
+    ...(input.platform !== undefined ? { platform: input.platform } : {}),
   });
-  const actionTargetPresent = action.normalizedPath !== null && action.normalizedPath !== '';
+  if (action.normalizedPath === null || action.normalizedPath === '') {
+    return {
+      toolName: input.toolName,
+      canonicalKind,
+      ruleHostEvaluableKind: true,
+      actionTargetPresent: false,
+      admitted: false,
+      reason: 'action_target_missing',
+    };
+  }
   return {
     toolName: input.toolName,
     canonicalKind,
     ruleHostEvaluableKind: true,
-    actionTargetPresent,
-    admitted: actionTargetPresent,
-    reason: actionTargetPresent ? 'admitted' : 'action_target_missing',
-    ...(actionTargetPresent ? { action: action as RoutedRuleHostAction } : {}),
+    actionTargetPresent: true,
+    admitted: true,
+    reason: 'admitted',
+    action: action as RoutedRuleHostAction,
   };
 }

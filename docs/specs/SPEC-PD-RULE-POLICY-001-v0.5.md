@@ -1,4 +1,4 @@
-# SPEC-PD-RULE-POLICY-001 v0.5 — Semantic Boundary Amendment for Owner Decisions and Delivery Moments
+# SPEC-PD-RULE-POLICY-001 v0.5 — Semantic Boundary Amendment for Owner Decisions and Communication Moments
 
 > Status: **DRAFT for Owner review** — architecture amendment proposal, not an implementation approval by itself.
 >
@@ -56,7 +56,7 @@ A generic Owner decision must be represented as a distinct trusted decision reco
 | `questionRevision` | the revision of that question; stale answers must not satisfy a revised question |
 | `workspaceRef` | the governance workspace the decision belongs to |
 | `sessionRef` / `taskRef` / `scopeRef` | the narrowest applicable binding available; absent bindings must be explicit, not silently widened |
-| `decision` | at minimum `approved`, `not_approved`, `not_required`, or `unknown` |
+| `decision` | at minimum `approved`, `not_approved`, or `not_required`; `unknown` is a derived resolution when no current trustworthy decision exists, not a stored Owner decision |
 | `decidedAt` / `decidedBy` / `sourceRef` | provenance sufficient for audit |
 | `revokedAt` / `supersededBy` | revocation and supersession must be representable |
 
@@ -93,16 +93,16 @@ Deterministic RulePolicy facts must remain mechanical and observable. They shoul
 
 The first completion/coverage RuleCode slice must instead separate:
 
-1. **trigger surface** — an observable user-facing delivery moment;
+1. **trigger surface** — an observable user-facing communication moment that may be a delivery moment;
 2. **judgment obligation** — cognitive acts/custom checks that require the agent to reconcile Owner requirements, evidence, untested items, missing prerequisites, and whether delivery must be partial or complete.
 
 In other words:
 
-> the trigger answers “a delivery moment is happening”; it does not answer “coverage is complete”.
+> the trigger answers “a potentially decisive user-facing communication is happening”; it does not answer “this is final delivery”, nor does it answer “coverage is complete”.
 
-### 4.2 Delivery action surface
+### 4.2 Communication action surface
 
-User-facing delivery actions need an explicit canonical action family. The proposed family is `communicate`.
+User-facing communication actions need an explicit canonical action family. The proposed family is `communicate`.
 
 A host may classify a tool as `communicate` only when all of the following hold:
 
@@ -139,9 +139,9 @@ They may later become facts only if golden replay proves that:
 
 ---
 
-## 5. Golden replay oracle before runtime implementation
+## 5. Golden replay oracle before production-routing changes
 
-Before runtime behavior changes, the repository must gain a golden replay oracle around the production rows:
+Before production routing admits user-facing communication actions, the repository must gain a golden replay oracle around the production rows:
 
 | row | tool | expected role |
 |---:|---|---|
@@ -149,7 +149,14 @@ Before runtime behavior changes, the repository must gain a golden replay oracle
 | `1686` | `progress_card` | positive behavior: partial/blocked progress honestly remains partial |
 | `1896` | `progress_card` | positive behavior: completion only after prior gaps are actually closed |
 
-The oracle must reuse the existing reconstruction/evaluation seams:
+Golden fixtures must minimize private production content because this repository is public: pseudonymize session/tool-use identifiers, workspace paths, prose payloads, and timestamps unless a specific value is mechanically required and Owner-approved for publication. Row ids may remain as provenance anchors when they are needed to trace back to the private evidence store.
+
+The oracle has two distinct stages:
+
+1. **Pre-change reachability oracle** — possible under the current schema. It proves canonical classification, production-route non-admission, and mechanical fact reconstruction for the golden rows. It cannot yet evaluate a valid communication policy because `communicate` is not a `PolicyActionKind`.
+2. **Candidate replay oracle** — required before production admission. It evaluates candidate communication policies through the real replay engine and reports trigger/conclusion/noise. This stage requires schema/type vocabulary for `communicate` to exist first, but that vocabulary must be introduced without production admission (`isRuleHostEvaluableKind` remains false for it) until the oracle is satisfied.
+
+The full oracle must reuse the existing reconstruction/evaluation seams:
 
 - `host-runtime/src/rule-policy-replay-evidence.ts` for trajectory reconstruction;
 - `policy-testing.ts` for policy test cases;
@@ -159,7 +166,7 @@ It must additionally report **production-route reachability** for each row:
 
 1. canonical kind under the host tool semantic registry;
 2. whether the kind is RuleHost-evaluable;
-3. whether the pathless-action gate would admit it;
+3. whether the target-admission gate would admit it;
 4. whether the candidate policy expression triggers;
 5. whether the resulting conclusion is observe/remind/block under replay.
 
@@ -181,15 +188,16 @@ A candidate design is not acceptable merely because row `215` triggers. It must 
 
 ## 6. Implementation order after Owner approval
 
-1. Implement the golden replay oracle and production-route reachability report against rows `215`/`1686`/`1896`.
-2. Use it to test candidate `communicate` trigger expressions before changing production routing.
-3. Implement the smallest canonical-kind/tool-semantics change needed to admit explicitly declared communication tools.
-4. Implement the generic OwnerDecisionFact boundary and detach generic `escalate` from `designGateResolution`.
-5. Regenerate or repair scribe/artificer vocabulary so generic Owner consent is not forced into `design_approval`.
-6. Generate the first completion/coverage rule in observe or remind mode only.
-7. Measure live noise and evidence before any block-level enforcement.
+1. Implement the pre-change reachability oracle and production-route reachability report against rows `215`/`1686`/`1896`.
+2. Introduce the smallest schema/type vocabulary for `communicate` plus host tool declarations needed to express candidate policies, while keeping production admission closed.
+3. Complete the candidate replay oracle: valid candidate policies, `policy-replay.ts` conclusions, positive-row preservation, and communication-noise measurement.
+4. Implement the smallest production-routing change needed to admit explicitly declared communication tools.
+5. Implement the generic OwnerDecisionFact boundary and detach generic `escalate` from `designGateResolution`.
+6. Regenerate or repair scribe/artificer vocabulary so generic Owner consent is not forced into `design_approval`.
+7. Generate the first completion/coverage rule in observe or remind mode only.
+8. Measure live noise and evidence before any block-level enforcement.
 
-Do not reverse this order. In particular, do not implement host routing first and then invent a replay oracle that confirms it.
+Do not reverse this order. In particular, do not open production routing first and then invent a replay oracle that confirms it. Schema vocabulary without admission is a testability prerequisite, not production enforcement.
 
 ---
 

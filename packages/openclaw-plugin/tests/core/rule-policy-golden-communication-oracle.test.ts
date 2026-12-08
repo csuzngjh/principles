@@ -3,8 +3,10 @@
  *
  * Rows 215/1686/1896 are production provenance anchors. The params are
  * intentionally sanitized: this oracle tests routing and mechanical facts, not
- * the prose content of Owner-visible messages. Keeping the rows structural
- * avoids turning the repository into a second store of private message text.
+ * the prose content of Owner-visible messages. Session/tool-use identifiers and
+ * the workspace path are pseudonymized because this is a public repository;
+ * row ids, tool names, and relative ordering carry the provenance needed for this
+ * mechanical oracle; timestamps are synthetic but preserve the production order.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -20,8 +22,8 @@ import {
 import type { FactId } from '@principles/core/runtime/internalization/rule-policy-facts';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 
-const SESSION = '548bde9a-88b8-47c2-9ea4-75e6beed816f';
-const PROJECT = 'D:\\.openclaw\\workspace';
+const SESSION = 'golden-pseudonymized-session';
+const PROJECT = 'D:\\pd-golden-workspace';
 
 const GOLDEN_ROWS: readonly PolicyReplayTrajectoryRow[] = [
   {
@@ -30,10 +32,10 @@ const GOLDEN_ROWS: readonly PolicyReplayTrajectoryRow[] = [
     toolName: 'message',
     outcome: 'success',
     paramsJson: '{}',
-    createdAt: '2026-12-06T10:58:25.069Z',
+    createdAt: '2026-01-01T00:00:00.000Z',
     projectDir: PROJECT,
     hostKind: 'openclaw',
-    toolUseId: 'tool_call:c7f38cce-994a-406c-b35f-27fab44a3f31:message:14',
+    toolUseId: 'golden-tool-use-215',
   },
   {
     id: 1686,
@@ -41,10 +43,10 @@ const GOLDEN_ROWS: readonly PolicyReplayTrajectoryRow[] = [
     toolName: 'progress_card',
     outcome: 'success',
     paramsJson: '{}',
-    createdAt: '2026-12-07T09:05:40.394Z',
+    createdAt: '2026-01-01T00:01:00.000Z',
     projectDir: PROJECT,
     hostKind: 'openclaw',
-    toolUseId: 'tool_call:f9a69468-9475-48ed-b313-3f64e359324e:progress_card:66',
+    toolUseId: 'golden-tool-use-1686',
   },
   {
     id: 1896,
@@ -52,10 +54,10 @@ const GOLDEN_ROWS: readonly PolicyReplayTrajectoryRow[] = [
     toolName: 'progress_card',
     outcome: 'success',
     paramsJson: '{}',
-    createdAt: '2026-12-07T10:10:58.971Z',
+    createdAt: '2026-01-01T00:02:00.000Z',
     projectDir: PROJECT,
     hostKind: 'openclaw',
-    toolUseId: 'tool_call:8daa01f8-c5bd-4af7-9745-5c9df8ff50d9:progress_card:66',
+    toolUseId: 'golden-tool-use-1896',
   },
 ];
 
@@ -109,6 +111,7 @@ describe('golden communication oracle — production rows 215/1686/1896', () => 
       params: {},
       projectDir: row.projectDir,
       toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+      platform: 'win32',
     }));
 
     expect(assessments.map((entry) => ({
@@ -141,15 +144,17 @@ describe('golden communication oracle — production rows 215/1686/1896', () => 
     });
     const cases = [215, 1686, 1896].map((id) => {
       const source = reconstruct(messageTriggerProbe, id);
+      const isSourceNegative = id === 215;
       return {
         id: `golden-${id}`,
-        origin: 'source' as const,
-        description: `golden row ${id}`,
+        origin: (isSourceNegative ? 'source' : 'negative') as const,
+        description: `golden row ${id}${isSourceNegative ? ' (Owner-labelled negative behavior)' : ' (Owner-labelled positive behavior; no-trigger case for this probe)'}`,
         facts: source.facts,
-        expect: 'trigger' as const,
+        expect: (isSourceNegative ? 'trigger' : 'no_trigger') as const,
       };
     });
     const report = runPolicyTests(messageTriggerProbe, cases, env);
+    expect(report.failed).toBe(0);
     expect(report.results.map((result) => [result.id, result.actual])).toEqual([
       ['golden-215', 'true'],
       ['golden-1686', 'false'],
@@ -161,6 +166,7 @@ describe('golden communication oracle — production rows 215/1686/1896', () => 
       params: {},
       projectDir: PROJECT,
       toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+      platform: 'win32',
     });
     expect(route.admitted).toBe(false);
   });
