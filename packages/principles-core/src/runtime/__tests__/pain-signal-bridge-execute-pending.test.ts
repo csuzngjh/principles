@@ -348,4 +348,39 @@ describe('PainSignalBridge.executePendingDiagnosis (PRI-624)', () => {
     expect(result.status).toBe('failed');
     expect(result.errorCategory).toBe('input_invalid');
   });
+
+  it('unparseable diagnosticJson still transitions to needs_human_review instead of spinning forever (M0)', async () => {
+    const brokenJson = '{not-valid-json';
+    const task = taskRecord({ diagnosticJson: brokenJson });
+    const updateTaskIfDiagnosticJsonUnchanged = vi.fn(async () => task);
+    const stateManager = {
+      getTask: vi.fn(async () => task),
+      getCandidatesByTaskId: vi.fn(async () => []),
+      getRunsByTask: vi.fn(async () => []),
+      updateTask: vi.fn(async () => taskRecord({})),
+      updateTaskIfDiagnosticJsonUnchanged,
+    } as unknown as RuntimeStateManager;
+    const run = vi.fn(async () => SUCCESS);
+    const bridge = new PainSignalBridge({
+      isAutoPainSubmissionAuthorized: () => true,
+      stateManager,
+      runner: { run },
+      intakeService: {} as CandidateIntakeService,
+      ledgerAdapter: { register: vi.fn(), existsForCandidate: vi.fn(), getEntries: vi.fn() } as unknown as LedgerAdapter,
+    });
+    const result = await bridge.executePendingDiagnosis({ taskId: TASK_ID });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('input_invalid');
+    expect(updateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledTimes(1);
+    const [, casExpected, casPatch] = updateTaskIfDiagnosticJsonUnchanged.mock.calls[0] as unknown as [
+      string, string, { status: string; lastError: string; diagnosticJson: string },
+    ];
+    expect(casExpected).toBe(brokenJson);
+    expect(casPatch.status).toBe('needs_human_review');
+    expect(casPatch.lastError).toBe('input_invalid');
+    const parsed = JSON.parse(casPatch.diagnosticJson) as { rawInvalidDiagnosticJson?: string; validationFailure?: { code?: string } };
+    expect(parsed.rawInvalidDiagnosticJson).toBe(brokenJson);
+    expect(parsed.validationFailure?.code).toContain('diagnostic_payload_invalid');
+  });
 });

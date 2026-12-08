@@ -1492,6 +1492,16 @@ export class PainSignalBridge {
           message: 'Task is already leased',
         };
       }
+      if (status === 'needs_human_review') {
+        return {
+          status: 'skipped',
+          painId,
+          taskId,
+          candidateIds: [],
+          ledgerEntryIds: [],
+          message: 'Task requires human review',
+        };
+      }
       if (status === 'leased' && leaseExpired) {
         // fall through
       } else {
@@ -1638,19 +1648,33 @@ export class PainSignalBridge {
       // must never throw out of the execution path — the skip/failed result
       // is unchanged either way.
       try {
-        let detailJson = task.diagnosticJson;
+        const failureRecord = {
+          code: reentry.errorCode,
+          recordedAt: new Date().toISOString(),
+          nextAction: 'Repair the persisted payload facts (or re-run evidence recovery); an explicit recovery authority reopens the family.',
+        };
+        let detailJson: string | null = task.diagnosticJson ?? null;
         if (typeof task.diagnosticJson === 'string' && task.diagnosticJson.length > 0) {
-          const parsed: unknown = JSON.parse(task.diagnosticJson);
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(task.diagnosticJson);
+          } catch {
+            // Unparseable JSON must still transition to needs_human_review rather
+            // than throwing into the outer catch and leaving the task spinning.
+            parsed = undefined;
+            detailJson = JSON.stringify({
+              rawInvalidDiagnosticJson: task.diagnosticJson.slice(0, 500),
+              validationFailure: failureRecord,
+            });
+          }
           if (isRecord(parsed)) {
             detailJson = JSON.stringify({
               ...parsed,
-              validationFailure: {
-                code: reentry.errorCode,
-                recordedAt: new Date().toISOString(),
-                nextAction: 'Repair the persisted payload facts (or re-run evidence recovery); an explicit recovery authority reopens the family.',
-              },
+              validationFailure: failureRecord,
             });
           }
+        } else {
+          detailJson = JSON.stringify({ validationFailure: failureRecord });
         }
         await this.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
           status: 'needs_human_review',
