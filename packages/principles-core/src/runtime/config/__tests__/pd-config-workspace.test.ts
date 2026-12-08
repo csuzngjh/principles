@@ -267,9 +267,9 @@ describe('validatePdConfig workspace.declarationAuditSampleRatio (Requirement 18
     const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', declarationAuditSampleRatio }));
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.value.workspace.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
+      expect(result.value.workspace?.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
       const effective = computeEffectivePdConfig(result.value);
-      expect(effective.config.workspace.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
+      expect(effective.config.workspace?.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
     }
   });
 
