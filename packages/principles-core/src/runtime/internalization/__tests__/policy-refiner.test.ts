@@ -147,6 +147,18 @@ describe('assessPolicyRevision no-regression gate', () => {
     expect(result.failures.some((failure) => failure.kind === 'label_case_not_evaluable' && failure.summary.includes('label_case_not_evaluable'))).toBe(true);
   });
 
+  it('detects unknown embedded label-prefixed tests by identity rather than result position', async () => {
+    const candidate = basePolicy({
+      tests: [
+        ...basePolicy().tests,
+        { id: 'label_prior_owner_case', origin: 'negative', description: 'prior Owner case', facts: {}, expect: 'no_trigger' },
+      ],
+    });
+    const result = await assess(candidate, []);
+    expect(result.ok).toBe(false);
+    expect(result.failures.some((failure) => failure.kind === 'label_case_not_evaluable')).toBe(true);
+  });
+
   it('rejects a failing labeled case', async () => {
     const result = await assess(basePolicy(), [labelCase({ facts: facts('read'), expect: 'trigger' })]);
     expect(result.ok).toBe(false);

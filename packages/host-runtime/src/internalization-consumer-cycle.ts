@@ -70,6 +70,7 @@ import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGo
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
 import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
+import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
@@ -481,6 +482,14 @@ async function executeConsumerCycle(
     const fullChainFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_full_chain');
 
     if (fullChainFlag.enabled) {
+      try {
+        const challengerSync = await syncPolicyChallengerCandidates(workspaceDir);
+        if (challengerSync.started.length > 0) {
+          emitEvent('policy_challenger_sync', JSON.stringify({ started: challengerSync.started, skipped: challengerSync.skipped }));
+        }
+      } catch (error) {
+        emitEvent('POLICY_CHALLENGER_SYNC_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db challenger activations and candidate artifacts; consumer continues with existing queued tasks.' }));
+      }
       try {
         const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
         if (refinementScan.enqueued.length > 0) {

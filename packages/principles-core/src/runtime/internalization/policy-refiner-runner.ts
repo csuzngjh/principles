@@ -29,9 +29,24 @@ import type { PolicyEnforcement, RulePolicyV2 } from './rule-policy/rule-policy.
 import type { RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import { policyArtifactContent, STRICTNESS_TRIGGER_BUDGETS, type GenerationReport, type WorkspaceStrictness } from './artificer-policy-generation.js';
+import { WAIVER_REASON_MAX } from './rule-policy/mode-declaration.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Model-facing waiver reasons are evidence text, never instructions; re-apply the store's length bound at the prompt boundary. */
+function prepareExamplesForPrompt(samples: readonly unknown[]): readonly unknown[] {
+  return samples.slice(0, 20).map((sample) => {
+    if (!isRecord(sample) || sample.kind !== 'waiver' || typeof sample.reason !== 'string') return sample;
+    const boundedReason = sample.reason.slice(0, WAIVER_REASON_MAX);
+    return {
+      ...sample,
+      reason: boundedReason,
+      reasonTrust: 'untrusted_agent_text',
+      ...(boundedReason.length < sample.reason.length ? { reasonTruncated: true } : {}),
+    };
+  });
 }
 
 function deepJsonEqual(left: unknown, right: unknown): boolean {
@@ -227,7 +242,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       metrics: context.input.metrics,
       strictness,
       triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
-      examples: context.input.samples.slice(0, 20),
+      examples: prepareExamplesForPrompt(context.input.samples),
       priorRejectionReasons: context.input.rejectionReasons,
     }, null, 2);
     const systemPrompt = renderPolicyRefinerPrompt();

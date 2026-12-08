@@ -76,6 +76,14 @@ export interface OwnerPromotionActor {
   operator?: ActivationDecisionRecord['operator'];
 }
 
+export interface PromotionRollbackActivationBinding {
+  /** Current live activation the rollback replaces; revalidated atomically by the durable store. */
+  readonly currentActivationId: string;
+  readonly currentArtifactId: string;
+  /** Target reference for the rollback activation row, derived from the target rule and artifact. */
+  readonly targetRef: string;
+}
+
 export interface OwnerPromotionRequest {
   activationId: string;
   expectedArtifactId: string;
@@ -87,6 +95,8 @@ export interface OwnerPromotionRequest {
   confirmed: boolean;
   /** Owner-chosen enforcement for a RulePolicy artifact. Validated here; the durable store refuses a policy promotion without it. */
   enforcement?: unknown;
+  /** Present only for a rollback to a previously approved RulePolicy version: the store seeds the target activation inside the same atomic promotion commit. */
+  rollbackActivation?: PromotionRollbackActivationBinding;
   dryRun?: boolean;
 }
 
@@ -97,6 +107,7 @@ export interface PromotionCommitInput {
   evidenceSnapshotDigest: string;
   expectedControlVersion: number;
   idempotencyKey: string;
+  readonly rollbackActivation?: PromotionRollbackActivationBinding;
 }
 
 export type OwnerPromotionResult =
@@ -227,6 +238,7 @@ export class RuleCodeOwnerDecisionService {
         evidenceSnapshotDigest: readiness.evidenceSnapshot.snapshotDigest,
         expectedControlVersion: request.expectedControlVersion,
         idempotencyKey: request.idempotencyKey,
+        ...(request.rollbackActivation === undefined ? {} : { rollbackActivation: request.rollbackActivation }),
       });
       return { ok: true, decision: 'promoted', ...committed };
     } catch (error) {

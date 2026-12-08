@@ -27,3 +27,12 @@ export {
 export { computePolicyMetrics, shouldRefine } from './policy-metrics.js';
 export { STRICTNESS_TRIGGER_BUDGETS } from '../artificer-policy-generation.js';
 export type { PolicyMetrics, ShouldRefineResult } from './policy-metrics.js';
+
+export {
+  compareChallengerDecisions,
+  evaluateChallengerTrial,
+} from './policy-challenger.js';
+export type {
+  ChallengerTrialStatus,
+  PolicyChallengerComparison,
+} from './policy-challenger.js';

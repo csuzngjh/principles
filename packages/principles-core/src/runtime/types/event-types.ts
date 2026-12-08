@@ -234,7 +234,7 @@ export const RulePromotionEventDataSchema = Type.Object({
 export type RulePromotionEventDataStatic = Static<typeof RulePromotionEventDataSchema>;
 
 export interface GovernanceActionEventData {
-  action: 'deactivate' | 'promote' | 'global_pause';
+  action: 'deactivate' | 'promote' | 'reject' | 'rollback' | 'global_pause';
   activationId?: string;
   subject?: 'all_live_rulecode';
   actor: 'owner' | 'cli' | 'session';
@@ -246,6 +246,8 @@ export const GovernanceActionEventDataSchema = Type.Object({
   action: Type.Union([
     Type.Literal('deactivate'),
     Type.Literal('promote'),
+    Type.Literal('reject'),
+    Type.Literal('rollback'),
     Type.Literal('global_pause'),
   ]),
   activationId: Type.Optional(Type.String({ minLength: 1 })),

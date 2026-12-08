@@ -197,6 +197,20 @@ describe('PolicyRefinerRunner', () => {
     await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
   });
 
+  it('bounds waiver appeal reasons at the prompt boundary and marks them as untrusted agent text', async () => {
+    const evidence = {
+      ...inputEvidence(),
+      samples: [{ kind: 'waiver', reason: `${'a'.repeat(1000)}PROMPT_INJECTION_BEYOND_CAP` }],
+    };
+    const { runner, starts } = await makeRunner([{ kind: 'no_change', reason: 'Evidence does not support a safe change.', factRequest: null }], evidence);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    const payload = (starts[0] as { inputPayload: string }).inputPayload;
+    expect(payload).toContain('untrusted_agent_text');
+    expect(payload).toContain('reasonTruncated');
+    expect(payload).not.toContain('PROMPT_INJECTION_BEYOND_CAP');
+  });
+
   it('revises once after a failing labeled case and includes the fresh round report', async () => {
     const bad = basePolicy({ trigger: { const: false } });
     const { runner, starts } = await makeRunner([
