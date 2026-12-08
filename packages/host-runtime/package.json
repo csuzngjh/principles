@@ -1,6 +1,6 @@
 {
   "name": "@principles/host-runtime",
-  "version": "5.5.1",
+  "version": "5.5.2",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
   "main": "./dist/index.js",
