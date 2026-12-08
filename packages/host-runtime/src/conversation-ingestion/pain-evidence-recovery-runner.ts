@@ -15,7 +15,7 @@
  *    only (D1); persisted retry budgets enforce the never-suspended
  *    invariant's bound (D5).
  */
-import { existsSync, readdirSync, appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -170,7 +170,15 @@ export function writeRecoveryAttempt(workspaceDir: string, painId: string, recor
   mkdirSync(stateDir, { recursive: true });
   const all = readRecoveryAttempts(workspaceDir);
   all[painId] = record;
-  writeFileSync(join(stateDir, RECOVERY_ATTEMPTS_FILE), `${JSON.stringify(all, null, 2)}\n`, 'utf8');
+  const targetPath = join(stateDir, RECOVERY_ATTEMPTS_FILE);
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(all, null, 2)}\n`, 'utf8');
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+    throw err;
+  }
 }
 
 // ── The recovery runner ─────────────────────────────────────────────────────
@@ -397,9 +405,13 @@ export async function runPainEvidenceRecovery(input: {
     // needs_human_review is terminal-until-recovered by design (the wake scan
     // never picks it); recovery is exactly the explicit authority that may
     // reopen it — otherwise deterministic-invalid payloads would be a dead end.
-    const terminal = task.status === 'succeeded' || task.status === 'failed' || task.status === 'needs_human_review';
+    // A `succeeded` family with zero new evidence (`alreadyRecovered`) must
+    // NEVER regress to `pending` just to heal binding metadata (S4).
+    const shouldReopen = (task.status === 'succeeded' && !alreadyRecovered)
+      || task.status === 'failed'
+      || task.status === 'needs_human_review';
     let reopened = false;
-    if (terminal) {
+    if (shouldReopen) {
       const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
         parentTaskId: taskId,
         stageTaskIds: [`diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, `diag_router-${taskId}`],
@@ -410,7 +422,21 @@ export async function runPainEvidenceRecovery(input: {
       }
       reopened = true;
     } else {
-      await stateManager.updateTaskDiagnosticJson(taskId, patchedJson);
+      if (task.status === 'leased') {
+        return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: [taskId] };
+      }
+      const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
+        diagnosticJson: patchedJson,
+      }, {
+        expectedStatus: task.status,
+        expectedAttemptCount: task.attemptCount,
+        expectedLeaseOwner: null,
+        expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+        expectedLeaseGeneration: task.leaseGeneration ?? 0,
+      });
+      if (updated === null) {
+        return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: [taskId] };
+      }
     }
 
     return {

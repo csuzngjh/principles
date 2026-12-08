@@ -76,7 +76,7 @@ export class DefaultRecoverySweep implements RecoverySweep {
     now: string,
   ): (RecoveryResult & { attemptCount: number; backoffMs?: number }) | null {
     const row = db.prepare(
-      'SELECT task_id, status, attempt_count, max_attempts, lease_owner, lease_expires_at, last_error FROM tasks WHERE task_id = ?',
+      'SELECT task_id, status, attempt_count, max_attempts, lease_owner, lease_expires_at, COALESCE(lease_generation, 0) AS lease_generation, last_error FROM tasks WHERE task_id = ?',
     ).get(taskId) as Record<string, unknown> | undefined;
 
     if (!row) return null;
@@ -85,6 +85,7 @@ export class DefaultRecoverySweep implements RecoverySweep {
     const maxAttempts = Number(row.max_attempts ?? 3);
     const leaseExpiresAt = row.lease_expires_at ? String(row.lease_expires_at) : undefined;
     const leaseOwner = row.lease_owner === null || row.lease_owner === undefined ? null : String(row.lease_owner);
+    const leaseGeneration = Number(row.lease_generation ?? 0);
     const status = String(row.status) as PDTaskStatus;
 
     // Idempotency: not leased or not expired → nothing to do
@@ -107,9 +108,10 @@ export class DefaultRecoverySweep implements RecoverySweep {
       const changed = db.prepare(`
         UPDATE tasks
         SET status = 'needs_human_review', lease_owner = NULL, lease_expires_at = NULL,
-            updated_at = ?
+            lease_generation = COALESCE(lease_generation, 0) + 1, updated_at = ?
         WHERE task_id = ? AND status = 'leased' AND lease_owner IS ? AND lease_expires_at IS ?
-      `).run(now, taskId, leaseOwner, leaseExpiresAt).changes;
+          AND COALESCE(lease_generation, 0) = ?
+      `).run(now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
 
@@ -122,9 +124,10 @@ export class DefaultRecoverySweep implements RecoverySweep {
       const changed = db.prepare(`
         UPDATE tasks
         SET status = 'retry_wait', lease_owner = NULL, lease_expires_at = ?,
-            last_error = ?, updated_at = ?
+            lease_generation = COALESCE(lease_generation, 0) + 1, last_error = ?, updated_at = ?
         WHERE task_id = ? AND status = 'leased' AND lease_owner IS ? AND lease_expires_at IS ?
-      `).run(retryExpiresAt, 'lease_expired', now, taskId, leaseOwner, leaseExpiresAt).changes;
+          AND COALESCE(lease_generation, 0) = ?
+      `).run(retryExpiresAt, 'lease_expired', now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
 
@@ -133,9 +136,10 @@ export class DefaultRecoverySweep implements RecoverySweep {
       const changed = db.prepare(`
         UPDATE tasks
         SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL,
-            last_error = ?, updated_at = ?
+            lease_generation = COALESCE(lease_generation, 0) + 1, last_error = ?, updated_at = ?
         WHERE task_id = ? AND status = 'leased' AND lease_owner IS ? AND lease_expires_at IS ?
-      `).run('max_attempts_exceeded', now, taskId, leaseOwner, leaseExpiresAt).changes;
+          AND COALESCE(lease_generation, 0) = ?
+      `).run('max_attempts_exceeded', now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
 
