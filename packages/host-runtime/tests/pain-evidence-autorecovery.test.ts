@@ -15,6 +15,10 @@ import {
   readRecoveryAttempts,
   writeRecoveryAttempt,
 } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import {
+  classifyPainSessionAnchor,
+  applyPainSessionReanchor,
+} from '../src/conversation-ingestion/pain-evidence-backfill.js';
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), 'pd-autorecovery-test-'));
@@ -62,6 +66,46 @@ describe('classifyPainEvidenceCompleteness', () => {
       expect(complete.status).toBe('complete');
       const noAnchor = classifyPainEvidenceCompleteness({ trajectoryDbPath: dbPath, painId: 'pain-unknown', boundSessionId: 'cli' });
       expect(noAnchor.status).toBe('unrecoverable_no_correlation');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sentinel capture rows are a recoverable incompleteness even when turns and payload binding are complete — and the class clears after re-anchoring', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, 'real text', '2026-12-06T10:00:00Z');
+      db.prepare('INSERT INTO tool_calls (session_id, tool_name, params_json, result_preview, created_at) VALUES (?, ?, ?, ?, ?)').run('sess-1', 'pd-recall__pd_submit_pain', '{}', 'pain-x receipt', '2026-12-06T11:00:00Z');
+      db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('cli', 'mcp', 40, 'pain-x', 'diagnosis_pain-x', '2026-12-06T11:12:00Z');
+      db.close();
+      // payload binding already correct — before the fix this classified
+      // 'complete' and the patrol skipped the pain forever
+      const before = classifyPainEvidenceCompleteness({ trajectoryDbPath: dbPath, painId: 'pain-x', boundSessionId: 'sess-1' });
+      expect(before.status).toBe('incomplete_sentinel_capture_rows');
+      // after re-anchoring the class clears — the patrol loop terminates
+      applyPainSessionReanchor(dbPath, 'pain-x', 'sess-1');
+      const after = classifyPainEvidenceCompleteness({ trajectoryDbPath: dbPath, painId: 'pain-x', boundSessionId: 'sess-1' });
+      expect(after.status).toBe('complete');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does NOT fire sentinel-rows incompleteness when the submit correlation is absent (no verified anchor target — recovery would refuse)', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, 'real text', '2026-12-06T10:00:00Z');
+      // pain row exists but NO submit tool_call row — correlation impossible
+      db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run('cli', 'mcp', 40, 'pain-x', 'diagnosis_pain-x', '2026-12-06T11:12:00Z');
+      db.close();
+      const result = classifyPainEvidenceCompleteness({ trajectoryDbPath: dbPath, painId: 'pain-x', boundSessionId: 'sess-1' });
+      expect(result.status).toBe('complete');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -166,6 +210,91 @@ describe('backfillSessionTurns — never-skeletoned user turns (D1(b))', () => {
       expect(second.status).toBe('ok');
       if (second.status !== 'ok') return;
       expect(second.userTurnsInserted).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('pain session re-anchoring (Owner decision 2026-12-08, option A)', () => {
+  function insertPain(dbPath: string, painId: string, sessionId: string | null): void {
+    const db = new Database(dbPath);
+    db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(sessionId, 'mcp', 40, painId, `diagnosis_${painId}`, new Date().toISOString());
+    db.close();
+  }
+  function readSessions(dbPath: string, painId: string): (string | null)[] {
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare('SELECT session_id FROM pain_events WHERE canonical_pain_id = ?').all(painId) as { session_id: string | null }[];
+    db.close();
+    return rows.map((r) => r.session_id);
+  }
+
+  it('classifies sentinel rows as reanchorable, anchored rows as already_anchored, and real divergent rows as conflict', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      insertPain(dbPath, 'pain-cli', 'cli');
+      insertPain(dbPath, 'pain-unknown', 'unknown');
+      insertPain(dbPath, 'pain-null', null);
+      insertPain(dbPath, 'pain-real', 'sess-real');
+      expect(classifyPainSessionAnchor(dbPath, 'pain-cli', 'sess-real')).toEqual({ status: 'reanchorable', sentinelRows: 1 });
+      expect(classifyPainSessionAnchor(dbPath, 'pain-unknown', 'sess-real')).toEqual({ status: 'reanchorable', sentinelRows: 1 });
+      expect(classifyPainSessionAnchor(dbPath, 'pain-null', 'sess-real')).toEqual({ status: 'reanchorable', sentinelRows: 1 });
+      expect(classifyPainSessionAnchor(dbPath, 'pain-real', 'sess-real')).toEqual({ status: 'already_anchored' });
+      const conflict = classifyPainSessionAnchor(dbPath, 'pain-real', 'sess-OTHER');
+      expect(conflict.status).toBe('conflict_real_session');
+      expect(classifyPainSessionAnchor(dbPath, 'pain-absent', 'sess-real').status).toBe('pain_row_not_found');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('apply re-anchors sentinel rows to the verified session, idempotently', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      insertPain(dbPath, 'pain-x', 'cli');
+      insertPain(dbPath, 'pain-x', 'cli');
+      const applied = applyPainSessionReanchor(dbPath, 'pain-x', 'sess-548bde9a');
+      expect(applied).toEqual({ status: 'reanchored', rowsUpdated: 2 });
+      expect(readSessions(dbPath, 'pain-x')).toEqual(['sess-548bde9a', 'sess-548bde9a']);
+      const second = applyPainSessionReanchor(dbPath, 'pain-x', 'sess-548bde9a');
+      expect(second).toEqual({ status: 'reanchored', rowsUpdated: 0 });
+      expect(classifyPainSessionAnchor(dbPath, 'pain-x', 'sess-548bde9a').status).toBe('already_anchored');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the SQL guard never overwrites real capture provenance even when apply is called directly (mutation-proof)', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      insertPain(dbPath, 'pain-real', 'sess-original');
+      // Deliberately bypass the classifier — the UPDATE itself must refuse.
+      const applied = applyPainSessionReanchor(dbPath, 'pain-real', 'sess-ATTACKER');
+      expect(applied).toEqual({ status: 'reanchored', rowsUpdated: 0 });
+      expect(readSessions(dbPath, 'pain-real')).toEqual(['sess-original']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mixed sentinel + real-same-session rows: sentinel rows re-anchor, real row untouched', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      insertPain(dbPath, 'pain-mixed', 'sess-real');
+      insertPain(dbPath, 'pain-mixed', 'cli');
+      expect(classifyPainSessionAnchor(dbPath, 'pain-mixed', 'sess-real')).toEqual({ status: 'reanchorable', sentinelRows: 1 });
+      const applied = applyPainSessionReanchor(dbPath, 'pain-mixed', 'sess-real');
+      expect(applied).toEqual({ status: 'reanchored', rowsUpdated: 1 });
+      expect(readSessions(dbPath, 'pain-mixed').sort()).toEqual(['sess-real', 'sess-real']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

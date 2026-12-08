@@ -21,7 +21,8 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '@principles/core/runtime';
 import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
-import { correlatePainSubmission, backfillSessionTurns } from './pain-evidence-backfill.js';
+import { correlatePainSubmission, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor } from './pain-evidence-backfill.js';
+import type { PainSessionAnchorDecision } from './pain-evidence-backfill.js';
 import { readOpenclawTranscriptTurns } from './openclaw-transcript-reader.js';
 
 const RECOVERY_ATTEMPTS_FILE = 'pain-evidence-recovery-attempts.json';
@@ -51,6 +52,7 @@ export type EvidenceCompleteness =
   | { readonly status: 'incomplete_empty_skeletons'; readonly sessionId: string; readonly emptyRows: number }
   | { readonly status: 'incomplete_missing_turns'; readonly sessionId: string; readonly localRows: number; readonly transcriptTurns: number }
   | { readonly status: 'incomplete_unbound_but_correlatable'; readonly sessionId: string }
+  | { readonly status: 'incomplete_sentinel_capture_rows'; readonly sessionId: string }
   | { readonly status: 'complete' }
   | { readonly status: 'unrecoverable_no_correlation' };
 
@@ -66,9 +68,11 @@ export function classifyPainEvidenceCompleteness(input: {
   readonly trajectoryDbPath: string;
   readonly painId: string;
   /** The AUTHORITATIVE current binding — the task payload's sessionIdHint when
-   * available, not the capture-time pain_events row (review P2, PR #2968: the
-   * event row is never updated by recovery, so it goes stale and would
-   * re-trigger recovery forever). */
+   * available, not the capture-time pain_events row (review P2, PR #2968).
+   * Note: recovery DOES now re-anchor sentinel event rows to the verified
+   * session (Owner decision 2026-12-08), but rows pre-dating that fix stay
+   * stale until their next recovery pass — the payload hint remains the
+   * authority this classifier must consult first. */
   readonly boundSessionId: string | null;
   /** Count-only transcript probe result (host user-message count for the
    * session), or null when the probe was unavailable/not consent-gated-in.
@@ -105,6 +109,19 @@ export function classifyPainEvidenceCompleteness(input: {
     }
     if ((input.boundSessionId === null || input.boundSessionId === 'cli') && correlation.status === 'ok') {
       return { status: 'incomplete_unbound_but_correlatable', sessionId };
+    }
+    // Owner decision 2026-12-08 (option A): sentinel capture rows are a
+    // recoverable incompleteness of their own even when payload binding and
+    // turn evidence are already complete — the behavior-example assembler
+    // matches Owner selections against pain_events.session_id, so until the
+    // rows are re-anchored the RuleCode evidence path stays structurally
+    // impossible. Gated on correlation.status === 'ok': without the
+    // first-party submit row there is no verified anchor target and recovery
+    // would refuse — firing incomplete there would burn the retry budget
+    // toward a wrong terminal verdict.
+    if (correlation.status === 'ok'
+      && classifyPainSessionAnchor(input.trajectoryDbPath, input.painId, correlation.sessionId).status === 'reanchorable') {
+      return { status: 'incomplete_sentinel_capture_rows', sessionId };
     }
     return { status: 'complete' };
   } catch {
@@ -158,9 +175,16 @@ export function writeRecoveryAttempt(workspaceDir: string, painId: string, recor
 
 // ── The recovery runner ─────────────────────────────────────────────────────
 
+export type PainSessionReanchorOutcome =
+  | { readonly status: 'reanchored'; readonly rowsUpdated: number }
+  | { readonly status: 'already_anchored' }
+  | { readonly status: 'conflict_real_session'; readonly currentSessionId: string }
+  | { readonly status: 'pain_row_not_found' }
+  | { readonly status: 'write_failed'; readonly reason: string };
+
 export type PainRecoveryOutcome =
-  | { readonly status: 'preview'; readonly sessionId: string; readonly recoverableUserTurns: number; readonly recoverableAssistantTurns: number; readonly skippedRows: number; readonly truncated: boolean; readonly transcriptDb: string }
-  | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean }
+  | { readonly status: 'preview'; readonly sessionId: string; readonly recoverableUserTurns: number; readonly recoverableAssistantTurns: number; readonly skippedRows: number; readonly truncated: boolean; readonly transcriptDb: string; readonly painSessionReanchor: PainSessionAnchorDecision }
+  | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean; readonly painSessionReanchor: PainSessionReanchorOutcome }
   | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[] }
   | { readonly status: 'refused'; readonly reason: string; readonly message: string; readonly nextAction: string };
 
@@ -200,6 +224,46 @@ export async function runPainEvidenceRecovery(input: {
       return { status: 'refused', reason: 'submission_row_not_found', message: 'No submit_pain tool_call row carries this pain id — binding cannot be recovered first-party.', nextAction: 'A pre-capture-era pain without a submit row is evidence-unrecoverable without falsifying provenance.' };
     }
 
+    const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
+    let auditLedgerFailed = false;
+
+    // Execute-mode capture-record completion (Owner decision 2026-12-08,
+    // option A) — placed BEFORE every transcript-dependent step on purpose:
+    // the re-anchor needs only the first-party correlation, so it converges
+    // even when the host transcript has since been purged. The reverse order
+    // would drive an evidence-complete pain to a FALSE transcript-dependent
+    // refusal (and eventually a wrong terminal verdict) for no reason of its
+    // own — the classifier fired only because sentinel rows still needed
+    // anchoring. Refusals after this point may follow a completed re-anchor;
+    // the mutation's authoritative witness is the audit-ledger entry below
+    // (RECOVERY-001's mutation-visibility contract), not the refusal outcome.
+    let executeReanchor: PainSessionReanchorOutcome | undefined;
+    if (input.mode === 'execute') {
+      const anchorDecision = classifyPainSessionAnchor(trajectoryDbPath, input.painId, correlation.sessionId);
+      if (anchorDecision.status === 'reanchorable') {
+        const applied = applyPainSessionReanchor(trajectoryDbPath, input.painId, correlation.sessionId);
+        executeReanchor = applied;
+        if (applied.status === 'reanchored' && applied.rowsUpdated > 0) {
+          try {
+            mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+            appendFileSync(auditPath, `${JSON.stringify({
+              action: 'pain_session_reanchor',
+              painId: input.painId,
+              taskId,
+              source: 'submit_row_correlation',
+              sessionId: correlation.sessionId,
+              rowsUpdated: applied.rowsUpdated,
+              recoveredAt: nowIso,
+            })}\n`, 'utf8');
+          } catch {
+            auditLedgerFailed = true;
+          }
+        }
+      } else {
+        executeReanchor = anchorDecision;
+      }
+    }
+
     const agentDbs = input.openclawAgentDbs ?? discoverOpenclawAgentDbs();
     if (agentDbs.length === 0) {
       return { status: 'refused', reason: 'host_transcript_missing', message: 'No OpenClaw agent transcript stores found.', nextAction: 'This recovery currently supports OpenClaw only.' };
@@ -233,7 +297,7 @@ export async function runPainEvidenceRecovery(input: {
     const assistantCount = transcript.turns.filter((t) => t.role === 'assistant').length;
 
     if (input.mode === 'preview') {
-      return { status: 'preview', sessionId: correlation.sessionId, recoverableUserTurns: userCount, recoverableAssistantTurns: assistantCount, skippedRows: transcript.skippedRows, truncated: transcript.truncated, transcriptDb: transcriptDbPath };
+      return { status: 'preview', sessionId: correlation.sessionId, recoverableUserTurns: userCount, recoverableAssistantTurns: assistantCount, skippedRows: transcript.skippedRows, truncated: transcript.truncated, transcriptDb: transcriptDbPath, painSessionReanchor: classifyPainSessionAnchor(trajectoryDbPath, input.painId, correlation.sessionId) };
     }
 
     // ── execute ──
@@ -245,8 +309,6 @@ export async function runPainEvidenceRecovery(input: {
     const alreadyRecovered = backfill.userTurnsFilled === 0 && backfill.assistantTurnsInserted === 0;
 
     // audit ledger — one entry per row, with provenance
-    const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
-    let auditEntries: number = backfill.witnesses.length;
     try {
       mkdirSync(join(workspaceDir, '.state'), { recursive: true });
       for (const witness of backfill.witnesses) {
@@ -261,8 +323,18 @@ export async function runPainEvidenceRecovery(input: {
         })}\n`, 'utf8');
       }
     } catch {
-      auditEntries = -1;
+      auditLedgerFailed = true;
     }
+    const auditEntries: number = auditLedgerFailed ? -1 : backfill.witnesses.length;
+
+    // The execute-mode re-anchor ran BEFORE the transcript-dependent steps
+    // above (see the correlation-adjacent block); it is independent of the
+    // diagnosis reopen below — it changes nothing diagnosis consumes, so it
+    // never justifies a reopen on its own. Structural invariant the type
+    // system cannot see: every path reaching this line passed the preview
+    // early-return, so mode === 'execute' and the early block assigned the
+    // outcome — the cast restates that invariant, it does not invent a value.
+    const painSessionReanchor: PainSessionReanchorOutcome = executeReanchor as PainSessionReanchorOutcome;
 
     // write binding into the pain payload
     let payloadParsed: Record<string, unknown> = {};
@@ -291,6 +363,7 @@ export async function runPainEvidenceRecovery(input: {
         auditEntries,
         reopened: false,
         alreadyRecovered: true,
+        painSessionReanchor,
       };
     }
     payloadParsed.sessionIdHint = correlation.sessionId;
@@ -348,6 +421,7 @@ export async function runPainEvidenceRecovery(input: {
       auditEntries,
       reopened,
       alreadyRecovered,
+      painSessionReanchor,
     };
   } finally {
     await stateManager.close();
