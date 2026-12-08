@@ -23,6 +23,7 @@
  * and counted, not fatal (rc-1).
  */
 import Database from 'better-sqlite3';
+import { SENTINEL_SESSION_IDS } from '@principles/core/runtime';
 import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
 
 const BACKFILL_RUN_ID = 'pd-backfill';
@@ -239,6 +240,105 @@ export function backfillSessionTurns(input: {
     };
   } catch (err) {
     return { status: 'db_unwritable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  } finally {
+    try { db.close(); } catch { /* close failure immaterial */ }
+  }
+}
+
+// ── Pain session re-anchoring (Owner decision 2026-12-08, option A) ─────────
+//
+// `pain_events.session_id` semantically names the session where the painful
+// BEHAVIOR occurred — that is what evidence consumers (the behavior-example
+// pack assembler above all) match Owner-selected tool calls against. For
+// host-detected pains capture session and behavior session coincide; for
+// MCP-ingested pains whose host-session claim never verified, the capture
+// write stores the sentinel spelling (`cli`/`unknown`) — a placeholder the
+// ingestion parser itself refuses as a real correlation, not provenance.
+// The submit-row correlation IS first-party verified evidence of the host
+// session, so once recovery has it, re-anchoring the sentinel rows completes
+// the capture record exactly like filling an empty skeleton turn completes
+// its turn: the sentinel was never data. A REAL differing session is capture
+// provenance and is never overwritten — it surfaces as a conflict.
+
+export type PainSessionAnchorDecision =
+  | { readonly status: 'reanchorable'; readonly sentinelRows: number }
+  | { readonly status: 'already_anchored' }
+  | { readonly status: 'conflict_real_session'; readonly currentSessionId: string }
+  | { readonly status: 'pain_row_not_found' };
+
+function isSentinelOrEmptySession(value: string | null): boolean {
+  return value === null || value.trim().length === 0 || SENTINEL_SESSION_IDS.has(value.trim());
+}
+
+/** Read-only classification: would re-anchoring this pain's rows to
+ *  `targetSessionId` be a completion, a no-op, or a provenance conflict? */
+export function classifyPainSessionAnchor(
+  trajectoryDbPath: string,
+  painId: string,
+  targetSessionId: string,
+): PainSessionAnchorDecision {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch {
+    return { status: 'pain_row_not_found' };
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT session_id FROM pain_events WHERE canonical_pain_id = ?`,
+    ).all(painId) as { session_id: string | null }[];
+    if (rows.length === 0) return { status: 'pain_row_not_found' };
+    const realSessions = new Set(
+      rows.map((row) => row.session_id).filter((value): value is string => !isSentinelOrEmptySession(value)),
+    );
+    if (realSessions.size > 0 && !realSessions.has(targetSessionId)) {
+      return { status: 'conflict_real_session', currentSessionId: [...realSessions][0] as string };
+    }
+    const sentinelRows = rows.filter((row) => isSentinelOrEmptySession(row.session_id)).length;
+    if (sentinelRows === 0) return { status: 'already_anchored' };
+    return { status: 'reanchorable', sentinelRows };
+  } catch {
+    return { status: 'pain_row_not_found' };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
+export type PainSessionReanchorResult =
+  | { readonly status: 'reanchored'; readonly rowsUpdated: number }
+  | { readonly status: 'write_failed'; readonly reason: string };
+
+/**
+ * Re-anchor the pain's sentinel rows to the verified host session. The SQL
+ * guard re-states the sentinel-only predicate inside the UPDATE itself, so a
+ * concurrent or misclassified write can never overwrite real capture
+ * provenance (defense in depth — the classifier is advisory, the UPDATE is
+ * the invariant). Callers must classify first and only apply on
+ * `reanchorable`; the guard makes a wrong call a no-op, never a corruption.
+ */
+export function applyPainSessionReanchor(
+  trajectoryDbPath: string,
+  painId: string,
+  sessionId: string,
+): PainSessionReanchorResult {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath);
+    db.pragma('journal_mode = WAL');
+  } catch (err) {
+    return { status: 'write_failed', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    const sentinels = [...SENTINEL_SESSION_IDS];
+    const placeholders = sentinels.map(() => '?').join(', ');
+    const info = db.prepare(
+      `UPDATE pain_events SET session_id = ?
+       WHERE canonical_pain_id = ?
+         AND (session_id IS NULL OR trim(session_id) = '' OR trim(session_id) IN (${placeholders}))`,
+    ).run(sessionId, painId, ...sentinels);
+    return { status: 'reanchored', rowsUpdated: Number(info.changes) };
+  } catch (err) {
+    return { status: 'write_failed', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   } finally {
     try { db.close(); } catch { /* close failure immaterial */ }
   }

@@ -52,7 +52,8 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
       recoverableAssistantTurns: outcome.recoverableAssistantTurns,
       skippedRows: outcome.skippedRows,
       truncated: outcome.truncated,
-      message: `Preview only — nothing was mutated. Up to ${outcome.recoverableUserTurns} skeleton user turns would be completed and up to ${outcome.recoverableAssistantTurns} assistant turns inserted; binding would be written into the pain payload; a terminal diagnosis family would be re-opened.`,
+      painSessionReanchor: outcome.painSessionReanchor,
+      message: `Preview only — nothing was mutated. Up to ${outcome.recoverableUserTurns} skeleton user turns would be completed and up to ${outcome.recoverableAssistantTurns} assistant turns inserted; binding would be written into the pain payload; a terminal diagnosis family would be re-opened.${outcome.painSessionReanchor.status === 'reanchorable' ? ` ${outcome.painSessionReanchor.sentinelRows} sentinel pain row(s) would be re-anchored to the verified session.` : ''}${outcome.painSessionReanchor.status === 'conflict_real_session' ? ` WARNING: pain rows carry a REAL session (${outcome.painSessionReanchor.currentSessionId}) that differs from the correlation — provenance conflict, re-anchor refused.` : ''}`,
       nextAction: `Re-run with --confirm to execute: pd pain recover-evidence --pain-id ${opts.painId} --confirm`,
     }, 0);
     return;
@@ -79,6 +80,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     },
     reopened: outcome.reopened,
     alreadyRecovered: outcome.alreadyRecovered,
+    painSessionReanchor: outcome.painSessionReanchor,
     message: outcome.alreadyRecovered
       ? 'Nothing new to recover — the evidence store is already complete for this pain (idempotent no-op).'
       : `Recovered ${outcome.userTurnsFilled} user turns + ${outcome.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.`,
