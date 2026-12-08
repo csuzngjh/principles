@@ -498,5 +498,25 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       expect(result.decision).toBe('deny');
       expect(result.reason).toContain('Verify before editing');
     });
+
+    it('does not let a system challenger-shaped decision bind or enforce a live activation', async () => {
+      const ruleId = 'rule-live-system-forgery';
+      await arm({ ruleId, action: LIVE, enforcement: null, omitApproval: true });
+      const activationId = `act-${ruleId}`;
+      const artifactId = `art-${ruleId}`;
+      const row = workspace.connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(artifactId) as PiArtifactRow;
+      const digest = computeArtifactDigest(mapPiArtifactRow(row));
+      workspace.connection.getDb().prepare(`
+        INSERT INTO activation_decisions (
+          decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+          decision, principal_kind, owner_id, policy_version, authentication_method, credential_id, reason_code, decided_at
+        ) VALUES (?, 'activation', ?, ?, ?, ?, 'continue_observing', 'system_safety', NULL, 'rule-policy-challenger-trial-v1', 'system', NULL, 'policy_challenger_trial_start', ?)
+      `).run('dec-system-forged-live', activationId, artifactId, digest, JSON.stringify(BLOCK), '2026-12-06T10:00:00.000Z');
+
+      const result = await run(makeGate());
+      expect(result.decision).toBe('allow');
+      expect(result.warnings?.some((warning) => warning.includes('policy_digest_unbound'))).toBe(true);
+      expect(decisions().some((decision) => decision.ruleId === ruleId)).toBe(false);
+    });
   });
 });

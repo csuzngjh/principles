@@ -255,7 +255,7 @@ export async function assessPolicyRevision(input: {
   const env: PolicyEnv = { ...input.env, ruleId: 'policy_refinement_candidate' };
   const extraCases = labelCasesAsPolicyTests(input.labelCases);
   const test = runPolicyTests(candidate, extraCases, env);
-  const labelResults = test.results.slice(candidate.tests.length);
+  const labelResults = test.results.filter((result) => result.id.startsWith('label_'));
   const failures: PolicyRefinerFailure[] = [];
   const unknownLabels = labelResults.filter((result) => result.actual === 'unknown');
   if (unknownLabels.length > 0) {
