@@ -417,9 +417,9 @@ Owner 于 2026-12-05 授权实施方决定技术方案，并确认 [SPEC-PD-RULE
 | 执行力度/升级阈值/申辩额度由 Owner 在批准时决定 | `pd activation approve` 的 `--enforcement-start` / `--escalate-after-reminders` / `--waiver-quota` 写入 `activation_decisions.enforcement_json`；artifact 内 `suggestedEnforcement` 仅建议 | 一致 |
 | A-3：登记类事实两态（absent / unavailable） | `loadModeStateFact`：读取失败为 `unavailable`（规则本次不执行、记降级），读取成功但无登记为 `absent`；与批准类事实四态分离 | 一致 |
 | A-5/A-6：替换规则须经 Owner 批准；标注用例是永久回归约束 | `pd rule challenger approve` 需 `--confirm` + Owner 凭证，试跑完成前置；验收门 `assessPolicyRevision` 执行全部标注用例，任一失败即拒（至多 3 轮） | 一致 |
-| A-5："申辩……只能使本次触发按已处理计" | **操作语义以 Requirement 10.6 / Property 25 为准**：判定器给出 `waived` 当且仅当义务未满足且本会话存在晚于新鲜度基准的该规则申辩；新鲜度为 `'session'` 时一次有效申辩覆盖本会话后续触发，额度限制申辩次数而非覆盖时长。本行"本次触发"表述应理解为"申辩针对已发生的触发、不能预先申辩未来触发"，而非逐触发消耗；如 Owner 意在为逐触发消耗语义，需要专门的需求变更（判定器、Property 25 与评估器测试将同步修改） | **以 Requirement 10.6 为权威**；本表述为叙事性简化 |
+| A-5："申辩……只能使本次触发按已处理计" | **操作语义以 Requirement 10.6 / Property 25 为准**：判定器给出 `waived` 当且仅当义务未满足且本会话存在晚于新鲜度基准的该规则申辩；新鲜度为 `'session'` 时一次有效申辩覆盖本会话后续触发，额度限制申辩次数而非覆盖时长。该语义已与 SPEC-PD-RULE-POLICY-001 v0.4 §3.5 修订后的叙事一致；如未来要改为逐触发消耗，需要专门的需求变更（判定器、Property 25 与评估器测试将同步修改） | **Owner 已裁决：保留会话级覆盖**；以 Requirement 10.6 / Property 25 为权威 |
 | 回放使用同一宿主词表、projectDir 与判定器 | `pd rule replay` 只读、经同一 `evaluatePolicy` 与路径规范化；不模拟会话内升级与申辩覆盖（依赖运行时序列） | 一致（回放边界已写入 runbook §8） |
 
-其余 v0.4 叙事与实现的已知差异集中在申辩覆盖时长一处，已在上表标注权威来源；未发现其他实施漂移。
+申辩覆盖时长已按 Owner 裁决在 SPEC-PD-RULE-POLICY-001 v0.4 §3.5 与本表中统一为会话级覆盖；未发现其他实施漂移。
 
 本节不改变：§2 固定证据、§4 逻辑调用链中面向 code 路径的描述、§5、§7.1、§7.3、§8、§9、§10 验收矩阵 Q01–Q26 对 code 路径的要求、§11–§15。新通道的验收标准见 SPEC-PD-RULE-POLICY-001 v0.4 与配套规格。
