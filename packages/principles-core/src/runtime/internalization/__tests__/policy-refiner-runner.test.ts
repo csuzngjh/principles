@@ -154,6 +154,15 @@ async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerIn
     onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
   });
   const manager = stateManager();
+  Object.defineProperty(manager, 'commitPIArtifactAndFinalize', {
+    value: vi.fn().mockImplementation(async (input: {
+      readonly resultRef: string;
+      readonly artifact: Parameters<MemoryPIArtifactStore['upsertArtifact']>[0];
+    }) => {
+      const artifact = await artifactStore.upsertArtifact(input.artifact);
+      return { artifact, task: { ...task(), status: 'succeeded', resultRef: input.resultRef }, resultRef: input.resultRef };
+    }),
+  });
   const runner = new PolicyRefinerRunner({
     stateManager: manager,
     runtimeAdapter,
@@ -255,6 +264,42 @@ describe('PolicyRefinerRunner', () => {
     await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
   });
 
+  it('invalidates the candidate without writing when the permanent label-case set changes during execution', async () => {
+    const evidence = inputEvidence();
+    let prepareInputCalls = 0;
+    const changedCasesAfterFirstRead: PolicyRefinerInputProvider = {
+      prepareInput: () => {
+        prepareInputCalls += 1;
+        if (prepareInputCalls === 1) return Promise.resolve(evidence);
+        return Promise.resolve({
+          ...evidence,
+          labelCases: [
+            ...evidence.labelCases,
+            {
+              caseId: 'case-added-during-run',
+              labelId: 'label-added-during-run',
+              facts: facts('write'),
+              expect: 'trigger',
+              description: 'Owner added this case while the model was running',
+            },
+          ],
+        });
+      },
+      prepare: () => Promise.resolve({
+        sessions: [],
+        host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+      }),
+    };
+    const { runner, artifactStore } = await makeRunner([
+      { kind: 'revision', policy: basePolicy(), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ], evidence, changedCasesAfterFirstRead);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_refiner_label_cases_changed');
+    expect(prepareInputCalls).toBe(2);
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
   it('increments the version beyond an already written candidate in the same lineage', async () => {
     const output = { kind: 'revision', policy: basePolicy(), changeSummary: 'first', evidenceUsed: ['label-1'], suggestedEnforcement: null };
     const secondOutput = structuredClone(output);
@@ -273,6 +318,15 @@ describe('PolicyRefinerRunner', () => {
       markTaskNeedsHumanReview: vi.fn().mockResolvedValue(undefined),
       getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
     }) as unknown as RuntimeStateManager;
+    Object.defineProperty(secondManager, 'commitPIArtifactAndFinalize', {
+      value: vi.fn().mockImplementation(async (input: {
+        readonly resultRef: string;
+        readonly artifact: Parameters<MemoryPIArtifactStore['upsertArtifact']>[0];
+      }) => {
+        const artifact = await first.artifactStore.upsertArtifact(input.artifact);
+        return { artifact, task: { ...firstTask, taskId: secondTaskId, status: 'succeeded', resultRef: input.resultRef }, resultRef: input.resultRef };
+      }),
+    });
     const starts: unknown[] = [];
     const runtimeAdapter = new TestDoubleRuntimeAdapter({
       onStartRun: (input) => {

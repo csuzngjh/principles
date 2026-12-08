@@ -981,6 +981,12 @@ async function executeConsumerCycle(
           ...(artificerHostSemanticContext !== undefined ? { hostSemanticContext: artificerHostSemanticContext } : {}),
         };
         break;
+      case 'policy_refiner':
+        executionInput = {
+          taskKind, taskId, workspaceDir, stateManager, runtimeAdapter: adapter,
+          eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, runnerOptions,
+        };
+        break;
       case 'rollout_reviewer':
         // Lineage echo reconciliation is built into the runner; P0-E/F 治理接线
         // (approve_rollout → approvals.pending; needs_revision → reopen, INV-04)

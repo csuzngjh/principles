@@ -15,7 +15,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { loadActivePolicies } from './rule-policy-active.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import { readRecentPolicyAppeals } from './rule-policy-appeals.js';
+import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
 
 export interface PolicyRefinementScanResult {
   readonly scanned: number;
@@ -47,9 +47,9 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
         suppressed.push({ ruleLineageId: active.ruleLineageId, reason: 'refinement_already_queued' });
         continue;
       }
-      const decisions = ledger.listDecisionsForRule(active.ruleLineageId, since, 1000).filter((decision) => decision.mode === 'live');
+      const decisions = ledger.listDecisionsForRuleInWindow(active.ruleLineageId, 'live', since);
       const labels = ledger.listLabels(active.ruleLineageId, 1000);
-      const appeals = readRecentPolicyAppeals(connection, active.ruleId);
+      const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
       const metrics = computePolicyMetrics({
         decisions,
         applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),

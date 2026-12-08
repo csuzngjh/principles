@@ -9,8 +9,9 @@
  * Definitions (fixed here so every consumer computes the same numbers):
  * - window: rolling `windowDays` ending at `now`; default 14 days. Records outside
  *   the window are ignored, so callers may pass unfiltered rows.
- * - trigger rate: decisions whose expression evaluated `true` divided by the
- *   applicable-evaluation denominator the session counters accumulate. `null` when
+ * - trigger rate: distinct sessions with at least one decision whose expression
+ *   evaluated `true`, divided by the applicable-session denominator the session
+ *   counters accumulate. `null` when
  *   the rule was never applicable in the window — a rule that never ran has no
  *   measurable trigger behavior, and 0 would falsely read as "never blocks".
  * - compliance rate: among sessions with at least one remind/block/waived decision,
@@ -85,7 +86,7 @@ export function computePolicyMetrics(input: PolicyMetricsInput): PolicyMetrics {
   const labels = input.labels.filter((label) => inWindow(label.createdAt, windowStartMs, nowMs));
   const appeals = input.appeals.filter((appeal) => inWindow(appeal.appealedAt, windowStartMs, nowMs));
 
-  const triggeredCount = decisions.filter((decision) => decision.exprResult === 'true').length;
+  const triggeredCount = new Set(decisions.filter((decision) => decision.exprResult === 'true').map((decision) => decision.hostSessionId)).size;
   const triggerRate = input.applicableCount === 0 ? null : triggeredCount / input.applicableCount;
 
   // Compliance: per session, a satisfied decision strictly after the first blocking conclusion.

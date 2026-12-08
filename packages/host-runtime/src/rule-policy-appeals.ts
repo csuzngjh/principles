@@ -10,26 +10,18 @@ export interface PolicyAppealEvidence {
   readonly reason: string;
 }
 
-/** Return waiver records for one rule from the bounded recent-session window, newest sessions first. */
-export function readRecentPolicyAppeals(
+/** Return every waiver record for one rule in the evidence window, oldest first. */
+export function readPolicyAppealsInWindow(
   connection: SqliteConnection,
   ruleId: string,
-  options: { readonly maxSessions?: number } = {},
+  since: Date,
 ): readonly PolicyAppealEvidence[] {
   const modeStore = new SqliteModeDeclarationStore(connection);
-  const appeals: PolicyAppealEvidence[] = [];
-  for (const session of modeStore.listRecentSessions(options.maxSessions ?? 100)) {
-    for (const record of modeStore.listForSession(session.hostKind, session.projectWorkspacePath, session.hostSessionId)) {
-      if (record.recordKind === 'waiver' && record.ruleId === ruleId) {
-        appeals.push({
-          appealedAt: record.recordedAt,
-          hostKind: session.hostKind,
-          projectWorkspacePath: session.projectWorkspacePath,
-          hostSessionId: session.hostSessionId,
-          reason: record.waiver.reason,
-        });
-      }
-    }
-  }
-  return appeals;
+  return modeStore.listWaiversForRuleSince(ruleId, since).map((record) => ({
+    appealedAt: record.recordedAt,
+    hostKind: record.hostKind,
+    projectWorkspacePath: record.projectWorkspacePath,
+    hostSessionId: record.hostSessionId,
+    reason: record.waiver.reason,
+  }));
 }

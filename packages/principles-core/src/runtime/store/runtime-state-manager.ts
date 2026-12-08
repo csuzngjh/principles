@@ -540,6 +540,62 @@ export class RuntimeStateManager {
   }
 
   /**
+   * ONE transaction for a policy-refiner candidate publication:
+   *   fence CAS → pi_artifacts upsert → task/run success.
+   *
+   * The candidate artifact and terminal task state must never diverge: if the
+   * lease fence is stale, SQLite rolls back both writes. No caller-side
+   * compensation can make a cross-write sequence atomic, so runners must use
+   * this unit rather than writing the artifact and then marking success.
+   */
+  async commitPIArtifactAndFinalize(input: {
+    fence: LeaseFence;
+    runId: string;
+    resultRef: string;
+    artifact: PIArtifactRecord;
+  }): Promise<{ artifact: PIArtifactRecord; task: TaskRecord; resultRef: string }> {
+    this.assertInitialized();
+    if (input.artifact.sourceTaskId !== input.fence.taskId) {
+      throw new PDRuntimeError(
+        'input_invalid',
+        `PIArtifact source task ${input.artifact.sourceTaskId} does not match lease task ${input.fence.taskId}`,
+        { taskId: input.fence.taskId },
+      );
+    }
+    const db = this._connection.getDb();
+    const nowIso = new Date().toISOString();
+
+    const outcome = db.transaction((): { artifact: PIArtifactRecord; task: TaskRecord } => {
+      assertLeaseFenceInTransaction(db, input.fence, nowIso);
+      const artifact = this._piArtifactStore.upsertArtifactSync(input.artifact);
+      const task = this.fencedLifecycle.markSucceededSync({
+        fence: input.fence,
+        runId: input.runId,
+        errorCategory: null,
+        resultRef: input.resultRef,
+      });
+      return { artifact, task };
+    }).immediate();
+
+    this.emitter.emitTelemetry({
+      eventType: 'task_succeeded',
+      traceId: input.fence.taskId,
+      timestamp: nowIso,
+      sessionId: input.fence.owner,
+      payload: {
+        taskId: input.fence.taskId,
+        runId: input.runId,
+        leaseGeneration: input.fence.leaseGeneration,
+        resultRef: input.resultRef,
+        artifactId: outcome.artifact.artifactId,
+        atomicCommitUnit: true,
+      },
+    });
+
+    return { ...outcome, resultRef: input.resultRef };
+  }
+
+  /**
    * Fenced diagnostic-JSON write: read + mutate + conditional UPDATE in ONE
    * transaction. A superseded worker gets `lease_conflict`, never a silent
    * overwrite of the new execution's facts.

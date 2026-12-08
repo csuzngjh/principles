@@ -58,6 +58,32 @@ function provider(sessions: readonly SessionTimeline[] = []): PolicyRefinerEvide
   };
 }
 
+function replayTimeline(factSnapshot: SessionTimeline['calls'][number]['facts']): SessionTimeline {
+  return {
+    sessionId: 'replay-session',
+    calls: [{
+      sequence: 1,
+      toolCallId: 1,
+      input: {
+        action: {
+          toolName: 'write_file',
+          normalizedPath: 'src/a.ts',
+          paramsSummary: {},
+          canonicalKind: 'write',
+          targetEvidence: 'structured_path',
+          targetPaths: ['src/a.ts'],
+        },
+        workspace: { isRiskPath: false },
+        session: { sessionId: 'replay-session' },
+        evolution: { epTier: 0 },
+        derived: { estimatedLineChanges: 1, bashRisk: 'safe' },
+      },
+      facts: factSnapshot,
+      effectiveExemptPrefixes: [],
+    }],
+  };
+}
+
 function labelCase(overrides: Partial<PolicyRefinerLabelCase> = {}): PolicyRefinerLabelCase {
   return {
     caseId: 'case-1',
@@ -138,6 +164,34 @@ describe('assessPolicyRevision no-regression gate', () => {
     const result = await assess(removed);
     expect(result.ok).toBe(false);
     expect(result.failures.some((failure) => failure.kind === 'test_removed_or_weakened' || failure.kind === 'policy_invalid')).toBe(true);
+  });
+
+  it('prepares independent replay evidence for the candidate and current policies', async () => {
+    const prepared: RulePolicyV2[] = [];
+    const evidenceProvider: PolicyRefinerEvidenceProvider = {
+      prepare: ({ policy }) => {
+        prepared.push(policy);
+        const candidateEvidence = prepared.length === 1;
+        return Promise.resolve({
+          sessions: [replayTimeline(candidateEvidence ? { 'action.kind': 'read' } : {})],
+          host: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true },
+        });
+      },
+    };
+    const result = await assessPolicyRevision({
+      currentPolicy: basePolicy(),
+      rawPolicy: basePolicy(),
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider,
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(prepared).toHaveLength(2);
+    expect(prepared[0]).not.toBe(prepared[1]);
+    expect(result.comparison?.candidateUnknownShare).toBe(0);
+    expect(result.comparison?.currentUnknownShare).toBe(1);
   });
 });
 

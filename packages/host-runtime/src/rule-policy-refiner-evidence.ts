@@ -18,7 +18,7 @@ import {
 import { loadActivePolicies } from './rule-policy-active.js';
 import { readPolicyReplaySessionTimelines } from './rule-policy-replay-evidence.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import { readRecentPolicyAppeals } from './rule-policy-appeals.js';
+import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function nonEmptyString(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -60,20 +60,35 @@ function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: rea
 }
 
 function buildRefinerSamples(input: {
-  readonly decisions: readonly { readonly decisionId: string; readonly hostSessionId: string; readonly decidedAt: string; readonly conclusion: string; readonly facts: Readonly<Record<string, unknown>> }[];
-  readonly appeals: readonly { readonly appealedAt: string; readonly hostSessionId: string; readonly reason: string }[];
+  readonly decisions: readonly {
+    readonly decisionId: string;
+    readonly hostKind: string;
+    readonly projectWorkspacePath: string;
+    readonly hostSessionId: string;
+    readonly decidedAt: string;
+    readonly conclusion: string;
+    readonly facts: Readonly<Record<string, unknown>>;
+  }[];
+  readonly appeals: readonly {
+    readonly appealedAt: string;
+    readonly hostKind: string;
+    readonly projectWorkspacePath: string;
+    readonly hostSessionId: string;
+    readonly reason: string;
+  }[];
   readonly labels: readonly { readonly labelId: string; readonly targetId: string; readonly label: string; readonly note: string | null }[];
   readonly labelCases: readonly { readonly labelId: string; readonly facts: Readonly<Record<string, unknown>>; readonly description: string }[];
 }): readonly unknown[] {
   const samples: unknown[] = [];
   const decisionsById = new Map(input.decisions.map((decision) => [decision.decisionId, decision]));
-  const latestBySession = new Map<string, (typeof input.decisions)[number]>();
-  for (const decision of input.decisions) {
-    const current = latestBySession.get(decision.hostSessionId);
-    if (current === undefined || decision.decidedAt > current.decidedAt) latestBySession.set(decision.hostSessionId, decision);
-  }
+  const sessionKey = (value: { readonly hostKind: string; readonly projectWorkspacePath: string; readonly hostSessionId: string }): string => `${value.hostKind}\0${value.projectWorkspacePath}\0${value.hostSessionId}`;
   for (const appeal of input.appeals) {
-    const decision = latestBySession.get(appeal.hostSessionId);
+    const appealKey = sessionKey(appeal);
+    let decision: (typeof input.decisions)[number] | undefined;
+    for (const candidate of input.decisions) {
+      if (sessionKey(candidate) !== appealKey || candidate.decidedAt > appeal.appealedAt) continue;
+      if (decision === undefined || candidate.decidedAt > decision.decidedAt) decision = candidate;
+    }
     samples.push({ kind: 'waiver', appealedAt: appeal.appealedAt, hostSessionId: appeal.hostSessionId, reason: appeal.reason, decisionId: decision?.decisionId ?? null, facts: decision?.facts ?? null, conclusion: decision?.conclusion ?? null });
   }
   for (const label of input.labels.filter((item) => item.label === 'false_positive')) {
@@ -99,10 +114,10 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const ledger = new SqliteDecisionLedgerStore(connection);
         const now = new Date();
         const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-        const decisions = ledger.listDecisionsForRule(active.ruleLineageId, since, 1000).filter((decision) => decision.mode === 'live');
+        const decisions = ledger.listDecisionsForRuleInWindow(active.ruleLineageId, 'live', since);
         const labels = ledger.listLabels(active.ruleLineageId, 1000);
         const cases = ledger.listLabelCases(active.ruleLineageId);
-        const appeals = readRecentPolicyAppeals(connection, active.ruleId);
+        const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
           applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),

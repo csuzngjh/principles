@@ -135,6 +135,59 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     expect(input.samples.filter((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'decisionId') === 'call-shadow')).toEqual([]);
   });
 
+  it('keeps the full appeal window and binds each appeal to the pre-appeal decision of its exact host/project/session', async () => {
+    const { workspace, artifactId } = await seedEvidenceWorkspace();
+    const base = Date.now() - 60_000;
+    const recordDecision = (input: {
+      readonly projectWorkspacePath: string;
+      readonly hostKind: 'codex' | 'openclaw' | 'workbuddy';
+      readonly toolCallId: string;
+      readonly offsetMs: number;
+      readonly fact: string;
+    }) => workspace.ledger.recordDecision({
+      ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
+      mode: 'live', hostKind: input.hostKind, projectWorkspacePath: input.projectWorkspacePath, hostSessionId: SESSION,
+      toolCallId: input.toolCallId, exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': input.fact }, advisoryDelivered: true,
+    }, new Date(base + input.offsetMs));
+
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'before-appeal', offsetMs: 0, fact: 'write' });
+    workspace.modeStore.waive({
+      hostKind: 'codex',
+      projectWorkspacePath: workspace.project,
+      hostSessionId: SESSION,
+      waiver: { ruleId: 'rule-evidence', reason: 'This exact decision was a documentation-only write and did not need the implementation check.' },
+      now: new Date(base + 1000),
+    });
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'after-appeal', offsetMs: 2000, fact: 'execute' });
+    recordDecision({ projectWorkspacePath: path.join(workspace.gov, 'other-project'), hostKind: 'codex', toolCallId: 'other-project-after-appeal', offsetMs: 3000, fact: 'read' });
+
+    for (let index = 0; index < 110; index += 1) {
+      workspace.modeStore.declare({
+        hostKind: 'codex',
+        projectWorkspacePath: workspace.project,
+        hostSessionId: `noise-${index}`,
+        declaration: {
+          version: 1,
+          situation: { class: 'substantial', reason: 'unrelated sessions must not evict appeal evidence' },
+          mode: 'plan',
+          acts: { verify: { checks: [{ what: 'noise', how: 'test', result: 'pass' }], gaps: [] } },
+        },
+        now: new Date(base + 4000 + index),
+      });
+    }
+
+    const provider = createPolicyRefinerEvidenceProvider(workspace.gov);
+    const input = await provider.prepareInput({ artifactId });
+    expect(input.metrics.appealCount).toBe(1);
+    const waiver = input.samples.find((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'waiver');
+    expect(waiver).toMatchObject({
+      hostSessionId: SESSION,
+      facts: { 'action.kind': 'write' },
+      decisionId: expect.any(String),
+    });
+  });
+
   it('refuses to prepare evidence when the referenced artifact is no longer the current live artifact', async () => {
     const { workspace } = await seedEvidenceWorkspace();
     const provider = createPolicyRefinerEvidenceProvider(workspace.gov);

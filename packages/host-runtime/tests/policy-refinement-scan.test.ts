@@ -41,6 +41,57 @@ describe('scanPolicyRefinementTriggers', () => {
     } finally { await handle.close(); }
   });
 
+  it('uses the complete live window and a session-deduped trigger numerator even when newer shadow rows exceed 1000', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const seeded = await seedPolicy(workspace.connection, {
+      ruleId: 'rule-scan-window',
+      action: 'code_tool_hook_live_activate',
+      enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-window' }),
+    });
+    const baseMs = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    const record = (input: {
+      readonly mode: 'live' | 'shadow';
+      readonly session: string;
+      readonly toolCallId: string;
+      readonly offsetMs: number;
+    }) => {
+      workspace.ledger.recordDecision({
+        ruleId: 'rule-scan-window',
+        ruleLineageId: 'lineage-scan-window',
+        artifactId: seeded.artifactId,
+        activationId: seeded.activationId,
+        mode: input.mode,
+        hostKind: 'codex',
+        projectWorkspacePath: workspace.project,
+        hostSessionId: input.session,
+        toolCallId: input.toolCallId,
+        exprResult: 'true',
+        conclusion: input.mode === 'live' ? 'remind' : 'observe',
+        missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] },
+        facts: { 'action.kind': 'write' },
+        advisoryDelivered: input.mode === 'live',
+      }, new Date(baseMs + input.offsetMs));
+    };
+    record({ mode: 'live', session: 'triggered-a', toolCallId: 'live-a-1', offsetMs: 0 });
+    record({ mode: 'live', session: 'triggered-a', toolCallId: 'live-a-2', offsetMs: 1000 });
+    record({ mode: 'live', session: 'triggered-b', toolCallId: 'live-b-1', offsetMs: 2000 });
+    for (let index = 0; index < 1000; index += 1) {
+      record({ mode: 'shadow', session: `shadow-${index}`, toolCallId: `shadow-call-${index}`, offsetMs: 3000 + index });
+    }
+    for (const hostSessionId of ['triggered-a', 'triggered-b', 'applicable-c', 'applicable-d']) {
+      workspace.ledger.bumpApplicable({ ruleId: 'rule-scan-window', mode: 'live', hostSessionId }, new Date());
+    }
+
+    const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
+    try {
+      const result = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(result.enqueued).toHaveLength(1);
+    } finally { await handle.close(); }
+  });
+
   it('suppresses refinement while a challenger activation exists for the same lineage', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);

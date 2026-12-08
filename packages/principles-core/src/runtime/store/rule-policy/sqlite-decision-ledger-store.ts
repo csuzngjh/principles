@@ -854,6 +854,23 @@ export class SqliteDecisionLedgerStore {
     return rows.map(parseDecisionRow);
   }
 
+  /**
+   * Every decision of one mode in one rule lineage's window, newest first.
+   * Metrics must not derive from a bounded mixed-mode list: newer shadow rows
+   * would otherwise crowd older live rows out before the caller filters.
+   */
+  listDecisionsForRuleInWindow(ruleLineageId: string, mode: PolicyDecisionMode, since: Date): PolicyDecisionRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
+    const from = checkClock(since);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions
+      WHERE rule_lineage_id = ? AND mode = ? AND decided_at >= ?
+      ORDER BY decided_at DESC, rowid DESC
+    `).all(lineage, mode, from);
+    return rows.map(parseDecisionRow);
+  }
+
   /** Decisions of one session, newest first. */
   listDecisionsForSession(projectWorkspacePath: string, hostSessionId: string, limit: number): PolicyDecisionRecord[] {
     const key = checkSession(projectWorkspacePath, hostSessionId);

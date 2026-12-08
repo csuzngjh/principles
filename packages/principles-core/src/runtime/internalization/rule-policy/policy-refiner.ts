@@ -242,8 +242,12 @@ export async function assessPolicyRevision(input: {
   if (preservation !== null) return { ok: false, failures: [preservation] };
 
   let evidence: PolicyRefinerEvidence;
+  let currentEvidence: PolicyRefinerEvidence;
   try {
-    evidence = await input.evidenceProvider.prepare({ policy: candidate, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }) });
+    [evidence, currentEvidence] = await Promise.all([
+      input.evidenceProvider.prepare({ policy: candidate, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }) }),
+      input.evidenceProvider.prepare({ policy: input.currentPolicy, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }) }),
+    ]);
   } catch (error) {
     return { ok: false, failures: [{ kind: 'evidence', summary: error instanceof Error ? error.message : String(error) }] };
   }
@@ -269,7 +273,7 @@ export async function assessPolicyRevision(input: {
   if (matrixFailures.length > 0) failures.push({ kind: 'matrix', summary: `${matrixFailures.length} fixed matrix case(s) failed`, details: matrixFailures });
 
   const replay = simulatePolicyReplay(candidate, evidence.sessions, env);
-  const currentReplay = simulatePolicyReplay(input.currentPolicy, evidence.sessions, { ...env, ruleId: 'policy_current' });
+  const currentReplay = simulatePolicyReplay(input.currentPolicy, currentEvidence.sessions, { ...env, ruleId: 'policy_current' });
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
   if (replay.triggerShare > budget) failures.push({ kind: 'trigger_budget', summary: `triggerShare ${replay.triggerShare} exceeds ${input.strictness} budget ${budget}` });

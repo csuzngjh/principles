@@ -116,6 +116,19 @@ function isArtifactOutput(value: PolicyRefinerRunnerOutput): value is RulePolicy
   return isRecord(value) && Object.hasOwn(value, 'rulePolicy');
 }
 
+function sameLabelCaseSet(left: readonly PolicyRefinerLabelCase[], right: readonly PolicyRefinerLabelCase[]): boolean {
+  if (left.length !== right.length) return false;
+  const byId = new Map(right.map((testCase) => [testCase.caseId, testCase]));
+  return left.every((testCase) => {
+    const current = byId.get(testCase.caseId);
+    return current !== undefined
+      && current.labelId === testCase.labelId
+      && current.expect === testCase.expect
+      && current.description === testCase.description
+      && deepJsonEqual(current.facts, testCase.facts);
+  });
+}
+
 export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, PolicyRefinerRunnerOutput> {
   private readonly refinerEvidence: PolicyRefinerInputProvider;
   private readonly generationStates = new Map<string, PolicyRefinerGenerationState>();
@@ -394,8 +407,9 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
     if (!isArtifactOutput(output)) {
       throw new PDRuntimeError('output_invalid', 'policy refiner success output is neither a candidate artifact nor no_change');
     }
+    let freshInput: PolicyRefinerInputEvidence;
     try {
-      await this.refinerEvidence.prepareInput({ artifactId: context.input.currentArtifactId });
+      freshInput = await this.refinerEvidence.prepareInput({ artifactId: context.input.currentArtifactId });
     } catch (freshnessErr) {
       return this.retryOrFail({
         taskId,
@@ -404,36 +418,58 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         failureReason: `policy refinement input is no longer current: ${freshnessErr instanceof Error ? freshnessErr.message : String(freshnessErr)}`,
       });
     }
+    if (!sameLabelCaseSet(context.input.labelCases, freshInput.labelCases)) {
+      return this.retryOrFail({
+        taskId,
+        task,
+        errorCategory: 'context_assembly_failed',
+        failureReason: 'policy_refiner_label_cases_changed: permanent Owner-labeled cases changed during execution; the assessed candidate was not written. Retry the task so the model evaluates the fresh case set.',
+      });
+    }
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        sourceRuleId: output.ruleId,
-        sourcePrincipleId: output.rulePolicy.principleId,
-        lineageArtifactIds: [context.input.currentArtifactId],
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(output),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence: this.requireLeaseFence(),
+        runId,
+        resultRef,
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          sourceRuleId: output.ruleId,
+          sourcePrincipleId: output.rulePolicy.principleId,
+          lineageArtifactIds: [context.input.currentArtifactId],
+          validationStatus: 'pending',
+          contentJson: JSON.stringify(output),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
       });
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') {
+        return {
+          status: 'failed',
+          taskId,
+          runId,
+          errorCategory: 'lease_conflict',
+          failureReason: `Lease lost during atomic candidate commit; stale artifact and success writes were rolled back: ${artifactErr.message}`,
+          attemptCount: task.attemptCount,
+        };
+      }
       return this.retryOrFail({
         taskId,
         task,
         errorCategory: 'artifact_commit_failed',
-        failureReason: `PIArtifact write failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
+        failureReason: `PIArtifact atomic commit failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
       });
     }
 
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    await this.markSucceededFenced(taskId, resultRef);
     this.emitEvent('candidate_written', taskId, {
       runId,
       artifactId,

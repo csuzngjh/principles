@@ -30,6 +30,7 @@ import {
   DreamerRunner,
   PhilosopherRunner,
   ScribeRunner,
+  PolicyRefinerRunner,
   getDefaultPdConfig,
   type RuntimeStateManager,
   type PdConfig,
@@ -105,6 +106,7 @@ beforeEach(() => {
   markSucceeded(DreamerRunner);
   markSucceeded(PhilosopherRunner);
   markSucceeded(ScribeRunner);
+  markSucceeded(PolicyRefinerRunner);
 });
 
 afterEach(() => {
@@ -207,5 +209,29 @@ describe('internalization_full_chain scan scope — real cycle config compositio
     expect(outcome.ran).toBe(true);
     expect(outcome.taskKind).toBe('philosopher');
     expect(outcome.taskId).toBe('philosopher-1-corr-scope-prompt');
+  });
+
+  it('dispatches a ready policy_refiner task through the real consumer switch, then continues to later ready work', async () => {
+    const workspace = makeWorkspace((config) => {
+      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
+      config.features.internalization_full_chain = { category: 'core', enabled: true };
+    });
+    await seedTask(workspace, 'policy-refiner-oldest-corr-scope-prompt', 'policy_refiner', 'pending', []);
+    await seedTask(workspace, 'dreamer-after-refiner-corr-scope-prompt', 'dreamer', 'pending', []);
+
+    const first = await cycle(workspace);
+    expect(first.ran).toBe(true);
+    expect(first.taskKind).toBe('policy_refiner');
+    expect(first.taskId).toBe('policy-refiner-oldest-corr-scope-prompt');
+
+    const second = await cycle(workspace);
+    expect(second.ran).toBe(true);
+    expect(second.taskKind).toBe('dreamer');
+    expect(second.taskId).toBe('dreamer-after-refiner-corr-scope-prompt');
+
+    await withState(workspace, async (sm) => {
+      expect((await sm.getTask('policy-refiner-oldest-corr-scope-prompt'))?.status).toBe('succeeded');
+      expect((await sm.getTask('dreamer-after-refiner-corr-scope-prompt'))?.status).toBe('succeeded');
+    });
   });
 });
