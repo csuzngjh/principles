@@ -487,6 +487,10 @@ async function executeConsumerCycle(
         if (challengerSync.started.length > 0) {
           emitEvent('policy_challenger_sync', JSON.stringify({ started: challengerSync.started, skipped: challengerSync.skipped }));
         }
+      } catch (error) {
+        emitEvent('POLICY_CHALLENGER_SYNC_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db challenger activations and candidate artifacts; consumer continues with existing queued tasks.' }));
+      }
+      try {
         const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
         if (refinementScan.enqueued.length > 0) {
           emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
