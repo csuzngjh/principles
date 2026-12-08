@@ -70,6 +70,7 @@ import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGo
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
 import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
+import { scanDeclarationAudits } from './declaration-audit-scan.js';
 import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
@@ -497,6 +498,21 @@ async function executeConsumerCycle(
         }
       } catch (error) {
         emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
+      }
+      try {
+        const auditAdapter = new PiAiRuntimeAdapter({
+          provider: runtimeConfigResult.provider ?? 'openai', model: runtimeConfigResult.model ?? 'gpt-4o', apiKeyEnv: runtimeConfigResult.apiKeyEnv ?? 'OPENAI_API_KEY', maxRetries: runtimeConfigResult.maxRetries, maxTokens: runtimeConfigResult.maxTokens, timeoutMs: runtimeConfigResult.timeoutMs, baseUrl: runtimeConfigResult.baseUrl, workspace: workspaceDir,
+        });
+        const audit = await scanDeclarationAudits({
+          workspaceDir,
+          adapter: auditAdapter,
+          artifactReader: stateManager.piArtifactStore,
+          locale: resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage).outputLanguage,
+          ...(configResult.effective.config.workspace?.declarationAuditSampleRatio !== undefined ? { sampleRatio: configResult.effective.config.workspace.declarationAuditSampleRatio } : {}),
+        });
+        if (audit.sampled > 0 || audit.failures.length > 0) emitEvent('DECLARATION_AUDIT_SCAN', JSON.stringify(audit));
+      } catch (error) {
+        emitEvent('DECLARATION_AUDIT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declarations, policy labels and trajectory evidence; consumer continues with existing queued tasks.' }));
       }
     }
 

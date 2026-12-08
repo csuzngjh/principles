@@ -7,6 +7,7 @@ import type { PolicyMetrics } from '../rule-policy/policy-metrics.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
+import { PDRuntimeError } from '../../error-categories.js';
 import { installFencedLeaseMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 const TASK_ID = 'policy-refiner-task-001';
@@ -163,14 +164,29 @@ async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerIn
       return { artifact, task: { ...task(), status: 'succeeded', resultRef: input.resultRef }, resultRef: input.resultRef };
     }),
   });
+  const factRequests = {
+    recordFactRequest: vi.fn((input: { observe: string; why: string; possibleSource: string; principleId: string }) => Promise.resolve({
+      requestId: 'fr_test',
+      fingerprint: 'f'.repeat(64),
+      observe: input.observe,
+      why: input.why,
+      possibleSource: input.possibleSource,
+      principleIds: [input.principleId],
+      requestCount: 1,
+      status: 'open' as const,
+      createdAt: '2026-12-08T12:00:00.000Z',
+      updatedAt: '2026-12-08T12:00:00.000Z',
+    })),
+  };
   const runner = new PolicyRefinerRunner({
     stateManager: manager,
     runtimeAdapter,
     eventEmitter: { emitTelemetry: vi.fn() },
     artifactStore,
     refinerEvidence: evidenceProvider ?? provider(evidence),
+    factRequests,
   }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000 });
-  return { runner, artifactStore, starts, manager };
+  return { runner, artifactStore, starts, manager, factRequests };
 }
 
 describe('PolicyRefinerRunner', () => {
@@ -195,6 +211,43 @@ describe('PolicyRefinerRunner', () => {
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
     await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it('records a no_change factRequest as a durable Fact_Request for the current policy principle', async () => {
+    const factRequest = { observe: 'whether the command failed', why: 'the trigger depends on failure', possibleSource: 'execute tool result' };
+    const { runner, artifactStore, factRequests } = await makeRunner([{ kind: 'no_change', reason: 'Evidence is insufficient.', factRequest }]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+    expect(factRequests.recordFactRequest).toHaveBeenCalledTimes(1);
+    expect(factRequests.recordFactRequest).toHaveBeenCalledWith(expect.objectContaining({
+      principleId: 'principle-1',
+      ...factRequest,
+    }));
+  });
+
+  it('does not write a Fact_Request when no_change has factRequest null', async () => {
+    const { runner, factRequests } = await makeRunner([{ kind: 'no_change', reason: 'Evidence does not support a safe change.', factRequest: null }]);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(factRequests.recordFactRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not mark no_change succeeded when the durable Fact_Request write fails', async () => {
+    const factRequest = { observe: 'whether the command failed', why: 'the trigger depends on failure', possibleSource: 'execute tool result' };
+    const { runner, manager, factRequests } = await makeRunner([{ kind: 'no_change', reason: 'Evidence is insufficient.', factRequest }]);
+    factRequests.recordFactRequest.mockRejectedValueOnce(new PDRuntimeError('storage_unavailable', 'state.db write failed'));
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('storage_unavailable');
+    expect(manager.markTaskSucceeded).not.toHaveBeenCalled();
+    expect(manager.markTaskFailed).toHaveBeenCalledWith(
+      TASK_ID,
+      'storage_unavailable',
+      expect.stringContaining('state.db write failed'),
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('bounds waiver appeal reasons at the prompt boundary and marks them as untrusted agent text', async () => {

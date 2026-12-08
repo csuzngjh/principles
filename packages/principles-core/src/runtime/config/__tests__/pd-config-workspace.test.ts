@@ -261,3 +261,26 @@ describe('validatePdConfig workspace.strictness (RulePolicy generation)', () => 
     }
   });
 });
+
+describe('validatePdConfig workspace.declarationAuditSampleRatio (Requirement 18.4)', () => {
+  it.each([0, 0.2, 1])('accepts boundary/valid ratio %s and preserves it in effective config', (declarationAuditSampleRatio) => {
+    const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', declarationAuditSampleRatio }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.workspace.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
+      const effective = computeEffectivePdConfig(result.value);
+      expect(effective.config.workspace.declarationAuditSampleRatio).toBe(declarationAuditSampleRatio);
+    }
+  });
+
+  it.each([-0.1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, '0.2'])('rejects invalid ratio %s with path-qualified reason and nextAction', (declarationAuditSampleRatio) => {
+    const result = validatePdConfig(makeValidConfig({ default: '/home/user/workspace', declarationAuditSampleRatio }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      const ratioError = result.errors.find(e => e.path === 'workspace.declarationAuditSampleRatio');
+      expect(ratioError).toBeDefined();
+      expect(ratioError?.reason).toContain('number from 0 to 1');
+      expect(ratioError?.nextAction).toContain('0.2');
+    }
+  });
+});
