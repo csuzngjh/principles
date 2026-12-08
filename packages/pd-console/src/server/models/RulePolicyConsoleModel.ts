@@ -6,7 +6,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import * as yaml from 'js-yaml';
 import {
   RuntimeStateManager,
   SqliteActivationSafetyStore,
@@ -15,7 +14,6 @@ import {
   SqliteConnection,
   computeArtifactDigest,
   isFeatureEnabled,
-  validatePdConfig,
   type ActivationDecisionRecord,
   type OwnerPromotionActor,
   type OwnerPromotionResult,
@@ -46,7 +44,7 @@ import {
   type PolicyEnforcement,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { authorizeGovernanceAction } from 'principles-disciple/governance-audit';
-import { computeFlagsFromLoadResult, loadPdConfig } from '../config/pd-config-store.js';
+import { computeFlagsFromLoadResult, loadPdConfig, updateWorkspaceStrictness } from '../config/pd-config-store.js';
 
 export interface StrictnessInfo {
   readonly value: 'loose' | 'medium' | 'strict';
@@ -520,26 +518,10 @@ export class RulePolicyConsoleModel {
   updateStrictness(value: unknown): MutationResult {
     const auth = this.requireOwner(); if (auth !== null) return auth;
     if (value !== 'loose' && value !== 'medium' && value !== 'strict') return fail(400, 'strictness_invalid', 'Choose loose, medium or strict.');
-    const configPath = path.join(this.workspaceDir, '.pd', 'config.yaml');
-    try {
-      let raw: Record<string, unknown> = {};
-      if (fs.existsSync(configPath)) {
-        const parsed: unknown = yaml.load(fs.readFileSync(configPath, 'utf8'));
-        if (!isRecord(parsed)) return fail(409, 'config_malformed', 'Fix .pd/config.yaml manually before changing strictness.');
-        raw = { ...parsed };
-      }
-      const workspace = isRecord(raw.workspace) ? { ...raw.workspace } : {};
-      workspace.strictness = value;
-      raw.workspace = workspace;
-      const validation = validatePdConfig(raw);
-      if (!validation.ok) return fail(400, 'validation_error', validation.errors.map((error) => error.reason).join('; '));
-      fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      const tmpPath = `${configPath}.tmp`;
-      fs.writeFileSync(tmpPath, yaml.dump(raw, { lineWidth: 120, noRefs: true, sortKeys: false }), 'utf8');
-      fs.renameSync(tmpPath, configPath);
-      const confirmed = this.strictness();
-      if (confirmed.value !== value) return fail(500, 'confirm_read_failed', 'Inspect .pd/config.yaml; the strictness write could not be confirmed.');
-      return { ok: true, strictness: confirmed };
-    } catch { return fail(500, 'strictness_write_failed', 'Inspect .pd/config.yaml permissions and integrity before retrying.'); }
+    const written = updateWorkspaceStrictness(this.workspaceDir, value);
+    if (!written.ok) return fail(written.statusCode, written.error, written.nextAction);
+    const confirmed = this.strictness();
+    if (confirmed.value !== value) return fail(500, 'confirm_read_failed', 'Inspect .pd/config.yaml; the strictness write could not be confirmed.');
+    return { ok: true, strictness: confirmed };
   }
 }

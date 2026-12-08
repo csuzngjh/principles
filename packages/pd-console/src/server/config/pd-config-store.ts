@@ -654,6 +654,114 @@ export function updateDefaultRuntime(
   };
 }
 
+// ── Workspace RulePolicy strictness (PRI-1338) ─────────────────────────────
+
+export type WorkspaceStrictnessWriteLevel = 'loose' | 'medium' | 'strict';
+
+export interface WorkspaceStrictnessUpdateResultOk {
+  ok: true;
+  strictness: WorkspaceStrictnessWriteLevel;
+}
+
+export interface WorkspaceStrictnessUpdateResultErr {
+  ok: false;
+  error: string;
+  statusCode: number;
+  message: string;
+  nextAction: string;
+}
+
+export type WorkspaceStrictnessUpdateResult = WorkspaceStrictnessUpdateResultOk | WorkspaceStrictnessUpdateResultErr;
+
+/**
+ * Update the existing `workspace.strictness` key through the canonical config
+ * store path: validate the current config, preserve unrelated raw sections,
+ * revalidate the complete document, then write atomically.
+ */
+export function updateWorkspaceStrictness(
+  workspaceDir: string,
+  value: unknown,
+): WorkspaceStrictnessUpdateResult {
+  if (value !== 'loose' && value !== 'medium' && value !== 'strict') {
+    return {
+      ok: false,
+      error: 'strictness_invalid',
+      statusCode: 400,
+      message: `workspace.strictness must be one of loose|medium|strict, got ${String(value)}`,
+      nextAction: 'Choose loose, medium or strict.',
+    };
+  }
+
+  const loadResult = loadPdConfig(workspaceDir);
+  if (!loadResult.ok) {
+    return {
+      ok: false,
+      error: 'config_malformed',
+      statusCode: 409,
+      message: `Cannot update workspace.strictness because existing .pd/config.yaml is malformed: ${loadResult.errors.map(e => e.reason).join('; ')}`,
+      nextAction: 'Fix .pd/config.yaml manually before changing strictness.',
+    };
+  }
+
+  const configPath = getPdConfigPath(workspaceDir);
+  let rawConfig: Record<string, unknown> = {};
+  if (fs.existsSync(configPath)) {
+    let rawParsed: unknown;
+    try {
+      rawParsed = yaml.load(fs.readFileSync(configPath, 'utf8'), { schema: yaml.JSON_SCHEMA });
+    } catch (err) {
+      const message = errorMessage(err);
+      return {
+        ok: false,
+        error: 'config_read_failed',
+        statusCode: 500,
+        message: `Failed to read .pd/config.yaml for strictness update: ${message}`,
+        nextAction: 'Check file permissions and YAML syntax, then retry.',
+      };
+    }
+    if (!isRecord(rawParsed)) {
+      return {
+        ok: false,
+        error: 'config_malformed',
+        statusCode: 409,
+        message: 'Cannot update workspace.strictness because .pd/config.yaml is not a YAML object',
+        nextAction: 'Fix .pd/config.yaml manually before changing strictness.',
+      };
+    }
+    rawConfig = { ...rawParsed };
+  }
+
+  const workspace = isRecord(rawConfig.workspace) ? { ...rawConfig.workspace } : {};
+  workspace.strictness = value;
+  rawConfig.workspace = workspace;
+
+  const validation = validatePdConfig(rawConfig);
+  if (!validation.ok) {
+    return {
+      ok: false,
+      error: 'validation_error',
+      statusCode: 400,
+      message: `Updated config would be invalid: ${validation.errors.map(e => e.reason).join('; ')}`,
+      nextAction: 'Fix the reported .pd/config.yaml validation errors before retrying.',
+    };
+  }
+
+  try {
+    writeConfigAtomic(configPath, rawConfig);
+  } catch (err) {
+    const message = errorMessage(err);
+    return {
+      ok: false,
+      error: 'strictness_write_failed',
+      statusCode: 500,
+      message: `Failed to write .pd/config.yaml: ${message}`,
+      nextAction: 'Inspect .pd/config.yaml permissions and integrity before retrying.',
+    };
+  }
+
+  return { ok: true, strictness: value };
+}
+
 // ── Principles Output Language (PRI-332 P1-1) ─────────────────────────────
 
 // PRI-611: the output-language contract derives from the canonical core
