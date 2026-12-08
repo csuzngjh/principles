@@ -16,7 +16,7 @@ import { resolveWorkspaceHostToolSemantics } from './host-tool-semantic-resolver
 import { defaultExemptPrefixes } from './rule-policy-host-defaults.js';
 import { normalizedPathTargetKeys } from './fact-assembler.js';
 
-export const DECLARATION_AUDIT_DEFAULT_SAMPLE_RATIO = 0.2;
+export const DECLARATION_AUDIT_DEFAULT_SAMPLE_RATIO = 0;
 const ACTION_LIMIT = 20;
 const MAX_ASSOCIATED_LINEAGES = 10;
 
@@ -81,7 +81,26 @@ function sampled(row: DeclarationRow, ratio: number): boolean {
 function declarationRows(connection: SqliteConnection): DeclarationRow[] {
   const rows: unknown[] = connection.getDb().prepare(`
     SELECT sequence, host_kind, project_workspace_path, host_session_id, revision, content_json, cross_check_json, recorded_at
-    FROM mode_declarations WHERE record_kind = 'declaration' ORDER BY sequence ASC LIMIT 1000
+    FROM mode_declarations md
+    WHERE record_kind = 'declaration'
+    ORDER BY CASE WHEN EXISTS (
+      SELECT 1
+      FROM policy_decisions pending_decision
+      WHERE pending_decision.host_kind = md.host_kind
+        AND pending_decision.project_workspace_path = md.project_workspace_path
+        AND pending_decision.host_session_id = md.host_session_id
+        AND pending_decision.mode = 'live'
+        AND pending_decision.decided_at <= md.recorded_at
+        AND NOT EXISTS (
+          SELECT 1
+          FROM policy_labels audit_label
+          WHERE audit_label.target_kind = 'declaration'
+            AND audit_label.target_id = md.host_kind || ':' || md.project_workspace_path || ':' || md.host_session_id || ':' || md.revision
+            AND audit_label.rule_lineage_id = pending_decision.rule_lineage_id
+            AND audit_label.actor_kind = 'offline_review'
+        )
+    ) THEN 0 ELSE 1 END ASC, sequence DESC
+    LIMIT 1000
   `).all();
   return rows.flatMap((value) => {
     const row = value as Record<string, unknown>;
