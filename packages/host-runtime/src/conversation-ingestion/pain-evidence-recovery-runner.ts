@@ -224,6 +224,46 @@ export async function runPainEvidenceRecovery(input: {
       return { status: 'refused', reason: 'submission_row_not_found', message: 'No submit_pain tool_call row carries this pain id — binding cannot be recovered first-party.', nextAction: 'A pre-capture-era pain without a submit row is evidence-unrecoverable without falsifying provenance.' };
     }
 
+    const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
+    let auditLedgerFailed = false;
+
+    // Execute-mode capture-record completion (Owner decision 2026-12-08,
+    // option A) — placed BEFORE every transcript-dependent step on purpose:
+    // the re-anchor needs only the first-party correlation, so it converges
+    // even when the host transcript has since been purged. The reverse order
+    // would drive an evidence-complete pain to a FALSE transcript-dependent
+    // refusal (and eventually a wrong terminal verdict) for no reason of its
+    // own — the classifier fired only because sentinel rows still needed
+    // anchoring. Refusals after this point may follow a completed re-anchor;
+    // the mutation's authoritative witness is the audit-ledger entry below
+    // (RECOVERY-001's mutation-visibility contract), not the refusal outcome.
+    let executeReanchor: PainSessionReanchorOutcome | undefined;
+    if (input.mode === 'execute') {
+      const anchorDecision = classifyPainSessionAnchor(trajectoryDbPath, input.painId, correlation.sessionId);
+      if (anchorDecision.status === 'reanchorable') {
+        const applied = applyPainSessionReanchor(trajectoryDbPath, input.painId, correlation.sessionId);
+        executeReanchor = applied;
+        if (applied.status === 'reanchored' && applied.rowsUpdated > 0) {
+          try {
+            mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+            appendFileSync(auditPath, `${JSON.stringify({
+              action: 'pain_session_reanchor',
+              painId: input.painId,
+              taskId,
+              source: 'submit_row_correlation',
+              sessionId: correlation.sessionId,
+              rowsUpdated: applied.rowsUpdated,
+              recoveredAt: nowIso,
+            })}\n`, 'utf8');
+          } catch {
+            auditLedgerFailed = true;
+          }
+        }
+      } else {
+        executeReanchor = anchorDecision;
+      }
+    }
+
     const agentDbs = input.openclawAgentDbs ?? discoverOpenclawAgentDbs();
     if (agentDbs.length === 0) {
       return { status: 'refused', reason: 'host_transcript_missing', message: 'No OpenClaw agent transcript stores found.', nextAction: 'This recovery currently supports OpenClaw only.' };
@@ -269,8 +309,6 @@ export async function runPainEvidenceRecovery(input: {
     const alreadyRecovered = backfill.userTurnsFilled === 0 && backfill.assistantTurnsInserted === 0;
 
     // audit ledger — one entry per row, with provenance
-    const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
-    let auditEntries: number = backfill.witnesses.length;
     try {
       mkdirSync(join(workspaceDir, '.state'), { recursive: true });
       for (const witness of backfill.witnesses) {
@@ -285,40 +323,18 @@ export async function runPainEvidenceRecovery(input: {
         })}\n`, 'utf8');
       }
     } catch {
-      auditEntries = -1;
+      auditLedgerFailed = true;
     }
+    const auditEntries: number = auditLedgerFailed ? -1 : backfill.witnesses.length;
 
-    // Re-anchor the pain's capture rows to the verified host session BEFORE
-    // any early return (Owner decision 2026-12-08, option A): the assembler
-    // that validates Owner-selected behavior examples reads pain_events
-    // session_ids, not task payloads — without this mutation a sentinel-bound
-    // pain stays evidence-unattachable forever, even after otherwise
-    // successful recovery. This mutation is independent of the diagnosis
-    // reopen below: it does not change what diagnosis consumes, so it never
-    // justifies a reopen on its own.
-    const anchorDecision = classifyPainSessionAnchor(trajectoryDbPath, input.painId, correlation.sessionId);
-    let painSessionReanchor: PainSessionReanchorOutcome;
-    if (anchorDecision.status === 'reanchorable') {
-      const applied = applyPainSessionReanchor(trajectoryDbPath, input.painId, correlation.sessionId);
-      painSessionReanchor = applied;
-      if (applied.status === 'reanchored' && applied.rowsUpdated > 0) {
-        try {
-          appendFileSync(auditPath, `${JSON.stringify({
-            action: 'pain_session_reanchor',
-            painId: input.painId,
-            taskId,
-            source: 'submit_row_correlation',
-            sessionId: correlation.sessionId,
-            rowsUpdated: applied.rowsUpdated,
-            recoveredAt: nowIso,
-          })}\n`, 'utf8');
-        } catch {
-          auditEntries = -1;
-        }
-      }
-    } else {
-      painSessionReanchor = anchorDecision;
-    }
+    // The execute-mode re-anchor ran BEFORE the transcript-dependent steps
+    // above (see the correlation-adjacent block); it is independent of the
+    // diagnosis reopen below — it changes nothing diagnosis consumes, so it
+    // never justifies a reopen on its own. Structural invariant the type
+    // system cannot see: every path reaching this line passed the preview
+    // early-return, so mode === 'execute' and the early block assigned the
+    // outcome — the cast restates that invariant, it does not invent a value.
+    const painSessionReanchor: PainSessionReanchorOutcome = executeReanchor as PainSessionReanchorOutcome;
 
     // write binding into the pain payload
     let payloadParsed: Record<string, unknown> = {};

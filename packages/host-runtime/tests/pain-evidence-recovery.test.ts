@@ -439,4 +439,42 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('re-anchors even when the host transcript is unavailable — convergence must not depend on transcript retention (review finding: false-terminal edge)', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      seedTrajectory(workspaceDir);
+      await seedTask(workspaceDir, 'succeeded');
+      // transcript store exists but does NOT carry the session — simulating purge
+      const transcriptDb = join(dir, 'purged-transcript.db');
+      const tdb = new Database(transcriptDb);
+      tdb.exec(`CREATE TABLE transcript_events (
+        session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
+        event_utf8_bytes INTEGER, message_role TEXT, created_at TEXT)`);
+      tdb.close();
+
+      const dbPath = join(workspaceDir, '.state', 'trajectory.db');
+      const db = new Database(dbPath);
+      db.exec('CREATE TABLE IF NOT EXISTS pain_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, source TEXT, score REAL, canonical_pain_id TEXT, runtime_task_id TEXT, created_at TEXT NOT NULL)');
+      db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('cli', 'mcp_agent_assisted', 40, 'pain-x', 'diagnosis_pain-x', '2026-12-06T11:12:00Z');
+      db.close();
+
+      const outcome = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T00:00:00Z', openclawAgentDbs: [transcriptDb] });
+      // evidence recovery still refuses — the transcript is the only source for turn text…
+      expect(outcome.status).toBe('refused');
+      // …but the capture-record completion must NOT be hostage to it:
+      const check = new Database(dbPath, { readonly: true });
+      const row = check.prepare('SELECT session_id FROM pain_events WHERE canonical_pain_id = ?').get('pain-x') as { session_id: string };
+      check.close();
+      expect(row.session_id).toBe('sess-1');
+      // and the mutation is witnessed in the ledger even on the refused path
+      const audit = readFileSync(join(workspaceDir, '.state', 'recovery_actions.jsonl'), 'utf8');
+      expect(audit).toContain('"action":"pain_session_reanchor"');
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

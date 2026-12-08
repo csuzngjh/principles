@@ -69,6 +69,16 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     return;
   }
 
+  // Honest surfacing (EP-03/ERR-204): a re-anchor IS a provenance mutation —
+  // the operator message must never call a run that performed one a no-op,
+  // even when the turn evidence itself was already complete.
+  const reanchorNote = outcome.painSessionReanchor.status === 'reanchored' && outcome.painSessionReanchor.rowsUpdated > 0
+    ? ` Re-anchored ${outcome.painSessionReanchor.rowsUpdated} sentinel pain row(s) to the verified session.`
+    : outcome.painSessionReanchor.status === 'conflict_real_session'
+      ? ` WARNING: pain rows carry a REAL divergent session (${outcome.painSessionReanchor.currentSessionId}) — provenance conflict, re-anchor refused.`
+      : outcome.painSessionReanchor.status === 'write_failed'
+        ? ` WARNING: session re-anchor write failed: ${outcome.painSessionReanchor.reason}.`
+        : '';
   emit(opts, {
     status: 'recovered',
     painId: opts.painId,
@@ -82,8 +92,8 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     alreadyRecovered: outcome.alreadyRecovered,
     painSessionReanchor: outcome.painSessionReanchor,
     message: outcome.alreadyRecovered
-      ? 'Nothing new to recover — the evidence store is already complete for this pain (idempotent no-op).'
-      : `Recovered ${outcome.userTurnsFilled} user turns + ${outcome.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.`,
+      ? `Turn evidence already complete — no turns recovered.${reanchorNote.length > 0 ? reanchorNote : ' (idempotent no-op)'}`
+      : `Recovered ${outcome.userTurnsFilled} user turns + ${outcome.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.${reanchorNote}`,
     nextAction: outcome.reopened
       ? 'Run the diagnosis with the recovered evidence: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace> (the re-opened family is pending, not retryable)'
       : 'Run the diagnosis: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace>',

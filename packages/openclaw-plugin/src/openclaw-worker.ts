@@ -597,7 +597,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
       let executedThisCycle = false;
       // Review P1/P2 (PR #2968): the patrol consults and writes AUTHORITATIVE
       // task state through one shared handle — the pain_events capture-time
-      // row is not consulted first for binding (recovery now re-anchors sentinel rows, but pre-fix rows stay stale until their next recovery pass),
+      // row is never the binding authority (it goes stale after recovery),
       // and terminal unrecoverable truth must live in the task payload, not
       // only in the sidecar attempts file (P4 single source of truth).
       const patrolHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
