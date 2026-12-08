@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RulePolicyConsoleModel } from '../../src/server/models/RulePolicyConsoleModel.js';
-import type { OwnerPromotionActor } from '@principles/core/runtime';
+import { SqliteConnection, type OwnerPromotionActor } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore, SqliteFactRequestStore, SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 function workspace(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'pd-rule-policy-console-'));
@@ -81,5 +82,52 @@ describe('RulePolicyConsoleModel mutation authorization and honest strictness st
     const overview = new RulePolicyConsoleModel(workspace(), owner).getOverview();
     expect(overview.lineages).toEqual([]);
     expect(overview.unavailable.some((item) => item.area === 'policy activations')).toBe(true);
+  });
+});
+
+
+describe('RulePolicyConsoleModel task 28/29 evidence display reads', () => {
+  it('surfaces declaration cross-checks, offline quality labels and fact requests', () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const now = new Date('2026-12-08T10:00:00.000Z');
+    ledger.recordDecision({
+      ruleId: 'policy_rule1', ruleLineageId: 'lineage-1', artifactId: 'artifact-1', activationId: 'activation-1',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', toolCallId: 'call-1',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['investigate'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: true,
+    }, now);
+    const modeStore = new SqliteModeDeclarationStore(connection);
+    modeStore.declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', now,
+      crossCheck: { investigate: { kind: 'reference', score: 0.5 } },
+      declaration: {
+        version: 1,
+        situation: { class: 'substantial', reason: 'multi-file change' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+      },
+    });
+    ledger.addLabel({
+      ruleLineageId: 'lineage-1', targetKind: 'declaration', targetId: `codex:${projectDir}:session-1:1`,
+      label: 'substantive', note: 'Specific evidence and matching next actions.', actorKind: 'offline_review',
+    }, now);
+    new SqliteFactRequestStore(connection).recordFactRequest({
+      observe: 'whether the host displayed the reminder', why: 'The rule cannot tell whether guidance was visible.',
+      possibleSource: 'host UI event', principleId: 'principle-1', now,
+    });
+    connection.close();
+
+    const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+    const declaration = overview.sessions[0]?.declarations[0];
+    expect(declaration?.crossCheck).toEqual({ investigate: { kind: 'reference', score: 0.5 } });
+    expect(declaration?.qualityLabels[0]).toMatchObject({ label: 'substantive', note: 'Specific evidence and matching next actions.' });
+    expect(overview.factRequests[0]).toMatchObject({ observe: 'whether the host displayed the reminder', requestCount: 1, status: 'open' });
   });
 });

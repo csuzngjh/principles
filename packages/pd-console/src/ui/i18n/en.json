@@ -3520,7 +3520,34 @@
       "strictnessUnavailable": "Strictness unavailable: {{reason}}. Fix the config before changing it.",
       "rollbackVersion": "Rollback target",
       "chooseRollbackVersion": "Choose an approved earlier version",
-      "suggestedEnforcement": "Suggested enforcement: {{value}}"
+      "suggestedEnforcement": "Suggested enforcement: {{value}}",
+      "factRequestsTitle": "Fact requests",
+      "factRequestsBody": "Capability gaps reported by Artificer or Refiner. Use them as input when creating development tickets.",
+      "noFactRequests": "No fact requests are recorded.",
+      "factRequestWhy": "Why needed",
+      "factRequestSource": "Suggested source",
+      "factRequestPrinciples": "Principles",
+      "factRequestCount": "Requested {{count}} time(s)",
+      "factRequestStatus": {
+        "open": "open",
+        "ticketed": "ticketed",
+        "implemented": "implemented",
+        "declined": "declined"
+      },
+      "recordKind": {
+        "declaration": "declaration",
+        "waiver": "appeal"
+      },
+      "notAudited": "not audited yet",
+      "quality": {
+        "substantive": "substantive",
+        "perfunctory": "perfunctory",
+        "unclear": "unclear"
+      },
+      "crossCheckTitle": "Evidence cross-check",
+      "crossCheckUnavailable": "Cross-check unavailable or nothing checkable; this is not a zero score.",
+      "auditReason": "Audit reason",
+      "declarationRaw": "Raw declaration"
     }
   },
   "components": {

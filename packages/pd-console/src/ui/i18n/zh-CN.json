@@ -3520,7 +3520,34 @@
       "strictnessUnavailable": "严格度不可用：{{reason}}。修复配置后才能修改。",
       "rollbackVersion": "回滚目标",
       "chooseRollbackVersion": "选择一个已批准的早期版本",
-      "suggestedEnforcement": "建议执行力度：{{value}}"
+      "suggestedEnforcement": "建议执行力度：{{value}}",
+      "factRequestsTitle": "事实需求",
+      "factRequestsBody": "Artificer 或 Refiner 报告的能力缺口。可把它们作为创建开发工单的输入。",
+      "noFactRequests": "当前没有事实需求记录。",
+      "factRequestWhy": "为什么需要",
+      "factRequestSource": "建议来源",
+      "factRequestPrinciples": "关联原则",
+      "factRequestCount": "已请求 {{count}} 次",
+      "factRequestStatus": {
+        "open": "开放",
+        "ticketed": "已转工单",
+        "implemented": "已实现",
+        "declined": "已拒绝"
+      },
+      "recordKind": {
+        "declaration": "登记",
+        "waiver": "申辩"
+      },
+      "notAudited": "尚未抽查",
+      "quality": {
+        "substantive": "实质",
+        "perfunctory": "走过场",
+        "unclear": "不明确"
+      },
+      "crossCheckTitle": "证据核对",
+      "crossCheckUnavailable": "核对不可用或没有可核对内容；这不是 0 分。",
+      "auditReason": "抽查理由",
+      "declarationRaw": "原始登记"
     }
   },
   "components": {

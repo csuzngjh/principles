@@ -32,6 +32,7 @@ import {
 import {
   SqliteDecisionLedgerStore,
   SqliteModeDeclarationStore,
+  SqliteFactRequestStore,
   computePolicyMetrics,
   STRICTNESS_TRIGGER_BUDGETS,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
@@ -100,6 +101,35 @@ export interface RulePolicyLineageView {
   readonly versions: readonly RulePolicyVersionView[];
 }
 
+export interface RulePolicyDeclarationQualityLabel {
+  readonly ruleLineageId: string;
+  readonly label: string;
+  readonly note: string | null;
+  readonly actorKind: string;
+  readonly createdAt: string;
+}
+
+export interface RulePolicyDeclarationView {
+  readonly recordKind: string;
+  readonly revision: number;
+  readonly recordedAt: string;
+  readonly content: unknown;
+  readonly crossCheck: unknown;
+  readonly qualityLabels: readonly RulePolicyDeclarationQualityLabel[];
+}
+
+export interface RulePolicyFactRequestView {
+  readonly requestId: string;
+  readonly observe: string;
+  readonly why: string;
+  readonly possibleSource: string;
+  readonly principleIds: readonly string[];
+  readonly requestCount: number;
+  readonly status: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface RulePolicySessionView {
   readonly hostKind: string;
   readonly projectWorkspacePath: string;
@@ -107,7 +137,7 @@ export interface RulePolicySessionView {
   readonly lastAt: string;
   readonly decisionCount: number;
   readonly blockedCount: number;
-  readonly declarations: readonly Record<string, unknown>[];
+  readonly declarations: readonly RulePolicyDeclarationView[];
 }
 
 export interface RulePolicyOverview {
@@ -117,6 +147,7 @@ export interface RulePolicyOverview {
   readonly challengers: readonly unknown[];
   readonly recentJudgments: readonly RulePolicyDecisionView[];
   readonly sessions: readonly RulePolicySessionView[];
+  readonly factRequests: readonly RulePolicyFactRequestView[];
   readonly unavailable: readonly { area: string; reason: string; nextAction: string }[];
 }
 
@@ -257,7 +288,7 @@ export class RulePolicyConsoleModel {
     const strictness = this.strictness();
     if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
       unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
-      return { generatedAt: new Date().toISOString(), strictness, lineages: [], challengers: [], recentJudgments: [], sessions: [], unavailable };
+      return { generatedAt: new Date().toISOString(), strictness, lineages: [], challengers: [], recentJudgments: [], sessions: [], factRequests: [], unavailable };
     }
     const connection = this.connection(true);
     try {
@@ -297,16 +328,40 @@ export class RulePolicyConsoleModel {
         ORDER BY last_at DESC LIMIT 10
       `).all();
       const declarationStore = new SqliteModeDeclarationStore(connection);
+      const declarationLabelRows: unknown = connection.getDb().prepare(`
+        SELECT rule_lineage_id, target_id, label, note, actor_kind, created_at
+        FROM policy_labels
+        WHERE target_kind = 'declaration' AND label IN ('substantive', 'perfunctory', 'unclear')
+      `).all();
+      const qualityLabelsByTarget = new Map<string, RulePolicyDeclarationQualityLabel[]>();
+      if (Array.isArray(declarationLabelRows)) for (const row of declarationLabelRows.filter(isRecord)) {
+        const target = typeof row.target_id === 'string' ? row.target_id : '';
+        if (target === '') continue;
+        const list = qualityLabelsByTarget.get(target) ?? [];
+        list.push({
+          ruleLineageId: String(row.rule_lineage_id),
+          label: String(row.label),
+          note: typeof row.note === 'string' ? row.note : null,
+          actorKind: String(row.actor_kind),
+          createdAt: String(row.created_at),
+        });
+        qualityLabelsByTarget.set(target, list);
+      }
       const sessions = Array.isArray(sessionRows) ? sessionRows.filter(isRecord).map((row) => {
-        let declarations: Record<string, unknown>[] = [];
+        let declarations: RulePolicyDeclarationView[] = [];
         try {
           const records = declarationStore.listForSession(String(row.host_kind), String(row.project_workspace_path), String(row.host_session_id));
-          declarations = records.map((record) => ({
-            recordKind: record.recordKind,
-            revision: record.revision,
-            recordedAt: record.recordedAt,
-            content: record.recordKind === 'declaration' ? record.declaration : record.waiver,
-          }));
+          declarations = records.map((record) => {
+            const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
+            return {
+              recordKind: record.recordKind,
+              revision: record.revision,
+              recordedAt: record.recordedAt,
+              content: record.recordKind === 'declaration' ? record.declaration : record.waiver,
+              crossCheck: record.recordKind === 'declaration' ? record.crossCheck : null,
+              qualityLabels: qualityLabelsByTarget.get(targetId) ?? [],
+            };
+          });
         } catch (error: unknown) {
           unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
         }
@@ -317,10 +372,26 @@ export class RulePolicyConsoleModel {
           declarations,
         };
       }) : [];
+      let factRequests: readonly RulePolicyFactRequestView[] = [];
+      try {
+        factRequests = new SqliteFactRequestStore(connection).listFactRequests({ limit: 100 }).map((request) => ({
+          requestId: request.requestId,
+          observe: request.observe,
+          why: request.why,
+          possibleSource: request.possibleSource,
+          principleIds: request.principleIds,
+          requestCount: request.requestCount,
+          status: request.status,
+          createdAt: request.createdAt,
+          updatedAt: request.updatedAt,
+        }));
+      } catch (error: unknown) {
+        unavailable.push({ area: 'fact requests', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect fact request storage; rule evidence remains available.' });
+      }
       let challengers: readonly unknown[] = [];
       try { challengers = readPolicyChallengerStatuses(this.workspaceDir); }
       catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
-      return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, unavailable };
+      return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, factRequests, unavailable };
     } finally { connection.close(); }
   }
 

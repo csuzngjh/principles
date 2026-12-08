@@ -102,4 +102,22 @@ describe('RulePolicyGovernancePanel', () => {
     expect((await screen.findByTestId('strictness-medium')).hasAttribute('disabled')).toBe(true);
     expect(screen.getByText('pages.rulePolicy.strictnessUnavailable')).toBeTruthy();
   });
+
+  it('renders declaration cross-checks, audit quality and fact requests', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      factRequests: [{ requestId: 'fr-1', observe: 'whether reminder was visible', why: 'needed for compliance', possibleSource: 'host UI event', principleIds: ['p1'], requestCount: 2, status: 'open', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' }],
+      sessions: [{ hostKind: 'codex', hostSessionId: 'sess-1', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0, declarations: [{
+        recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z', content: { mode: 'plan' },
+        crossCheck: { investigate: { kind: 'reference', score: 0.5 } },
+        qualityLabels: [{ ruleLineageId: 'lin-1', label: 'substantive', note: 'specific evidence', actorKind: 'offline_review', createdAt: '2026-01-01T00:00:00Z' }],
+      }] }],
+    }) });
+    renderPanel();
+    expect((await screen.findByTestId('fact-request-fr-1')).textContent).toContain('whether reminder was visible');
+    const declaration = await screen.findByTestId('declaration-sess-1-1');
+    expect(declaration.textContent).toContain('pages.rulePolicy.crossCheckTitle');
+    expect(declaration.textContent).toContain('50%');
+    expect(declaration.textContent).toContain('pages.rulePolicy.quality.substantive');
+    expect(declaration.textContent).toContain('specific evidence');
+  });
 });
