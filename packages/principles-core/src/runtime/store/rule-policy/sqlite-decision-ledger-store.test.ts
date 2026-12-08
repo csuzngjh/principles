@@ -500,6 +500,16 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.getLabel('missing')).toBeNull();
     });
 
+    it('reads the complete label window newest first and excludes older labels', () => {
+      const before = store.addLabel(ownerLabel({ targetId: 'before-window' }), new Date(NOW.getTime() - 2000));
+      const first = store.addLabel(ownerLabel({ targetId: 'first-in-window' }), new Date(NOW.getTime() - 500));
+      const second = store.addLabel(ownerLabel({ targetId: 'second-in-window' }), NOW);
+
+      const rows = store.listLabelsForRuleInWindow('artifact-first', new Date(NOW.getTime() - 1000));
+      expect(rows.map((label) => label.labelId)).toEqual([second.labelId, first.labelId]);
+      expect(rows.some((label) => label.labelId === before.labelId)).toBe(false);
+    });
+
     it('enforces owner identity, note length, enumerations and non-empty targets', () => {
       expect(storeError(() => store.addLabel(ownerLabel({ ownerId: undefined }), NOW)).code).toBe('invalid_input');
       expect(storeError(() => store.addLabel(ownerLabel({ ownerId: ' ' }), NOW)).code).toBe('invalid_input');

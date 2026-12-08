@@ -1004,6 +1004,21 @@ export class SqliteDecisionLedgerStore {
     return rows.map(parseLabelRow);
   }
 
+  /**
+   * Every label of one rule lineage at or after `since`, newest first.
+   * Metrics must not derive from a bounded list: newer non-triggering labels
+   * would otherwise crowd older in-window evidence out before the caller filters.
+   */
+  listLabelsForRuleInWindow(ruleLineageId: string, since: Date): PolicyLabelRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_labels
+      WHERE rule_lineage_id = ? AND created_at >= ?
+      ORDER BY created_at DESC, rowid DESC
+    `).all(lineage, checkClock(since));
+    return rows.map(parseLabelRow);
+  }
+
   /** Every label case of one rule lineage, oldest first (they feed the rule's test run). */
   listLabelCases(ruleLineageId: string): PolicyLabelCaseRecord[] {
     const lineage = checkId(ruleLineageId, 'ruleLineageId');

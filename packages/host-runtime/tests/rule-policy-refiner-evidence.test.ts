@@ -188,6 +188,28 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     });
   });
 
+  it('keeps model-facing appeal samples recent-first when the complete window exceeds the sample cap', async () => {
+    const { workspace, artifactId } = await seedEvidenceWorkspace();
+    const base = Date.now() - 60_000;
+    for (let index = 0; index < 21; index += 1) {
+      workspace.modeStore.waive({
+        hostKind: 'codex',
+        projectWorkspacePath: workspace.project,
+        hostSessionId: `waiver-session-${index}`,
+        waiver: { ruleId: 'rule-evidence', reason: `Documented appeal ${index} with enough detail for the waiver record.` },
+        now: new Date(base + index * 1000),
+      });
+    }
+
+    const provider = createPolicyRefinerEvidenceProvider(workspace.gov);
+    const input = await provider.prepareInput({ artifactId });
+    const waiverSamples = input.samples.filter((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'waiver');
+    expect(input.metrics.appealCount).toBe(21);
+    expect(waiverSamples).toHaveLength(20);
+    expect(Reflect.get(waiverSamples[0] as object, 'appealedAt')).toBe(new Date(base + 20_000).toISOString());
+    expect(waiverSamples.some((sample) => Reflect.get(sample as object, 'appealedAt') === new Date(base).toISOString())).toBe(false);
+  });
+
   it('refuses to prepare evidence when the referenced artifact is no longer the current live artifact', async () => {
     const { workspace } = await seedEvidenceWorkspace();
     const provider = createPolicyRefinerEvidenceProvider(workspace.gov);

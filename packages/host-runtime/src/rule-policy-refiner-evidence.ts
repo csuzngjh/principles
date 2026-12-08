@@ -116,12 +116,13 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
         const decisions = ledger.listDecisionsForRuleInWindow(active.ruleLineageId, 'live', since);
         const labels = ledger.listLabels(active.ruleLineageId, 1000);
+        const metricLabels = ledger.listLabelsForRuleInWindow(active.ruleLineageId, since);
         const cases = ledger.listLabelCases(active.ruleLineageId);
         const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
           applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),
-          labels,
+          labels: metricLabels,
           appeals,
           now,
         });

@@ -92,6 +92,34 @@ describe('scanPolicyRefinementTriggers', () => {
     } finally { await handle.close(); }
   });
 
+  it('uses the complete label window even when more than 1000 newer non-triggering labels exist', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    await seedPolicy(workspace.connection, {
+      ruleId: 'rule-scan-label-window',
+      action: 'code_tool_hook_live_activate',
+      enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-label-window' }),
+    });
+    const baseMs = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    workspace.ledger.addLabel({
+      ruleLineageId: 'lineage-scan-label-window', targetKind: 'session', targetId: 'missed-session',
+      label: 'missed', actorKind: 'owner', ownerId: 'owner-test', note: 'the oldest in-window label still counts',
+    }, new Date(baseMs));
+    for (let index = 0; index < 1000; index += 1) {
+      workspace.ledger.addLabel({
+        ruleLineageId: 'lineage-scan-label-window', targetKind: 'session', targetId: `correct-${index}`,
+        label: 'correct_block', actorKind: 'owner', ownerId: 'owner-test', note: 'non-triggering noise',
+      }, new Date(baseMs + index + 1));
+    }
+
+    const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
+    try {
+      const result = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(result.enqueued).toHaveLength(1);
+    } finally { await handle.close(); }
+  });
+
   it('suppresses refinement while a challenger activation exists for the same lineage', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);

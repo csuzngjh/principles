@@ -48,7 +48,7 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
         continue;
       }
       const decisions = ledger.listDecisionsForRuleInWindow(active.ruleLineageId, 'live', since);
-      const labels = ledger.listLabels(active.ruleLineageId, 1000);
+      const labels = ledger.listLabelsForRuleInWindow(active.ruleLineageId, since);
       const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
       const metrics = computePolicyMetrics({
         decisions,

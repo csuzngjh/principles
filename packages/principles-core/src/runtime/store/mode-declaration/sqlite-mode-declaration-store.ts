@@ -747,7 +747,7 @@ export class SqliteModeDeclarationStore {
     });
   }
 
-  /** Every waiver for one rule at or after `since`, oldest first. Metrics use the complete window; display callers may sample afterwards. */
+  /** Every waiver for one rule at or after `since`, newest first. Metrics use the complete window; display callers may sample afterwards. */
   listWaiversForRuleSince(ruleId: string, since: Date): ModeWaiverRecord[] {
     if (!isNonEmptyString(ruleId)) {
       throw new ModeDeclarationStoreError('invalid_input', 'ruleId must be a non-empty string.', 'Pass the rule id being counted.');
@@ -758,7 +758,7 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT * FROM mode_declarations
       WHERE record_kind = 'waiver' AND waived_rule_id = ? AND recorded_at >= ?
-      ORDER BY sequence ASC
+      ORDER BY sequence DESC
     `).all(ruleId, since.toISOString());
     return rows.map((row) => {
       const parsed = parseRow(row, this.platform);

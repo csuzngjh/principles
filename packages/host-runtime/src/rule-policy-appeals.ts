@@ -10,7 +10,7 @@ export interface PolicyAppealEvidence {
   readonly reason: string;
 }
 
-/** Return every waiver record for one rule in the evidence window, oldest first. */
+/** Return every waiver record for one rule in the evidence window, newest first. */
 export function readPolicyAppealsInWindow(
   connection: SqliteConnection,
   ruleId: string,
