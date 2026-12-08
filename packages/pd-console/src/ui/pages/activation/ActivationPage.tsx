@@ -43,6 +43,7 @@ import {
   readSuggestedPolicyEnforcement,
   resolvePolicyEnforcementSelection,
 } from "./policy-enforcement.js";
+import { RulePolicyGovernancePanel } from "./RulePolicyGovernancePanel.js";
 // PRI-1137 final review (P1-3): the activation page validated its payload
 // through a page-local duplicate that silently DROPPED the per-row
 // `promptInjection` facts and `promptInjectionRoute` — the injection-status
@@ -1064,6 +1065,8 @@ export function ActivationPage() {
 
       {/* Capability boundary declaration (F.5) — always visible */}
       <CapabilityBoundaryDeclaration />
+
+      <RulePolicyGovernancePanel />
 
       {activeActivations.some(record => record.action === 'code_tool_hook_live_activate') && <div className="mt-4 flex justify-end"><Button variant="destructive" data-testid="activation-pause-all" onClick={() => void handleEmergencyPause()}>{t('pages.activation.pauseAll')}</Button></div>}
 
