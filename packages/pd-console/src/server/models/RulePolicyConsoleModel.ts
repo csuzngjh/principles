@@ -145,8 +145,12 @@ export class RulePolicyConsoleModel {
     private readonly ownerActor: OwnerPromotionActor | null,
   ) {}
 
+  private configuredOwner(): OwnerPromotionActor | null {
+    return this.ownerActor !== null && this.ownerActor.principal.kind === 'configured_owner' ? this.ownerActor : null;
+  }
+
   private requireOwner(): MutationResult | null {
-    return this.ownerActor === null
+    return this.configuredOwner() === null
       ? fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console; rule governance writes have no break-glass path.')
       : null;
   }
@@ -324,7 +328,7 @@ export class RulePolicyConsoleModel {
 
   labelDecision(input: { decisionId: string; label: string; note?: string }): MutationResult {
     const auth = this.requireOwner(); if (auth !== null) return auth;
-    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const actor = this.configuredOwner(); if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
     if (!['correct_block', 'false_positive'].includes(input.label)) return fail(400, 'label_invalid', 'A decision judgment can be labeled correct_block or false_positive.');
     const connection = this.connection(false);
     try {
@@ -351,7 +355,7 @@ export class RulePolicyConsoleModel {
 
   labelMissed(input: { sessionId: string; toolCallId: number; artifactId: string; note?: string }): MutationResult {
     const auth = this.requireOwner(); if (auth !== null) return auth;
-    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const actor = this.configuredOwner(); if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
     const connection = this.connection(false);
     try {
       const artifactRow: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
@@ -421,7 +425,7 @@ export class RulePolicyConsoleModel {
 
   async approveChallenger(input: { activationId: string; note: string; enforcement: unknown; reasonCode?: string }): Promise<MutationResult> {
     const auth = this.requireOwner(); if (auth !== null) return auth;
-    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const actor = this.configuredOwner(); if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
     const enforcement = validEnforcement(input.enforcement);
     if (!enforcement.ok) return fail(400, 'enforcement_invalid', 'Choose start, escalation and waiver quota explicitly.');
     try {
@@ -450,7 +454,7 @@ export class RulePolicyConsoleModel {
 
   async rejectChallenger(input: { activationId: string; reason: string; reasonCode?: string }): Promise<MutationResult> {
     const auth = this.requireOwner(); if (auth !== null) return auth;
-    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const actor = this.configuredOwner(); if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
     const connection = this.connection(false);
     try {
       const status = readPolicyChallengerStatuses(this.workspaceDir).find((item) => item.activationId === input.activationId);
@@ -473,7 +477,7 @@ export class RulePolicyConsoleModel {
 
   async rollback(input: { targetArtifactId: string; currentArtifactId: string; note: string; enforcement: unknown; reasonCode?: string }): Promise<MutationResult> {
     const auth = this.requireOwner(); if (auth !== null) return auth;
-    const actor = this.ownerActor; if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
+    const actor = this.configuredOwner(); if (actor === null) return fail(403, 'owner_authentication_required', 'Register the Owner identity in the Console.');
     const enforcement = validEnforcement(input.enforcement);
     if (!enforcement.ok) return fail(400, 'enforcement_invalid', 'Choose enforcement explicitly; rollback never silently reuses old values.');
     const readConnection = this.connection(true);
