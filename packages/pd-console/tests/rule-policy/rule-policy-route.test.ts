@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handleRulePolicyRoute } from '../../src/server/routes/rule-policy.js';
 
 function workspace(): string {
@@ -33,7 +33,7 @@ function workspace(): string {
   return dir;
 }
 
-async function invoke(route: string, method: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+async function invoke(route: string, method: string, body?: unknown, rawBody = false): Promise<{ status: number; json: Record<string, unknown> }> {
   const dir = workspace();
   const server: Server = createServer((req, res) => {
     void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: route, ownerActor: null });
@@ -43,7 +43,7 @@ async function invoke(route: string, method: string, body?: unknown): Promise<{ 
     const address = server.address() as AddressInfo;
     const response = await fetch(`http://127.0.0.1:${address.port}${route}`, {
       method,
-      ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+      ...(body === undefined ? {} : { body: rawBody ? String(body) : JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
     });
     return { status: response.status, json: await response.json() as Record<string, unknown> };
   } finally {
@@ -67,5 +67,17 @@ describe('rule-policy production route boundary', () => {
     expect(result.json.success).toBe(false);
     expect(result.json.error).toBe('owner_authentication_required');
     expect(typeof result.json.nextAction).toBe('string');
+  });
+  it('logs malformed JSON bodies with structured reason and nextAction', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const result = await invoke('/strictness', 'POST', '{not-json', true);
+      expect(result.status).toBe(400);
+      const line = warn.mock.calls.map((call) => String(call[0])).find((entry) => entry.includes('request_body_invalid'));
+      expect(line).toBeTruthy();
+      expect(line).toContain('nextAction');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

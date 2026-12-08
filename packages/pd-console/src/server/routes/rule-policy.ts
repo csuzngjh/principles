@@ -32,12 +32,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function logStructured(level: "warn" | "error", reason: string, nextAction: string): void {
+  const line = `[rule-policy] ${JSON.stringify({ reason, nextAction })}`;
+  if (level === "warn") console.warn(line); else console.error(line);
+}
+
 async function bodyObject(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   try {
     const text = await readBody(req);
     const parsed: unknown = text.trim() === '' ? {} : JSON.parse(text);
     return isRecord(parsed) ? parsed : null;
   } catch {
+    logStructured('warn', 'request_body_invalid', 'Send a JSON object body no larger than 32 KiB.');
     return null;
   }
 }
@@ -63,7 +69,11 @@ export async function handleRulePolicyRoute(
   if (subPath === '/overview' || subPath === '' || subPath === '/') {
     if (method !== 'GET') { sendMethodNotAllowed(res); return; }
     try { sendSuccess(res, model.getOverview()); }
-    catch { sendError(res, 500, 'rule_policy_overview_failed', 'Refresh the page; if this persists, inspect state.db integrity.', { nextAction: 'Refresh the page; if this persists, inspect state.db integrity.' }); }
+    catch {
+      const nextAction = 'Refresh the page; if this persists, inspect state.db integrity.';
+      logStructured('error', 'rule_policy_overview_failed', nextAction);
+      sendError(res, 500, 'rule_policy_overview_failed', nextAction, { nextAction });
+    }
     return;
   }
 
