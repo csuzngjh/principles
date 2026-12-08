@@ -8,13 +8,9 @@
  */
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { BUILD_WAVES } from './build-workspaces-plan.mjs';
 
-const WAVES = [
-  ['@principles/core', '@principles/install-layout', '@principles/pd-skills'],
-  ['@principles/host-runtime', 'create-principles-disciple'],
-  ['@principles/codex-adapter', '@principles/workbuddy-adapter', 'principles-disciple', '@principles/pd-mcp-server'],
-  ['@principles/pd-cli', '@principles/pd-console'],
-];
+const WAVES = BUILD_WAVES;
 
 const envConcurrency = Number(process.env.PD_BUILD_CONCURRENCY ?? '');
 const maxConcurrency = Number.isInteger(envConcurrency) && envConcurrency > 0

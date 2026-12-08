@@ -24,6 +24,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { CODES } from './preflight.mjs';
 import { verifyBuildStamp } from './build-state.mjs';
+import { BUILD_WORKSPACE_NAMES } from '../../build/build-workspaces-plan.mjs';
 
 /**
  * L3 probe set, DERIVED from the manifests rather than hardcoded.
@@ -168,6 +169,9 @@ export function coveredByRootBuild(worktreeRoot) {
   const rootManifest = readJson(path.join(worktreeRoot, 'package.json'));
   const script = rootManifest?.scripts?.build;
   if (typeof script !== 'string' || script.length === 0) return { names: [], parsed: false };
+  if (script.trim() === 'node scripts/build/build-workspaces-parallel.mjs') {
+    return { names: [...BUILD_WORKSPACE_NAMES], parsed: true };
+  }
   const names = new Set();
   const re = /--workspace(?:=|\s+)([^\s&]+)/g;
   let m;
