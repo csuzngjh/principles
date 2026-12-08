@@ -335,6 +335,19 @@ CREATE TABLE IF NOT EXISTS policy_labels (
         CHECK ((actor_kind = 'owner' AND owner_id IS NOT NULL AND length(trim(owner_id)) > 0) OR (actor_kind = 'offline_review' AND owner_id IS NULL))
       );
 
+CREATE TABLE IF NOT EXISTS fact_requests (
+        request_id TEXT PRIMARY KEY CHECK (length(trim(request_id)) > 0),
+        fingerprint TEXT NOT NULL UNIQUE CHECK (length(trim(fingerprint)) > 0),
+        observe TEXT NOT NULL CHECK (length(trim(observe)) > 0),
+        why TEXT NOT NULL CHECK (length(trim(why)) > 0),
+        possible_source TEXT NOT NULL CHECK (length(trim(possible_source)) > 0),
+        principle_ids_json TEXT NOT NULL,
+        request_count INTEGER NOT NULL CHECK (request_count >= 1),
+        status TEXT NOT NULL CHECK (status IN ('open','ticketed','implemented','declined')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
 CREATE TABLE IF NOT EXISTS policy_session_counters (
         rule_id TEXT NOT NULL CHECK (length(trim(rule_id)) > 0),
         mode TEXT NOT NULL CHECK (mode IN ('live','shadow','challenger')),

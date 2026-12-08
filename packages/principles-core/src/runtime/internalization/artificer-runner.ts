@@ -83,6 +83,7 @@ import {
   type WorkspaceStrictness,
 } from './artificer-policy-generation.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import type { FactRequestRecorder } from '../store/rule-policy/sqlite-fact-request-store.js';
 
 // ── Artificer-specific context ──────────────────────────────────────────────
 
@@ -239,6 +240,8 @@ export function resolveArtificerRunnerOptions(options: ArtificerRunnerOptions): 
 
 export interface ArtificerRunnerDeps extends PeerRunnerDeps {
   readonly ledgerIdentity?: CandidateIdentityPort;
+  /** Durable Fact_Request write port. Production composition injects the state.db store. */
+  readonly factRequests?: FactRequestRecorder;
   readonly validator: ArtificerValidator;
   /**
    * PRI-780: v2-only generation. The pack stays optional at the type level
@@ -600,6 +603,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
   private readonly hostSemanticContext: ArtificerHostSemanticContext | undefined;
   private readonly ledgerIdentity: CandidateIdentityPort | undefined;
   private readonly policyEvidence: PolicyGenerationEvidenceProvider | undefined;
+  private readonly factRequests: FactRequestRecorder | undefined;
   private readonly policyGenerationStates = new Map<string, PolicyGenerationState>();
 
   constructor(deps: ArtificerRunnerDeps, options: ArtificerRunnerOptions) {
@@ -616,6 +620,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
     this.hostSemanticContext = options.hostSemanticContext;
     this.ledgerIdentity = deps.ledgerIdentity;
     this.policyEvidence = deps.policyEvidence;
+    this.factRequests = deps.factRequests;
   }
 
   /**
@@ -1341,6 +1346,16 @@ ${input.context.revisionFeedback}`}`;
       };
       const piDiagnosticJson = createPITaskDiagnosticJson(mergePITaskMetadata(piTask, { humanReviewContext: reviewContext }));
       const diagnosticJson = mergePolicyFactRequestIntoDiagnostic(piDiagnosticJson, output, state.principleId);
+      if (output.reasonCode === 'fact_unavailable' && output.factRequest !== undefined && this.factRequests !== undefined) {
+        // Requirement 21: durable merge-counted fact request. A write failure
+        // propagates instead of letting the task look correctly recorded.
+        await this.factRequests.recordFactRequest({
+          observe: output.factRequest.observe,
+          why: output.factRequest.why,
+          possibleSource: output.factRequest.possibleSource,
+          principleId: state.principleId,
+        });
+      }
       const failureReason = `unsupported:${output.reasonCode}`;
       await this.stateManager.markTaskNeedsHumanReview({
         taskId,

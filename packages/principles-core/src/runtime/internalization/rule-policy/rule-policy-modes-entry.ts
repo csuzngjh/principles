@@ -17,6 +17,8 @@ export {
 } from './mode-declaration.js';
 export type { ModeDeclarationV1 } from './mode-declaration.js';
 export { SqliteDecisionLedgerStore } from '../../store/rule-policy/sqlite-decision-ledger-store.js';
+export { SqliteFactRequestStore } from '../../store/rule-policy/sqlite-fact-request-store.js';
+export type { FactRequestRecorder, FactRequestWrite } from '../../store/rule-policy/sqlite-fact-request-store.js';
 export {
   SqliteModeDeclarationStore,
   ModeDeclarationStoreError,

@@ -281,6 +281,10 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     expect(runOnce.validator).toBeInstanceOf(DefaultArtificerValidator);
     expect(typeof (consumer.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     expect(typeof (runOnce.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
+    // Requirement 21: both production entries must assemble the durable Fact_Request write port;
+    // an optional port silently absent here would make fact_unavailable look reviewed without durable evidence.
+    expect(typeof (consumer.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
+    expect(typeof (runOnce.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
   });
 
   it('EvaluatorRunner: gateDeps 必在、repair 接线必在、ledgerIdentity 含 hasPrinciple、host 目录/语义透传', async () => {
@@ -317,6 +321,7 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
       expect(runner.refinerEvidence).toBeDefined();
       expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepareInput).toBe('function');
       expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepare).toBe('function');
+      expect(typeof (runner.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
     }
     expect((consumer.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_CONSUMER);
     expect((runOnce.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_RUN_ONCE);

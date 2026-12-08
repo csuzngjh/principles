@@ -304,11 +304,15 @@ function credibilityToolSemantics(workspace: string): ToolSemanticRegistry {
   return baselineToolSemantics();
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function parseTrajectoryParams(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string') return {};
   try {
     const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    return isPlainRecord(parsed) ? parsed : {};
   } catch {
     return {};
   }
