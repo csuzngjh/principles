@@ -2669,3 +2669,12 @@ export async function dismissPainInboxItem(
     },
   );
 }
+
+// RulePolicy Owner governance overview and mutations (PRI-1338).
+export async function fetchRulePolicyOverview(): Promise<ApiResponse<unknown>> {
+  return request<unknown>('/api/rule-policy/overview', undefined, (raw) => (isPlainRecord(raw) ? raw : null));
+}
+
+export async function mutateRulePolicy(path: string, body: Record<string, unknown>): Promise<ApiResponse<unknown>> {
+  return request<unknown>(`/api/rule-policy${path}`, { method: 'POST', body: JSON.stringify(body) }, (raw) => (isPlainRecord(raw) ? raw : null));
+}
