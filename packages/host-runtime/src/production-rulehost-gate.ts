@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import {
   buildRuleHostAction,
   buildToolSemanticRegistry,
-  deriveToolHintsFromCanonicalKind,
   estimateLineChanges,
   mergeDecisions,
   normalizeRuleHostResult,
@@ -20,10 +19,11 @@ import {
   type ToolSemanticRegistry,
   type GovernanceHostKind,
 } from '@principles/core/runtime';
-import { buildRuleHostInput, isRuleHostEvaluableKind } from '@principles/core/runtime/internalization/rule-host-input-builder';
+import { buildRuleHostInput } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import type { RuleTargetEvidence } from '@principles/core/runtime/internalization/rule-context-v2';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
+import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import {
   createNodeRuleImplementationRuntime,
@@ -372,30 +372,21 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       return { decision: 'allow', source: event.source, warnings: [boundedWarning('tool_input_invalid', 'decode and validate toolName and params before dispatch')] };
     }
 
-    const canonicalKind = toolSemantics.resolve(input.toolName);
-    // PRI-1184 / F3': restore the RuleHost routing contract. Only the write,
-    // execute and agent families enter rule evaluation; read/search and every
-    // other canonical kind are allowed without touching the RuleCode engine.
-    // The kind comes from the same ToolSemanticRegistry that supplies the
-    // extraction hints below — never a tool-name allowlist.
-    if (!isRuleHostEvaluableKind(canonicalKind)) {
+    const route = assessRulePolicyProductionRoute({
+      toolName: input.toolName,
+      params: input.params,
+      projectDir: options.projectDir ?? event.context.workspaceDir,
+      toolSemantics,
+      trustedPdBinaries: policyRuntime.trustedPdBinaries(),
+    });
+    // PRI-1184 / F3': only the write, execute and agent families enter rule
+    // evaluation, and the current contract still requires an action target.
+    // The same assessment is consumed by offline golden replay so replay cannot
+    // claim parity for calls production would filter out here.
+    if (!route.admitted || route.action === undefined) {
       return { decision: 'allow', source: event.source, metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
     }
-    const { isBashTool: isBash, isWriteTool: isWrite } = deriveToolHintsFromCanonicalKind(canonicalKind);
-    const writePayloadFormat = toolSemantics.resolveWritePayloadFormat(input.toolName);
-    const trustedPdBinaries = policyRuntime.trustedPdBinaries();
-    const action = buildRuleHostAction(input.toolName, input.params, options.projectDir ?? event.context.workspaceDir, {
-      isBashTool: isBash,
-      isWriteTool: isWrite,
-      canonicalKind,
-      ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
-      ...(trustedPdBinaries.length > 0 ? { trustedPdBinaries } : {}),
-    });
-    // F3': normalizePathPure returns '' when no path could be extracted, so the
-    // old `=== null` guard never fired. Both null and '' mean "no action
-    // target": a pathless tool is not evaluated rather than treating an empty
-    // string as a path.
-    if (action.normalizedPath === null || action.normalizedPath === '') return { decision: 'allow', source: event.source, metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
+    const { canonicalKind, action } = route;
 
     let context: RuleContextV2 | undefined;
     /**

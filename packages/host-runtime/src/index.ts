@@ -138,6 +138,7 @@ export * from './host-tool-semantic-resolver.js';
 // SPEC-PD-RULE-POLICY-001 Requirement 14: read-only trajectory timelines and
 // production-parity fact reconstruction for offline RulePolicy replay.
 export * from './rule-policy-replay-evidence.js';
+export * from './rule-policy-production-route.js';
 export { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 export { buildSituationGuidanceInjection } from './rule-policy-situation-injection.js';
 export type { SituationGuidanceInjection } from './rule-policy-situation-injection.js';
