@@ -855,6 +855,22 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
+   * Every decision in one rule lineage's window, newest first, without a display cap.
+   * Challenger comparison is a measurement, not a sample: newer shadow rows must not
+   * crowd older live/challenger pairs out before the caller filters modes.
+   */
+  listDecisionsForRuleLineageInWindow(ruleLineageId: string, since: Date): PolicyDecisionRecord[] {
+    const lineage = checkId(ruleLineageId, 'ruleLineageId');
+    const from = checkClock(since);
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions
+      WHERE rule_lineage_id = ? AND decided_at >= ?
+      ORDER BY decided_at DESC, rowid DESC
+    `).all(lineage, from);
+    return rows.map(parseDecisionRow);
+  }
+
+  /**
    * Every decision of one mode in one rule version's window, newest first.
    * Metrics must not derive from a bounded mixed-mode list: newer shadow rows
    * would otherwise crowd older live rows out before the caller filters.

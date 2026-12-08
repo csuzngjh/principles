@@ -51,6 +51,7 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
     if (!Array.isArray(rows)) throw new Error('policy_challenger_candidate_rows_invalid');
     const started: string[] = [];
     const skipped: { artifactId: string; reason: string }[] = [];
+    const challengerLineages = new Set(active.filter((policy) => policy.mode === 'challenger').map((policy) => policy.ruleLineageId));
     for (const row of rows) {
       if (!isRecord(row) || typeof row.artifact_id !== 'string' || typeof row.content_json !== 'string') continue;
       const artifactId = row.artifact_id;
@@ -63,7 +64,7 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
       if (sourceArtifactId === null) continue;
       const source = live.find((policy) => policy.artifactId === sourceArtifactId && policy.ruleLineageId === validated.content.ruleLineageId);
       if (source === undefined) { skipped.push({ artifactId, reason: 'source_not_current_live' }); continue; }
-      if (active.some((policy) => policy.mode === 'challenger' && policy.ruleLineageId === source.ruleLineageId)) { skipped.push({ artifactId, reason: 'challenger_already_active' }); continue; }
+      if (challengerLineages.has(source.ruleLineageId)) { skipped.push({ artifactId, reason: 'challenger_already_active' }); continue; }
       const lifecycle: unknown = connection.getDb().prepare(`SELECT COUNT(*) AS n FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook'`).get(artifactId);
       if (isRecord(lifecycle) && lifecycle.n !== 0) { skipped.push({ artifactId, reason: 'activation_lifecycle_exists' }); continue; }
       const identity = policyActivationIdentity(validated.content.ruleId, artifactId);
@@ -75,6 +76,7 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
         activatedAt: now,
         note: `RulePolicy challenger trial for ${source.artifactId}`,
       });
+      challengerLineages.add(source.ruleLineageId);
       started.push(artifactId);
     }
     return { started, skipped };
@@ -117,7 +119,7 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
       const policy = active.find((item) => item.activationId === row.activationId && item.mode === 'challenger');
       if (policy === undefined) continue;
       const since = new Date(Date.parse(row.activatedAt));
-      const decisions = ledger.listDecisionsForRule(policy.ruleLineageId, since, 1000).filter((decision) => decision.mode === 'live' || decision.mode === 'challenger');
+      const decisions = ledger.listDecisionsForRuleLineageInWindow(policy.ruleLineageId, since).filter((decision) => decision.mode === 'live' || decision.mode === 'challenger');
       const artifactRow: unknown = connection.getDb().prepare(`
         SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
                lineage_artifact_ids, validation_status, content_json, created_at, updated_at
