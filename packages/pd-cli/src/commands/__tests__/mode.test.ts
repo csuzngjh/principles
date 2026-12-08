@@ -96,7 +96,16 @@ function seedTrajectory(sessions: { id: string; hostKind?: string }[], workspace
   const db = new Database(resolveTrajectoryDbPath(workspace));
   try {
     db.exec('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
-    db.exec('CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, host_kind TEXT)');
+    db.exec(`CREATE TABLE IF NOT EXISTS tool_calls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      host_kind TEXT,
+      tool_name TEXT,
+      outcome TEXT,
+      params_json TEXT,
+      project_dir TEXT,
+      created_at TEXT
+    )`);
     for (const session of sessions) {
       db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)').run(session.id, NOW.toISOString(), NOW.toISOString());
       if (session.hostKind !== undefined) db.prepare('INSERT INTO tool_calls (session_id, host_kind) VALUES (?, ?)').run(session.id, session.hostKind);
@@ -126,6 +135,28 @@ function writeDeclaration(name: string, content: unknown, dir = '.principles/mod
 
 function declareArgs(file: string, extra: string[] = []): string[] {
   return ['declare', '--workspace', gov, '--project', project, '--session', SESSION, '--file', file, ...extra];
+}
+
+function seedToolRows(rows: readonly { toolName: string; outcome: string; params?: Record<string, unknown>; createdAt: string; projectDir?: string; hostKind?: string }[]): void {
+  const db = new Database(resolveTrajectoryDbPath(gov));
+  try {
+    const insert = db.prepare(`INSERT INTO tool_calls
+      (session_id, host_kind, tool_name, outcome, params_json, project_dir, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    for (const row of rows) {
+      insert.run(
+        SESSION,
+        row.hostKind ?? 'codex',
+        row.toolName,
+        row.outcome,
+        JSON.stringify(row.params ?? {}),
+        row.projectDir ?? project,
+        row.createdAt,
+      );
+    }
+  } finally {
+    db.close();
+  }
 }
 
 function waiveArgs(extra: string[] = []): string[] {
@@ -207,6 +238,45 @@ describe('pd mode declare', () => {
     expect(out).toMatchObject({ status: 'declared', revision: 2 });
     expect(out.acts).toEqual(expect.arrayContaining(['investigate', 'scope']));
     expect(rowCount()).toBe(2);
+  });
+
+  it('computes, stores and prints Requirement 18 cross-check scores from the session trajectory', async () => {
+    seedToolRows([
+      { toolName: 'edit', outcome: 'success', params: { path: 'src/a.ts' }, createdAt: '2026-12-08T10:00:01.000Z' },
+      { toolName: 'read', outcome: 'success', params: { path: 'src/read.ts' }, createdAt: '2026-12-08T10:00:02.000Z' },
+      { toolName: 'bash', outcome: 'success', params: { command: 'npm test -- --run' }, createdAt: '2026-12-08T10:00:03.000Z' },
+      { toolName: 'write', outcome: 'success', params: { path: '.principles/modes/evidence.json' }, createdAt: '2026-12-08T10:00:04.000Z' },
+      // Same session but wrong project/host rows must not corroborate this declaration.
+      { toolName: 'read', outcome: 'success', params: { path: 'src/missed.ts' }, createdAt: '2026-12-08T10:00:05.000Z', projectDir: outside },
+      { toolName: 'bash', outcome: 'success', params: { command: 'npm run build' }, createdAt: '2026-12-08T10:00:06.000Z', hostKind: 'workbuddy' },
+    ]);
+    const declaration = scopeDeclaration({
+      investigate: {
+        findings: [
+          { fact: 'read evidence', evidence: 'src/read.ts:10', verified: true },
+          { fact: 'uncorroborated evidence', evidence: 'src/missed.ts', verified: true },
+        ],
+        existing: ['x'],
+        affected: ['y'],
+      },
+      verify: { checks: [{ what: 'tests', how: 'npm test', result: 'pass' }], gaps: [] },
+    });
+    const out = parseOnly(await run(declareArgs(writeDeclaration('evidence.json', declaration), ['--host', 'codex', '--json'])));
+    expect(out).toMatchObject({
+      status: 'declared',
+      crossCheck: {
+        investigate: { kind: 'reference', score: 0.5 },
+        verify: { kind: 'command', score: 1 },
+      },
+    });
+
+    const db = new Database(resolveStateDbPath(gov), { readonly: true });
+    try {
+      const row = db.prepare('SELECT cross_check_json FROM mode_declarations').get() as { cross_check_json: string | null };
+      expect(JSON.parse(row.cross_check_json ?? 'null')).toEqual(out.crossCheck);
+    } finally {
+      db.close();
+    }
   });
 
   it('prints readable text on stdout without --json', async () => {
