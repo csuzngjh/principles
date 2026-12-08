@@ -277,6 +277,8 @@ export interface WorkspaceConfig {
   default: string;
   /** RulePolicy generation trigger-share strictness. Absent means medium. */
   strictness?: WorkspaceStrictnessLevel;
+  /** Stable pseudo-random fraction of mode declarations selected for offline audit. Absent means 0 (disabled). */
+  declarationAuditSampleRatio?: number;
   /**
    * Environment classification of this workspace (PRI-587).
    * Absent is legal and means "unknown" — no default is assumed.

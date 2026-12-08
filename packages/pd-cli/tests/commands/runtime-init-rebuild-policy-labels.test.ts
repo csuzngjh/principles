@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqliteConnection } from '@principles/core/runtime';
-import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { SqliteDecisionLedgerStore, SqliteFactRequestStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { buildRuntimeInitOutput } from '../../src/commands/runtime-init.js';
 
@@ -56,6 +56,13 @@ describe('pd runtime init rebuild preserves policy label rows', () => {
           expect: 'trigger',
           description: `Owner label 'correct_block' on decision ${decision.decisionId}`,
         }, now);
+        const factRequest = new SqliteFactRequestStore(connection).recordFactRequest({
+          observe: 'Whether the command exited successfully',
+          why: 'The trigger depends on command failure',
+          possibleSource: 'execute tool result exit code',
+          principleId: 'principle-rebuild',
+          now,
+        });
         connection.close();
 
         // Drift the database so the rebuild path triggers, the way a pre-baseline-update db drifts.
@@ -95,6 +102,18 @@ describe('pd runtime init rebuild preserves policy label rows', () => {
           const decisions = rebuilt.prepare('SELECT * FROM policy_decisions').all() as Record<string, unknown>[];
           expect(decisions).toHaveLength(1);
           expect(decisions[0]).toMatchObject({ decision_id: decision.decisionId, conclusion: 'block' });
+          const factRequests = rebuilt.prepare('SELECT * FROM fact_requests').all() as Record<string, unknown>[];
+          expect(factRequests).toHaveLength(1);
+          expect(factRequests[0]).toMatchObject({
+            request_id: factRequest.requestId,
+            fingerprint: factRequest.fingerprint,
+            observe: 'Whether the command exited successfully',
+            why: 'The trigger depends on command failure',
+            possible_source: 'execute tool result exit code',
+            request_count: 1,
+            status: 'open',
+          });
+          expect(JSON.parse(factRequests[0]?.principle_ids_json as string)).toEqual(['principle-rebuild']);
         } finally {
           rebuilt.close();
         }

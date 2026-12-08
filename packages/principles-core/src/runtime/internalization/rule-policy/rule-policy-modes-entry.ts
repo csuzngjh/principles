@@ -15,7 +15,10 @@ export {
   MODE_DECLARATION_DIR_KEY,
   MODE_DECLARATION_EXEMPT_PREFIXES,
 } from './mode-declaration.js';
+export type { ModeDeclarationV1 } from './mode-declaration.js';
 export { SqliteDecisionLedgerStore } from '../../store/rule-policy/sqlite-decision-ledger-store.js';
+export { SqliteFactRequestStore } from '../../store/rule-policy/sqlite-fact-request-store.js';
+export type { FactRequestRecorder, FactRequestWrite } from '../../store/rule-policy/sqlite-fact-request-store.js';
 export {
   SqliteModeDeclarationStore,
   ModeDeclarationStoreError,
@@ -36,3 +39,8 @@ export type {
   ChallengerTrialStatus,
   PolicyChallengerComparison,
 } from './policy-challenger.js';
+
+// SPEC-PD-RULE-PRECONDITION-EVIDENCE task 28: deterministic declaration evidence
+// cross-check. Pure input/output; pd-cli owns the read-only trajectory adapter.
+export { computeDeclarationCrossCheck } from './credibility.js';
+export type { CredibilityToolCall, DeclarationCrossCheck } from './credibility.js';

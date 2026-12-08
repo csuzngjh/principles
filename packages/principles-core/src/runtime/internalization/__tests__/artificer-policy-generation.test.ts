@@ -16,6 +16,7 @@ import type { ReplayTimelineCall } from '../rule-policy/policy-replay.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
+import { PDRuntimeError } from '../../error-categories.js';
 import { installFencedLeaseMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 const SCRIBE_TASK_ID = 'scribe-policy-001';
@@ -169,6 +170,20 @@ async function makeRunner(outputs: readonly unknown[]) {
     onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
   });
   const manager = stateManager();
+  const factRequests = {
+    recordFactRequest: vi.fn((input: { observe: string; why: string; possibleSource: string; principleId: string }) => Promise.resolve({
+      requestId: 'fr_test',
+      fingerprint: 'f'.repeat(64),
+      observe: input.observe,
+      why: input.why,
+      possibleSource: input.possibleSource,
+      principleIds: [input.principleId],
+      requestCount: 1,
+      status: 'open' as const,
+      createdAt: '2026-12-08T12:00:00.000Z',
+      updatedAt: '2026-12-08T12:00:00.000Z',
+    })),
+  };
   const deps: ArtificerRunnerDeps = {
     stateManager: manager,
     runtimeAdapter,
@@ -177,11 +192,13 @@ async function makeRunner(outputs: readonly unknown[]) {
     validator: new DefaultArtificerValidator(),
     behaviorExamplePack: pack(),
     policyEvidence: evidenceProvider(),
+    factRequests,
   };
   return {
     artifactStore,
     starts,
     manager,
+    factRequests,
     runner: new ArtificerRunner(deps, { owner: 'test', runtimeKind: 'artificer', pollIntervalMs: 1, timeoutMs: 1000 }),
   };
 }
@@ -247,8 +264,8 @@ describe('Artificer RulePolicy generation loop', () => {
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
   });
 
-  it('records fact_unavailable as an interim Fact_Request and reaches terminal failed without artifact', async () => {
-    const { runner, artifactStore, manager } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
+  it('records fact_unavailable as a durable Fact_Request and reaches terminal failed without artifact', async () => {
+    const { runner, artifactStore, manager, factRequests } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
     expect(result.status).toBe('failed');
     expect(result.errorCategory).toBeUndefined();
@@ -272,5 +289,28 @@ describe('Artificer RulePolicy generation loop', () => {
       possibleSource: 'tool result',
       requestCount: 1,
     });
+    expect(factRequests.recordFactRequest).toHaveBeenCalledTimes(1);
+    expect(factRequests.recordFactRequest).toHaveBeenCalledWith(expect.objectContaining({
+      principleId: 'principle-001',
+      observe: 'exit state',
+      why: 'needed for trigger',
+      possibleSource: 'tool result',
+    }));
+  });
+
+  it('does not reach needs_human_review when the durable Fact_Request write fails', async () => {
+    const { runner, manager, factRequests } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
+    factRequests.recordFactRequest.mockRejectedValueOnce(new PDRuntimeError('storage_unavailable', 'state.db write failed'));
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('storage_unavailable');
+    expect(manager.markTaskNeedsHumanReview).not.toHaveBeenCalled();
+    expect(manager.markTaskFailed).toHaveBeenCalledWith(
+      ARTIFICER_TASK_ID,
+      'storage_unavailable',
+      expect.stringContaining('state.db write failed'),
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

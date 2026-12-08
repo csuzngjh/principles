@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { fetchRulePolicyOverview, mutateRulePolicy } from "../../api.js";
+import { Button } from "../../components/ui/button.js";
+import { SectionTitle } from "../../components/layout/section-title.js";
+
+type Enforcement = { start: "observe" | "remind" | "block"; escalateAfterReminders: number | null; waiverQuota: number };
+type Lineage = {
+  ruleLineageId: string; ruleId: string; artifactId: string; enforcement: Enforcement;
+  metrics: { status: string; unavailableReason?: string; triggerRate?: { rate: number | null }; complianceRate?: { rate: number | null }; appealRate?: { rate: number | null }; falseBlocks?: number; missedBlocks?: number };
+  versions: Array<{ artifactId: string; versionSequence: number | null; ownerApproved: boolean; activeMode: string | null }>;
+};
+type Judgment = { decisionId: string; ruleId: string; mode: string; decidedAt: string; conclusion: string; hostSessionId: string; labels: Array<{ label: string }> };
+type Challenger = {
+  activationId: string; artifactId: string; ruleLineageId: string; activatedAt: string; enforcement: Enforcement;
+  suggestedEnforcement?: Enforcement | null; currentLive?: { enforcement: Enforcement } | null;
+  trial: { complete: boolean; reason?: string; applicableJudgments: number; remainingJudgments?: number; remainingMs?: number };
+  comparison: { pairedDecisions: number; unchanged: number; changed: number; moreBlocks: number; fewerBlocks: number; liveDecisions: number; challengerDecisions: number };
+};
+type CrossCheckEntry = { kind: string; score: number | null };
+type DeclarationQualityLabel = { ruleLineageId: string; label: string; note: string | null; actorKind: string; createdAt: string };
+type Declaration = { recordKind: string; revision: number; recordedAt: string; content: unknown; crossCheck: Record<string, CrossCheckEntry> | null; qualityLabels: DeclarationQualityLabel[] };
+type FactRequest = { requestId: string; observe: string; why: string; possibleSource: string; principleIds: string[]; requestCount: number; status: string; createdAt: string; updatedAt: string };
+type Session = { hostKind: string; hostSessionId: string; projectWorkspacePath: string; lastAt: string; decisionCount: number; blockedCount: number; declarations: Declaration[] };
+type Overview = {
+  strictness: { value: "loose" | "medium" | "strict"; triggerBudget: number; configured: boolean; status?: string; unavailableReason?: string };
+  lineages: Lineage[]; challengers: Challenger[]; recentJudgments: Judgment[]; sessions: Session[]; factRequests: FactRequest[];
+  unavailable: Array<{ area: string; reason: string; nextAction: string }>;
+};
+
+function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
+function array<T>(value: unknown, map: (item: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    if (!record(item)) continue;
+    const parsed = map(item);
+    if (parsed !== null) out.push(parsed);
+  }
+  return out;
+}
+function text(value: unknown): string | null { return typeof value === "string" && value.length > 0 ? value : null; }
+function finiteNumber(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
+function optionalRate(value: unknown): { rate: number | null } | undefined {
+  if (!record(value)) return undefined;
+  return { rate: finiteNumber(value.rate) };
+}
+function parseEnforcement(value: unknown): Enforcement | null {
+  if (!record(value)) return null;
+  const start = value.start;
+  if (start !== "observe" && start !== "remind" && start !== "block") return null;
+  const escalation = value.escalateAfterReminders;
+  if (escalation !== null && (typeof escalation !== "number" || !Number.isInteger(escalation) || escalation < 1 || escalation > 5)) return null;
+  const quota = value.waiverQuota;
+  if (typeof quota !== "number" || !Number.isInteger(quota) || quota < 0 || quota > 3) return null;
+  return { start, escalateAfterReminders: escalation === null ? null : escalation, waiverQuota: quota };
+}
+function parseVersion(value: Record<string, unknown>): Lineage["versions"][number] | null {
+  const artifactId = text(value.artifactId);
+  if (artifactId === null) return null;
+  return {
+    artifactId,
+    versionSequence: finiteNumber(value.versionSequence),
+    ownerApproved: value.ownerApproved === true,
+    activeMode: text(value.activeMode),
+  };
+}
+function parseLineage(value: Record<string, unknown>): Lineage | null {
+  const ruleLineageId = text(value.ruleLineageId); const ruleId = text(value.ruleId); const artifactId = text(value.artifactId);
+  const enforcement = parseEnforcement(value.enforcement);
+  if (ruleLineageId === null || ruleId === null || artifactId === null || enforcement === null) return null;
+  const metrics = record(value.metrics) ? value.metrics : {};
+  return {
+    ruleLineageId, ruleId, artifactId, enforcement,
+    metrics: {
+      status: typeof metrics.status === "string" ? metrics.status : "unavailable",
+      unavailableReason: typeof metrics.unavailableReason === "string" ? metrics.unavailableReason : undefined,
+      triggerRate: optionalRate(metrics.triggerRate), complianceRate: optionalRate(metrics.complianceRate), appealRate: optionalRate(metrics.appealRate),
+      falseBlocks: finiteNumber(metrics.falseBlocks) ?? undefined, missedBlocks: finiteNumber(metrics.missedBlocks) ?? undefined,
+    },
+    versions: array(value.versions, parseVersion),
+  };
+}
+function parseLabel(value: Record<string, unknown>): { label: string } | null {
+  const label = text(value.label);
+  return label === null ? null : { label };
+}
+function parseJudgment(value: Record<string, unknown>): Judgment | null {
+  const decisionId = text(value.decisionId); const ruleId = text(value.ruleId); const mode = text(value.mode); const decidedAt = text(value.decidedAt); const conclusion = text(value.conclusion); const hostSessionId = text(value.hostSessionId);
+  if (decisionId === null || ruleId === null || mode === null || decidedAt === null || conclusion === null || hostSessionId === null) return null;
+  return { decisionId, ruleId, mode, decidedAt, conclusion, hostSessionId, labels: array(value.labels, parseLabel) };
+}
+function parseChallenger(value: Record<string, unknown>): Challenger | null {
+  const activationId = text(value.activationId); const artifactId = text(value.artifactId); const ruleLineageId = text(value.ruleLineageId); const activatedAt = text(value.activatedAt);
+  const enforcement = parseEnforcement(value.enforcement);
+  if (activationId === null || artifactId === null || ruleLineageId === null || activatedAt === null || enforcement === null) return null;
+  const trial = record(value.trial) ? value.trial : null;
+  const comparison = record(value.comparison) ? value.comparison : null;
+  const applicableJudgments = trial === null ? null : finiteNumber(trial.applicableJudgments);
+  if (trial === null || comparison === null || applicableJudgments === null) return null;
+  const numericComparison = ["pairedDecisions","unchanged","changed","moreBlocks","fewerBlocks","liveDecisions","challengerDecisions"].map((key) => finiteNumber(comparison[key]));
+  if (numericComparison.some((item) => item === null)) return null;
+  const suggestedEnforcement = value.suggestedEnforcement === undefined || value.suggestedEnforcement === null ? null : parseEnforcement(value.suggestedEnforcement);
+  const currentLive = record(value.currentLive) ? { enforcement: parseEnforcement(value.currentLive.enforcement) } : null;
+  return {
+    activationId, artifactId, ruleLineageId, activatedAt, enforcement, suggestedEnforcement,
+    currentLive: currentLive !== null && currentLive.enforcement !== null ? { enforcement: currentLive.enforcement } : null,
+    trial: {
+      complete: trial.complete === true,
+      reason: typeof trial.reason === "string" ? trial.reason : undefined,
+      applicableJudgments,
+      remainingJudgments: finiteNumber(trial.remainingJudgments) ?? undefined,
+      remainingMs: finiteNumber(trial.remainingMs) ?? undefined,
+    },
+    comparison: {
+      pairedDecisions: numericComparison[0] ?? 0, unchanged: numericComparison[1] ?? 0, changed: numericComparison[2] ?? 0,
+      moreBlocks: numericComparison[3] ?? 0, fewerBlocks: numericComparison[4] ?? 0, liveDecisions: numericComparison[5] ?? 0, challengerDecisions: numericComparison[6] ?? 0,
+    },
+  };
+}
+function parseCrossCheck(value: unknown): Record<string, CrossCheckEntry> | null {
+  if (value === null || value === undefined || !record(value)) return null;
+  const entries: Record<string, CrossCheckEntry> = {};
+  for (const [act, raw] of Object.entries(value)) {
+    if (!record(raw) || typeof raw.kind !== "string") continue;
+    entries[act] = { kind: raw.kind, score: finiteNumber(raw.score) };
+  }
+  return entries;
+}
+function parseQualityLabel(value: Record<string, unknown>): DeclarationQualityLabel | null {
+  const ruleLineageId = text(value.ruleLineageId); const label = text(value.label); const actorKind = text(value.actorKind); const createdAt = text(value.createdAt);
+  if (ruleLineageId === null || label === null || actorKind === null || createdAt === null) return null;
+  return { ruleLineageId, label, note: typeof value.note === "string" ? value.note : null, actorKind, createdAt };
+}
+function parseDeclaration(value: Record<string, unknown>): Declaration | null {
+  const recordKind = text(value.recordKind); const revision = finiteNumber(value.revision); const recordedAt = text(value.recordedAt);
+  if (recordKind === null || revision === null || recordedAt === null) return null;
+  return { recordKind, revision, recordedAt, content: value.content, crossCheck: parseCrossCheck(value.crossCheck), qualityLabels: array(value.qualityLabels, parseQualityLabel) };
+}
+function parseFactRequest(value: Record<string, unknown>): FactRequest | null {
+  const requestId = text(value.requestId); const observe = text(value.observe); const why = text(value.why); const possibleSource = text(value.possibleSource); const status = text(value.status); const createdAt = text(value.createdAt); const updatedAt = text(value.updatedAt);
+  const requestCount = finiteNumber(value.requestCount);
+  if (requestId === null || observe === null || why === null || possibleSource === null || status === null || createdAt === null || updatedAt === null || requestCount === null) return null;
+  return { requestId, observe, why, possibleSource, status, createdAt, updatedAt, requestCount, principleIds: Array.isArray(value.principleIds) ? value.principleIds.filter((item): item is string => typeof item === "string") : [] };
+}
+function parseSession(value: Record<string, unknown>): Session | null {
+  const hostKind = text(value.hostKind); const hostSessionId = text(value.hostSessionId); const projectWorkspacePath = text(value.projectWorkspacePath); const lastAt = text(value.lastAt);
+  const decisionCount = finiteNumber(value.decisionCount); const blockedCount = finiteNumber(value.blockedCount);
+  if (hostKind === null || hostSessionId === null || projectWorkspacePath === null || lastAt === null || decisionCount === null || blockedCount === null) return null;
+  return { hostKind, hostSessionId, projectWorkspacePath, lastAt, decisionCount, blockedCount, declarations: array(value.declarations, parseDeclaration) };
+}
+function parseOverview(value: unknown): Overview | null {
+  if (!record(value)) return null;
+  const strictness = record(value.strictness) ? value.strictness : null;
+  if (strictness === null) return null;
+  return {
+    strictness: {
+      value: strictness.value === "loose" || strictness.value === "strict" ? strictness.value : "medium",
+      triggerBudget: typeof strictness.triggerBudget === "number" ? strictness.triggerBudget : 0.25,
+      configured: strictness.configured === true,
+      status: strictness.status === "unavailable" ? "unavailable" : "ok",
+      unavailableReason: typeof strictness.unavailableReason === "string" ? strictness.unavailableReason : undefined,
+    },
+    lineages: array(value.lineages, parseLineage),
+    challengers: array(value.challengers, parseChallenger),
+    recentJudgments: array(value.recentJudgments, parseJudgment),
+    sessions: array(value.sessions, parseSession),
+    factRequests: array(value.factRequests, parseFactRequest),
+    unavailable: array(value.unavailable, (x) => ({ area: String(x.area), reason: String(x.reason), nextAction: String(x.nextAction) })),
+  };
+}
+
+function pct(rate: number | null | undefined): string { return rate === null || rate === undefined ? "—" : `${Math.round(rate * 100)}%`; }
+function scoreText(score: number | null): string { return score === null ? "—" : `${Math.round(score * 100)}%`; }
+function enforcementText(e: Enforcement): string { return `${e.start}, ${e.escalateAfterReminders === null ? "never" : e.escalateAfterReminders}, quota ${e.waiverQuota}`; }
+
+function EnforcementPicker({ value, onChange, prefix }: { value: Enforcement; onChange: (value: Enforcement) => void; prefix: string }) {
+  const { t } = useTranslation();
+  return <div className="flex flex-wrap items-center gap-2 text-caption">
+    <select aria-label={t("pages.rulePolicy.enforcementStart")} data-testid={`${prefix}-start`} className="border border-line bg-panel px-2 py-1" value={value.start} onChange={(event) => onChange({ ...value, start: event.target.value as Enforcement["start"], escalateAfterReminders: event.target.value === "remind" ? value.escalateAfterReminders : null })}>
+      <option value="observe">observe</option><option value="remind">remind</option><option value="block">block</option>
+    </select>
+    <select aria-label={t("pages.rulePolicy.escalation")} data-testid={`${prefix}-escalate`} className="border border-line bg-panel px-2 py-1" value={value.escalateAfterReminders === null ? "never" : String(value.escalateAfterReminders)} onChange={(event) => onChange({ ...value, escalateAfterReminders: event.target.value === "never" ? null : Number(event.target.value) })}>
+      <option value="never">never</option>{[1,2,3,4,5].map((n) => <option key={n} value={n}>{n}</option>)}
+    </select>
+    <select aria-label={t("pages.rulePolicy.waiverQuota")} data-testid={`${prefix}-quota`} className="border border-line bg-panel px-2 py-1" value={value.waiverQuota} onChange={(event) => onChange({ ...value, waiverQuota: Number(event.target.value) })}>
+      {[0,1,2,3].map((n) => <option key={n} value={n}>{n}</option>)}
+    </select>
+  </div>;
+}
+
+export function RulePolicyGovernancePanel() {
+  const { t } = useTranslation();
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [enforcement, setEnforcement] = useState<Record<string, Enforcement>>({});
+  const [missedToolCall, setMissedToolCall] = useState<Record<string, string>>({});
+  const [missedArtifact, setMissedArtifact] = useState<Record<string, string>>({});
+  const [rollbackArtifact, setRollbackArtifact] = useState<Record<string, string>>({});
+
+  const load = useCallback(async () => {
+    let result: Awaited<ReturnType<typeof fetchRulePolicyOverview>>;
+    try { result = await fetchRulePolicyOverview(); }
+    catch (error: unknown) { setError(error instanceof Error ? error.message : String(error)); return; }
+    if (!result.success) { setError(result.error); return; }
+    const parsed = parseOverview(result.data);
+    if (parsed === null) { setError("unexpected_rule_policy_overview_shape"); return; }
+    setOverview(parsed); setError(null);
+    setEnforcement((current) => {
+      const next = { ...current };
+      for (const challenger of parsed.challengers) next[challenger.activationId] ??= challenger.currentLive?.enforcement ?? challenger.enforcement;
+      for (const lineage of parsed.lineages) next[lineage.artifactId] ??= lineage.enforcement;
+      return next;
+    });
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function mutate(path: string, body: Record<string, unknown>, okKey: string) {
+    setBusy(true);
+    try {
+      const result = await mutateRulePolicy(path, body);
+      if (!result.success) { toast.error(result.error); return; }
+      toast.success(t(okKey));
+      await load();
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally { setBusy(false); }
+  }
+  const noteFor = (id: string) => notes[id]?.trim() ?? "";
+
+  if (error !== null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]" data-testid="rule-policy-error"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-danger">{t("pages.rulePolicy.unavailable", { reason: error })}</p><Button className="mt-3" variant="outline" onClick={() => void load()}>{t("common.retry")}</Button></section>;
+  if (overview === null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-ink-3">{t("common.loading")}</p></section>;
+
+  return <section className="mt-8 space-y-6" aria-labelledby="rule-policy-title" data-testid="rule-policy-panel">
+    <div><SectionTitle id="rule-policy-title">{t("pages.rulePolicy.title")}</SectionTitle><p className="text-caption text-ink-3">{t("pages.rulePolicy.subtitle")}</p></div>
+    {overview.unavailable.map((item) => <div key={`${item.area}-${item.reason}`} className="border-l-2 border-amber px-3 py-2 text-caption text-amber" role="alert">{t("pages.rulePolicy.areaUnavailable", { area: item.area, reason: item.reason })}<span className="block font-mono">{item.nextAction}</span></div>)}
+
+    <div className="border border-line bg-panel rounded-[6px] p-4" data-testid="strictness-card">
+      <h3 className="font-medium text-ink">{t("pages.rulePolicy.strictnessTitle")}</h3>
+      <p className="mt-1 text-caption text-ink-3">{t("pages.rulePolicy.strictnessBody", { budget: Math.round(overview.strictness.triggerBudget * 100) })}</p>
+      {overview.strictness.status === "unavailable" && <p className="mt-2 text-caption text-amber" role="alert">{t("pages.rulePolicy.strictnessUnavailable", { reason: overview.strictness.unavailableReason ?? "unknown" })}</p>}
+      <div className="mt-3 flex gap-2">{(["loose","medium","strict"] as const).map((level) => <Button key={level} variant={overview.strictness.value === level ? "default" : "outline"} disabled={busy || overview.strictness.status === "unavailable"} data-testid={`strictness-${level}`} onClick={() => void mutate("/strictness", { strictness: level }, "pages.rulePolicy.strictnessSaved")}>{t(`pages.rulePolicy.strictness.${level}`)}</Button>)}</div>
+    </div>
+
+    {overview.challengers.length > 0 && <div className="space-y-3" data-testid="challenger-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.challengersTitle")}</h3>{overview.challengers.map((challenger) => {
+      const id = challenger.activationId;
+      const selected = enforcement[id] ?? challenger.currentLive?.enforcement ?? challenger.enforcement;
+      const decisionNote = noteFor(id);
+      return <article key={id} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`challenger-${id}`}>
+        <div className="flex justify-between gap-3"><div><div className="font-mono text-caption text-ink-3">{challenger.ruleLineageId}</div><div className="text-body text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div></div><span className="text-caption text-amber">{t("pages.rulePolicy.notLiveYet")}</span></div>
+        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span><span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span><span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span></div>
+        <div className="mt-3"><EnforcementPicker prefix={`challenger-enforcement-${id}`} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [id]: value }))} /></div>
+        <input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
+        <div className="mt-3 flex gap-2"><Button disabled={busy || decisionNote === ""} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
+      </article>;
+    })}</div>}
+
+    <div className="space-y-3" data-testid="lineage-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.metricsTitle")}</h3>{overview.lineages.length === 0 ? <p className="text-body text-ink-3">{t("pages.rulePolicy.noLiveRules")}</p> : overview.lineages.map((lineage) => {
+      const rollbackCandidates = lineage.versions.filter((version) => version.ownerApproved && version.artifactId !== lineage.artifactId && version.activeMode === null);
+      const rollbackId = `rollback-${lineage.artifactId}`;
+      const rollbackChoice = rollbackArtifact[lineage.ruleLineageId] ?? "";
+      const rollbackTarget = rollbackCandidates.find((version) => version.artifactId === rollbackChoice);
+      const rollbackNote = notes[rollbackId]?.trim() ?? "";
+      const selected = enforcement[lineage.artifactId] ?? lineage.enforcement;
+      return <article key={lineage.ruleLineageId} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`lineage-${lineage.ruleLineageId}`}>
+        <div className="font-mono text-caption text-ink-3">{lineage.ruleId}</div>
+        {lineage.metrics.status !== "ok" ? <p className="mt-2 text-body text-amber">{t("pages.rulePolicy.metricsUnavailable", { reason: lineage.metrics.unavailableReason ?? "unknown" })}</p> : <div className="mt-2 grid grid-cols-2 gap-2 text-body text-ink-2 md:grid-cols-5"><span>{t("pages.rulePolicy.triggerRate")}: {pct(lineage.metrics.triggerRate?.rate)}</span><span>{t("pages.rulePolicy.complianceRate")}: {pct(lineage.metrics.complianceRate?.rate)}</span><span>{t("pages.rulePolicy.appealRate")}: {pct(lineage.metrics.appealRate?.rate)}</span><span>{t("pages.rulePolicy.falseBlocks")}: {lineage.metrics.falseBlocks ?? 0}</span><span>{t("pages.rulePolicy.missedBlocks")}: {lineage.metrics.missedBlocks ?? 0}</span></div>}
+        <details className="mt-3"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.versionChain")}</summary><div className="mt-2 space-y-1">{lineage.versions.map((version) => <div key={version.artifactId} className="font-mono text-caption text-ink-3">v{version.versionSequence ?? "?"} · {version.artifactId} · {version.activeMode ?? t("pages.rulePolicy.inactiveVersion")}{version.ownerApproved ? ` · ${t("pages.rulePolicy.ownerApproved")}` : ""}</div>)}</div></details>
+        {rollbackCandidates.length > 0 && <div className="mt-3 border-t border-line pt-3"><EnforcementPicker prefix={rollbackId} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [lineage.artifactId]: value }))} /><select aria-label={t("pages.rulePolicy.rollbackVersion")} className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" data-testid={`rollback-version-${lineage.ruleLineageId}`} value={rollbackChoice} onChange={(event) => setRollbackArtifact((current) => ({ ...current, [lineage.ruleLineageId]: event.target.value }))}><option value="">{t("pages.rulePolicy.chooseRollbackVersion")}</option>{rollbackCandidates.map((version) => <option key={version.artifactId} value={version.artifactId}>v{version.versionSequence ?? "?"} · {version.artifactId}</option>)}</select><input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.rollbackNote")} value={notes[rollbackId] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [rollbackId]: event.target.value }))} /><Button className="mt-2" variant="outline" disabled={busy || rollbackTarget === undefined || rollbackNote === ""} data-testid={`rollback-${lineage.ruleLineageId}`} onClick={() => rollbackTarget !== undefined && void mutate("/rollback", { targetArtifactId: rollbackTarget.artifactId, currentArtifactId: lineage.artifactId, note: rollbackNote, enforcement: selected }, "pages.rulePolicy.rollbackDone")}>{t("pages.rulePolicy.rollbackTo", { version: rollbackTarget?.versionSequence ?? "?" })}</Button></div>}
+      </article>;
+    })}</div>
+
+    <div data-testid="recent-judgments"><h3 className="font-medium text-ink">{t("pages.rulePolicy.judgmentsTitle")}</h3>{overview.recentJudgments.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noJudgments")}</p> : <div className="mt-2 space-y-2">{overview.recentJudgments.slice(0, 10).map((judgment) => <div key={judgment.decisionId} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`judgment-${judgment.decisionId}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-caption text-ink-3">{judgment.ruleId} · {judgment.mode} · {judgment.conclusion} · {judgment.decidedAt}</span><span className="flex gap-1">{judgment.labels.map((label) => <span key={label.label} className="border border-line px-1 text-caption">{label.label}</span>)}</span></div><div className="mt-2 flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "correct_block" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.correctBlock")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "false_positive" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.falsePositive")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy&ruleId=${encodeURIComponent(judgment.ruleId)}&sessionId=${encodeURIComponent(judgment.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></div>)}</div>}</div>
+
+    <div data-testid="fact-requests"><h3 className="font-medium text-ink">{t("pages.rulePolicy.factRequestsTitle")}</h3><p className="mt-1 text-caption text-ink-3">{t("pages.rulePolicy.factRequestsBody")}</p>{overview.factRequests.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noFactRequests")}</p> : <div className="mt-2 space-y-2">{overview.factRequests.map((request) => <article key={request.requestId} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`fact-request-${request.requestId}`}><div className="flex flex-wrap justify-between gap-2"><span className="text-body text-ink">{request.observe}</span><span className="border border-line px-1 text-caption text-ink-3">{t(`pages.rulePolicy.factRequestStatus.${request.status}`)}</span></div><div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.factRequestWhy")}: {request.why}</span><span>{t("pages.rulePolicy.factRequestSource")}: {request.possibleSource}</span><span>{t("pages.rulePolicy.factRequestPrinciples")}: {request.principleIds.join(", ")}</span><span>{t("pages.rulePolicy.factRequestCount", { count: request.requestCount })} · {request.updatedAt}</span></div></article>)}</div>}</div>
+
+    <div data-testid="policy-sessions"><h3 className="font-medium text-ink">{t("pages.rulePolicy.sessionsTitle")}</h3>{overview.sessions.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noSessions")}</p> : <div className="mt-2 space-y-2">{overview.sessions.map((session) => {
+      const key = `${session.hostKind}:${session.projectWorkspacePath}:${session.hostSessionId}`;
+      const artifactChoice = missedArtifact[key] ?? "";
+      return <details key={key} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`session-${session.hostSessionId}`}><summary className="cursor-pointer text-body text-ink">{session.hostKind} · {session.hostSessionId} · {t("pages.rulePolicy.sessionCounts", { decisions: session.decisionCount, blocks: session.blockedCount })}</summary><div className="mt-2 text-caption text-ink-3">{session.projectWorkspacePath} · {session.lastAt}</div><div className="mt-2"><h4 className="text-caption font-medium text-ink">{t("pages.rulePolicy.declarationsTitle")}</h4>{session.declarations.length === 0 ? <p className="text-caption text-ink-4">{t("pages.rulePolicy.noDeclarations")}</p> : session.declarations.map((declaration, index) => <article key={`${declaration.recordKind}-${declaration.revision}-${index}`} className="mt-2 border border-line bg-surface p-2" data-testid={`declaration-${session.hostSessionId}-${declaration.revision}`}><div className="flex flex-wrap justify-between gap-2 text-caption text-ink-3"><span>{t(`pages.rulePolicy.recordKind.${declaration.recordKind}`)} · rev {declaration.revision} · {declaration.recordedAt}</span>{declaration.qualityLabels.length === 0 ? <span className="text-ink-4">{t("pages.rulePolicy.notAudited")}</span> : <span className="flex gap-1">{declaration.qualityLabels.map((label) => <span key={`${label.ruleLineageId}-${label.createdAt}`} className="border border-line px-1">{t(`pages.rulePolicy.quality.${label.label}`)}</span>)}</span>}</div>{declaration.recordKind === "declaration" && <div className="mt-2 text-caption text-ink-3"><div className="font-medium text-ink">{t("pages.rulePolicy.crossCheckTitle")}</div>{declaration.crossCheck === null || Object.keys(declaration.crossCheck).length === 0 ? <p>{t("pages.rulePolicy.crossCheckUnavailable")}</p> : Object.entries(declaration.crossCheck).map(([act, check]) => <div key={act}>{act} · {check.kind} · {scoreText(check.score)}</div>)}</div>}{declaration.qualityLabels.map((label) => label.note !== null && <p key={`${label.ruleLineageId}-note`} className="mt-1 text-caption text-ink-3">{t("pages.rulePolicy.auditReason")}: {label.note}</p>)}<details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.declarationRaw")}</summary><pre className="mt-1 overflow-x-auto border border-line bg-panel p-2 text-[11px]">{JSON.stringify(declaration.content, null, 2)}</pre></details></article>)}</div><div className="mt-3 flex items-end gap-2"><input className="border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.toolCallId")} value={missedToolCall[key] ?? ""} onChange={(event) => setMissedToolCall((current) => ({ ...current, [key]: event.target.value }))} /><select aria-label={t("pages.rulePolicy.missedRule")} className="border border-line bg-panel px-2 py-1 text-caption" data-testid={`missed-rule-${session.hostSessionId}`} value={artifactChoice} onChange={(event) => setMissedArtifact((current) => ({ ...current, [key]: event.target.value }))}><option value="">{t("pages.rulePolicy.chooseRule")}</option>{overview.lineages.map((lineage) => <option key={lineage.artifactId} value={lineage.artifactId}>{lineage.ruleId}</option>)}</select><Button size="sm" variant="outline" disabled={busy || artifactChoice === "" || !/^\d+$/.test(missedToolCall[key] ?? "")} onClick={() => void mutate("/labels/missed", { sessionId: session.hostSessionId, artifactId: artifactChoice, toolCallId: Number(missedToolCall[key]) }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.missedBlock")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy_session&sessionId=${encodeURIComponent(session.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></details>;
+    })}</div>}</div>
+  </section>;
+}

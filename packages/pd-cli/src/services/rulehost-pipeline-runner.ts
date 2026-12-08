@@ -84,6 +84,7 @@ import {
   createConsentLedgerSourceMaterialAuthorization,
   createEvaluatorRuntimeContext,
   createRulePolicyGenerationEvidenceProvider,
+  createWorkspaceFactRequestRecorder,
 } from '@principles/host-runtime';
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after main, matching codebase convention */
 import { compileDemoRule } from './demo-rule-compiler.js';
@@ -561,6 +562,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
             } },
         behaviorExamplePack: opts.behaviorExamplePack,
         policyEvidence: createRulePolicyGenerationEvidenceProvider(opts.workspaceDir),
+        factRequests: createWorkspaceFactRequestRecorder(opts.workspaceDir),
       },
       {
         ...runnerOptsFor(capability.artificerAdapter),

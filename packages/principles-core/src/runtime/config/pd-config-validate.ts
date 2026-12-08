@@ -704,8 +704,18 @@ function validateWorkspaceConfig(
     }
   }
 
+  const auditRatioRaw = readOwn(raw, 'declarationAuditSampleRatio');
+  let declarationAuditSampleRatio: WorkspaceConfig['declarationAuditSampleRatio'];
+  if (auditRatioRaw !== undefined) {
+    if (typeof auditRatioRaw === 'number' && Number.isFinite(auditRatioRaw) && auditRatioRaw >= 0 && auditRatioRaw <= 1) {
+      declarationAuditSampleRatio = auditRatioRaw;
+    } else {
+      errors.push(err(`${path}.declarationAuditSampleRatio`, `workspace.declarationAuditSampleRatio must be a number from 0 to 1, got ${safePreview(auditRatioRaw)}`, 'Set workspace.declarationAuditSampleRatio to a number from 0 to 1, or remove the key to keep offline declaration audit disabled'));
+    }
+  }
+
   // Reject unknown keys in workspace section
-  const knownWorkspaceKeys = new Set(['default', 'environment', 'strictness']);
+  const knownWorkspaceKeys = new Set(['default', 'environment', 'strictness', 'declarationAuditSampleRatio']);
   for (const key of Object.keys(raw)) {
     if (DANGEROUS_KEYS.has(key)) continue;
     if (!knownWorkspaceKeys.has(key)) {
@@ -725,7 +735,7 @@ function validateWorkspaceConfig(
 
   return {
     ok: true,
-    value: { default: defaultRaw, ...(environment !== undefined ? { environment } : {}), ...(strictness !== undefined ? { strictness } : {}) },
+    value: { default: defaultRaw, ...(environment !== undefined ? { environment } : {}), ...(strictness !== undefined ? { strictness } : {}), ...(declarationAuditSampleRatio !== undefined ? { declarationAuditSampleRatio } : {}) },
   };
 }
 

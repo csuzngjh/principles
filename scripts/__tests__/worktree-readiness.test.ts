@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkReadiness, isInside, listWorkspacePackages } from '../dev/lib/readiness.mjs';
+import { checkReadiness, coveredByRootBuild, isInside, listWorkspacePackages } from '../dev/lib/readiness.mjs';
 import { verifyBuildStamp, writeBuildStamp, installAttestedWithSkip } from '../dev/lib/build-state.mjs';
 import { commitFile, git, initRepo, makeJunction, makeTempDir, removeFixture, runDevScript } from './dev-worktree-test-utils';
 
@@ -135,6 +135,17 @@ describe('workspace enumeration', () => {
     await buildWorkspace(root);
     const packages = listWorkspacePackages(root).map((p) => p.name);
     expect(packages).toEqual(['@x/a', '@x/b']);
+  });
+
+  it('parses the parallel root build authority instead of only the retired serial command chain', () => {
+    writeJson(under(root, 'package.json'), {
+      name: 'fixture-monorepo',
+      scripts: { build: 'node scripts/build/build-workspaces-parallel.mjs' },
+    });
+    const covered = coveredByRootBuild(root);
+    expect(covered.parsed).toBe(true);
+    expect(covered.names).toContain('@principles/core');
+    expect(covered.names).toContain('@principles/pd-console');
   });
 
   it('fails loud on an unsupported workspace glob rather than silently covering nothing', async () => {

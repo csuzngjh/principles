@@ -65,6 +65,7 @@ import {
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
+import { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 
 /**
  * Runner 遥测窄端口 — 与 core `PeerRunnerTelemetryEmitter` 结构等价
@@ -240,6 +241,7 @@ export async function executeSelectedInternalizationTask(
           ...(input.behaviorExamplePack !== undefined ? { behaviorExamplePack: input.behaviorExamplePack } : {}),
           ...(input.trustedFacts !== undefined ? { trustedFacts: input.trustedFacts } : {}),
           policyEvidence: createRulePolicyGenerationEvidenceProvider(input.workspaceDir),
+          factRequests: createWorkspaceFactRequestRecorder(input.workspaceDir),
         },
         {
           ...runnerOptions,
@@ -275,7 +277,14 @@ export async function executeSelectedInternalizationTask(
     }
     case 'policy_refiner':
       return new PolicyRefinerRunner(
-        { stateManager, runtimeAdapter, eventEmitter, artifactStore, refinerEvidence: createPolicyRefinerEvidenceProvider(workspaceDir) },
+        {
+          stateManager,
+          runtimeAdapter,
+          eventEmitter,
+          artifactStore,
+          refinerEvidence: createPolicyRefinerEvidenceProvider(workspaceDir),
+          factRequests: createWorkspaceFactRequestRecorder(workspaceDir),
+        },
         runnerOptions,
       ).run(taskId);
     case 'rollout_reviewer':

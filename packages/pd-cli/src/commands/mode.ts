@@ -21,7 +21,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import type { Command } from 'commander';
-import { PDRuntimeError, SqliteConnection } from '@principles/core/runtime';
+import {
+  PDRuntimeError,
+  SqliteConnection,
+  buildRuleHostAction,
+  buildToolSemanticRegistry,
+  type ToolSemanticRegistry,
+} from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   MODE_DECLARATION_MAX_BYTES,
@@ -29,13 +35,18 @@ import {
   ModeDeclarationStoreError,
   SqliteModeDeclarationStore,
   checkHostSessionId,
+  computeDeclarationCrossCheck,
   isDeclarationFilePath,
   validateModeDeclarationV1,
   validateWaiverV1,
+  type CredibilityToolCall,
+  type DeclarationCrossCheck,
+  type ModeDeclarationV1,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { realPathForPolicyTarget } from '@principles/host-runtime/rule-policy-paths-fs';
 import { parseLang } from './intent.js';
 import { ACTIVE_POLICY_SEAM, type ModePolicySeam } from './mode-rule-policy-seam.js';
+import { resolveWorkspaceToolSemantics } from '../services/workspace-tool-semantics.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -55,6 +66,7 @@ export type ModeRefusalReason =
   | 'declaration_json_invalid'
   | 'session_id_invalid'
   | 'rule_policy_unavailable'
+  | 'cross_check_unavailable'
   | 'declaration_schema_invalid'
   | 'session_not_found'
   | 'waiver_not_allowed'
@@ -261,6 +273,139 @@ function lookupTrajectorySession(governanceWorkspace: string, sessionId: string)
     }
     if (row === undefined) return { found: false, detail: 'session_not_present_in_trajectory' };
     return { found: true, hostKinds: readObservedHostKinds(db, sessionId) };
+  } finally {
+    db.close();
+  }
+}
+
+type CrossCheckRead =
+  | { ok: true; crossCheck: DeclarationCrossCheck | null }
+  | { ok: false; refusal: ModeRefusal };
+
+function baselineToolSemantics(): ToolSemanticRegistry {
+  const built = buildToolSemanticRegistry();
+  if (!built.ok) throw new Error(`baseline tool semantic registry failed to build: ${built.errors.join('; ')}`);
+  return built.registry;
+}
+
+/**
+ * Registry used only to interpret rows the trajectory proves happened. Workspace
+ * host declarations are preferred; the core baseline is a conservative fallback
+ * for generic host-neutral names. Unknown host-specific names then resolve to
+ * `other` and simply cannot corroborate evidence (never overcredit).
+ */
+function credibilityToolSemantics(workspace: string): ToolSemanticRegistry {
+  try {
+    const resolved = resolveWorkspaceToolSemantics(workspace);
+    if (resolved.ok) return resolved.registry;
+  } catch {
+    // Fall through to the baseline: classification failure must not invent a host.
+  }
+  return baselineToolSemantics();
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseTrajectoryParams(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function trajectoryCommand(params: Record<string, unknown>): string | undefined {
+  if (typeof params.command === 'string') return params.command;
+  if (typeof params.args === 'string') return params.args;
+  if (Array.isArray(params.args) && params.args.every((value) => typeof value === 'string')) return params.args.join(' ');
+  return undefined;
+}
+
+/**
+ * Reads this session's tool history oldest-first and converts it with the same
+ * action snapshot builder used by production/replay. Malformed per-row params
+ * are opaque evidence for that row only; an unreadable/corrupt history shape is
+ * a structured pre-write refusal because Requirement 18 makes the score part of
+ * the declaration record rather than an optional annotation.
+ */
+function computeCrossCheckFromTrajectory(input: {
+  governanceWorkspace: string;
+  projectRoot: string;
+  sessionId: string;
+  hostKind: string;
+  declaration: ModeDeclarationV1;
+  platform: string;
+}): CrossCheckRead {
+  const needsInvestigate = Object.hasOwn(input.declaration.acts, 'investigate');
+  const needsVerify = Object.hasOwn(input.declaration.acts, 'verify');
+  if (!needsInvestigate && !needsVerify) return { ok: true, crossCheck: null };
+  const unavailable = (detail: string): CrossCheckRead => ({
+    ok: false,
+    refusal: {
+      status: 'refused',
+      reason: 'cross_check_unavailable',
+      detail,
+      nextAction: 'Check that trajectory.db of the governance workspace has the current tool_calls schema and is readable, then declare again. Nothing was recorded.',
+    },
+  });
+
+  const dbPath = resolveTrajectoryDbPath(input.governanceWorkspace);
+  let db: Database.Database;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  } catch (error) {
+    return unavailable(`trajectory_db_unreadable: ${errorMessage(error)}`);
+  }
+  try {
+    const registry = credibilityToolSemantics(input.governanceWorkspace);
+    const rows = db.prepare(
+      `SELECT id, tool_name, outcome, params_json
+       FROM tool_calls
+       WHERE session_id = ? AND project_dir = ? AND host_kind = ?
+       ORDER BY created_at ASC, id ASC`,
+    ).iterate(input.sessionId, input.projectRoot, input.hostKind);
+    const calls: CredibilityToolCall[] = [];
+    for (const row of rows) {
+      if (typeof row !== 'object' || row === null) return unavailable('tool_calls row is not an object');
+      const toolName: unknown = Reflect.get(row, 'tool_name');
+      const outcome: unknown = Reflect.get(row, 'outcome');
+      if (typeof toolName !== 'string' || typeof outcome !== 'string') return unavailable('tool_calls row lacks tool_name or outcome');
+      const params = parseTrajectoryParams(Reflect.get(row, 'params_json'));
+      const canonicalKind = registry.resolve(toolName);
+      let action: ReturnType<typeof buildRuleHostAction>;
+      try {
+        action = buildRuleHostAction(toolName, params, input.projectRoot, {
+          canonicalKind,
+          writePayloadFormat: registry.resolveWritePayloadFormat(toolName),
+          platform: input.platform,
+        });
+      } catch {
+        action = { toolName, normalizedPath: null, targetEvidence: 'unproven', paramsSummary: {}, canonicalKind };
+      }
+      const accessPaths = canonicalKind === 'write'
+        ? action.targetPaths
+        : (canonicalKind === 'read' || canonicalKind === 'search') && action.targetEvidence === 'structured_path' && typeof action.normalizedPath === 'string'
+          ? [action.normalizedPath]
+          : undefined;
+      calls.push({
+        kind: canonicalKind,
+        outcome,
+        ...(canonicalKind === 'execute' ? { command: trajectoryCommand(params) } : {}),
+        ...(accessPaths !== undefined ? { accessPaths } : {}),
+      });
+    }
+    const crossCheck = computeDeclarationCrossCheck({
+      declaration: input.declaration,
+      calls,
+      platform: input.platform,
+    });
+    return { ok: true, crossCheck: Object.keys(crossCheck).length === 0 ? null : crossCheck };
+  } catch (error) {
+    return unavailable(`tool_calls_unreadable: ${errorMessage(error)}`);
   } finally {
     db.close();
   }
@@ -495,7 +640,23 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
     return;
   }
 
-  // 7. Write.
+  // 7. Requirement 18: score declaration evidence against the session trajectory
+  // before writing. A corrupt/unreadable history is a pre-write refusal; sparse
+  // evidence is not — it simply produces 0 or null scores.
+  const crossCheck = computeCrossCheckFromTrajectory({
+    governanceWorkspace: workspace,
+    projectRoot,
+    sessionId: sessionCheck.sessionId,
+    hostKind: host.hostKind,
+    declaration: validated.declaration,
+    platform,
+  });
+  if (!crossCheck.ok) {
+    refuse(json, crossCheck.refusal);
+    return;
+  }
+
+  // 8. Write.
   let record: ReturnType<SqliteModeDeclarationStore['declare']>;
   try {
     record = withStore({ governanceWorkspace: workspace, readonly: false, platform: deps.platform }, (store) => store.declare({
@@ -504,6 +665,7 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
       hostSessionId: sessionCheck.sessionId,
       declaration: loaded.parsed,
       requiredCustomCheckIds: required,
+      crossCheck: crossCheck.crossCheck,
       now: (deps.now ?? (() => new Date()))(),
     }));
   } catch (error) {
@@ -519,17 +681,27 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
     digest: record.digest,
     acts: record.actIds,
     scope: record.scopePaths,
-    // Evidence cross-check (design.md §18) is task 28; until then it is always null.
-    crossCheck: null,
+    crossCheck: record.crossCheck,
     hostKind: record.hostKind,
     hostKindSource: host.source,
   };
-  emit(json, output, () => [
-    `Declared revision ${output.revision} (digest ${output.digest.slice(0, 12)}).`,
-    `Acts: ${output.acts.join(', ')}`,
-    `Scope: ${output.scope === null ? 'none declared' : output.scope.join(', ')}`,
-    `Host: ${output.hostKind} (${output.hostKindSource})`,
-  ].join('\n'));
+  emit(json, output, () => {
+    const lines = [
+      `Declared revision ${output.revision} (digest ${output.digest.slice(0, 12)}).`,
+      `Acts: ${output.acts.join(', ')}`,
+      `Scope: ${output.scope === null ? 'none declared' : output.scope.join(', ')}`,
+      `Host: ${output.hostKind} (${output.hostKindSource})`,
+    ];
+    if (output.crossCheck?.investigate !== undefined) {
+      const { score } = output.crossCheck.investigate;
+      lines.push(`Investigate reference score: ${score === null ? 'n/a' : score.toFixed(2)}`);
+    }
+    if (output.crossCheck?.verify !== undefined) {
+      const { score } = output.crossCheck.verify;
+      lines.push(`Verify command score: ${score === null ? 'n/a' : score.toFixed(2)}`);
+    }
+    return lines.join('\n');
+  });
 }
 
 // ── waive ────────────────────────────────────────────────────────────────────
