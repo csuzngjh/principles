@@ -26,6 +26,18 @@ describe('assessRulePolicyProductionRoute', () => {
     expect(route.action?.normalizedPath).toBe('src/a.ts');
   });
 
+  it('passes an explicit platform through for cross-platform golden replay path keys', () => {
+    const route = assessRulePolicyProductionRoute({
+      toolName: 'write',
+      params: { file_path: 'D:\\project\\src\\a.ts', content: 'x' },
+      projectDir: 'D:\\project',
+      toolSemantics: registry,
+      platform: 'win32',
+    });
+    expect(route.admitted).toBe(true);
+    expect(route.action?.normalizedPath).toBe('src/a.ts');
+  });
+
   it('preserves the current write-specific synthetic target behavior instead of pretending it is pathless', () => {
     const route = assessRulePolicyProductionRoute({
       toolName: 'write',
