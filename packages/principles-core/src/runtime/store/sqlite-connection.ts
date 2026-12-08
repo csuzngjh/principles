@@ -540,6 +540,10 @@ CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions (pro
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_decisions_physical_call
         ON policy_decisions (host_kind, project_workspace_path, host_session_id, tool_call_id, rule_id, mode);
+
+CREATE INDEX IF NOT EXISTS idx_policy_labels_declaration_audit_target
+        ON policy_labels (target_kind, target_id, rule_lineage_id, actor_kind);
+
 CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(execution_status);

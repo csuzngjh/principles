@@ -280,7 +280,7 @@ describe('validatePdConfig workspace.declarationAuditSampleRatio (Requirement 18
       const ratioError = result.errors.find(e => e.path === 'workspace.declarationAuditSampleRatio');
       expect(ratioError).toBeDefined();
       expect(ratioError?.reason).toContain('number from 0 to 1');
-      expect(ratioError?.nextAction).toContain('0.2');
+      expect(ratioError?.nextAction).toContain('disabled');
     }
   });
 });

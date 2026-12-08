@@ -710,7 +710,7 @@ function validateWorkspaceConfig(
     if (typeof auditRatioRaw === 'number' && Number.isFinite(auditRatioRaw) && auditRatioRaw >= 0 && auditRatioRaw <= 1) {
       declarationAuditSampleRatio = auditRatioRaw;
     } else {
-      errors.push(err(`${path}.declarationAuditSampleRatio`, `workspace.declarationAuditSampleRatio must be a number from 0 to 1, got ${safePreview(auditRatioRaw)}`, 'Set workspace.declarationAuditSampleRatio to a number from 0 to 1, or remove the key to use 0.2'));
+      errors.push(err(`${path}.declarationAuditSampleRatio`, `workspace.declarationAuditSampleRatio must be a number from 0 to 1, got ${safePreview(auditRatioRaw)}`, 'Set workspace.declarationAuditSampleRatio to a number from 0 to 1, or remove the key to keep offline declaration audit disabled'));
     }
   }
 

@@ -111,7 +111,10 @@ function openState(): SqliteConnection {
   return connection;
 }
 
-function seedDeclaration(sequenceContent: Record<string, unknown> = {}): void {
+function seedDeclaration(
+  sequenceContent: Record<string, unknown> = {},
+  overrides: { sessionId?: string; revision?: number; recordedAt?: string } = {},
+): void {
   const db = openState().getDb();
   const declaration = {
     version: 1,
@@ -125,19 +128,20 @@ function seedDeclaration(sequenceContent: Record<string, unknown> = {}): void {
   };
   db.prepare(`INSERT INTO mode_declarations
     (record_kind, host_kind, project_workspace_path, host_session_id, revision, content_json, content_digest, act_ids_json, scope_json, situation_class, waived_rule_id, cross_check_json, act_registry_version, actor_kind, recorded_at)
-    VALUES ('declaration', ?, ?, ?, 1, ?, ?, ?, NULL, 'substantial', NULL, ?, 1, 'host_agent', ?)`).run(
+    VALUES ('declaration', ?, ?, ?, ?, ?, ?, ?, NULL, 'substantial', NULL, ?, 1, 'host_agent', ?)`).run(
     HOST,
     projectDir,
-    SESSION,
+    overrides.sessionId ?? SESSION,
+    overrides.revision ?? 1,
     JSON.stringify(declaration),
     'digest-declaration-1',
     JSON.stringify(['investigate', 'verify']),
     JSON.stringify({ investigate: { kind: 'reference', score: 1 }, verify: { kind: 'command', score: null } }),
-    '2026-12-08T12:10:00.000Z',
+    overrides.recordedAt ?? '2026-12-08T12:10:00.000Z',
   );
 }
 
-function seedDecision(overrides: { decidedAt?: string; lineage?: string; artifactId?: string } = {}): void {
+function seedDecision(overrides: { decidedAt?: string; lineage?: string; artifactId?: string; sessionId?: string } = {}): void {
   const db = openState().getDb();
   db.prepare(`INSERT INTO policy_decisions
     (decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind, project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion, missing_json, trace_json, facts_json, advisory_delivered)
@@ -147,7 +151,7 @@ function seedDecision(overrides: { decidedAt?: string; lineage?: string; artifac
     overrides.artifactId ?? ARTIFACT,
     HOST,
     projectDir,
-    SESSION,
+    overrides.sessionId ?? SESSION,
     overrides.decidedAt ?? '2026-12-08T12:05:00.000Z',
   );
 }
@@ -295,6 +299,31 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     expect(adapter.fetchOutput).toHaveBeenCalledTimes(1);
   });
 
+  it('prioritizes an unaudited recent declaration even when 1000 older audited rows exist', async () => {
+    const db = openState().getDb();
+    const insertLabel = db.prepare(`INSERT INTO policy_labels
+      (label_id, rule_lineage_id, target_kind, target_id, label, note, actor_kind, owner_id, created_at)
+      VALUES (?, ?, 'declaration', ?, 'unclear', 'already reviewed', 'offline_review', NULL, ?)`);
+    const targetFor = (sessionId: string) => `${HOST}:${projectDir}:${sessionId}:1`;
+    const seedAuditedRows = db.transaction(() => {
+      insertLabel.run('label-seed-original', LINEAGE, targetFor(SESSION), '2026-12-08T12:30:00.000Z');
+      for (let i = 0; i < 999; i += 1) {
+        const sessionId = `old-audited-${i}`;
+        seedDeclaration({}, { sessionId, recordedAt: '2026-12-08T12:10:00.000Z' });
+        insertLabel.run(`label-seed-${i}`, LINEAGE, targetFor(sessionId), '2026-12-08T12:30:00.000Z');
+      }
+    });
+    seedAuditedRows();
+    seedDeclaration({}, { sessionId: 'new-unaudited', recordedAt: '2026-12-08T12:20:00.000Z' });
+    seedDecision({ sessionId: 'new-unaudited', decidedAt: '2026-12-08T12:15:00.000Z' });
+
+    const { adapter, prompts } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result.labeled).toBe(1);
+    expect(prompts).toHaveLength(1);
+    expect(labels().some((row) => row.target_id === targetFor('new-unaudited'))).toBe(true);
+  });
+
   it('does not call the model or write a duplicate label for an already audited declaration', async () => {
     seedDecision();
     const first = stubAdapter();
@@ -310,6 +339,15 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     seedDecision();
     const { adapter, prompts } = stubAdapter();
     const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 0 });
+    expect(result).toMatchObject({ scanned: 1, eligible: 1, sampled: 0, labeled: 0 });
+    expect(prompts).toHaveLength(0);
+    expect(labels()).toHaveLength(0);
+  });
+
+  it('defaults to disabled when no sample ratio is configured', async () => {
+    seedDecision();
+    const { adapter, prompts } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader() });
     expect(result).toMatchObject({ scanned: 1, eligible: 1, sampled: 0, labeled: 0 });
     expect(prompts).toHaveLength(0);
     expect(labels()).toHaveLength(0);
