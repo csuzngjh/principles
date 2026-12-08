@@ -48,8 +48,33 @@ describe('RulePolicyGovernancePanel', () => {
       comparison: { pairedDecisions: 5, unchanged: 4, changed: 1, moreBlocks: 1, fewerBlocks: 0, liveDecisions: 5, challengerDecisions: 5 },
     }] }) });
     renderPanel();
-    expect((await screen.findByTestId('challenger-chal-1')).textContent).toContain('pages.rulePolicy.notLiveYet');
-    expect(screen.getByTestId('challenger-chal-1').textContent).toContain('pages.rulePolicy.comparisonAgree');
+    const card = await screen.findByTestId('challenger-chal-1');
+    expect(card.textContent).toContain('pages.rulePolicy.notLiveYet');
+    expect(card.textContent).toContain('pages.rulePolicy.comparisonAgree');
+    const approve = screen.getByTestId('approve-chal-1');
+    expect(approve.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(card.querySelector('input')!, { target: { value: 'Owner reviewed the comparison' } });
+    expect(approve.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(approve);
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith('/challenger/chal-1/approve', expect.objectContaining({ note: 'Owner reviewed the comparison' })));
+  });
+
+  it('requires an explicit approved target version and note before rollback', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      lineages: [{ ruleLineageId: 'lin-1', ruleId: 'rule-a', artifactId: 'art-current', enforcement, metrics: { status: 'ok' }, versions: [
+        { artifactId: 'art-old', versionSequence: 1, ownerApproved: true, activeMode: null },
+        { artifactId: 'art-current', versionSequence: 2, ownerApproved: true, activeMode: 'live' },
+      ] }],
+    }) });
+    renderPanel();
+    const card = await screen.findByTestId('lineage-lin-1');
+    const button = screen.getByTestId('rollback-lin-1');
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByTestId('rollback-version-lin-1'), { target: { value: 'art-old' } });
+    fireEvent.change(card.querySelector('input')!, { target: { value: 'Owner wants version 1 restored' } });
+    expect(button.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith('/rollback', expect.objectContaining({ targetArtifactId: 'art-old', currentArtifactId: 'art-current', note: 'Owner wants version 1 restored' })));
   });
 
   it('requires the Owner to choose the artifact before labeling a missed block', async () => {

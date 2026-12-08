@@ -47,7 +47,7 @@ function nonEmpty(value: unknown): string | null {
 }
 
 function sendMutation(res: ServerResponse, result: Awaited<ReturnType<RulePolicyConsoleModel['approveChallenger']>>): void {
-  if (!result.ok) { sendError(res, result.statusCode, result.reason, result.nextAction); return; }
+  if (!result.ok) { sendError(res, result.statusCode, result.reason, result.nextAction, { nextAction: result.nextAction }); return; }
   sendSuccess(res, result);
 }
 
@@ -63,7 +63,7 @@ export async function handleRulePolicyRoute(
   if (subPath === '/overview' || subPath === '' || subPath === '/') {
     if (method !== 'GET') { sendMethodNotAllowed(res); return; }
     try { sendSuccess(res, model.getOverview()); }
-    catch (error: unknown) { sendError(res, 500, 'rule_policy_overview_failed', error instanceof Error ? error.message : String(error)); }
+    catch { sendError(res, 500, 'rule_policy_overview_failed', 'Refresh the page; if this persists, inspect state.db integrity.', { nextAction: 'Refresh the page; if this persists, inspect state.db integrity.' }); }
     return;
   }
 

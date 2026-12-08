@@ -15,6 +15,7 @@ type Lineage = {
 type Judgment = { decisionId: string; ruleId: string; mode: string; decidedAt: string; conclusion: string; hostSessionId: string; labels: Array<{ label: string }> };
 type Challenger = {
   activationId: string; artifactId: string; ruleLineageId: string; activatedAt: string; enforcement: Enforcement;
+  suggestedEnforcement?: Enforcement | null; currentLive?: { enforcement: Enforcement } | null;
   trial: { complete: boolean; reason?: string; applicableJudgments: number; remainingJudgments?: number; remainingMs?: number };
   comparison: { pairedDecisions: number; unchanged: number; changed: number; moreBlocks: number; fewerBlocks: number; liveDecisions: number; challengerDecisions: number };
 };
@@ -55,7 +56,7 @@ function enforcementText(e: Enforcement): string { return `${e.start}, ${e.escal
 function EnforcementPicker({ value, onChange, prefix }: { value: Enforcement; onChange: (value: Enforcement) => void; prefix: string }) {
   const { t } = useTranslation();
   return <div className="flex flex-wrap items-center gap-2 text-caption">
-    <select aria-label={t("pages.rulePolicy.enforcementStart")} data-testid={`${prefix}-start`} className="border border-line bg-panel px-2 py-1" value={value.start} onChange={(event) => onChange({ ...value, start: event.target.value as Enforcement["start"] })}>
+    <select aria-label={t("pages.rulePolicy.enforcementStart")} data-testid={`${prefix}-start`} className="border border-line bg-panel px-2 py-1" value={value.start} onChange={(event) => onChange({ ...value, start: event.target.value as Enforcement["start"], escalateAfterReminders: event.target.value === "remind" ? value.escalateAfterReminders : null })}>
       <option value="observe">observe</option><option value="remind">remind</option><option value="block">block</option>
     </select>
     <select aria-label={t("pages.rulePolicy.escalation")} data-testid={`${prefix}-escalate`} className="border border-line bg-panel px-2 py-1" value={value.escalateAfterReminders === null ? "never" : String(value.escalateAfterReminders)} onChange={(event) => onChange({ ...value, escalateAfterReminders: event.target.value === "never" ? null : Number(event.target.value) })}>
@@ -76,6 +77,7 @@ export function RulePolicyGovernancePanel() {
   const [enforcement, setEnforcement] = useState<Record<string, Enforcement>>({});
   const [missedToolCall, setMissedToolCall] = useState<Record<string, string>>({});
   const [missedArtifact, setMissedArtifact] = useState<Record<string, string>>({});
+  const [rollbackArtifact, setRollbackArtifact] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     let result: Awaited<ReturnType<typeof fetchRulePolicyOverview>>;
@@ -87,7 +89,7 @@ export function RulePolicyGovernancePanel() {
     setOverview(parsed); setError(null);
     setEnforcement((current) => {
       const next = { ...current };
-      for (const challenger of parsed.challengers) next[challenger.activationId] ??= challenger.enforcement;
+      for (const challenger of parsed.challengers) next[challenger.activationId] ??= challenger.currentLive?.enforcement ?? challenger.enforcement;
       for (const lineage of parsed.lineages) next[lineage.artifactId] ??= lineage.enforcement;
       return next;
     });
@@ -96,13 +98,16 @@ export function RulePolicyGovernancePanel() {
 
   async function mutate(path: string, body: Record<string, unknown>, okKey: string) {
     setBusy(true);
-    const result = await mutateRulePolicy(path, body);
-    setBusy(false);
-    if (!result.success) { toast.error(result.error); return; }
-    toast.success(t(okKey));
-    await load();
+    try {
+      const result = await mutateRulePolicy(path, body);
+      if (!result.success) { toast.error(result.error); return; }
+      toast.success(t(okKey));
+      await load();
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally { setBusy(false); }
   }
-  const noteFor = (id: string) => notes[id]?.trim() || t("pages.rulePolicy.defaultOwnerNote");
+  const noteFor = (id: string) => notes[id]?.trim() ?? "";
 
   if (error !== null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]" data-testid="rule-policy-error"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-danger">{t("pages.rulePolicy.unavailable", { reason: error })}</p><Button className="mt-3" variant="outline" onClick={() => void load()}>{t("common.retry")}</Button></section>;
   if (overview === null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-ink-3">{t("common.loading")}</p></section>;
@@ -120,29 +125,33 @@ export function RulePolicyGovernancePanel() {
 
     {overview.challengers.length > 0 && <div className="space-y-3" data-testid="challenger-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.challengersTitle")}</h3>{overview.challengers.map((challenger) => {
       const id = challenger.activationId;
-      const selected = enforcement[id] ?? challenger.enforcement;
+      const selected = enforcement[id] ?? challenger.currentLive?.enforcement ?? challenger.enforcement;
+      const decisionNote = noteFor(id);
       return <article key={id} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`challenger-${id}`}>
         <div className="flex justify-between gap-3"><div><div className="font-mono text-caption text-ink-3">{challenger.ruleLineageId}</div><div className="text-body text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div></div><span className="text-caption text-amber">{t("pages.rulePolicy.notLiveYet")}</span></div>
-        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span><span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.enforcement) })}</span></div>
+        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span><span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span><span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span></div>
         <div className="mt-3"><EnforcementPicker prefix={`challenger-enforcement-${id}`} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [id]: value }))} /></div>
         <input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
-        <div className="mt-3 flex gap-2"><Button disabled={busy} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: noteFor(id), enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: noteFor(id) }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
+        <div className="mt-3 flex gap-2"><Button disabled={busy || decisionNote === ""} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
       </article>;
     })}</div>}
 
     <div className="space-y-3" data-testid="lineage-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.metricsTitle")}</h3>{overview.lineages.length === 0 ? <p className="text-body text-ink-3">{t("pages.rulePolicy.noLiveRules")}</p> : overview.lineages.map((lineage) => {
-      const rollbackTarget = lineage.versions.find((version) => version.ownerApproved && version.artifactId !== lineage.artifactId && version.activeMode === null);
+      const rollbackCandidates = lineage.versions.filter((version) => version.ownerApproved && version.artifactId !== lineage.artifactId && version.activeMode === null);
       const rollbackId = `rollback-${lineage.artifactId}`;
+      const rollbackChoice = rollbackArtifact[lineage.ruleLineageId] ?? "";
+      const rollbackTarget = rollbackCandidates.find((version) => version.artifactId === rollbackChoice);
+      const rollbackNote = notes[rollbackId]?.trim() ?? "";
       const selected = enforcement[lineage.artifactId] ?? lineage.enforcement;
       return <article key={lineage.ruleLineageId} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`lineage-${lineage.ruleLineageId}`}>
         <div className="font-mono text-caption text-ink-3">{lineage.ruleId}</div>
         {lineage.metrics.status !== "ok" ? <p className="mt-2 text-body text-amber">{t("pages.rulePolicy.metricsUnavailable", { reason: lineage.metrics.unavailableReason ?? "unknown" })}</p> : <div className="mt-2 grid grid-cols-2 gap-2 text-body text-ink-2 md:grid-cols-5"><span>{t("pages.rulePolicy.triggerRate")}: {pct(lineage.metrics.triggerRate?.rate)}</span><span>{t("pages.rulePolicy.complianceRate")}: {pct(lineage.metrics.complianceRate?.rate)}</span><span>{t("pages.rulePolicy.appealRate")}: {pct(lineage.metrics.appealRate?.rate)}</span><span>{t("pages.rulePolicy.falseBlocks")}: {lineage.metrics.falseBlocks ?? 0}</span><span>{t("pages.rulePolicy.missedBlocks")}: {lineage.metrics.missedBlocks ?? 0}</span></div>}
         <details className="mt-3"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.versionChain")}</summary><div className="mt-2 space-y-1">{lineage.versions.map((version) => <div key={version.artifactId} className="font-mono text-caption text-ink-3">v{version.versionSequence ?? "?"} · {version.artifactId} · {version.activeMode ?? t("pages.rulePolicy.inactiveVersion")}{version.ownerApproved ? ` · ${t("pages.rulePolicy.ownerApproved")}` : ""}</div>)}</div></details>
-        {rollbackTarget !== undefined && <div className="mt-3 border-t border-line pt-3"><EnforcementPicker prefix={rollbackId} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [lineage.artifactId]: value }))} /><input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.rollbackNote")} value={notes[rollbackId] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [rollbackId]: event.target.value }))} /><Button className="mt-2" variant="outline" disabled={busy} data-testid={`rollback-${lineage.ruleLineageId}`} onClick={() => void mutate("/rollback", { targetArtifactId: rollbackTarget.artifactId, currentArtifactId: lineage.artifactId, note: notes[rollbackId]?.trim() || t("pages.rulePolicy.defaultRollbackNote"), enforcement: selected }, "pages.rulePolicy.rollbackDone")}>{t("pages.rulePolicy.rollbackTo", { version: rollbackTarget.versionSequence ?? "?" })}</Button></div>}
+        {rollbackCandidates.length > 0 && <div className="mt-3 border-t border-line pt-3"><EnforcementPicker prefix={rollbackId} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [lineage.artifactId]: value }))} /><select aria-label={t("pages.rulePolicy.rollbackVersion")} className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" data-testid={`rollback-version-${lineage.ruleLineageId}`} value={rollbackChoice} onChange={(event) => setRollbackArtifact((current) => ({ ...current, [lineage.ruleLineageId]: event.target.value }))}><option value="">{t("pages.rulePolicy.chooseRollbackVersion")}</option>{rollbackCandidates.map((version) => <option key={version.artifactId} value={version.artifactId}>v{version.versionSequence ?? "?"} · {version.artifactId}</option>)}</select><input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.rollbackNote")} value={notes[rollbackId] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [rollbackId]: event.target.value }))} /><Button className="mt-2" variant="outline" disabled={busy || rollbackTarget === undefined || rollbackNote === ""} data-testid={`rollback-${lineage.ruleLineageId}`} onClick={() => rollbackTarget !== undefined && void mutate("/rollback", { targetArtifactId: rollbackTarget.artifactId, currentArtifactId: lineage.artifactId, note: rollbackNote, enforcement: selected }, "pages.rulePolicy.rollbackDone")}>{t("pages.rulePolicy.rollbackTo", { version: rollbackTarget?.versionSequence ?? "?" })}</Button></div>}
       </article>;
     })}</div>
 
-    <div data-testid="recent-judgments"><h3 className="font-medium text-ink">{t("pages.rulePolicy.judgmentsTitle")}</h3>{overview.recentJudgments.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noJudgments")}</p> : <div className="mt-2 space-y-2">{overview.recentJudgments.slice(0, 10).map((judgment) => <div key={judgment.decisionId} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`judgment-${judgment.decisionId}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-caption text-ink-3">{judgment.ruleId} · {judgment.conclusion} · {judgment.decidedAt}</span><span className="flex gap-1">{judgment.labels.map((label) => <span key={label.label} className="border border-line px-1 text-caption">{label.label}</span>)}</span></div><div className="mt-2 flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "correct_block" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.correctBlock")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "false_positive" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.falsePositive")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy&ruleId=${encodeURIComponent(judgment.ruleId)}&sessionId=${encodeURIComponent(judgment.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></div>)}</div>}</div>
+    <div data-testid="recent-judgments"><h3 className="font-medium text-ink">{t("pages.rulePolicy.judgmentsTitle")}</h3>{overview.recentJudgments.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noJudgments")}</p> : <div className="mt-2 space-y-2">{overview.recentJudgments.slice(0, 10).map((judgment) => <div key={judgment.decisionId} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`judgment-${judgment.decisionId}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-caption text-ink-3">{judgment.ruleId} · {judgment.mode} · {judgment.conclusion} · {judgment.decidedAt}</span><span className="flex gap-1">{judgment.labels.map((label) => <span key={label.label} className="border border-line px-1 text-caption">{label.label}</span>)}</span></div><div className="mt-2 flex gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "correct_block" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.correctBlock")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void mutate("/labels/decision", { decisionId: judgment.decisionId, label: "false_positive" }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.falsePositive")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy&ruleId=${encodeURIComponent(judgment.ruleId)}&sessionId=${encodeURIComponent(judgment.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></div>)}</div>}</div>
 
     <div data-testid="policy-sessions"><h3 className="font-medium text-ink">{t("pages.rulePolicy.sessionsTitle")}</h3>{overview.sessions.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noSessions")}</p> : <div className="mt-2 space-y-2">{overview.sessions.map((session) => {
       const key = `${session.hostKind}:${session.projectWorkspacePath}:${session.hostSessionId}`;

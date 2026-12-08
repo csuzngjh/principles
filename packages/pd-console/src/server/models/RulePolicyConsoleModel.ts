@@ -35,6 +35,7 @@ import {
   SqliteDecisionLedgerStore,
   SqliteModeDeclarationStore,
   computePolicyMetrics,
+  STRICTNESS_TRIGGER_BUDGETS,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   buildPolicyLabelCase,
@@ -150,11 +151,6 @@ export class RulePolicyConsoleModel {
       : null;
   }
 
-  private ownerId(): string {
-    const principal = this.ownerActor?.principal;
-    return principal !== undefined && principal.kind === 'configured_owner' ? principal.ownerId : '';
-  }
-
   private connection(readonly: boolean): SqliteConnection {
     return new SqliteConnection({ workspaceDir: this.workspaceDir, readonly, bootstrapIfMissing: false });
   }
@@ -163,17 +159,16 @@ export class RulePolicyConsoleModel {
     const config = loadPdConfig(this.workspaceDir);
     const raw = config.ok ? config.effective.config.workspace?.strictness : undefined;
     const value: 'loose' | 'medium' | 'strict' = raw === 'loose' || raw === 'strict' || raw === 'medium' ? raw : 'medium';
-    const budgets: Record<StrictnessInfo['value'], number> = { loose: 0.1, medium: 0.25, strict: 0.5 };
     if (!config.ok) {
       return {
         value,
         configured: false,
-        triggerBudget: budgets[value],
+        triggerBudget: STRICTNESS_TRIGGER_BUDGETS[value],
         status: 'unavailable',
         unavailableReason: config.errors.map((error) => `${error.path}: ${error.reason}`).join('; '),
       };
     }
-    return { value, configured: raw === 'loose' || raw === 'strict' || raw === 'medium', triggerBudget: budgets[value], status: 'ok' };
+    return { value, configured: raw === 'loose' || raw === 'strict' || raw === 'medium', triggerBudget: STRICTNESS_TRIGGER_BUDGETS[value], status: 'ok' };
   }
 
   private static metricsFor(connection: SqliteConnection, ruleLineageId: string, ruleId: string): RulePolicyLineageView['metrics'] {
@@ -277,7 +272,7 @@ export class RulePolicyConsoleModel {
         versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId),
       }));
       const decisionRows: unknown = connection.getDb().prepare(`
-        SELECT * FROM policy_decisions ORDER BY decided_at DESC LIMIT 30
+        SELECT * FROM policy_decisions WHERE mode='live' ORDER BY decided_at DESC LIMIT 30
       `).all();
       const labelRows: unknown = connection.getDb().prepare(`
         SELECT target_id, label, note, created_at FROM policy_labels WHERE target_kind='decision'
@@ -336,6 +331,7 @@ export class RulePolicyConsoleModel {
       const ledger = new SqliteDecisionLedgerStore(connection);
       const decision = ledger.getDecision(input.decisionId);
       if (decision === null) return fail(404, 'decision_not_found', 'Label a decision still present in the 7-day decision ledger.');
+      if (decision.mode !== 'live') return fail(409, 'decision_not_live', 'Only live judgments can be labeled as correct or mistaken blocks; challenger observations are comparison evidence, not live behavior.');
       const now = new Date();
       const spec = buildPolicyLabelCase({ label: input.label, facts: decision.facts, target: { kind: 'decision', decisionId: decision.decisionId } });
       if (spec === null) return fail(400, 'label_case_invalid', 'The decision facts cannot form a permanent label case.');
@@ -349,7 +345,7 @@ export class RulePolicyConsoleModel {
         return { label, labelCase };
       }).immediate();
       return { ok: true, labelId: written.label.labelId, caseId: written.labelCase.caseId, expect: written.labelCase.expect };
-    } catch (error: unknown) { return fail(500, 'label_write_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'label_write_failed', 'No partial label should be assumed. Inspect state.db integrity, then retry from a fresh overview.'); }
     finally { connection.close(); }
   }
 
@@ -360,7 +356,9 @@ export class RulePolicyConsoleModel {
     try {
       const artifactRow: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
       if (!isRecord(artifactRow) || typeof artifactRow.content_json !== 'string') return fail(404, 'artifact_not_found', 'Choose a rule artifact present in this workspace.');
-      const content: unknown = JSON.parse(artifactRow.content_json);
+      let content: unknown;
+      try { content = JSON.parse(artifactRow.content_json); }
+      catch { return fail(400, 'artifact_content_invalid', 'The artifact content is not valid JSON; inspect it before labeling.'); }
       const meta = isRecord(content) && isRecord(content.meta) ? content.meta : null;
       const ruleLineageId = meta !== null && typeof meta.ruleLineageId === 'string' ? meta.ruleLineageId : null;
       if (!isRecord(content) || ruleLineageId === null) return fail(400, 'artifact_lineage_missing', 'Only generated RulePolicyV2 artifacts can own session labels.');
@@ -369,8 +367,10 @@ export class RulePolicyConsoleModel {
       const semantics = resolveWorkspaceHostToolSemantics(this.workspaceDir);
       if (!semantics.ok) return fail(409, 'tool_semantics_unavailable', semantics.reason);
       const rows = readPolicyReplayTrajectoryRows(this.workspaceDir, {});
-      const target = rows.rows.find((row) => row.id === input.toolCallId && row.sessionId === input.sessionId);
-      if (target === undefined) return fail(404, 'tool_call_not_found', 'Pass the trajectory row id of a call inside the session being labeled.');
+      const target = rows.rows.find((row) => row.id === input.toolCallId);
+      if (target === undefined || target.sessionId !== input.sessionId) return fail(404, 'tool_call_not_found', 'Pass the trajectory row id of a call inside the session being labeled.');
+      const ambiguousSession = rows.rows.some((row) => row.sessionId === input.sessionId && (row.projectDir !== target.projectDir || row.hostKind !== target.hostKind));
+      if (ambiguousSession) return fail(409, 'tool_call_not_in_session', 'That session id is used across multiple hosts or workspaces; use the Console session scope that owns the call.');
       const reconstructed = reconstructPolicySourceCaseFromRows({
         rows: rows.rows, toolCallId: input.toolCallId, policy: policyValidated.policy,
         options: { toolSemantics: semantics.registry, neededFactIds: referencedFactIds(policyValidated.policy) },
@@ -389,7 +389,7 @@ export class RulePolicyConsoleModel {
         return { label, labelCase };
       }).immediate();
       return { ok: true, labelId: written.label.labelId, caseId: written.labelCase.caseId, expect: written.labelCase.expect };
-    } catch (error: unknown) { return fail(500, 'missed_label_write_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'missed_label_write_failed', 'No partial label should be assumed. Inspect state.db and trajectory integrity, then retry from a fresh overview.'); }
     finally { connection.close(); }
   }
 
@@ -445,7 +445,7 @@ export class RulePolicyConsoleModel {
         if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
-    } catch (error: unknown) { return fail(500, 'challenger_approve_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'challenger_approve_failed', 'No partial promotion should be assumed. Refresh challenger status before retrying.'); }
   }
 
   async rejectChallenger(input: { activationId: string; reason: string; reasonCode?: string }): Promise<MutationResult> {
@@ -467,7 +467,7 @@ export class RulePolicyConsoleModel {
         () => new SqliteActivationSafetyStore(connection).rejectPolicyChallenger(decision, `console-rule-challenger-reject:${input.activationId}`),
       );
       return { ok: true, decisionId: committed.decisionId, deactivatedAt: committed.deactivatedAt };
-    } catch (error: unknown) { return fail(500, 'challenger_reject_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'challenger_reject_failed', 'No partial rejection should be assumed. Refresh challenger status before retrying.'); }
     finally { connection.close(); }
   }
 
@@ -480,7 +480,9 @@ export class RulePolicyConsoleModel {
     try {
       const artifact = await new SqlitePIArtifactStore(readConnection).getArtifactById(input.targetArtifactId);
       if (artifact === null) return fail(404, 'rollback_target_invalid', 'Choose a retained, valid rule artifact.');
-      const parsed: unknown = JSON.parse(artifact.contentJson);
+      let parsed: unknown;
+      try { parsed = JSON.parse(artifact.contentJson); }
+      catch { return fail(400, 'rollback_target_invalid', 'The target artifact content is not valid JSON.'); }
       const validated = validateRulePolicyArtifactContent(parsed);
       if (!validated.ok) return fail(400, 'rollback_target_invalid', 'The target artifact does not contain a valid RulePolicy artifact.');
       const { active } = loadActivePolicies(readConnection);
@@ -507,7 +509,7 @@ export class RulePolicyConsoleModel {
         if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
-    } catch (error: unknown) { return fail(500, 'rollback_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'rollback_failed', 'No partial rollback should be assumed. Refresh the version chain before retrying.'); }
     finally { readConnection.close(); }
   }
 
@@ -534,6 +536,6 @@ export class RulePolicyConsoleModel {
       const confirmed = this.strictness();
       if (confirmed.value !== value) return fail(500, 'confirm_read_failed', 'Inspect .pd/config.yaml; the strictness write could not be confirmed.');
       return { ok: true, strictness: confirmed };
-    } catch (error: unknown) { return fail(500, 'strictness_write_failed', error instanceof Error ? error.message : String(error)); }
+    } catch { return fail(500, 'strictness_write_failed', 'Inspect .pd/config.yaml permissions and integrity before retrying.'); }
   }
 }

@@ -3479,12 +3479,11 @@
       "notLiveYet": "影子试跑——尚未生效",
       "comparisonAgree": "与当前生效版本一致：{{count}} / {{total}} 次判断",
       "comparisonDiff": "当前更严格：{{live}} · 挑战者更严格：{{challenger}}",
-      "currentEnforcement": "试跑执行力度：{{value}}",
+      "currentEnforcement": "当前生效执行力度：{{value}}",
       "enforcementStart": "起始力度",
       "escalation": "升级次数",
       "waiverQuota": "豁免配额",
       "notePlaceholder": "拥有者决策说明",
-      "defaultOwnerNote": "已在控制台审阅",
       "approve": "批准挑战者",
       "reject": "拒绝挑战者",
       "challengerApproved": "挑战者已批准",
@@ -3502,7 +3501,6 @@
       "ownerApproved": "拥有者已批准",
       "rollbackTo": "回滚到 v{{version}}",
       "rollbackNote": "回滚说明",
-      "defaultRollbackNote": "拥有者从控制台回滚",
       "rollbackDone": "回滚已提交",
       "judgmentsTitle": "最近的判断",
       "noJudgments": "当前没有保留的判断。",
@@ -3519,7 +3517,10 @@
       "missedBlock": "该拦没拦",
       "missedRule": "选择漏拦规则",
       "chooseRule": "选择规则",
-      "strictnessUnavailable": "严格度不可用：{{reason}}。修复配置后才能修改。"
+      "strictnessUnavailable": "严格度不可用：{{reason}}。修复配置后才能修改。",
+      "rollbackVersion": "回滚目标",
+      "chooseRollbackVersion": "选择一个已批准的早期版本",
+      "suggestedEnforcement": "建议执行力度：{{value}}"
     }
   },
   "components": {
