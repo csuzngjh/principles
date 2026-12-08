@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.159.15
+
+### Patch Changes
+
+- f5fc0fd: SPEC-PD-RULE-POLICY-001 task 30 first part (PRI-1338): add the Console RulePolicy governance surface for activation evidence, strictness, Owner labels, challenger decisions, and rollback using existing backend authorities.
+
 ## 1.159.14
 
 ### Patch Changes
