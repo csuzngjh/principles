@@ -67,13 +67,14 @@ export interface ToolSemanticRegistry {
   resolve(rawToolName: string): CanonicalKind;
   /**
    * PRI-634-F R2 (review P1): SEMANTIC RESOLVABILITY IS NOT HOST EXISTENCE.
-   * True iff the raw name is declared by the HOST layer — i.e. the host
-   * actually dispatches this tool name AND routes it to the RuleHost gate.
-   * Core-baseline membership (generic LLM vocabulary like `execute_command`,
-   * or read/search names the OpenClaw hook never routes) never counts as
-   * existence evidence: a rule matching such a name passes replay against
-   * fictional inputs while never firing in production — exactly the failure
-   * class PRI-634-F exists to eliminate.
+   * True iff the raw name is declared by the HOST layer as a real hook-facing
+   * tool surface. Core-baseline membership (generic LLM vocabulary like
+   * `execute_command`, or read/search names the host does not dispatch through
+   * the governed before-tool path) never counts as existence evidence.
+   *
+   * Host existence is still not RulePolicy production reachability: the
+   * canonical kind may be declared for replay/oracle construction before the
+   * production route admits it. Reliability validation must check both axes.
    */
   hasHostTool(rawToolName: string): boolean;
   /** True iff this registry carries a host-declared layer at all. */

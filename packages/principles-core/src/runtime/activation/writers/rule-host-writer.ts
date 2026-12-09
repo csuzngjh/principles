@@ -11,6 +11,7 @@ import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace 
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from '../../internalization/rule-policy/policy-testing.js';
 import { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from '../../internalization/rule-policy/policy-artifact.js';
 import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../internalization/rule-policy/mode-declaration.js';
+import { isRuleHostEvaluableKind } from '../../internalization/rule-host-input-builder.js';
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
@@ -51,6 +52,14 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
     return { policy: true, ok: false, reason: `policy_missing:${envelope.errors.slice(0, 3).join('; ')}` };
   }
   const { content } = envelope;
+  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => !isRuleHostEvaluableKind(kind));
+  if (notEvaluableKinds.length > 0) {
+    return {
+      policy: true,
+      ok: false,
+      reason: `policy_kind_not_evaluable:${notEvaluableKinds.join(',')} — canonical kind is admitted to the schema/replay vocabulary but not to production RuleHost evaluation`,
+    };
+  }
   const env = {
     locale: 'en' as const,
     platform: process.platform,

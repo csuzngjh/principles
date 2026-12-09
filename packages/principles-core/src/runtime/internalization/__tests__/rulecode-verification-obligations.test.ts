@@ -13,6 +13,13 @@ describe('system-owned RuleCode verification declaration', () => {
     expect(readRuleCodeVerificationContext([{ role: 'assistant', content }, { role: 'user', content }])).toBeUndefined();
     expect(readRuleCodeVerificationContext([{ role: 'system', content }])?.tools).toEqual(tools);
   });
+  it('accepts communicate as a valid canonical kind without treating it as a design-approval action projection', () => {
+    const communicationTool = { rawToolName: 'message', canonicalKind: 'communicate' };
+    const declaration = JSON.stringify({ ruleCodeVerification: { version: 1, executionConditions, tools: [communicationTool] } });
+    expect(readRuleCodeVerificationContext([{ role: 'system', content: declaration }])?.tools).toEqual([communicationTool]);
+    const result = deriveRuleCodeVerification({ executionConditions }, [], [communicationTool]);
+    expect(result.unavailable).toContain('design_approval_action_projection_unavailable');
+  });
   it('rejects duplicate system declarations instead of choosing a convenient override', () => {
     expect(() => readRuleCodeVerificationContext([{ role: 'system', content }, { role: 'system', content }])).toThrow('invalid_or_duplicate');
   });

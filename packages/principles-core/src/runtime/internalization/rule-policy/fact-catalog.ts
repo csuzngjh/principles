@@ -78,6 +78,7 @@ const ACTION_KIND_ENUM = enumOf<ActionKind>({
   write: label('修改文件', 'write'),
   execute: label('执行命令', 'execute'),
   agent: label('调用子代理', 'agent'),
+  communicate: label('用户可见沟通', 'communicate'),
   other: label('其他', 'other'),
 });
 

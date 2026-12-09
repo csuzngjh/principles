@@ -116,6 +116,8 @@ Initial OpenClaw candidates proven by production trajectory rows are:
 - `message` — row `215`;
 - `progress_card` — rows `1686` and `1896`.
 
+ERR-195 reconciliation: during the vocabulary-only stage, host declaration is **not** proof of production RulePolicy reachability. It only records that these names are real hook-facing communication surfaces so the candidate oracle can reconstruct them. Activation reliability validation must still reject them as `tool_not_host_dispatchable` while `isRuleHostEvaluableKind` excludes `communicate`; production admission may open only after the oracle in §5 is satisfied. This preserves ERR-195's anti-silent-no-trigger invariant at the activation boundary instead of weakening it.
+
 `communicate` actions are user-facing rather than file-targeting by nature. The production RuleHost target requirement must therefore be family-aware and explicit. It must not silently reuse the write family's synthetic `<tool:*>` target as if it were evidence of a real file target, nor reject a governed `communicate` action merely because it has no file path. Implementation must define a dedicated target/evidence representation for communication actions and test it.
 
 `read`, `search`, and unclassified `other` remain outside RulePolicy evaluation unless a later SPEC explicitly admits them.

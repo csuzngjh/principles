@@ -26,7 +26,7 @@ import type { SituationClass } from './rule-policy/mode-declaration.js';
 
 // ── public types ───────────────────────────────────────────────────────────
 
-export type CanonicalKind = 'read' | 'search' | 'write' | 'execute' | 'agent' | 'other';
+export type CanonicalKind = 'read' | 'search' | 'write' | 'execute' | 'agent' | 'communicate' | 'other';
 
 export type EvidenceState = 'yes' | 'no' | 'unknown';
 
@@ -154,6 +154,7 @@ const CANONICAL_KINDS: ReadonlySet<string> = new Set<CanonicalKind>([
   'write',
   'execute',
   'agent',
+  'communicate',
   'other',
 ]);
 

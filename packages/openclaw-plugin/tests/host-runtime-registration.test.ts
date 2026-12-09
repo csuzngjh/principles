@@ -162,6 +162,8 @@ describe('PRI-523 OpenClaw production registration uses shared host runtime', ()
   it.each([
     ['before_prompt_build', { prompt: 'hello', messages: [] }, { prependContext: 'shared prompt' }],
     ['before_tool_call', { toolName: 'write_file', params: { path: 'x' } }, undefined],
+    ['before_tool_call', { toolName: 'message', params: {} }, undefined],
+    ['before_tool_call', { toolName: 'progress_card', params: {} }, undefined],
     ['after_tool_call', { toolName: 'write_file', result: 'ok' }, undefined],
   ] as const)('routes %s through the shared runtime and preserves the native result/side effect', async (hookName, nativeEvent, nativeResult) => {
     const { api, hooks } = createApi();

@@ -94,7 +94,7 @@ export function createCodexRuleContextProvider(options: CodexRuleContextProvider
 
   return (request: ProductionRuleContextRequest): unknown => {
     const canonicalKind = options.toolSemantics.resolve(request.toolName);
-    const targetKind = canonicalKind === 'agent' ? 'other' : canonicalKind;
+    const targetKind = canonicalKind === 'agent' || canonicalKind === 'communicate' ? 'other' : canonicalKind;
     const raw = request.rawPayload;
     const rawParams = isRecord(raw) && isRecord(raw.toolInput) && isRecord(raw.toolInput.params)
       ? raw.toolInput.params

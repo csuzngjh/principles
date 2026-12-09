@@ -20,6 +20,7 @@ export const CANONICAL_KIND_VALUES: ReadonlySet<string> = new Set<string>([
   'write',
   'execute',
   'agent',
+  'communicate',
   'other',
 ]);
 

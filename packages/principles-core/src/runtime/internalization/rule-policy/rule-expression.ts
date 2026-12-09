@@ -535,7 +535,7 @@ function checkEnumList<T extends string>(
 
 const FILTER_KEYS: readonly string[] = ['kind', 'tool', 'outcome', 'commandClass', 'under'];
 /** Kept equal to the Fact_Catalog enums by a test. */
-export const ACTION_KINDS: readonly ActionKind[] = ['read', 'search', 'write', 'execute', 'agent', 'other'];
+export const ACTION_KINDS: readonly ActionKind[] = ['read', 'search', 'write', 'execute', 'agent', 'communicate', 'other'];
 export const COMMAND_CLASSES: readonly CommandClass[] = ['vcs_commit', 'vcs_publish', 'vcs_rewrite'];
 
 /** Each present filter field is validated; `null` result means errors were reported. */
