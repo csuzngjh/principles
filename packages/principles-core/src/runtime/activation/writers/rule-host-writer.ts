@@ -71,8 +71,11 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
   if (failedTest !== undefined) {
     return { policy: true, ok: false, reason: `policy_tests_failed:${failedTest.id}` };
   }
-  const matrix = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes });
-  const matrixResults = runPolicyCaseMatrix(matrix, env);
+  const matrixBuild = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes });
+  if (!matrixBuild.evaluable) {
+    return { policy: true, ok: false, reason: matrixBuild.reason };
+  }
+  const matrixResults = runPolicyCaseMatrix(matrixBuild.cases, env);
   const failedMatrix = matrixResults.find((result) => !result.pass);
   if (failedMatrix !== undefined) {
     return { policy: true, ok: false, reason: `policy_tests_failed:${failedMatrix.id}` };

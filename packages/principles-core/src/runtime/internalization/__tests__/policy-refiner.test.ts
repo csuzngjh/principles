@@ -18,7 +18,8 @@ function facts(kind: string): { readonly 'action.kind': string } {
 }
 
 function testCase(id: string, origin: PolicyTestCase['origin'], kind: string): PolicyTestCase {
-  return { id, origin, description: id, facts: facts(kind), expect: kind === 'write' ? 'trigger' : 'no_trigger' };
+  const caseExpect: PolicyTestCase['expect'] = origin === 'source' || origin === 'positive' ? 'trigger' : 'no_trigger';
+  return { id, origin, description: id, facts: facts(kind), expect: caseExpect };
 }
 
 function basePolicy(overrides: Partial<RulePolicyV2> = {}): RulePolicyV2 {
@@ -139,6 +140,25 @@ describe('assessPolicyRevision no-regression gate', () => {
     expect(result.failures).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.comparison?.candidateTriggerShare).toBe(result.comparison?.currentTriggerShare);
+  });
+
+  // The Refiner may not change appliesTo (applies_to_changed fires first), so the only reachable
+  // shape is a CURRENT policy that is communicate-only (e.g. generated after #3005 admitted the
+  // kind to the schema): refining it at all must be refused — every matrix case would be a
+  // vacuous action_kind_not_applicable pass and production admits no communicate RuleHost input.
+  it('refuses to refine a communicate-only current policy with policy_kind_not_evaluable', async () => {
+    const result = await assessPolicyRevision({
+      currentPolicy: basePolicy({ appliesTo: ['communicate'], trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'communicate' } }, tests: [testCase('source-comm', 'source', 'communicate'), testCase('positive-comm', 'positive', 'communicate'), testCase('positive-comm-2', 'positive', 'communicate'), testCase('negative-write-1', 'negative', 'write'), testCase('negative-write-2', 'negative', 'write')] }),
+      rawPolicy: basePolicy({ appliesTo: ['communicate'], trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'communicate' } }, tests: [testCase('source-comm', 'source', 'communicate'), testCase('positive-comm', 'positive', 'communicate'), testCase('positive-comm-2', 'positive', 'communicate'), testCase('negative-write-1', 'negative', 'write'), testCase('negative-write-2', 'negative', 'write')] }),
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures).toMatchObject([{ kind: 'policy_kind_not_evaluable', summary: expect.stringContaining('policy_kind_not_evaluable:communicate'), details: 'communicate' }]);
   });
 
   it('rejects a candidate when a labeled case is unknown with the exact Owner-approved reason', async () => {

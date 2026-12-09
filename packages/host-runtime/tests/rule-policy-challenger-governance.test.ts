@@ -196,6 +196,37 @@ describe('RulePolicy challenger governance', () => {
     expect(count).toMatchObject({ n: 1 });
   });
 
+  // PRI-1342: communicate is in the schema vocabulary but no RuleHost input can carry it. A
+  // challenger for such a rule must be refused at approval time with the same named reason
+  // generation and refinement use — never promotable through the Owner approval surface.
+  it('approval readiness refuses a communicate-only challenger with policy_kind_not_evaluable', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    workspace.connection.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(
+      JSON.stringify(((): Record<string, unknown> => {
+        const content = envelope(2, { refinementOfArtifactId: ids.liveArtifactId, suggestedEnforcement: ENFORCEMENT });
+        const policy = content.rulePolicy as { appliesTo: string[]; trigger: { right: { const: string } }; tests: { facts: Record<string, unknown>; expect: string }[] };
+        policy.appliesTo = ['communicate'];
+        policy.trigger.right.const = 'communicate';
+        policy.tests = policy.tests.map((test) => ({ ...test, facts: { 'action.kind': test.expect === 'trigger' ? 'communicate' : 'write' } }));
+        return content;
+      })()),
+      ids.candidateArtifactId,
+    );
+    const sync = await syncPolicyChallengerCandidates(workspace.gov);
+    expect(sync.started).toHaveLength(1);
+    const status = (await readPolicyChallengerStatuses(workspace.gov))[0];
+
+    const readiness = await evaluatePolicyChallengerPromotionReadiness({ workspaceDir: workspace.gov, ownerIdentity: ownerActor() }, {
+      activationId: status?.activationId ?? '', expectedArtifactId: ids.candidateArtifactId, expectedArtifactDigest: status?.artifactDigest ?? '',
+      expectedControlVersion: status?.controlVersion ?? 1, idempotencyKey: 'approve-communicate', reasonCode: 'challenger_trial_completed', note: 'reviewed', confirmed: true,
+    });
+    expect(readiness.status).toBe('blocked');
+    expect(readiness.failedChecks.map((check) => check.reasonCode)).toContain('policy_kind_not_evaluable:communicate');
+    expect(readiness.failedChecks.find((check) => check.checkId === 'policy_kind_evaluable')).toMatchObject({ reasonCode: 'policy_kind_not_evaluable:communicate' });
+  });
+
   it('keeps live/challenger comparison pairs when newer shadow noise exceeds the legacy 1000-row display bound', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);

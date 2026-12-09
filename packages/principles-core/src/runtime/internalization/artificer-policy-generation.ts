@@ -301,12 +301,15 @@ export async function assessPolicyDraft(input: {
   const testFailures = test.results.filter((result) => !result.pass);
   const enforcementValidation = validatePolicyEnforcement(policy.suggestedEnforcement);
   const enforcement: PolicyEnforcement = enforcementValidation.ok ? enforcementValidation.enforcement : { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 };
-  const matrixResults = runPolicyCaseMatrix(buildPolicyCaseMatrix(policy, enforcement, evidence.host), env);
-  const matrixFailures = matrixResults.filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`);
+  const matrixBuild = buildPolicyCaseMatrix(policy, enforcement, evidence.host);
+  const matrixFailures = matrixBuild.evaluable
+    ? runPolicyCaseMatrix(matrixBuild.cases, env).filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`)
+    : [];
   const replay = simulatePolicyReplay(policy, evidence.sessions, env);
   const failures: DraftFailure[] = [];
   if (testFailures.length > 0) failures.push({ kind: 'test', summary: `${testFailures.length} test case(s) failed`, details: testFailures });
   if (matrixFailures.length > 0) failures.push({ kind: 'matrix', summary: `${matrixFailures.length} fixed matrix case(s) failed`, details: matrixFailures });
+  if (!matrixBuild.evaluable) failures.push({ kind: 'matrix', summary: matrixBuild.reason, details: matrixBuild.kind });
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
   if (replay.triggerShare > budget) failures.push({ kind: 'trigger_budget', summary: `triggerShare ${replay.triggerShare} exceeds ${input.strictness} budget ${budget}` });

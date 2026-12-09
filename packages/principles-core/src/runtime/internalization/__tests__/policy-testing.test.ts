@@ -4,7 +4,10 @@ import {
   buildPolicyCaseMatrix,
   runPolicyCaseMatrix,
   runPolicyTests,
+  policyKindNotEvaluableOf,
+  MATRIX_EVALUABLE_KINDS,
 } from '../rule-policy/policy-testing.js';
+import type { PolicyMatrixBuild } from '../rule-policy/policy-testing.js';
 import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../rule-policy/mode-declaration.js';
 import type { Expr } from '../rule-policy/rule-expression.js';
 import type { PolicyTestCase, RulePolicyV2 } from '../rule-policy/rule-policy.js';
@@ -69,8 +72,10 @@ describe('runPolicyTests', () => {
 describe('buildPolicyCaseMatrix', () => {
   it('covers every fixed evaluator behavior and all generated cases pass', () => {
     const subject = policy({ const: true }, [withOrigin(testCase('source-triggers', 'trigger', {}), 'source')]);
-    const cases = buildPolicyCaseMatrix(subject, { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES });
-    expect(cases.map((entry) => entry.id)).toEqual([
+    const build = buildPolicyCaseMatrix(subject, { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES });
+    expect(build.evaluable).toBe(true);
+    if (!build.evaluable) return;
+    expect(build.cases.map((entry) => entry.id)).toEqual([
       'recovery-control',
       'mode-file-exempt',
       'target-unproven',
@@ -86,14 +91,16 @@ describe('buildPolicyCaseMatrix', () => {
       'scope-inside',
       'scope-outside-trigger-false',
     ]);
-    const results = runPolicyCaseMatrix(cases);
+    const results = runPolicyCaseMatrix(build.cases);
     expect(results.filter((result) => !result.pass)).toEqual([]);
   });
 
   it('mode-file-exempt is red when the host default is omitted', () => {
     const subject = policy({ const: true });
-    const cases = buildPolicyCaseMatrix(subject, { start: 'block', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: [] });
-    const result = runPolicyCaseMatrix(cases).find((entry) => entry.id === 'mode-file-exempt');
+    const build = buildPolicyCaseMatrix(subject, { start: 'block', escalateAfterReminders: null, waiverQuota: 1 }, { exemptPrefixes: [] });
+    expect(build.evaluable).toBe(true);
+    if (!build.evaluable) return;
+    const result = runPolicyCaseMatrix(build.cases).find((entry) => entry.id === 'mode-file-exempt');
     expect(result).toMatchObject({ pass: false, actual: { conclusion: 'block' } });
   });
 });
@@ -111,8 +118,9 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
   }
 
   function expectWholeMatrixPasses(subject: RulePolicyV2): void {
-    const cases = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
-    const results = runPolicyCaseMatrix(cases);
+    const build: PolicyMatrixBuild = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    expect(build.evaluable, build.evaluable ? '' : build.reason).toBe(true);
+    const results = runPolicyCaseMatrix(build.evaluable ? build.cases : []);
     const failed = results.filter((result) => !result.pass);
     expect(failed).toEqual([]);
   }
@@ -126,10 +134,12 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
         withOrigin(testCase('negative-write', 'no_trigger', { 'action.kind': 'write' }), 'negative'),
       ],
     });
-    const cases = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
-    expect(cases.map((entry) => entry.id)).not.toContain('mode-file-exempt');
-    expect(cases.map((entry) => entry.id)).not.toContain('target-unproven');
-    expect(cases.every((entry) => entry.input.action.canonicalKind === 'execute')).toBe(true);
+    const build = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    expect(build.evaluable).toBe(true);
+    if (!build.evaluable) return;
+    expect(build.cases.map((entry) => entry.id)).not.toContain('mode-file-exempt');
+    expect(build.cases.map((entry) => entry.id)).not.toContain('target-unproven');
+    expect(build.cases.every((entry) => entry.input.action.canonicalKind === 'execute')).toBe(true);
     expectWholeMatrixPasses(subject);
   });
 
@@ -172,7 +182,10 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
 
   it('a write rule still runs every write-specific matrix case', () => {
     const subject = shapedPolicy({});
-    const ids = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST).map((entry) => entry.id);
+    const build = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    expect(build.evaluable).toBe(true);
+    if (!build.evaluable) return;
+    const ids = build.cases.map((entry) => entry.id);
     expect(ids).toEqual([
       'recovery-control',
       'mode-file-exempt',
@@ -189,5 +202,24 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
       'scope-inside',
       'scope-outside-trigger-false',
     ]);
+  });
+
+  // communicate is in the schema/replay vocabulary (#3005) but production RuleHost evaluation
+  // admits no RuleHost input for it: the matrix must refuse with a named reason instead of
+  // handing gates a case list whose every entry answers action_kind_not_applicable.
+  it('a communicate-only rule is refused as policy_kind_not_evaluable instead of producing vacuous cases', () => {
+    const subject = shapedPolicy({
+      appliesTo: ['communicate'],
+      trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'communicate' } },
+      tests: [
+        withOrigin(testCase('source-comm', 'trigger', { 'action.kind': 'communicate' }), 'source'),
+        withOrigin(testCase('negative-write', 'no_trigger', { 'action.kind': 'write' }), 'negative'),
+      ],
+    });
+    expect(policyKindNotEvaluableOf(subject)).toBe('communicate');
+    expect(MATRIX_EVALUABLE_KINDS).toEqual(['write', 'execute', 'agent']);
+    const build = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    expect(build).toMatchObject({ evaluable: false, kind: 'communicate' });
+    if (!build.evaluable) expect(build.reason).toContain('policy_kind_not_evaluable:communicate');
   });
 });

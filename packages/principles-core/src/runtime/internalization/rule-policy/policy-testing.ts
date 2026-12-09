@@ -50,6 +50,24 @@ function oneTest(policy: RulePolicyV2, test: PolicyTestCase, env: PolicyEnv): Po
 }
 
 /**
+ * Action kinds the fixed matrix can judge: the matrix constructs concrete RuleHostInput
+ * actions, and production RuleHost evaluation admits only these canonical kinds. A rule
+ * whose `appliesTo` contains nothing else is NOT evaluable — every fixed case would be
+ * answered `action_kind_not_applicable`, a vacuous pass that no honest gate may rely on.
+ */
+export const MATRIX_EVALUABLE_KINDS: readonly string[] = ['write', 'execute', 'agent'];
+
+/**
+ * The first `appliesTo` entry the fixed matrix cannot judge, or null when it can
+ * judge all of them. Exported so generation, refinement and activation admission
+ * reject communicate-only rules with one shared, named reason.
+ */
+export function policyKindNotEvaluableOf(policy: RulePolicyV2): string | null {
+  const kind = policy.appliesTo.find((entry) => !MATRIX_EVALUABLE_KINDS.includes(entry));
+  return kind ?? null;
+}
+
+/**
  * Run artifact tests plus caller-supplied permanent cases. `env` is part of the
  * design-time signature; the expression itself is platform-independent after the
  * policy's path prefixes are folded, so the current implementation needs no other
@@ -96,6 +114,18 @@ export interface MatrixCaseResult {
     readonly reason: string;
   };
 }
+
+/** The one structured result `buildPolicyCaseMatrix` returns for a rule it cannot judge. */
+export interface PolicyMatrixNotEvaluable {
+  readonly evaluable: false;
+  readonly kind: string;
+  readonly reason: string;
+}
+
+/** Either the fixed case list, or the named refusal for a rule the matrix cannot judge. */
+export type PolicyMatrixBuild =
+  | { readonly evaluable: true; readonly cases: readonly MatrixCase[] }
+  | PolicyMatrixNotEvaluable;
 
 const BASE_TARGET = 'src/matrix-target.ts';
 const MODE_FILE = `${MODE_DECLARATION_EXEMPT_PREFIX}matrix.json`;
@@ -192,13 +222,20 @@ function addCase(cases: MatrixCase[], testCase: MatrixCase): void {
  * kind is derived from `appliesTo` — a rule that never applies to writes skips the
  * write-specific cases instead of failing them on `action_kind_not_applicable`.
  */
-export function buildPolicyCaseMatrix(
-  policy: RulePolicyV2,
-  enforcementDecision: PolicyEnforcement,
-  host: HostPolicyDefaults,
-): readonly MatrixCase[] {
+export function buildPolicyCaseMatrix(policy: RulePolicyV2, enforcementDecision: PolicyEnforcement, host: HostPolicyDefaults): PolicyMatrixBuild {
+  // communicate and other future kinds are in the schema vocabulary but production RuleHost
+  // evaluation never admits them; the matrix cannot construct a judgeable input, so returning
+  // cases would hand every gate a vacuous pass (every case would read action_kind_not_applicable).
+  const notEvaluableKind = policyKindNotEvaluableOf(policy);
+  if (notEvaluableKind !== null) {
+    return {
+      evaluable: false,
+      kind: notEvaluableKind,
+      reason: `policy_kind_not_evaluable:${notEvaluableKind} — canonical kind is admitted to the schema/replay vocabulary but no RuleHost input can carry it, so the fixed matrix has nothing to judge`,
+    };
+  }
   const facts = matrixFacts(policy);
-  const kind = policy.appliesTo.includes('write') ? 'write' : policy.appliesTo[0];
+  const kind = policy.appliesTo.includes('write') ? 'write' : policy.appliesTo[0] as 'write' | 'execute' | 'agent';
   const absent = absentModeState();
   const cases: MatrixCase[] = [];
   const env = matrixEnv('matrix-rule', host.exemptPrefixes);
@@ -331,7 +368,7 @@ export function buildPolicyCaseMatrix(
     });
   }
 
-  return cases;
+  return { evaluable: true, cases };
 }
 
 /** Evaluate the matrix. The caller supplies the same env used for the policy under review. */

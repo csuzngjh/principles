@@ -22,7 +22,7 @@ import {
   type ChallengerTrialStatus,
   type PolicyChallengerComparison,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { validateRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { validateRulePolicyArtifactContent, validatePolicyEnforcement, policyKindNotEvaluableOf, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
@@ -249,6 +249,14 @@ export async function evaluatePolicyChallengerPromotionReadiness(
     try { content = JSON.parse(row.content_json); } catch { content = null; }
     const validated = validateRulePolicyArtifactContent(content);
     pushCheck(checks, 'policy_artifact_valid', validated.ok, 'policy_artifact_invalid');
+    // A challenger for a kind production cannot evaluate (communicate) can never be promoted:
+    // refuse at approval time with the same named reason generation and refinement use.
+    if (validated.ok) {
+      const notEvaluableKind = policyKindNotEvaluableOf(validated.content.rulePolicy);
+      pushCheck(checks, 'policy_kind_evaluable', notEvaluableKind === null, notEvaluableKind === null ? 'policy_kind_not_evaluable' : `policy_kind_not_evaluable:${notEvaluableKind}`);
+    } else {
+      pushCheck(checks, 'policy_kind_evaluable', false, 'policy_artifact_invalid');
+    }
     const { active } = loadActivePolicies(connection);
     const challenger = active.find((policy) => policy.activationId === request.activationId && policy.artifactId === request.expectedArtifactId && policy.mode === 'challenger');
     pushCheck(checks, 'activation_eligibility', challenger !== undefined, 'challenger_activation_not_active_or_bound');

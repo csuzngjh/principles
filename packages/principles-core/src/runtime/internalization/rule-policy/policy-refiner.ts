@@ -72,6 +72,7 @@ export type PolicyRefinerFailureKind =
   | 'known_fact_uncovered'
   | 'test'
   | 'label_case_not_evaluable'
+  | 'policy_kind_not_evaluable'
   | 'matrix'
   | 'source_case'
   | 'trigger_budget'
@@ -366,9 +367,12 @@ export async function assessPolicyRevision(input: {
   const testFailures = test.results.filter((result) => !result.pass);
   if (testFailures.length > 0) failures.push({ kind: 'test', summary: `${testFailures.length} rule/labeled test case(s) failed`, details: testFailures });
 
-  const matrixResults = runPolicyCaseMatrix(buildPolicyCaseMatrix(candidate, input.enforcement, evidence.host), env);
-  const matrixFailures = matrixResults.filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`);
+  const matrixBuild = buildPolicyCaseMatrix(candidate, input.enforcement, evidence.host);
+  const matrixFailures = matrixBuild.evaluable
+    ? runPolicyCaseMatrix(matrixBuild.cases, env).filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`)
+    : [];
   if (matrixFailures.length > 0) failures.push({ kind: 'matrix', summary: `${matrixFailures.length} fixed matrix case(s) failed`, details: matrixFailures });
+  if (!matrixBuild.evaluable) failures.push({ kind: 'policy_kind_not_evaluable', summary: matrixBuild.reason, details: matrixBuild.kind });
 
   const replay = simulatePolicyReplay(candidate, evidence.sessions, env);
   const currentReplay = simulatePolicyReplay(input.currentPolicy, currentEvidence.sessions, { ...env, ruleId: 'policy_current' });
