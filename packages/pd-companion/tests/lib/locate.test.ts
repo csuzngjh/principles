@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import * as path from 'node:path';
 import {
   buildConsoleOpenArgs,
@@ -33,6 +33,21 @@ describe('resolvePdCliEntry / resolvePluginPackageJson', () => {
 });
 
 describe('resolveActiveRecordPath (PRI-1016)', () => {
+  // These tests pin the PRODUCTION-default layout contract (an explicit home
+  // decides `.pd` underneath it). The shared vitest setup injects a
+  // run-scoped PD_EXPERIMENT_ROOT, which getInstallLayoutPaths honours ahead
+  // of the explicit home — opt out for this pin, the same way the suite
+  // already controls every other input.
+  let savedExperimentRoot: string | undefined;
+  beforeEach(() => {
+    savedExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
+    delete process.env.PD_EXPERIMENT_ROOT;
+  });
+  afterEach(() => {
+    if (savedExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+    else process.env.PD_EXPERIMENT_ROOT = savedExperimentRoot;
+  });
+
   it('is ~/.pd/active.json — the same file the update chain writes at activation', () => {
     const home = path.resolve('C:\\Users\\alice');
     expect(resolveActiveRecordPath(home)).toBe(path.join(home, '.pd', 'active.json'));

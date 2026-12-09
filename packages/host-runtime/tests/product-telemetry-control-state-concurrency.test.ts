@@ -41,7 +41,16 @@ interface ChildLike {
 let homeDir: string;
 let children: ChildLike[];
 
+// These tests pin the PD home through the service's explicit `homeDir` option
+// and exercise the PRODUCTION-default home resolution (the shared vitest setup
+// injects a run-scoped PD_EXPERIMENT_ROOT for every other test; this suite
+// deliberately opts out because its subject is the cross-process lock, not the
+// experiment root).
+let savedExperimentRoot: string | undefined;
+
 beforeEach(() => {
+  savedExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
+  delete process.env.PD_EXPERIMENT_ROOT;
   homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-tel-lock-'));
   children = [];
 });
@@ -50,6 +59,8 @@ afterEach(() => {
   for (const child of children) {
     if (child.exitCode === null) child.kill();
   }
+  if (savedExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+  else process.env.PD_EXPERIMENT_ROOT = savedExperimentRoot;
   fs.rmSync(homeDir, { recursive: true, force: true });
 });
 

@@ -80,8 +80,16 @@ export async function runHookExecutable(
   const argv = injected
     ? ['-e', buildInjectedScript(entry, pathToFileURL(entry).href, options.childPrelude, options.childPostlude)]
     : [entry];
+  // Production-default PD home mode: this harness pins the governance root
+  // through CODEX_HOME under the fake home, which an experiment-mode
+  // PD_EXPERIMENT_ROOT would refuse (an override may not point outside the
+  // experiment root). The shared vitest setup injects a run-scoped root for
+  // every other test, so strip it here and restore it afterwards — these runs
+  // exercise the exact production resolution a real Codex hook gets.
   const previous = process.env.CODEX_HOME;
+  const previousExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
   process.env.CODEX_HOME = codexHome;
+  delete process.env.PD_EXPERIMENT_ROOT;
   try {
     const running = execFileAsync(process.execPath, argv, { encoding: 'utf8', windowsHide: true, timeout });
     // execFile has no `input` option — feed the JSON payload on stdin.
@@ -109,5 +117,7 @@ export async function runHookExecutable(
   } finally {
     if (previous === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previous;
+    if (previousExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+    else process.env.PD_EXPERIMENT_ROOT = previousExperimentRoot;
   }
 }

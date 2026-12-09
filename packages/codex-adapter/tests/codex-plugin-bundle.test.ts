@@ -32,6 +32,14 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+// These fixtures pin a fake INSTALLED-layout home and exercise the
+// production-default resolution (`<home>/.codex`, `<home>/.pd/runtime`). The
+// shared vitest setup injects a run-scoped PD_EXPERIMENT_ROOT, and an
+// experiment-mode PD home refuses host overrides that sit outside the lab
+// root — so this suite opts out of the injection explicitly, the same way it
+// already pins every home authority.
+let savedExperimentRoot: string | undefined;
+
 beforeEach(() => {
   const home = tempDir('pd-plugin-codex-home-');
   const codexHome = path.join(home, '.codex');
@@ -41,10 +49,14 @@ beforeEach(() => {
   vi.stubEnv('CODEX_HOME', codexHome);
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
+  savedExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
+  delete process.env.PD_EXPERIMENT_ROOT;
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  if (savedExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+  else process.env.PD_EXPERIMENT_ROOT = savedExperimentRoot;
 });
 
 afterAll(() => {
