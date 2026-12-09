@@ -2068,9 +2068,6 @@
       "kind": "type",
       "whyNotInternal": "PolicyChallengerStatus carries the diff shape across the host-runtime boundary into the CLI and Console approval payloads.",
       "alternativeConsidered": "A host-local structural copy was rejected because the field set is owned by the core comparison contract."
->>>>>>> 4241ba497 (feat(rule-policy): show old/new rule diff and one-sided comparison on approval surfaces (audit E))
-    },
-    {
     },
     {
       "entry": "./runtime/internalization/rule-policy-gate",
@@ -2095,7 +2092,6 @@
       ],
       "whyNotInternal": "pd rule replay reports either fixed-matrix results or the named not-evaluable refusal; the discriminated shape crosses the core/pd-cli boundary so the CLI cannot mistake a refusal for an empty case list.",
       "alternativeConsidered": "Returning an empty case array with a parallel reason field was rejected: a discriminated union makes the refusal unrepresentable as a silent empty pass."
->>>>>>> ab0d56e1f (refine(rule-policy): refuse communicate-only rules at matrix, generation, refinement and approval (audit R2 follow-up))
     }
   ],
   "removals": [
