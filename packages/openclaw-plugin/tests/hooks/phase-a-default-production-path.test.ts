@@ -34,6 +34,7 @@ import { handleAfterToolCall } from '../../src/hooks/pain.js';
 import type {
   OpenClawPluginApi,
   PluginHookAfterToolCallEvent,
+  PluginHookBeforeToolCallEvent,
   PluginHookToolContext,
 } from '../../src/openclaw-sdk.js';
 
@@ -41,9 +42,14 @@ type AfterToolCallHandler = (
   event: PluginHookAfterToolCallEvent,
   ctx: PluginHookToolContext,
 ) => void | Promise<void>;
+type BeforeToolCallHandler = (
+  event: PluginHookBeforeToolCallEvent,
+  ctx: PluginHookToolContext,
+) => unknown | Promise<unknown>;
 
 interface Harness {
   readonly workspaceDir: string;
+  readonly beforeToolCall: BeforeToolCallHandler;
   readonly afterToolCall: AfterToolCallHandler;
   readonly warnings: string[];
 }
@@ -69,6 +75,7 @@ function createWorkspace(options: { initializeTrajectory?: boolean } = {}): stri
 }
 
 function registerPlugin(workspaceDir: string): Harness {
+  let beforeToolCall: BeforeToolCallHandler | undefined;
   let afterToolCall: AfterToolCallHandler | undefined;
   const warnings: string[] = [];
   const api: OpenClawPluginApi = {
@@ -82,6 +89,7 @@ function registerPlugin(workspaceDir: string): Harness {
     registerTool: () => {},
     registerHttpRoute: () => {},
     on: (name, handler) => {
+      if (name === 'before_tool_call') beforeToolCall = handler as BeforeToolCallHandler;
       if (name === 'after_tool_call') afterToolCall = handler as AfterToolCallHandler;
     },
   };
@@ -89,8 +97,9 @@ function registerPlugin(workspaceDir: string): Harness {
   // PD explicit sources win over hook context resolution: pin the env to the
   // fixture workspace so a machine-level config can never redirect the test.
   process.env.PD_WORKSPACE_DIR = workspaceDir;
+  if (!beforeToolCall) throw new Error('before_tool_call handler was not registered');
   if (!afterToolCall) throw new Error('after_tool_call handler was not registered');
-  return { workspaceDir, afterToolCall, warnings };
+  return { workspaceDir, beforeToolCall, afterToolCall, warnings };
 }
 
 function toolContext(workspaceDir: string, sessionId: string): PluginHookToolContext {
@@ -364,6 +373,88 @@ describe('Phase A default production path (unified shared runtime)', () => {
       expect(countRows(db, 'pain_events')).toBe(0);
     } finally {
       db.close();
+    }
+  });
+
+  it('PR-A probe: communication evidence is written by after_tool_call, while before_tool_call only evaluates', async () => {
+    const workspaceDir = createWorkspace();
+    const { beforeToolCall, afterToolCall } = registerPlugin(workspaceDir);
+    const sessionId = 'phase-a-communication-hook-attribution';
+    const calls = [
+      {
+        toolName: 'message',
+        params: { body: 'synthetic completion checkpoint' },
+        result: { status: 'sent' },
+      },
+      {
+        toolName: 'progress_card',
+        params: { markdown: 'synthetic progress checkpoint' },
+        result: { revision: 1 },
+      },
+    ] as const;
+
+    try {
+      for (const [index, call] of calls.entries()) {
+        await beforeToolCall(
+          {
+            toolName: call.toolName,
+            params: call.params,
+            sessionId,
+            agentId: 'main',
+            runId: `run_communication_${index + 1}`,
+            toolCallId: `call_communication_${index + 1}`,
+          },
+          toolContext(workspaceDir, sessionId),
+        );
+      }
+
+      const beforeDb = openDb(workspaceDir);
+      try {
+        expect(countRows(beforeDb, 'tool_calls')).toBe(0);
+      } finally {
+        beforeDb.close();
+      }
+
+      for (const [index, call] of calls.entries()) {
+        await afterToolCall(
+          {
+            toolName: call.toolName,
+            params: call.params,
+            result: call.result,
+            sessionId,
+            agentId: 'main',
+            durationMs: 3,
+            runId: `run_communication_${index + 1}`,
+            toolCallId: `call_communication_${index + 1}`,
+          },
+          toolContext(workspaceDir, sessionId),
+        );
+      }
+
+      const db = openDb(workspaceDir);
+      try {
+        const rows = db.prepare(
+          'SELECT tool_name, outcome, params_json, tool_use_id, turn_id, host_kind FROM tool_calls ORDER BY id',
+        ).all() as Array<{
+          tool_name: string;
+          outcome: string;
+          params_json: string;
+          tool_use_id: string | null;
+          turn_id: string | null;
+          host_kind: string | null;
+        }>;
+        expect(rows).toHaveLength(2);
+        expect(rows.map((row) => row.tool_name)).toEqual(['message', 'progress_card']);
+        expect(rows.map((row) => row.tool_use_id)).toEqual(['call_communication_1', 'call_communication_2']);
+        expect(rows.map((row) => row.turn_id)).toEqual(['run_communication_1', 'run_communication_2']);
+        expect(rows.every((row) => row.outcome === 'success' && row.host_kind === 'openclaw')).toBe(true);
+        expect(JSON.parse(rows[0]!.params_json)).toMatchObject({ body: 'synthetic completion checkpoint' });
+        expect(JSON.parse(rows[1]!.params_json)).toMatchObject({ markdown: 'synthetic progress checkpoint' });
+      } finally {
+        db.close();
+      }
+    } finally {
+      WorkspaceContext.dispose(workspaceDir);
     }
   });
 
