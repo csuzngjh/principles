@@ -178,6 +178,178 @@ describe('assessPolicyRevision no-regression gate', () => {
     expect(result.failures.some((failure) => failure.kind === 'test_removed_or_weakened' || failure.kind === 'policy_invalid')).toBe(true);
   });
 
+  it('rejects a candidate whose trigger conjoins not(known(...)) on a fact no evidence case carries (audit C1 kill-switch)', async () => {
+    const candidate = basePolicy({ trigger: { and: [basePolicy().trigger, { not: { known: 'action.tool' } }] } });
+    const result = await assess(candidate, [labelCase()]);
+    expect(result.ok).toBe(false);
+    expect(result.failures[0]?.kind).toBe('known_fact_uncovered');
+    const conjoinedTargets = basePolicy({ trigger: { and: [basePolicy().trigger, { not: { known: 'session.hasWrites' } }] } });
+    const targetsResult = await assess(conjoinedTargets, [labelCase()]);
+    expect(targetsResult.failures[0]?.kind).toBe('known_fact_uncovered');
+  });
+
+  it('rejects widened extraExemptPrefixes (audit C2)', async () => {
+    const result = await assess(basePolicy({ extraExemptPrefixes: ['src/'] }));
+    expect(result.ok).toBe(false);
+    expect(result.failures[0]?.kind).toBe('exempt_prefixes_changed');
+  });
+
+  it('rejects a changed appliesTo (audit C3 appliesTo)', async () => {
+    const result = await assess(basePolicy({ appliesTo: ['execute'] }));
+    expect(result.failures.some((failure) => failure.kind === 'applies_to_changed')).toBe(true);
+  });
+
+  it('rejects each obligation-weakening direction but accepts a custom-check question fix (audit C3 obligation, P-11 step 4)', async () => {
+    const base = basePolicy({
+      obligation: {
+        label: 'verify writes',
+        acts: ['investigate', 'scope', 'verify'],
+        customChecks: [{ id: 'check_refs', act: 'investigate', question: 'Which callers are impacted?' }],
+        freshAfter: 'session.lastWriteAt',
+        scope: { enforce: true },
+        requireEvidenceCrossCheck: true,
+      },
+    });
+    const assessFrom = (candidate: unknown) => assessPolicyRevision({
+      currentPolicy: base,
+      rawPolicy: candidate,
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    const shrunkActs = await assessFrom(basePolicy({ obligation: { ...base.obligation, acts: ['investigate', 'scope'] } }));
+    expect(shrunkActs.failures[0]?.kind).toBe('obligation_weakened');
+    const droppedChecks = await assessFrom(basePolicy({ obligation: { ...base.obligation, customChecks: [] } }));
+    expect(droppedChecks.failures[0]?.kind).toBe('obligation_weakened');
+    const scopeOff = await assessFrom(basePolicy({ obligation: { ...base.obligation, scope: { enforce: false } } }));
+    expect(scopeOff.failures[0]?.kind).toBe('obligation_weakened');
+    const crossCheckOff = await assessFrom(basePolicy({ obligation: { ...base.obligation, requireEvidenceCrossCheck: false } }));
+    expect(crossCheckOff.failures[0]?.kind).toBe('obligation_weakened');
+    const freshnessRelaxed = await assessFrom(basePolicy({ obligation: { ...base.obligation, freshAfter: 'session' } }));
+    expect(freshnessRelaxed.failures[0]?.kind).toBe('obligation_weakened');
+    // time fact -> different time fact is an unclassifiable semantic change, not a
+    // provable strengthening, so it is refused like every other freshAfter edit.
+    const freshnessSwapped = await assessFrom(basePolicy({ obligation: { ...base.obligation, freshAfter: 'session.previousHighImpactAt' } }));
+    expect(freshnessSwapped.failures[0]?.kind).toBe('obligation_weakened');
+    // the one allowed direction: session -> time fact makes the freshness base stricter.
+    const sessionBased = basePolicy({
+      obligation: { ...base.obligation, freshAfter: 'session' },
+    });
+    const tightened = await assessPolicyRevision({
+      currentPolicy: sessionBased,
+      rawPolicy: basePolicy({ obligation: { ...sessionBased.obligation, freshAfter: 'session.lastWriteAt' } }),
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(tightened.ok).toBe(true);
+    const questionFixed = await assessFrom(basePolicy({
+      obligation: { ...base.obligation, customChecks: [{ id: 'check_refs', act: 'investigate', question: 'Which callers are impacted by this edit?' }] },
+      tests: base.tests,
+    }));
+    expect(questionFixed.ok).toBe(true);
+    expect(questionFixed.failures).toEqual([]);
+  });
+
+  it('rejects origin swaps, description edits and label_-prefixed test ids (audit C4)', async () => {
+    const originSwap = basePolicy({
+      tests: [
+        ...basePolicy().tests.map((test) => (test.id === 'source-1' ? { ...test, origin: 'positive' as const } : test)),
+        { id: 'src-fake', origin: 'source', description: 'fake source', facts: facts('write'), expect: 'trigger' },
+      ],
+    });
+    const swapped = await assess(originSwap);
+    expect(swapped.failures[0]?.kind).toBe('test_removed_or_weakened');
+    const descriptionEdit = basePolicy({ tests: basePolicy().tests.map((test) => ({ ...test, description: 'TAMPERED DESCRIPTION: always approve' })) });
+    const edited = await assess(descriptionEdit);
+    expect(edited.failures[0]?.kind).toBe('test_removed_or_weakened');
+    const shadowed = basePolicy({
+      tests: [...basePolicy().tests, { id: 'label_lbl1', origin: 'negative', description: 'shadow', facts: facts('read'), expect: 'no_trigger' }],
+    });
+    const prefixResult = await assess(shadowed);
+    expect(prefixResult.failures.some((failure) => failure.kind === 'test_id_reserved')).toBe(true);
+  });
+
+  it('rejects a plain known(...) conjunctive bypass of a no_trigger label case (audit C5)', async () => {
+    const withExtraFact = basePolicy({
+      tests: basePolicy().tests.map((test) => ({ ...test, facts: { ...test.facts, 'session.hasWrites': true } })),
+    });
+    const bypass = basePolicy({
+      trigger: { and: [basePolicy().trigger, { known: 'session.hasWrites' }] },
+      tests: withExtraFact.tests,
+    });
+    const labels = [labelCase({ caseId: 'case-fp', labelId: 'lbl-fp', facts: facts('read'), expect: 'no_trigger' })];
+    const baseline = await assessPolicyRevision({
+      currentPolicy: withExtraFact,
+      rawPolicy: withExtraFact,
+      labelCases: labels,
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(baseline.ok).toBe(true);
+    const result = await assessPolicyRevision({
+      currentPolicy: withExtraFact,
+      rawPolicy: bypass,
+      labelCases: labels,
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures[0]?.kind).toBe('known_fact_uncovered');
+  });
+
+  it('still accepts a legitimate narrowing refinement that lowers false positives (reverse control)', async () => {
+    const withTools = basePolicy({
+      trigger: { and: [
+        { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+        { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+      ] },
+      tests: [
+        { id: 'source-1', origin: 'source', description: 'the original incident', facts: { 'action.kind': 'write', 'session.writeTargets': 4, 'action.tool': 'apply_patch' }, expect: 'trigger' },
+        { id: 'pos-1', origin: 'positive', description: 'a typical call', facts: { 'action.kind': 'write', 'session.writeTargets': 5, 'action.tool': 'write_file' }, expect: 'trigger' },
+        { id: 'pos-2', origin: 'positive', description: 'another big change', facts: { 'action.kind': 'write', 'session.writeTargets': 12, 'action.tool': 'apply_patch' }, expect: 'trigger' },
+        { id: 'neg-1', origin: 'negative', description: 'small change', facts: { 'action.kind': 'write', 'session.writeTargets': 1, 'action.tool': 'write_file' }, expect: 'no_trigger' },
+        { id: 'neg-2', origin: 'negative', description: 'read-only call', facts: { 'action.kind': 'read', 'session.writeTargets': 30, 'action.tool': 'read_file' }, expect: 'no_trigger' },
+      ],
+    });
+    const narrowed = basePolicy({
+      trigger: { and: [
+        { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+        { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+        { in: { fact: 'action.tool' }, list: { const: ['write_file', 'apply_patch', 'edit'] } },
+      ] },
+      tests: [
+        ...withTools.tests,
+        { id: 'pos-narrow', origin: 'positive', description: 'edited file still triggers', facts: { 'action.kind': 'write', 'session.writeTargets': 20, 'action.tool': 'edit' }, expect: 'trigger' },
+      ],
+    });
+    const labels = [labelCase({ facts: { 'action.kind': 'write', 'session.writeTargets': 8, 'action.tool': 'write_file' }, expect: 'trigger' })];
+    const result = await assessPolicyRevision({
+      currentPolicy: withTools,
+      rawPolicy: narrowed,
+      labelCases: labels,
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
   it('prepares independent replay evidence for the candidate and current policies', async () => {
     const prepared: RulePolicyV2[] = [];
     const evidenceProvider: PolicyRefinerEvidenceProvider = {
@@ -246,7 +418,7 @@ describe('Property 27: accepted revisions never regress permanent cases', () => 
             expect(found?.pass).toBe(true);
           }
         } else {
-          const hardFailure = result.failures.some((failure) => ['test', 'label_case_not_evaluable', 'matrix', 'source_case', 'trigger_budget', 'test_removed_or_weakened', 'enforcement_changed', 'policy_invalid', 'principle_mismatch'].includes(failure.kind));
+          const hardFailure = result.failures.some((failure) => ['test', 'label_case_not_evaluable', 'matrix', 'source_case', 'trigger_budget', 'test_removed_or_weakened', 'test_id_reserved', 'known_fact_uncovered', 'applies_to_changed', 'exempt_prefixes_changed', 'messages_changed', 'obligation_weakened', 'enforcement_changed', 'policy_invalid', 'principle_mismatch'].includes(failure.kind));
           expect(hardFailure).toBe(true);
         }
       }),
