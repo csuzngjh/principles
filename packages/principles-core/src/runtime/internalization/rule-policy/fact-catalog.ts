@@ -53,7 +53,7 @@ export interface FactDefinition {
   readonly numericBound?: 'lower';
 }
 
-export const FACT_CATALOG_VERSION = 1;
+export const FACT_CATALOG_VERSION = 2;
 
 export type FactValue = boolean | number | string | readonly string[] | { readonly unknown: true; readonly reason: string };
 

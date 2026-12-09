@@ -24,7 +24,6 @@
 
 import type { RefinerRuleHostGateDecision, } from './refiner-rulehost-gate.js';
 import type { RefinerSandboxResult } from './refiner-sandbox-wrapper.js';
-import { isRuleHostEvaluableKind } from './rule-host-input-builder.js';
 import type { ToolSemanticRegistry } from './tool-semantic-registry.js';
 
 export type FailureLayer = 'rule' | 'test' | 'adapter' | 'runtime' | 'principle' | 'evaluation' | 'unknown';
@@ -159,7 +158,12 @@ export function validateRuleReliability(
     const canonicalKind = input.toolSemantics.lookup(tool);
     if (canonicalKind === null) return 'unknown';
     if (!input.toolSemantics.hasHostTool(tool)) return 'not_host_declared';
-    return isRuleHostEvaluableKind(canonicalKind) ? 'ok' : 'kind_not_evaluable';
+    // `communicate` is deliberately in the schema/replay vocabulary before
+    // production admission. Keep this legacy executable-RuleCode reliability
+    // gate closed for that one new family without changing the pre-existing
+    // read/search host-declaration semantics, whose routing cleanup is a
+    // separate cross-host migration.
+    return canonicalKind === 'communicate' ? 'kind_not_evaluable' : 'ok';
   };
   const notDispatchable = (tool: string): boolean => {
     const state = classify(tool);
