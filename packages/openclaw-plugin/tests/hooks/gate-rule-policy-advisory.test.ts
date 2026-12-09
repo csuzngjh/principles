@@ -1,15 +1,19 @@
 /**
- * SPEC-PD-RULE-POLICY-001 task 18.4 (Requirement 12.5, V13): OpenClaw reminder delivery through the
- * REAL plugin registration.
+ * SPEC-PD-RULE-POLICY-001 Requirement 12.5 — OpenClaw has NO advisory reminder channel.
  *
- * V13 finding (OpenClaw src/plugins/hook-types.ts, src/agents/session-tool-result-guard.ts): the
- * synchronous `tool_result_persist` hook receives the toolResult message of a call before it is appended
- * to the session and may return a replacement `{ message }`; it carries the same `toolCallId` as
- * `before_tool_call`, which always runs first. So the gate's reminder is staged by `toolCallId` and
- * appended to that call's own result.
+ * Owner decision (2026-12-08, audit P0 #6): the retired `tool_result_persist` delivery only
+ * rewrote the persisted JSONL (D:\Code\openclaw src/agents/session-tool-result-guard.ts), while the
+ * in-memory `state.context.messages` of the same turn (packages/agent-core/src/agent-loop.ts,
+ * embedded-agent-runner attempt-session-prepare.ts) never saw the staged reminder. Within one
+ * multi-tool turn the model could not see reminders 1..n, yet PD counted `advisory_delivered`
+ * and escalated to `block`. Until OpenClaw offers a truly model-visible non-blocking channel,
+ * this host is treated like WorkBuddy: a live `remind` rule is judged `observe` with the
+ * structured `advisory_channel_unavailable` degradation, no reminder is ever counted, and
+ * nothing escalates on an undelivered reminder. `block` enforcement is unaffected
+ * (locked separately in gate-rule-policy-block-copy.test.ts).
  *
- * The rule reads `session.hasWrites`, so it can only be judged when the session-activity reader is wired
- * into this host's gate (`createOpenClawPolicyActivityReader` over the plugin's trajectory database).
+ * The rule reads `session.hasWrites`, so it can only be judged when the session-activity reader
+ * is wired into this host's gate (`createOpenClawPolicyActivityReader` over the trajectory db).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +21,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { isolatePdCanonicalConfig } from '../utils/isolate-pd-canonical.js';
 isolatePdCanonicalConfig();
 import plugin from '../../src/index';
@@ -27,21 +32,34 @@ import type {
   PluginHookBeforeToolCallEvent,
   PluginHookBeforeToolCallResult,
   PluginHookToolContext,
-  PluginHookToolResultPersistContext,
-  PluginHookToolResultPersistEvent,
-  PluginHookToolResultPersistResult,
 } from '../../src/openclaw-sdk.js';
+
+/** Structural shape of the retired host hook, kept only so the test can prove the handler is gone. */
+interface RetiredPersistEvent {
+  toolName?: string;
+  toolCallId?: string;
+  message: unknown;
+  isSynthetic?: boolean;
+}
+
+interface RetiredPersistContext {
+  agentId?: string;
+  sessionKey?: string;
+  toolName?: string;
+  toolCallId?: string;
+}
 
 const SESSION = 'oc-session-1842';
 const LIVE: SeedAction = 'code_tool_hook_live_activate';
 const SHADOW: SeedAction = 'code_tool_hook_shadow_activate';
-const REMIND = { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 } as const;
+const REMIND = { start: 'remind', escalateAfterReminders: 1, waiverQuota: 1 } as const;
 const priorWorkspaceDir = process.env.PD_WORKSPACE_DIR;
 
 interface Harness {
   workspaceDir: string;
   beforeToolCall: (event: PluginHookBeforeToolCallEvent, ctx: PluginHookToolContext) => unknown;
-  toolResultPersist: (event: PluginHookToolResultPersistEvent, ctx: PluginHookToolResultPersistContext) => PluginHookToolResultPersistResult | undefined;
+  /** The retired `tool_result_persist` handler; undefined once the channel is removed. */
+  toolResultPersist?: (event: RetiredPersistEvent, ctx: RetiredPersistContext) => unknown;
   warnings: string[];
 }
 
@@ -95,17 +113,15 @@ function register(workspaceDir: string): Harness {
   // PD explicit sources win over hook context resolution: pin the env to the fixture workspace.
   process.env.PD_WORKSPACE_DIR = workspaceDir;
   const beforeToolCall = handlers.get('before_tool_call');
-  const toolResultPersist = handlers.get('tool_result_persist');
   if (beforeToolCall === undefined) throw new Error('before_tool_call handler was not registered');
-  if (toolResultPersist === undefined) throw new Error('tool_result_persist handler was not registered');
+  const persistHandler = handlers.get('tool_result_persist');
   return {
     workspaceDir,
     warnings,
     beforeToolCall: (event, ctx) => Reflect.apply(beforeToolCall, undefined, [event, ctx]),
-    toolResultPersist: (event, ctx) => {
-      const out: unknown = Reflect.apply(toolResultPersist, undefined, [event, ctx]);
-      return typeof out === 'object' && out !== null ? out : undefined;
-    },
+    ...(persistHandler !== undefined ? {
+      toolResultPersist: (event, ctx) => Reflect.apply(persistHandler, undefined, [event, ctx]),
+    } : {}),
   };
 }
 
@@ -124,80 +140,83 @@ async function runGate(harness: Harness, toolCallId: string): Promise<PluginHook
   const event: PluginHookBeforeToolCallEvent = { toolName, params: { file_path: path.join(harness.workspaceDir, 'next.txt'), content: 'x' }, toolCallId };
   const ctx: PluginHookToolContext = { sessionId: SESSION, agentId: 'main', workspaceDir: harness.workspaceDir, toolName, toolCallId };
   const out: unknown = await harness.beforeToolCall(event, ctx);
+  // A real OpenClaw turn hands every allowed call's persisted result to tool_result_persist.
+  // With the channel retired no handler is registered and this is a no-op.
+  if (harness.toolResultPersist !== undefined) {
+    harness.toolResultPersist(
+      { toolName, toolCallId, message: { role: 'toolResult', toolCallId, toolName, content: [{ type: 'text', text: 'wrote next.txt' }], isError: false } },
+      { agentId: 'main', sessionKey: SESSION, toolName, toolCallId },
+    );
+  }
   return typeof out === 'object' && out !== null ? out : undefined;
 }
 
-function persist(harness: Harness, toolCallId: string): PluginHookToolResultPersistResult | undefined {
-  const message = { role: 'toolResult', toolCallId, toolName: 'write', content: [{ type: 'text', text: 'wrote next.txt' }], isError: false };
-  return harness.toolResultPersist(
-    { toolName: 'write', toolCallId, message },
-    { agentId: 'main', sessionKey: SESSION, toolName: 'write', toolCallId },
-  );
+function ledgerRows(workspaceDir: string): { conclusion: string; advisoryDelivered: boolean }[] {
+  const connection = new SqliteConnection(workspaceDir);
+  try {
+    return new SqliteDecisionLedgerStore(connection)
+      .listDecisionsForSession(workspaceDir, SESSION, 100)
+      .map((row) => ({ conclusion: row.conclusion, advisoryDelivered: row.advisoryDelivered }));
+  } finally {
+    connection.close();
+  }
 }
 
-function contentTexts(result: PluginHookToolResultPersistResult | undefined): string[] {
-  const message = result?.message;
-  const content = typeof message === 'object' && message !== null ? Reflect.get(message, 'content') : undefined;
-  if (!Array.isArray(content)) throw new Error('persist result carries no content blocks');
-  return content.map((block: unknown) => {
-    const text = typeof block === 'object' && block !== null ? Reflect.get(block, 'text') : undefined;
-    return typeof text === 'string' ? text : '';
-  });
-}
-
-describe('OpenClaw tool_result_persist reminder delivery (task 18.4, V13)', () => {
-  it('allows the call and appends the live reminder to that call\'s own toolResult, once', async () => {
-    const workspaceDir = await workspaceWithRule('rule-oc-remind', LIVE);
+describe('OpenClaw has no advisory reminder channel (audit P0 #6, Owner decision)', () => {
+  it('judges a remind rule as observe over repeated triggers: never delivered, never escalated, no persist hook', async () => {
+    const workspaceDir = await workspaceWithRule('rule-oc-no-channel', LIVE);
     recordEarlierWrite(workspaceDir);
     const harness = register(workspaceDir);
 
-    const gate = await runGate(harness, 'call-remind');
-    expect(gate?.block, 'a reminder never blocks the call').not.toBe(true);
+    for (const callId of ['call-1', 'call-2', 'call-3']) {
+      const gate = await runGate(harness, callId);
+      expect(gate?.block, `call ${callId} must not be blocked: its earlier reminders were never visible to the model`).not.toBe(true);
+    }
 
-    const other = persist(harness, 'call-someone-else');
-    expect(other, 'another call\'s result is untouched').toBeUndefined();
+    expect(harness.toolResultPersist, 'the retired tool_result_persist delivery channel must not be registered anymore').toBeUndefined();
 
-    const delivered = persist(harness, 'call-remind');
-    const texts = contentTexts(delivered);
-    expect(texts).toHaveLength(2);
-    expect(texts[0]).toBe('wrote next.txt');
-    expect(texts[1]).toContain(LABEL);
-    expect(texts[1].length).toBeLessThanOrEqual(3000);
-    expect(persist(harness, 'call-remind'), 'a reminder is delivered once').toBeUndefined();
+    const rows = ledgerRows(workspaceDir);
+    expect(rows.map((row) => row.conclusion), 'every trigger of the remind rule is judged observe on this host').toEqual(['observe', 'observe', 'observe']);
+    expect(rows.some((row) => row.advisoryDelivered), 'advisory_delivered must never be set: no reminder reached the model').toBe(false);
+
+    const joined = harness.warnings.join('\n');
+    expect(joined).toContain('advisory_channel_unavailable');
+    expect(joined).toContain('rule-oc-no-channel');
+    expect(joined, 'the reminder text itself is never delivered or echoed').not.toContain(LABEL);
   });
 
-  it('delivers nothing when the session has written nothing yet', async () => {
+  it('delivers no reminder text into any tool result: the host JSONL stays untouched by PD', async () => {
+    const workspaceDir = await workspaceWithRule('rule-oc-jsonl', LIVE);
+    recordEarlierWrite(workspaceDir);
+    const harness = register(workspaceDir);
+
+    await runGate(harness, 'call-jsonl');
+
+    expect(harness.toolResultPersist).toBeUndefined();
+    expect(harness.warnings.join('\n')).not.toContain(LABEL);
+    expect(ledgerRows(workspaceDir).some((row) => row.advisoryDelivered)).toBe(false);
+  });
+
+  it('judges nothing when the session has written nothing yet: no decisions, no degradation noise', async () => {
     const workspaceDir = await workspaceWithRule('rule-oc-quiet', LIVE);
     const harness = register(workspaceDir);
 
     await runGate(harness, 'call-quiet');
 
-    expect(persist(harness, 'call-quiet')).toBeUndefined();
+    expect(ledgerRows(workspaceDir)).toEqual([]);
+    expect(harness.warnings.join('\n')).not.toContain('advisory_channel_unavailable');
   });
 
-  it('never delivers the reminder of a shadow rule', async () => {
+  it('keeps shadow reminders undelivered and unblocked', async () => {
     const workspaceDir = await workspaceWithRule('rule-oc-shadow', SHADOW);
     recordEarlierWrite(workspaceDir);
     const harness = register(workspaceDir);
 
-    await runGate(harness, 'call-shadow');
+    const gate = await runGate(harness, 'call-shadow');
 
-    expect(persist(harness, 'call-shadow')).toBeUndefined();
-  });
-
-  it('degrades observably when the result is not a toolResult it can append to', async () => {
-    const workspaceDir = await workspaceWithRule('rule-oc-shape', LIVE);
-    recordEarlierWrite(workspaceDir);
-    const harness = register(workspaceDir);
-    await runGate(harness, 'call-shape');
-
-    const result = harness.toolResultPersist(
-      { toolName: 'write', toolCallId: 'call-shape', message: { role: 'toolResult', content: 'plain string' } },
-      { toolName: 'write', toolCallId: 'call-shape' },
-    );
-
-    expect(result).toBeUndefined();
-    expect(harness.warnings.join('\n')).toContain('advisory_delivery_unavailable');
-    expect(harness.warnings.join('\n')).toContain('nextAction=');
+    expect(gate?.block).not.toBe(true);
+    expect(harness.toolResultPersist).toBeUndefined();
+    expect(ledgerRows(workspaceDir).some((row) => row.advisoryDelivered)).toBe(false);
+    expect(harness.warnings.join('\n')).not.toContain('advisory_channel_unavailable');
   });
 });

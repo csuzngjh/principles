@@ -38,8 +38,13 @@ export interface RulePolicyHostCapabilities {
 const HOST_CAPABILITIES: Readonly<Record<GovernanceHostKind, Readonly<{ hasDesignGate: boolean; hasAdvisoryChannel: boolean }>>> = Object.freeze({
   // Codex owns the design-gate attestation reader and a verified allowing-hook additionalContext channel.
   codex: Object.freeze({ hasDesignGate: true, hasAdvisoryChannel: true }),
-  // OpenClaw owns the before_tool_call/tool_result_persist advisory path but no design-gate attestation source.
-  openclaw: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: true }),
+  // Audit P0 #6 (2026-12-08, verified against D:\Code\openclaw agent-loop.ts / session-tool-result-guard.ts):
+  // OpenClaw's `tool_result_persist` rewrite only reaches the persisted JSONL, never the in-memory
+  // `state.context.messages` of the same turn, so a staged reminder is invisible to the model while it
+  // would still be counted and escalated. Owner decision: until OpenClaw offers a truly model-visible
+  // non-blocking channel, OpenClaw has NO advisory channel (remind degrades to observe,
+  // `advisory_channel_unavailable`); `block` enforcement is unaffected.
+  openclaw: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false }),
   // WorkBuddy has neither a design-gate attestation entry point nor a verified PreToolUse advisory channel.
   workbuddy: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false }),
 });
