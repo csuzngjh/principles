@@ -34,6 +34,13 @@ describe('RulePolicy activation admission', () => {
     })));
     expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_kind_not_evaluable:communicate') });
   });
+  it('the communicate refusal covers a mixed appliesTo too (PRI-1342: the fixed matrix cannot judge the kind)', async () => {
+    const result = await writer.canActivate(artifact(content(value => {
+      const wrapper = value.rulePolicy as { appliesTo: string[] };
+      wrapper.appliesTo = ['write', 'communicate'];
+    })));
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_kind_not_evaluable:communicate') });
+  });
   it('fails closed when an embedded policy test disagrees with the trigger', async () => {
     const result = await writer.canActivate(artifact(content(value => {
       const wrapper = value.rulePolicy as { tests: { facts: Record<string, unknown> }[] };

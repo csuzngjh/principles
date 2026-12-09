@@ -3,7 +3,7 @@
  * no-regression gate (Requirement 17.3/17.7; Property 27). Pure: no I/O.
  */
 import { Type } from '@sinclair/typebox';
-import { FACT_CATALOG } from './fact-catalog.js';
+import { FACT_CATALOG, type FactId } from './fact-catalog.js';
 import { COGNITIVE_ACTS } from './cognitive-acts.js';
 import {
   validateRulePolicyV2,
@@ -12,6 +12,7 @@ import {
   type PolicyTestCase,
   type RulePolicyV2,
 } from './rule-policy.js';
+import type { Expr } from './rule-expression.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, type HostPolicyDefaults, type PolicyTestReport } from './policy-testing.js';
 import { simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './policy-replay.js';
 import type { PolicyEnv } from './policy-evaluator.js';
@@ -62,9 +63,16 @@ export type PolicyRefinerFailureKind =
   | 'policy_invalid'
   | 'principle_mismatch'
   | 'enforcement_changed'
+  | 'applies_to_changed'
+  | 'exempt_prefixes_changed'
+  | 'messages_changed'
+  | 'obligation_weakened'
   | 'test_removed_or_weakened'
+  | 'test_id_reserved'
+  | 'known_fact_uncovered'
   | 'test'
   | 'label_case_not_evaluable'
+  | 'policy_kind_not_evaluable'
   | 'matrix'
   | 'source_case'
   | 'trigger_budget'
@@ -200,13 +208,83 @@ function testPreservationFailure(current: RulePolicyV2, candidate: RulePolicyV2)
   const missingOrChanged: string[] = [];
   for (const test of current.tests) {
     const next = byId.get(test.id);
-    if (next === undefined || next.expect !== test.expect || !sameJson(next.facts, test.facts)) missingOrChanged.push(test.id);
+    // P-11: "Do not remove or weaken any test. You may add tests." — an existing
+    // case must be preserved whole (id, origin, description, facts, expect).
+    if (next === undefined || !sameJson(next, test)) missingOrChanged.push(test.id);
   }
   return missingOrChanged.length === 0 ? null : {
     kind: 'test_removed_or_weakened',
     summary: `existing rule test(s) missing or changed: ${missingOrChanged.join(',')}`,
     details: missingOrChanged,
   };
+}
+
+/** Own-key discriminant test that narrows an `Expr` (rc-5: never `in`). */
+function has<K extends string, T extends object>(value: T, key: K): value is Extract<T, Readonly<Record<K, unknown>>> {
+  return Object.hasOwn(value, key);
+}
+
+function knownFactIdsOf(expr: Expr, out: Set<FactId>): void {
+  if (has(expr, 'known')) out.add(expr.known);
+  else if (has(expr, 'and')) expr.and.forEach((child) => knownFactIdsOf(child, out));
+  else if (has(expr, 'or')) expr.or.forEach((child) => knownFactIdsOf(child, out));
+  else if (has(expr, 'not')) knownFactIdsOf(expr.not, out);
+  else if (has(expr, 'cmp')) {
+    knownFactIdsOf(expr.left, out);
+    knownFactIdsOf(expr.right, out);
+  } else if (has(expr, 'in')) {
+    knownFactIdsOf(expr.in, out);
+    knownFactIdsOf(expr.list, out);
+  } else if (has(expr, 'anyIn')) {
+    knownFactIdsOf(expr.anyIn, out);
+    knownFactIdsOf(expr.list, out);
+  } else if (has(expr, 'anyUnder')) knownFactIdsOf(expr.anyUnder, out);
+  else if (has(expr, 'allUnder')) knownFactIdsOf(expr.allUnder, out);
+}
+
+/**
+ * `known(fact)` is the only expression leaf that answers a fact missing from a
+ * design-time case with a decisive `false` instead of `unknown`. A candidate that
+ * reads a fact no case carries therefore passes every case vacuously while being
+ * dead or unavailable-dependent in production (the audited kill-switch). Require
+ * every `known(...)` fact to be present in each rule test and each Owner label.
+ */
+function knownFactsUncoveredFailure(
+  knownIds: ReadonlySet<FactId>,
+  cases: readonly PolicyTestCase[],
+): PolicyRefinerFailure | null {
+  if (knownIds.size === 0) return null;
+  const uncovered = [...knownIds].filter((id) => cases.some((testCase) => !Object.hasOwn(testCase.facts, id))).sort();
+  return uncovered.length === 0 ? null : {
+    kind: 'known_fact_uncovered',
+    summary: `trigger reads known(...) on fact(s) missing from test/label cases: ${uncovered.join(',')}; a missing fact makes known() false in every case but the gate always provides referenced facts in production, so such a condition evades every case`,
+    details: uncovered,
+  };
+}
+
+/**
+ * P-11 lets the Refiner change the trigger, the obligation (step 4) and add
+ * tests — never enforcement, and never a weakening of what the rule requires.
+ * Returning a string names the first weakening found; null means the obligation
+ * change keeps every previously required behavior.
+ */
+function obligationWeakening(current: RulePolicyV2['obligation'], candidate: RulePolicyV2['obligation']): string | null {
+  const missingActs = current.acts.filter((act) => !candidate.acts.includes(act));
+  if (missingActs.length > 0) return `obligation.acts removed required act(s): ${missingActs.join(',')}`;
+  const currentChecks = new Map(current.customChecks.map((check) => [check.id, check]));
+  for (const check of candidate.customChecks) currentChecks.delete(check.id);
+  if (currentChecks.size > 0) return `obligation.customChecks removed required check(s): ${[...currentChecks.keys()].join(',')}`;
+  const currentActOf = new Map(current.customChecks.map((check) => [check.id, check.act]));
+  for (const check of candidate.customChecks) {
+    const expected = currentActOf.get(check.id);
+    if (expected !== undefined && expected !== check.act) return `custom check ${check.id} moved from act ${expected} to ${check.act}`;
+  }
+  if (current.scope.enforce === true && candidate.scope.enforce === false) return 'obligation.scope.enforce turned off';
+  if (current.requireEvidenceCrossCheck === true && candidate.requireEvidenceCrossCheck === false) return 'obligation.requireEvidenceCrossCheck turned off';
+  if (current.freshAfter !== candidate.freshAfter && !(current.freshAfter === 'session' && candidate.freshAfter !== 'session')) {
+    return `obligation.freshAfter changed from ${current.freshAfter} to ${candidate.freshAfter}; only session -> time fact (strictening) is allowed`;
+  }
+  return null;
 }
 
 /** Build the structured report appended to the next revision round. Every call uses the current round's assessment. */
@@ -238,6 +316,19 @@ export async function assessPolicyRevision(input: {
   if (!sameJson(candidate.suggestedEnforcement, input.currentPolicy.suggestedEnforcement)) {
     return { ok: false, failures: [{ kind: 'enforcement_changed', summary: 'policy.suggestedEnforcement differs from the current policy; the Refiner may only suggest enforcement separately' }] };
   }
+  if (!sameJson(candidate.appliesTo, input.currentPolicy.appliesTo)) {
+    return { ok: false, failures: [{ kind: 'applies_to_changed', summary: `policy.appliesTo changed from [${input.currentPolicy.appliesTo.join(',')}] to [${candidate.appliesTo.join(',')}]; the Refiner may only narrow or widen the trigger, not the applicable action kinds` }] };
+  }
+  if (!sameJson(candidate.extraExemptPrefixes, input.currentPolicy.extraExemptPrefixes)) {
+    return { ok: false, failures: [{ kind: 'exempt_prefixes_changed', summary: `policy.extraExemptPrefixes changed from [${input.currentPolicy.extraExemptPrefixes.join(',')}] to [${candidate.extraExemptPrefixes.join(',')}]; exempting more paths hollows out the rule outside every test, matrix case and replay` }] };
+  }
+  if (!sameJson(candidate.messages, input.currentPolicy.messages)) {
+    return { ok: false, failures: [{ kind: 'messages_changed', summary: 'policy.messages changed; the reason text is the principle rationale the Owner approved, not a Refiner-editable field' }] };
+  }
+  const weakening = obligationWeakening(input.currentPolicy.obligation, candidate.obligation);
+  if (weakening !== null) {
+    return { ok: false, failures: [{ kind: 'obligation_weakened', summary: weakening }] };
+  }
   const preservation = testPreservationFailure(input.currentPolicy, candidate);
   if (preservation !== null) return { ok: false, failures: [preservation] };
 
@@ -257,6 +348,14 @@ export async function assessPolicyRevision(input: {
   const test = runPolicyTests(candidate, extraCases, env);
   const labelResults = test.results.filter((result) => result.id.startsWith('label_'));
   const failures: PolicyRefinerFailure[] = [];
+  const reservedIds = candidate.tests.filter((testCase) => testCase.id.startsWith('label_')).map((testCase) => testCase.id);
+  if (reservedIds.length > 0) {
+    failures.push({ kind: 'test_id_reserved', summary: `candidate adds rule test(s) with the reserved label_ id prefix: ${reservedIds.join(',')}; label_ ids belong to permanent Owner-labeled cases`, details: reservedIds });
+  }
+  const knownIds = new Set<FactId>();
+  knownFactIdsOf(candidate.trigger, knownIds);
+  const knownFailure = knownFactsUncoveredFailure(knownIds, [...candidate.tests, ...extraCases]);
+  if (knownFailure !== null) failures.push(knownFailure);
   const unknownLabels = labelResults.filter((result) => result.actual === 'unknown');
   if (unknownLabels.length > 0) {
     failures.push({
@@ -268,9 +367,12 @@ export async function assessPolicyRevision(input: {
   const testFailures = test.results.filter((result) => !result.pass);
   if (testFailures.length > 0) failures.push({ kind: 'test', summary: `${testFailures.length} rule/labeled test case(s) failed`, details: testFailures });
 
-  const matrixResults = runPolicyCaseMatrix(buildPolicyCaseMatrix(candidate, input.enforcement, evidence.host), env);
-  const matrixFailures = matrixResults.filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`);
+  const matrixBuild = buildPolicyCaseMatrix(candidate, input.enforcement, evidence.host);
+  const matrixFailures = matrixBuild.evaluable
+    ? runPolicyCaseMatrix(matrixBuild.cases, env).filter((result) => !result.pass).map((result) => `${result.id}: expected ${result.expected.conclusion}/${result.expected.reason ?? '-'}, got ${result.actual.conclusion}/${result.actual.reason}`)
+    : [];
   if (matrixFailures.length > 0) failures.push({ kind: 'matrix', summary: `${matrixFailures.length} fixed matrix case(s) failed`, details: matrixFailures });
+  if (!matrixBuild.evaluable) failures.push({ kind: 'policy_kind_not_evaluable', summary: matrixBuild.reason, details: matrixBuild.kind });
 
   const replay = simulatePolicyReplay(candidate, evidence.sessions, env);
   const currentReplay = simulatePolicyReplay(input.currentPolicy, currentEvidence.sessions, { ...env, ruleId: 'policy_current' });

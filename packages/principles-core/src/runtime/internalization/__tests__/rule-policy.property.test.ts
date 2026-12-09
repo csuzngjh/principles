@@ -87,7 +87,9 @@ const obligationArb = actsArb.chain((baseActs) =>
         .tuple(
           fc.array(fc.tuple(fc.constantFrom(...finalActs), sentenceArb), { maxLength: 3 }),
           fc.constantFrom<string>('session', ...TIME_FACTS),
-          fc.string({ minLength: 1, maxLength: 40 }).filter((text) => text.trim().length > 0),
+          // The validator refuses commands, angle brackets, format characters and
+          // approval claims in the host-facing label; generate within that contract.
+          fc.stringMatching(/^[A-Za-z0-9 _(),.:;\u4e00-\u9fff-]{1,40}$/).filter((text) => text.trim().length > 0),
         )
         .map(([checks, freshAfter, label]) => ({
           label,

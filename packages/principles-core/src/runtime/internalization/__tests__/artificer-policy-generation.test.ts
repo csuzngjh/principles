@@ -264,6 +264,36 @@ describe('Artificer RulePolicy generation loop', () => {
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
   });
 
+  // communicate is in the schema vocabulary (#3005) but no RuleHost input can carry it, so the
+  // fixed matrix has nothing to judge: a communicate-only draft must be refused with the named
+  // reason in every revision round, never stored.
+  it('refuses a communicate-only draft every round with policy_kind_not_evaluable', async () => {
+    const communicateDraft = () => policy({
+      appliesTo: ['communicate'],
+      trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'communicate' } },
+      tests: [
+        { id: 'source-comm', origin: 'source', description: 'the incident', facts: facts('communicate'), expect: 'trigger' },
+        { id: 'positive-comm-1', origin: 'positive', description: 'typical', facts: facts('communicate'), expect: 'trigger' },
+        { id: 'positive-comm-2', origin: 'positive', description: 'typical', facts: facts('communicate'), expect: 'trigger' },
+        { id: 'negative-write-1', origin: 'negative', description: 'unrelated', facts: facts('write'), expect: 'no_trigger' },
+        { id: 'negative-write-2', origin: 'negative', description: 'unrelated', facts: facts('write'), expect: 'no_trigger' },
+      ],
+    });
+    const { runner, artifactStore, starts } = await makeRunner([
+      { kind: 'policy', policy: communicateDraft(), rationale: 'communicate policy' },
+      { kind: 'policy', policy: communicateDraft(), rationale: 'communicate policy' },
+      { kind: 'policy', policy: communicateDraft(), rationale: 'communicate policy' },
+    ]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_generation_failed_after_3_rounds');
+    for (const start of starts.slice(1)) {
+      const input = start as { inputPayload: string };
+      expect(input.inputPayload).toContain('policy_kind_not_evaluable:communicate');
+    }
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+
   it('records fact_unavailable as a durable Fact_Request and reaches terminal failed without artifact', async () => {
     const { runner, artifactStore, manager, factRequests } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
     const result = await runner.run(ARTIFICER_TASK_ID);

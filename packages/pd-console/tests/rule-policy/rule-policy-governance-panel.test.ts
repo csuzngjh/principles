@@ -121,3 +121,48 @@ describe('RulePolicyGovernancePanel', () => {
     expect(declaration.textContent).toContain('specific evidence');
   });
 });
+
+describe('RulePolicyGovernancePanel challenger rule diff (audit E)', () => {
+  const ruleDiff = {
+    appliesTo: { current: 'write', proposed: 'write' },
+    trigger: { current: 'files were modified in this session', proposed: 'files under src/ were modified in this session' },
+    obligationActs: { current: 'verify', proposed: 'verify,investigate' },
+    freshAfter: { current: 'session', proposed: 'session.lastWriteAt' },
+    extraExemptPrefixes: { current: '', proposed: '' },
+    scopeEnforce: { current: 'false', proposed: 'false' },
+    requireEvidenceCrossCheck: { current: 'false', proposed: 'false' },
+    messagesWhy: { current: 'Writes need verification.', proposed: 'Writes need verification.' },
+    suggestedEnforcement: { current: 'block / escalate after never / waiver quota 1', proposed: 'block / escalate after never / waiver quota 1' },
+  };
+
+  it('renders the old/new rule diff, the change summary and single-sided counts with changed highlighting', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [{
+      activationId: 'chal-diff', artifactId: 'art-d', ruleLineageId: 'lineage-1', activatedAt: '2026-01-01T00:00:00Z', enforcement,
+      changeSummary: 'Narrow the trigger to src/ and add investigation.',
+      ruleDiff,
+      trial: { complete: true, reason: 'judgment_budget', applicableJudgments: 50 },
+      comparison: { pairedDecisions: 1, unchanged: 0, changed: 1, moreBlocks: 0, fewerBlocks: 1, liveDecisions: 2, challengerDecisions: 1, liveOnly: 1, challengerOnly: 0, liveOnlySamples: [{ hostKind: 'codex', hostSessionId: 's1', toolCallId: 'call-9', conclusion: 'block', decidedAt: '2026-01-01T00:00:00Z' }], challengerOnlySamples: [] },
+    }] }) });
+    renderPanel();
+    const card = await screen.findByTestId('challenger-chal-diff');
+    // The i18n mock returns keys only, so the summary line is asserted by its key;
+    // the diff VALUES render directly and are asserted verbatim.
+    expect(card.textContent).toContain('pages.rulePolicy.ruleDiffChangeSummary');
+    expect(card.textContent).toContain('files under src/ were modified in this session');
+    expect(card.textContent).toContain('verify,investigate');
+    expect(card.textContent).toContain('session.lastWriteAt');
+    expect(card.textContent).toContain('pages.rulePolicy.ruleDiffChanged');
+    expect(card.textContent).toContain('pages.rulePolicy.comparisonSingleSided');
+    expect(card.textContent).toContain('call-9');
+  });
+
+  it('still renders a challenger without rule diff data (defensive parse)', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [{
+      activationId: 'chal-plain', artifactId: 'art-p', ruleLineageId: 'lineage-2', activatedAt: '2026-01-01T00:00:00Z', enforcement,
+      trial: { complete: false, applicableJudgments: 1 },
+      comparison: { pairedDecisions: 0, unchanged: 0, changed: 0, moreBlocks: 0, fewerBlocks: 0, liveDecisions: 0, challengerDecisions: 0 },
+    }] }) });
+    renderPanel();
+    expect(await screen.findByTestId('challenger-chal-plain')).toBeTruthy();
+  });
+});

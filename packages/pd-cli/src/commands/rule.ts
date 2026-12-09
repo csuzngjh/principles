@@ -22,9 +22,9 @@ import {
   buildPolicyCaseMatrix,
   runPolicyCaseMatrix,
   type HostPolicyDefaults,
-  type MatrixCase,
   type MatrixCaseResult,
   type PolicyEnv,
+  type PolicyMatrixBuild,
   type PolicyTestCaseResult,
   type PolicyTestReport,
   type ReplayReport,
@@ -59,7 +59,7 @@ export interface RuleReplayOutput {
   readonly since?: string;
   readonly report?: ReplayReport;
   readonly artifactTests?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[] };
-  readonly fixedMatrix?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[] };
+  readonly fixedMatrix?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[]; readonly notEvaluable?: string };
   readonly skippedUnscopedRows?: number;
   readonly integrity?: {
     readonly trajectoryDb: 'unchanged';
@@ -236,8 +236,8 @@ export async function handleRuleReplay(opts: ReplayOptions): Promise<void> {
     const report = simulatePolicyReplay(loaded.policy, timelines.timelines, env);
     const artifactTests: PolicyTestReport = runPolicyTests(loaded.policy, [], env);
     const hostDefaults: HostPolicyDefaults = { exemptPrefixes: env.effectiveExemptPrefixes };
-    const matrixCases: readonly MatrixCase[] = buildPolicyCaseMatrix(loaded.policy, loaded.policy.suggestedEnforcement, hostDefaults);
-    const matrixResults: readonly MatrixCaseResult[] = runPolicyCaseMatrix(matrixCases, env);
+    const matrixBuild: PolicyMatrixBuild = buildPolicyCaseMatrix(loaded.policy, loaded.policy.suggestedEnforcement, hostDefaults);
+    const matrixResults: readonly MatrixCaseResult[] = matrixBuild.evaluable ? runPolicyCaseMatrix(matrixBuild.cases, env) : [];
     const failedTestIds = artifactTests.results.filter((result: PolicyTestCaseResult) => !result.pass).map((result) => result.id);
     const matrixPassed = matrixResults.filter((result) => result.pass).length;
     const after = hashSnapshot(workspaceDir);
@@ -257,12 +257,12 @@ export async function handleRuleReplay(opts: ReplayOptions): Promise<void> {
       ...(opts.since === undefined ? {} : { since: opts.since }),
       report,
       artifactTests: { total: artifactTests.total, passed: artifactTests.passed, failed: artifactTests.failed, failedCaseIds: failedTestIds },
-      fixedMatrix: {
+      fixedMatrix: matrixBuild.evaluable ? {
         total: matrixResults.length,
         passed: matrixPassed,
         failed: matrixResults.length - matrixPassed,
         failedCaseIds: matrixResults.filter((result) => !result.pass).map((result) => result.id),
-      },
+      } : { total: 0, passed: 0, failed: 0, failedCaseIds: [], notEvaluable: matrixBuild.reason },
       skippedUnscopedRows: timelines.skippedUnscopedRows,
       integrity: { trajectoryDb: 'unchanged', wal: before.wal === null ? 'absent' : 'unchanged', shmNote: 'readonly_open_may_create_shm' },
     };

@@ -2712,7 +2712,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-gate",
       "source": "src/runtime/internalization/rule-policy/rule-policy-gate-entry.ts",
-      "count": 45,
+      "count": 47,
       "symbols": [
         "COGNITIVE_ACT_REGISTRY_VERSION",
         "FACT_CATALOG",
@@ -2730,6 +2730,7 @@
         "PolicyGenerationEvidenceProvider",
         "PolicyGenerationSourceEvidence",
         "PolicyLabelCaseExpectation",
+        "PolicyMatrixBuild",
         "PolicyTestCaseResult",
         "PolicyTestReport",
         "RULE_HOST_ADVISORY_MAX",
@@ -2747,6 +2748,7 @@
         "effectiveExemptPrefixes",
         "evaluatePolicy",
         "isRulePolicyArtifactContent",
+        "policyKindNotEvaluableOf",
         "reconstructSourcePolicyTestCase",
         "referencedFactIds",
         "renderRulePolicyCard",
@@ -2764,8 +2766,9 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 27,
+      "count": 29,
       "symbols": [
+        "ChallengerRuleDiff",
         "ChallengerTrialStatus",
         "CredibilityToolCall",
         "DeclarationCrossCheck",
@@ -2787,6 +2790,7 @@
         "compareChallengerDecisions",
         "computeDeclarationCrossCheck",
         "computePolicyMetrics",
+        "describePolicyChallengerRuleDiff",
         "evaluateChallengerTrial",
         "isDeclarationFilePath",
         "isWaiverReasonFilePath",

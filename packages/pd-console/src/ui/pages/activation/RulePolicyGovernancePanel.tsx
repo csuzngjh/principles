@@ -13,11 +13,18 @@ type Lineage = {
   versions: Array<{ artifactId: string; versionSequence: number | null; ownerApproved: boolean; activeMode: string | null }>;
 };
 type Judgment = { decisionId: string; ruleId: string; mode: string; decidedAt: string; conclusion: string; hostSessionId: string; labels: Array<{ label: string }> };
+type RuleFieldDiff = { current: string; proposed: string };
+type UnpairedSample = { hostKind: string; hostSessionId: string; toolCallId: string; conclusion: string; decidedAt: string };
 type Challenger = {
   activationId: string; artifactId: string; ruleLineageId: string; activatedAt: string; enforcement: Enforcement;
   suggestedEnforcement?: Enforcement | null; currentLive?: { enforcement: Enforcement } | null;
+  changeSummary?: string | null;
+  ruleDiff?: Record<string, RuleFieldDiff> | null;
   trial: { complete: boolean; reason?: string; applicableJudgments: number; remainingJudgments?: number; remainingMs?: number };
-  comparison: { pairedDecisions: number; unchanged: number; changed: number; moreBlocks: number; fewerBlocks: number; liveDecisions: number; challengerDecisions: number };
+  comparison: {
+    pairedDecisions: number; unchanged: number; changed: number; moreBlocks: number; fewerBlocks: number; liveDecisions: number; challengerDecisions: number;
+    liveOnly: number; challengerOnly: number; liveOnlySamples: UnpairedSample[]; challengerOnlySamples: UnpairedSample[];
+  };
 };
 type CrossCheckEntry = { kind: string; score: number | null };
 type DeclarationQualityLabel = { ruleLineageId: string; label: string; note: string | null; actorKind: string; createdAt: string };
@@ -92,6 +99,22 @@ function parseJudgment(value: Record<string, unknown>): Judgment | null {
   if (decisionId === null || ruleId === null || mode === null || decidedAt === null || conclusion === null || hostSessionId === null) return null;
   return { decisionId, ruleId, mode, decidedAt, conclusion, hostSessionId, labels: array(value.labels, parseLabel) };
 }
+function parseUnpairedSamples(value: unknown): UnpairedSample[] {
+  return array(value, (item) => {
+    const toolCallId = text(item.toolCallId); const conclusion = text(item.conclusion); const decidedAt = text(item.decidedAt);
+    if (toolCallId === null || conclusion === null || decidedAt === null) return null;
+    return { hostKind: typeof item.hostKind === "string" ? item.hostKind : "", hostSessionId: typeof item.hostSessionId === "string" ? item.hostSessionId : "", toolCallId, conclusion, decidedAt };
+  }).slice(0, 20);
+}
+function parseRuleDiff(value: unknown): Record<string, RuleFieldDiff> | null {
+  if (!record(value)) return null;
+  const out: Record<string, RuleFieldDiff> = {};
+  for (const [field, raw] of Object.entries(value)) {
+    if (!record(raw) || typeof raw.current !== "string" || typeof raw.proposed !== "string") continue;
+    out[field] = { current: raw.current, proposed: raw.proposed };
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
 function parseChallenger(value: Record<string, unknown>): Challenger | null {
   const activationId = text(value.activationId); const artifactId = text(value.artifactId); const ruleLineageId = text(value.ruleLineageId); const activatedAt = text(value.activatedAt);
   const enforcement = parseEnforcement(value.enforcement);
@@ -107,6 +130,8 @@ function parseChallenger(value: Record<string, unknown>): Challenger | null {
   return {
     activationId, artifactId, ruleLineageId, activatedAt, enforcement, suggestedEnforcement,
     currentLive: currentLive !== null && currentLive.enforcement !== null ? { enforcement: currentLive.enforcement } : null,
+    changeSummary: text(value.changeSummary),
+    ruleDiff: parseRuleDiff(value.ruleDiff),
     trial: {
       complete: trial.complete === true,
       reason: typeof trial.reason === "string" ? trial.reason : undefined,
@@ -117,6 +142,9 @@ function parseChallenger(value: Record<string, unknown>): Challenger | null {
     comparison: {
       pairedDecisions: numericComparison[0] ?? 0, unchanged: numericComparison[1] ?? 0, changed: numericComparison[2] ?? 0,
       moreBlocks: numericComparison[3] ?? 0, fewerBlocks: numericComparison[4] ?? 0, liveDecisions: numericComparison[5] ?? 0, challengerDecisions: numericComparison[6] ?? 0,
+      liveOnly: finiteNumber(comparison.liveOnly) ?? 0, challengerOnly: finiteNumber(comparison.challengerOnly) ?? 0,
+      liveOnlySamples: parseUnpairedSamples(comparison.liveOnlySamples),
+      challengerOnlySamples: parseUnpairedSamples(comparison.challengerOnlySamples),
     },
   };
 }
@@ -252,7 +280,12 @@ export function RulePolicyGovernancePanel() {
       const decisionNote = noteFor(id);
       return <article key={id} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`challenger-${id}`}>
         <div className="flex justify-between gap-3"><div><div className="font-mono text-caption text-ink-3">{challenger.ruleLineageId}</div><div className="text-body text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div></div><span className="text-caption text-amber">{t("pages.rulePolicy.notLiveYet")}</span></div>
-        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span><span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span><span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span></div>
+        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span>{(challenger.comparison.liveOnly > 0 || challenger.comparison.challengerOnly > 0) && <span className="text-amber">{t("pages.rulePolicy.comparisonSingleSided", { liveOnly: challenger.comparison.liveOnly, challengerOnly: challenger.comparison.challengerOnly })}</span>}{(challenger.comparison.liveOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedSamplesLabel")} {challenger.comparison.liveOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}{(challenger.comparison.challengerOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedChallengerSamplesLabel")} {challenger.comparison.challengerOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}<span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span><span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span></div>
+        {challenger.changeSummary != null && <p className="mt-2 text-caption text-ink-2">{t("pages.rulePolicy.ruleDiffChangeSummary", { summary: challenger.changeSummary })}</p>}
+        {challenger.ruleDiff != null && <details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.ruleDiffTitle")}</summary><div className="mt-2 space-y-1">{Object.entries(challenger.ruleDiff).map(([field, values]) => {
+          const changed = values.current !== values.proposed;
+          return <div key={field} className="grid grid-cols-[10rem_1fr_1fr] gap-2 text-caption"><span className="text-ink-3">{t(`pages.rulePolicy.ruleDiffField.${field}`)}</span><span className="text-ink-3">{values.current}</span><span className={changed ? "text-amber" : "text-ink-3"}>{values.proposed}{changed ? ` · ${t("pages.rulePolicy.ruleDiffChanged")}` : ""}</span></div>;
+        })}</div></details>}
         <div className="mt-3"><EnforcementPicker prefix={`challenger-enforcement-${id}`} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [id]: value }))} /></div>
         <input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
         <div className="mt-3 flex gap-2"><Button disabled={busy || decisionNote === ""} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>

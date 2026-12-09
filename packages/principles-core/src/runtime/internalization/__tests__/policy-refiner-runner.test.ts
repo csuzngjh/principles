@@ -431,3 +431,105 @@ describe('PolicyRefinerRunner', () => {
     expect((starts[1] as { inputPayload: string }).inputPayload).toContain('label_case_not_evaluable');
   });
 });
+
+// Regression for the audited P0: the deterministic no-regression gate must refuse
+// weakening candidates through the real PolicyRefinerRunner path, not only when
+// assessPolicyRevision is called directly.
+describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
+  async function expectRefused(candidate: unknown, expectedKind: string, evidence = inputEvidence()): Promise<void> {
+    const output = { kind: 'revision', policy: candidate, changeSummary: 'weakening candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const { runner, artifactStore } = await makeRunner([output, output, output], evidence);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('policy_refinement_failed_after_3_rounds');
+    expect(result.failureReason).toContain(expectedKind);
+    await expect(artifactStore.listBySourceTaskId(TASK_ID)).resolves.toHaveLength(0);
+  }
+
+  it('C1: a not(known(...)) kill-switch conjoined into the trigger never reaches a challenger artifact', async () => {
+    const candidate = basePolicy({ trigger: { and: [basePolicy().trigger, { not: { known: 'action.tool' } }] } });
+    await expectRefused(candidate, 'known_fact_uncovered');
+  });
+
+  it('C2: widened extraExemptPrefixes are refused', async () => {
+    await expectRefused(basePolicy({ extraExemptPrefixes: ['src/'] }), 'exempt_prefixes_changed');
+  });
+
+  it('C3: a hollowed obligation (acts shrink, checks dropped, cross-check off) is refused', async () => {
+    const hollowed = basePolicy({
+      obligation: {
+        ...basePolicy().obligation,
+        acts: ['clarify'],
+        customChecks: [],
+        scope: { enforce: false },
+        requireEvidenceCrossCheck: false,
+      },
+    });
+    await expectRefused(hollowed, 'obligation_weakened');
+  });
+
+  it('C4: swapping the source case origin for a fabricated source case is refused', async () => {
+    const candidate = basePolicy({
+      tests: [
+        ...basePolicy().tests.map((test) => (test.id === 'source-1' ? { ...test, origin: 'positive' as const } : test)),
+        { id: 'src-fake', origin: 'source', description: 'fabricated source', facts: facts('write'), expect: 'trigger' },
+      ],
+    });
+    await expectRefused(candidate, 'test_removed_or_weakened');
+  });
+
+  it('C5: a known(...) conjunct that bypasses a no_trigger label case via a fact only the rule tests carry is refused', async () => {
+    const withExtraFact = basePolicy({
+      tests: basePolicy().tests.map((test) => ({ ...test, facts: { ...test.facts, 'session.hasWrites': true } })),
+    });
+    const candidate = basePolicy({
+      trigger: { and: [basePolicy().trigger, { known: 'session.hasWrites' }] },
+      tests: withExtraFact.tests,
+    });
+    const evidence = inputEvidence();
+    const evidenceWithoutLabelFact: PolicyRefinerInputEvidence = {
+      ...evidence,
+      currentPolicy: withExtraFact,
+      labelCases: [{ caseId: 'case-fp', labelId: 'lbl-fp', facts: facts('read'), expect: 'no_trigger', description: 'Owner false positive' }],
+    };
+    await expectRefused(candidate, 'known_fact_uncovered', evidenceWithoutLabelFact);
+  });
+
+  it('a legitimate narrowing candidate still succeeds and writes the challenger artifact', async () => {
+    const withTools = basePolicy({
+      trigger: { and: [
+        { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+        { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+      ] },
+      tests: [
+        { id: 'source-1', origin: 'source', description: 'the original incident', facts: { 'action.kind': 'write', 'session.writeTargets': 4, 'action.tool': 'apply_patch' }, expect: 'trigger' },
+        { id: 'pos-1', origin: 'positive', description: 'a typical call', facts: { 'action.kind': 'write', 'session.writeTargets': 5, 'action.tool': 'write_file' }, expect: 'trigger' },
+        { id: 'pos-2', origin: 'positive', description: 'another big change', facts: { 'action.kind': 'write', 'session.writeTargets': 12, 'action.tool': 'apply_patch' }, expect: 'trigger' },
+        { id: 'neg-1', origin: 'negative', description: 'small change', facts: { 'action.kind': 'write', 'session.writeTargets': 1, 'action.tool': 'write_file' }, expect: 'no_trigger' },
+        { id: 'neg-2', origin: 'negative', description: 'read-only call', facts: { 'action.kind': 'read', 'session.writeTargets': 30, 'action.tool': 'read_file' }, expect: 'no_trigger' },
+      ],
+    });
+    const narrowed = basePolicy({
+      trigger: { and: [
+        { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+        { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+        { in: { fact: 'action.tool' }, list: { const: ['write_file', 'apply_patch', 'edit'] } },
+      ] },
+      tests: [
+        ...withTools.tests,
+        { id: 'pos-narrow', origin: 'positive', description: 'edited file still triggers', facts: { 'action.kind': 'write', 'session.writeTargets': 20, 'action.tool': 'edit' }, expect: 'trigger' },
+      ],
+    });
+    const evidence: PolicyRefinerInputEvidence = {
+      ...inputEvidence({ 'action.kind': 'write', 'session.writeTargets': 8, 'action.tool': 'write_file' }),
+      currentPolicy: withTools,
+    };
+    const { runner, artifactStore } = await makeRunner([{ kind: 'revision', policy: narrowed, changeSummary: 'narrow to tools the rule governs', evidenceUsed: ['label-1'], suggestedEnforcement: null }], evidence);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    const artifacts = await artifactStore.listBySourceTaskId(TASK_ID);
+    expect(artifacts).toHaveLength(1);
+    const content = JSON.parse(artifacts[0]?.contentJson ?? '{}') as { rulePolicy?: { trigger?: unknown } };
+    expect(JSON.stringify(content.rulePolicy?.trigger)).toContain('action.tool');
+  });
+});

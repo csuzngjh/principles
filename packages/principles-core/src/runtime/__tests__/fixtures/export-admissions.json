@@ -1476,18 +1476,6 @@
     },
     {
       "entry": "./runtime/internalization/rule-policy-gate",
-      "symbol": "MatrixCase",
-      "kind": "type",
-      "addedIn": "PRI-1338",
-      "expiresAt": "2027-12-06",
-      "consumers": [
-        "packages/pd-cli/src/commands/rule.ts"
-      ],
-      "whyNotInternal": "Approval-time policy validation and owner-facing replay inspection cross the core/pd-cli package boundary; duplicating the test or matrix contracts locally would let the approval evidence drift from the single deterministic evaluator.",
-      "alternativeConsidered": "Keeping the functions core-internal was rejected because pd-cli and later host-side generation evidence must invoke the same implementation; a new subpath was rejected by the supervisor in favor of the existing gate entry."
-    },
-    {
-      "entry": "./runtime/internalization/rule-policy-gate",
       "symbol": "MatrixCaseResult",
       "kind": "type",
       "addedIn": "PRI-1338",
@@ -2056,6 +2044,54 @@
       ],
       "whyNotInternal": "pd mode waive --reason-file must apply the same Modes_Dir membership rule declarations use (realpath, whole segments, win32 case folding); a CLI-local copy could let a reason file sit outside the one directory the gate never blocks.",
       "alternativeConsidered": "A pd-cli startsWith check was rejected: it lacks the whole-segment and win32 case-folding semantics of toPolicyPathKey."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts"
+      ],
+      "symbol": "describePolicyChallengerRuleDiff",
+      "kind": "value",
+      "whyNotInternal": "The challenger status model in host-runtime must embed the Owner-facing old/new rule diff in every approval payload, and the pure P-9 renderer lives beside the comparison math in core.",
+      "alternativeConsidered": "Reimplementing a second expression explainer inside host-runtime was rejected because P-9 wording has one owner in core."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts"
+      ],
+      "symbol": "ChallengerRuleDiff",
+      "kind": "type",
+      "whyNotInternal": "PolicyChallengerStatus carries the diff shape across the host-runtime boundary into the CLI and Console approval payloads.",
+      "alternativeConsidered": "A host-local structural copy was rejected because the field set is owned by the core comparison contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "symbol": "policyKindNotEvaluableOf",
+      "kind": "value",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts"
+      ],
+      "whyNotInternal": "The challenger approval surface must answer would-promote questions with the same not-evaluable predicate the fixed matrix and generation/refinement gates use; duplicating the predicate risks approval accepting a rule the matrix cannot judge.",
+      "alternativeConsidered": "Re-deriving appliesTo coverage in host-runtime was rejected: the judged-kind ownership stays with the matrix contract in core."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "symbol": "PolicyMatrixBuild",
+      "kind": "value",
+      "consumers": [
+        "packages/pd-cli/src/commands/rule.ts"
+      ],
+      "whyNotInternal": "pd rule replay reports either fixed-matrix results or the named not-evaluable refusal; the discriminated shape crosses the core/pd-cli boundary so the CLI cannot mistake a refusal for an empty case list.",
+      "alternativeConsidered": "Returning an empty case array with a parallel reason field was rejected: a discriminated union makes the refusal unrepresentable as a silent empty pass."
     }
   ],
   "removals": [

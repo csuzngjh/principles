@@ -34,9 +34,11 @@ export type { PolicyMetrics, ShouldRefineResult } from './policy-metrics.js';
 
 export {
   compareChallengerDecisions,
+  describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,
 } from './policy-challenger.js';
 export type {
+  ChallengerRuleDiff,
   ChallengerTrialStatus,
   PolicyChallengerComparison,
 } from './policy-challenger.js';

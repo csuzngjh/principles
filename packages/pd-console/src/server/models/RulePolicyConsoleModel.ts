@@ -561,7 +561,9 @@ export class RulePolicyConsoleModel {
       const { active } = loadActivePolicies(readConnection);
       const current = active.find((policy) => policy.mode === 'live' && policy.artifactId === input.currentArtifactId && policy.ruleLineageId === validated.content.ruleLineageId);
       if (current === undefined) return fail(409, 'current_live_mismatch', 'Refresh the version chain and choose the current live artifact.');
-      const idempotencyKey = `console-rule-rollback:${input.targetArtifactId}:${input.currentArtifactId}`;
+      // The unique current activation id (not just the artifact pair) is part of the key:
+      // a ping-pong (v2→v1→v2→v1) must never replay the first v2→v1 decision as a success.
+      const idempotencyKey = `console-rule-rollback:${input.targetArtifactId}:${current.activationId}`;
       const identity = policyRollbackActivationIdentity(validated.content.ruleId, input.targetArtifactId, idempotencyKey);
       const reasonCode = input.reasonCode ?? 'owner_rollback_to_approved_version';
       const { service, close } = await this.promotionService({ evaluator: 'rollback', action: 'rollback', activationId: identity.activationId, reasonCode, actor });
