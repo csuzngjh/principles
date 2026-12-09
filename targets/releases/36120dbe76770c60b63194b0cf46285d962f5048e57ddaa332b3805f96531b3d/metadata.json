@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "productVersion": "2.11.0",
+  "releaseId": "36120dbe76770c60b63194b0cf46285d962f5048e57ddaa332b3805f96531b3d",
+  "sourceCommit": "51e12c633c2f967ec326b8920b0928390136fd99",
+  "metadataDigest": "494a739de95a6f1edb84913eaa52540449719f6434b046fe8266488fab3a2f5f",
+  "minBootstrapVersion": "1.0.0",
+  "publicationSequence": 52,
+  "expiresAt": "2027-03-09T11:24:07Z",
+  "assets": [
+    {
+      "platform": "darwin",
+      "arch": "arm64",
+      "nodeAbi": "127",
+      "archiveSha256": "01fe922a5f72197c384ec3a7e60aceca232a521586768a8ccbf0fc79999ec6bd",
+      "archiveSizeBytes": 231341533,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-darwin-arm64-abi127-01fe922a5f72.tar.gz"
+    },
+    {
+      "platform": "darwin",
+      "arch": "arm64",
+      "nodeAbi": "137",
+      "archiveSha256": "521f4d581bd88cbffc0b721f573c6f320d4dbe5110e4c9377803d1da1ae60d92",
+      "archiveSizeBytes": 231340750,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-darwin-arm64-abi137-521f4d581bd8.tar.gz"
+    },
+    {
+      "platform": "darwin",
+      "arch": "arm64",
+      "nodeAbi": "147",
+      "archiveSha256": "e691cc4aeb68a72186a162b79555c8c3094b5e6e937e82aba24f713171cc1ce5",
+      "archiveSizeBytes": 231340750,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-darwin-arm64-abi147-e691cc4aeb68.tar.gz"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "nodeAbi": "127",
+      "archiveSha256": "3f1ceca428685c1fc18b1c3b6c3fa7b0b65e123222b6cc69642d5830b3d7a54e",
+      "archiveSizeBytes": 233211748,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-linux-x64-abi127-3f1ceca42868.tar.gz"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "nodeAbi": "137",
+      "archiveSha256": "019c165da362d5acc2b7c0ffd93f0b092e766fd035a6a30dbf173ed923ce98bb",
+      "archiveSizeBytes": 233208328,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-linux-x64-abi137-019c165da362.tar.gz"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "nodeAbi": "147",
+      "archiveSha256": "1d018bdcc3142e0de904db47d3ea4af130bc1d6fe9adec9339fa4b19659c1f67",
+      "archiveSizeBytes": 233208328,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-linux-x64-abi147-1d018bdcc314.tar.gz"
+    },
+    {
+      "platform": "win32",
+      "arch": "x64",
+      "nodeAbi": "127",
+      "archiveSha256": "7b89cbab9e49af523e0f697c302a2a1d0ea9f7e83603616a4e284170741d10f2",
+      "archiveSizeBytes": 232444992,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-win32-x64-abi127-7b89cbab9e49.tar.gz"
+    },
+    {
+      "platform": "win32",
+      "arch": "x64",
+      "nodeAbi": "137",
+      "archiveSha256": "1869c518ef7f394ad234ffe61352420197e4c1df091748434c4957cc42b2dbe5",
+      "archiveSizeBytes": 232441207,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-win32-x64-abi137-1869c518ef7f.tar.gz"
+    },
+    {
+      "platform": "win32",
+      "arch": "x64",
+      "nodeAbi": "147",
+      "archiveSha256": "f5e71c7918d1f50305491e5c76f867655c8a46178817b0578e039bb54e11c415",
+      "archiveSizeBytes": 232441207,
+      "url": "https://github.com/csuzngjh/principles/releases/download/pd-assets/release-asset-win32-x64-abi147-f5e71c7918d1.tar.gz"
+    }
+  ],
+  "compatibility": {
+    "dataSchemaForwardReadableFrom": "2.9.0"
+  }
+}
