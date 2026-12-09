@@ -493,6 +493,13 @@ export class SqliteActivationSafetyStore {
         if (!isRecord(replay)) throw new Error('Malformed promotion idempotency row');
         const activationId = requiredString(replay, 'activation_id');
         if (activationId !== decision.subject.activationId) throw new Error('Promotion idempotency key subject mismatch');
+        const stillLive: unknown = db.prepare(`
+          SELECT COUNT(*) AS count FROM activations
+          WHERE activation_id = ? AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL
+        `).get(activationId);
+        if (!isRecord(stillLive) || stillLive.count !== 1) {
+          throw new Error(`Promotion idempotency replay conflict: activation ${activationId} is no longer live; the recorded decision was undone by a later activation change, so this request must not report success.`);
+        }
         db.exec('COMMIT');
         return { activationId, decisionId: requiredString(replay, 'decision_id'), promotedAt: requiredString(replay, 'decided_at') };
       }

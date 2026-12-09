@@ -316,3 +316,138 @@ describe('RulePolicy challenger governance', () => {
     expect(active.find((policy) => policy.artifactId === ids.liveArtifactId)?.enforcement).toEqual({ start: 'observe', escalateAfterReminders: null, waiverQuota: 0 });
   });
 });
+
+// Regression for the audited P0: a rollback idempotency key built only from the
+// artifact pair makes the second v2→v1 of a ping-pong (v2→v1→v2→v1) hit the
+// recorded decision and report success while the live rule is still v2.
+describe('rollback idempotency under ping-pong', () => {
+  const ROLLBACK_ENFORCEMENT = { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 };
+
+  async function approveCandidateOverLive(workspace: Workspace, ids: { liveArtifactId: string; candidateArtifactId: string; candidateRuleId: string }): Promise<void> {
+    await syncPolicyChallengerCandidates(workspace.gov);
+    const status = (await readPolicyChallengerStatuses(workspace.gov))[0];
+    if (status === undefined) throw new Error('challenger status missing');
+    workspace.connection.getDb().prepare(`INSERT INTO policy_session_counters VALUES (?, 'challenger', 'session-trial', 50, ?, ?)`)
+      .run(ids.candidateRuleId, '2026-12-08T00:01:00.000Z', '2026-12-08T00:02:00.000Z');
+    const approveService = new RuleCodeOwnerDecisionService({
+      ownerLiveDecisionEnabled: () => true,
+      safetyControlsEnabled: () => true,
+      evaluateReadiness: (request) => evaluatePolicyChallengerPromotionReadiness({ workspaceDir: workspace.gov, ownerIdentity: ownerActor() }, request),
+      commitPromotion: (input) => new SqliteActivationSafetyStore(workspace.connection).commitPromotion(input),
+      newDecisionId: () => 'decision-owner-approve',
+      now: () => '2026-12-08T00:03:00.000Z',
+    });
+    const approved = await approveService.promote({
+      activationId: status.activationId, expectedArtifactId: ids.candidateArtifactId, expectedArtifactDigest: status.artifactDigest,
+      expectedControlVersion: status.controlVersion, idempotencyKey: 'approve-test', reasonCode: 'challenger_trial_completed',
+      note: 'approved', enforcement: ENFORCEMENT, confirmed: true,
+    }, ownerActor());
+    if (!approved.ok) throw new Error(`approve failed: ${JSON.stringify(approved)}`);
+  }
+
+  function rollbackServiceFor(workspace: Workspace): RuleCodeOwnerDecisionService {
+    return new RuleCodeOwnerDecisionService({
+      ownerLiveDecisionEnabled: () => true,
+      safetyControlsEnabled: () => true,
+      evaluateReadiness: (request) => evaluatePolicyRollbackPromotionReadiness({ workspaceDir: workspace.gov, ownerIdentity: ownerActor() }, request),
+      commitPromotion: (input) => new SqliteActivationSafetyStore(workspace.connection).commitPromotion(input),
+      newDecisionId: () => `decision-owner-rollback-${Math.random()}`,
+      now: () => '2026-12-08T00:05:00.000Z',
+    });
+  }
+
+  async function rollbackTo(input: { workspace: Workspace; ids: { liveArtifactId: string; candidateArtifactId: string }; targetArtifactId: string; idempotencyKey: string }): Promise<{ ok: boolean; reasonCode?: string; summary?: string; decisionId?: string }> {
+    const { workspace, ids, targetArtifactId, idempotencyKey } = input;
+    const targetRow: unknown = workspace.connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(targetArtifactId);
+    if (typeof targetRow !== 'object' || targetRow === null) throw new Error('target artifact missing');
+    const row = targetRow as PiArtifactRow;
+    const targetDigest = computeArtifactDigest(mapPiArtifactRow(row));
+    const content = validateRulePolicyArtifactContent(JSON.parse(row.content_json));
+    if (!content.ok) throw new Error('target content invalid');
+    const identity = policyRollbackActivationIdentity(content.content.ruleId, targetArtifactId, idempotencyKey);
+    const current = loadActivePolicies(workspace.connection).active.find((policy) => policy.mode === 'live');
+    if (current === undefined) throw new Error('current live missing');
+    const result = await rollbackServiceFor(workspace).promote({
+      activationId: identity.activationId,
+      expectedArtifactId: targetArtifactId,
+      expectedArtifactDigest: targetDigest,
+      expectedControlVersion: 1,
+      idempotencyKey,
+      reasonCode: 'owner_rollback_to_approved_version',
+      note: 'ping-pong rollback',
+      enforcement: ROLLBACK_ENFORCEMENT,
+      rollbackActivation: { currentActivationId: current.activationId, currentArtifactId: current.artifactId, targetRef: identity.targetRef },
+      confirmed: true,
+    }, ownerActor());
+    return result.ok
+      ? { ok: true, decisionId: result.decisionId }
+      : { ok: false, reasonCode: result.reasonCode, summary: result.summary };
+  }
+
+  function liveArtifactId(workspace: Workspace): string | null {
+    return loadActivePolicies(workspace.connection).active.find((policy) => policy.mode === 'live')?.artifactId ?? null;
+  }
+
+  /** Key construction mirrors packages/pd-cli rule-challenger.ts: the unique current activation id is part of the key. */
+  function rollbackKeyForCurrent(workspace: Workspace, targetArtifactId: string): string {
+    const current = loadActivePolicies(workspace.connection).active.find((policy) => policy.mode === 'live');
+    if (current === undefined) throw new Error('current live missing');
+    return `pd-rule-rollback:${targetArtifactId}:${current.activationId}`;
+  }
+
+  it('every rollback that reports success leaves the target live across a full ping-pong', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    await approveCandidateOverLive(workspace, ids);
+    expect(liveArtifactId(workspace)).toBe(ids.candidateArtifactId);
+
+    const first = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: rollbackKeyForCurrent(workspace, ids.liveArtifactId) });
+    expect(first.ok).toBe(true);
+    expect(liveArtifactId(workspace)).toBe(ids.liveArtifactId);
+
+    const second = await rollbackTo({ workspace, ids, targetArtifactId: ids.candidateArtifactId, idempotencyKey: rollbackKeyForCurrent(workspace, ids.candidateArtifactId) });
+    expect(second.ok).toBe(true);
+    expect(liveArtifactId(workspace)).toBe(ids.candidateArtifactId);
+
+    const third = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: rollbackKeyForCurrent(workspace, ids.liveArtifactId) });
+    expect(third.ok, `third rollback must not lie: ${JSON.stringify(third)}`).toBe(true);
+    expect(liveArtifactId(workspace)).toBe(ids.liveArtifactId);
+  });
+
+  it('a genuine retry with the same key is refused with a structured reason and mutates nothing', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    await approveCandidateOverLive(workspace, ids);
+    const first = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: rollbackKeyForCurrent(workspace, ids.liveArtifactId) });
+    expect(first.ok).toBe(true);
+    const decisionsBefore: unknown = workspace.connection.getDb().prepare('SELECT COUNT(*) AS n FROM activation_decisions').get();
+    const retry = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: rollbackKeyForCurrent(workspace, ids.liveArtifactId) });
+    expect(retry.ok).toBe(false);
+    expect(retry.reasonCode).toBe('promotion_safety_gate_blocked');
+    expect(liveArtifactId(workspace)).toBe(ids.liveArtifactId);
+    const decisionsAfter: unknown = workspace.connection.getDb().prepare('SELECT COUNT(*) AS n FROM activation_decisions').get();
+    expect(decisionsAfter).toEqual(decisionsBefore);
+  });
+
+  it('a replayed key whose promoted activation is no longer live is a structured conflict, not a success', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    await approveCandidateOverLive(workspace, ids);
+    const key = `pd-rule-rollback:${ids.liveArtifactId}:${ids.candidateArtifactId}`;
+    const first = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: key });
+    expect(first.ok).toBe(true);
+    const keyBack = `pd-rule-rollback:${ids.candidateArtifactId}:${ids.liveArtifactId}`;
+    const second = await rollbackTo({ workspace, ids, targetArtifactId: ids.candidateArtifactId, idempotencyKey: keyBack });
+    expect(second.ok).toBe(true);
+    expect(liveArtifactId(workspace)).toBe(ids.candidateArtifactId);
+
+    const stale = await rollbackTo({ workspace, ids, targetArtifactId: ids.liveArtifactId, idempotencyKey: key });
+    expect(stale.ok).toBe(false);
+    expect(stale.reasonCode).toBe('promotion_commit_failed');
+    expect(String(stale.summary)).toContain('no longer live');
+    expect(liveArtifactId(workspace)).toBe(ids.candidateArtifactId);
+  });
+});

@@ -283,7 +283,9 @@ export async function handleRuleRollback(opts: RollbackOptions): Promise<void> {
     const {active} = loadActivePolicies(connection);
     const current = active.find((policy) => policy.mode === 'live' && policy.artifactId === currentArtifactId && policy.ruleLineageId === target.content.ruleLineageId);
     if (current === undefined) { refuse(json, 'current_live_mismatch', 'The named current artifact is not the sole active live artifact in the target lineage.'); return; }
-    const idempotencyKey = `pd-rule-rollback:${targetArtifactId}:${currentArtifactId}`;
+    // The unique current activation id (not just the artifact pair) is part of the key:
+    // a ping-pong (v2→v1→v2→v1) must never replay the first v2→v1 decision as a success.
+    const idempotencyKey = `pd-rule-rollback:${targetArtifactId}:${current.activationId}`;
     const identity = policyRollbackActivationIdentity(target.content.ruleId, targetArtifactId, idempotencyKey);
     const reasonCode = nonEmpty(opts.reasonCode) ?? 'owner_rollback_to_approved_version';
     const { service, close } = await promotionService({ workspaceDir: workspace.workspaceDir, evaluator: 'rollback', actor: actorResult.actor, action: 'rollback', activationId: identity.activationId, reasonCode });
