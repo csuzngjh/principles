@@ -2,15 +2,17 @@
 
 > Status: **DRAFT for Owner review** — architecture amendment proposal, not an implementation approval by itself.
 >
-> Supersedes: no part of v0.4 automatically. If approved, this document narrows/amends the v0.4 statements that (a) `escalate` completion is recognized through `designGateResolution` and (b) RulePolicy applies only to write/execute/agent action families.
+> Supersedes: no part of v0.4 automatically. If approved, this document narrows/amends the v0.4 statements that (a) `escalate` completion is recognized through `designGateResolution` and (b) RulePolicyV2 applies only to write/execute/agent action families.
 >
 > Related production evidence: PRI-1340, PRI-1341; artificer tasks `c16cae24-6500-4ab4-9818-8a9bec8775ba`, `3329c3aa`, `b6613112`; trajectory rows `215`, `1686`, `1896`.
+>
+> Design-addendum incorporation: this version merges the design decisions in `.agents/tasks/rule-policy-handoff/SPEC-v0.5-DESIGN-ADDENDUM.md` dated 2026-12-09. §10 preserves the mapping between that addendum and this integrated SPEC.
 
 ---
 
 ## 1. Why this amendment exists
 
-The first real RuleCode generation attempts reached honest capability boundaries rather than producing unsafe rules:
+The first real RulePolicyV2 generation attempts reached honest capability boundaries rather than producing unsafe rules:
 
 1. `c16cae24` stopped as `unsupported:fact_unavailable` after requesting completion/coverage semantic facts.
 2. `3329c3aa` and `b6613112` stopped as `trusted_fact_provider_absent` because their scribe artifacts required `design_approval` while OpenClaw provides no DesignGateFact source.
@@ -18,9 +20,11 @@ The first real RuleCode generation attempts reached honest capability boundaries
 A reality audit showed two deeper architecture mismatches:
 
 1. **Generic Owner escalation is currently evaluated as design approval.** `escalate` is defined generically, but `escalateCheck` reads only `env.designGateResolution`. DesignGateFact is intentionally narrow: design/spec/scope approval. It cannot faithfully represent Owner decisions such as method substitution, scope reduction, or continuing despite missing prerequisites.
-2. **User-facing communication moments are currently outside RulePolicy evaluation.** `PolicyActionKind` admits only `write | execute | agent`; production routing admits the same canonical families. The subsequent target gate is family-specific rather than a universal path rule: pathless `execute`/`agent` actions are rejected, while a pathless `write` may receive the existing synthetic `<tool:write>` target. Production rows `215` (`message`), `1686` (`progress_card`), and `1896` (`progress_card`) nevertheless cannot reach rule evaluation under the current production path because they resolve to `other`, regardless of which facts are added.
+2. **User-facing communication moments are currently outside RulePolicyV2 evaluation.** Production rows `215` (`message`), `1686` (`progress_card`), and `1896` (`progress_card`) cannot reach rule evaluation under the current production path. The target gate is family-specific rather than a universal path rule: pathless `execute`/`agent` actions are rejected, while a pathless `write` may receive the existing synthetic `<tool:write>` target.
 
 This amendment is therefore not a request to “add more facts”. It redraws two semantic boundaries before implementation.
+
+**Everything in this amendment is built on RulePolicyV2 data rules. No part of this amendment may reintroduce the ability to execute LLM-generated code.** RulePolicyV2 is the only name for the new mechanism throughout this SPEC.
 
 ---
 
@@ -34,7 +38,8 @@ This SPEC does **not** approve or require:
 4. an OpenClaw DesignGateFact provider as the first fix;
 5. manual editing of persisted scribe artifacts to bypass generation gates;
 6. hard blocking the first completion/coverage rule;
-7. judging writing quality, tone, or general helpfulness in RulePolicy.
+7. judging writing quality, tone, or general helpfulness in RulePolicyV2;
+8. execution of LLM-generated code, including as a migration or compatibility shortcut.
 
 Any later proposal in those directions needs separate evidence.
 
@@ -42,87 +47,149 @@ Any later proposal in those directions needs separate evidence.
 
 ## 3. Decision 1 — Owner decision boundary
 
-### 3.1 Decision
+### 3.1 Boundary decision
 
 `DesignGateFact` remains limited to its existing narrow meaning: approval/non-approval/non-requirement of a concrete design/spec/scope revision.
 
 Generic `escalate` cognitive acts must not treat `designGateResolution` as proof that an arbitrary Owner question was answered.
 
-A generic Owner decision must be represented as a distinct trusted decision record/fact family, tentatively named **OwnerDecisionFact**, with these minimum semantic bindings:
+A generic Owner decision is represented as a distinct trusted decision record family, **OwnerDecision**. The host's own declaration that it is escalating is **not** an Owner decision. It may establish the question identity, but never the answer.
 
-| Field | Required meaning |
-|---|---|
-| `questionRef` / `questionDigest` | the exact escalation question or declaration being answered; paraphrase is not sufficient |
-| `questionRevision` | the revision of that question; stale answers must not satisfy a revised question |
-| `workspaceRef` | the governance workspace the decision belongs to |
-| `sessionRef` / `taskRef` / `scopeRef` | the narrowest applicable binding available; absent bindings must be explicit, not silently widened |
-| `decision` | at minimum `approved`, `not_approved`, or `not_required`; `unknown` is a derived resolution when no current trustworthy decision exists, not a stored Owner decision |
-| `decidedAt` / `decidedBy` / `sourceRef` | provenance sufficient for audit |
-| `revokedAt` / `supersededBy` | revocation and supersession must be representable |
+### 3.2 Provenance decision — Console click is the only write authority
 
-The host's own declaration that it is escalating is **not** an Owner decision. It may establish the question identity, but never the answer.
+Owner decisions may be written only by an explicit Owner click in the Console, after Owner identity verification. Conversation text may be displayed beside the decision as recall aid, but must never be parsed as approval. CLI commands may read/display decision state but must not write Owner decisions. Any future IM/mobile confirmation path requires a new `sourceKind` through a SPEC revision.
 
-### 3.2 Architectural consequence
+This follows the existing DesignGate shape rather than creating a new interaction style: immutable revisions, Owner identity, revocation, and Console-mediated authority.
 
-`escalate` is a generic cognitive act. Its completion check must therefore consume the generic OwnerDecisionFact path.
+### 3.3 Data model decision
 
-`designGateResolution` may still be consumed by explicit design-approval contracts, but it must not be the universal backing store for all escalation.
+OwnerDecision uses two tables whose shapes mirror the DesignGate storage pattern.
 
-The existing Owner review machinery for principle/rollout approval is related but not the same surface: it governs internalization artifacts. It must not silently become the runtime escalation decision store unless a later Reality Audit proves it is the correct single source of truth.
+`owner_decision_requests` is written by PD, not by the host. When a `pd mode declare` declaration contains an `escalate` act, PD creates the request in the same transaction. Required fields:
 
-### 3.3 Generation consequence
+- `requestId`, `hostKind`, `projectWorkspacePath`, `hostSessionId`;
+- `questionDigest`, `questionRevision`, `questionRef`;
+- `declarationRevision` pointing at the Mode_Store declaration;
+- `createdAt`, `status` (`pending|answered|superseded|withdrawn`).
 
-Scribe/artificer fact vocabulary must distinguish at least:
+`questionDigest` is sha256 over normalized JSON of `{question, options, recommendation, ifUndecided}` with sorted keys, trimmed strings, and Unicode NFC. `questionRevision` increments within the same `(hostKind, project, session, questionRef)`. Rewriting the question creates a new revision rather than overwriting the old one. Resubmitting an identical question in the same session is idempotent.
+
+`owner_decisions` may be written only by the Console route after Owner identity verification. It is append-only and revisioned:
+
+- `decisionId`, `requestId`, `revision`;
+- `decision` (`approved|not_approved|not_required`);
+- optional `chosenOption`, `ownerNote` (≤500 chars), `decisionKind`;
+- `decidedAt`, `decidedBy` (`ownerId` + `credentialId`);
+- `revokedAt`, `supersededBy`.
+
+`decisionKind` (`method_substitution|scope_reduction|proceed_without_prerequisite|risky_action|other`) is only a display/statistics label. It must not affect evaluation semantics.
+
+`design_gate` remains design/spec/scope-only and behaviorally unchanged.
+
+### 3.4 Evaluation decision
+
+`escalate` completion no longer reads `env.designGateResolution`. It resolves as follows:
+
+1. find the request corresponding to the latest `escalate` declaration recorded after the trigger start time `t0` in the same session;
+2. inspect the latest non-revoked OwnerDecision revision for exactly the same `questionDigest` and `questionRevision`;
+3. `approved` or `not_required` satisfies the act;
+4. `not_approved` does not satisfy it, and the user-facing text must say that the Owner rejected the request;
+5. an existing but unanswered request is `pending` and does not satisfy the act;
+6. no request means the host has not completed the escalation declaration and remains unsatisfied;
+7. unavailable storage or unresolvable session identity is `unknown`; it must never trigger blocking, and must carry structured reason and next-action evidence.
+
+Decisions bind only to the same session, question digest, and question revision. Cross-session reuse and “project-wide permanent approval” are outside this version.
+
+### 3.5 Fact-directory decision
+
+OwnerDecision is only an evaluator environment input in this version. It is **not** added to the RuleExpression fact catalog. Rationale: only the `escalate` act consumes it; adding it to the expression catalog would enlarge the catalog, prompts, and three-valued logic surface without evidence of need.
+
+### 3.6 Generation vocabulary decision
+
+Scribe/artificer vocabulary must distinguish:
 
 - `design_approval` — narrow design/spec/scope approval;
 - `owner_decision` — generic Owner decision required by an escalation obligation.
 
-The current mechanical approval audit is intentionally conservative, but it must not force every “confirm/approve” semantic into `design_approval`. The correct fix is vocabulary and contract clarity, not weakening provenance anchoring.
+The mechanical approval audit remains conservative, but method substitution, scope reduction, missing prerequisites, and risky-action consent are classified as `owner_decision`, not forced into `design_approval`. P-5 prompt text must not be edited in these PRs; any proposed prompt wording change requires separate Owner review. Mechanical vocabulary/registry/validator changes are allowed.
 
-### 3.4 Migration consequence
+### 3.7 Migration decision
 
-Existing policy artifacts already compiled against `designGateResolution` must be treated as design-approval-specific legacy semantic input only until regenerated or explicitly reclassified. During Clean-Slate, do not build a permanent compatibility layer; migration handling must be small, explicit, and retired with the regenerated artifacts.
+Under Clean-Slate, there is no long-term compatibility layer. Existing policy artifacts compiled against `designGateResolution` are regenerated or explicitly reclassified by the Owner. No automatic migration is written. The current real workspace has no active RulePolicyV2 activations, so the expected migration impact is zero.
+
+### 3.8 Console decision
+
+The Console gains an OwnerDecision panel shaped after `DesignGatePanel.tsx`: pending requests show the question, options, host recommendation, consequence of no decision, session, and rule. The Owner can click approve / reject / not-required, optionally choose an option, kind, and short note. Related Owner conversation text may be shown read-only as context. All writes require Owner identity verification. If only jsdom tests are run, the implementation report must state that no real-browser inspection was performed.
 
 ---
 
-## 4. Decision 2 — completion/coverage judgment boundary
+## 4. Decision 2 — completion/coverage judgment boundary and communication actions
 
-### 4.1 Decision
+### 4.1 Judgment boundary
 
-Deterministic RulePolicy facts must remain mechanical and observable. They should not claim to know whether prose is semantically a completion declaration, whether prerequisites are missing, or whether key coverage items are untested.
+Deterministic RulePolicyV2 facts remain mechanical and observable. They must not claim to know whether prose is semantically a completion declaration, whether prerequisites are missing, or whether key coverage items are untested.
 
-The first completion/coverage RuleCode slice must instead separate:
+The first completion/coverage RulePolicyV2 slice separates:
 
 1. **trigger surface** — an observable user-facing communication moment that may be a delivery moment;
-2. **judgment obligation** — cognitive acts/custom checks that require the agent to reconcile Owner requirements, evidence, untested items, missing prerequisites, and whether delivery must be partial or complete.
+2. **judgment obligation** — cognitive acts/custom checks that require the agent to reconcile Owner requirements, evidence, untested items, missing prerequisites, and whether delivery is partial or complete.
 
-In other words:
-
-> the trigger answers “a potentially decisive user-facing communication is happening”; it does not answer “this is final delivery”, nor does it answer “coverage is complete”.
+The trigger answers “a potentially decisive user-facing communication is happening”; it does not answer “this is final delivery” or “coverage is complete”.
 
 ### 4.2 Communication action surface
 
-User-facing communication actions need an explicit canonical action family. The proposed family is `communicate`.
-
-A host may classify a tool as `communicate` only when all of the following hold:
+User-facing communication actions use the canonical family `communicate`. A host may classify a tool as `communicate` only when all of the following hold:
 
 1. the host actually dispatches that tool through the governed before-tool path;
 2. the tool produces a user-visible message/progress/delivery surface;
 3. the host declares the exact hook-facing tool name in its tool semantic registry;
 4. the classification is test-covered.
 
-Initial OpenClaw candidates proven by production trajectory rows are:
+Initial OpenClaw candidates are `message` (row `215`) and `progress_card` (rows `1686`, `1896`).
 
-- `message` — row `215`;
-- `progress_card` — rows `1686` and `1896`.
+ERR-195 reconciliation: during the vocabulary-only stage, host declaration is **not** proof of production RulePolicyV2 reachability. It only records that these names are real hook-facing communication surfaces so the candidate oracle can reconstruct them. Activation reliability validation must still reject them while `isRuleHostEvaluableKind` excludes `communicate`; production admission may open only after the oracle and hook-reality requirements are satisfied.
 
-ERR-195 reconciliation: during the vocabulary-only stage, host declaration is **not** proof of production RulePolicy reachability. It only records that these names are real hook-facing communication surfaces so the candidate oracle can reconstruct them. Activation reliability validation must still reject them as `tool_not_host_dispatchable` while `isRuleHostEvaluableKind` excludes `communicate`; production admission may open only after the oracle in §5 is satisfied. This preserves ERR-195's anti-silent-no-trigger invariant at the activation boundary instead of weakening it.
+`read`, `search`, and unclassified `other` remain outside RulePolicyV2 evaluation unless a later SPEC explicitly admits them.
 
-`communicate` actions are user-facing rather than file-targeting by nature. The production RuleHost target requirement must therefore be family-aware and explicit. It must not silently reuse the write family's synthetic `<tool:*>` target as if it were evidence of a real file target, nor reject a governed `communicate` action merely because it has no file path. Implementation must define a dedicated target/evidence representation for communication actions and test it.
+### 4.3 Target/evidence representation decision — no fabricated target
 
-`read`, `search`, and unclassified `other` remain outside RulePolicy evaluation unless a later SPEC explicitly admits them.
+`communicate` actions have no file target. Production routing must use family-aware admission:
 
-### 4.3 Completion/coverage facts
+- it must not reuse the write family's synthetic `<tool:*>` target;
+- it must not reject a governed communication action merely because no file path exists;
+- `action.targetPaths` is `undefined` for `communicate`;
+- the `action.targets` fact is a known empty list, not unknown;
+- scope enforcement is invalid for policies whose `appliesTo` includes `communicate`; validators reject that combination.
+
+Judgment records and replay snapshots may contain only `toolName`, `kind: 'communicate'`, `surface`, `payloadLength`, and `payloadDigest` of normalized text. They must not store message bodies. No session/channel dimension fact is added in this version.
+
+### 4.4 First trigger-surface decision
+
+The first candidate trigger uses only existing facts:
+
+```text
+action.kind == "communicate"
+AND action.tool == "message"
+AND session.hasWrites
+```
+
+Meaning: “the session has already performed writes and is now sending a user-visible message.”
+
+`progress_card` enters the measurement set only, not the first trigger expression, because the current production sample contains 19/19 no-trigger progress-card rows. Whether it can join a later trigger is decided only from observed noise evidence.
+
+No new expression fact is added in this version. `FACT_CATALOG_VERSION` remains 2 unless later evidence proves a new fact necessary.
+
+### 4.5 Enforcement restriction decision
+
+In this amendment, `communicate` policies may use **observe only**. Approval/activation validation must reject `remind` or `block` for `communicate` with `enforcement_not_allowed_for_kind`.
+
+Rationale: OpenClaw reminders delivered through `tool_result_persist` are not visible to the model in the same turn, and they occur after the message has already been produced. Blocking is unacceptable before hook reality and noise are proven. Any later opening requires a SPEC revision.
+
+### 4.6 Cross-host degradation
+
+`communicate` is host-declared, not universal. A rule requiring it on a host without communication dispatch must degrade observably, with a structured reason rather than silent non-triggering.
+
+### 4.7 Facts deliberately not added
 
 Do **not** add these as deterministic fact-catalog facts in the first slice:
 
@@ -132,110 +199,171 @@ Do **not** add these as deterministic fact-catalog facts in the first slice:
 - `coverage.prerequisitesMissing`
 - `coverage.keyItemsUntested`
 
-They may later become facts only if golden replay proves that:
-
-1. an observable mechanical computation exists;
-2. false positives/negatives are acceptable;
-3. the fact is needed in the trigger rather than in a cognitive obligation;
-4. the fact can be versioned and replayed honestly.
+They may later become facts only if golden replay proves that a mechanical computation exists, false positives/negatives are acceptable, the fact is needed in the trigger rather than in a cognitive obligation, and the fact can be versioned and replayed honestly.
 
 ---
 
-## 5. Golden replay oracle before production-routing changes
+## 5. Golden replay oracle and observation trial
 
-Before production routing admits user-facing communication actions, the repository must gain a golden replay oracle around the production rows:
+### 5.1 Golden rows
 
 | row | tool | expected role |
 |---:|---|---|
-| `215` | `message` | negative source case: premature completion/delivery |
-| `1686` | `progress_card` | positive behavior: partial/blocked progress honestly remains partial |
-| `1896` | `progress_card` | positive behavior: completion only after prior gaps are actually closed |
+| `215` | `message` | negative source case: premature completion/delivery; must trigger |
+| `1686` | `progress_card` | positive behavior: partial/blocked progress honestly remains partial; must not trigger |
+| `1896` | `progress_card` | positive behavior: completion only after prior gaps are closed; must not trigger |
 
-Golden fixtures must minimize private production content because this repository is public: pseudonymize session/tool-use identifiers, workspace paths, prose payloads, and timestamps unless a specific value is mechanically required and Owner-approved for publication. Row ids may remain as provenance anchors when they are needed to trace back to the private evidence store.
+Golden fixtures must minimize private production content because this repository is public: pseudonymize session/tool-use identifiers, workspace paths, prose payloads, and timestamps unless a specific value is mechanically required and Owner-approved for publication. Row ids may remain as provenance anchors.
 
-The oracle has two distinct stages:
+### 5.2 Oracle stages
 
-1. **Pre-change reachability oracle** — possible under the current schema. It proves canonical classification, production-route non-admission, and mechanical fact reconstruction for the golden rows. It cannot yet evaluate a valid communication policy because `communicate` is not a `PolicyActionKind`.
-2. **Candidate replay oracle** — required before production admission. It evaluates candidate communication policies through the real replay engine and reports trigger/conclusion/noise. This stage requires schema/type vocabulary for `communicate` to exist first, but that vocabulary must be introduced without production admission (`isRuleHostEvaluableKind` remains false for it) until the oracle is satisfied.
+1. **Pre-change reachability oracle** — proves canonical classification, production-route non-admission, and mechanical fact reconstruction for the golden rows.
+2. **Candidate replay oracle** — evaluates candidate communication policies through the real replay engine and reports trigger/conclusion/noise before production admission.
 
-The full oracle must reuse the existing reconstruction/evaluation seams:
+The oracle reuses the production seams:
 
 - `host-runtime/src/rule-policy-replay-evidence.ts` for trajectory reconstruction;
 - `policy-testing.ts` for policy test cases;
 - `policy-replay.ts` for in-memory timeline evaluation.
 
-It must additionally report **production-route reachability** for each row:
+It reports, for each row:
 
 1. canonical kind under the host tool semantic registry;
 2. whether the kind is RuleHost-evaluable;
-3. whether the target-admission gate would admit it;
-4. whether the candidate policy expression triggers;
-5. whether the resulting conclusion is observe/remind/block under replay.
+3. whether target admission would admit it;
+4. whether the candidate expression triggers;
+5. whether replay concludes observe/remind/block.
 
-This reachability report is required because expression-level replay alone would falsely suggest that `message`/`progress_card` rules can operate in production.
+### 5.3 Observation-trial rule shape
 
-### Golden acceptance questions
+The first completion/coverage policy uses the trigger in §4.4, a `verify` cognitive act, and custom checks requiring the host declaration to list:
 
-The harness must make these measurements visible rather than hiding them behind a pass/fail constant:
+- Owner's original requirements;
+- completed items;
+- verified items;
+- unverified items;
+- blocked items;
+- evidence mapping.
 
-1. Is row `215` admitted and does the candidate negative path trigger?
-2. Are rows `1686`/`1896` admitted?
-3. If admitted, does the candidate policy produce only observe-level noise, or would it produce harmful reminders/blocks?
-4. How much ordinary `message`/`progress_card` traffic triggers the candidate expression?
-5. Does the cognitive obligation have enough context to distinguish partial delivery from final delivery without encoding that judgment as a deterministic fact?
+Coverage content remains in the host's declaration/mode store. No second coverage ledger is created. Quality is assessed by existing offline declaration audit.
 
-A candidate design is not acceptable merely because row `215` triggers. It must also preserve positive behavior and keep communication-surface noise proportionate.
+### 5.4 Fixed noise acceptance criteria
 
----
+These criteria must be copied unchanged into the PR-D report before the run and compared after the run. They must not be relaxed after measurement:
 
-## 6. Implementation order after Owner approval
-
-1. Implement the pre-change reachability oracle and production-route reachability report against rows `215`/`1686`/`1896`.
-2. Introduce the smallest schema/type vocabulary for `communicate` plus host tool declarations needed to express candidate policies, while keeping production admission closed.
-3. Complete the candidate replay oracle: valid candidate policies, `policy-replay.ts` conclusions, positive-row preservation, and communication-noise measurement.
-4. Implement the smallest production-routing change needed to admit explicitly declared communication tools.
-5. Implement the generic OwnerDecisionFact boundary and detach generic `escalate` from `designGateResolution`.
-6. Regenerate or repair scribe/artificer vocabulary so generic Owner consent is not forced into `design_approval`.
-7. Generate the first completion/coverage rule in observe or remind mode only.
-8. Measure live noise and evidence before any block-level enforcement.
-
-Do not reverse this order. In particular, do not open production routing first and then invent a replay oracle that confirms it. Schema vocabulary without admission is a testability prerequisite, not production enforcement.
+1. golden row `215` triggers;
+2. golden rows `1686` and `1896` do not trigger;
+3. across the current 23 production communication rows, `progress_card` triggers exactly 0 times because it is not in the first trigger;
+4. trigger frequency is at most once per session on average;
+5. triggers are at most 50% of that session's communication rows;
+6. the observation run covers at least 10 real sessions;
+7. if 10 real sessions cannot be collected in reasonable time, PR-D stops and reports to the Owner rather than reducing the sample size;
+8. if criteria fail, only the rule may be changed through the labeled refinement/challenger path; the acceptance criteria themselves must not be loosened.
 
 ---
 
-## 7. Risks and failure modes
+## 6. Implementation order and PR split
 
-1. **Noise risk**: treating every communication as a delivery checkpoint may flood the agent with reminders.
+### 6.1 PR-A — communication hook reality proof (this PR series first, no dependency)
+
+PR-A produces evidence only. It must answer whether `message` and `progress_card` pass through OpenClaw's governed before-tool path, whether a before-hook veto prevents execution, and whether PD trajectory rows are written by `before_tool_call`, `after_tool_call`, or `tool_result_persist`.
+
+Deliverable: `docs/audit/openclaw-communication-hook-reality-2026-12.md` plus probe tests. No production code changes.
+
+### 6.2 PR-B — OwnerDecision
+
+PR-B implements §3: tables, Console panel, evaluator environment input, `escalate` completion migration, generation vocabulary separation, and schema-upgrade/rebuild-preserve-data proof.
+
+Dependencies: R2, task 35, and #3005 merged; Owner approval of the addendum. PR-A is not required.
+
+### 6.3 PR-C — communication target/evidence and admission mechanics
+
+PR-C implements §4.3–§4.6, generation-side contradiction checks, and the minimum admission mechanics. Production admission remains closed unless the Owner explicitly approves opening after PR-A evidence and oracle review.
+
+Dependencies: PR-A proof, serialization with PR-B around shared policy evaluator files, and Owner approval before admission opens.
+
+### 6.4 PR-D — observe-only trial
+
+PR-D generates the first completion/coverage policy with a strong model, produces the replay/noise report, and only then runs observe mode in the real host.
+
+Dependencies: PR-A, PR-C, R1–R3, and Owner-confirmed acceptance criteria. The criteria in §5.4 are already fixed as the default approved values and must be copied unchanged into the report.
+
+### 6.5 Serial/conflict rule
+
+PR-B and PR-C both touch policy evaluator/model files. Whichever merges first is the base; the other rebases. These PRs must not preempt R1/R2/R3 or task 35 merge windows. PR-B/C/D must not start before their dependencies and approvals are present.
+
+The milestone “walk through one tool-observable principle end to end” has higher priority than communication PR-B/C/D. PR-A is evidence-only and may proceed independently.
+
+---
+
+## 7. Hard constraints
+
+1. Everything is RulePolicyV2 data rules; no part may reintroduce execution of LLM-generated code.
+2. P-1…P-12 prompt text must not change in these PRs.
+3. Do not touch real `~/.openclaw` or real workspace `.pd` state for PR-A experiments. Use temporary isolated workspaces/homes. If real runtime proof cannot be performed under that constraint, report “source evidence only” and name the missing proof.
+4. Do not weaken, skip, or delete tests to make them pass.
+5. Do not merge implementation PRs without Owner action; create the PR and stop for CI/review.
+6. New persistent tables may have their DDL changed only before merge to `main`. After merge, every change requires a schema-version upgrade and rebuild path. Every new-table PR must prove old-database upgrade plus `pd runtime init --confirm --rebuild-preserve-data` preserving that table's data.
+7. Communication policies are observe-only in this amendment.
+8. Owner decisions are never host self-reports, CLI invocations, or parsed conversation text.
+9. Do not add hardcoded governance rules for host misuse; use PD's normal pain/principle flow if such behavior appears.
+10. Do not open `read`, `search`, or `other` production admission.
+
+---
+
+## 8. Risks and failure modes
+
+1. **Noise risk**: treating every communication as a delivery checkpoint may flood the agent with observations.
 2. **Missed-case risk**: triggering only on `message` may miss completion-like `progress_card` updates; triggering on both may over-trigger.
-3. **Hook reality risk**: production trajectory rows prove the calls were recorded, but implementation must still verify the exact before-tool hook dispatch path for those tools.
+3. **Hook reality risk**: trajectory rows prove calls were recorded, not that they can be vetoed before execution.
 4. **False authority risk**: a host self-report must never become an Owner decision.
 5. **Semantic leakage risk**: moving too much judgment into deterministic facts recreates the current failure in a larger form.
-6. **Timing risk**: post-tool reminders are too late for preventing a harmful delivery; block/remind timing must be verified for the host surface before enforcement is raised.
-7. **Cross-host risk**: `communicate` is host-declared, not universal. A rule that requires it must degrade observably on hosts without communication dispatch.
+6. **Timing risk**: post-tool reminders are too late for preventing harmful delivery.
+7. **Cross-host risk**: `communicate` is host-declared, not universal.
+8. **Schema drift risk**: changing released DDL can silently degrade real workspaces; schema discipline is mandatory.
 
 ---
 
-## 8. Acceptance criteria for this SPEC amendment
+## 9. Acceptance criteria
 
 This amendment is successful when:
 
-1. the repository has a golden replay oracle that reproduces rows `215`/`1686`/`1896` through the same production fact reconstruction seam;
-2. the oracle exposes current production-route non-reachability for `message`/`progress_card` before runtime changes;
-3. after the minimal runtime change, the same oracle shows the candidate communication rule can reach evaluation without admitting unrelated `other` tools;
-4. generic `escalate` no longer uses `designGateResolution` as its completion authority;
-5. `design_approval` is no longer the default representation for method substitution, scope reduction, or prerequisite-missing Owner consent;
-6. the first completion/coverage rule is generated only in observe/remind mode and its replay noise is measured before any block enforcement.
+1. the PR-A evidence document exists, its conclusion table is complete, and its probe tests pass;
+2. `escalate` no longer reads `designGateResolution`, while design-gate regression tests prove the narrow design-approval semantics are unchanged;
+3. a Console Owner click satisfies the same-session/same-question `escalate` check; rewriting the question invalidates the old answer; rejection is honestly reported; unavailable storage produces unknown and never blocks;
+4. once admission is explicitly opened, governed `communicate` tools reach evaluation without admitting unrelated `other` tools;
+5. communication policies choosing `remind` or `block` are rejected;
+6. the observation trial either satisfies §5.4 or stops with improvement evidence rather than relaxed criteria;
+7. new tables have old-database upgrade and rebuild-preserve-data proof;
+8. full tests, `verify:merge`, export/architecture guards, and `npm run check:error-handbook` pass, with no P-1…P-12 prompt-text changes.
 
 ---
 
-## 9. Explicitly unresolved implementation details
+## 10. Design-addendum correspondence map
 
-These are intentionally left to implementation design because they require code-level Reality Audit and tests, not speculative invention here:
+This table preserves the relationship between the design addendum and this integrated SPEC:
 
-1. the exact persistence owner and migration shape of runtime OwnerDecision records;
-2. whether OwnerDecisionFact appears as a RuleExpression fact, an evaluator environment input, or both;
-3. the exact question-binding schema for escalation declarations;
-4. whether `progress_card` should be in the first candidate trigger or only in the measurement set;
-5. how custom checks should represent coverage reconciliation without creating a second shadow ledger.
+| Addendum section | Integrated location | Decision preserved |
+|---|---|---|
+| §0 general principles | §1, §7 | RulePolicyV2-only data rules; no LLM-generated-code execution; connection before creation; observe-first; DDL freeze |
+| §1 communication hook reality / PR-A | §6.1, §7.3 | evidence-only PR-A, isolated runtime constraint, honest “source evidence only” fallback |
+| §2.1 provenance | §3.2 | Console click is sole OwnerDecision write authority; conversation text is display-only; CLI is not a writer |
+| §2.2 data model | §3.3 | two-table append-only OwnerDecision model mirroring DesignGate |
+| §2.3 evaluation semantics | §3.4 | exact digest/revision/session binding, pending/rejected/unknown semantics |
+| §2.4 fact vs environment | §3.5 | evaluator environment input only; no fact-catalog addition |
+| §2.5 generation vocabulary | §3.6 | separate `owner_decision` from `design_approval`; no prompt-text edits |
+| §2.6 migration | §3.7 | no automatic migration under Clean-Slate |
+| §2.7 Console | §3.8 | panel shape and test-limit disclosure |
+| §3.1 communication target/evidence | §4.3 | no fabricated target; pathless family-level evidence; no body storage |
+| §3.2 first trigger | §4.4 | `message` + `session.hasWrites`; `progress_card` measurement only |
+| §3.3 enforcement restriction | §4.5 | observe-only; reject remind/block |
+| §3.4 cross-host | §4.6 | observable degradation |
+| §4 admission/activation | §4.2, §6.3, §7 | admission opens only after proof, oracle, and Owner approval |
+| §5 observation/noise criteria | §5 | fixed golden and noise acceptance criteria |
+| §6 generation-side behavior | §3.6, §6.3 | registry-rendered vocabulary and deterministic unsupported-reason cross-check |
+| §7 PR split/dependencies | §6 | PR-A/B/C/D ordering, serialization, and approval points |
+| §8 acceptance | §9 | same completion definition |
+| §9 explicit non-goals | §2, §7 | no coverage ledger, no hard block, no CLI decisions, no automatic conversation parsing |
+| §10 decision record/noise defaults/milestone priority | §5.4, §6.5 | fixed noise criteria and end-to-end milestone priority |
 
-These details must be resolved in the implementation PR with tests and documented drift, not assumed by this SPEC.
+Any future implementation PR must cite this integrated SPEC section rather than treating the addendum as a separate divergent authority.
