@@ -44,7 +44,8 @@ const CHECKS: readonly CustomCheck[] = [
   { id: 'c1', act: 'scope', question: 'What is out of scope?' },
 ];
 const DECLARE = 'pd mode declare --session s1 --file .principles/modes/s1.json';
-const WAIVE = 'pd mode waive --rule {ruleId} --reason "<why>"';
+/** The token host-runtime writes where the blocked rule's id goes, and the file it names for the reason (both plain text in every shell, RulePolicy audit R1). */
+const WAIVE = 'pd mode waive --rule __RULE_ID__ --reason-file ".principles/modes/waive-s1.txt"';
 const FILE = '.principles/modes/s1.json';
 
 function makePolicy(over: { label?: string; acts?: readonly CognitiveActId[]; checks?: readonly CustomCheck[]; why?: string } = {}): RulePolicyV2 {
@@ -161,10 +162,11 @@ describe('renderBlockMessage (P-3)', () => {
     expect(text).not.toContain(`[${name('investigate', EN)}]\nDo:`);
   });
 
-  it('adds the waiver paragraph only when waivers are allowed and remain, with {ruleId} replaced', () => {
+  it('adds the waiver paragraph only when waivers are allowed and remain, with the blocked rule id replacing the token', () => {
     const allowed = renderBlockMessage(args(EN, { ctx: { waiversRemaining: 2 } }));
-    expect(allowed).toContain('you may skip it once with a written reason (2 left in this session):\npd mode waive --rule rule-1 --reason "<why>"\nThe Owner will review your reason.');
-    expect(renderBlockMessage(args(ZH, { ctx: { waiversRemaining: 2 } }))).toContain('可以写明理由跳过一次（本会话还剩 2 次）：\npd mode waive --rule rule-1 --reason "<why>"\n理由会交给 Owner 审阅。');
+    // The reason is written into the file the command names: free text never travels on a command line.
+    expect(allowed).toContain('you may skip it once (2 left in this session). Write your reason (20 to 1000 characters) into the file the --reason-file option below names (this directory is never blocked), then run:\npd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt"\nThe Owner will review your reason.');
+    expect(renderBlockMessage(args(ZH, { ctx: { waiversRemaining: 2 } }))).toContain('可以跳过一次（本会话还剩 2 次）。先把理由（20 到 1000 个字符）写进下面命令里 --reason-file 指向的文件（这个目录不会被拦截），再运行：\npd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt"\n理由会交给 Owner 审阅。');
     const noQuota = renderBlockMessage(args(EN, { ctx: { enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 0 }, waiversRemaining: 0 } }));
     const noneLeft = renderBlockMessage(args(EN, { ctx: { waiversRemaining: 0 } }));
     const noHint = renderBlockMessage(args(EN, { ctx: { waiveHint: null } }));
@@ -335,7 +337,7 @@ describe('renderReminderMessage (P-3b)', () => {
   });
 
   it('adds the waiver line only when waivers are allowed and remain', () => {
-    expect(renderReminderMessage(remind())).toContain('If this reminder does not apply, run: pd mode waive --rule rule-1 --reason "<why>"');
+    expect(renderReminderMessage(remind())).toContain('If this reminder does not apply, you may waive it: write your reason (20 to 1000 characters) into the file the --reason-file option names, then run: pd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt"');
     expect(renderReminderMessage(remind({ ctx: { waiversRemaining: 0 } }))).not.toContain('does not apply');
   });
 

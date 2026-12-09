@@ -2032,6 +2032,30 @@
       ],
       "whyNotInternal": "The workspace recorder factory accepts the same write input shape the core runners emit, making the cross-package port explicit.",
       "alternativeConsidered": "A local structural copy was rejected because observe/why/possibleSource/principleId are one contract owned by the core store."
+    },
+    {
+      "entry": "./runtime/internalization/bash-risk",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "symbol": "renderPdRecoveryCommand",
+      "kind": "value",
+      "consumers": [
+        "packages/host-runtime/src/mode-state-facts.ts"
+      ],
+      "whyNotInternal": "The recovery hint printed in a block message and the recognizer that exempts it in the gate must agree on which invocations count as recovery controls; one core renderer that re-identifies its own output is the only way host-runtime cannot print a hint its gate refuses on Windows.",
+      "alternativeConsidered": "A host-runtime copy of the quoting rules was rejected: two quoting implementations are exactly how Windows hints stopped matching the recognizer."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "addedIn": "PRI-1342",
+      "expiresAt": "2027-12-09",
+      "symbol": "isWaiverReasonFilePath",
+      "kind": "value",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts"
+      ],
+      "whyNotInternal": "pd mode waive --reason-file must apply the same Modes_Dir membership rule declarations use (realpath, whole segments, win32 case folding); a CLI-local copy could let a reason file sit outside the one directory the gate never blocks.",
+      "alternativeConsidered": "A pd-cli startsWith check was rejected: it lacks the whole-segment and win32 case-folding semantics of toPolicyPathKey."
     }
   ],
   "removals": [

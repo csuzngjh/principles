@@ -53,8 +53,8 @@ exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`]
 }
 3. 运行：pd mode declare --session s1 --file .principles/modes/s1.json
 完成后重新执行这个动作。
-如果你确定这次触发不适用于当前情况，可以写明理由跳过一次（本会话还剩 1 次）：
-pd mode waive --rule rule-1 --reason "<why>"
+如果你确定这次触发不适用于当前情况，可以跳过一次（本会话还剩 1 次）。先把理由（20 到 1000 个字符）写进下面命令里 --reason-file 指向的文件（这个目录不会被拦截），再运行：
+pd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt"
 理由会交给 Owner 审阅。
 
 【调查】
@@ -131,8 +131,8 @@ What to do:
 }
 3. Run: pd mode declare --session s1 --file .principles/modes/s1.json
 Then retry this action.
-If you are sure this trigger does not fit the current situation, you may skip it once with a written reason (1 left in this session):
-pd mode waive --rule rule-1 --reason "<why>"
+If you are sure this trigger does not fit the current situation, you may skip it once (1 left in this session). Write your reason (20 to 1000 characters) into the file the --reason-file option below names (this directory is never blocked), then run:
+pd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt"
 The Owner will review your reason.
 
 [Investigate]
@@ -164,7 +164,7 @@ exports[`renderReminderMessage (P-3b) > renders the full text in both languages 
 - 〔调查〕Which callers did you read?（在该动作产出的 customAnswers.c0 中回答）
 完成后把产出写进 .principles/modes/s1.json 并运行：pd mode declare --session s1 --file .principles/modes/s1.json
 如果继续不处理，再提醒 1 次后，下一次同类动作会被拦下。
-如果这条提醒不适用，可以运行：pd mode waive --rule rule-1 --reason "<why>""
+如果这条提醒不适用，可以把理由（20 到 1000 个字符）写进命令里 --reason-file 指向的文件后申辩：pd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt""
 `;
 
 exports[`renderReminderMessage (P-3b) > renders the full text in both languages (snapshots) 2`] = `
@@ -175,7 +175,7 @@ This rule also asks you to answer:
 - [Investigate] Which callers did you read? (answer in customAnswers.c0 of that step's output)
 When done, write the output to .principles/modes/s1.json and run: pd mode declare --session s1 --file .principles/modes/s1.json
 If you keep going without doing this, after 1 more reminder(s) the next such action will be blocked.
-If this reminder does not apply, run: pd mode waive --rule rule-1 --reason "<why>""
+If this reminder does not apply, you may waive it: write your reason (20 to 1000 characters) into the file the --reason-file option names, then run: pd mode waive --rule rule-1 --reason-file ".principles/modes/waive-s1.txt""
 `;
 
 exports[`renderScopeDriftMessage (P-4) > renders the full text in both languages (snapshots) 1`] = `

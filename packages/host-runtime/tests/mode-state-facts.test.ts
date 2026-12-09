@@ -10,15 +10,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqliteConnection } from '@principles/core/runtime';
+import { identifyRecoveryControl } from '@principles/core/runtime/internalization/bash-risk';
 import { validateRuleContextV2, UNAVAILABLE_RULE_CONTEXT } from '@principles/core/runtime/internalization/rule-context-v2';
 import {
   SqliteDecisionLedgerStore,
   SqliteModeDeclarationStore,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { loadModeStateFact, resolveTrustedPdBinary, toScopeKeys, type ModeStateQuery } from '../src/mode-state-facts.js';
 
 const SESSION = 'abcdef123456-s1';
 const T = (minute: number): Date => new Date(Date.UTC(2026, 11, 5, 10, minute, 0));
+const POSIX_PD = '/opt/principles-disciple/bin/pd';
+/** Installer shims as `path.resolve` spells them on Windows; the second sits under a profile with a space. */
+const WINDOWS_PD = 'C:\\Users\\Me\\.pd\\runtime\\bin\\pd.cmd';
+const WINDOWS_SPACED_PD = 'C:\\Program Files\\Principles Disciple\\.pd\\runtime\\bin\\pd.cmd';
 
 let gov = '';
 let project = '';
@@ -48,7 +54,8 @@ function query(overrides: Partial<ModeStateQuery> = {}): ModeStateQuery {
     hostKind: 'codex',
     hostSessionId: SESSION,
     governanceWorkspaceDir: gov,
-    pdBin: 'pd',
+    // A proven shim unless a test names another one or none: hints are part of what is read.
+    pdBin: POSIX_PD,
     ruleIds: ['rule-a'],
     ...overrides,
   };
@@ -261,10 +268,12 @@ describe('loadModeStateFact', () => {
 
 describe('hints', () => {
   it('builds the declare and waive commands from host values only', () => {
-    const fact = loadModeStateFact(query({ pdBin: 'pd', labelHint: 'Plan The Change!' }));
+    const fact = loadModeStateFact(query({ pdBin: POSIX_PD, labelHint: 'Plan The Change!' }));
     expect(fact.suggestedFile).toBe('.principles/modes/plan-the-change-abcdef12.json');
-    expect(fact.declareHint).toBe(`pd mode declare --workspace "${gov}" --project "${project}" --session "${SESSION}" --file "${fact.suggestedFile}"`);
-    expect(fact.waiveHint).toBe(`pd mode waive --workspace "${gov}" --project "${project}" --session "${SESSION}" --rule "{ruleId}" --reason "<写明为什么这次不适用>"`);
+    expect(fact.declareHint).toBe(`${POSIX_PD} mode declare --workspace "${gov}" --project "${project}" --session "${SESSION}" --file "${fact.suggestedFile}"`);
+    // The reason is never part of the command: the agent writes it into a file of the never-blocked modes directory.
+    expect(fact.waiveHint).toBe(`${POSIX_PD} mode waive --workspace "${gov}" --project "${project}" --session "${SESSION}" --rule "__RULE_ID__" --reason-file ".principles/modes/waive-plan-the-change-abcdef12.txt"`);
+    expect(fact.waiveHint).not.toContain('--reason ');
   });
 
   it('omits recovery hints without making mode state unavailable when pd is unproven', () => {
@@ -276,18 +285,30 @@ describe('hints', () => {
     assertValid(fact);
   });
 
-  it('uses the english reason placeholder for the en locale', () => {
-    const fact = loadModeStateFact(query({ locale: 'en' }));
-    expect(fact.waiveHint).toContain('--reason "<say why this does not apply this time>"');
+  it('never puts reason text on a command line: the hint only names the file the reason goes into', () => {
+    const hint = String(loadModeStateFact({ ...query(), pdBin: POSIX_PD }).waiveHint);
+    expect(hint).toContain('--reason-file ".principles/modes/waive-mode-abcdef12.txt"');
+    expect(hint).not.toContain('--reason ');
+    // Paths, ids and a file name only: there is nothing left a shell could read as anything but text.
+    expect(hint).toMatch(/^\/[^\s"<>$`&|;()]* mode waive (?:--[\w-]+ "[A-Za-z0-9_.\/:\\ -]+" ?)+$/);
   });
 
   it('falls back to "mode" when the label has no usable characters', () => {
     expect(loadModeStateFact(query({ labelHint: '先查证' })).suggestedFile).toMatch(/^\.principles\/modes\/mode-/);
   });
 
-  it('quotes a pd binary path that contains spaces', () => {
-    const fact = loadModeStateFact(query({ pdBin: '"C:\\Program Files\\pd\\pd.cmd"' }));
-    expect(fact.declareHint?.startsWith('"C:\\Program Files\\pd\\pd.cmd" mode declare')).toBe(true);
+  it('writes a POSIX shim with a space in its path inside double quotes', () => {
+    const spaced = '/opt/principles disciple/bin/pd';
+    const fact = loadModeStateFact(query({ pdBin: spaced }));
+    expect(fact.declareHint?.startsWith(`"${spaced}" mode declare --workspace`)).toBe(true);
+  });
+
+  it('writes a Windows shim bare, and behind the PowerShell call operator when its path has a space', () => {
+    const bare = loadModeStateFact(query({ pdBin: WINDOWS_PD }));
+    expect(bare.declareHint?.startsWith(`${WINDOWS_PD} mode declare --workspace`)).toBe(true);
+    const spaced = loadModeStateFact(query({ pdBin: WINDOWS_SPACED_PD }));
+    expect(spaced.declareHint?.startsWith(`& "${WINDOWS_SPACED_PD}" mode declare --workspace`)).toBe(true);
+    expect(spaced.waiveHint?.startsWith(`& "${WINDOWS_SPACED_PD}" mode waive --workspace`)).toBe(true);
   });
 
   it.each([
@@ -296,6 +317,9 @@ describe('hints', () => {
     ['backtick in workspace', { governanceWorkspaceDir: '/tmp/`id`' }],
     ['newline in project', { projectRoot: '/tmp/a\nb' }],
     ['unsafe pd binary', { pdBin: 'pd; rm -rf /' }],
+    ['a relative pd binary', { pdBin: 'pd' }],
+    ['a percent in a Windows shim path (cmd.exe expands it)', { pdBin: 'C:\\Users\\a%b\\.pd\\runtime\\bin\\pd.cmd' }],
+    ['a percent in a Windows workspace path', { pdBin: WINDOWS_PD, governanceWorkspaceDir: 'C:\\Users\\a%b\\proj\\.pd' }],
   ] as const)('refuses %s with hint_unsafe_value', (_label, patch) => {
     const fact = loadModeStateFact(query(patch));
     expect(fact.status).toBe('unavailable');
@@ -303,6 +327,44 @@ describe('hints', () => {
     expect(fact.declareHint).toBeNull();
     expect(fact.waiveHint).toBeNull();
     assertValid(fact);
+  });
+});
+
+/**
+ * RulePolicy audit R1 (P0): hints are written by core's recovery-command renderer, the one
+ * module that also reads commands back. Before R1 host-runtime spelled the command word
+ * itself: on Windows it printed an unquoted backslash path its own recogniser refused
+ * (rules then blocked the very command the block message told the host to run), and a
+ * profile with a space produced a quoted path PowerShell cannot call. ERR-180: the test
+ * feeds the EMITTED string to the real recogniser, not a constant built beside it.
+ */
+describe('hints and the recogniser share one command format (RulePolicy audit R1)', () => {
+  it.each([
+    [POSIX_PD],
+    ['/opt/principles disciple/bin/pd'],
+    [WINDOWS_PD],
+    [WINDOWS_SPACED_PD],
+  ])('every hint built for %s is a recovery control for the gate that prints it', (pdBin) => {
+    const fact = loadModeStateFact(query({ pdBin, labelHint: 'Plan The Change!' }));
+    expect(fact.status).toBe('absent');
+    // The message renderer substitutes the rule being blocked for the placeholder.
+    const declare = String(fact.declareHint);
+    const waive = String(fact.waiveHint).replace('__RULE_ID__', 'rule-a');
+    expect(identifyRecoveryControl(declare, [pdBin])).toBe('mode_declare');
+    expect(identifyRecoveryControl(waive, [pdBin])).toBe('mode_waive');
+    const options = { canonicalKind: 'execute' as const, trustedPdBinaries: [pdBin] };
+    expect(buildRuleHostAction('Bash', { command: declare }, project, options).recoveryControl).toBe('mode_declare');
+    expect(buildRuleHostAction('Bash', { command: waive }, project, options).recoveryControl).toBe('mode_waive');
+    // And without the host's proof of the installed shim the same text is nobody's recovery control.
+    expect(identifyRecoveryControl(declare)).toBeUndefined();
+    expect(identifyRecoveryControl(waive, [pdBin === POSIX_PD ? WINDOWS_PD : POSIX_PD])).toBeUndefined();
+  });
+
+  it('stays recognised when the workspace path contains spaces', () => {
+    const pdBin = WINDOWS_PD;
+    const fact = loadModeStateFact(query({ pdBin, governanceWorkspaceDir: path.join(gov, 'gov dir with spaces') }));
+    expect(fact.declareHint).toContain(`--workspace "${path.join(gov, 'gov dir with spaces')}"`);
+    expect(identifyRecoveryControl(String(fact.declareHint), [pdBin])).toBe('mode_declare');
   });
 });
 
@@ -323,37 +385,35 @@ describe('resolveTrustedPdBinary', () => {
     return target;
   }
 
-  it('returns the installed shim as bin and as the only trusted path', () => {
+  it('returns the installed shim as the only trusted path', () => {
     const shim = install('pd.cmd');
     const resolved = resolveTrustedPdBinary({ HOME: home }, 'win32');
     expect(resolved).toMatchObject({ source: 'installed_runtime', trusted: [path.resolve(shim)] });
-    expect(resolved.bin).toBe(path.resolve(shim));
   });
 
   it('uses the extensionless shim on posix hosts', () => {
     const shim = install('pd');
-    expect(resolveTrustedPdBinary({ HOME: home }, 'linux')).toMatchObject({ bin: path.resolve(shim), trusted: [path.resolve(shim)] });
+    expect(resolveTrustedPdBinary({ HOME: home }, 'linux')).toMatchObject({ trusted: [path.resolve(shim)] });
   });
 
-  it('quotes a path with spaces in bin but keeps the raw path in trusted', () => {
+  it('keeps the raw spaced path in trusted: quoting a command is the renderer\'s job, not the resolver\'s', () => {
     const spaced = path.join(home, 'with space');
     fs.mkdirSync(path.join(spaced, '.pd', 'runtime', 'bin'), { recursive: true });
     const shim = path.join(spaced, '.pd', 'runtime', 'bin', 'pd');
     fs.writeFileSync(shim, '', 'utf8');
     const resolved = resolveTrustedPdBinary({ HOME: spaced }, 'linux');
-    expect(resolved.bin).toBe(`"${path.resolve(shim)}"`);
     expect(resolved.trusted).toEqual([path.resolve(shim)]);
   });
 
-  it('falls back to a bare pd (PATH lookup, nothing trusted) when no shim is installed, saying why', () => {
+  it('trusts nothing (PATH lookup) when no shim is installed, saying why', () => {
     const resolved = resolveTrustedPdBinary({ HOME: home }, 'linux');
-    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
+    expect(resolved).toMatchObject({ trusted: [], source: 'path_lookup' });
     expect(resolved.reason).toContain('shim_not_found');
   });
 
-  it('falls back when the PD home cannot be resolved', () => {
+  it('trusts nothing when the PD home cannot be resolved', () => {
     const resolved = resolveTrustedPdBinary({ HOME: home, PD_EXPERIMENT_ROOT: 'relative/root' }, 'linux');
-    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
+    expect(resolved).toMatchObject({ trusted: [], source: 'path_lookup' });
     expect(resolved.reason).toContain('pd_home_unresolved');
   });
 

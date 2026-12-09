@@ -11,6 +11,7 @@ export {
   validateModeDeclarationV1,
   validateWaiverV1,
   isDeclarationFilePath,
+  isWaiverReasonFilePath,
   MODE_DECLARATION_MAX_BYTES,
   MODE_DECLARATION_DIR_KEY,
   MODE_DECLARATION_EXEMPT_PREFIXES,

@@ -112,7 +112,19 @@ const UNPARSED_FRAGMENTS: readonly ((w: string) => string)[] = [
   () => '(git status)',
   () => 'diff <(ls) b',
   () => 'tee >(cat)',
+  // RulePolicy audit R1: a wrapper hides the words that really run.
+  () => 'cmd /c git reset --hard',
+  (w) => `bash -c "git push ${w}"`,
+  () => 'powershell -Command "git push --force"',
+  () => 'env git push --force',
 ];
+
+/** Wrappers whose whole purpose is to run another command or a script the classifier cannot read. */
+const WRAPPERS: readonly string[] = ['cmd /c', 'powershell -Command', 'pwsh -c', 'bash -c', 'sh -c', 'env', 'sudo', 'command', 'iex'];
+
+/** How the same program can be spelled on Windows (and by absolute path anywhere). */
+const GIT_SPELLINGS: readonly string[] = ['git.exe', 'GIT.EXE', '/usr/bin/git', '"C:\\Program Files\\Git\\cmd\\git.exe"'];
+const GH_SPELLINGS: readonly string[] = ['gh.exe', '"C:\\Program Files\\GitHub CLI\\gh.exe"'];
 
 describe('Property 19: command classification', () => {
   it('(a) chain classes equal the union of each fragment\'s expected classes', () => {
@@ -209,5 +221,57 @@ describe('Property 19: command classification', () => {
 describe('Property 19: unparsed trigger examples (confirm the generator pool)', () => {
   it.each(UNPARSED_FRAGMENTS.map((make) => make('abc')))('%s is unparsed', (text) => {
     expect(classifyCommand(text)).toEqual({ unparsed: true });
+  });
+});
+
+/**
+ * RulePolicy audit R1 (P0). A wrapper or a Windows spelling used to report `{ classes: [] }`,
+ * a definite "no version-control effect". Property (h) pins the first half: anything behind a
+ * wrapper is unknown. Property (i) pins the second: another spelling of the same program is
+ * the same program, so a rule written on `action.commandClasses` still sees it.
+ */
+describe('Property 19 (R1): wrappers are unknown; other spellings of git are git', () => {
+  it('(h) a wrapper in front of any fragment is unparsed, quoted or not', () => {
+    fc.assert(
+      fc.property(anyFragmentArb, fc.constantFrom(...WRAPPERS), fc.boolean(), (fragment, wrapper, quote) => {
+        const inner = quote ? `"${fragment.text}"` : fragment.text;
+        expect(classifyCommand(`${wrapper} ${inner}`)).toEqual({ unparsed: true });
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it('(i) a Windows or absolute-path spelling of git/gh classifies exactly like the bare name', () => {
+    fc.assert(
+      fc.property(anyFragmentArb, fc.boolean(), fc.nat(), (fragment, assignments, pick) => {
+        const spellings = fragment.text.startsWith('gh ') ? GH_SPELLINGS : GIT_SPELLINGS;
+        const spelling = spellings[pick % spellings.length] as string;
+        const prefix = assignments ? 'FOO=bar LC_ALL=C ' : '';
+        const text = fragment.text.replace(/^git(?= )/, spelling).replace(/^gh(?= )/, spelling);
+        expect(classesOf(`${prefix}${text}`)).toEqual([...fragment.expected].sort());
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it('(j) a fragment carrying a PowerShell backtick is unparsed: POSIX and PowerShell read it differently', () => {
+    fc.assert(
+      fc.property(anyFragmentArb, (fragment) => {
+        expect(classifyCommand(`${fragment.text} \`x\``)).toEqual({ unparsed: true });
+      }),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it('(k) a backslash in command position is unparsed: a path separator on Windows, an escape in POSIX', () => {
+    fc.assert(
+      fc.property(anyFragmentArb, (fragment) => {
+        expect(classifyCommand(`\\${fragment.text}`)).toEqual({ unparsed: true });
+        expect(classifyCommand(`C:\\Windows\\System32\\cmd.exe /c ${fragment.text}`)).toEqual({ unparsed: true });
+        // Among the arguments the same character is data: the class is unchanged.
+        expect(classesOf(fragment.text.replace(/ -m /, ' -m fix\\ the\\ typo '))).toEqual(classesOf(fragment.text));
+      }),
+      { numRuns: NUM_RUNS },
+    );
   });
 });

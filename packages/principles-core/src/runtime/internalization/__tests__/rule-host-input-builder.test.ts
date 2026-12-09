@@ -564,16 +564,24 @@ describe('PRI-1208 Stage 2: one RuleHostInput assembly for runtime and replay', 
 });
 
 describe('host-owned recovery controls preserve exact official access', () => {
+  // RulePolicy audit R1: bare `pd` is resolved by the shell and may be a same-named script, so it is an
+  // ordinary command. The recovery entry is the installer-owned shim the host lists as trusted.
+  const TRUSTED = '/opt/principles-disciple/bin/pd';
+  const trusted = { canonicalKind: 'execute' as const, trustedPdBinaries: [TRUSTED] };
   it.each([
-    ['pd activation list --json', 'pd_status'],
-    ['pd activation list --json --workspace "C:/workspace with spaces"', 'pd_status'],
-    ['pd activation deactivate --activation-id act_123', 'rulecode_deactivate'],
-    ['pd activation deactivate --activation-id act_123 -w /workspace', 'rulecode_deactivate'],
-  ])('recognizes %s', async (command, expected) => {
+    ['activation list --json', 'pd_status'],
+    ['activation list --json --workspace "C:/workspace with spaces"', 'pd_status'],
+    ['activation deactivate --activation-id act_123', 'rulecode_deactivate'],
+    ['activation deactivate --activation-id act_123 -w /workspace', 'rulecode_deactivate'],
+  ])('recognizes %s behind the trusted shim, and not as bare pd', async (rest, expected) => {
     const { buildRuleHostAction } = await import('../rule-host-input-builder.js');
     const { classifyCommandRisk } = await import('../bash-risk.js');
+    const command = `${TRUSTED} ${rest}`;
     expect(classifyCommandRisk(command)).not.toBe('safe');
-    expect(buildRuleHostAction('Bash', { command }, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBe(expected);
+    expect(buildRuleHostAction('Bash', { command }, '/workspace', trusted).recoveryControl).toBe(expected);
+    // without the host's proof of the installed shim, or spelled with the bare word, nobody's recovery control
+    expect(buildRuleHostAction('Bash', { command }, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBeUndefined();
+    expect(buildRuleHostAction('Bash', { command: `pd ${rest}` }, '/workspace', trusted).recoveryControl).toBeUndefined();
   });
   it.each([
     'pd activation list --json && rm file', 'pd activation list --json > result',
@@ -589,13 +597,19 @@ describe('host-owned recovery controls preserve exact official access', () => {
     'pd activation deactivate --activation-id act_123 --reason-code x',
   ])('does not grant control authority to %s', async (command) => {
     const { buildRuleHostAction } = await import('../rule-host-input-builder.js');
-    expect(buildRuleHostAction('Bash', { command, recoveryControl: 'pd_status' }, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBeUndefined();
+    // the same words behind the trusted shim widen nothing either
+    const behindShim = command.replace(/^pd /, `${TRUSTED} `);
+    expect(buildRuleHostAction('Bash', { command, recoveryControl: 'pd_status' }, '/workspace', trusted).recoveryControl).toBeUndefined();
+    expect(buildRuleHostAction('Bash', { command: behindShim, recoveryControl: 'pd_status' }, '/workspace', trusted).recoveryControl).toBeUndefined();
   });
   it('ignores params authority and non-execute tools', async () => {
     const { buildRuleHostAction } = await import('../rule-host-input-builder.js');
-    const params = { command: 'pd activation list --json', recoveryControl: 'rulecode_deactivate' };
-    expect(buildRuleHostAction('read', params, '/workspace', { canonicalKind: 'read' }).recoveryControl).toBeUndefined();
-    expect(buildRuleHostAction('Bash', params, '/workspace', { canonicalKind: 'execute' }).recoveryControl).toBe('pd_status');
+    const params = { command: `${TRUSTED} activation list --json`, recoveryControl: 'rulecode_deactivate' };
+    expect(buildRuleHostAction('read', params, '/workspace', { ...trusted, canonicalKind: 'read' }).recoveryControl).toBeUndefined();
+    expect(buildRuleHostAction('Bash', params, '/workspace', trusted).recoveryControl).toBe('pd_status');
+    // a marker claimed in params cannot vouch for a bare word
+    const bare = { command: 'pd activation list --json', recoveryControl: 'pd_status' as const };
+    expect(buildRuleHostAction('Bash', bare, '/workspace', trusted).recoveryControl).toBeUndefined();
   });
 });
 

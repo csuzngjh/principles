@@ -5,15 +5,17 @@
  * redirected by the agent's own filesystem/PATH manipulation, so it is never
  * treated as the recovery entry. Only the exact absolute shim owned by the
  * installer may be marked as trusted; when that shim cannot be proven to
- * exist, no trusted binary is returned and mode commands fail closed.
+ * exist, no trusted binary is returned and recovery commands fail closed.
+ *
+ * This module answers ONE question — which absolute shim may be trusted? — and
+ * never spells shell text. When no shim is proven the gate prints no recovery
+ * command at all; it used to print bare `pd`, which its own recogniser refused.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolvePdHome } from '@principles/install-layout';
 
 export interface TrustedPdBinaryResolution {
-  /** Command word a host may print in a recovery hint: absolute path, quoted when it has spaces, or bare `pd` when unproven. */
-  readonly bin: string;
   /** Absolute shim paths that may be trusted by `identifyRecoveryControl`. Empty when the shim is unproven. */
   readonly trusted: readonly string[];
   readonly source: 'installed_runtime' | 'path_lookup';
@@ -25,7 +27,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function unavailable(reason: string): TrustedPdBinaryResolution {
-  return { bin: 'pd', trusted: [], source: 'path_lookup', reason };
+  return { trusted: [], source: 'path_lookup', reason };
 }
 
 /** Resolve the installer-owned pd shim read-only; never create or modify anything under the install directory. */
@@ -42,9 +44,7 @@ export function resolveTrustedPdBinary(
     const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unreadable';
     return unavailable(`shim_not_found: ${shim} (${code})`);
   }
-  return {
-    bin: /\s/.test(shim) ? `"${shim}"` : shim,
-    trusted: [shim],
-    source: 'installed_runtime',
-  };
+  // The raw absolute path: how a path is written into a command is owned by core's
+  // recovery-command renderer, the same code that reads it back (RulePolicy audit R1).
+  return { trusted: [shim], source: 'installed_runtime' };
 }

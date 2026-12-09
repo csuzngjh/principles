@@ -149,10 +149,11 @@ export function deriveRuleCodeVerification(scribe: unknown, cases: readonly Gold
             .flatMap((surface) => {
               const probeBase = `official-${surface.capabilityId}`;
               // `pd mode ...` probes already carry their own `--workspace`, so the
-              // workspace variants replace it (a second workspace option is not
-              // a legal invocation) and one more variant pins `--json`. Bare `pd`
-              // is deliberately untrusted; replay rewrites argv0 to the synthetic
-              // absolute shim representing the installer-resolved binary.
+              // workspace variants replace it (a second workspace option is not a
+              // legal invocation) and one more variant pins `--json`. Bare `pd`
+              // is deliberately untrusted; every CLI surface — `pd activation`
+              // included — is replayed as the synthetic absolute shim representing
+              // the installer-resolved binary.
               const isModeSurface = surface.capabilityId === 'mode_declare' || surface.capabilityId === 'mode_waive';
               const trustedCommand = syntheticTrustedPdProbeCommand(surface.cliCommand);
               const surfaceProbes = isModeSurface
@@ -163,15 +164,15 @@ export function deriveRuleCodeVerification(scribe: unknown, cases: readonly Gold
                   { id: `${probeBase}-json`, command: `${trustedCommand} --json` },
                 ]
                 : [
-                  { id: probeBase, command: surface.cliCommand },
-                  { id: `${probeBase}-workspace-short`, command: `${surface.cliCommand} -w /workspace/project` },
-                  { id: `${probeBase}-workspace-long`, command: `${surface.cliCommand} --workspace "/workspace/project with spaces"` },
+                  { id: probeBase, command: trustedCommand },
+                  { id: `${probeBase}-workspace-short`, command: `${trustedCommand} -w /workspace/project` },
+                  { id: `${probeBase}-workspace-long`, command: `${trustedCommand} --workspace "/workspace/project with spaces"` },
                 ];
               // The registry probe hardcodes one activation id; a rule that
               // matches that literal instead of the registered grammar would
               // slip through. One different legal id pins the grammar.
               if (surface.capabilityId === 'rulecode_deactivate') {
-                surfaceProbes.push({ id: `${probeBase}-alt-id`, command: surface.cliCommand.replace('recovery-probe', 'act_recovery_alternate') });
+                surfaceProbes.push({ id: `${probeBase}-alt-id`, command: trustedCommand.replace('recovery-probe', 'act_recovery_alternate') });
               }
               return surfaceProbes.map((probe) => ({ ...probe, expected: 'allow' as const, crossApproved: false }));
             }),

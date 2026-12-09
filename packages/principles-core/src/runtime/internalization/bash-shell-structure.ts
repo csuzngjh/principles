@@ -396,3 +396,16 @@ export function findGitSubcommand(args: readonly string[]): { sub: string; rest:
   if (sub === undefined || sub.startsWith('-')) return undefined;
   return { sub, rest: args.slice(i + 1) };
 }
+
+/**
+ * Programs whose whole purpose is to run another command, a script or a shell
+ * line the structure layer cannot read: whatever follows is not the command
+ * that runs. The command classifier reports such a segment as unknown rather
+ * than as "no version-control effect" (RulePolicy audit R1). Compared by
+ * lowercase program name without a `.exe` / `.cmd` / `.bat` suffix.
+ */
+export const COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
+  'sh', 'bash', 'zsh', 'dash', 'ksh', 'powershell', 'pwsh', 'cmd', 'eval', 'source', '.', 'xargs',
+  'awk', 'sed', 'perl', 'expect', 'ssh', 'env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'time',
+  'iex', 'invoke-expression', 'start', 'start-process', 'wscript', 'cscript',
+]);

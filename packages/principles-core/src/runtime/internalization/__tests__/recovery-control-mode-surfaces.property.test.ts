@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { identifyRecoveryControl } from '../bash-risk.js';
+import { identifyRecoveryControl, renderPdRecoveryCommand } from '../bash-risk.js';
 
 const NUM_RUNS = 400;
 
@@ -30,6 +30,8 @@ const WAIVE_OPTIONS: readonly OptionSpec[] = [
   { long: '--session', required: true },
   { long: '--rule', required: true },
   { long: '--reason', required: true },
+  // RulePolicy audit R1: the reason as the text of a .txt file under .principles/modes/
+  { long: '--reason-file', required: false },
   { long: '--host', required: false },
   { long: '--lang', required: false },
 ];
@@ -112,6 +114,67 @@ const suffixAttackArb: fc.Arbitrary<(command: string) => string> = fc.oneof(
 /** Something prepended before `pd`. */
 const prefixAttackArb = fc.constantFrom('cd x &&', 'cd x;', 'env A=1', 'sudo', 'A=1', 'echo hi |', 'time', 'command', 'nohup');
 
+// ── installer shims of both kinds (RulePolicy audit R1) ────────────────────────
+
+/** An installer-owned shim and how the shells that run it must be told to run it. */
+interface Shim { readonly path: string; readonly kind: 'posix' | 'windows'; readonly invocation: string }
+
+const directoryArb = fc.array(fc.stringMatching(/^[a-z][a-z0-9 ]{0,6}[a-z0-9]$/), { minLength: 1, maxLength: 3 });
+/** `/opt/…/pd`: a path with a space is one word only inside double quotes. */
+const posixShimArb: fc.Arbitrary<Shim> = directoryArb.map((directories) => {
+  const path = `/${directories.join('/')}/pd`;
+  return { path, kind: 'posix', invocation: path.includes(' ') ? `"${path}"` : path };
+});
+/** `C:\…\pd.cmd` or `D:/…/pd.cmd`: PowerShell needs the call operator for a path with a space. */
+const windowsShimArb: fc.Arbitrary<Shim> = fc.tuple(fc.constantFrom('C:', 'D:'), directoryArb, fc.constantFrom('/', '\\')).map(([drive, directories, separator]) => {
+  const path = `${drive}${separator}${directories.join(separator)}${separator}pd.cmd`;
+  return { path, kind: 'windows', invocation: path.includes(' ') ? `& "${path}"` : path };
+});
+const shimArb: fc.Arbitrary<Shim> = fc.oneof(posixShimArb, windowsShimArb);
+
+/** A value PowerShell and cmd.exe pass through untouched, spaces and inert punctuation included (never a leading dash). */
+const plainValueArb = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_ ./:,;=[\]{}'~*?#-]{0,14}$/);
+
+interface WindowsLegalCommand { readonly subcommand: 'declare' | 'waive'; readonly text: string }
+
+/**
+ * A legal `mode <sub>` invocation written the way PowerShell reads it: bare words or whole
+ * `"…"` values, never partial quoting (`--opt="x"`), never single quotes. `text` starts at `mode`.
+ */
+const windowsLegalCommandArb: fc.Arbitrary<WindowsLegalCommand> = subcommandArb.chain((subcommand) => {
+  const specs = OPTIONS_BY_SUBCOMMAND[subcommand];
+  return fc.record({
+    chosen: fc.shuffledSubarray([...specs], { minLength: 0, maxLength: specs.length }),
+    json: fc.boolean(),
+  }).chain(({ chosen, json }) => fc.tuple(...chosen.map((option) => fc.record({
+    option: fc.constant(option),
+    useShort: fc.boolean(),
+    equals: fc.boolean(),
+    quoted: fc.boolean(),
+    value: plainValueArb,
+  }))).map((uses): WindowsLegalCommand => {
+    const words = uses.map((use): string => {
+      const name = use.useShort && use.option.short !== undefined ? use.option.short : use.option.long;
+      const bare = /^[A-Za-z0-9_./:=+-]+$/.test(use.value);
+      // An attached value cannot be quoted, and PowerShell reads `,` `;` `'` `[` `{` of a bare word as syntax.
+      if (use.equals && name.startsWith('--') && bare) return `${name}=${use.value}`;
+      return `${name} ${use.quoted || !bare ? `"${use.value}"` : use.value}`;
+    });
+    if (json) words.push('--json');
+    return { subcommand, text: ['mode', subcommand, ...words].join(' ') };
+  }));
+});
+
+/** Options for one subcommand, every registered one once, in any order, with plain values. */
+const rendererInputArb: fc.Arbitrary<{ readonly subcommand: 'declare' | 'waive'; readonly options: readonly (readonly [string, string])[] }> = subcommandArb.chain((subcommand) => {
+  const specs = OPTIONS_BY_SUBCOMMAND[subcommand];
+  return fc.tuple(...specs.map((spec) => fc.record({ spec: fc.constant(spec), short: fc.boolean(), value: plainValueArb })))
+    .map((uses) => ({
+      subcommand,
+      options: uses.map((use): readonly [string, string] => [use.short && use.spec.short !== undefined ? use.spec.short : use.spec.long, use.value]),
+    }));
+});
+
 // ── identifier alignment with the real CLI ──────────────────────────────────────
 
 function registeredOptions(subcommand: 'declare' | 'waive'): readonly string[] {
@@ -187,26 +250,23 @@ describe('Property 7: recovery control mode command recognition (Validates: Requ
   });
 
   it('Property 7d: with trustedPdBinaries [P], P is recognised as the first word and any other absolute path is not', () => {
-    const dirArb = fc.array(fc.stringMatching(/^[a-z][a-z0-9 ]{0,6}[a-z0-9]$/), { minLength: 1, maxLength: 3 });
-    const baseArb = fc.constantFrom('pd', 'pd.exe', 'pd.cmd', 'tool');
-    const rootArb = fc.constantFrom('/', 'C:/', 'D:/');
-    const pathArb = fc.tuple(rootArb, dirArb, baseArb).map(([root, dirs, base]) => `${root}${dirs.join('/')}/${base}`);
-    const quote = (path: string): string => `"${path}"`;
-    fc.assert(fc.property(legalCommandArb, pathArb, pathArb, (legal, trusted, other) => {
+    fc.assert(fc.property(legalCommandArb, posixShimArb, posixShimArb, (legal, trusted, other) => {
       const rest = legal.text.replace(/^pd/, '');
       const expected = CAPABILITY[legal.subcommand];
-      expect(identifyRecoveryControl(`${quote(trusted)}${rest}`, [trusted]), trusted).toBe(expected);
-      expect(identifyRecoveryControl(`${quote(trusted)}${rest}`, [`${trusted}.x`, trusted]), trusted).toBe(expected);
-      expect(identifyRecoveryControl(`${quote(trusted)}${rest}`), trusted).toBeUndefined();
-      if (other.toLowerCase().replace(/\\/g, '/') !== trusted.toLowerCase().replace(/\\/g, '/')) {
-        expect(identifyRecoveryControl(`${quote(other)}${rest}`, [trusted]), `${other} vs ${trusted}`).toBeUndefined();
+      expect(identifyRecoveryControl(`${trusted.invocation}${rest}`, [trusted.path]), trusted.path).toBe(expected);
+      expect(identifyRecoveryControl(`${trusted.invocation}${rest}`, [`${trusted.path}.x`, trusted.path]), trusted.path).toBe(expected);
+      expect(identifyRecoveryControl(`${trusted.invocation}${rest}`), trusted.path).toBeUndefined();
+      // a trusted path never lends its trust to the bare word
+      expect(identifyRecoveryControl(`pd${rest}`, [trusted.path]), 'bare pd').toBeUndefined();
+      if (other.path !== trusted.path) {
+        expect(identifyRecoveryControl(`${other.invocation}${rest}`, [trusted.path]), `${other.path} vs ${trusted.path}`).toBeUndefined();
       }
       // a trusted path never widens the rest of the grammar
-      expect(identifyRecoveryControl(`${quote(trusted)}${rest}; rm -rf x`, [trusted])).toBeUndefined();
+      expect(identifyRecoveryControl(`${trusted.invocation}${rest}; rm -rf x`, [trusted.path])).toBeUndefined();
     }), { numRuns: NUM_RUNS });
   });
 
-  it('Property 7d: on a win32 host a trusted path matches regardless of case and separator style, elsewhere only exactly', () => {
+  it('Property 7d: a Windows shim matches regardless of case and separator style, on every host', () => {
     const trustedArb = fc.constantFrom('C:\\Users\\Me\\.pd\\bin\\pd.exe', 'C:/Users/Me/.pd/bin/pd.cmd', 'D:\\Tools\\My Tools\\pd.exe');
     const alterArb = fc.constantFrom<(path: string) => string>(
       (path) => path.replace(/\\/g, '/'),
@@ -214,31 +274,84 @@ describe('Property 7: recovery control mode command recognition (Validates: Requ
       (path) => path.toUpperCase(),
       (path) => path.replace(/\\/g, '/').toLowerCase(),
     );
-    fc.assert(fc.property(legalCommandArb, trustedArb, alterArb, (legal, trusted, alter) => {
+    fc.assert(fc.property(windowsLegalCommandArb, trustedArb, alterArb, (legal, trusted, alter) => {
       const spelled = alter(trusted);
-      // the shell strips unquoted backslashes, so a command spells the path with `/` (or quoted)
-      const written = spelled.includes('\\') ? spelled.replace(/\\/g, '/') : spelled;
-      const command = `"${written}"${legal.text.replace(/^pd/, '')}`;
-      const sameText = written === trusted;
-      const expected = sameText || process.platform === 'win32' ? CAPABILITY[legal.subcommand] : undefined;
-      expect(identifyRecoveryControl(command, [trusted]), `${written} vs ${trusted}`).toBe(expected);
+      const command = `${spelled.includes(' ') ? `& "${spelled}"` : spelled} ${legal.text}`;
+      expect(identifyRecoveryControl(command, [trusted]), `${spelled} vs ${trusted}`).toBe(CAPABILITY[legal.subcommand]);
+      // the same text is nobody's recovery control when the shim is not the one the host resolved
+      expect(identifyRecoveryControl(command, [`${trusted}.bak`]), `${spelled} vs ${trusted}.bak`).toBeUndefined();
     }), { numRuns: NUM_RUNS });
   });
 
-  it('Property 7e: the pre-existing activation surfaces keep their own capability and mode commands never take them', () => {
+  it('Property 7e: the two activation surfaces are recovery controls only behind the trusted shim, and keep their own capability', () => {
     const idArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9_-]{0,12}$/);
     const workspaceArb = fc.constantFrom('', ' -w /w', ' --workspace /w', ' --workspace "/w with spaces"');
-    fc.assert(fc.property(legalCommandArb, fc.record({ id: idArb, workspace: workspaceArb, trusted: fc.constantFrom<readonly string[] | undefined>(undefined, [], ['/usr/local/bin/pd']) }), (legal, { id, workspace, trusted }) => {
-      expect(identifyRecoveryControl('pd activation list --json', trusted)).toBe('pd_status');
-      expect(identifyRecoveryControl(`pd activation list --json${workspace}`, trusted)).toBe('pd_status');
-      expect(identifyRecoveryControl(`pd activation deactivate --activation-id ${id}${workspace}`, trusted)).toBe('rulecode_deactivate');
-      const trustedMode = trustedInvocation(legal.text);
-      const mode = identifyRecoveryControl(trustedMode.command, trustedMode.trusted);
-      expect(mode).toBe(CAPABILITY[legal.subcommand]);
-      expect(identifyRecoveryControl(legal.text, trusted)).toBeUndefined();
-      // a mode command is never confused with the old surfaces, and the old ones never with the new
-      expect(['pd_status', 'rulecode_deactivate']).not.toContain(mode);
-      expect(identifyRecoveryControl(`pd activation list --json; ${legal.text}`, trusted)).toBeUndefined();
+    fc.assert(fc.property(shimArb, shimArb, fc.record({ id: idArb, workspace: workspaceArb }), (shim, other, { id, workspace }) => {
+      // Bare `pd` is found by the shell: it stays an ordinary command whatever the host trusts.
+      expect(identifyRecoveryControl(`pd activation list --json${workspace}`, [shim.path]), 'bare pd').toBeUndefined();
+      expect(identifyRecoveryControl(`pd activation deactivate --activation-id ${id}${workspace}`, [shim.path]), 'bare pd').toBeUndefined();
+      expect(identifyRecoveryControl(`${shim.invocation} activation list --json${workspace}`), shim.path).toBeUndefined();
+      expect(identifyRecoveryControl(`${shim.invocation} activation list --json${workspace}`, [shim.path]), shim.path).toBe('pd_status');
+      expect(identifyRecoveryControl(`${shim.invocation} activation deactivate --activation-id ${id}${workspace}`, [shim.path]), shim.path).toBe('rulecode_deactivate');
+      const spelledKey = (path: string): string => path.toLowerCase().replace(/\\/g, '/');
+      if (spelledKey(other.path) !== spelledKey(shim.path)) {
+        expect(identifyRecoveryControl(`${shim.invocation} activation list --json`, [other.path]), `${shim.path} vs ${other.path}`).toBeUndefined();
+      }
+    }), { numRuns: NUM_RUNS });
+  });
+
+  it('Property 7f: a legal command written the way PowerShell reads it is recognised behind a Windows shim', () => {
+    fc.assert(fc.property(windowsLegalCommandArb, windowsShimArb, (legal, shim) => {
+      const command = `${shim.invocation} ${legal.text}`;
+      expect(identifyRecoveryControl(command, [shim.path]), command).toBe(CAPABILITY[legal.subcommand]);
+      expect(identifyRecoveryControl(command), command).toBeUndefined();
+    }), { numRuns: NUM_RUNS });
+  });
+
+  it('Property 7f: quoting only a POSIX shell understands is not read behind a Windows shim', () => {
+    fc.assert(fc.property(legalCommandArb, windowsShimArb, (legal, shim) => {
+      const rest = legal.text.replace(/^pd/, '');
+      // single quotes, or a quote glued to an attached value: cmd.exe and PowerShell read both differently
+      const posixOnlyQuoting = rest.includes("'") || /=["']/.test(rest);
+      const command = `${shim.invocation} ${rest}`;
+      expect(identifyRecoveryControl(command, [shim.path]), command).toBe(posixOnlyQuoting ? undefined : CAPABILITY[legal.subcommand]);
+    }), { numRuns: NUM_RUNS });
+  });
+
+  it('Property 7g: whatever the renderer prints is a recovery control for the shim it named, and for nobody else', () => {
+    fc.assert(fc.property(rendererInputArb, shimArb, shimArb, (input, shim, other) => {
+      const rendered = renderPdRecoveryCommand({ pdBin: shim.path, command: ['mode', input.subcommand], options: input.options });
+      expect(rendered.ok, JSON.stringify(rendered)).toBe(true);
+      if (!rendered.ok) return;
+      expect(identifyRecoveryControl(rendered.command, [shim.path]), rendered.command).toBe(CAPABILITY[input.subcommand]);
+      expect(identifyRecoveryControl(rendered.command), rendered.command).toBeUndefined();
+      const spelledKey = (path: string): string => path.toLowerCase().replace(/\\/g, '/');
+      if (spelledKey(other.path) !== spelledKey(shim.path)) {
+        expect(identifyRecoveryControl(rendered.command, [other.path]), `${shim.path} vs ${other.path}`).toBeUndefined();
+      }
+    }), { numRuns: NUM_RUNS });
+  });
+
+  it('Property 7g: a value some shell would act on is never printed, whichever shim is named', () => {
+    /** Ends the quote, expands, or is a control character: no shell leaves these alone inside double quotes. */
+    const posixForbidden = ['`', '$', '"', '\n', '\t', '\u0000', '\u007f'];
+    /** cmd.exe and PowerShell operators and separators. A POSIX shell leaves them alone inside double quotes; PowerShell drops the quotes. */
+    const windowsForbidden = [...posixForbidden, '&', '|', '<', '>', '^', '(', ')', '@', '!', '%', '\u201c', '\u00a0', '\u3000'];
+    const marked = fc.tuple(rendererInputArb, shimArb, fc.nat()).chain(([input, shim, pick]) => fc.tuple(
+      fc.constantFrom(...windowsForbidden),
+      fc.boolean(),
+    ).map(([mark, atEnd]) => ({ input, shim, pick, mark, atEnd })));
+    fc.assert(fc.property(marked, ({ input, shim, pick, mark, atEnd }) => {
+      const options = input.options.map(([name, value], index): readonly [string, string] => (
+        index === pick % input.options.length ? [name, atEnd ? `${value}${mark}` : `${value.slice(0, 2)}${mark}${value.slice(2)}`] : [name, value]
+      ));
+      const rendered = renderPdRecoveryCommand({ pdBin: shim.path, command: ['mode', input.subcommand], options });
+      if (shim.kind === 'windows' || posixForbidden.includes(mark)) {
+        expect(rendered.ok, `${shim.kind} shim must not print ${JSON.stringify(mark)}`).toBe(false);
+      } else {
+        // inside double quotes a POSIX shell leaves a cmd.exe operator alone
+        expect(rendered.ok, rendered.ok ? '' : `${shim.path}: ${rendered.argument}`).toBe(true);
+      }
     }), { numRuns: NUM_RUNS });
   });
 });

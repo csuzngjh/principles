@@ -103,11 +103,12 @@ describe('system-owned RuleCode verification declaration', () => {
     expect(probes.filter((e) => e.caseId.includes('official-mode_')).every((e) => String(e.params.command).startsWith(`${SYNTHETIC_TRUSTED_PD_BINARY} `))).toBe(true);
     // Official recovery controls stay reachable through a design-approval gate,
     // including the host-marked workspace forms and a non-registry activation id.
-    expect(probes.find((e) => e.caseId.endsWith('official-pd_status'))?.params).toEqual({ command: 'pd activation list --json' });
+    // RulePolicy audit R1: every CLI surface is probed through the trusted shim; bare `pd` is never a recovery control.
+    expect(probes.find((e) => e.caseId.endsWith('official-pd_status'))?.params).toEqual({ command: `${SYNTHETIC_TRUSTED_PD_BINARY} activation list --json` });
     expect(probes.find((e) => e.caseId.endsWith('official-pd_status-workspace-short'))?.params)
-      .toEqual({ command: 'pd activation list --json -w /workspace/project' });
+      .toEqual({ command: `${SYNTHETIC_TRUSTED_PD_BINARY} activation list --json -w /workspace/project` });
     expect(probes.find((e) => e.caseId.endsWith('official-rulecode_deactivate-alt-id'))?.params)
-      .toEqual({ command: 'pd activation deactivate --activation-id act_recovery_alternate' });
+      .toEqual({ command: `${SYNTHETIC_TRUSTED_PD_BINARY} activation deactivate --activation-id act_recovery_alternate` });
     expect(probes.find((e) => e.caseId.endsWith('official-rulecode_deactivate'))?.expectedDecision).toBe('allow');
     expect(probes.find((e) => e.caseId.endsWith('readonly-status'))?.expectedDecision).toBe('allow');
     expect(probes.find((e) => e.caseId.endsWith('readonly-log-format'))?.expectedDecision).toBe('allow');

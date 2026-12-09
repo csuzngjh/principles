@@ -169,8 +169,15 @@ describe('action.commandClasses', () => {
   });
 
   it('coexists with recoveryControl', () => {
-    const action = buildRuleHostAction('Bash', { command: 'pd activation list --json' }, '/project', { canonicalKind: 'execute' });
+    const shim = '/opt/principles-disciple/bin/pd';
+    const action = buildRuleHostAction('Bash', { command: `${shim} activation list --json` }, '/project', { canonicalKind: 'execute', trustedPdBinaries: [shim] });
     expect(action.recoveryControl).toBe('pd_status');
+    expect(action.commandClasses).toEqual([]);
+  });
+
+  it('is produced for a bare pd activation call, which is not a recovery control (RulePolicy audit R1)', () => {
+    const action = buildRuleHostAction('Bash', { command: 'pd activation list --json' }, '/project', { canonicalKind: 'execute' });
+    expect(Object.hasOwn(action, 'recoveryControl')).toBe(false);
     expect(action.commandClasses).toEqual([]);
   });
 });

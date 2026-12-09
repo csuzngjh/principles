@@ -37,6 +37,7 @@ import {
   checkHostSessionId,
   computeDeclarationCrossCheck,
   isDeclarationFilePath,
+  isWaiverReasonFilePath,
   validateModeDeclarationV1,
   validateWaiverV1,
   type CredibilityToolCall,
@@ -73,6 +74,10 @@ export type ModeRefusalReason =
   | 'waiver_quota_exhausted'
   | 'waiver_reason_invalid'
   | 'waiver_rule_id_invalid'
+  | 'waiver_reason_source_conflict'
+  | 'waiver_reason_file_outside_modes_dir'
+  | 'waiver_reason_file_unreadable'
+  | 'waiver_reason_file_too_large'
   | 'store_unavailable'
   | 'store_write_failed'
   | 'store_read_failed'
@@ -115,7 +120,10 @@ export interface ModeDeclareOptions extends ModeCommonOptions {
 
 export interface ModeWaiveOptions extends ModeCommonOptions {
   rule?: string;
+  /** The reason on the command line. Every shell must pass it through untouched, so it cannot carry quotes, parentheses or `$`. */
   reason?: string;
+  /** A `.txt` file under <project>/.principles/modes/ holding the reason: for any text at all. */
+  reasonFile?: string;
   lang?: string;
 }
 
@@ -217,7 +225,7 @@ function missingArgumentRefusal(args: Record<string, string | undefined>): ModeR
     status: 'refused',
     reason: 'missing_argument',
     detail: `missing: ${missing.join(', ')}`,
-    nextAction: `Pass ${missing.join(', ')}. Usage: pd mode declare --workspace <gov> --project <proj> --session <id> --file <path> | pd mode waive --workspace <gov> --project <proj> --session <id> --rule <ruleId> --reason <text> | pd mode show --workspace <gov> [--session <id>]`,
+    nextAction: `Pass ${missing.join(', ')}. Usage: pd mode declare --workspace <gov> --project <proj> --session <id> --file <path> | pd mode waive --workspace <gov> --project <proj> --session <id> --rule <ruleId> (--reason <text> | --reason-file <path>) | pd mode show --workspace <gov> [--session <id>]`,
   };
 }
 
@@ -467,6 +475,38 @@ function resolveHostKind(flag: string | undefined, observed: readonly string[]):
 
 type FileRead = { ok: true; text: string } | { ok: false; refusal: ModeRefusal };
 
+/**
+ * One bounded read of a modes-dir file, as facts: the two callers (declaration, waiver
+ * reason) each name the failure for their own file. Never reads more than the limit plus
+ * one byte, through one open handle, so the size check and the read cannot see two files.
+ */
+type BoundedRead =
+  | { ok: true; text: string }
+  | { ok: false; problem: 'unreadable'; detail: string }
+  | { ok: false; problem: 'too_large'; bytes: number };
+
+function readBoundedFile(realFile: string): BoundedRead {
+  let fd: number;
+  try {
+    fd = fs.openSync(realFile, 'r');
+  } catch (error) {
+    return { ok: false, problem: 'unreadable', detail: errorMessage(error) };
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { ok: false, problem: 'unreadable', detail: 'not a regular file' };
+    if (stat.size > MODE_DECLARATION_MAX_BYTES) return { ok: false, problem: 'too_large', bytes: stat.size };
+    const buffer = Buffer.allocUnsafe(MODE_DECLARATION_MAX_BYTES + 1);
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.byteLength, 0);
+    if (bytesRead > MODE_DECLARATION_MAX_BYTES) return { ok: false, problem: 'too_large', bytes: bytesRead };
+    return { ok: true, text: buffer.toString('utf8', 0, bytesRead) };
+  } catch (error) {
+    return { ok: false, problem: 'unreadable', detail: errorMessage(error) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function unreadable(detail: string): FileRead {
   return {
     ok: false,
@@ -479,39 +519,18 @@ function unreadable(detail: string): FileRead {
   };
 }
 
-/**
- * Reads the declaration through one open handle so the size check and the read cannot
- * see two different files. Never reads more than the limit plus one byte.
- */
-function readBoundedFile(realFile: string): FileRead {
-  let fd: number;
-  try {
-    fd = fs.openSync(realFile, 'r');
-  } catch (error) {
-    return unreadable(errorMessage(error));
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return unreadable('not a regular file');
-    const tooLarge = (bytes: number): FileRead => ({
-      ok: false,
-      refusal: {
-        status: 'refused',
-        reason: 'declaration_too_large',
-        detail: `${bytes} bytes; the limit is ${MODE_DECLARATION_MAX_BYTES}`,
-        nextAction: `Shorten the declaration to at most ${MODE_DECLARATION_MAX_BYTES} bytes and declare again.`,
-      },
-    });
-    if (stat.size > MODE_DECLARATION_MAX_BYTES) return tooLarge(stat.size);
-    const buffer = Buffer.allocUnsafe(MODE_DECLARATION_MAX_BYTES + 1);
-    const bytesRead = fs.readSync(fd, buffer, 0, buffer.byteLength, 0);
-    if (bytesRead > MODE_DECLARATION_MAX_BYTES) return tooLarge(bytesRead);
-    return { ok: true, text: buffer.toString('utf8', 0, bytesRead) };
-  } catch (error) {
-    return unreadable(errorMessage(error));
-  } finally {
-    fs.closeSync(fd);
-  }
+function declarationReadAsFileRead(read: BoundedRead): FileRead {
+  if (read.ok) return read;
+  if (read.problem === 'unreadable') return unreadable(read.detail);
+  return {
+    ok: false,
+    refusal: {
+      status: 'refused',
+      reason: 'declaration_too_large',
+      detail: `${read.bytes} bytes; the limit is ${MODE_DECLARATION_MAX_BYTES}`,
+      nextAction: `Shorten the declaration to at most ${MODE_DECLARATION_MAX_BYTES} bytes and declare again.`,
+    },
+  };
 }
 
 type DeclarationFile = { ok: true; parsed: unknown } | { ok: false; refusal: ModeRefusal };
@@ -534,7 +553,7 @@ function loadDeclarationFile(input: { project: string; file: string; platform: s
   if (!isDeclarationFilePath(realFile.path, realProject.path, input.platform)) {
     return outside('the real path of the file is not a .json file inside <project>/.principles/modes/');
   }
-  const read = readBoundedFile(realFile.path);
+  const read = declarationReadAsFileRead(readBoundedFile(realFile.path));
   if (!read.ok) return read;
   try {
     const parsed: unknown = JSON.parse(read.text.replace(/^\uFEFF/, ''));
@@ -550,6 +569,54 @@ function loadDeclarationFile(input: { project: string; file: string; platform: s
       },
     };
   }
+}
+
+type ReasonFile = { ok: true; reason: string } | { ok: false; refusal: ModeRefusal };
+
+/**
+ * The waiver reason as the text of a `.txt` file under <project>/.principles/modes/:
+ * same directory, same realpath containment and size bound as a declaration file. Free
+ * text on a command line is read differently by every shell — PowerShell drops the quotes
+ * of an argument without a space, cmd.exe then acts on `( ) & < >` — so a reason that
+ * carries ordinary punctuation travels in a file and never through a shell
+ * (RulePolicy audit R1). Line breaks are folded to spaces: the reason is one line.
+ */
+function loadReasonFile(input: { project: string; file: string; platform: string }): ReasonFile {
+  const inside = `a .txt file inside <project>/${MODE_DECLARATION_DIR_KEY}/`;
+  // A relative --reason-file is relative to the project, the same way the hint the gate prints is written.
+  const realFile = realPathForPolicyTarget(path.resolve(input.project, input.file));
+  const realProject = realPathForPolicyTarget(path.resolve(input.project));
+  if (!realFile.ok || !realProject.ok || !isWaiverReasonFilePath(realFile.path, realProject.path, input.platform)) {
+    return {
+      ok: false,
+      refusal: {
+        status: 'refused',
+        reason: 'waiver_reason_file_outside_modes_dir',
+        detail: `${input.file} does not name ${inside}`,
+        nextAction: `Write the reason into ${inside} (its real path must stay inside that directory) and pass that path as --reason-file.`,
+      },
+    };
+  }
+  const read = readBoundedFile(realFile.path);
+  if (!read.ok) {
+    return {
+      ok: false,
+      refusal: read.problem === 'too_large'
+        ? {
+            status: 'refused',
+            reason: 'waiver_reason_file_too_large',
+            detail: `${read.bytes} bytes; the limit is ${MODE_DECLARATION_MAX_BYTES}`,
+            nextAction: `Shorten the reason file to at most ${MODE_DECLARATION_MAX_BYTES} bytes and waive again.`,
+          }
+        : {
+            status: 'refused',
+            reason: 'waiver_reason_file_unreadable',
+            detail: read.detail,
+            nextAction: `Write your reason (20 to 1000 characters) into ${input.file}, then waive again.`,
+          },
+    };
+  }
+  return { ok: true, reason: read.text.replace(/^\uFEFF/, '').replace(/\s+/g, ' ').trim() };
 }
 
 // ── Store access ─────────────────────────────────────────────────────────────
@@ -732,11 +799,25 @@ export async function handleModeWaive(opts: ModeWaiveOptions, deps: ModeDeps = {
   const json = opts.json === true;
   const seam = deps.seam ?? ACTIVE_POLICY_SEAM;
 
-  // Arguments, language, session id.
-  const { workspace, project, session, rule, reason } = opts;
-  if (!present(workspace) || !present(project) || !present(session) || !present(rule) || !present(reason)) {
-    refuse(json, missingArgumentRefusal({ '--workspace': workspace, '--project': project, '--session': session, '--rule': rule, '--reason': reason }));
+  // Arguments, language, session id. The reason comes from exactly one of --reason, --reason-file.
+  const { workspace, project, session, rule, reason, reasonFile } = opts;
+  if (!present(workspace) || !present(project) || !present(session) || !present(rule) || (!present(reason) && !present(reasonFile))) {
+    refuse(json, missingArgumentRefusal({ '--workspace': workspace, '--project': project, '--session': session, '--rule': rule, '--reason | --reason-file': reason ?? reasonFile }));
     return;
+  }
+  if (present(reason) && present(reasonFile)) {
+    refuse(json, { status: 'refused', reason: 'waiver_reason_source_conflict', detail: `--reason and --reason-file were both given`, nextAction: 'Pass either --reason or --reason-file, not both; nothing was recorded.' });
+    return;
+  }
+  // The file is read before anything is opened: a reason file that is missing or misplaced is the first thing to fix.
+  let reasonText = reason ?? '';
+  if (present(reasonFile)) {
+    const loaded = loadReasonFile({ project, file: reasonFile, platform: deps.platform ?? process.platform });
+    if (!loaded.ok) {
+      refuse(json, loaded.refusal);
+      return;
+    }
+    reasonText = loaded.reason;
   }
   const lang = parseLang(opts.lang);
   if (lang === null) {
@@ -786,7 +867,7 @@ export async function handleModeWaive(opts: ModeWaiveOptions, deps: ModeDeps = {
   // Quota, then reason, then write. The first quota read only preserves the
   // documented refusal ordering; waiveWithQuota repeats count+insert atomically.
   const write = (store: SqliteModeDeclarationStore): WaiveOutcome => {
-    const waiver = { ruleId: rule, reason };
+    const waiver = { ruleId: rule, reason: reasonText };
     const usedBeforeValidation = store.countWaiversForRule({ hostKind: host.hostKind, projectWorkspacePath: projectRoot, hostSessionId: sessionCheck.sessionId, ruleId: rule });
     if (usedBeforeValidation >= policy.quota) {
       return { ok: false, refusal: { status: 'refused', reason: 'waiver_quota_exhausted', detail: `${usedBeforeValidation} of ${policy.quota} waiver(s) used for rule ${rule}`, nextAction: WAIVE_TEXT[lang].exhausted(hint) } };
@@ -938,7 +1019,8 @@ export function registerModeCommand(parentCmd: Command): Command {
     .option('--project <path>', 'Project directory the session works in')
     .option('--session <id>', 'Host session id, as the host reports it')
     .option('--rule <ruleId>', 'Id of the rule to waive')
-    .option('--reason <text>', 'Why the rule does not apply this time (20-1000 characters)')
+    .option('--reason <text>', 'Why the rule does not apply this time (20-1000 characters); cannot carry characters a shell would read')
+    .option('--reason-file <path>', 'A .txt file under <project>/.principles/modes/ holding the reason (20-1000 characters): for any punctuation, quotes or $')
     .option('--host <kind>', `Host kind: ${HOST_KINDS.join(' | ')} (default: from the session's trajectory; required when unattributed)`)
     .option('--lang <lang>', 'Language of the result text: zh-CN or en (default: zh-CN)')
     .option('--json', 'Output raw JSON')
@@ -949,6 +1031,7 @@ export function registerModeCommand(parentCmd: Command): Command {
         session: optionalString(opts.session),
         rule: optionalString(opts.rule),
         reason: optionalString(opts.reason),
+        reasonFile: optionalString(opts.reasonFile),
         host: optionalString(opts.host),
         lang: optionalString(opts.lang),
         json: opts.json === true,

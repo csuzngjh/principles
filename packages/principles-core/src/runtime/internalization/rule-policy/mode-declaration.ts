@@ -210,15 +210,33 @@ export const MODE_DECLARATION_DIR_KEY = '.principles/modes';
 export const MODE_DECLARATION_EXEMPT_PREFIX = `${MODE_DECLARATION_DIR_KEY}/`;
 export const MODE_DECLARATION_EXEMPT_PREFIXES = [MODE_DECLARATION_EXEMPT_PREFIX] as const;
 
+function isModeFileWithExtension(extension: string): (absFilePath: string, projectRoot: string, platform: string) => boolean {
+  return (absFilePath, projectRoot, platform) => {
+    const key = toPolicyPathKey(absFilePath, projectRoot, platform);
+    if (key === null || key === MODE_DECLARATION_DIR_KEY || !isWithinPrefix(key, MODE_DECLARATION_DIR_KEY)) return false;
+    return key.endsWith(extension);
+  };
+}
+
 /**
  * String-level check that `absFilePath` names a declaration file: a `.json`
  * file strictly below `<projectRoot>/.principles/modes/`. Symlink and realpath
  * resolution is the caller's job and must happen before this call.
  */
 export function isDeclarationFilePath(absFilePath: string, projectRoot: string, platform: string): boolean {
-  const key = toPolicyPathKey(absFilePath, projectRoot, platform);
-  if (key === null || key === MODE_DECLARATION_DIR_KEY || !isWithinPrefix(key, MODE_DECLARATION_DIR_KEY)) return false;
-  return key.endsWith('.json');
+  return isModeFileWithExtension('.json')(absFilePath, projectRoot, platform);
+}
+
+/**
+ * String-level check that `absFilePath` names a waiver reason file: a `.txt`
+ * file strictly below `<projectRoot>/.principles/modes/`, the same directory
+ * (and the same realpath containment) that keeps declaration files agent-writable
+ * without being a rule target. A reason travels in a file because free text in a
+ * command line is read differently by every shell (RulePolicy audit R1).
+ * Symlink and realpath resolution is the caller's job and must happen before this call.
+ */
+export function isWaiverReasonFilePath(absFilePath: string, projectRoot: string, platform: string): boolean {
+  return isModeFileWithExtension('.txt')(absFilePath, projectRoot, platform);
 }
 
 export function validateWaiverV1(value: unknown): WaiverOutcome {

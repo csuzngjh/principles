@@ -1,5 +1,5 @@
 import { compileHardenedRuleEvaluator } from './production-gate-deps.js';
-import { SYNTHETIC_TRUSTED_PD_BINARY } from './recovery-control-surfaces.js';
+import { SYNTHETIC_TRUSTED_PD_BINARY, syntheticTrustedPdProbeCommand } from './recovery-control-surfaces.js';
 import { createSyntheticRuleHostInput } from '../golden-trace.js';
 import { mergeDecisions } from '../internalization/rule-host-evaluator.js';
 import { validateRuleHostResult } from '../internalization/rule-host-validator.js';
@@ -245,8 +245,13 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
   }
 
   for (const probe of input.probes) {
+    // A host contract spells the registered LOGICAL command (`pd ...`). Production runs it
+    // through the installer-owned shim, and bare `pd` is never a recovery control, so the
+    // probe is replayed as that trusted invocation — the shape a rule really meets.
+    const params: Record<string, unknown> = { ...probe.params };
+    if (typeof params.command === 'string') params.command = syntheticTrustedPdProbeCommand(params.command);
     const baseInput = createSyntheticRuleHostInput(
-      { toolName: probe.toolName, params: { ...probe.params } },
+      { toolName: probe.toolName, params },
       {},
       { projectDir: input.projectDir, ...(input.toolSemantics !== undefined ? { toolSemantics: input.toolSemantics } : {}), trustedPdBinaries: [SYNTHETIC_TRUSTED_PD_BINARY] },
     );
