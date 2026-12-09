@@ -95,11 +95,31 @@ describe('hooks.json (frozen registration shape)', () => {
   });
 });
 
+/**
+ * Child env pinning the PRODUCTION-default PD home mode: these tests build
+ * their fixture installed runtime under an explicit fake home, and the
+ * wrapper's child resolves the runtime layout through PD_EXPERIMENT_ROOT at
+ * runtime — the shared test setup's injected run-scoped root would point the
+ * child away from the fixture. Deleting the variable restores the exact
+ * production resolution these lock tests exercise.
+ */
+function productionHomeEnv(home: string, extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home, ...(extra ?? {}) };
+  delete env.PD_EXPERIMENT_ROOT;
+  return env;
+}
+
 describe('wrapper canonical entry resolution is locked to install-layout', () => {
   it('resolves <home>/.pd/runtime/workbuddy-adapter/dist/pd-hook.js end-to-end (end-to-end through the wrapper)', () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-wb-plugin-')));
     try {
-      const adapterDir = getInstallLayoutPaths(home).workbuddyAdapterDir;
+      // Production-default PD home mode: the fixture lives under the explicit
+      // fake home's install layout, so the wrapper's child must not inherit the
+      // shared test setup's injected PD_EXPERIMENT_ROOT (it would resolve the
+      // runtime inside the experiment root instead). The fixture is resolved
+      // with the SAME env the child gets so the two cannot drift.
+      const childEnv = productionHomeEnv(home);
+      const adapterDir = getInstallLayoutPaths(home, childEnv).workbuddyAdapterDir;
       // A sentinel entry at the EXACT install-layout canonical path proves the
       // wrapper targets it (and not the repo checkout or an npm global).
       fs.mkdirSync(path.dirname(path.join(adapterDir, 'dist', 'pd-hook.js')), { recursive: true });
@@ -107,7 +127,7 @@ describe('wrapper canonical entry resolution is locked to install-layout', () =>
       const result = spawnSync(process.execPath, [path.join(PLUGIN_ROOT, 'scripts', 'wrapper.cjs'), 'PreToolUse'], {
         input: '{}',
         encoding: 'utf8',
-        env: { ...process.env, USERPROFILE: home, HOME: home },
+        env: childEnv,
         windowsHide: true,
         timeout: 15_000,
       });
@@ -175,7 +195,10 @@ describe('wrapper self-deadline (SPEC §4.4 timeout row)', () => {
   it('kills a hung adapter child before the host timeout and degrades non-blocking from a spawned process (EP-04)', () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-wb-deadline-')));
     try {
-      const adapterDir = getInstallLayoutPaths(home).workbuddyAdapterDir;
+      // Same production-mode pin as above: fixture and child must agree on the
+      // install layout the wrapper resolves at runtime.
+      const childEnv = productionHomeEnv(home, { PD_WORKBUDDY_HOOK_SELF_TIMEOUT_MS: '800' });
+      const adapterDir = getInstallLayoutPaths(home, childEnv).workbuddyAdapterDir;
       fs.mkdirSync(path.dirname(path.join(adapterDir, 'dist', 'pd-hook.js')), { recursive: true });
       // A hung "adapter": would exit 7 after 60s — the wrapper's 800ms test
       // override deadline must kill it long before, proving the kill path
@@ -185,12 +208,7 @@ describe('wrapper self-deadline (SPEC §4.4 timeout row)', () => {
       const result = spawnSync(process.execPath, [WRAPPER, 'UserPromptSubmit'], {
         input: '{}',
         encoding: 'utf8',
-        env: {
-          ...process.env,
-          USERPROFILE: home,
-          HOME: home,
-          PD_WORKBUDDY_HOOK_SELF_TIMEOUT_MS: '800',
-        },
+        env: childEnv,
         windowsHide: true,
         timeout: 15_000,
       });
@@ -207,21 +225,21 @@ describe('wrapper self-deadline (SPEC §4.4 timeout row)', () => {
   it('clamps the diagnostic override below the host budget instead of trusting it', () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-wb-deadline-clamp-')));
     try {
-      const adapterDir = getInstallLayoutPaths(home).workbuddyAdapterDir;
+      // Same production-mode pin as above: fixture and child must agree on the
+      // install layout the wrapper resolves at runtime.
+      const childEnv = productionHomeEnv(home, {
+        // Above the 15s host budget: an escape hatch must not be able to
+        // re-create the exact defect the self-deadline fixes.
+        PD_WORKBUDDY_HOOK_SELF_TIMEOUT_MS: '60000',
+      });
+      const adapterDir = getInstallLayoutPaths(home, childEnv).workbuddyAdapterDir;
       fs.mkdirSync(path.dirname(path.join(adapterDir, 'dist', 'pd-hook.js')), { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'dist', 'pd-hook.js'), 'setTimeout(() => { process.exitCode = 7; }, 60000);');
       const startedAt = Date.now();
       const result = spawnSync(process.execPath, [WRAPPER, 'UserPromptSubmit'], {
         input: '{}',
         encoding: 'utf8',
-        env: {
-          ...process.env,
-          USERPROFILE: home,
-          HOME: home,
-          // Above the 15s host budget: an escape hatch must not be able to
-          // re-create the exact defect the self-deadline fixes.
-          PD_WORKBUDDY_HOOK_SELF_TIMEOUT_MS: '60000',
-        },
+        env: childEnv,
         windowsHide: true,
         timeout: 25_000,
       });

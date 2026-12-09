@@ -40,6 +40,7 @@ export default defineConfig({
     // scheduler mocks also reach the code moved behind the shared package.
     server: { deps: { inline: [/@principles\/host-runtime/] } },
     globalSetup: ['../../scripts/test/temp-lifecycle.mjs'],
+    setupFiles: ['../../scripts/test/production-pd-home.setup.mjs'],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     // Use forks pool to avoid threads pool issues
     pool: 'forks',

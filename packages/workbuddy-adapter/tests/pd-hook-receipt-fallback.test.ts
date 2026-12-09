@@ -265,8 +265,14 @@ describe('pd-hook receipt fallback fail-open belt (in-process, forced recovery t
     const taskId = await persistUnboundPain(governance, painId);
     const project = makeProjectDir(home, 'fail-open');
 
+    // Production-default PD home mode: this test pins the governance workspace
+    // through an explicit WORKBUDDY_CONFIG_DIR under the fake home, which the
+    // shared test setup's injected PD_EXPERIMENT_ROOT would refuse (an override
+    // may not point outside the experiment root). Delete it for this pin.
     const previousConfigDir = process.env.WORKBUDDY_CONFIG_DIR;
+    const previousExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
     process.env.WORKBUDDY_CONFIG_DIR = path.join(home, '.workbuddy');
+    delete process.env.PD_EXPERIMENT_ROOT;
     try {
       // ONE forced throw at the adapter→Core seam; mockImplementationOnce
       // reverts to the delegating implementation afterwards by itself.
@@ -284,6 +290,8 @@ describe('pd-hook receipt fallback fail-open belt (in-process, forced recovery t
     } finally {
       if (previousConfigDir === undefined) delete process.env.WORKBUDDY_CONFIG_DIR;
       else process.env.WORKBUDDY_CONFIG_DIR = previousConfigDir;
+      if (previousExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+      else process.env.PD_EXPERIMENT_ROOT = previousExperimentRoot;
     }
     // The forced throw aborted before any write — the task stays unbound.
     const after = await readTask(governance, taskId);

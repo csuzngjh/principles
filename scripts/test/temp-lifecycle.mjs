@@ -209,6 +209,15 @@ function describeSweep(name, r) {
  * config. Mutates process.env.TMPDIR/TEMP/TMP; fork/threads workers are
  * spawned afterwards and inherit them (verified against vitest 5.0.0), and
  * spawn-sites using `{ ...process.env }` propagate further to CLI children.
+ *
+ * PD_EXPERIMENT_ROOT isolation (RulePolicy audit 2026-12-08): when a run does
+ * not declare its own experiment root, one is injected per run inside the run
+ * directory, so ANY test that drives a production entry (real gate, hook
+ * dist, CLI) can never write the real user `~/.pd` — the production
+ * `resolvePdHome()` routes every user-level PD path into the injected root,
+ * and spawned children inherit the variable through the ambient environment.
+ * A run that sets PD_EXPERIMENT_ROOT itself keeps full authority (the setup
+ * never overrides an explicit value).
  */
 export default async function tempLifecycleGlobalSetup(ctx) {
   // Capture the real system temp BEFORE writing any env var: os.tmpdir()
@@ -231,11 +240,24 @@ export default async function tempLifecycleGlobalSetup(ctx) {
   process.env.TEMP = runDir;
   process.env.TMP = runDir;
 
+  // resolvePdHome() fails closed on a MISSING experiment root, so the injected
+  // root must exist before any worker (or spawned production entry) resolves
+  // its PD home.
+  const previousExperimentRoot = process.env.PD_EXPERIMENT_ROOT;
+  if (previousExperimentRoot === undefined) {
+    const injectedExperimentRoot = path.join(runDir, 'pd-experiment-root');
+    fs.mkdirSync(injectedExperimentRoot, { recursive: true });
+    process.env.PD_EXPERIMENT_ROOT = injectedExperimentRoot;
+    console.log(`[temp-lifecycle] PD_EXPERIMENT_ROOT -> ${injectedExperimentRoot}`);
+  }
+
   console.log(describeSweep(path.basename(base), swept));
   if (e2e.removed.length || e2e.failed.length || e2e.error) console.log(describeSweep('tests/e2e-workspace', e2e));
   console.log(`[temp-lifecycle] TMPDIR -> ${runDir}`);
 
   return () => {
+    if (previousExperimentRoot === undefined) delete process.env.PD_EXPERIMENT_ROOT;
+    else process.env.PD_EXPERIMENT_ROOT = previousExperimentRoot;
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

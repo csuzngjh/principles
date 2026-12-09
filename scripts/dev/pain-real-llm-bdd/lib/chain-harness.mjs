@@ -166,7 +166,13 @@ export function buildUserPromptSubmitPayload({ workspaceDir, transcriptPath, ses
  * the Codex runtime does: raw JSON stdin + CODEX_HOME env + cwd.
  */
 export async function driveHook({ payload, workspaceDir, codexHome }) {
-  const env = { ...process.env, CODEX_HOME: codexHome };
+  // Production-default PD home mode: the sample CODEX_HOME lives under the
+  // run root, which an experiment-mode PD_EXPERIMENT_ROOT (injected by the
+  // shared vitest setup) would refuse. Strip it so the production hook sees
+  // the exact resolution a real Codex session gets; the fixture workspace
+  // under the run root stays the only write target.
+  const env = { ...process.env, CODEX_HOME: codexHome, PD_EXPERIMENT_ROOT: undefined };
+  delete env.PD_EXPERIMENT_ROOT;
   let result;
   try {
     result = await processHookInvocation(JSON.stringify(payload), env, workspaceDir);
