@@ -398,8 +398,8 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       hostKind,
       hostSessionId: args.sessionId,
       governanceWorkspaceDir: args.workspaceDir,
-      pdBin: resolvePdBinary().trusted.length > 0 ? resolvePdBinary().bin : null,
-      locale,
+      // The raw absolute shim: how it is written into a command is core's recovery-command renderer's job.
+      pdBin: resolvePdBinary().trusted[0] ?? null,
       ruleIds: args.candidates.map((candidate) => candidate.ruleId),
       // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.
       ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),

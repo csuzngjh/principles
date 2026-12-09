@@ -4,6 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveTrustedPdBinary } from '../src/trusted-pd-binary.js';
 
+/**
+ * The resolver answers one question only — "which absolute shim may be trusted?" — and
+ * never spells shell text: how a trusted shim is written into a command is owned by
+ * core's recovery-command renderer, the same code that reads it back (RulePolicy audit R1).
+ */
 describe('resolveTrustedPdBinary', () => {
   let home = '';
   beforeEach(() => {
@@ -13,52 +18,51 @@ describe('resolveTrustedPdBinary', () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  function install(file: string): string {
-    const bin = path.join(home, '.pd', 'runtime', 'bin');
+  /** Writes a shim file directly under the temp home's `.pd/runtime/bin` and nothing else. */
+  function install(name: string): string {
+    const bin = path.resolve(home, '.pd', 'runtime', 'bin');
     fs.mkdirSync(bin, { recursive: true });
-    const target = path.join(bin, file);
+    const target = path.resolve(bin, name);
+    if (path.dirname(target) !== bin || path.basename(target) !== name) throw new Error('fixture shim must sit directly in bin');
     fs.writeFileSync(target, '#!/bin/sh\n', 'utf8');
     return target;
   }
 
   it('returns the installed Windows shim as the only trusted path', () => {
     const shim = install('pd.cmd');
-    expect(resolveTrustedPdBinary({ HOME: home }, 'win32')).toMatchObject({
+    expect(resolveTrustedPdBinary({ HOME: home }, 'win32')).toEqual({
       source: 'installed_runtime',
-      bin: path.resolve(shim),
       trusted: [path.resolve(shim)],
     });
   });
 
   it('uses the extensionless shim on posix hosts', () => {
     const shim = install('pd');
-    expect(resolveTrustedPdBinary({ HOME: home }, 'linux')).toMatchObject({
+    expect(resolveTrustedPdBinary({ HOME: home }, 'linux')).toEqual({
       source: 'installed_runtime',
-      bin: path.resolve(shim),
       trusted: [path.resolve(shim)],
     });
   });
 
-  it('quotes a spaced path in bin but keeps the raw absolute path in trusted', () => {
+  it('returns the raw absolute path under a profile with a space, without quoting it', () => {
     const spaced = path.join(home, 'with space');
-    const shim = path.join(spaced, '.pd', 'runtime', 'bin', 'pd');
-    fs.mkdirSync(path.dirname(shim), { recursive: true });
+    const bin = path.resolve(spaced, '.pd', 'runtime', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const shim = path.resolve(bin, 'pd');
     fs.writeFileSync(shim, '', 'utf8');
     const resolved = resolveTrustedPdBinary({ HOME: spaced }, 'linux');
-    expect(resolved.bin).toBe(`"${path.resolve(shim)}"`);
     expect(resolved.trusted).toEqual([path.resolve(shim)]);
+    expect(resolved.trusted[0]).not.toMatch(/^"|"$/);
   });
 
   it('trusts nothing when no shim is installed, saying why', () => {
     const resolved = resolveTrustedPdBinary({ HOME: home }, 'linux');
-    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
-    expect(resolved.reason).toContain('shim_not_found');
+    expect(resolved).toEqual({ trusted: [], source: 'path_lookup', reason: expect.stringContaining('shim_not_found') });
   });
 
   it('trusts nothing when the PD home cannot be resolved', () => {
     const resolved = resolveTrustedPdBinary({ HOME: home, PD_EXPERIMENT_ROOT: 'relative/root' }, 'linux');
-    expect(resolved).toMatchObject({ bin: 'pd', trusted: [], source: 'path_lookup' });
-    expect(resolved.reason).toContain('pd_home_unresolved');
+    expect(resolved).toEqual({ trusted: [], source: 'path_lookup', reason: expect.stringContaining('pd_home_unresolved') });
   });
 
   it('does not treat a directory named like the shim as the shim and writes nothing', () => {

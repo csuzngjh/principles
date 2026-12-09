@@ -49,7 +49,7 @@ function gateFor(workspace: Workspace): Gated {
     hostKind: 'codex',
     projectDir: workspace.project,
     implementationRuntime,
-    rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+    rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
   });
   return { gate, runtimeBatches: () => batches };
 }

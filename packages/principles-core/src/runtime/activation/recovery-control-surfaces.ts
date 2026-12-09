@@ -85,15 +85,21 @@ export const RECOVERY_CONTROL_SURFACES: readonly RecoveryControlSurface[] = Obje
 
 /**
  * Synthetic stand-in for the installer-resolved absolute pd shim inside
- * rule-verification replay. Production must still pass the real resolved
- * binary through trustedPdBinaries; this path exists only so replay can
- * represent that trusted invocation shape without trusting bare `pd`.
+ * rule-verification replay and recovery-composition proof. Production must still
+ * pass the real resolved binary through trustedPdBinaries; this path exists only
+ * so replay can represent that trusted invocation shape without trusting bare `pd`.
  */
 export const SYNTHETIC_TRUSTED_PD_BINARY = '/pd-recovery-control-synthetic/pd';
 
-/** Rewrite the registered logical CLI probe (`pd ...`) as the trusted absolute-shim invocation replay verifies. */
+/**
+ * Rewrite a registered logical CLI probe (`pd ...`) as the trusted absolute-shim
+ * invocation a host really runs. Bare `pd` is the registry's spelling for the argv0
+ * slot and is never recognised (RulePolicy audit R1): it is found by the shell and can
+ * be a same-named script, so every CLI surface — `pd activation` included — is replayed
+ * through the shim.
+ */
 export function syntheticTrustedPdProbeCommand(command: string): string {
-  return command.startsWith('pd mode ') ? `${SYNTHETIC_TRUSTED_PD_BINARY}${command.slice(2)}` : command;
+  return command.startsWith('pd ') ? `${SYNTHETIC_TRUSTED_PD_BINARY}${command.slice(2)}` : command;
 }
 
 export type RecoveryControlValidation =

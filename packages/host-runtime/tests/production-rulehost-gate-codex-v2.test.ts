@@ -273,6 +273,9 @@ describe('production RuleHost gate — Codex V2 artifact qualification', () => {
 
   it.each(['codex', 'workbuddy'] as const)('input contract2 uses the actual recovery marker on %s and does not exempt promotion', async hostKind => {
     const workspaceDir = tempWorkspace();
+    // RulePolicy audit R1: bare `pd` is found by the shell and is an ordinary command;
+    // the marker exists only behind the installer-owned shim the host lists as trusted.
+    const trustedPd = process.platform === 'win32' ? 'C:/pd-recovery-test/bin/pd.cmd' : '/opt/pd-recovery-test/bin/pd';
     const connection = await seedCodexRule(workspaceDir, {
       action: 'code_tool_hook_live_activate', approved: true, promoted: true,
       contract: { version: 2, contextVersion: 2, hostKinds: [hostKind] },
@@ -287,8 +290,12 @@ describe('production RuleHost gate — Codex V2 artifact qualification', () => {
         hostKind, projectDir: 'C:/pd-input-contract2', toolSemantics: codexToolSemanticsResult.registry,
         ruleContextProvider: () => AVAILABLE_CONTEXT,
         implementationRuntime: createNodeRuleImplementationRuntime(),
+        rulePolicy: { pdBinary: { trusted: [trustedPd], source: 'path_lookup' } },
       });
-      const recovery = await gate(bashEvent(workspaceDir, { command: 'pd activation list --json' }));
+      const bare = await gate(bashEvent(workspaceDir, { command: 'pd activation list --json' }));
+      expect(bare.decision).toBe('deny');
+      expect(bare.reason).toBe('NOT_A_RECOVERY_CONTROL');
+      const recovery = await gate(bashEvent(workspaceDir, { command: `${trustedPd} activation list --json` }));
       expect(recovery.decision).toBe('allow');
       expect(recovery.metadata?.evaluations).toEqual(expect.arrayContaining([
         expect.objectContaining({ activationMode: 'live', matched: false, decision: 'allow', hostKind }),
@@ -341,7 +348,7 @@ var meta = { name: 'design-gate-93', version: '1', ruleId: '${RULE_ID}', coversC
           ruleContextProvider: () => NOT_APPROVED_CONTEXT,
           implementationRuntime: createNodeRuleImplementationRuntime(),
           ...(trustedPdBinaries?.[0] !== undefined
-            ? { rulePolicy: { pdBinary: { bin: trustedPdBinaries[0], trusted: trustedPdBinaries, source: 'path_lookup' as const } } }
+            ? { rulePolicy: { pdBinary: { trusted: trustedPdBinaries, source: 'path_lookup' as const } } }
             : {}),
         });
         return await gate(bashEvent(workspaceDir, { command }));

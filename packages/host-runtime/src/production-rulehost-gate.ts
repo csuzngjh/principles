@@ -76,14 +76,15 @@ const AFFECTED_TOOLS_OBSERVABILITY_ENV = 'PD_AFFECTED_TOOLS_OBSERVABILITY';
 // Check the actual imported builder, not an installed-package version string:
 // a mixed host-runtime/core deployment must not claim input-v2 support.
 // Capability self-check only: the arbitrary absolute path is trusted by the
-// test input itself, proving this core/host-runtime pair can mark the mode
-// grammar without ever trusting bare `pd`. It is not environment evidence.
+// test input itself, proving this core/host-runtime pair can mark every
+// registered CLI grammar without ever trusting bare `pd`. It is not environment evidence.
 const RECOVERY_CAPABILITY_PD = '/recovery-capability-probe/pd';
 const RECOVERY_INPUT_V2_AVAILABLE = RECOVERY_CONTROL_SURFACES
   .filter(surface => surface.channel === 'cli')
   .every(surface => {
     if (typeof surface.cliCommand !== 'string') return false;
-    const command = surface.cliCommand.startsWith('pd mode ')
+    // The registry spells the logical command; the host runs it through the installed shim.
+    const command = surface.cliCommand.startsWith('pd ')
       ? `${RECOVERY_CAPABILITY_PD}${surface.cliCommand.slice(2)}`
       : surface.cliCommand;
     return buildRuleHostAction('recovery-contract-probe', { command }, '/', {

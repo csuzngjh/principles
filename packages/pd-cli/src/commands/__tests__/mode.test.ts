@@ -202,7 +202,7 @@ describe('pd mode — command registration (cli-7)', () => {
     expect(mode?.commands.map((c) => c.name()).sort()).toEqual(['declare', 'show', 'waive']);
     const longs = (name: string): string[] => (mode?.commands.find((c) => c.name() === name)?.options ?? []).map((o) => o.long ?? '');
     expect(longs('declare')).toEqual(expect.arrayContaining(['--workspace', '--project', '--session', '--file', '--host', '--json']));
-    expect(longs('waive')).toEqual(expect.arrayContaining(['--workspace', '--project', '--session', '--rule', '--reason', '--lang', '--json']));
+    expect(longs('waive')).toEqual(expect.arrayContaining(['--workspace', '--project', '--session', '--rule', '--reason', '--reason-file', '--lang', '--json']));
     expect(longs('show')).toEqual(expect.arrayContaining(['--workspace', '--session', '--json']));
     for (const name of ['declare', 'waive', 'show']) expect(longs(name).filter((l) => l.startsWith('--no-'))).toEqual([]);
   });
@@ -594,6 +594,12 @@ describe('pd mode waive (injected policy seam)', () => {
   });
 });
 
+/**
+ * RulePolicy audit R1: free text on a command line is read differently by every shell
+ * (PowerShell drops the quotes of an argument without a space; cmd.exe then acts on
+ * `( ) & < >`), so a waiver reason travels in a file under the same never-blocked
+ * directory, and with the same containment and size checks, as a declaration.
+ */
 describe('pd mode show (read-only)', () => {
   it('reports an empty store', async () => {
     expect(parseOnly(await run(['show', '--workspace', gov, '--json']))).toEqual({ status: 'ok', sessions: [] });
@@ -865,6 +871,14 @@ describe('pd mode waive — every refusal, both output modes (8.2)', () => {
     },
     { name: 'malformed rule id', reason: 'waiver_rule_id_invalid', build: () => waiveViaHandler({ loadRequiredCustomCheckIds: () => undefined, loadWaiverPolicy: () => ({ quota: 1, obligationLabel: { 'zh-CN': 'x', en: 'x' } }) }, { rule: 'bad rule!' }) },
     { name: 'reason too short', reason: 'waiver_reason_invalid', build: () => waiveViaHandler(quotaOne, { reason: 'too short' }) },
+    { name: '--reason and --reason-file together', reason: 'waiver_reason_source_conflict', build: () => cli(waiveArgs(['--reason-file', '.principles/modes/waive-rule-a.txt'])) },
+    { name: 'reason file outside .principles/modes', reason: 'waiver_reason_file_outside_modes_dir', build: () => cli(['waive', '--workspace', gov, '--project', project, '--session', SESSION, '--rule', 'rule-a', '--reason-file', '.principles/reason.txt']) },
+    { name: 'reason file missing', reason: 'waiver_reason_file_unreadable', build: () => cli(['waive', '--workspace', gov, '--project', project, '--session', SESSION, '--rule', 'rule-a', '--reason-file', '.principles/modes/missing.txt']) },
+    {
+      name: 'reason file over the size bound',
+      reason: 'waiver_reason_file_too_large',
+      build: () => cli(['waive', '--workspace', gov, '--project', project, '--session', SESSION, '--rule', 'rule-a', '--reason-file', writeDeclaration('big-reason.txt', 'x'.repeat(MODE_DECLARATION_MAX_BYTES + 1))]),
+    },
     {
       name: 'quota used up',
       reason: 'waiver_quota_exhausted',
@@ -928,6 +942,118 @@ describe('pd mode waive — every refusal, both output modes (8.2)', () => {
     const shown = await run(['show', '--workspace', gov, '--session', SESSION, '--json']);
     expect(shown.stdout.join('\n')).not.toContain(SECRET);
     expect(shown.stdout.join('\n')).toContain('REDACTED');
+  });
+});
+
+describe('pd mode waive — the reason in a file (--reason-file)', () => {
+  const quotaOne = waiverSeam(1);
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  /**
+   * `[label, text, local path the store must redact, if any]`: reasons an agent really writes, up to text
+   * every shell would act on. The store's evidence sanitizer treats the text exactly as it treats an
+   * inline reason: a local path is redacted, every other character is kept.
+   */
+  const REASONS: readonly (readonly [string, string, string?])[] = [
+    ['a long Chinese sentence with commas, a period and enumeration commas', '这次改动只更新了 README 和 docs 目录下的说明文档，没有触碰任何源码、测试或构建脚本，因此这条规则不适用于本次操作。'],
+    ['a Chinese sentence quoting the rule with curly double quotes', '这次改动只更新了说明文档，没有触碰任何源码、测试或构建脚本，因此“提交前先验证”这条规则不适用于本次操作。'],
+    ['an English sentence with apostrophes, a colon and parentheses', "It isn't a behavior change: only the rule's docs (README and docs/) changed, so this rule doesn't apply here."],
+    ['a reason naming files by absolute path', 'Only D:\\docs\\guide.md and its mirror at /srv/docs/guide.md changed, nothing under src.', 'D:\\docs\\guide.md'],
+    ['a reason naming a file under a path with spaces', 'Only the file at D:\\My Projects\\app\\docs\\guide.md changed, so the verify step is not needed here.', 'My Projects'],
+    ['text every shell would read', 'He said "ok" (twice): $HOME is set, %COMSPEC% too, a & b | c > d, then `whoami` and !PATH!'],
+  ];
+  const reasonFileArgs = (file: string): string[] => ['waive', '--workspace', gov, '--project', project, '--session', SESSION, '--rule', 'rule-a', '--reason-file', file];
+  const fromFile = (file: string): Invoke => waiveViaHandler(quotaOne, { reason: undefined, reasonFile: file });
+  const storedReason = async (): Promise<string> => {
+    const shown = parseOnly(await run(['show', '--workspace', gov, '--session', SESSION, '--json']));
+    const sessions = shown.sessions as { records: Record<string, unknown>[] }[];
+    return String(sessions[0]?.records[0]?.reason);
+  };
+
+  it.each(REASONS)('records the waiver from the file: %s', async (_label, reason, localPath) => {
+    expect(parseOnly(await fromFile(writeDeclaration('waive-rule-a.txt', reason))(true))).toMatchObject({ status: 'waived', ruleId: 'rule-a', revision: 1 });
+    const stored = await storedReason();
+    if (localPath === undefined) {
+      expect(stored).toBe(reason);
+    } else {
+      expect(stored).not.toContain(localPath);
+      expect(stored).toContain('<path:');
+    }
+    expect(rowCount()).toBe(1);
+  });
+
+  it('a secret read from the file never reaches the store as it was written: the evidence sanitizer redacts it', async () => {
+    expect(parseOnly(await fromFile(writeDeclaration('secret.txt', `the key ${SECRET} was pasted into this reason by mistake`))(true))).toMatchObject({ status: 'waived' });
+    const stored = await storedReason();
+    expect(stored).not.toContain(SECRET);
+    expect(stored).toContain('was pasted into this reason by mistake');
+  });
+
+  it('a secret shape the sanitizer cannot redact makes the store refuse the waiver, and nothing is kept', async () => {
+    const bearer = `Authorization: Bearer ${'Q'.repeat(40)}`;
+    const out = await expectRefusalBothModes('sanitization_invalid', fromFile(writeDeclaration('token.txt', `the request carried ${bearer} and nothing else of note`)), 1);
+    expect(JSON.stringify(out)).not.toContain(bearer);
+  });
+
+  it('reads the file as UTF-8 text and keeps the reason on one line: a byte-order mark goes, line breaks and runs of blanks become one space, the ends are trimmed', async () => {
+    const file = writeDeclaration('waive-rule-a.txt', '\uFEFF  First line of a reason that is long enough.\r\n\tSecond line   with   runs of blanks.  \n');
+    expect(parseOnly(await fromFile(file)(true))).toMatchObject({ status: 'waived' });
+    expect(await storedReason()).toBe('First line of a reason that is long enough. Second line with runs of blanks.');
+  });
+
+  it('parses --reason-file on the real Commander tree and reads the file before anything else is judged', async () => {
+    const file = writeDeclaration('waive-rule-a.txt', REASONS[2]?.[1] ?? REASON);
+    // No policy is active in the default seam: the file was accepted, the rule is what refuses.
+    expect(strictJson(await run([...reasonFileArgs(file), '--host', 'codex', '--json']))).toMatchObject({ status: 'refused', reason: 'waiver_not_allowed' });
+  });
+
+  it('refuses a reason file outside .principles/modes and writes nothing', async () => {
+    const out = await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs(writeDeclaration('reason.txt', REASON, '.principles'))));
+    expect(String(out.nextAction)).toContain('.principles/modes/');
+    await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs(path.join(outside, 'reason.txt'))));
+    await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs(path.join('.principles', 'modes', '..', 'reason.txt'))));
+  });
+
+  it('refuses a file of the modes directory that is not a .txt file', async () => {
+    await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs(writeDeclaration('reason.json', REASON))));
+    await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs(writeDeclaration('reason', REASON))));
+  });
+
+  it('refuses when the modes directory itself is a link to a directory outside the project', async () => {
+    fs.mkdirSync(path.join(outside, 'modes'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'modes', 'reason.txt'), REASON);
+    fs.mkdirSync(path.join(project, '.principles'));
+    fs.symlinkSync(path.join(outside, 'modes'), path.join(project, '.principles', 'modes'), linkType);
+    await expectRefusalBothModes('waiver_reason_file_outside_modes_dir', cli(reasonFileArgs('.principles/modes/reason.txt')));
+  });
+
+  it('refuses a missing reason file and says where to write it', async () => {
+    const out = await expectRefusalBothModes('waiver_reason_file_unreadable', cli(reasonFileArgs('.principles/modes/waive-missing.txt')));
+    expect(String(out.nextAction)).toContain('.principles/modes/waive-missing.txt');
+    expect(String(out.nextAction)).toContain('20 to 1000 characters');
+  });
+
+  it('refuses a directory named like a reason file', async () => {
+    fs.mkdirSync(path.join(project, '.principles', 'modes', 'dir.txt'), { recursive: true });
+    await expectRefusalBothModes('waiver_reason_file_unreadable', cli(reasonFileArgs('.principles/modes/dir.txt')));
+  });
+
+  it('refuses a reason file over the size bound from its size alone', async () => {
+    const huge = writeDeclaration('huge.txt', REASON);
+    fs.truncateSync(path.join(project, huge), MODE_DECLARATION_MAX_BYTES + 1);
+    const out = await expectRefusalBothModes('waiver_reason_file_too_large', cli(reasonFileArgs(huge)));
+    expect(String(out.detail)).toContain(String(MODE_DECLARATION_MAX_BYTES));
+  });
+
+  it("the file's text is still judged as a reason: too short or too long is refused, after the quota as before", async () => {
+    await expectRefusalBothModes('waiver_reason_invalid', fromFile(writeDeclaration('short.txt', 'too short')));
+    await expectRefusalBothModes('waiver_reason_invalid', fromFile(writeDeclaration('long.txt', 'x'.repeat(1001))));
+  });
+
+  it('refuses --reason and --reason-file together, and neither', async () => {
+    const both = await expectRefusalBothModes('waiver_reason_source_conflict', cli(waiveArgs(['--reason-file', writeDeclaration('waive-rule-a.txt', REASON)])));
+    expect(String(both.nextAction)).toContain('not both');
+    const neither = await expectRefusalBothModes('missing_argument', cli(['waive', '--workspace', gov, '--project', project, '--session', SESSION, '--rule', 'rule-a']));
+    expect(String(neither.detail)).toContain('--reason | --reason-file');
   });
 });
 

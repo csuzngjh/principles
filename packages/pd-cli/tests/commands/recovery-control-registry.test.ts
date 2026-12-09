@@ -44,11 +44,13 @@ describe('recovery-control registry ↔ real pd command registration (SPEC R1)',
   });
 
   it('mode_declare / mode_waive: the registered `pd mode` commands accept exactly the options the host marker recognises', () => {
-    // The host recogniser (core bash-risk.ts) allows these options and no others; a drift in either
+    // The host recogniser (core recovery-command.ts) allows these options and no others; a drift in either
     // direction would either leave a legal invocation unmarked or mark one the CLI rejects.
+    // `--reason-file` (RulePolicy audit R1, PRI-1342): the reason travels in a file under
+    // .principles/modes/, so the command line never carries text a shell could act on.
     const recognised = {
       declare: ['--workspace', '-w', '--project', '--session', '--file', '--host', '--json'],
-      waive: ['--workspace', '-w', '--project', '--session', '--rule', '--reason', '--host', '--lang', '--json'],
+      waive: ['--workspace', '-w', '--project', '--session', '--rule', '--reason', '--reason-file', '--host', '--lang', '--json'],
     };
     for (const [subcommand, options] of Object.entries(recognised)) {
       const help = runPdHelp(['mode', subcommand, '--help']);

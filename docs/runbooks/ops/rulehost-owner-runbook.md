@@ -137,17 +137,26 @@ pd mode declare --workspace <gov> --project <proj> --session <id> --file .princi
 
 ## 5. 申辩（waive）排障
 
-命令形态：
+命令形态（两种来源二选一；拦截/提醒文字给出的申辩命令一律用 `--reason-file`）：
 
 ```bash
+pd mode waive --workspace <gov> --project <proj> --session <id> --rule <ruleId> --reason-file .principles/modes/waive-<name>.txt
 pd mode waive --workspace <gov> --project <proj> --session <id> --rule <ruleId> --reason "<20-1000 字符>"
 ```
+
+`--reason-file` 指向 `<project>/.principles/modes/` 下的一个 `.txt` 文件（realpath 之后仍须在该目录内，上限 32 KiB，换行折成空格）：理由全文取自文件，命令行上只有路径。理由里有括号、引号、`$`、`%` 这类字符时用这一种。
+
+内联 `--reason` 在 Windows shim 上只被 gate 认作恢复命令的条件是**纯文本与惰性标点**：字母、数字、空格、`,` `;` `'` `[` `]` `{` `}` `~` `*` `?` `#` `=`，以及中文等非 ASCII 文字（含全角 `，。、（）`）。ASCII 的反引号、`$` `%` `"` `&` `|` `<` `>` `^` `(` `)` `@` `!` 和弯引号 `“ ” ‘ ’` 一律拦下：PowerShell、`.cmd` shim 与 cmd.exe 会重新解读它们。这时 pd 并没有被运行——是规则 gate 没有把这条命令认成恢复命令。POSIX shim 上双引号内除反引号、`$`、`"` 外都是字面量。
 
 | 拒绝原因 | 含义 | 处置 |
 |---|---|---|
 | `waiver_quota_exhausted` | 本会话该规则的申辩次数已用完 | 完成义务动作并登记（输出里带 declareHint）；额度按会话复合键计，新会话重新计 |
 | `waiver_not_allowed` | 该规则额度为 0 或不是 active RulePolicyV2 | 确认 `--rule` 是准确的规则 id；额度由 Owner 在批准时设定，想放开须 Owner 改批准 |
 | `waiver_reason_invalid` | 理由长度不在 20–1000 字符 | 写清为什么这一步本次不适用 |
+| `waiver_reason_source_conflict` | `--reason` 与 `--reason-file` 同时给出 | 只给其中一个；没有记录任何内容 |
+| `waiver_reason_file_outside_modes_dir` | `--reason-file` 不是 `<project>/.principles/modes/` 内的 `.txt`（按 realpath 判断） | 把理由写进该目录下的 `.txt` 再申辩 |
+| `waiver_reason_file_unreadable` | 理由文件不存在，或不是普通文件 | 先把理由写进文件再申辩 |
+| `waiver_reason_file_too_large` | 理由文件超过 32 KiB | 缩短文件后重试 |
 | `session_not_present_in_trajectory` / 宿主归属失败 | 同 §4 | 同 §4 |
 
 **注意**：申辩成功只影响**当前会话复合键**。换项目目录或换会话后，同一规则重新计算。
@@ -273,7 +282,8 @@ pd rule challenger status   → 对比：触发增减、标注用例结果、来
 
 拦截/提醒文字里的登记与申辩指引（declareHint / waiveHint）使用**安装器拥有的绝对路径 shim**（`~/.pd/runtime/bin/pd`）。裸 `pd` 命令字可能被 agent 自己的 PATH/文件系统重定向，因此：
 
-- `identifyRecoveryControl` 只认绝对 shim 路径；shim 无法证明存在时 `trusted` 为空，恢复控制识别**失败关闭**。
+- `identifyRecoveryControl` 只认绝对 shim 路径；shim 无法证明存在时 `trusted` 为空，恢复控制识别**失败关闭**。`pd mode declare|waive` 与 `pd activation list|deactivate` 是同一条规则：裸 `pd` 开头的写法两种都不认。
+- 指引文字与识别器出自同一处（core `recovery-command.ts`）：渲染器只打印识别器接受的写法。shim 路径带空格时指引写成 `& "<shim>" …`；按 shim 路径形态选引号规则（`C:\…\pd.cmd`、`D:/…/pd.cmd` 按 PowerShell/cmd.exe 读，不以 `"` 里的反斜杠当转义），带空格与不带空格两种形态 gate 都认。
 - 排障时如果你看到指引里仍是裸 `pd`，说明安装 shim 未被证明——检查 `~/.pd/runtime/bin/pd`（Windows 为 `pd.cmd`）是否存在，不要把裸 `pd` 当作可信恢复入口。
 
 ### 10.2 数据库重建

@@ -370,10 +370,11 @@ export interface BuildRuleHostActionOptions extends ExtractFilePathOptions {
   /** Platform used for policy path keys; defaults to `process.platform`. */
   platform?: string;
   /**
-   * Absolute paths of the installed `pd` binary, already resolved by the host
-   * (never taken from tool params). A command whose first word equals one of
-   * them is recognised as a `pd mode` recovery control; absent means only bare
-   * `pd` is recognised.
+   * Absolute path of the installed `pd` shim, already resolved by the host
+   * (never taken from tool params). A command whose executable is exactly that
+   * path is recognised as a `pd mode` / `pd activation` recovery control. Absent —
+   * or a bare `pd` on the command line — recognises nothing: the shell resolves a
+   * bare word, which may be a same-named script.
    */
   trustedPdBinaries?: readonly string[];
 }

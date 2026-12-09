@@ -31,6 +31,15 @@ describe('classifyCommand: recognized shapes', () => {
     ['git clean --force', ['vcs_rewrite']],
     ['git commit; git push -f | cat', ['vcs_commit', 'vcs_rewrite']],
     ['echo $(git commit -m x)', ['vcs_commit']],
+    // RulePolicy audit R1: the Windows spellings of the same programs.
+    ['git.exe push --force', ['vcs_rewrite']],
+    ['GIT.EXE commit -m msg', ['vcs_commit']],
+    ['/usr/bin/git push --force', ['vcs_rewrite']],
+    ['"C:\\Program Files\\Git\\cmd\\git.exe" push --force', ['vcs_rewrite']],
+    ['gh.exe pr merge 12 --squash', ['vcs_publish']],
+    // Environment assignments in front of the command are part of the same simple command.
+    ['FOO=1 git push --force', ['vcs_rewrite']],
+    ['GIT_DIR=.git LC_ALL=C git commit -m msg', ['vcs_commit']],
   ])('%s', (command, expected) => {
     expect(classes(command)).toEqual(expected);
   });
@@ -61,6 +70,7 @@ describe('classifyCommand: no class', () => {
     'grep -r "git push" .',
     'gh pr view 12',
     'gh pr list',
+    'git.exe status',
     'git',
     '',
     '   ',
@@ -82,5 +92,63 @@ describe('classifyCommand: unparsed', () => {
     '$CMD commit',
   ])('%j', (command) => {
     expect(classes(command)).toBe('unparsed');
+  });
+});
+
+/**
+ * RulePolicy audit R1 (P0): a wrapper or interpreter hides the words that actually run.
+ * Reporting `{ classes: [] }` there is a definite "no version-control effect", which let
+ * `cmd /c git reset --hard` and `bash -c "git push --force"` walk past every rule written
+ * on `action.commandClasses`. Structure the classifier cannot see through is `unparsed`:
+ * the fact becomes unknown and is traced, instead of being silently empty.
+ */
+describe('classifyCommand: a wrapper that hides the real command is unparsed, never "no class"', () => {
+  it.each([
+    'cmd /c git reset --hard',
+    'cmd.exe /c "git push --force"',
+    'CMD /C git push --force',
+    'C:\\Windows\\System32\\cmd.exe /c git reset --hard',
+    'powershell -Command "git push --force"',
+    'powershell.exe -NoProfile -Command git reset --hard',
+    'pwsh -c "git push --force"',
+    'iex "git push --force"',
+    'Invoke-Expression "git reset --hard"',
+    'Start-Process git -ArgumentList push,--force',
+    'bash -c "git push --force"',
+    'bash -lc "git commit -m x"',
+    'sh -c "git reset --hard"',
+    'zsh -c "git push --force"',
+    '/bin/bash -c "git push --force"',
+    'env git push --force',
+    'sudo git push --force',
+    'doas git push --force',
+    'command git push --force',
+    'exec git push --force',
+    'nohup git push --force',
+    'time git push --force',
+    'xargs git push',
+    'wscript //E:jscript run.js',
+    'echo hi && cmd /c git reset --hard',
+    'git commit -m x; bash -c "git push --force"',
+  ])('%j', (command) => {
+    expect(classes(command)).toBe('unparsed');
+  });
+
+  it('does not read a PowerShell backtick escape with POSIX rules', () => {
+    // In PowerShell the backticks make this `git push --force --tags`: a history rewrite.
+    // In POSIX shells the backtick starts a command substitution. The two readings disagree,
+    // so neither may be reported.
+    expect(classes('git push `--force `--tags')).toBe('unparsed');
+    expect(classes('git commit -m `echo x`')).toBe('unparsed');
+  });
+
+  it('does not skip an unrecognised flag in front of the gh subcommand', () => {
+    expect(classes('gh -R owner/repo pr merge --squash')).toBe('unparsed');
+    expect(classes('gh --repo owner/repo pr create --fill')).toBe('unparsed');
+    expect(classes('gh pr merge 12 --squash')).toEqual(['vcs_publish']);
+  });
+
+  it('still classifies the inner command when a wrapper is itself quoted data', () => {
+    expect(classes('echo "bash -c \\"git push --force\\""')).toEqual([]);
   });
 });

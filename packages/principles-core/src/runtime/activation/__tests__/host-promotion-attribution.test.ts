@@ -694,9 +694,11 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
   });
 
   it('preserves the probed action paramsSummary on the synthetic shell-history row', () => {
+    // The registered probe is the LOGICAL command (`pd activation deactivate …`); composition replays
+    // it as the trusted invocation, and the shell-history row carries the command that was replayed.
     const code = `function evaluate(input) {
       var calls = input.context && input.context.history ? input.context.history.calls : [];
-      var blocks = calls.some(function(call) { return call.paramsSummary && typeof call.paramsSummary.command === 'string' && call.paramsSummary.command.indexOf('pd activation deactivate') === 0; });
+      var blocks = calls.some(function(call) { var c = call.paramsSummary && call.paramsSummary.command; return typeof c === 'string' && c.indexOf(' activation deactivate --activation-id recovery-probe') > 0 && c.slice(-' activation deactivate --activation-id recovery-probe'.length) === ' activation deactivate --activation-id recovery-probe'; });
       return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'prior deactivate command visible' : 'neutral' };
     }`;
     const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'params-summary-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
@@ -704,11 +706,22 @@ describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
     if (!result.ok) expect(result.reason).toContain('observed-shell');
   });
 
+  it('replays a registered bare probe through the trusted shim, never as the bare word', () => {
+    const code = `function evaluate(input) {
+      var command = input.action.paramsSummary.command;
+      if (command.indexOf('/pd-recovery-control-synthetic/pd activation deactivate') === 0) return { decision: 'block', matched: true, reason: 'trusted spelling visible' };
+      return { decision: 'allow', matched: false, reason: 'neutral' };
+    }`;
+    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'trusted-spelling-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
+    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'trusted-spelling-blocker' });
+  });
+
   it('accepts context-independent control exemptions through the full mixed rule composition', () => {
     const validCode = `function evaluate(input) {
       var gate = input.context?.facts?.designGate;
       if (gate && gate.resolution !== 'unknown' && (gate.taskRef !== gate.decisionTaskRef || gate.specDigest !== gate.decisionSpecDigest || gate.scopeRef !== gate.decisionScopeRef)) throw new Error('invalid synthetic binding');
-      if (input.action.paramsSummary.command.startsWith('pd activation ')) return { decision: 'allow', matched: false, reason: 'official recovery stays available' };
+      var command = input.action.paramsSummary.command;
+      if (command.startsWith('pd activation ') || command.startsWith('/pd-recovery-control-synthetic/pd activation ')) return { decision: 'allow', matched: false, reason: 'official recovery stays available' };
       return gate?.resolution === 'not_approved' ? { decision: 'block', matched: true, reason: 'design approval required' } : { decision: 'allow', matched: false, reason: 'neutral' };
     }`;
     expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'valid-control-exemption', implementationCode: validCode }, { artifactId: 'neutral-existing', implementationCode: 'function evaluate(){return {decision:"allow",matched:false,reason:"neutral"};}' }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });

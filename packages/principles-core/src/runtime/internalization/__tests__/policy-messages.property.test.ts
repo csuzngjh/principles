@@ -57,7 +57,7 @@ function waiversAllowed(c: MessageCase): boolean {
 }
 
 function expectedWaiveHint(c: MessageCase): string {
-  return (c.ctx.waiveHint ?? '').split('{ruleId}').join(c.ctx.ruleId ?? '');
+  return (c.ctx.waiveHint ?? '').split('__RULE_ID__').join(c.ctx.ruleId ?? '');
 }
 
 /** The acts the reminder names: the unmet acts, or, when only questions are open, the acts that own them. */

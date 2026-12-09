@@ -13,8 +13,15 @@
  *     (the cases `bash-risk` rates `unknown` structurally) yields `{ unparsed: true }`
  *     so the fact becomes unknown instead of silently empty.
  *   - A forced push counts as `vcs_rewrite` only, never also as `vcs_publish`.
+ *   - The program is recognized by its name as the shell runs it: `git.exe`,
+ *     `C:\Program Files\Git\cmd\git.exe` and `/usr/bin/git` are `git`; leading
+ *     `NAME=value` assignments prefix it. A command wrapped in another program
+ *     (`cmd /c git push`, `bash -c "…"`, `sudo git push`, `env git push`), one whose
+ *     program is written with a backslash outside quotes, or one carrying a backtick
+ *     is unknown, never "no class": the words that really run are not the words
+ *     written (RulePolicy audit R1).
  */
-import { findGitSubcommand, parseShellSegments, type ShellSegmentView } from './bash-shell-structure.js';
+import { COMMAND_WRAPPERS, findGitSubcommand, parseShellSegments, type ShellSegmentView } from './bash-shell-structure.js';
 
 export type CommandClass = 'vcs_commit' | 'vcs_publish' | 'vcs_rewrite';
 
@@ -25,6 +32,9 @@ export type CommandClassification =
 const CLASS_ORDER: readonly CommandClass[] = ['vcs_commit', 'vcs_publish', 'vcs_rewrite'];
 
 const PUSH_FORCE_LONG = ['--force', '--force-with-lease', '--force-if-includes'];
+
+/** A leading `NAME=value` word: an environment assignment for the command that follows it. */
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Combined short options such as `-fd` / `-uf`; `--` long options never match. */
 function hasShortFlag(args: readonly string[], flag: string): boolean {
@@ -38,6 +48,67 @@ function hasLongOption(args: readonly string[], names: readonly string[]): boole
 function isForcePush(args: readonly string[]): boolean {
   // A `+refspec` also forces the update of that ref.
   return hasLongOption(args, PUSH_FORCE_LONG) || hasShortFlag(args, 'f') || args.some((a) => a.startsWith('+') && a.length > 1);
+}
+
+/** The program as the shell names it, whatever path or Windows suffix it was spelled with. */
+function programName(commandWord: string): string {
+  const basename = commandWord.slice(Math.max(commandWord.lastIndexOf('/'), commandWord.lastIndexOf('\\')) + 1);
+  return basename.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
+}
+
+/**
+ * PowerShell's escape character; a POSIX shell reads the same mark as command
+ * substitution. The two shells run different commands, so the text is not read.
+ * Inside single quotes it is literal in both.
+ */
+function hasBacktickOutsideSingleQuotes(command: string): boolean {
+  let singleQuoted = false;
+  for (const character of command) {
+    if (character === "'") singleQuoted = !singleQuoted;
+    else if (character === '`' && !singleQuoted) return true;
+  }
+  return false;
+}
+
+/**
+ * A backslash in command position is a path separator to cmd.exe and PowerShell and an
+ * escape to a POSIX shell: `C:\Windows\System32\cmd.exe` runs the command interpreter
+ * there and a program named `C:WindowsSystem32cmd.exe` nowhere. Which program runs is not
+ * known, so the text is not read. Both shells agree on a quoted word
+ * (`"C:\Program Files\git.exe"`), and a backslash among the arguments is data.
+ */
+function hasBackslashInCommandPosition(command: string): boolean {
+  let quote: '"' | "'" | null = null;
+  // True while the word being read, or the next one, is the program.
+  let commandPosition = true;
+  let word = '';
+  let started = false;
+  const endWord = (): void => {
+    // `NAME=value` in front of the program keeps the command position for the next word.
+    commandPosition = commandPosition && ENV_ASSIGNMENT.test(word);
+    word = '';
+    started = false;
+  };
+  for (const character of command) {
+    if (quote !== null) {
+      if (character === quote) quote = null;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+      started = true;
+    } else if (character === ' ' || character === '\t') {
+      if (started) endWord();
+    } else if (';|&()\n\r'.includes(character)) {
+      endWord();
+      commandPosition = true;
+    } else {
+      started = true;
+      if (commandPosition) {
+        if (character === '\\') return true;
+        word += character;
+      }
+    }
+  }
+  return false;
 }
 
 type SegmentResult = CommandClass | 'none' | 'unparsed';
@@ -61,19 +132,36 @@ function classifyGit(args: readonly string[]): SegmentResult {
   }
 }
 
+function classifyGh(args: readonly string[]): SegmentResult {
+  // A global option before `pr` (repository, host, repo) can only be skipped by reading
+  // every gh option: not attempted, so the segment is unknown rather than "no class".
+  if (args[0]?.startsWith('-') || (args[0] === 'pr' && (args[1] === undefined || args[1].startsWith('-')))) return 'unparsed';
+  return args[0] === 'pr' && (args[1] === 'create' || args[1] === 'merge') ? 'vcs_publish' : 'none';
+}
+
 function classifySegment(segment: ShellSegmentView): SegmentResult {
   if (segment.unsupported) return 'unparsed';
   const { command, args } = segment;
   if (command === null || command === '') return 'none';
   // A variable or glob in the command word hides what actually runs.
   if (/[$*?[{]/.test(command)) return 'unparsed';
-  if (command === 'git') return classifyGit(args);
-  if (command === 'gh' && args[0] === 'pr' && (args[1] === 'create' || args[1] === 'merge')) return 'vcs_publish';
+  const words = [command, ...args];
+  let program = words[0] as string;
+  let programArgs = words.slice(1);
+  while (ENV_ASSIGNMENT.test(program) && programArgs.length > 0) {
+    program = programArgs[0] as string;
+    programArgs = programArgs.slice(1);
+  }
+  const name = programName(program);
+  if (COMMAND_WRAPPERS.has(name)) return 'unparsed';
+  if (name === 'git') return classifyGit(programArgs);
+  if (name === 'gh') return classifyGh(programArgs);
   return 'none';
 }
 
 export function classifyCommand(command: string): CommandClassification {
   if (command.trim() === '') return { classes: [] };
+  if (hasBacktickOutsideSingleQuotes(command) || hasBackslashInCommandPosition(command)) return { unparsed: true };
   try {
     const segments = parseShellSegments(command);
     if (segments === null) return { unparsed: true };

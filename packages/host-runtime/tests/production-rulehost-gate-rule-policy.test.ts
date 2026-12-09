@@ -76,7 +76,7 @@ function makeGate() {
     hostKind: 'codex',
     projectDir: workspace.project,
     implementationRuntime: codeRuntime(),
-    rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+    rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
   });
 }
 
@@ -136,7 +136,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
         hostKind: 'workbuddy',
         projectDir: workspace.project,
         implementationRuntime: codeRuntime(),
-        rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' }, advisoryChannelAvailable: false },
+        rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' }, advisoryChannelAvailable: false },
       });
       for (let call = 0; call < 3; call += 1) {
         const result = await run(gate);
@@ -205,7 +205,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       hostKind: 'codex',
       projectDir: workspace.project,
       implementationRuntime: codeRuntime(),
-      rulePolicy: { pdBinary: { bin: 'pd', trusted: [], source: 'path_lookup' } },
+      rulePolicy: { pdBinary: { trusted: [], source: 'path_lookup' } },
     });
     const result = await run(gate);
     expect(result.decision).toBe('deny');
@@ -293,7 +293,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       hostKind: 'codex',
       projectDir: workspace.project,
       implementationRuntime: selfReportingRuntime,
-      rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+      rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
     });
     const result = await run(gate);
     expect(result.decision).toBe('deny');
@@ -319,7 +319,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       hostKind: 'codex',
       projectDir: workspace.project,
       implementationRuntime: selfReportingAllowRuntime,
-      rulePolicy: { pdBinary: { bin: 'pd', trusted: [TRUSTED_PD], source: 'path_lookup' } },
+      rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
     });
     const result = await run(gate);
     expect(result.decision).toBe('deny');

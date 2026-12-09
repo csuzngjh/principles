@@ -83,7 +83,7 @@ export interface PolicyRenderContext {
   readonly suggestedFile: string | null;
   /** Waiver quota minus waivers already used on this rule in this session (never negative). */
   readonly waiversRemaining: number;
-  /** The rule id the message is about; replaces the `{ruleId}` placeholder in `waiveHint`. */
+  /** The rule id the message is about; replaces the `__RULE_ID__` token in `waiveHint`. */
   readonly ruleId?: string;
   /** Live reminders already recorded for this rule since the freshness base (this one not counted). Used for the escalation sentence of the reminder text. */
   readonly remindersUsed?: number;

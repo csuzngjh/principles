@@ -24,18 +24,18 @@ import {
   MODE_DECLARATION_DIR_KEY,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { toPolicyPathKey } from '@principles/core/runtime/internalization/rule-policy-paths';
+import { renderPdRecoveryCommand } from '@principles/core/runtime/internalization/bash-risk';
 import { realPathForPolicyTarget } from './rule-policy-paths-fs.js';
 
 const REASON_MAX = 300;
 const LABEL_SLUG_MAX = 40;
 const SESSION_PREFIX_LENGTH = 8;
-const RULE_ID_PLACEHOLDER = '{ruleId}';
-const REASON_PLACEHOLDER = {
-  'zh-CN': '<写明为什么这次不适用>',
-  en: '<say why this does not apply this time>',
-} as const;
-
-export type ModeStateLocale = keyof typeof REASON_PLACEHOLDER;
+/**
+ * Substituted by the message renderer with the rule being blocked (core's
+ * `policy-messages.ts` substitutes the same token). It travels inside the command as an
+ * option value, so it is plain text in every shell.
+ */
+const RULE_ID_PLACEHOLDER = '__RULE_ID__';
 
 export interface ModeStateQuery {
   /** The governance workspace connection the gate already holds. */
@@ -48,9 +48,8 @@ export interface ModeStateQuery {
   hostSessionId: string;
   /** Governance workspace directory, printed in the hints. */
   governanceWorkspaceDir: string;
-  /** Command word for pd, already resolved and, when it has spaces, quoted; null when no installer-proven shim exists. */
+  /** The installer-owned absolute pd shim, exactly as resolved (never pre-quoted); null when no shim is proven, so no hint is printed. */
   pdBin: string | null;
-  locale?: ModeStateLocale;
   /** Rules relevant to this session; reminders are grouped for these only. */
   ruleIds: readonly string[];
   /** Obligation label used to name the suggested declaration file. */
@@ -85,32 +84,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // ── hint values ────────────────────────────────────────────────────────────
 
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/**
- * Values inside double quotes must not be able to end the quote, expand, or span lines:
- * the agent is told to run these commands, and the Recovery_Marker recogniser refuses any
- * command with expansion anyway.
- */
-function isSafeQuotedValue(value: string): boolean {
-  return value.length > 0 && !/["`$]/.test(value) && !hasControlCharacter(value);
-}
-
-/**
- * A bare word or path without spaces or shell syntax, or one pair of double quotes around
- * a safe value (a path with spaces). Backslashes are allowed so `C:\Users\x\pd.cmd` works.
- */
-function isSafePdBin(value: string): boolean {
-  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return isSafeQuotedValue(value.slice(1, -1));
-  return value.length > 0 && !/[\s"'`$;&|<>(){}*?[\]#~!]/.test(value) && !hasControlCharacter(value);
-}
-
 function slug(text: string | undefined): string {
   const cleaned = (text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, LABEL_SLUG_MAX).replace(/-+$/g, '');
   return cleaned.length > 0 ? cleaned : 'mode';
@@ -127,18 +100,34 @@ interface Hints {
   suggestedFile: string;
 }
 
+/**
+ * Both commands are written by core's recovery-command renderer, the one module that also
+ * reads commands back for the gate; it prints nothing its recogniser would refuse, so a
+ * hint is by construction a recovery control for the rule that is about to block.
+ */
 function buildHints(q: ModeStateQuery, sessionId: string): Hints | null {
-  const values = [q.governanceWorkspaceDir, q.projectRoot, sessionId];
-  if (q.pdBin === null || !isSafePdBin(q.pdBin) || !values.every(isSafeQuotedValue)) return null;
-  const suggestedFile = `${MODE_DECLARATION_DIR_KEY}/${slug(q.labelHint)}-${sessionPrefix(sessionId)}.json`;
-  const common = `--workspace "${q.governanceWorkspaceDir}" --project "${q.projectRoot}" --session "${sessionId}"`;
-  const reason = REASON_PLACEHOLDER[q.locale ?? 'zh-CN'];
-  return {
-    declareHint: `${q.pdBin} mode declare ${common} --file "${suggestedFile}"`,
-    // `{ruleId}` stays literal: the message renderer substitutes the rule being blocked.
-    waiveHint: `${q.pdBin} mode waive ${common} --rule "${RULE_ID_PLACEHOLDER}" --reason "${reason}"`,
-    suggestedFile,
-  };
+  if (q.pdBin === null) return null;
+  const stem = `${slug(q.labelHint)}-${sessionPrefix(sessionId)}`;
+  const common: readonly (readonly [string, string])[] = [
+    ['--workspace', q.governanceWorkspaceDir],
+    ['--project', q.projectRoot],
+    ['--session', sessionId],
+  ];
+  const declare = renderPdRecoveryCommand({
+    pdBin: q.pdBin,
+    command: ['mode', 'declare'],
+    options: [...common, ['--file', `${MODE_DECLARATION_DIR_KEY}/${stem}.json`]],
+  });
+  // The rule id stays a placeholder: the message renderer substitutes the rule being blocked.
+  // The reason itself never travels on a command line — every shell reads free text
+  // differently — but into a file of the same never-blocked directory as the declaration.
+  const waive = renderPdRecoveryCommand({
+    pdBin: q.pdBin,
+    command: ['mode', 'waive'],
+    options: [...common, ['--rule', RULE_ID_PLACEHOLDER], ['--reason-file', `${MODE_DECLARATION_DIR_KEY}/waive-${stem}.txt`]],
+  });
+  if (!declare.ok || !waive.ok) return null;
+  return { declareHint: declare.command, waiveHint: waive.command, suggestedFile: `${MODE_DECLARATION_DIR_KEY}/${stem}.json` };
 }
 
 // ── scope ──────────────────────────────────────────────────────────────────
@@ -213,7 +202,7 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
     ? { declareHint: null, waiveHint: null, suggestedFile: null }
     : buildHints(q, session.sessionId);
   if (hints === null) {
-    return unavailable('hint_unsafe_value: a workspace, project, session id or pd binary contains a quote, expansion or control character, so no recovery command can be rendered safely');
+    return unavailable('hint_unsafe_value: a workspace, project, session id or pd shim path contains a character some shell would act on, so no recovery command can be rendered safely');
   }
 
   try {

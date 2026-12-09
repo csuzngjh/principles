@@ -198,7 +198,7 @@ function contextArb(bounds: MessageBounds): fc.Arbitrary<PolicyRenderContext> {
       locale: fc.constantFrom<PdLocale>('zh-CN', 'en'),
       enforcement: enforcementArb,
       declareHint: fc.option(textArb(bounds.hint), { nil: null }),
-      waiveHint: fc.option(textArb(bounds.hint).map((text) => cutUnits(`WAIVE-${text} {ruleId}`, bounds.hint)), { nil: null }),
+      waiveHint: fc.option(textArb(bounds.hint).map((text) => cutUnits(`WAIVE-${text} __RULE_ID__`, bounds.hint)), { nil: null }),
       suggestedFile: fc.option(textArb(bounds.file), { nil: null }),
       waiversRemaining: fc.integer({ min: 0, max: 3 }),
       ruleId: textArb(20),

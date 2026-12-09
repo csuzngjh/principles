@@ -181,7 +181,8 @@ const ZH: Wording = {
   step3: (hint) => `3. 运行：${hint}`,
   retry: '完成后重新执行这个动作。',
   waiveBlock: (remaining, hint) => [
-    `如果你确定这次触发不适用于当前情况，可以写明理由跳过一次（本会话还剩 ${remaining} 次）：`,
+    // The reason travels in a file the hint names, never on the command line: free text there is read differently by every shell.
+    `如果你确定这次触发不适用于当前情况，可以跳过一次（本会话还剩 ${remaining} 次）。先把理由（20 到 1000 个字符）写进下面命令里 --reason-file 指向的文件（这个目录不会被拦截），再运行：`,
     hint,
     '理由会交给 Owner 审阅。',
   ],
@@ -192,7 +193,7 @@ const ZH: Wording = {
   remindTrigger: (line) => `为什么提醒：${line}`,
   remindDone: (file, hint) => (hint === null ? `完成后把产出写进 ${file}。${ZH_SESSION}` : `完成后把产出写进 ${file} 并运行：${hint}`),
   remindEscalation: (remaining) => `如果继续不处理，再提醒 ${remaining} 次后，下一次同类动作会被拦下。`,
-  remindWaive: (hint) => `如果这条提醒不适用，可以运行：${hint}`,
+  remindWaive: (hint) => `如果这条提醒不适用，可以把理由（20 到 1000 个字符）写进命令里 --reason-file 指向的文件后申辩：${hint}`,
   scopeFirst: (revision, remind) => {
     const version = revision === null ? '' : `（第 ${revision} 版）`;
     return remind ? `[PD 提醒] 这次修改超出了你登记的范围${version}，已放行，但请先更新范围：` : `[PD 规则] 这次修改超出了你登记的范围${version}：`;
@@ -225,7 +226,7 @@ const EN: Wording = {
   step3: (hint) => `3. Run: ${hint}`,
   retry: 'Then retry this action.',
   waiveBlock: (remaining, hint) => [
-    `If you are sure this trigger does not fit the current situation, you may skip it once with a written reason (${remaining} left in this session):`,
+    `If you are sure this trigger does not fit the current situation, you may skip it once (${remaining} left in this session). Write your reason (20 to 1000 characters) into the file the --reason-file option below names (this directory is never blocked), then run:`,
     hint,
     'The Owner will review your reason.',
   ],
@@ -236,7 +237,7 @@ const EN: Wording = {
   remindTrigger: (line) => `What triggered this: ${line}`,
   remindDone: (file, hint) => (hint === null ? `When done, write the output to ${file}. ${EN_SESSION}` : `When done, write the output to ${file} and run: ${hint}`),
   remindEscalation: (remaining) => `If you keep going without doing this, after ${remaining} more reminder(s) the next such action will be blocked.`,
-  remindWaive: (hint) => `If this reminder does not apply, run: ${hint}`,
+  remindWaive: (hint) => `If this reminder does not apply, you may waive it: write your reason (20 to 1000 characters) into the file the --reason-file option names, then run: ${hint}`,
   scopeFirst: (revision, remind) => {
     const version = revision === null ? '' : ` (revision ${revision})`;
     return remind
@@ -791,13 +792,20 @@ function hintOf(value: string | null | undefined): string | null {
   return text.length > 0 ? text : null;
 }
 
+/**
+ * The token in a waive hint that the rule being blocked replaces. It travels inside the
+ * command as an option value, so it is plain text in every shell; host-runtime writes the
+ * same token when it renders the hint.
+ */
+const WAIVE_HINT_RULE_ID = '__RULE_ID__';
+
 function waiveHintOf(args: PolicyMessageArgs): string | null {
   const { ctx } = args;
   if (ctx.enforcement.waiverQuota <= 0 || !(ctx.waiversRemaining > 0)) return null;
   const hint = hintOf(ctx.waiveHint);
   if (hint === null) return null;
   const ruleId = plain(ctx.ruleId);
-  return ruleId.length > 0 ? hint.split('{ruleId}').join(ruleId) : hint;
+  return ruleId.length > 0 ? hint.split(WAIVE_HINT_RULE_ID).join(ruleId) : hint;
 }
 
 function escalationLeftOf(ctx: PolicyRenderContext): number | null {

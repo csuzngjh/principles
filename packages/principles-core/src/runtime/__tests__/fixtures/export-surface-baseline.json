@@ -2594,12 +2594,13 @@
     {
       "entry": "./runtime/internalization/bash-risk",
       "source": "src/runtime/internalization/bash-risk.ts",
-      "count": 4,
+      "count": 5,
       "symbols": [
         "BashRiskLevel",
         "classifyBashRisk",
         "classifyCommandRisk",
-        "identifyRecoveryControl"
+        "identifyRecoveryControl",
+        "renderPdRecoveryCommand"
       ]
     },
     {
@@ -2763,7 +2764,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 26,
+      "count": 27,
       "symbols": [
         "ChallengerTrialStatus",
         "CredibilityToolCall",
@@ -2788,6 +2789,7 @@
         "computePolicyMetrics",
         "evaluateChallengerTrial",
         "isDeclarationFilePath",
+        "isWaiverReasonFilePath",
         "shouldRefine",
         "validateModeDeclarationV1",
         "validateWaiverV1"
