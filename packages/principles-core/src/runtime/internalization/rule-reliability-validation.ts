@@ -124,13 +124,16 @@ export interface RuleReliabilityValidationResult {
  * enough. Three verdicts:
  *
  *   tool_alias_unknown          — resolves nowhere (not even baseline);
- *   tool_not_host_dispatchable  — semantically classifiable (baseline generic
- *                                 vocabulary like `execute_command`, or a
- *                                 read/search family the host gate never
- *                                 routes) but NOT declared by the host layer.
- *                                 A rule matching this name passes replay
- *                                 against fictional inputs and never fires
- *                                 in production — reject (SC1).
+ *   tool_not_host_dispatchable  — semantically classifiable but unable to
+ *                                 trigger production RuleHost evaluation:
+ *                                 either the name is not host-declared (for
+ *                                 example baseline generic vocabulary like
+ *                                 `execute_command`) or its canonical kind is
+ *                                 declared for replay/oracle construction but
+ *                                 not yet admitted by the production route.
+ *                                 A rule matching this name can pass replay
+ *                                 while never firing in production — reject
+ *                                 (SC1).
  *   tool_registry_host_layer_missing — the registry carries no host
  *                                 declaration at all; existence cannot be
  *                                 verified. Configuration defect, fail loud
@@ -151,13 +154,26 @@ export function validateRuleReliability(
     };
   }
 
-  const classify = (tool: string): 'ok' | 'unknown' | 'not_dispatchable' => {
-    if (input.toolSemantics.hasHostTool(tool)) return 'ok';
-    return input.toolSemantics.lookup(tool) === null ? 'unknown' : 'not_dispatchable';
+  const classify = (tool: string): 'ok' | 'unknown' | 'not_host_declared' | 'kind_not_evaluable' => {
+    const canonicalKind = input.toolSemantics.lookup(tool);
+    if (canonicalKind === null) return 'unknown';
+    if (!input.toolSemantics.hasHostTool(tool)) return 'not_host_declared';
+    // `communicate` is deliberately in the schema/replay vocabulary before
+    // production admission. Keep this legacy executable-RuleCode reliability
+    // gate closed for that one new family without changing the pre-existing
+    // read/search host-declaration semantics, whose routing cleanup is a
+    // separate cross-host migration.
+    return canonicalKind === 'communicate' ? 'kind_not_evaluable' : 'ok';
+  };
+  const notDispatchable = (tool: string): boolean => {
+    const state = classify(tool);
+    return state === 'not_host_declared' || state === 'kind_not_evaluable';
   };
 
   const unknownAffected = input.affectedTools.filter((tool) => classify(tool) === 'unknown');
-  const notDispatchableAffected = input.affectedTools.filter((tool) => classify(tool) === 'not_dispatchable');
+  const notHostDeclaredAffected = input.affectedTools.filter((tool) => classify(tool) === 'not_host_declared');
+  const notEvaluableAffected = input.affectedTools.filter((tool) => classify(tool) === 'kind_not_evaluable');
+  const notDispatchableAffected = input.affectedTools.filter(notDispatchable);
   if (unknownAffected.length > 0) {
     return {
       valid: false,
@@ -176,26 +192,31 @@ export function validateRuleReliability(
         layer: 'adapter',
         reasonCode: 'tool_not_host_dispatchable',
         evidence: boundEvidence(
-          `affectedTools semantically classifiable but NOT dispatched by this host (never reach the RuleHost gate): ${notDispatchableAffected.join(', ')}`,
+          `affectedTools cannot currently trigger rules in production: ${notDispatchableAffected.join(', ')}` +
+          `${notHostDeclaredAffected.length > 0 ? `; not host-declared: ${notHostDeclaredAffected.join(', ')}` : ''}` +
+          `${notEvaluableAffected.length > 0 ? `; canonical kind not yet RuleHost-evaluable: ${notEvaluableAffected.join(', ')}` : ''}`,
         ),
-        nextAction: 'regenerate the rule against host-declared tool names — generic LLM vocabulary and read/search-family names cannot trigger rules in production',
+        nextAction: 'regenerate the rule against host-declared tool names whose canonical kind is admitted to production RuleHost evaluation',
       },
     };
   }
 
   const unknownCaseTools = input.goldenTraceCaseToolNames.filter((tool) => classify(tool) === 'unknown');
-  const notDispatchableCaseTools = input.goldenTraceCaseToolNames.filter((tool) => classify(tool) === 'not_dispatchable');
+  const notHostDeclaredCaseTools = input.goldenTraceCaseToolNames.filter((tool) => classify(tool) === 'not_host_declared');
+  const notEvaluableCaseTools = input.goldenTraceCaseToolNames.filter((tool) => classify(tool) === 'kind_not_evaluable');
+  const notDispatchableCaseTools = input.goldenTraceCaseToolNames.filter(notDispatchable);
   if (unknownCaseTools.length > 0 || notDispatchableCaseTools.length > 0) {
     const parts: string[] = [];
     if (unknownCaseTools.length > 0) parts.push(`unknown: ${unknownCaseTools.join(', ')}`);
-    if (notDispatchableCaseTools.length > 0) parts.push(`not host-dispatchable: ${notDispatchableCaseTools.join(', ')}`);
+    if (notHostDeclaredCaseTools.length > 0) parts.push(`not host-declared: ${notHostDeclaredCaseTools.join(', ')}`);
+    if (notEvaluableCaseTools.length > 0) parts.push(`canonical kind not yet RuleHost-evaluable: ${notEvaluableCaseTools.join(', ')}`);
     return {
       valid: false,
       failure: {
         layer: 'adapter',
         reasonCode: unknownCaseTools.length > 0 ? 'tool_alias_unknown' : 'tool_not_host_dispatchable',
         evidence: boundEvidence(`goldenTraceCases toolName ${parts.join('; ')}`),
-        nextAction: 'regenerate golden trace cases against host-declared tool names so replay exercises inputs production can actually produce',
+        nextAction: 'regenerate golden trace cases against host-declared tool names whose canonical kind is admitted to production RuleHost evaluation',
       },
     };
   }

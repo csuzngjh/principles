@@ -52,6 +52,14 @@ export const AGENT_TOOL_NAMES = [
   'sessions_spawn',
 ] as const;
 
+// User-facing communication surfaces observed in production trajectories. They
+// are host hook-facing tools, but production RulePolicy admission remains closed
+// until the candidate replay oracle justifies opening it.
+export const COMMUNICATION_TOOL_NAMES = [
+  'message',
+  'progress_card',
+] as const;
+
 export const CONTENT_LIMITED_TOOL_NAMES = [
   ...LOW_RISK_WRITE_TOOL_NAMES,
 ] as const;

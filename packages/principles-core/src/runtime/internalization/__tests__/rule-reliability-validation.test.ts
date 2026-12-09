@@ -148,6 +148,22 @@ describe('validateRuleReliability — SPEC §9 Tool存在性 (R2: host-dispatcha
     expect(result.failure?.evidence).toContain('read_file');
   });
 
+  it('communicate vocabulary is host-declared but currently not dispatchable while production admission is closed', () => {
+    const built = buildToolSemanticRegistry([
+      { rawToolName: 'write', canonicalKind: 'write' },
+      { rawToolName: 'message', canonicalKind: 'communicate' },
+    ]);
+    if (!built.ok) throw new Error(built.errors.join('; '));
+    const result = validateRuleReliability({
+      affectedTools: ['message'],
+      goldenTraceCaseToolNames: ['message'],
+      toolSemantics: built.registry,
+    });
+    expect(result.valid).toBe(false);
+    expect(result.failure?.reasonCode).toBe('tool_not_host_dispatchable');
+    expect(result.failure?.evidence).toContain('message');
+  });
+
   it('names unknown to ANY vocabulary fail with tool_alias_unknown', () => {
     const result = validateRuleReliability({
       affectedTools: ['totally_unknown_tool'],

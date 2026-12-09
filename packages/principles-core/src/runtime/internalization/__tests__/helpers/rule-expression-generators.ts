@@ -11,7 +11,7 @@ import fc from 'fast-check';
 import type { FactId } from '../../rule-policy/fact-catalog.js';
 import type { CmpOp, Expr, ExprFacts, HistoryFilter, HistoryRow } from '../../rule-policy/rule-expression.js';
 
-export const KINDS = ['read', 'search', 'write', 'execute', 'agent', 'other'] as const;
+export const KINDS = ['read', 'search', 'write', 'execute', 'agent', 'communicate', 'other'] as const;
 export const CLASSES = ['vcs_commit', 'vcs_publish', 'vcs_rewrite'] as const;
 export const RISKS = ['safe', 'normal', 'dangerous', 'unknown'] as const;
 export const SITUATIONS = ['routine', 'substantial', 'high_stakes', 'blocked', 'closing'] as const;

@@ -12,6 +12,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { HostEventResult } from '@principles/core/host';
+import { FACT_CATALOG_VERSION } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
 import {
@@ -186,7 +187,7 @@ const mutationArb: fc.Arbitrary<Mutation> = fc.oneof(
   fc.record({ kind: fc.constant('byte' as const), position: fc.nat(), replacement: fc.integer({ min: 0x20, max: 0x7e }).map((code) => String.fromCharCode(code)) }),
   fc.constant<Mutation>({ kind: 'drop_rule_policy' }),
   fc.constant<Mutation>({ kind: 'invalid_policy' }),
-  fc.record({ kind: fc.constant('catalog_newer' as const), version: fc.integer({ min: 2, max: 50 }) }),
+  fc.record({ kind: fc.constant('catalog_newer' as const), version: fc.integer({ min: FACT_CATALOG_VERSION + 1, max: FACT_CATALOG_VERSION + 49 }) }),
   fc.constant<Mutation>({ kind: 'drop_enforcement' }),
   fc.constant<Mutation>({ kind: 'drop_approval' }),
 );

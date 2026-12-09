@@ -35,8 +35,8 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 /** Action categories a policy may apply to (named apart from the catalog's `ActionKind`, which also has read/search/other). */
-export type PolicyActionKind = 'write' | 'execute' | 'agent';
-export const POLICY_ACTION_KINDS: readonly PolicyActionKind[] = ['write', 'execute', 'agent'];
+export type PolicyActionKind = 'write' | 'execute' | 'agent' | 'communicate';
+export const POLICY_ACTION_KINDS: readonly PolicyActionKind[] = ['write', 'execute', 'agent', 'communicate'];
 
 export type EnforcementStart = 'observe' | 'remind' | 'block';
 export const ENFORCEMENT_STARTS: readonly EnforcementStart[] = ['observe', 'remind', 'block'];

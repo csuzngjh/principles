@@ -501,10 +501,10 @@ Skill 是文档型内化，风险中等：
 > `packages/host-runtime/src/production-rulehost-gate.ts`（入口短路）。
 > 三处不一致即视为设计漂移（PRI-1184 / F3'）。
 
-- **进入评估**：`canonicalKind` 为 `write`、`execute`、`agent` 的工具调用，且能从参数中提取出非空目标路径。
-- **不进入评估**：`read`、`search` 及其它所有 `canonicalKind`；以及任何没有可提取目标路径的调用（`normalizedPath` 为 `null` 或 `""`）。这些调用直接 allow，RuleCode 引擎零调用。
+- **进入评估**：`canonicalKind` 为 `write`、`execute`、`agent` 的工具调用，且生产路由能为该动作构造非空 target key。对 write 的内容载荷，这个 key 可能是写族 synthetic `<tool:*>` 标签，不一定是文件路径。
+- **不进入评估**：`read`、`search`、`communicate` 及其它所有 `canonicalKind`；以及 target-admission 无法构造 target key 的调用。这些调用直接 allow，RuleCode 引擎零调用。`communicate` 已进入 schema/replay vocabulary，但生产准入仍刻意关闭，直到 golden candidate replay oracle 证明可开启。
 - 工具类型判定一律使用既有 `ToolSemanticRegistry` / `canonicalKind`，不得新增工具名白名单。
-- `read` 类工具名在授权阶段会被 `validateRuleReliability` 判为 `tool_not_host_dispatchable`：声明要治理 read 的规则无法激活。
+- `read`/`communicate` 等当前不可生产评估的工具名在授权阶段会被 `validateRuleReliability` 判为 `tool_not_host_dispatchable`：声明要治理这些工具的规则无法激活。
 - **`affectedTools` 是声明上界，不参与运行时过滤（PRI-1187，Owner 决定）**：安全门"宁多拦不少拦"，运行时仍对所有生效规则评估；write-only 规则误拦 exec 作为可接受噪音（取舍见独立工单）。声明一致性改在激活期校验：`validateRuleReliability` 拒绝 golden trace 工具族超出 `affectedTools` 的规则（`golden_trace_tool_outside_affected_scope`）；`host-liveness:*` 合成探针仅豁免 dispatchability 校验，其可解析的工具族仍计入上界，且该前缀为保留前缀（Artificer 校验器拒绝模型自带）。
 
 #### 触发
@@ -521,7 +521,7 @@ Skill 是文档型内化，风险中等：
    - `validateRulePolicyArtifactContent`：envelope 结构校验——失败即 `policy_missing`；
    - `runPolicyTests` 执行 artifact 内全部测试用例——任一失败即 `policy_tests_failed`；
    - `buildPolicyCaseMatrix` + `runPolicyCaseMatrix` 跑固定行为矩阵——任一失败即 `policy_tests_failed`；
-   - `validateRuleReliability`：声明治理的工具族必须在宿主词表中可派发（`tool_not_host_dispatchable`）；`host-liveness:*` 保留前缀的探针规则有有限豁免。
+   - production-kind admission：`rulePolicy.appliesTo` 中的每个 canonical kind 必须当前可被生产 RuleHost 评估；`communicate` 在 oracle 完成前会以 `policy_kind_not_evaluable` 拒绝。具体 toolName 级 `validateRuleReliability` 适用于 legacy executable RuleCode 的 `affectedTools`/golden trace；`host-liveness:*` 保留前缀的探针规则有有限豁免。
 2. **存量 code 类 artifact**（含 `implementationCode`）：GoldenTrace replay + forbidden pattern + sandbox gate 的原有链路继续适用，且只服务存量激活。
 3. 任一失败 → dispatch 直接 `rejected`，不入队审批。
 

@@ -6,15 +6,16 @@
  * (constants/tools.ts) so the host never maintains a second name list; only
  * the raw→canonicalKind axis is declared here.
  *
- * R2 REVIEW FIX (semantic resolvability ≠ host existence): the declaration
- * covers ONLY tools the OpenClaw hook actually ROUTES to the RuleHost gate
- * (write / bash / agent families — hooks/gate.ts returns early for anything
- * else). `hasHostTool` on the resulting registry therefore means "a rule
- * matching this name can really fire in OpenClaw production". Read/search
- * family names stay OUT: they are real OpenClaw tools but never reach the
- * gate, so rules declared against them would pass replay and silently never
- * trigger. Their semantic classification still resolves via the core
- * baseline (read_file/grep/glob/...) where history facts need it.
+ * R2 REVIEW FIX, revised for the communication vocabulary: the declaration
+ * covers real OpenClaw hook-facing tools that PD may govern or replay.
+ * `hasHostTool` therefore means "this is a real host surface", not "a rule
+ * matching this name can fire today". Production RuleHost admission is a
+ * separate canonical-kind gate: write/execute/agent are currently admitted;
+ * communicate is declared for golden replay construction but remains closed
+ * until the candidate oracle justifies opening it. Read/search family names
+ * stay OUT of the host layer because they are not a RulePolicy governance
+ * surface; their semantic classification still resolves via the core baseline
+ * (read_file/grep/glob/...) where history facts need it.
  *
  * Ownership (SPEC §5): core owns CanonicalKind + the host-neutral baseline
  * (generic LLM vocabulary); THIS module owns the OpenClaw raw tool names.
@@ -31,21 +32,15 @@
  * static declaration is a programming error, not a runtime condition (rc-3).
  *
  * OG-4 DELIBERATE OMISSION (2026-11-13): `pd_submit_pain` (the shared MCP
- * write tool) is NOT declared here. Two independent reasons, both required by
- * this file's own contract:
- *   1. DISPATCHABILITY — `hooks/gate.ts:363-366` only enters the RuleHost for
- *      `WRITE_TOOLS | BASH_TOOLS_SET | AGENT_TOOLS`; the MCP tool is in none
- *      of them, so declaring it would make `hasHostTool` true for a name no
- *      rule can ever fire on (the exact PRI-741 failure this list fixes).
- *   2. SEMANTICS — `CanonicalKind` is a file-mutation axis. `write` feeds
- *      `computeBehaviorFacts.writeCount` and disables the `'other' ⇒ facts
- *      incomplete` conservative guard, but the MCP payload carries no target
- *      path. It stays `'other'` (conservative) until the enum grows a
- *      non-file mutation kind AND the gate routes it.
+ * write tool) is NOT declared here. It is not an OpenClaw hook-facing tool
+ * surface, and its payload carries no file target. There is still no canonical
+ * kind that faithfully represents this non-file MCP mutation; it therefore
+ * stays outside the host layer and resolves conservatively as `'other'` rather
+ * than borrowing write or communicate semantics it does not have.
  */
 
 import { buildToolSemanticRegistry, type CanonicalKind, type ToolSemanticMappingV1, type ToolSemanticRegistry, type WritePayloadFormat } from '@principles/core/runtime/internalization/tool-semantic-registry';
-import { BASH_TOOL_NAMES, AGENT_TOOL_NAMES, PATCH_WRITE_TOOL_NAMES, PLAIN_CONTENT_WRITE_TOOL_NAMES } from './tools.js';
+import { BASH_TOOL_NAMES, AGENT_TOOL_NAMES, COMMUNICATION_TOOL_NAMES, PATCH_WRITE_TOOL_NAMES, PLAIN_CONTENT_WRITE_TOOL_NAMES } from './tools.js';
 
 function toMappings(
   names: readonly string[],
@@ -59,11 +54,13 @@ function toMappings(
   }));
 }
 
-// PRI-741: every entry below must be a name the OpenClaw hook really
-// dispatches (host layer = dispatchability evidence for `hasHostTool`).
-// Generic LLM vocabulary names (write_file, bash, delete_file, ...) were
-// removed from constants/tools.ts — declaring them here let rules reference
-// tools that can never fire.
+// PRI-741: every entry below must be a real OpenClaw hook-facing tool name.
+// Host declaration is existence evidence only; whether the canonical kind is
+// currently admitted to production RuleHost evaluation is checked separately
+// by reliability validation and the production route. Generic LLM vocabulary
+// names (write_file, bash, delete_file, ...) were removed from
+// constants/tools.ts — declaring them here let rules reference tools that can
+// never fire.
 //
 // ADR-0030: `apply_patch` writes the `*** Begin Patch` envelope. The host
 // declaration states that encoding even though this package has no consumer
@@ -74,6 +71,7 @@ export const OPENCLAW_TOOL_SEMANTIC_MAPPINGS: readonly ToolSemanticMappingV1[] =
   ...toMappings(PLAIN_CONTENT_WRITE_TOOL_NAMES, 'write'),            // write, edit
   ...toMappings(PATCH_WRITE_TOOL_NAMES, 'write', 'file-header-patch'), // apply_patch
   ...toMappings(AGENT_TOOL_NAMES, 'agent'),                          // sessions_spawn
+  ...toMappings(COMMUNICATION_TOOL_NAMES, 'communicate'),            // message, progress_card
 ]);
 
 const builtRegistry = buildToolSemanticRegistry(OPENCLAW_TOOL_SEMANTIC_MAPPINGS);

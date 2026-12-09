@@ -27,6 +27,13 @@ describe('RulePolicy activation admission', () => {
   it('admits a valid declarative policy without implementationCode', async () => {
     await expect(writer.canActivate(artifact())).resolves.toEqual({ ok: true, riskLevel: 'high' });
   });
+  it('rejects a schema-valid communicate policy while production admission remains closed', async () => {
+    const result = await writer.canActivate(artifact(content(value => {
+      const wrapper = value.rulePolicy as { appliesTo: string[] };
+      wrapper.appliesTo = ['communicate'];
+    })));
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_kind_not_evaluable:communicate') });
+  });
   it('fails closed when an embedded policy test disagrees with the trigger', async () => {
     const result = await writer.canActivate(artifact(content(value => {
       const wrapper = value.rulePolicy as { tests: { facts: Record<string, unknown> }[] };

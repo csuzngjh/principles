@@ -14,7 +14,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { OPENCLAW_TOOL_SEMANTICS, OPENCLAW_TOOL_SEMANTIC_MAPPINGS } from '../../src/constants/tool-semantics.js';
-import { BASH_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, AGENT_TOOL_NAMES } from '../../src/constants/tools.js';
+import { BASH_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, AGENT_TOOL_NAMES, COMMUNICATION_TOOL_NAMES } from '../../src/constants/tools.js';
 
 describe('OPENCLAW_TOOL_SEMANTICS — host declaration', () => {
   it('resolves the real shell tool (exec) the gate dispatches', () => {
@@ -54,12 +54,16 @@ describe('OPENCLAW_TOOL_SEMANTICS — host declaration', () => {
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('grep')).toBe(false);
   });
 
-  it('every gate-routed tool family is host-declared (a rule on them can really fire)', () => {
+  it('real hook-facing tool surfaces are host-declared, including communicate while production admission remains closed', () => {
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('exec')).toBe(true);
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('write')).toBe(true);
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('edit')).toBe(true);
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('apply_patch')).toBe(true);
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('sessions_spawn')).toBe(true);
+    expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('message')).toBe(true);
+    expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('progress_card')).toBe(true);
+    expect(OPENCLAW_TOOL_SEMANTICS.resolve('message')).toBe('communicate');
+    expect(OPENCLAW_TOOL_SEMANTICS.resolve('progress_card')).toBe('communicate');
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostLayer).toBe(true);
   });
 
@@ -71,21 +75,18 @@ describe('OPENCLAW_TOOL_SEMANTICS — host declaration', () => {
 
   it('the declaration is derived from constants/tools.ts (one name list, two axes)', () => {
     const declared = new Set(OPENCLAW_TOOL_SEMANTIC_MAPPINGS.map((m) => m.rawToolName));
-    // Every dispatch-relevant name in the constants file must appear in the
+    // Every governed hook-facing name in the constants file must appear in the
     // semantic declaration — a new tool added to constants/tools.ts without a
     // semantic mapping fails here (anti-drift).
-    for (const toolName of [...BASH_TOOL_NAMES, ...LOW_RISK_WRITE_TOOL_NAMES, ...AGENT_TOOL_NAMES]) {
+    for (const toolName of [...BASH_TOOL_NAMES, ...LOW_RISK_WRITE_TOOL_NAMES, ...AGENT_TOOL_NAMES, ...COMMUNICATION_TOOL_NAMES]) {
       expect(declared.has(toolName), `'${toolName}' in constants/tools.ts is missing a semantic mapping`).toBe(true);
     }
   });
 
-  it('OG-4: the MCP write tool stays undeclared (not gate-routed, no file path)', () => {
-    // Two independent reasons, both from this file's own contract:
-    // 1. hooks/gate.ts:363-366 only enters the RuleHost for the write/bash/
-    //    agent sets; pd_submit_pain is in none of them, so declaring it would
-    //    make hasHostTool true for a name no rule can fire on (PRI-741).
-    // 2. CanonicalKind is a file-mutation axis — 'write' would inflate
-    //    computeBehaviorFacts.writeCount for a ledger write with no target path.
+  it('OG-4: the MCP write tool stays undeclared (not an OpenClaw hook-facing surface, no faithful canonical kind)', () => {
+    // pd_submit_pain is a shared MCP tool rather than an OpenClaw before-tool
+    // surface. It also carries no file target, so neither write nor
+    // communicate would faithfully describe it.
     expect(OPENCLAW_TOOL_SEMANTICS.hasHostTool('pd_submit_pain')).toBe(false);
     expect(OPENCLAW_TOOL_SEMANTICS.lookup('pd_submit_pain')).toBeNull();
     expect(OPENCLAW_TOOL_SEMANTICS.resolve('pd_submit_pain')).toBe('other');
@@ -93,9 +94,9 @@ describe('OPENCLAW_TOOL_SEMANTICS — host declaration', () => {
     expect(OPENCLAW_TOOL_SEMANTICS.resolve('mcp__pd-recall__pd_submit_pain')).toBe('other');
   });
 
-  it('PRI-741: hostMappings() projects exactly the real host dispatch surface', () => {
+  it('PRI-741: hostMappings() projects exactly the declared host surface', () => {
     const byName = new Map(OPENCLAW_TOOL_SEMANTICS.hostMappings().map((m) => [m.rawToolName, m.canonicalKind]));
-    expect([...byName.keys()].sort()).toEqual(['apply_patch', 'edit', 'exec', 'sessions_spawn', 'write']);
+    expect([...byName.keys()].sort()).toEqual(['apply_patch', 'edit', 'exec', 'message', 'progress_card', 'sessions_spawn', 'write']);
     expect(byName.get('write')).toBe('write');
     expect(byName.get('exec')).toBe('execute');
     expect(byName.get('sessions_spawn')).toBe('agent');
@@ -103,3 +104,4 @@ describe('OPENCLAW_TOOL_SEMANTICS — host declaration', () => {
     expect(byName.has('write_file')).toBe(false);
   });
 });
+

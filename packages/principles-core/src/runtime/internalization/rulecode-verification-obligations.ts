@@ -220,7 +220,7 @@ export function readRuleCodeVerificationContext(items: readonly { readonly role:
       const rawToolName: unknown = Reflect.get(tool, 'rawToolName');
       const canonicalKind: unknown = Reflect.get(tool, 'canonicalKind');
       if (typeof rawToolName !== 'string' || rawToolName.trim() === '' || typeof canonicalKind !== 'string'
-        || !['read', 'search', 'write', 'execute', 'agent', 'other'].includes(canonicalKind)) throw new Error('invalid_rulecode_verification_tool');
+        || !['read', 'search', 'write', 'execute', 'agent', 'communicate', 'other'].includes(canonicalKind)) throw new Error('invalid_rulecode_verification_tool');
       tools.push({ rawToolName, canonicalKind });
     }
     const rawOwnerCases: unknown = Reflect.get(value, 'ownerCases');

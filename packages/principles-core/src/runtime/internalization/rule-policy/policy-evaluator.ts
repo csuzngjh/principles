@@ -150,6 +150,8 @@ function actionKindOf(input: RuleHostInput): PolicyActionKind | null {
       return 'execute';
     case 'agent':
       return 'agent';
+    case 'communicate':
+      return 'communicate';
     default:
       return null;
   }
