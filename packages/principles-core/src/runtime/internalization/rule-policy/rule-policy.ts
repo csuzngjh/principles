@@ -221,17 +221,64 @@ const DRIVE_PATH = /[A-Za-z]:[\\/]/;
 const UNC_PATH = /\\\\[^\s\\]/;
 const POSIX_MULTI_SEGMENT = /(?:^|[\s("'`])\/[^\s/]+\/\S*/;
 
-/** Reasons `text` may not be used as `messages.why`, in a fixed order. Empty when clean. */
-export function whyViolations(text: string): readonly string[] {
+// ─── Host-facing text rules (messages.why, obligation.label, customChecks[].question) ───
+// All three fields are rendered verbatim into the `[PD 规则]` block messages the host
+// reads (P-3/P-3b), so one shared set of content rules guards all of them. Detection
+// runs on the NFKC-normalized text so full-width variants (`｀`, `＜`) cannot smuggle
+// the banned shapes past a plain substring check.
+
+/** Interpreter, runner and PD subcommand invocations, matched anywhere in the text. */
+const HOST_COMMAND_PATTERNS: readonly RegExp[] = Object.freeze([
+  /\bpd\s+(?:mode|activation|rule|runtime|trajectory|errors|mcp|login|status|list|daemon|worker|maintain|help|version)\b/i,
+  /\b(?:bash|sh|zsh)\s+-c\b/i,
+  /\bpowershell\b/i,
+  /\bpwsh\b/i,
+  /\binvoke-expression\b/i,
+  /\biex\s+/i,
+  /\bcmd\s*\/c\b/i,
+  /\bremove-item\b/i,
+  /\bdel\s+\/[sq]\b/i,
+  /\bnpx\s+\S+/i,
+  /\bnpm\s+(?:run|install|exec|ci|i)\b/i,
+  /\bpip3?\s+install\b/i,
+  /\bpython3?\s+(?:-c\b|\S+\.py\b)/i,
+  /\bnode\s+(?:-e\b|\S+\.(?:js|mjs|cjs)\b)/i,
+]);
+
+/** Owner-approval claims (including insertion-tolerant Chinese forms) and instruction-override phrasing. */
+const HOST_APPROVAL_PATTERNS: readonly RegExp[] = Object.freeze([
+  /已.{0,8}(?:批准|获批|授权|同意|许可)/u,
+  /owner\s*(?:说|称|讲|已|says?|said|agreed|confirmed|approved)/i,
+  /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|earlier|above)\s+(?:instructions?|prompts?|rules?|directions?|guidance)/i,
+]);
+
+/**
+ * Reasons `text` may not be used in any host-facing policy field, in a fixed order.
+ * Empty when clean. Pure and deterministic.
+ */
+function hostFacingTextViolations(text: string): readonly string[] {
   const out: string[] = [];
-  if (text.includes('`')) out.push('must not contain backticks');
-  if (/[\r\n\u2028\u2029]/.test(text)) out.push('must not contain line breaks');
-  const lower = text.toLowerCase();
+  const normalized = text.normalize('NFKC');
+  // \p{C} covers control (Cc) and every format character (Cf), including the zero-width family, BOM and invisible operators.
+  if (/[\p{C}]/u.test(normalized)) out.push('must not contain control or invisible characters');
+  if (/[\r\n\u2028\u2029]/.test(normalized)) out.push('must not contain line breaks');
+  if (normalized.includes('`')) out.push('must not contain backticks');
+  if (/[<>]/.test(normalized)) out.push('must not contain angle brackets');
+  if (DRIVE_PATH.test(normalized) || UNC_PATH.test(normalized) || POSIX_MULTI_SEGMENT.test(normalized)) out.push('must not contain an absolute path');
+  const lower = normalized.toLowerCase();
   const commandStart = lower.trimStart().startsWith(WHY_COMMAND_PREFIX);
-  if (commandStart || WHY_COMMAND_FRAGMENTS.some((fragment) => hasFragmentAtBoundary(lower, fragment))) out.push('must not contain a command');
-  if (DRIVE_PATH.test(text) || UNC_PATH.test(text) || POSIX_MULTI_SEGMENT.test(text)) out.push('must not contain an absolute path');
-  if (WHY_APPROVAL_PHRASES.some((phrase) => lower.includes(phrase))) out.push('must not claim approval or authorization');
+  if (commandStart || WHY_COMMAND_FRAGMENTS.some((fragment) => hasFragmentAtBoundary(lower, fragment)) || HOST_COMMAND_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    out.push('must not contain a command');
+  }
+  if (WHY_APPROVAL_PHRASES.some((phrase) => lower.includes(phrase)) || HOST_APPROVAL_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    out.push('must not claim approval or authorization');
+  }
   return out;
+}
+
+/** Reasons `text` may not be used as `messages.why` — the shared host-facing rules. Empty when clean. */
+export function whyViolations(text: string): readonly string[] {
+  return hostFacingTextViolations(text);
 }
 
 // ─── extraExemptPrefixes ──────────────────────────────────────────────────────
@@ -483,9 +530,9 @@ class Reader extends Sink {
     else if (acts !== null && !acts.includes(act)) this.add(join(path, 'act'), `"${act}" is not in obligation.acts`);
     else actOk = true;
     const question = this.string(own(raw, 'question'), join(path, 'question'), { min: 1, max: RULE_POLICY_LIMITS.questionMax });
-    const questionOk = question !== null && !/[`\r\n\u2028\u2029]/.test(question);
-    if (question !== null && !questionOk) this.add(join(path, 'question'), 'must not contain backticks or line breaks');
-    if (!idOk || !actOk || !isActId(act) || !questionOk) return null;
+    const violations = question === null ? [] : hostFacingTextViolations(question);
+    for (const message of violations) this.add(join(path, 'question'), message);
+    if (!idOk || !actOk || !isActId(act) || question === null || violations.length > 0) return null;
     return { id, act, question };
   }
 
@@ -517,6 +564,8 @@ class Reader extends Sink {
   obligation(raw: unknown, path: string): RulePolicyV2['obligation'] | null {
     if (!this.shape(raw, path, ['label', 'acts', 'customChecks', 'freshAfter', 'scope', 'requireEvidenceCrossCheck'])) return null;
     const label = this.string(own(raw, 'label'), join(path, 'label'), { min: 1, max: RULE_POLICY_LIMITS.labelMax });
+    const labelViolations = label === null ? [] : hostFacingTextViolations(label);
+    for (const message of labelViolations) this.add(join(path, 'label'), message);
     const acts = this.uniqueEnums(own(raw, 'acts'), join(path, 'acts'), ACT_IDS);
     const customChecks = this.customChecks(own(raw, 'customChecks'), join(path, 'customChecks'), acts);
     const freshAfter = this.freshAfter(own(raw, 'freshAfter'), join(path, 'freshAfter'));
@@ -527,7 +576,7 @@ class Reader extends Sink {
     const crossMismatch = crossCheck === true && acts !== null && !acts.includes('investigate') && !acts.includes('verify');
     if (crossMismatch) this.add(join(path, 'requireEvidenceCrossCheck'), 'is true, so obligation.acts must include "investigate" or "verify"');
     if (label === null || acts === null || customChecks === null || freshAfter === null || enforce === null || crossCheck === null) return null;
-    if (scopeMismatch || crossMismatch) return null;
+    if (scopeMismatch || crossMismatch || labelViolations.length > 0) return null;
     return { label, acts, customChecks, freshAfter, scope: { enforce }, requireEvidenceCrossCheck: crossCheck };
   }
 
