@@ -101,6 +101,8 @@ const BASE_TARGET = 'src/matrix-target.ts';
 const MODE_FILE = `${MODE_DECLARATION_EXEMPT_PREFIX}matrix.json`;
 const NOW = '2026-01-02T00:00:00.000Z';
 const BEFORE = '2026-01-01T00:00:00.000Z';
+/** Freshness base used in matrix facts: strictly earlier than every reminder/waiver time below. */
+const MATRIX_PAST = '2025-12-31T00:00:00.000Z';
 
 function absentModeState(): ModeStateFact {
   return {
@@ -127,13 +129,15 @@ function matrixInput(over: {
   readonly targetPaths?: readonly string[];
   readonly recoveryControl?: RuleHostInput['action']['recoveryControl'];
 } = {}): RuleHostInput {
+  const kind = over.kind ?? 'write';
+  const writeShaped = kind === 'write';
   return {
     action: {
       toolName: 'edit',
-      normalizedPath: BASE_TARGET,
+      normalizedPath: writeShaped ? BASE_TARGET : null,
       paramsSummary: {},
-      canonicalKind: over.kind ?? 'write',
-      targetPaths: over.targetPaths ?? [BASE_TARGET],
+      canonicalKind: kind,
+      ...(writeShaped ? { targetPaths: over.targetPaths ?? [BASE_TARGET] } : {}),
       ...(over.recoveryControl === undefined ? {} : { recoveryControl: over.recoveryControl }),
     },
     workspace: { isRiskPath: false },
@@ -146,6 +150,19 @@ function matrixInput(over: {
 function triggeringFacts(policy: RulePolicyV2): ExprFacts {
   const source = policy.tests.find((test) => test.expect === 'trigger');
   return source === undefined ? {} : source.facts;
+}
+
+/**
+ * The matrix judges obligations against a fixed clock, so a time-valued
+ * `freshAfter` must resolve in every case: artifact cases only carry the facts
+ * their trigger reads (P-5), so the freshness fact is pinned to `MATRIX_PAST`,
+ * strictly earlier than the fixed `BEFORE`/`NOW` reminder and waiver times.
+ */
+function matrixFacts(policy: RulePolicyV2): ExprFacts {
+  const facts = triggeringFacts(policy);
+  const { freshAfter } = policy.obligation;
+  if (freshAfter === 'session') return facts;
+  return { ...facts, [freshAfter]: MATRIX_PAST };
 }
 
 function matrixPolicy(policy: RulePolicyV2, trigger: RulePolicyV2['trigger'], scopeEnforce = false): RulePolicyV2 {
@@ -161,7 +178,7 @@ function enforcement(start: PolicyEnforcement['start'], escalateAfterReminders: 
 }
 
 function matrixEnv(ruleId: string, effectiveExemptPrefixes: readonly string[] = []): PolicyEnv {
-  return { locale: 'en', platform: 'linux', ruleId, effectiveExemptPrefixes };
+  return { locale: 'en', platform: 'linux', ruleId, effectiveExemptPrefixes, designGateResolution: 'not_approved' };
 }
 
 function addCase(cases: MatrixCase[], testCase: MatrixCase): void {
@@ -171,14 +188,17 @@ function addCase(cases: MatrixCase[], testCase: MatrixCase): void {
 /**
  * Build the fixed, rule-independent evaluator matrix. A triggering artifact case
  * supplies the base facts; the variations cover the evaluator branches listed in
- * design.md §15 rather than duplicating artifact-specific tests.
+ * design.md §15 rather than duplicating artifact-specific tests. The judged action
+ * kind is derived from `appliesTo` — a rule that never applies to writes skips the
+ * write-specific cases instead of failing them on `action_kind_not_applicable`.
  */
 export function buildPolicyCaseMatrix(
   policy: RulePolicyV2,
   enforcementDecision: PolicyEnforcement,
   host: HostPolicyDefaults,
 ): readonly MatrixCase[] {
-  const facts = triggeringFacts(policy);
+  const facts = matrixFacts(policy);
+  const kind = policy.appliesTo.includes('write') ? 'write' : policy.appliesTo[0];
   const absent = absentModeState();
   const cases: MatrixCase[] = [];
   const env = matrixEnv('matrix-rule', host.exemptPrefixes);
@@ -189,7 +209,7 @@ export function buildPolicyCaseMatrix(
     policy: truePolicy,
     facts,
     modeState: absent,
-    input: matrixInput(),
+    input: matrixInput({ kind }),
     env,
   };
 
@@ -198,29 +218,31 @@ export function buildPolicyCaseMatrix(
     id: 'recovery-control',
     behavior: 'a recovery control is never judged',
     enforcement: enforcementDecision,
-    input: matrixInput({ recoveryControl: 'mode_declare' }),
+    input: matrixInput({ kind, recoveryControl: 'mode_declare' }),
     expected: { conclusion: 'not_triggered', reason: 'recovery_control' },
   });
-  addCase(cases, {
-    ...base,
-    id: 'mode-file-exempt',
-    behavior: 'a .principles/modes write is exempt by the host defaults',
-    enforcement: enforcementDecision,
-    input: matrixInput({ targetPaths: [MODE_FILE] }),
-    expected: { conclusion: 'not_triggered', reason: 'exempt' },
-  });
-  addCase(cases, {
-    ...base,
-    id: 'target-unproven',
-    behavior: 'an unproven write target is unknown and never enforced',
-    enforcement: enforcementDecision,
-    input: (() => {
-      const input = matrixInput();
-      const { targetPaths: _targets, ...action } = input.action;
-      return { ...input, action };
-    })(),
-    expected: { conclusion: 'unknown', reason: 'target_unproven' },
-  });
+  if (kind === 'write') {
+    addCase(cases, {
+      ...base,
+      id: 'mode-file-exempt',
+      behavior: 'a .principles/modes write is exempt by the host defaults',
+      enforcement: enforcementDecision,
+      input: matrixInput({ targetPaths: [MODE_FILE] }),
+      expected: { conclusion: 'not_triggered', reason: 'exempt' },
+    });
+    addCase(cases, {
+      ...base,
+      id: 'target-unproven',
+      behavior: 'an unproven write target is unknown and never enforced',
+      enforcement: enforcementDecision,
+      input: (() => {
+        const input = matrixInput();
+        const { targetPaths: _targets, ...action } = input.action;
+        return { ...input, action };
+      })(),
+      expected: { conclusion: 'unknown', reason: 'target_unproven' },
+    });
+  }
   addCase(cases, {
     ...base,
     id: 'unknown-trigger',
@@ -286,26 +308,28 @@ export function buildPolicyCaseMatrix(
   });
 
   const scopeState = declaredModeState({ scopePaths: ['src/'], scopeRevision: 1 });
-  addCase(cases, {
-    ...base,
-    id: 'scope-inside',
-    behavior: 'a write inside the declared scope does not scope-drift',
-    policy: trueScopedPolicy,
-    enforcement: enforcementDecision,
-    modeState: scopeState,
-    expected: { conclusion: enforcementDecision.start, reason: 'obligation_unmet' },
-  });
-  addCase(cases, {
-    ...base,
-    id: 'scope-outside-trigger-false',
-    behavior: 'scope drift is enforced even when the trigger expression is false',
-    policy: falseScopedPolicy,
-    enforcement: enforcementDecision,
-    input: matrixInput({ targetPaths: ['docs/outside.md'] }),
-    facts: {},
-    modeState: scopeState,
-    expected: { conclusion: enforcementDecision.start, reason: 'scope_drift' },
-  });
+  if (kind === 'write') {
+    addCase(cases, {
+      ...base,
+      id: 'scope-inside',
+      behavior: 'a write inside the declared scope does not scope-drift',
+      policy: trueScopedPolicy,
+      enforcement: enforcementDecision,
+      modeState: scopeState,
+      expected: { conclusion: enforcementDecision.start, reason: 'obligation_unmet' },
+    });
+    addCase(cases, {
+      ...base,
+      id: 'scope-outside-trigger-false',
+      behavior: 'scope drift is enforced even when the trigger expression is false',
+      policy: falseScopedPolicy,
+      enforcement: enforcementDecision,
+      input: matrixInput({ targetPaths: ['docs/outside.md'] }),
+      facts: {},
+      modeState: scopeState,
+      expected: { conclusion: enforcementDecision.start, reason: 'scope_drift' },
+    });
+  }
 
   return cases;
 }

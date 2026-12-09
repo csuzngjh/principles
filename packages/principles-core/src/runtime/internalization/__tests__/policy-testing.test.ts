@@ -97,3 +97,97 @@ describe('buildPolicyCaseMatrix', () => {
     expect(result).toMatchObject({ pass: false, actual: { conclusion: 'block' } });
   });
 });
+
+// Regression for the audited P1: the fixed matrix hard-coded the write canonical kind,
+// a 2026-01-02 NOW, and no designGateResolution, so three legal P-5 template shapes
+// (execute-only, time-valued freshAfter, escalate obligation) could never pass the
+// generation/refinement/activation gate.
+describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
+  const ENFORCEMENT = { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 } as const;
+  const HOST = { exemptPrefixes: MODE_DECLARATION_EXEMPT_PREFIXES };
+
+  function shapedPolicy(overrides: Partial<RulePolicyV2>): RulePolicyV2 {
+    return { ...policy({ const: true }), ...overrides };
+  }
+
+  function expectWholeMatrixPasses(subject: RulePolicyV2): void {
+    const cases = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    const results = runPolicyCaseMatrix(cases);
+    const failed = results.filter((result) => !result.pass);
+    expect(failed).toEqual([]);
+  }
+
+  it('an execute-only rule passes the whole matrix and skips write-specific cases', () => {
+    const subject = shapedPolicy({
+      appliesTo: ['execute'],
+      trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } },
+      tests: [
+        withOrigin(testCase('source-execute', 'trigger', { 'action.kind': 'execute' }), 'source'),
+        withOrigin(testCase('negative-write', 'no_trigger', { 'action.kind': 'write' }), 'negative'),
+      ],
+    });
+    const cases = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
+    expect(cases.map((entry) => entry.id)).not.toContain('mode-file-exempt');
+    expect(cases.map((entry) => entry.id)).not.toContain('target-unproven');
+    expect(cases.every((entry) => entry.input.action.canonicalKind === 'execute')).toBe(true);
+    expectWholeMatrixPasses(subject);
+  });
+
+  it('an agent-only rule passes the whole matrix', () => {
+    const subject = shapedPolicy({
+      appliesTo: ['agent'],
+      trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'agent' } },
+      tests: [withOrigin(testCase('source-agent', 'trigger', { 'action.kind': 'agent' }), 'source')],
+    });
+    expectWholeMatrixPasses(subject);
+  });
+
+  it('a time-valued freshAfter rule passes even when the source facts record a later real-world time', () => {
+    const subject = shapedPolicy({
+      obligation: { ...policy({ const: true }).obligation, freshAfter: 'session.lastWriteAt' },
+      tests: [
+        withOrigin(testCase('source-write', 'trigger', { 'session.writeTargets': 4, 'session.lastWriteAt': '2026-12-08T09:00:00.000Z' }), 'source'),
+      ],
+    });
+    expectWholeMatrixPasses(subject);
+  });
+
+  it('a time-valued freshAfter rule passes when the artifact cases omit the freshness fact', () => {
+    const subject = shapedPolicy({
+      obligation: { ...policy({ const: true }).obligation, freshAfter: 'session.toolFailureStreakStartAt' },
+      tests: [
+        withOrigin(testCase('source-write', 'trigger', { 'session.writeTargets': 4 }), 'source'),
+      ],
+    });
+    expectWholeMatrixPasses(subject);
+  });
+
+  it('an escalate-obligation rule passes the whole matrix', () => {
+    const subject = shapedPolicy({
+      obligation: { ...policy({ const: true }).obligation, acts: ['escalate'], requireEvidenceCrossCheck: false },
+      tests: [withOrigin(testCase('source-write', 'trigger', { 'session.writeTargets': 4 }), 'source')],
+    });
+    expectWholeMatrixPasses(subject);
+  });
+
+  it('a write rule still runs every write-specific matrix case', () => {
+    const subject = shapedPolicy({});
+    const ids = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST).map((entry) => entry.id);
+    expect(ids).toEqual([
+      'recovery-control',
+      'mode-file-exempt',
+      'target-unproven',
+      'unknown-trigger',
+      'enforcement-observe',
+      'enforcement-remind',
+      'enforcement-block',
+      'reminder-below-escalation',
+      'reminder-at-escalation',
+      'waiver-active',
+      'waiver-stale-freshness',
+      'freshness-unknown',
+      'scope-inside',
+      'scope-outside-trigger-false',
+    ]);
+  });
+});
