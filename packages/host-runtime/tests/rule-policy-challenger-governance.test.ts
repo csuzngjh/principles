@@ -451,3 +451,58 @@ describe('rollback idempotency under ping-pong', () => {
     expect(liveArtifactId(workspace)).toBe(ids.candidateArtifactId);
   });
 });
+
+// Regression for the audited P1: the Owner approval surface carried no rule
+// content. The challenger status must expose the old/new rule diff, the Refiner
+// change summary and the single-sided comparison counts.
+describe('challenger approval surface rule diff (audit E)', () => {
+  it('carries the rule diff, change summary and single-sided comparison counts', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    // Give the candidate a distinct trigger + obligation so the diff has content.
+    const seededRow: unknown = workspace.connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(ids.candidateArtifactId);
+    if (typeof seededRow !== 'object' || seededRow === null) throw new Error('candidate artifact missing');
+    const content = JSON.parse(String((seededRow as Record<string, unknown>).content_json)) as Record<string, unknown>;
+    const rulePolicy = content.rulePolicy as Record<string, unknown>;
+    content.rulePolicy = {
+      ...rulePolicy,
+      trigger: { and: [
+        { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+        { anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] },
+      ] },
+      obligation: { ...rulePolicy.obligation as Record<string, unknown>, acts: ['verify', 'investigate'], freshAfter: 'session.lastWriteAt' },
+    };
+    content.inputContract = { ...(content.inputContract as Record<string, unknown>), changeSummary: 'Narrow the trigger to src/ and add investigation.' };
+    workspace.connection.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(JSON.stringify(content), ids.candidateArtifactId);
+
+    await syncPolicyChallengerCandidates(workspace.gov);
+    const [status] = readPolicyChallengerStatuses(workspace.gov);
+    if (status === undefined) throw new Error('challenger status missing');
+    expect(status.changeSummary).toBe('Narrow the trigger to src/ and add investigation.');
+    if (status.ruleDiff === null) throw new Error('ruleDiff missing');
+    expect(status.ruleDiff.trigger.proposed.toLowerCase()).toContain('src/');
+    expect(status.ruleDiff.trigger.current.toLowerCase()).not.toContain('src/');
+    expect(status.ruleDiff.obligationActs.proposed).toBe('verify,investigate');
+    expect(status.ruleDiff.freshAfter.proposed).toBe('session.lastWriteAt');
+    expect(status.ruleDiff.messagesWhy.current).toBe(status.ruleDiff.messagesWhy.proposed);
+
+    // Single-sided comparison counts flow through the status comparison.
+    const activatedMs = Date.parse(status.activatedAt);
+    const liveRuleId = envelope(1, {}).ruleId;
+    const record = (input: { readonly mode: 'live' | 'challenger'; readonly ruleId: string; readonly artifactId: string; readonly toolCallId: string; readonly offsetMs: number; readonly conclusion: 'observe' | 'block' | 'remind' }) => workspace.ledger.recordDecision({
+      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: `activation-${input.mode}`,
+      mode: input.mode, hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'session-e2e', toolCallId: input.toolCallId,
+      exprResult: 'true', conclusion: input.conclusion, missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: input.mode !== 'challenger',
+    }, new Date(activatedMs + input.offsetMs));
+    record({ mode: 'live', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: 'paired-call', offsetMs: 1, conclusion: 'block' });
+    record({ mode: 'challenger', ruleId: ids.candidateRuleId, artifactId: ids.candidateArtifactId, toolCallId: 'paired-call', offsetMs: 2, conclusion: 'remind' });
+    record({ mode: 'live', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: 'live-only-call', offsetMs: 3, conclusion: 'block' });
+    const [compared] = readPolicyChallengerStatuses(workspace.gov);
+    expect(compared?.comparison.liveOnly).toBe(1);
+    expect(compared?.comparison.challengerOnly).toBe(0);
+    expect(compared?.comparison.liveOnlySamples[0]).toMatchObject({ toolCallId: 'live-only-call', conclusion: 'block' });
+    expect(compared?.comparison.fewerBlocks).toBe(1);
+  });
+});

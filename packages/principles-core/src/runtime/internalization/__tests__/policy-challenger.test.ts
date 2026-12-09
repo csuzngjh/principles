@@ -3,9 +3,11 @@ import {
   CHALLENGER_TRIAL_APPLICABLE_BUDGET,
   CHALLENGER_TRIAL_WINDOW_MS,
   compareChallengerDecisions,
+  describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,
   type ChallengerComparisonDecision,
 } from '../rule-policy/policy-challenger.js';
+import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 
 function decision(input: Partial<ChallengerComparisonDecision> & Pick<ChallengerComparisonDecision, 'mode' | 'toolCallId' | 'conclusion'>): ChallengerComparisonDecision {
   return {
@@ -105,5 +107,90 @@ describe('evaluateChallengerTrial', () => {
       remainingMs: CHALLENGER_TRIAL_WINDOW_MS,
       remainingJudgments: CHALLENGER_TRIAL_APPLICABLE_BUDGET,
     });
+  });
+});
+
+// Regression for the audited P1: single-sided differences were dropped entirely —
+// live blocked two calls, the challenger fixed one false block, and the Owner saw
+// pairedDecisions:1, unchanged:1, changed:0, fewerBlocks:0 with no hint that one
+// live block disappeared.
+describe('single-sided comparison differences (audit E)', () => {
+  it('counts and samples calls only live decided, in time order, bounded at twenty', () => {
+    const comparison = compareChallengerDecisions([
+      decision({ mode: 'live', toolCallId: 'kept', conclusion: 'block', decidedAt: '2026-12-08T00:00:02.000Z' }),
+      decision({ mode: 'challenger', toolCallId: 'kept', conclusion: 'observe', decidedAt: '2026-12-08T00:00:02.000Z' }),
+      decision({ mode: 'live', toolCallId: 'fixed-false-block', conclusion: 'block', decidedAt: '2026-12-08T00:00:03.000Z' }),
+      decision({ mode: 'live', toolCallId: 'new-call-live-only', conclusion: 'remind', decidedAt: '2026-12-08T00:00:01.000Z' }),
+    ]);
+    expect(comparison.pairedDecisions).toBe(1);
+    expect(comparison.unchanged).toBe(0);
+    expect(comparison.changed).toBe(1);
+    expect(comparison.fewerBlocks).toBe(1);
+    expect(comparison.liveOnly).toBe(2);
+    expect(comparison.challengerOnly).toBe(0);
+    expect(comparison.liveOnlySamples).toHaveLength(2);
+    expect(comparison.liveOnlySamples[0]).toMatchObject({ toolCallId: 'new-call-live-only', conclusion: 'remind' });
+    expect(comparison.liveOnlySamples[1]).toMatchObject({ toolCallId: 'fixed-false-block', conclusion: 'block' });
+    expect(comparison.challengerOnlySamples).toEqual([]);
+  });
+
+  it('counts and samples calls only the challenger decided', () => {
+    const comparison = compareChallengerDecisions([
+      decision({ mode: 'challenger', toolCallId: 'challenger-only-call', conclusion: 'block', decidedAt: '2026-12-08T00:00:04.000Z' }),
+    ]);
+    expect(comparison.liveDecisions).toBe(0);
+    expect(comparison.challengerDecisions).toBe(1);
+    expect(comparison.pairedDecisions).toBe(0);
+    expect(comparison.liveOnly).toBe(0);
+    expect(comparison.challengerOnly).toBe(1);
+    expect(comparison.challengerOnlySamples[0]).toMatchObject({ toolCallId: 'challenger-only-call', conclusion: 'block' });
+    expect(comparison.liveOnlySamples).toEqual([]);
+  });
+});
+
+describe('describePolicyChallengerRuleDiff', () => {
+  function diffPolicy(overrides: Partial<RulePolicyV2>): RulePolicyV2 {
+    return {
+      version: 2,
+      principleId: 'P-1',
+      appliesTo: ['write'],
+      trigger: { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+      obligation: {
+        label: 'verify writes',
+        acts: ['verify'],
+        customChecks: [],
+        freshAfter: 'session',
+        scope: { enforce: false },
+        requireEvidenceCrossCheck: false,
+      },
+      suggestedEnforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 1 },
+      extraExemptPrefixes: [],
+      messages: { why: 'Writes need verification.' },
+      tests: [],
+      ...overrides,
+    };
+  }
+
+  it('renders both sides of every Owner-facing field', () => {
+    const current = diffPolicy({});
+    const proposed = diffPolicy({
+      trigger: { and: [
+        { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+        { anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] },
+      ] },
+      obligation: { ...diffPolicy({}).obligation, acts: ['verify', 'investigate'], freshAfter: 'session.lastWriteAt' },
+      extraExemptPrefixes: ['docs/'],
+      messages: { why: 'Narrowed after evidence review.' },
+    });
+    const diff = describePolicyChallengerRuleDiff(current, proposed, 'en');
+    expect(diff.appliesTo).toEqual({ current: 'write', proposed: 'write' });
+    expect(diff.trigger.current).toContain('3');
+    expect(diff.trigger.proposed.toLowerCase()).toContain('src/');
+    expect(diff.obligationActs.proposed).toBe('verify,investigate');
+    expect(diff.freshAfter.proposed).toBe('session.lastWriteAt');
+    expect(diff.extraExemptPrefixes.proposed).toBe('docs/');
+    expect(diff.messagesWhy.proposed).toBe('Narrowed after evidence review.');
+    expect(diff.scopeEnforce.current).toBe('false');
+    expect(diff.suggestedEnforcement.current).toContain('block');
   });
 });

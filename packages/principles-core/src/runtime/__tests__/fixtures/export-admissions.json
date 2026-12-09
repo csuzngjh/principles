@@ -2056,6 +2056,31 @@
       ],
       "whyNotInternal": "pd mode waive --reason-file must apply the same Modes_Dir membership rule declarations use (realpath, whole segments, win32 case folding); a CLI-local copy could let a reason file sit outside the one directory the gate never blocks.",
       "alternativeConsidered": "A pd-cli startsWith check was rejected: it lacks the whole-segment and win32 case-folding semantics of toPolicyPathKey."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts"
+      ],
+      "symbol": "describePolicyChallengerRuleDiff",
+      "kind": "value",
+      "whyNotInternal": "The challenger status model in host-runtime must embed the Owner-facing old/new rule diff in every approval payload, and the pure P-9 renderer lives beside the comparison math in core.",
+      "alternativeConsidered": "Reimplementing a second expression explainer inside host-runtime was rejected because P-9 wording has one owner in core."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-08",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts"
+      ],
+      "symbol": "ChallengerRuleDiff",
+      "kind": "type",
+      "whyNotInternal": "PolicyChallengerStatus carries the diff shape across the host-runtime boundary into the CLI and Console approval payloads.",
+      "alternativeConsidered": "A host-local structural copy was rejected because the field set is owned by the core comparison contract."
+>>>>>>> 4241ba497 (feat(rule-policy): show old/new rule diff and one-sided comparison on approval surfaces (audit E))
     }
   ],
   "removals": [

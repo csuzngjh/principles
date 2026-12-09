@@ -257,3 +257,104 @@ describe('pd rule rollback ping-pong through the real CLI', () => {
     expect(liveArtifactIds(dir), `exit=${third.exitCode} output=${JSON.stringify(thirdOutput)}`).toEqual(['art-cli-v1']);
   });
 });
+
+// Regression for the audited P1: the Owner approval surface (CLI and Console) must
+// carry the old/new rule diff, the Refiner change summary and single-sided counts.
+describe('pd rule challenger status rule diff (audit E)', () => {
+  function challengerEnvelope(ruleId: string, liveArtifactId: string): Record<string, unknown> {
+    const content = policyContent(ruleId, 2);
+    const rulePolicy = content.rulePolicy as Record<string, unknown>;
+    return {
+      ...content,
+      rulePolicy: {
+        ...rulePolicy,
+        trigger: { and: [
+          { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+          { anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] },
+        ] },
+        obligation: { ...(rulePolicy.obligation as Record<string, unknown>), acts: ['verify', 'investigate'] },
+      },
+      inputContract: {
+        refinementOfArtifactId: liveArtifactId,
+        suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+        hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: [] },
+        changeSummary: 'Narrow the trigger to src/ and add investigation.',
+      },
+    };
+  }
+
+  function seedLiveVersion(connection: SqliteConnection): void {
+    const content = policyContent('policy_cli_live', 1);
+    const row = {
+      artifact_id: 'art-cli-live', artifact_kind: 'rule', source_task_id: 'task-live', source_principle_id: 'P-CLI-PINGPONG',
+      source_rule_id: 'policy_cli_live', lineage_artifact_ids: '[]', validation_status: 'validated',
+      content_json: JSON.stringify(content), created_at: '2026-12-08T00:00:00.000Z', updated_at: '2026-12-08T00:00:00.000Z',
+    };
+    const digest = computeArtifactDigest(mapPiArtifactRow({ ...row, artifact_kind: 'rule' as const, validation_status: 'validated' as const }));
+    const db = connection.getDb();
+    db.prepare(`
+      INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+      VALUES ('art-cli-live', 'rule', 'task-live', 'P-CLI-PINGPONG', 'policy_cli_live', '[]', 'validated', ?, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')
+    `).run(row.content_json);
+    db.prepare(`
+      INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
+      VALUES ('act-cli-live', 'art-cli-live::code_tool_hook', 'art-cli-live', 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://policy_cli_live', '2026-12-08T00:01:00.000Z', '2026-12-08T00:01:00.000Z', NULL)
+    `).run();
+    db.prepare('INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, ?, NULL, 1, ?)')
+      .run('act-cli-live', 'eligible', '2026-12-08T00:01:00.000Z');
+    db.prepare(`
+      INSERT INTO activation_decisions (
+        decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+        decision, principal_kind, owner_id, authentication_method, credential_id, policy_version, reason_code, decided_at
+      ) VALUES ('dec-act-cli-live', 'activation', 'act-cli-live', 'art-cli-live', ?, ?, 'promote_live', 'configured_owner', 'owner-test', 'console_token', 'cred-test', NULL, 'test_seed', ?)
+    `).run(digest, JSON.stringify({ start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }), '2026-12-08T00:01:30.000Z');
+  }
+
+  it('status --json carries changeSummary, ruleDiff and liveOnly counts', async () => {
+    const dir = workspace();
+    const connection = new SqliteConnection({ workspaceDir: dir, readonly: false, bootstrapIfMissing: true });
+    try {
+      seedLiveVersion(connection);
+      const db = connection.getDb();
+      const envelope = challengerEnvelope('policy_cli_challenger', 'art-cli-live');
+      const digest = computeArtifactDigest(mapPiArtifactRow({
+        artifact_id: 'art-cli-challenger', artifact_kind: 'rule', source_task_id: 'task-ch', source_principle_id: 'P-CLI-PINGPONG',
+        source_rule_id: 'policy_cli_challenger', lineage_artifact_ids: '[]', validation_status: 'validated',
+        content_json: JSON.stringify(envelope), created_at: '2026-12-08T00:00:00.000Z', updated_at: '2026-12-08T00:00:00.000Z',
+      }));
+      db.prepare(`
+        INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+        VALUES ('art-cli-challenger', 'rule', 'task-ch', 'P-CLI-PINGPONG', 'policy_cli_challenger', '[]', 'validated', ?, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')
+      `).run(JSON.stringify(envelope));
+      db.prepare(`
+        INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
+        VALUES ('act-cli-challenger', 'act-cli-challenger', 'art-cli-challenger', 'code_tool_hook', 'code_tool_hook_challenger_activate', 'impl://policy_cli_challenger', '2026-12-08T00:05:00.000Z', NULL, NULL)
+      `).run();
+      db.prepare(`
+        INSERT INTO activation_decisions (
+          decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+          decision, principal_kind, owner_id, authentication_method, credential_id, policy_version, reason_code, decided_at
+        ) VALUES ('dec-act-cli-challenger', 'activation', 'act-cli-challenger', 'art-cli-challenger', ?, ?, 'continue_observing', 'system_safety', NULL, 'system', NULL, 'rule-policy-challenger-trial-v1', 'policy_challenger_trial_start', ?)
+      `).run(digest, JSON.stringify({ start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }), '2026-12-08T00:05:30.000Z');
+      db.prepare('INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, ?, NULL, 1, ?)')
+        .run('act-cli-challenger', 'eligible', '2026-12-08T00:05:00.000Z');
+      db.prepare("INSERT INTO policy_session_counters (rule_id, mode, host_session_id, applicable_count, first_at, last_at) VALUES ('policy_cli_challenger', 'challenger', 'session-trial', 50, '2026-12-08T00:06:00.000Z', '2026-12-08T00:07:00.000Z')").run();
+    } finally { connection.close(); }
+
+    const run = await runCommand(['rule', 'challenger', 'status', '--workspace', dir, '--json']);
+    expect(run.exitCode, run.stdout).toBe(0);
+    const output = parseSingleJson(run.stdout);
+    const challengers = output.challengers as Record<string, unknown>[];
+    expect(challengers).toHaveLength(1);
+    const challenger = challengers[0] ?? {};
+    expect(challenger.changeSummary).toBe('Narrow the trigger to src/ and add investigation.');
+    const ruleDiff = challenger.ruleDiff as Record<string, { current: string; proposed: string }> | null;
+    expect(ruleDiff).not.toBeNull();
+    expect(String(ruleDiff?.trigger?.proposed)).toContain('src/');
+    expect(String(ruleDiff?.trigger?.current)).not.toContain('src/');
+    expect(String(ruleDiff?.obligationActs?.proposed)).toBe('verify,investigate');
+    const comparison = challenger.comparison as Record<string, unknown>;
+    expect(comparison.liveOnly).toBe(0);
+    expect(comparison.challengerOnly).toBe(0);
+  });
+});

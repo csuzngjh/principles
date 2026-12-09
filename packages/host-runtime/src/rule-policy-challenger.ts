@@ -16,7 +16,9 @@ import {
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   compareChallengerDecisions,
+  describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,
+  type ChallengerRuleDiff,
   type ChallengerTrialStatus,
   type PolicyChallengerComparison,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
@@ -93,6 +95,10 @@ export interface PolicyChallengerStatus {
   readonly enforcement: PolicyEnforcement;
   readonly suggestedEnforcement: PolicyEnforcement | null;
   readonly currentLive: { readonly activationId: string; readonly artifactId: string; readonly enforcement: PolicyEnforcement } | null;
+  /** The Refiner's change summary carried by the candidate artifact input contract. */
+  readonly changeSummary: string | null;
+  /** Human-readable old/new rule diff for the approval card; null when no current live version exists. */
+  readonly ruleDiff: ChallengerRuleDiff | null;
   readonly trial: ChallengerTrialStatus;
   readonly comparison: PolicyChallengerComparison;
 }
@@ -146,6 +152,8 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
         enforcement: policy.enforcement,
         suggestedEnforcement: suggested.ok ? suggested.enforcement : null,
         currentLive: currentLive === undefined ? null : { activationId: currentLive.activationId, artifactId: currentLive.artifactId, enforcement: currentLive.enforcement },
+        changeSummary: text(contract.changeSummary),
+        ruleDiff: currentLive === undefined ? null : describePolicyChallengerRuleDiff(currentLive.policy, validated.content.rulePolicy, 'en'),
         trial: evaluateChallengerTrial({ activatedAt: row.activatedAt, now, applicableJudgments: countApplicableJudgments(connection, policy) }),
         comparison: compareChallengerDecisions(decisions),
       });

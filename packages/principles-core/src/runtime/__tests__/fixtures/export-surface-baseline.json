@@ -2764,8 +2764,13 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
+<<<<<<< HEAD
       "count": 27,
+=======
+      "count": 28,
+>>>>>>> 4241ba497 (feat(rule-policy): show old/new rule diff and one-sided comparison on approval surfaces (audit E))
       "symbols": [
+        "ChallengerRuleDiff",
         "ChallengerTrialStatus",
         "CredibilityToolCall",
         "DeclarationCrossCheck",
@@ -2787,6 +2792,7 @@
         "compareChallengerDecisions",
         "computeDeclarationCrossCheck",
         "computePolicyMetrics",
+        "describePolicyChallengerRuleDiff",
         "evaluateChallengerTrial",
         "isDeclarationFilePath",
         "isWaiverReasonFilePath",
