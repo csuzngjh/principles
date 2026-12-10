@@ -66,7 +66,7 @@ export interface ReplayReport {
   readonly sessionsWithApplicableActions: number;
   readonly sessionsFirstTriggered: number;
   readonly triggerShare: number;
-  /** Enforced applicable judgements / applicable judgements, excluding sessions marked as the source-case session. */
+  /** Applicable judgements whose trigger expression evaluated true / applicable judgements, excluding sessions marked as the source-case session. */
   readonly judgementTriggerShare: number;
   readonly judgementTriggerApplicableJudgements: number;
   readonly judgementTriggerTriggeredJudgements: number;
@@ -178,7 +178,7 @@ export function simulatePolicyReplay(
       sessionApplicableJudgements += 1;
       if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
       if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
-      if (enforced(evaluation)) sessionTriggeredJudgements += 1;
+      if (evaluation.exprResult === 'true') sessionTriggeredJudgements += 1;
       if (firstTrigger === undefined && enforced(evaluation)) {
         firstTrigger = { call, evaluation };
       }

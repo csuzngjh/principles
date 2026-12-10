@@ -7,7 +7,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { renderArtificerPolicyPrompt } from '../artificer-policy-generation.js';
+import { assessPolicyDraft, renderArtificerPolicyPrompt } from '../artificer-policy-generation.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
@@ -252,6 +252,27 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(input.inputPayload).toContain('workspaceStrictness');
   });
 
+
+
+  it('still rejects an every-write trigger once the judgement-rate sample is sufficient', async () => {
+    const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: facts('write'), expect: 'trigger' as const };
+    const sessions = Array.from({ length: 30 }, (_, index) => ({ sessionId: `broad-${index + 1}`, calls: [call(index + 1, 'write')] }));
+    const provider: PolicyGenerationEvidenceProvider = {
+      prepareSource: () => Promise.resolve({ sourceCase }),
+      prepare: () => Promise.resolve({ sourceCase, sessions, host: { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true } }),
+    };
+    const assessment = await assessPolicyDraft({
+      rawPolicy: policy(),
+      evidenceProvider: provider,
+      evidenceRefs: ['tool_call:1'],
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(assessment.ok).toBe(false);
+    expect(assessment.failures.map((failure) => failure.kind)).toContain('trigger_budget');
+    expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('judgementTriggerShare 1');
+    expect(assessment.replay?.judgementTriggerApplicableJudgements).toBe(30);
+  });
 
   it('revises after an invalid first output and includes that exact policy JSON in round two', async () => {
     const invalidPolicy = { version: 2, tests: 'not-an-array', trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } } };
