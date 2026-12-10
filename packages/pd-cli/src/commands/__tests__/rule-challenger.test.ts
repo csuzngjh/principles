@@ -132,7 +132,7 @@ function policyContent(ruleId: string, versionSequence: number): Record<string, 
         matrixFailures: [],
         replay: {
           sourceCaseTriggered: true, sourceCaseMissingFactIds: [], sessionsWithApplicableActions: 0, sessionsFirstTriggered: 0,
-          triggerShare: 0, unknownShare: 0, targetUnprovenShare: 0, applicableJudgements: 0, unknownJudgements: 0, targetUnprovenJudgements: 0,
+          triggerShare: 0, judgementTriggerShare: 0, judgementTriggerApplicableJudgements: 0, judgementTriggerTriggeredJudgements: 0, judgementTriggerExcludedSessions: 0, unknownShare: 0, targetUnprovenShare: 0, applicableJudgements: 0, unknownJudgements: 0, targetUnprovenJudgements: 0,
           simulatedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }, simulatedEnforcementSource: 'suggested', firstTriggers: [], samples: [],
         },
       },
