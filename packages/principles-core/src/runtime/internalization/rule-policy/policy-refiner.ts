@@ -3,6 +3,8 @@
  * no-regression gate (Requirement 17.3/17.7; Property 27). Pure: no I/O.
  */
 import { Type } from '@sinclair/typebox';
+import { RulePolicyModelOutputSchema } from './policy-model-output-schema.js';
+import { previousPolicyReport } from './previous-policy-report.js';
 import { FACT_CATALOG, type FactId } from './fact-catalog.js';
 import { COGNITIVE_ACTS } from './cognitive-acts.js';
 import {
@@ -21,10 +23,14 @@ import { STRICTNESS_TRIGGER_BUDGETS, type FactRequest, type WorkspaceStrictness 
 export const PolicyRefinerOutputSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('revision'),
-    policy: Type.Record(Type.String(), Type.Unknown()),
+    policy: RulePolicyModelOutputSchema,
     changeSummary: Type.String({ minLength: 1 }),
     evidenceUsed: Type.Array(Type.String({ minLength: 1 })),
-    suggestedEnforcement: Type.Union([Type.Record(Type.String(), Type.Unknown()), Type.Null()]),
+    suggestedEnforcement: Type.Union([Type.Object({
+      start: Type.Union([Type.Literal('observe'), Type.Literal('remind'), Type.Literal('block')]),
+      escalateAfterReminders: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+      waiverQuota: Type.Integer({ minimum: 0 }),
+    }), Type.Null()]),
   }),
   Type.Object({
     kind: Type.Literal('no_change'),
@@ -55,7 +61,7 @@ export interface PolicyRefinerEvidence {
 
 export interface PolicyRefinerEvidenceProvider {
   /** Rebuild replay timelines for the candidate policy, reading current state at execution time. */
-  prepare(input: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: PolicyRefinerEvidence['host'] }): Promise<PolicyRefinerEvidence>;
+  prepare(input: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: PolicyRefinerEvidence['host']; readonly sourceEvidenceRefs?: readonly string[] }): Promise<PolicyRefinerEvidence>;
 }
 
 export type PolicyRefinerFailureKind =
@@ -88,6 +94,7 @@ export interface PolicyRevisionAssessment {
   readonly ok: boolean;
   readonly policy?: RulePolicyV2;
   readonly failures: readonly PolicyRefinerFailure[];
+  readonly warnings: readonly { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }[];
   readonly test?: PolicyTestReport;
   readonly matrixFailures?: readonly string[];
   readonly replay?: ReplayReport;
@@ -287,9 +294,14 @@ function obligationWeakening(current: RulePolicyV2['obligation'], candidate: Rul
   return null;
 }
 
+
 /** Build the structured report appended to the next revision round. Every call uses the current round's assessment. */
-export function policyRefinerRevisionReportText(assessment: PolicyRevisionAssessment, strictness: WorkspaceStrictness): string {
-  return `\n\n<pd_generation_report>\n${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures: assessment.failures, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, comparison: assessment.comparison }, null, 2)}\n</pd_generation_report>`;
+export function policyRefinerRevisionReportText(assessment: PolicyRevisionAssessment, strictness: WorkspaceStrictness, previousPolicy?: unknown): string {
+  return `
+
+<pd_generation_report>
+${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures: assessment.failures, warnings: assessment.warnings, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, comparison: assessment.comparison, ...previousPolicyReport(previousPolicy) }, null, 2)}
+</pd_generation_report>`;
 }
 
 /**
@@ -305,42 +317,43 @@ export async function assessPolicyRevision(input: {
   readonly host?: PolicyRefinerEvidence['host'];
   readonly ruleLineageId: string;
   readonly strictness: WorkspaceStrictness;
+  readonly sourceEvidenceRefs?: readonly string[];
   readonly env: Omit<PolicyEnv, 'ruleId'>;
 }): Promise<PolicyRevisionAssessment> {
   const validated = validateRulePolicyV2(input.rawPolicy);
-  if (!validated.ok) return { ok: false, failures: [{ kind: 'policy_invalid', summary: validated.errors.map((error) => `${error.path}: ${error.message}`).join('; '), details: validated.errors }] };
+  if (!validated.ok) return { ok: false, failures: [{ kind: 'policy_invalid', summary: validated.errors.map((error) => `${error.path}: ${error.message}`).join('; '), details: validated.errors }], warnings: [] };
   const candidate = validated.policy;
   if (candidate.principleId !== input.currentPolicy.principleId) {
-    return { ok: false, failures: [{ kind: 'principle_mismatch', summary: `candidate principleId ${candidate.principleId} does not match current ${input.currentPolicy.principleId}` }] };
+    return { ok: false, failures: [{ kind: 'principle_mismatch', summary: `candidate principleId ${candidate.principleId} does not match current ${input.currentPolicy.principleId}` }], warnings: [] };
   }
   if (!sameJson(candidate.suggestedEnforcement, input.currentPolicy.suggestedEnforcement)) {
-    return { ok: false, failures: [{ kind: 'enforcement_changed', summary: 'policy.suggestedEnforcement differs from the current policy; the Refiner may only suggest enforcement separately' }] };
+    return { ok: false, failures: [{ kind: 'enforcement_changed', summary: 'policy.suggestedEnforcement differs from the current policy; the Refiner may only suggest enforcement separately' }], warnings: [] };
   }
   if (!sameJson(candidate.appliesTo, input.currentPolicy.appliesTo)) {
-    return { ok: false, failures: [{ kind: 'applies_to_changed', summary: `policy.appliesTo changed from [${input.currentPolicy.appliesTo.join(',')}] to [${candidate.appliesTo.join(',')}]; the Refiner may only narrow or widen the trigger, not the applicable action kinds` }] };
+    return { ok: false, failures: [{ kind: 'applies_to_changed', summary: `policy.appliesTo changed from [${input.currentPolicy.appliesTo.join(',')}] to [${candidate.appliesTo.join(',')}]; the Refiner may only narrow or widen the trigger, not the applicable action kinds` }], warnings: [] };
   }
   if (!sameJson(candidate.extraExemptPrefixes, input.currentPolicy.extraExemptPrefixes)) {
-    return { ok: false, failures: [{ kind: 'exempt_prefixes_changed', summary: `policy.extraExemptPrefixes changed from [${input.currentPolicy.extraExemptPrefixes.join(',')}] to [${candidate.extraExemptPrefixes.join(',')}]; exempting more paths hollows out the rule outside every test, matrix case and replay` }] };
+    return { ok: false, failures: [{ kind: 'exempt_prefixes_changed', summary: `policy.extraExemptPrefixes changed from [${input.currentPolicy.extraExemptPrefixes.join(',')}] to [${candidate.extraExemptPrefixes.join(',')}]; exempting more paths hollows out the rule outside every test, matrix case and replay` }], warnings: [] };
   }
   if (!sameJson(candidate.messages, input.currentPolicy.messages)) {
-    return { ok: false, failures: [{ kind: 'messages_changed', summary: 'policy.messages changed; the reason text is the principle rationale the Owner approved, not a Refiner-editable field' }] };
+    return { ok: false, failures: [{ kind: 'messages_changed', summary: 'policy.messages changed; the reason text is the principle rationale the Owner approved, not a Refiner-editable field' }], warnings: [] };
   }
   const weakening = obligationWeakening(input.currentPolicy.obligation, candidate.obligation);
   if (weakening !== null) {
-    return { ok: false, failures: [{ kind: 'obligation_weakened', summary: weakening }] };
+    return { ok: false, failures: [{ kind: 'obligation_weakened', summary: weakening }], warnings: [] };
   }
   const preservation = testPreservationFailure(input.currentPolicy, candidate);
-  if (preservation !== null) return { ok: false, failures: [preservation] };
+  if (preservation !== null) return { ok: false, failures: [preservation], warnings: [] };
 
   let evidence: PolicyRefinerEvidence;
   let currentEvidence: PolicyRefinerEvidence;
   try {
     [evidence, currentEvidence] = await Promise.all([
-      input.evidenceProvider.prepare({ policy: candidate, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }) }),
-      input.evidenceProvider.prepare({ policy: input.currentPolicy, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }) }),
+      input.evidenceProvider.prepare({ policy: candidate, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }), ...(input.sourceEvidenceRefs === undefined ? {} : { sourceEvidenceRefs: input.sourceEvidenceRefs }) }),
+      input.evidenceProvider.prepare({ policy: input.currentPolicy, ruleLineageId: input.ruleLineageId, ...(input.host === undefined ? {} : { host: input.host }), ...(input.sourceEvidenceRefs === undefined ? {} : { sourceEvidenceRefs: input.sourceEvidenceRefs }) }),
     ]);
   } catch (error) {
-    return { ok: false, failures: [{ kind: 'evidence', summary: error instanceof Error ? error.message : String(error) }] };
+    return { ok: false, failures: [{ kind: 'evidence', summary: error instanceof Error ? error.message : String(error) }], warnings: [] };
   }
 
   const env: PolicyEnv = { ...input.env, ruleId: 'policy_refinement_candidate' };
@@ -378,11 +391,17 @@ export async function assessPolicyRevision(input: {
   const currentReplay = simulatePolicyReplay(input.currentPolicy, currentEvidence.sessions, { ...env, ruleId: 'policy_current' });
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
-  if (replay.triggerShare > budget) failures.push({ kind: 'trigger_budget', summary: `triggerShare ${replay.triggerShare} exceeds ${input.strictness} budget ${budget}` });
+  const warnings: { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }[] = [];
+  if (replay.judgementTriggerApplicableJudgements < 30) {
+    warnings.push({ kind: 'sample_insufficient', summary: `only ${replay.judgementTriggerApplicableJudgements} applicable judgement(s) after excluding the source session; trigger rate is advisory`, sampleSize: replay.judgementTriggerApplicableJudgements });
+  } else if (replay.judgementTriggerShare > budget) {
+    failures.push({ kind: 'trigger_budget', summary: `judgementTriggerShare ${replay.judgementTriggerShare} exceeds ${input.strictness} budget ${budget}` });
+  }
   return {
     ok: failures.length === 0,
     policy: candidate,
     failures,
+    warnings,
     test,
     matrixFailures,
     replay,

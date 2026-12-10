@@ -7,7 +7,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { renderArtificerPolicyPrompt } from '../artificer-policy-generation.js';
+import { assessPolicyDraft, renderArtificerPolicyPrompt, revisionReportText } from '../artificer-policy-generation.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
@@ -235,6 +235,14 @@ describe('Artificer RulePolicy generation loop', () => {
       expect(content.content.ruleLineageId).toBe(artifacts[0]?.artifactId);
       expect(content.content.inputContract).toMatchObject({
         hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] },
+        sourceEvidenceRefs: ['pain:1', 'tool_call:1'],
+      });
+      expect(content.content.generationReport.warnings).toEqual([
+        expect.objectContaining({ kind: 'sample_insufficient', sampleSize: 4 }),
+      ]);
+      expect(content.content.generationReport.final.replay).toMatchObject({
+        judgementTriggerApplicableJudgements: 4,
+        judgementTriggerShare: 0.25,
       });
     }
     const input = starts[0] as { inputPayload: string; systemPrompt: string; outputSchemaRef: string };
@@ -245,14 +253,50 @@ describe('Artificer RulePolicy generation loop', () => {
   });
 
 
-  it('revises after an invalid first output and includes the structured failure report in round two', async () => {
-    const { runner, starts } = await makeRunner([{ bad: true }, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+
+  it('still rejects an every-write trigger once the judgement-rate sample is sufficient', async () => {
+    const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: facts('write'), expect: 'trigger' as const };
+    const sessions = Array.from({ length: 30 }, (_, index) => ({ sessionId: `broad-${index + 1}`, calls: [call(index + 1, 'write')] }));
+    const provider: PolicyGenerationEvidenceProvider = {
+      prepareSource: () => Promise.resolve({ sourceCase }),
+      prepare: () => Promise.resolve({ sourceCase, sessions, host: { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true } }),
+    };
+    const assessment = await assessPolicyDraft({
+      rawPolicy: policy(),
+      evidenceProvider: provider,
+      evidenceRefs: ['tool_call:1'],
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(assessment.ok).toBe(false);
+    expect(assessment.failures.map((failure) => failure.kind)).toContain('trigger_budget');
+    expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('judgementTriggerShare 1');
+    expect(assessment.replay?.judgementTriggerApplicableJudgements).toBe(30);
+  });
+
+
+  it('caps the previous policy JSON at exactly 20000 characters and marks truncation', () => {
+    const report = revisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2, padding: 'x'.repeat(21000) });
+    const parsed = JSON.parse(report.slice(report.indexOf('{'), report.lastIndexOf('}') + 1)) as {
+      previousPolicyJson: { text: string; truncated: boolean; maxCharacters: number };
+    };
+    expect(parsed.previousPolicyJson.truncated).toBe(true);
+    expect(parsed.previousPolicyJson.maxCharacters).toBe(20000);
+    expect(parsed.previousPolicyJson.text).toHaveLength(20000);
+    expect(parsed.previousPolicyJson.text.endsWith('...[truncated]')).toBe(true);
+  });
+
+  it('revises after an invalid first output and includes that exact policy JSON in round two', async () => {
+    const invalidPolicy = { version: 2, tests: 'not-an-array', trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } } };
+    const { runner, starts } = await makeRunner([{ kind: 'policy', policy: invalidPolicy, rationale: 'first' }, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
     expect(result.status).toBe('succeeded');
     expect(starts).toHaveLength(2);
     const second = starts[1] as { inputPayload: string };
     expect(second.inputPayload).toContain('<pd_generation_report>');
     expect(second.inputPayload).toContain('"kind": "validation"');
+    expect(second.inputPayload).toContain('previousPolicyJson');
+    expect(second.inputPayload).toContain('not-an-array');
   });
 
   it('exhausts three failed rounds into terminal failed without artifact', async () => {
@@ -292,6 +336,19 @@ describe('Artificer RulePolicy generation loop', () => {
       expect(input.inputPayload).toContain('policy_kind_not_evaluable:communicate');
     }
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+
+
+  it('rejects an unsupported reason contradicted by the fact catalog and puts the reason code into revision', async () => {
+    const unsupported = { kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Missing action.commandClasses and action.bashRisk.', factRequest: { observe: 'command classes', why: 'needed', possibleSource: 'exec parser' } };
+    const { runner, starts, artifactStore } = await makeRunner([unsupported, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const second = starts[1] as { inputPayload: string };
+    expect(second.inputPayload).toContain('unsupported_reason_contradicted_by_catalog');
+    expect(second.inputPayload).toContain('action.commandClasses');
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(1);
   });
 
   it('records fact_unavailable as a durable Fact_Request and reaches terminal failed without artifact', async () => {

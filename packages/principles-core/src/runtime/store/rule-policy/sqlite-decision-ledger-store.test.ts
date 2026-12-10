@@ -254,14 +254,15 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(selectOne('SELECT applicable_count AS n FROM policy_session_counters').n).toBe(5);
     });
 
-    it('counts applicable sessions by last activity and decision sessions by distinct session', () => {
+    it('sums applicable judgements by last activity and counts decision sessions by distinct session', () => {
       const day = (n: number) => new Date(NOW.getTime() + n * DAY_MS);
       store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, day(0));
       store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's2' }, day(5));
+      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, day(0));
       store.bumpApplicable({ ruleId: 'r1', mode: 'shadow', hostSessionId: 's3' }, day(5));
-      expect(store.countApplicableSessions('r1', 'live', day(-1))).toBe(2);
-      expect(store.countApplicableSessions('r1', 'live', day(1))).toBe(1);
-      expect(store.countApplicableSessions('r1', 'shadow', day(-1))).toBe(1);
+      expect(store.countApplicableJudgements('r1', 'live', day(-1))).toBe(3);
+      expect(store.countApplicableJudgements('r1', 'live', day(1))).toBe(1);
+      expect(store.countApplicableJudgements('r1', 'shadow', day(-1))).toBe(1);
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'remind' }), day(0));
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'block' }), day(1));
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'satisfied' }), day(2));

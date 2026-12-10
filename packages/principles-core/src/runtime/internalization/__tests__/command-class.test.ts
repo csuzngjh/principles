@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { classifyCommandRisk } from '../bash-risk.js';
 import { classifyCommand, type CommandClass } from '../command-class.js';
 
 function classes(command: string): readonly CommandClass[] | 'unparsed' {
@@ -42,6 +43,17 @@ describe('classifyCommand: recognized shapes', () => {
     ['GIT_DIR=.git LC_ALL=C git commit -m msg', ['vcs_commit']],
   ])('%s', (command, expected) => {
     expect(classes(command)).toEqual(expected);
+  });
+
+  it('recognizes exact redacted path placeholders as ordinary command arguments', () => {
+    const command = 'git -C <path:workspace> add x; git -C <path:workspace> commit -m "m" -- x; git -C <path:workspace> log -1';
+    expect(classes(command)).toEqual(['vcs_commit']);
+  });
+
+  it('does not turn an explicit output redirect into a safe or classifiable command', () => {
+    const command = 'echo a > <path:workspace>/f';
+    expect(classifyCommandRisk(command)).toBe('normal');
+    expect(classes(command)).toEqual([]);
   });
 
   it('counts a forced push as rewrite only, even next to a plain push', () => {

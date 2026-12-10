@@ -105,7 +105,7 @@ function envelope(ruleId: string, artifactSeq: number, enforcement: PolicyEnforc
     actRegistryVersion: COGNITIVE_ACT_REGISTRY_VERSION,
     meta: { ruleId, versionSequence: artifactSeq, ruleLineageId: `lineage-${ruleId}` },
     inputContract: { hostCapabilities: { exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true } },
-    generationReport: { rounds: 1, strictness: 'medium', triggerBudget: 0.25, attempts: [], final: { test: { total: 0, passed: 0, failed: 0, results: [] }, matrixFailures: [], replay: { sourceCaseTriggered: true, sourceCaseMissingFactIds: [], sessionsWithApplicableActions: 0, sessionsFirstTriggered: 0, triggerShare: 0, unknownShare: 0, targetUnprovenShare: 0, applicableJudgements: 0, unknownJudgements: 0, targetUnprovenJudgements: 0, simulatedEnforcement: enforcement, simulatedEnforcementSource: 'suggested', firstTriggers: [], samples: [] } } },
+    generationReport: { rounds: 1, strictness: 'medium', triggerBudget: 0.25, attempts: [], final: { test: { total: 0, passed: 0, failed: 0, results: [] }, matrixFailures: [], replay: { sourceCaseTriggered: true, sourceCaseMissingFactIds: [], sessionsWithApplicableActions: 0, sessionsFirstTriggered: 0, triggerShare: 0, judgementTriggerShare: 0, judgementTriggerApplicableJudgements: 0, judgementTriggerTriggeredJudgements: 0, judgementTriggerExcludedSessions: 0, unknownShare: 0, targetUnprovenShare: 0, applicableJudgements: 0, unknownJudgements: 0, targetUnprovenJudgements: 0, simulatedEnforcement: enforcement, simulatedEnforcementSource: 'suggested', firstTriggers: [], samples: [] } } },
   };
 }
 

@@ -35,6 +35,8 @@ export interface ReplayTimelineCall {
 export interface SessionTimeline {
   readonly sessionId: string;
   readonly calls: readonly ReplayTimelineCall[];
+  /** Provenance marker owned by the evidence assembler; excluded only from judgement-rate budget statistics. */
+  readonly budgetExclusionReason?: 'source_case_session';
 }
 
 export type ReplayTriggerCause = 'trigger' | 'scope';
@@ -64,6 +66,11 @@ export interface ReplayReport {
   readonly sessionsWithApplicableActions: number;
   readonly sessionsFirstTriggered: number;
   readonly triggerShare: number;
+  /** Applicable judgements whose trigger expression evaluated true / applicable judgements, excluding sessions marked as the source-case session. */
+  readonly judgementTriggerShare: number;
+  readonly judgementTriggerApplicableJudgements: number;
+  readonly judgementTriggerTriggeredJudgements: number;
+  readonly judgementTriggerExcludedSessions: number;
   readonly unknownShare: number;
   readonly targetUnprovenShare: number;
   readonly applicableJudgements: number;
@@ -147,9 +154,14 @@ export function simulatePolicyReplay(
   let applicableJudgements = 0;
   let unknownJudgements = 0;
   let targetUnprovenJudgements = 0;
+  let budgetApplicableJudgements = 0;
+  let budgetTriggeredJudgements = 0;
+  let budgetExcludedSessions = 0;
 
   for (const session of sessions) {
     let applicableInSession = false;
+    let sessionApplicableJudgements = 0;
+    let sessionTriggeredJudgements = 0;
     let firstTrigger: { call: ReplayTimelineCall; evaluation: EnforcedEvaluation } | undefined;
     for (const call of session.calls) {
       const evaluation = evaluatePolicy({
@@ -163,13 +175,21 @@ export function simulatePolicyReplay(
       if (!isApplicable(evaluation)) continue;
       applicableInSession = true;
       applicableJudgements += 1;
+      sessionApplicableJudgements += 1;
       if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
       if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
+      if (evaluation.exprResult === 'true') sessionTriggeredJudgements += 1;
       if (firstTrigger === undefined && enforced(evaluation)) {
         firstTrigger = { call, evaluation };
       }
     }
     if (applicableInSession) sessionsWithApplicableActions += 1;
+    if (session.budgetExclusionReason === 'source_case_session') {
+      budgetExcludedSessions += 1;
+    } else {
+      budgetApplicableJudgements += sessionApplicableJudgements;
+      budgetTriggeredJudgements += sessionTriggeredJudgements;
+    }
     if (firstTrigger !== undefined) {
       sessionsFirstTriggered += 1;
       firstTriggers.push({
@@ -200,6 +220,10 @@ export function simulatePolicyReplay(
     sessionsWithApplicableActions,
     sessionsFirstTriggered,
     triggerShare: share(sessionsFirstTriggered, sessionsWithApplicableActions),
+    judgementTriggerShare: share(budgetTriggeredJudgements, budgetApplicableJudgements),
+    judgementTriggerApplicableJudgements: budgetApplicableJudgements,
+    judgementTriggerTriggeredJudgements: budgetTriggeredJudgements,
+    judgementTriggerExcludedSessions: budgetExcludedSessions,
     unknownShare: share(unknownJudgements, applicableJudgements),
     targetUnprovenShare: share(targetUnprovenJudgements, applicableJudgements),
     applicableJudgements,

@@ -138,6 +138,18 @@ function buildRefinerSamples(input: {
   return samples.slice(0, 20);
 }
 
+
+function sourceToolCallId(refs: readonly string[] | undefined): number | undefined {
+  for (const ref of refs ?? []) {
+    const match = /^tool_call:(\d+)$/.exec(ref);
+    if (match?.[1] !== undefined) {
+      const id = Number.parseInt(match[1], 10);
+      if (Number.isSafeInteger(id) && id > 0) return id;
+    }
+  }
+  return undefined;
+}
+
 /** Production provider. It never writes; refinement tasks read the live artifact and ledger fresh. */
 export function createPolicyRefinerEvidenceProvider(workspaceDir: string): PolicyRefinerInputProvider {
   return {
@@ -157,7 +169,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
-          applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),
+          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, since),
           labels: metricLabels,
           appeals,
           now,
@@ -189,14 +201,14 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         };
       } finally { connection.close(); }
     },
-    async prepare({ policy, host }: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean } }) {
+    async prepare({ policy, host, sourceEvidenceRefs }: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean }; readonly sourceEvidenceRefs?: readonly string[] }) {
       // The matrix must run in the same host-capability context as the artifact being refined.
       // The runner passes the artifact-carried capabilities; guessing a host here would make a
       // multi-host matrix silently wrong, so a missing context is a programming error.
       if (host === undefined) throw new Error('policy_refiner_host_capabilities_required');
       const effectiveHost = host;
       return {
-        sessions: readPolicyReplaySessionTimelines(workspaceDir, policy, {}).timelines,
+        sessions: readPolicyReplaySessionTimelines(workspaceDir, policy, { ...(sourceToolCallId(sourceEvidenceRefs) === undefined ? {} : { sourceToolCallId: sourceToolCallId(sourceEvidenceRefs) }) }).timelines,
         host: effectiveHost,
       };
     },

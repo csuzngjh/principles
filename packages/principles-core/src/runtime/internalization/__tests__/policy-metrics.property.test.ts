@@ -67,7 +67,7 @@ describe('Property 28: metrics and refinement trigger', () => {
         const appeals = input.appeals.filter((a) => inWindow(a.appealedAt, input.windowDays));
 
         // counts derive only from in-window records
-        expect(metrics.triggeredCount).toBe(new Set(decisions.filter((d) => d.exprResult === 'true').map((d) => d.hostSessionId)).size);
+        expect(metrics.triggeredCount).toBe(decisions.filter((d) => d.exprResult === 'true').length);
         expect(metrics.appealCount).toBe(appeals.length);
         expect(metrics.falsePositiveCount).toBe(labels.filter((l) => l.label === 'false_positive').length);
         expect(metrics.missedCount).toBe(labels.filter((l) => l.label === 'missed').length);

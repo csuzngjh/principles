@@ -27,7 +27,7 @@ describe('computePolicyMetrics', () => {
     expect(metrics.triggerRate).toBeCloseTo(0.1);
   });
 
-  it('counts a session at most once in the trigger-rate numerator', () => {
+  it('counts each triggered applicable judgement in the trigger-rate numerator', () => {
     const metrics = computePolicyMetrics({
       decisions: [
         decision({ hostSessionId: 'same-session', decidedAt: isoDaysAgo(2) }),
@@ -39,8 +39,8 @@ describe('computePolicyMetrics', () => {
       appeals: [],
       now: NOW,
     });
-    expect(metrics.triggeredCount).toBe(1);
-    expect(metrics.triggerRate).toBeCloseTo(0.1);
+    expect(metrics.triggeredCount).toBe(2);
+    expect(metrics.triggerRate).toBeCloseTo(0.2);
   });
 
   it('returns null trigger rate when the rule was never applicable', () => {

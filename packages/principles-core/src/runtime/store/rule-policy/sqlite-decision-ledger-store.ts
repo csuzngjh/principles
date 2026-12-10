@@ -901,15 +901,17 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
-   * Sessions in which the rule had applicable judgments at or after `since` (trigger-rate denominator).
-   * A session counts when its last applicable judgment is in the window, so every session with a decision
-   * in the window is also in this count and a rate cannot exceed 1.
+   * Applicable judgments at or after `since` (trigger-rate denominator), summed from
+   * the durable per-session counters. A counter row overlapping the window contributes
+   * its whole monotonically increasing count because the schema intentionally stores no
+   * per-judgment rows for not-triggered applicability; this is the best available
+   * durable denominator and is deliberately over-inclusive at window boundaries.
    */
-  countApplicableSessions(ruleId: string, mode: PolicyDecisionMode, since: Date): number {
+  countApplicableJudgements(ruleId: string, mode: PolicyDecisionMode, since: Date): number {
     const rule = checkId(ruleId, 'ruleId');
     if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
     const row: unknown = this.connection.getDb().prepare(`
-      SELECT COUNT(*) AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND last_at >= ?
+      SELECT COALESCE(SUM(applicable_count), 0) AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND last_at >= ?
     `).get(rule, mode, checkClock(since));
     return readCount(row, 'n');
   }

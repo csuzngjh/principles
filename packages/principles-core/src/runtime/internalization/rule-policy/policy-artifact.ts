@@ -10,6 +10,7 @@ export interface PolicyArtifactGenerationReport {
   readonly strictness: 'loose' | 'medium' | 'strict';
   readonly triggerBudget: number;
   readonly attempts: readonly { readonly round: number; readonly failures: readonly unknown[] }[];
+  readonly warnings?: readonly { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }[];
   readonly final: {
     readonly test: PolicyTestReport;
     readonly matrixFailures: readonly string[];
@@ -79,10 +80,11 @@ function validateGenerationReport(value: Record<string, unknown>, errors: string
   if (!rec(replay)) { errors.push('generationReport.final.replay must be an object'); return; }
   if (typeof replay.sourceCaseTriggered !== 'boolean' || !stringArray(replay.sourceCaseMissingFactIds)) errors.push('generationReport.final.replay source case fields are invalid');
   if (replay.sourceCaseTriggered === false) errors.push('generationReport.final.replay.sourceCaseTriggered must be true for a durable approved policy artifact');
-  for (const key of ['sessionsWithApplicableActions', 'sessionsFirstTriggered', 'applicableJudgements', 'unknownJudgements', 'targetUnprovenJudgements']) {
+  if (value.warnings !== undefined && (!Array.isArray(value.warnings) || !value.warnings.every((warning) => rec(warning) && warning.kind === 'sample_insufficient' && typeof warning.summary === 'string' && nonNegativeInt(warning.sampleSize)))) errors.push('generationReport.warnings must be sample_insufficient entries');
+  for (const key of ['sessionsWithApplicableActions', 'sessionsFirstTriggered', 'applicableJudgements', 'unknownJudgements', 'targetUnprovenJudgements', 'judgementTriggerApplicableJudgements', 'judgementTriggerTriggeredJudgements', 'judgementTriggerExcludedSessions']) {
     if (!nonNegativeInt(replay[key])) errors.push(`generationReport.final.replay.${key} must be a non-negative integer`);
   }
-  for (const key of ['triggerShare', 'unknownShare', 'targetUnprovenShare']) {
+  for (const key of ['triggerShare', 'judgementTriggerShare', 'unknownShare', 'targetUnprovenShare']) {
     if (!finiteNumber(replay[key]) || replay[key] < 0 || replay[key] > 1) errors.push(`generationReport.final.replay.${key} must be in [0,1]`);
   }
   if (!validatePolicyEnforcement(replay.simulatedEnforcement).ok) errors.push('generationReport.final.replay.simulatedEnforcement is invalid');

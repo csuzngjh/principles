@@ -265,7 +265,8 @@ describe('PolicyRefinerRunner', () => {
   });
 
   it('revises once after a failing labeled case and includes the fresh round report', async () => {
-    const bad = basePolicy({ trigger: { const: false } });
+    const base = basePolicy();
+    const bad = basePolicy({ trigger: { const: false }, obligation: { ...base.obligation, customChecks: [{ id: 'previous_round_marker', act: 'verify', question: 'previous round marker?' }] } });
     const { runner, starts } = await makeRunner([
       { kind: 'revision', policy: bad, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
       { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
@@ -276,6 +277,9 @@ describe('PolicyRefinerRunner', () => {
     const second = starts[1] as { inputPayload: string };
     expect(second.inputPayload).toContain('<pd_generation_report>');
     expect(second.inputPayload).toContain('"kind": "test"');
+    expect(second.inputPayload).toContain('previousPolicyJson');
+    expect(second.inputPayload).toContain('previous_round_marker');
+    expect(second.inputPayload).toContain('\\"const\\": false');
   });
 
   it('feeds each round only its own fresh failure: validation failure then deterministic test failure', async () => {

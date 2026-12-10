@@ -110,6 +110,7 @@ export function createRulePolicyGenerationEvidenceProvider(workspaceDir: string)
         sessions: buildPolicyReplaySessionTimelines(current.rows, policy, {
           toolSemantics: current.toolSemantics,
           neededFactIds: ALL_FACT_IDS,
+          sourceToolCallId: toolCallId,
         }),
         host: rulePolicyHostCapabilities(hostKindOf(sourceRow)),
       });

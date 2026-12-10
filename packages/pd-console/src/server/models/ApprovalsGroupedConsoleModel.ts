@@ -23,6 +23,7 @@ import {
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, validateRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { rulePolicyGenerationWarningsFromArtifact } from './rule-policy-generation-warnings.js';
 import type { ApprovalRecord, PIArtifactRecord, StrategicConflictView } from '@principles/core/runtime';
 import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
@@ -199,7 +200,7 @@ function extractCandidateDescription(contentJson: string, locale: 'zh-CN' | 'en'
   // RulePolicy artifact: use the same P-8 card renderer as evaluator review.
   const policy = validateRulePolicyArtifactContent(obj);
   if (policy.ok) {
-    const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale);
+    const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale, rulePolicyGenerationWarningsFromArtifact(policy.content, locale));
     return `${card.title} — ${card.summary}`;
   }
 

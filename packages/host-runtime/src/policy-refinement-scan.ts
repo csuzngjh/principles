@@ -52,7 +52,7 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
       const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
       const metrics = computePolicyMetrics({
         decisions,
-        applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),
+        applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, since),
         labels,
         appeals,
         now,

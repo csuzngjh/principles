@@ -36,6 +36,18 @@ const PUSH_FORCE_LONG = ['--force', '--force-with-lease', '--force-if-includes']
 /** A leading `NAME=value` word: an environment assignment for the command that follows it. */
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
+/**
+ * Redacted trajectory paths are data words, not shell redirection operators.
+ * Only the exact placeholder spelling is normalized, and only for this classifier;
+ * recovery-control and bash-risk parsing continue to read the original command text.
+ */
+const REDACTED_PATH_PLACEHOLDER = /<path:[^<>\s]*>/g;
+const REDACTED_PATH_WORD = 'pd_redacted_path';
+
+function normalizeRedactedPathPlaceholders(command: string): string {
+  return command.replace(REDACTED_PATH_PLACEHOLDER, REDACTED_PATH_WORD);
+}
+
 /** Combined short options such as `-fd` / `-uf`; `--` long options never match. */
 function hasShortFlag(args: readonly string[], flag: string): boolean {
   return args.some((a) => /^-[A-Za-z0-9]+$/.test(a) && a.includes(flag));
@@ -163,7 +175,7 @@ export function classifyCommand(command: string): CommandClassification {
   if (command.trim() === '') return { classes: [] };
   if (hasBacktickOutsideSingleQuotes(command) || hasBackslashInCommandPosition(command)) return { unparsed: true };
   try {
-    const segments = parseShellSegments(command);
+    const segments = parseShellSegments(normalizeRedactedPathPlaceholders(command));
     if (segments === null) return { unparsed: true };
     const found = new Set<CommandClass>();
     for (const segment of segments) {

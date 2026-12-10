@@ -254,7 +254,7 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall {
 export function buildPolicyReplaySessionTimelines(
   rows: readonly PolicyReplayTrajectoryRow[],
   policy: RulePolicyV2,
-  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId> },
+  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId>; readonly sourceToolCallId?: number },
 ): readonly SessionTimeline[] {
   const platform = options.platform ?? process.platform;
   const groups = new Map<string, PolicyReplayTrajectoryRow[]>();
@@ -272,6 +272,7 @@ export function buildPolicyReplaySessionTimelines(
     timelines.push({
       sessionId: first.sessionId,
       calls: ordered.map((row, index) => replayCall({ rows: ordered, row, sequence: index + 1, policy, toolSemantics: options.toolSemantics, platform })),
+      ...(options.sourceToolCallId !== undefined && ordered.some((row) => row.id === options.sourceToolCallId) ? { budgetExclusionReason: 'source_case_session' as const } : {}),
     });
   }
   return timelines.sort((left, right) => left.sessionId.localeCompare(right.sessionId));
@@ -281,13 +282,13 @@ export function buildPolicyReplaySessionTimelines(
 export function readPolicyReplaySessionTimelines(
   workspaceDir: string,
   policy: RulePolicyV2,
-  options: { readonly since?: string; readonly platform?: string } = {},
+  options: { readonly since?: string; readonly platform?: string; readonly sourceToolCallId?: number } = {},
 ): { readonly timelines: readonly SessionTimeline[]; readonly skippedUnscopedRows: number } {
   const semantics = resolveWorkspaceHostToolSemantics(workspaceDir);
   if (!semantics.ok) throw new Error(`replay_tool_semantics_unavailable:${semantics.reason}`);
   const rows = readPolicyReplayTrajectoryRows(workspaceDir, options);
   return {
-    timelines: buildPolicyReplaySessionTimelines(rows.rows, policy, { toolSemantics: semantics.registry, ...(options.platform === undefined ? {} : { platform: options.platform }) }),
+    timelines: buildPolicyReplaySessionTimelines(rows.rows, policy, { toolSemantics: semantics.registry, ...(options.platform === undefined ? {} : { platform: options.platform }), ...(options.sourceToolCallId === undefined ? {} : { sourceToolCallId: options.sourceToolCallId }) }),
     skippedUnscopedRows: rows.skippedUnscopedRows,
   };
 }
