@@ -145,6 +145,114 @@ describe('policy refinement revision report', () => {
   });
 });
 
+describe('policy refinement trigger budget sample fallback', () => {
+  function executeTimeline(sequence: number, factOverrides: Record<string, unknown> = {}): SessionTimeline {
+    return {
+      sessionId: sequence === 1 ? 'source-session' : `ordinary-${sequence}`,
+      ...(sequence === 1 ? { budgetExclusionReason: 'source_case_session' as const } : {}),
+      calls: [{
+        sequence: 1,
+        toolCallId: sequence,
+        input: {
+          action: { toolName: 'exec', normalizedPath: null, paramsSummary: {}, canonicalKind: 'execute', targetPaths: [] },
+          workspace: { isRiskPath: false },
+          session: { sessionId: `exec-${sequence}` },
+          evolution: { epTier: 0 },
+          derived: { estimatedLineChanges: 0, bashRisk: 'normal' },
+        },
+        facts: { 'action.kind': 'execute', 'action.bashRisk': 'normal', ...factOverrides },
+        effectiveExemptPrefixes: [],
+      }],
+    };
+  }
+
+  function broadOwnerMethodPolicy(): RulePolicyV2 {
+    return basePolicy({
+      appliesTo: ['execute', 'agent'],
+      trigger: {
+        and: [
+          { in: { fact: 'action.kind' }, list: { const: ['execute', 'agent'] } },
+          { in: { fact: 'action.bashRisk' }, list: { const: ['normal', 'dangerous'] } },
+        ],
+      },
+      tests: [
+        { id: 'source-exec', origin: 'source', description: 'source', facts: { 'action.kind': 'execute', 'action.bashRisk': 'normal' }, expect: 'trigger' },
+        { id: 'positive-dangerous', origin: 'positive', description: 'positive', facts: { 'action.kind': 'execute', 'action.bashRisk': 'dangerous' }, expect: 'trigger' },
+        { id: 'positive-agent', origin: 'positive', description: 'positive', facts: { 'action.kind': 'agent', 'action.bashRisk': 'normal' }, expect: 'trigger' },
+        { id: 'negative-read', origin: 'negative', description: 'negative', facts: { 'action.kind': 'read', 'action.bashRisk': 'normal' }, expect: 'no_trigger' },
+        { id: 'negative-unknown', origin: 'negative', description: 'negative', facts: { 'action.kind': 'execute', 'action.bashRisk': 'unknown' }, expect: 'no_trigger' },
+      ],
+    });
+  }
+
+  it('uses the all-judgement fallback and rejects the rep2 broad rule', async () => {
+    const candidate = broadOwnerMethodPolicy();
+    const sessions = Array.from({ length: 10 }, (_unused, index) => executeTimeline(index + 1));
+    const result = await assessPolicyRevision({
+      currentPolicy: candidate,
+      rawPolicy: candidate,
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(sessions),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures.map((failure) => failure.kind)).toContain('trigger_budget');
+    expect(result.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('including_source_session');
+    expect(result.replay).toMatchObject({
+      judgementTriggerBasis: 'including_source_session',
+      judgementTriggerBudgetApplicableJudgements: 10,
+      judgementTriggerBudgetTriggeredJudgements: 10,
+      judgementTriggerBudgetShare: 1,
+    });
+  });
+
+  it('still accepts the config-references rule when the fallback share is within budget', async () => {
+    const triggerFacts = { 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': true };
+    const candidate = basePolicy({
+      appliesTo: ['execute'],
+      trigger: {
+        and: [
+          { anyIn: { fact: 'action.commandClasses' }, list: { const: ['vcs_commit', 'vcs_publish'] } },
+          { fact: 'session.hasWrites' },
+        ],
+      },
+      tests: [
+        { id: 'source-commit', origin: 'source', description: 'source', facts: triggerFacts, expect: 'trigger' },
+        { id: 'positive-publish', origin: 'positive', description: 'positive', facts: { ...triggerFacts, 'action.commandClasses': ['vcs_publish'] }, expect: 'trigger' },
+        { id: 'positive-second-target', origin: 'positive', description: 'positive', facts: { ...triggerFacts, 'session.writeTargets': 2 }, expect: 'trigger' },
+        { id: 'negative-no-writes', origin: 'negative', description: 'negative', facts: { 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': false }, expect: 'no_trigger' },
+        { id: 'negative-ordinary-exec', origin: 'negative', description: 'negative', facts: { 'action.commandClasses': [], 'session.hasWrites': true }, expect: 'no_trigger' },
+      ],
+    });
+    const sessions = [
+      executeTimeline(1, triggerFacts),
+      executeTimeline(2, triggerFacts),
+      ...Array.from({ length: 8 }, (_unused, index) => executeTimeline(index + 3, { 'action.commandClasses': [], 'session.hasWrites': false })),
+    ];
+    const result = await assessPolicyRevision({
+      currentPolicy: candidate,
+      rawPolicy: candidate,
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(sessions),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.failures.map((failure) => failure.kind)).not.toContain('trigger_budget');
+    expect(result.replay).toMatchObject({
+      judgementTriggerBasis: 'including_source_session',
+      judgementTriggerBudgetApplicableJudgements: 10,
+      judgementTriggerBudgetTriggeredJudgements: 2,
+      judgementTriggerBudgetShare: 0.2,
+    });
+  });
+});
+
 describe('assessPolicyRevision no-regression gate', () => {
   it('accepts an unchanged valid candidate with evaluable passing labeled cases', async () => {
     const result = await assess(basePolicy(), [labelCase()]);

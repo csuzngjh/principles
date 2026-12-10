@@ -112,6 +112,11 @@ function validateGenerationReport(value: Record<string, unknown>, errors: string
   for (const key of ['triggerShare', 'judgementTriggerShare', 'unknownShare', 'targetUnprovenShare']) {
     if (!finiteNumber(replay[key]) || replay[key] < 0 || replay[key] > 1) errors.push(`generationReport.final.replay.${key} must be in [0,1]`);
   }
+  if (replay.judgementTriggerBasis !== undefined && replay.judgementTriggerBasis !== 'excluding_source_session' && replay.judgementTriggerBasis !== 'including_source_session') errors.push('generationReport.final.replay.judgementTriggerBasis is invalid');
+  for (const key of ['judgementTriggerBudgetApplicableJudgements', 'judgementTriggerBudgetTriggeredJudgements']) {
+    if (replay[key] !== undefined && !nonNegativeInt(replay[key])) errors.push(`generationReport.final.replay.${key} must be a non-negative integer`);
+  }
+  if (replay.judgementTriggerBudgetShare !== undefined && (!finiteNumber(replay.judgementTriggerBudgetShare) || replay.judgementTriggerBudgetShare < 0 || replay.judgementTriggerBudgetShare > 1)) errors.push('generationReport.final.replay.judgementTriggerBudgetShare must be in [0,1]');
   if (!validatePolicyEnforcement(replay.simulatedEnforcement).ok) errors.push('generationReport.final.replay.simulatedEnforcement is invalid');
   if (replay.simulatedEnforcementSource !== 'suggested' && replay.simulatedEnforcementSource !== 'observe_fallback') errors.push('generationReport.final.replay.simulatedEnforcementSource is invalid');
   if (!validReplayEntries(replay.firstTriggers, false) || !validReplayEntries(replay.samples, true)) errors.push('generationReport.final.replay firstTriggers/samples must have the replay entry shape');
