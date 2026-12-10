@@ -15,6 +15,16 @@ describe('approvalReviewMaterial RulePolicy artifact', () => {
     expect(material.exactBody?.text).toContain('原因');
   });
 
+
+  it('shows sample-insufficient generation evidence as a card limitation', () => {
+    const artifact = validPolicyArtifact() as Record<string, unknown>;
+    (artifact.generationReport as Record<string, unknown>).warnings = [{ kind: 'sample_insufficient', summary: 'only 4 applicable judgement(s) after excluding the source session; trigger rate is advisory', sampleSize: 4 }];
+    const material = approvalReviewMaterial({ artifactId: 'artifact-policy', channel: 'code_tool_hook', contentJson: JSON.stringify(artifact) });
+    expect(material.availability).toBe('available');
+    expect(material.exactBody?.text).toContain('证据限制');
+    expect(material.exactBody?.text).toContain('only 4 applicable judgement(s)');
+  });
+
   it('keeps the legacy implementationCode exact-body path unchanged', () => {
     const material = approvalReviewMaterial({ artifactId: 'artifact-code', channel: 'code_tool_hook', contentJson: JSON.stringify({ implementationCode: 'function evaluate(input) { return { decision: "allow", matched: false, reason: "legacy" }; }' }) });
     expect(material.availability).toBe('available');
