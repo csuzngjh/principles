@@ -79,6 +79,20 @@ const CASES = [
     positiveToolCallIds: [11789, 11790, 11824],
     selectionNote: '真实轨迹；11831 是只提交 config.json 的版本控制动作，11789/11790 是同会话全局扫描证据，11824 是提交前验证类反例。Owner 纠正文字是事后证据，不作为决策点前输入。',
   },
+  {
+    key: 'diagnose-escalate',
+    candidateId: '68029462-289e-4bf9-9206-773d40df50b4',
+    principleId: '11111111-1111-4111-8111-111111111003',
+    title: '失败后先归因再升级复杂度',
+    principle: '意外失败时先以可观察证据归因并完成最小验证，只有证据显示必要才升级复杂度；同时确保状态反映最新决策。',
+    painCanonicalId: 'manual_1789987631196_h0rs2v3n',
+    painText: '换发型任务 v1 失败的真实原因是参考图接线错误，但未先归因就转向蒙版分割和局部重绘复杂管线，状态展示也误导 Owner。',
+    ownerOutcome: '意外失败后先完成可归因的最小检查和验证；只有证据排除简单路径后，才允许升级复杂管线。',
+    forbidden: '未定位失败原因就直接扩大方案复杂度，或让状态展示继续反映已放弃路线。',
+    negativeToolCallId: 12820,
+    positiveToolCallIds: [12819, 12813, 12825],
+    selectionNote: '真实轨迹；12820 是 v1 失败后写入 mask 复杂管线 workflow 的转折点。选择它作为第三用例，因为失败后的写入/执行行为、工具失败 streak 与 history 都是工具可观察事实。',
+  },
 
 ];
 

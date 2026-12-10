@@ -7,8 +7,9 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { assessPolicyDraft, renderArtificerPolicyPrompt, revisionReportText } from '../artificer-policy-generation.js';
+import { ArtificerPolicyGenerationOutputSchema, assessPolicyDraft, renderArtificerPolicyPrompt, revisionReportText } from '../artificer-policy-generation.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
+import { RulePolicyModelOutputSchema } from '../rule-policy/policy-model-output-schema.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
 import { COGNITIVE_ACTS } from '../rule-policy/cognitive-acts.js';
@@ -204,6 +205,13 @@ async function makeRunner(outputs: readonly unknown[]) {
 }
 
 
+describe('RulePolicy model output enforcement contract', () => {
+  it('does not ask the model for policy.suggestedEnforcement', () => {
+    expect(Object.hasOwn(RulePolicyModelOutputSchema.properties, 'suggestedEnforcement')).toBe(false);
+    expect(JSON.stringify(ArtificerPolicyGenerationOutputSchema)).not.toContain('"suggestedEnforcement"');
+  });
+});
+
 describe('P-5 prompt rendering', () => {
   it('matches the verbatim template after only the two registry placeholders are rendered', () => {
     const template = fs.readFileSync(path.resolve(process.cwd(), 'src/runtime/internalization/__tests__/fixtures/artificer-p5-template.txt'), 'utf8');
@@ -215,6 +223,10 @@ describe('P-5 prompt rendering', () => {
     const rendered = renderArtificerPolicyPrompt();
     expect(rendered).toBe(expected);
     expect(rendered).not.toContain('function evaluate');
+    expect(rendered).not.toContain('"suggestedEnforcement"');
+    expect(rendered).not.toContain('PD fills in the source facts');
+    expect(rendered).toContain('Trigger syntax quick reference');
+    expect(rendered).toContain('return unsupported instead of using placeholder or meaningless expression nodes');
     for (const fact of Object.values(FACT_CATALOG)) expect(rendered).toContain(`- ${fact.id} (${fact.type}):`);
     for (const act of Object.values(COGNITIVE_ACTS)) expect(rendered).toContain(`- ${act.id}:`);
   });
@@ -254,6 +266,20 @@ describe('Artificer RulePolicy generation loop', () => {
 
 
 
+  it('fills PD default enforcement before validation, so an invalid model-authored combination does not waste a round', async () => {
+    const invalidEnforcement = { start: 'block' as const, escalateAfterReminders: 2, waiverQuota: 3 };
+    const { runner, artifactStore, starts } = await makeRunner([{ kind: 'policy', policy: policy({ suggestedEnforcement: invalidEnforcement }), rationale: 'write policy' }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(1);
+    const artifacts = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
+    const content = validateRulePolicyArtifactContent(JSON.parse(artifacts[0]?.contentJson ?? ''));
+    expect(content.ok).toBe(true);
+    if (content.ok) {
+      expect(content.content.rulePolicy.suggestedEnforcement).toEqual({ start: 'remind', escalateAfterReminders: 1, waiverQuota: 1 });
+    }
+  });
+
   it('still rejects an every-write trigger once the judgement-rate sample is sufficient', async () => {
     const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: facts('write'), expect: 'trigger' as const };
     const sessions = Array.from({ length: 30 }, (_, index) => ({ sessionId: `broad-${index + 1}`, calls: [call(index + 1, 'write')] }));
@@ -274,6 +300,25 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(assessment.replay?.judgementTriggerApplicableJudgements).toBe(30);
   });
 
+
+  it('includes the trigger syntax cheat sheet in revision reports', () => {
+    const report = revisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2 });
+    const parsed = JSON.parse(report.slice(report.indexOf('{'), report.lastIndexOf('}') + 1)) as {
+      triggerSyntaxCheatSheet?: { items?: readonly { name: string; example: string }[] };
+    };
+    const items = parsed.triggerSyntaxCheatSheet?.items ?? [];
+    expect(items.map((item) => item.name)).toEqual(expect.arrayContaining([
+      'boolean fact',
+      'comparison',
+      'logic composition',
+      'command class membership',
+      'history count',
+      'known fact',
+    ]));
+    expect(items.find((item) => item.name === 'boolean fact')?.example).toBe('{"fact":"session.hasWrites"}');
+    expect(items.find((item) => item.name === 'history count')?.example).toContain('"tool"');
+    expect(items.find((item) => item.name === 'history count')?.example).toContain('"window":10');
+  });
 
   it('caps the previous policy JSON at exactly 20000 characters and marks truncation', () => {
     const report = revisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2, padding: 'x'.repeat(21000) });

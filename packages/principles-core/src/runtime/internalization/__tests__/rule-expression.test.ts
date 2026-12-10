@@ -277,6 +277,37 @@ describe('evaluateExpression: leaf conditions', () => {
   });
 });
 
+describe('checkExpression: repair guidance for malformed model syntax', () => {
+  it('suggests cmp for a bare operator node and lists valid node forms', () => {
+    const checked = checkExpression({ '>=': [{ fact: 'session.writeTargets' }, { const: 3 }] });
+    expect(checked.ok).toBe(false);
+    if (!checked.ok) {
+      expect(checked.errors[0]?.message).toContain('closest valid shape "cmp"');
+      expect(checked.errors[0]?.message).toContain('{"fact":"session.hasWrites"}');
+      expect(checked.errors[0]?.message).toContain('{"cmp":">="');
+    }
+  });
+
+  it('suggests the closest allowed key for an unknown node field', () => {
+    const checked = checkExpression({ fact: 'session.hasWrites', facts: true });
+    expect(checked.ok).toBe(false);
+    if (!checked.ok) {
+      expect(checked.errors[0]?.path).toBe('$.facts');
+      expect(checked.errors[0]?.message).toContain('closest allowed key "fact"');
+      expect(checked.errors[0]?.message).toContain('valid node forms');
+    }
+  });
+
+  it('suggests commandClass when a model pluralizes the countHistory filter key', () => {
+    const checked = checkExpression({ cmp: '>=', left: { countHistory: { commandClasses: ['vcs_commit'] }, window: 10 }, right: { const: 1 } });
+    expect(checked.ok).toBe(false);
+    if (!checked.ok) {
+      expect(checked.errors[0]?.path).toBe('$.cmp.left.countHistory.commandClasses');
+      expect(checked.errors[0]?.message).toContain('closest allowed key "commandClass"');
+    }
+  });
+});
+
 describe('evaluateExpression: countHistory', () => {
   const failedExec = row({ outcome: 'failure' });
   const okExec = row({});
