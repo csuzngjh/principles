@@ -114,12 +114,24 @@ interface PolicyRefinerGenerationState {
   readonly noChangeOutput?: Extract<PolicyRefinerOutput, { readonly kind: 'no_change' }>;
 }
 
+
+
+function modelPolicyFromPayload(value: unknown): unknown {
+  return isRecord(value) && Object.hasOwn(value, 'policy') ? value.policy : undefined;
+}
+
+function sourceEvidenceRefsFromContract(value: unknown): readonly string[] | undefined {
+  if (!isRecord(value) || !Array.isArray(value.sourceEvidenceRefs)) return undefined;
+  const refs = value.sourceEvidenceRefs.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  return refs.length === 0 ? undefined : refs;
+}
+
 function strictnessFromConfig(config: EffectivePdConfig | undefined, fallback: WorkspaceStrictness): WorkspaceStrictness {
   return config?.config.workspace?.strictness ?? fallback;
 }
 
 function validationAssessment(errors: readonly string[]): PolicyRevisionAssessment {
-  return { ok: false, failures: [{ kind: 'validation', summary: errors.join('; '), details: [...errors] }] };
+  return { ok: false, failures: [{ kind: 'validation', summary: errors.join('; '), details: [...errors] }], warnings: [] };
 }
 
 function failureSummary(assessment: PolicyRevisionAssessment): string {
@@ -277,7 +289,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
             generationReport: { rounds: round, strictness, attempts },
           });
         }
-        revision = policyRefinerRevisionReportText(assessment, strictness);
+        revision = policyRefinerRevisionReportText(assessment, strictness, modelPolicyFromPayload(modelPayload));
         continue;
       }
       if (outer.output.kind === 'no_change') {
@@ -291,7 +303,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
 
       const suggestion = validateSuggestedEnforcement(outer.output.suggestedEnforcement);
       if (!suggestion.ok) {
-        const assessment: PolicyRevisionAssessment = { ok: false, failures: [{ kind: 'validation', summary: 'suggestedEnforcement is not a valid PolicyEnforcement' }] };
+        const assessment: PolicyRevisionAssessment = { ok: false, failures: [{ kind: 'validation', summary: 'suggestedEnforcement is not a valid PolicyEnforcement' }], warnings: [] };
         attempts.push({ round, failures: assessment.failures });
         if (round === 3) {
           throw new PDRuntimeError('input_invalid', `policy_refinement_failed_after_3_rounds: ${failureSummary(assessment)}`, {
@@ -299,7 +311,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
             generationReport: { rounds: round, strictness, attempts },
           });
         }
-        revision = policyRefinerRevisionReportText(assessment, strictness);
+        revision = policyRefinerRevisionReportText(assessment, strictness, modelPolicyFromPayload(modelPayload));
         continue;
       }
 
@@ -312,6 +324,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         host: context.input.host,
         ruleLineageId: context.input.ruleLineageId,
         strictness,
+        sourceEvidenceRefs: sourceEvidenceRefsFromContract(context.input.currentInputContract),
         env: {
           locale: this.resolvedOptions.outputLanguage === 'zh-CN' ? 'zh-CN' : 'en',
           platform: process.platform,
@@ -326,7 +339,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
             generationReport: { rounds: round, strictness, attempts, lastAssessment: assessment },
           });
         }
-        revision = policyRefinerRevisionReportText(assessment, strictness);
+        revision = policyRefinerRevisionReportText(assessment, strictness, modelPolicyFromPayload(modelPayload));
         continue;
       }
 

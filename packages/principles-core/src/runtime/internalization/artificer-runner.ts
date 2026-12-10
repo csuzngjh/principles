@@ -71,6 +71,7 @@ import {
   mergePolicyFactRequestIntoDiagnostic,
   policyArtifactContent,
   renderArtificerPolicyPrompt,
+  STRICTNESS_TRIGGER_BUDGETS,
   revisionReportText,
   validateArtificerPolicyGenerationOutput,
   type ArtificerPolicyArtifactContent,
@@ -82,6 +83,7 @@ import {
   type PolicyGenerationEvidenceProvider,
   type WorkspaceStrictness,
 } from './artificer-policy-generation.js';
+import { FACT_CATALOG } from './rule-policy/fact-catalog.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { FactRequestRecorder } from '../store/rule-policy/sqlite-fact-request-store.js';
 
@@ -567,7 +569,29 @@ function strictnessFromConfig(config: EffectivePdConfig | undefined): WorkspaceS
 
 function validationAssessment(errors: readonly string[]): DraftAssessment {
   const failure: DraftFailure = { kind: 'validation', summary: errors.join('; '), details: [...errors] };
-  return { ok: false, failures: [failure] };
+  return { ok: false, failures: [failure], warnings: [] };
+}
+
+
+function modelPolicyFromPayload(value: unknown): unknown {
+  return isRecord(value) && Object.hasOwn(value, 'policy') ? value.policy : undefined;
+}
+
+
+function contradictedCatalogFactIds(output: UnsupportedPolicyOutput): readonly string[] {
+  let serialized: string;
+  try { serialized = JSON.stringify({ explanation: output.explanation, factRequest: output.factRequest ?? null }); } catch { return []; }
+  return Object.keys(FACT_CATALOG).filter((id) => serialized.includes(id));
+}
+
+function unsupportedContradictionAssessment(output: UnsupportedPolicyOutput): DraftAssessment | null {
+  const contradicted = contradictedCatalogFactIds(output);
+  if (contradicted.length === 0) return null;
+  return {
+    ok: false,
+    failures: [{ kind: 'validation', summary: `unsupported_reason_contradicted_by_catalog: ${contradicted.join(', ')}`, details: [...contradicted] }],
+    warnings: [],
+  };
 }
 
 type UnsupportedPolicyOutput = Extract<PolicyRunnerOutput, { readonly kind: 'unsupported' }>;
@@ -1139,10 +1163,22 @@ ${input.context.revisionFeedback}`}`;
             generationReport: { rounds: round, strictness, attempts },
           });
         }
-        revision = revisionReportText(assessment, strictness);
+        revision = revisionReportText(assessment, strictness, modelPolicyFromPayload(modelPayload));
         continue;
       }
       if (outer.output.kind === 'unsupported') {
+        const contradiction = unsupportedContradictionAssessment(outer.output);
+        if (contradiction !== null) {
+          attempts.push({ round, failures: contradiction.failures });
+          if (round === 3) {
+            throw new PDRuntimeError('input_invalid', `policy_generation_failed_after_3_rounds: ${generationFailureSummary(contradiction)}`, {
+              reasonCode: 'policy_generation_failed_after_3_rounds',
+              generationReport: { rounds: round, strictness, attempts, lastAssessment: contradiction },
+            });
+          }
+          revision = revisionReportText(contradiction, strictness, modelPolicyFromPayload(modelPayload));
+          continue;
+        }
         this.policyGenerationStates.set(taskId, {
           finalModelOutput: structuredClone(outer.output),
           finalRunId: handle.runId,
@@ -1172,7 +1208,7 @@ ${input.context.revisionFeedback}`}`;
             generationReport: { rounds: round, strictness, attempts, lastAssessment: assessment },
           });
         }
-        revision = revisionReportText(assessment, strictness);
+        revision = revisionReportText(assessment, strictness, modelPolicyFromPayload(modelPayload));
         continue;
       }
 
@@ -1181,8 +1217,9 @@ ${input.context.revisionFeedback}`}`;
       const generationReport: GenerationReport = {
         rounds: round,
         strictness,
-        triggerBudget: assessment.replay.triggerShare,
+        triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
         attempts,
+        warnings: assessment.warnings,
         final: {
           test: assessment.test,
           matrixFailures: assessment.matrixFailures,
@@ -1196,6 +1233,7 @@ ${input.context.revisionFeedback}`}`;
         inputContract: {
           intentContract: input.intentContract ?? null,
           sourceScribeArtifactId: input.context.sourceScribeArtifactId ?? null,
+          sourceEvidenceRefs: [...this.behaviorExamplePack.evidenceRefs],
           hostCapabilities: {
             hasDesignGate: assessment.host?.hasDesignGate === true,
             hasAdvisoryChannel: assessment.host?.hasAdvisoryChannel === true,

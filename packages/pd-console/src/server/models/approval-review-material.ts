@@ -1,4 +1,4 @@
-import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport, type RulePolicyArtifactContent, type RulePolicyCard, type RulePolicyCardHost, type PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, rulePolicyGenerationWarningsFromArtifact, validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport, type RulePolicyArtifactContent, type RulePolicyCard, type RulePolicyCardHost, type PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
 export interface ApprovalReviewMaterial {
   availability: 'available' | 'missing' | 'unreadable'; artifactId: string;
   statement: string | null; rationale: string | null; scope: string[]; risks: string[] | null; targetBehavior: string | null;
@@ -9,7 +9,7 @@ function text(value: unknown): string | null { return typeof value === 'string' 
 function policyCardFor(content: RulePolicyArtifactContent, locale: PdLocale): { card: RulePolicyCard; report: PolicyArtifactGenerationReport } {
   const host: RulePolicyCardHost = rulePolicyCardHostFromArtifact(content);
   return {
-    card: renderRulePolicyCard(content.rulePolicy, content.rulePolicy.suggestedEnforcement, host, locale),
+    card: renderRulePolicyCard(content.rulePolicy, content.rulePolicy.suggestedEnforcement, host, locale, rulePolicyGenerationWarningsFromArtifact(content)),
     report: content.generationReport,
   };
 }

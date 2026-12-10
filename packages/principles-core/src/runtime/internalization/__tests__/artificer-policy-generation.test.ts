@@ -235,6 +235,14 @@ describe('Artificer RulePolicy generation loop', () => {
       expect(content.content.ruleLineageId).toBe(artifacts[0]?.artifactId);
       expect(content.content.inputContract).toMatchObject({
         hostCapabilities: { hasDesignGate: true, hasAdvisoryChannel: true, exemptPrefixes: ['.principles/modes/'] },
+        sourceEvidenceRefs: ['pain:1', 'tool_call:1'],
+      });
+      expect(content.content.generationReport.warnings).toEqual([
+        expect.objectContaining({ kind: 'sample_insufficient', sampleSize: 4 }),
+      ]);
+      expect(content.content.generationReport.final.replay).toMatchObject({
+        judgementTriggerApplicableJudgements: 4,
+        judgementTriggerShare: 0.25,
       });
     }
     const input = starts[0] as { inputPayload: string; systemPrompt: string; outputSchemaRef: string };
@@ -245,14 +253,17 @@ describe('Artificer RulePolicy generation loop', () => {
   });
 
 
-  it('revises after an invalid first output and includes the structured failure report in round two', async () => {
-    const { runner, starts } = await makeRunner([{ bad: true }, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+  it('revises after an invalid first output and includes that exact policy JSON in round two', async () => {
+    const invalidPolicy = { version: 2, tests: 'not-an-array', trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } } };
+    const { runner, starts } = await makeRunner([{ kind: 'policy', policy: invalidPolicy, rationale: 'first' }, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
     expect(result.status).toBe('succeeded');
     expect(starts).toHaveLength(2);
     const second = starts[1] as { inputPayload: string };
     expect(second.inputPayload).toContain('<pd_generation_report>');
     expect(second.inputPayload).toContain('"kind": "validation"');
+    expect(second.inputPayload).toContain('previousPolicyJson');
+    expect(second.inputPayload).toContain('not-an-array');
   });
 
   it('exhausts three failed rounds into terminal failed without artifact', async () => {
@@ -292,6 +303,19 @@ describe('Artificer RulePolicy generation loop', () => {
       expect(input.inputPayload).toContain('policy_kind_not_evaluable:communicate');
     }
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+
+
+  it('rejects an unsupported reason contradicted by the fact catalog and puts the reason code into revision', async () => {
+    const unsupported = { kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Missing action.commandClasses and action.bashRisk.', factRequest: { observe: 'command classes', why: 'needed', possibleSource: 'exec parser' } };
+    const { runner, starts, artifactStore } = await makeRunner([unsupported, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const second = starts[1] as { inputPayload: string };
+    expect(second.inputPayload).toContain('unsupported_reason_contradicted_by_catalog');
+    expect(second.inputPayload).toContain('action.commandClasses');
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(1);
   });
 
   it('records fact_unavailable as a durable Fact_Request and reaches terminal failed without artifact', async () => {

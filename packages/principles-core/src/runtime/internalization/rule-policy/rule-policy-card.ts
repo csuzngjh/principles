@@ -70,6 +70,13 @@ export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactConten
   };
 }
 
+
+export function rulePolicyGenerationWarningsFromArtifact(content: RulePolicyArtifactContent): readonly string[] {
+  const report = content.generationReport as unknown as { readonly warnings?: unknown };
+  if (!Array.isArray(report.warnings)) return [];
+  return report.warnings.flatMap((warning: unknown) => isRecordValue(warning) && warning.kind === 'sample_insufficient' && typeof warning.summary === 'string' ? [warning.summary] : []);
+}
+
 /** Render the P-8 rule card. `enforcement` is null before the Owner chooses it. */
 // eslint-disable-next-line @typescript-eslint/max-params
 export function renderRulePolicyCard(
@@ -77,6 +84,7 @@ export function renderRulePolicyCard(
   enforcement: PolicyEnforcement | null,
   host: RulePolicyCardHost,
   locale: PdLocale,
+  evidenceWarnings: readonly string[] = [],
 ): RulePolicyCard {
   const zh = locale !== 'en';
   const explanation = explainExpression(policy.trigger, locale);
@@ -101,6 +109,7 @@ export function renderRulePolicyCard(
     `${zh ? '不受影响' : 'Not affected'}: ${notAffected}${exempt.length > 0 ? `${zh ? '；写入以下路径：' : '; writes under: '}${exempt.join(', ')}` : ''}`,
     `${zh ? '原因' : 'Why'}: ${policy.messages.why}`,
     `${zh ? '限制' : 'Limitations'}: ${limitations(host, locale)}`,
+    ...evidenceWarnings.map((warning) => `${zh ? '证据限制' : 'Evidence limitation'}: ${warning}`),
   ];
   const promptLine = zh
     ? `${title}：当${explanation.oneLine}时，先完成${acts}。`

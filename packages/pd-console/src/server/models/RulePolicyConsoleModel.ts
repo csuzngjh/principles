@@ -223,8 +223,8 @@ export class RulePolicyConsoleModel {
       return {
         status: 'ok',
         totals: {
-          applicableSessions: metrics.applicableCount,
-          triggeredSessions: metrics.triggeredCount,
+          applicableJudgements: metrics.applicableCount,
+          triggeredJudgements: metrics.triggeredCount,
           remindedSessions: metrics.remindedSessionCount,
           appealEligible: metrics.appealEligibleCount,
           appeals: metrics.appealCount,
