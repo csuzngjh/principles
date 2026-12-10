@@ -351,6 +351,16 @@ describe('Artificer RulePolicy generation loop', () => {
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(1);
   });
 
+  it('does not treat catalog fact mentions in non-fact_unavailable unsupported reasons as contradictions', async () => {
+    const unsupported = { kind: 'unsupported', reasonCode: 'not_tool_observable', explanation: 'Even though action.commandClasses exists, this principle governs wording rather than a tool action.' };
+    const { runner, starts, artifactStore } = await makeRunner([unsupported]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toBe('unsupported:not_tool_observable');
+    expect(starts).toHaveLength(1);
+    await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(0);
+  });
+
   it('records fact_unavailable as a durable Fact_Request and reaches terminal failed without artifact', async () => {
     const { runner, artifactStore, manager, factRequests } = await makeRunner([{ kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Need command exit state.', factRequest: { observe: 'exit state', why: 'needed for trigger', possibleSource: 'tool result' } }]);
     const result = await runner.run(ARTIFICER_TASK_ID);

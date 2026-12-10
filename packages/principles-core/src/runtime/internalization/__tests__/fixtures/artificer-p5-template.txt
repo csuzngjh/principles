@@ -62,6 +62,9 @@ tests contract:
 - Include at least 1 source, 2 positive, and 2 negative tests.
 - PD fills the source case facts before judging; your source test may use "facts":{} but must still include the field.
 - customChecks[].id must match [a-z0-9_]{1,32}; customChecks[].act must be one of obligation.acts.
+- customChecks must contain at most 3 entries.
+- obligation.label length must be 1-40 characters.
+- Boolean facts are boolean expressions already: write {"fact":"session.hasWrites"} directly; never use cmp on a boolean fact.
 
 trigger facts:
 - session.writeTargets is a lower-bound fact. To say "at least N write targets", use only > or >= with that fact on the left.

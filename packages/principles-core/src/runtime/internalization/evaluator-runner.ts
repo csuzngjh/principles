@@ -3865,7 +3865,13 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     const policyArtifactForAssembly = artificerRecord === null ? { ok: false as const, errors: ['artificer record unavailable'] } : validateRulePolicyArtifactContent(artificerRecord);
-    if (policyArtifactForAssembly.ok) {
+    const writePolicyRuleArtifact = async (forwarded?: {
+      readonly identityReceipt?: CandidateIdentityReceipt;
+      readonly scribeArtifactId?: string;
+      readonly dreamerArtifactId?: string;
+      readonly sourcePrincipleId?: string;
+    }): Promise<string | null> => {
+      if (!policyArtifactForAssembly.ok) return null;
       const ruleArtifactId = `pi-rule-${taskId}-${runId}`;
       const nowIso = new Date().toISOString();
       const flattenedLineage = new Set(lineageArtifactIds);
@@ -3882,16 +3888,35 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           }
         }
       }
+      if (forwarded?.scribeArtifactId) flattenedLineage.add(forwarded.scribeArtifactId);
+      if (forwarded?.dreamerArtifactId) flattenedLineage.add(forwarded.dreamerArtifactId);
+      const assembledContent = {
+        ...policyArtifactForAssembly.content,
+        ...(forwarded?.identityReceipt ? { identityResolution: forwarded.identityReceipt } : {}),
+        ...(forwarded?.scribeArtifactId ? { sourceTrace: {
+          scribeArtifactId: forwarded.scribeArtifactId,
+          ...(forwarded.dreamerArtifactId ? { dreamerArtifactId: forwarded.dreamerArtifactId } : {}),
+        } } : {}),
+      };
+      const validatedAssembly = validateRulePolicyArtifactContent(assembledContent);
+      if (!validatedAssembly.ok) {
+        this.emitEvent('rule_assembly_failed', taskId, {
+          runId,
+          reason: `policy_rule_artifact_identity_envelope_invalid: ${validatedAssembly.errors.join('; ')}`,
+          nextAction: 'repair the policy artifact identity envelope before approval or activation',
+        });
+        return null;
+      }
       try {
         await this.artifactStore.upsertArtifact({
           artifactId: ruleArtifactId,
           artifactKind: 'rule',
           sourceTaskId: taskId,
-          sourcePrincipleId: policyArtifactForAssembly.content.rulePolicy.principleId,
-          sourceRuleId: policyArtifactForAssembly.content.ruleId,
+          sourcePrincipleId: forwarded?.sourcePrincipleId ?? validatedAssembly.content.rulePolicy.principleId,
+          sourceRuleId: validatedAssembly.content.ruleId,
           lineageArtifactIds: [...flattenedLineage],
           validationStatus: 'validated',
-          contentJson: JSON.stringify(policyArtifactForAssembly.content),
+          contentJson: JSON.stringify(validatedAssembly.content),
           createdAt: nowIso,
           updatedAt: nowIso,
         });
@@ -3904,61 +3929,11 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         });
         return null;
       }
+    };
+    if (policyArtifactForAssembly.ok && !this.ledgerIdentity?.resolveForCandidate) {
+      return writePolicyRuleArtifact();
     }
 
-    const { implementationCode, goldenTraceCases, affectedTools, requiresContextVersion, evidenceRefs } = artificerParsed;
-    if (requiresContextVersion !== 2) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'unsupported_context_version',
-        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
-      });
-      return null;
-    }
-    if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'artificer_artifact_has_no_implementation_code',
-        nextAction: 'verify_artificer_l2_adapter_emitted_v2',
-      });
-      return null;
-    }
-
-    // Runtime Rule 4: validate the array shape before passing to the builder.
-    // buildGoldenTraceFromArtificer re-validates each element structurally, but
-    // the type signature requires an array — narrow with Array.isArray first.
-    if (!Array.isArray(goldenTraceCases)) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'artificer_golden_trace_cases_not_array',
-        nextAction: 'verify_artificer_emitted_goldenTraceCases_array',
-      });
-      return null;
-    }
-
-    // Build the production golden trace from the Artificer cases. This is the
-    // trace that gets ENFORCED at runtime — distinct from the adversarial
-    // replay trace used to TEST the code in PRI-426. buildGoldenTraceFromArtificer
-    // validates each case structurally (Runtime Rule 4) and requires ≥1 positive
-    // + ≥1 negative case.
-    const traceBuild = buildGoldenTraceFromArtificer({
-      cases: goldenTraceCases,
-      sourceArtifactId: assemblyInput.sourceArtificerArtifactId ?? undefined,
-    });
-    if (!traceBuild.ok) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: `golden_trace_build_failed: ${traceBuild.reason}`,
-        nextAction: 'verify_artificer_emitted_valid_positive_plus_negative_cases',
-      });
-      return null;
-    }
-
-    // affectedTools: optional array. Validate element types (Runtime Rule 4) —
-    // do not trust the upstream shape. Default to [] when absent/malformed.
-    const validatedAffectedTools = Array.isArray(affectedTools)
-      ? affectedTools.filter((t): t is string => typeof t === 'string')
-      : [];
 
     // P1 #7 (cross-package acceptance test discovery): resolve the scribe
     // principle artifact and carry forward its principle ID as
@@ -4071,6 +4046,69 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       });
       return null;
     }
+
+    if (policyArtifactForAssembly.ok) {
+      return writePolicyRuleArtifact({
+        ...(forwardedIdentityReceipt ? { identityReceipt: forwardedIdentityReceipt } : {}),
+        ...(forwardedScribeArtifactId ? { scribeArtifactId: forwardedScribeArtifactId } : {}),
+        ...(forwardedDreamerArtifactId ? { dreamerArtifactId: forwardedDreamerArtifactId } : {}),
+        ...(resolvedSourcePrincipleId ? { sourcePrincipleId: resolvedSourcePrincipleId } : {}),
+      });
+    }
+
+    const { implementationCode, goldenTraceCases, affectedTools, requiresContextVersion, evidenceRefs } = artificerParsed;
+    if (requiresContextVersion !== 2) {
+      this.emitEvent('rule_assembly_failed', taskId, {
+        runId,
+        reason: 'unsupported_context_version',
+        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
+      });
+      return null;
+    }
+    if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
+      this.emitEvent('rule_assembly_failed', taskId, {
+        runId,
+        reason: 'artificer_artifact_has_no_implementation_code',
+        nextAction: 'verify_artificer_l2_adapter_emitted_v2',
+      });
+      return null;
+    }
+
+    // Runtime Rule 4: validate the array shape before passing to the builder.
+    // buildGoldenTraceFromArtificer re-validates each element structurally, but
+    // the type signature requires an array — narrow with Array.isArray first.
+    if (!Array.isArray(goldenTraceCases)) {
+      this.emitEvent('rule_assembly_failed', taskId, {
+        runId,
+        reason: 'artificer_golden_trace_cases_not_array',
+        nextAction: 'verify_artificer_emitted_goldenTraceCases_array',
+      });
+      return null;
+    }
+
+    // Build the production golden trace from the Artificer cases. This is the
+    // trace that gets ENFORCED at runtime — distinct from the adversarial
+    // replay trace used to TEST the code in PRI-426. buildGoldenTraceFromArtificer
+    // validates each case structurally (Runtime Rule 4) and requires ≥1 positive
+    // + ≥1 negative case.
+    const traceBuild = buildGoldenTraceFromArtificer({
+      cases: goldenTraceCases,
+      sourceArtifactId: assemblyInput.sourceArtificerArtifactId ?? undefined,
+    });
+    if (!traceBuild.ok) {
+      this.emitEvent('rule_assembly_failed', taskId, {
+        runId,
+        reason: `golden_trace_build_failed: ${traceBuild.reason}`,
+        nextAction: 'verify_artificer_emitted_valid_positive_plus_negative_cases',
+      });
+      return null;
+    }
+
+    // affectedTools: optional array. Validate element types (Runtime Rule 4) —
+    // do not trust the upstream shape. Default to [] when absent/malformed.
+    const validatedAffectedTools = Array.isArray(affectedTools)
+      ? affectedTools.filter((t): t is string => typeof t === 'string')
+      : [];
 
     // PRI-861 (CIL-003 option B): echo the bounded pain-source summary onto the
     // rule artifact so the RuleHostWriter approval card can show WHY this rule

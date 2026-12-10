@@ -4,6 +4,7 @@ import { FACT_CATALOG_VERSION } from './fact-catalog.js';
 import { validateRulePolicyV2, validatePolicyEnforcement, type RulePolicyV2 } from './rule-policy.js';
 import type { PolicyTestReport } from './policy-testing.js';
 import type { ReplayReport } from './policy-replay.js';
+import type { CandidateIdentityReceipt } from '../../types/rule-candidate-binding.js';
 
 export interface PolicyArtifactGenerationReport {
   readonly rounds: number;
@@ -16,6 +17,11 @@ export interface PolicyArtifactGenerationReport {
     readonly matrixFailures: readonly string[];
     readonly replay: ReplayReport;
   };
+}
+
+export interface RulePolicyArtifactSourceTrace {
+  readonly scribeArtifactId?: string;
+  readonly dreamerArtifactId?: string;
 }
 
 export interface RulePolicyArtifactContent {
@@ -31,6 +37,8 @@ export interface RulePolicyArtifactContent {
   };
   readonly inputContract: unknown;
   readonly generationReport: PolicyArtifactGenerationReport;
+  readonly identityResolution?: CandidateIdentityReceipt;
+  readonly sourceTrace?: RulePolicyArtifactSourceTrace;
 }
 
 function rec(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
@@ -40,6 +48,23 @@ function positiveInt(value: unknown): value is number { return typeof value === 
 function nonNegativeInt(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
 function finiteNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value); }
 function stringArray(value: unknown): value is readonly string[] { return Array.isArray(value) && value.every((item) => typeof item === 'string'); }
+
+function validIdentityReceipt(value: unknown): value is CandidateIdentityReceipt {
+  if (!rec(value)) return false;
+  const { basis } = value;
+  return text(value.candidateId)
+    && text(value.principleId)
+    && (basis === 'derived_candidate' || basis === 'principle_reuse' || basis === 'owner_rule_binding' || basis === 'source_declared_relation')
+    && (value.bindingRevision === undefined || positiveInt(value.bindingRevision))
+    && (value.decisionId === undefined || text(value.decisionId));
+}
+
+function validSourceTrace(value: unknown): value is RulePolicyArtifactSourceTrace {
+  if (!rec(value)) return false;
+  const scribeValid = value.scribeArtifactId === undefined || text(value.scribeArtifactId);
+  const dreamerValid = value.dreamerArtifactId === undefined || text(value.dreamerArtifactId);
+  return scribeValid && dreamerValid && (value.scribeArtifactId !== undefined || value.dreamerArtifactId !== undefined);
+}
 
 function validTestResults(value: unknown, total: number): boolean {
   return Array.isArray(value) && value.length === total && value.every((result) => rec(result)
@@ -105,7 +130,8 @@ export function validateRulePolicyArtifactContent(value: unknown):
   | { readonly ok: false; readonly errors: readonly string[] } {
   if (!rec(value)) return { ok: false, errors: ['artifact content must be an object'] };
   const errors: string[] = [];
-  const allowed = new Set(['ruleId', 'ruleLineageId', 'rulePolicy', 'factCatalogVersion', 'actRegistryVersion', 'meta', 'inputContract', 'generationReport']);
+  const { identityResolution, sourceTrace } = value;
+  const allowed = new Set(['ruleId', 'ruleLineageId', 'rulePolicy', 'factCatalogVersion', 'actRegistryVersion', 'meta', 'inputContract', 'generationReport', 'identityResolution', 'sourceTrace']);
   const unknown = Object.keys(value).filter((key) => !allowed.has(key));
   if (unknown.length > 0) errors.push(`unknown fields: ${unknown.join(',')}`);
   if (!text(value.ruleId)) errors.push('ruleId must be a non-empty string');
@@ -123,6 +149,8 @@ export function validateRulePolicyArtifactContent(value: unknown):
     if (value.meta.ruleLineageId !== value.ruleLineageId) errors.push('meta.ruleLineageId must echo ruleLineageId');
     if (!positiveInt(value.meta.versionSequence)) errors.push('meta.versionSequence must be a positive integer');
   }
+  if (identityResolution !== undefined && !validIdentityReceipt(identityResolution)) errors.push('identityResolution must be a structured candidate identity receipt');
+  if (sourceTrace !== undefined && !validSourceTrace(sourceTrace)) errors.push('sourceTrace must contain non-empty scribeArtifactId and/or dreamerArtifactId');
   if (!rec(value.generationReport)) {
     errors.push('generationReport must be an object');
   } else {
@@ -145,6 +173,8 @@ export function validateRulePolicyArtifactContent(value: unknown):
       },
       inputContract: value.inputContract,
       generationReport,
+      ...(identityResolution === undefined || !validIdentityReceipt(identityResolution) ? {} : { identityResolution }),
+      ...(sourceTrace === undefined || !validSourceTrace(sourceTrace) ? {} : { sourceTrace }),
     },
   };
 }
