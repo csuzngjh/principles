@@ -134,6 +134,17 @@ describe('P-11 prompt and output contract', () => {
   });
 });
 
+describe('policy refinement revision report', () => {
+  it('includes the trigger syntax cheat sheet', async () => {
+    const { policyRefinerRevisionReportText } = await import('../rule-policy/policy-refiner.js');
+    const report = policyRefinerRevisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2 });
+    expect(report).toContain('triggerSyntaxCheatSheet');
+    expect(report).toContain('boolean fact');
+    expect(report).toContain('{\\"fact\\":\\"session.hasWrites\\"}');
+    expect(report).toContain('history count');
+  });
+});
+
 describe('assessPolicyRevision no-regression gate', () => {
   it('accepts an unchanged valid candidate with evaluable passing labeled cases', async () => {
     const result = await assess(basePolicy(), [labelCase()]);
@@ -183,6 +194,24 @@ describe('assessPolicyRevision no-regression gate', () => {
     const result = await assess(basePolicy(), [labelCase({ facts: facts('read'), expect: 'trigger' })]);
     expect(result.ok).toBe(false);
     expect(result.failures.some((failure) => failure.kind === 'test')).toBe(true);
+  });
+
+  it('fills omitted candidate enforcement from the current policy before validation', async () => {
+    const candidate = basePolicy() as unknown as Record<string, unknown>;
+    delete candidate.suggestedEnforcement;
+    const currentPolicy = basePolicy({ suggestedEnforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 1 } });
+    const result = await assessPolicyRevision({
+      currentPolicy,
+      rawPolicy: candidate,
+      labelCases: [],
+      enforcement: ENFORCEMENT,
+      evidenceProvider: provider(),
+      ruleLineageId: 'lineage-1',
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.policy?.suggestedEnforcement).toEqual(currentPolicy.suggestedEnforcement);
   });
 
   it('rejects enforcement edits inside the policy even when the model may suggest them separately', async () => {

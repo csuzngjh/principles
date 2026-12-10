@@ -29,6 +29,7 @@ import {
   type FactValue,
 } from './fact-catalog.js';
 import { matchesAnyPrefix } from './rule-policy-paths.js';
+import { validNodeFormsText } from './trigger-syntax-cheatsheet.js';
 
 // ─── Syntax ───────────────────────────────────────────────────────────────────
 
@@ -229,6 +230,36 @@ function readKeys(ctx: CheckCtx, obj: object, path: string): string[] | null {
   return keys;
 }
 
+function editDistance(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_unused, index) => index);
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex];
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      const substitution = (previous[rightIndex - 1] ?? 0) + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1);
+      current[rightIndex] = Math.min((previous[rightIndex] ?? 0) + 1, (current[rightIndex - 1] ?? 0) + 1, substitution);
+    }
+    previous = current;
+  }
+  return previous[right.length] ?? 0;
+}
+
+function closestKey(key: string, candidates: readonly string[]): string | null {
+  if (candidates.length === 0) return null;
+  const normalized = key.toLowerCase().replace(/[^a-z<>=!]/g, '');
+  const cmpAliases = ['==', '!=', '>', '>=', '<', '<=', 'equals', 'equal', 'compare', 'comparison', 'greaterthan', 'lessthan', 'gte', 'lte'];
+  if (cmpAliases.includes(normalized) && candidates.includes('cmp')) return 'cmp';
+  let best: string | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    const score = editDistance(key.toLowerCase(), candidate.toLowerCase());
+    if (score < bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 function reportUnknownFields(
   ctx: CheckCtx,
   keys: readonly string[],
@@ -236,7 +267,11 @@ function reportUnknownFields(
 ): boolean {
   const { allowed, path } = spec;
   const unknownFields = keys.filter((key) => !allowed.includes(key));
-  for (const key of unknownFields) fail(ctx, `${path}.${key}`, `unknown field "${key}"; allowed: ${allowed.join(', ')}`);
+  for (const key of unknownFields) {
+    const suggestion = closestKey(key, allowed);
+    const suggestionText = suggestion === null ? '' : `; closest allowed key "${suggestion}"`;
+    fail(ctx, `${path}.${key}`, `unknown field "${key}"; allowed: ${allowed.join(', ')}${suggestionText}; valid node forms: ${validNodeFormsText(SHAPES)}`);
+  }
   return unknownFields.length === 0;
 }
 
@@ -266,7 +301,10 @@ function checkNode(ctx: CheckCtx, value: unknown, at: NodeAt): Checked | null {
   if (keys === null) return null;
   const shapes = SHAPES.filter((shape) => keys.includes(shape));
   if (shapes.length === 0) {
-    return fail(ctx, at.path, `unknown node shape; exactly one of ${SHAPES.join(', ')} is required`);
+    const firstKey = keys[0] ?? '';
+    const suggestion = closestKey(firstKey, SHAPES);
+    const suggestionText = suggestion === null ? '' : `; closest valid shape "${suggestion}" for key "${firstKey}"`;
+    return fail(ctx, at.path, `unknown node shape; exactly one of ${SHAPES.join(', ')} is required${suggestionText}; valid node forms: ${validNodeFormsText(SHAPES)}`);
   }
   const [shape] = shapes;
   if (shapes.length > 1 || shape === undefined) {

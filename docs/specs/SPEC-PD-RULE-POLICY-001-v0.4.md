@@ -156,6 +156,7 @@ PD 记录每条规则的每一次判断：拦了还是放了，AI 之后有没�
 
 1. Artificer 读原则、意图契约、痛点摘要、事实目录、表达式说明、标准模板与示例（提示词 P-5）。
    - P-5 输出契约同时明确：布尔事实直接作为表达式使用（例如 `{"fact":"session.hasWrites"}`），不得对布尔值使用 `cmp`；`obligation.label` 长度为 1–40 字；`customChecks` 最多 3 条。数值限制以实现中的 `RULE_POLICY_LIMITS` 为准。
+   - 模型不填写 `policy.suggestedEnforcement`；PD 在校验前写入初始值 `{start:"remind", escalateAfterReminders:1, waiverQuota:1}`，Owner 审批时仍可修改。P-5 附有触发条件语法速查和覆盖数值阈值、命令类别、历史计数、布尔事实的差异化示例；无法用事实目录忠实表达时必须返回 `unsupported`，不得用占位节点或宽泛近似规则代替。
 2. LLM 输出规则草案、测试用例和理由；也可以输出"不支持"并说明原因：
    - 管的是说话方式，没有工具动作可拦；
    - 需要的事实不在目录里，这时附上一份**事实需求**，说明需要观察什么、为什么、可能从哪里得到；

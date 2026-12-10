@@ -18,11 +18,6 @@ export const RulePolicyModelOutputSchema = Type.Object({
     scope: Type.Object({ enforce: Type.Boolean() }),
     requireEvidenceCrossCheck: Type.Boolean(),
   }),
-  suggestedEnforcement: Type.Object({
-    start: Type.Union([Type.Literal('observe'), Type.Literal('remind'), Type.Literal('block')]),
-    escalateAfterReminders: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
-    waiverQuota: Type.Integer({ minimum: 0 }),
-  }),
   extraExemptPrefixes: Type.Array(Type.String()),
   messages: Type.Object({ why: Type.String({ minLength: 1 }) }),
   tests: Type.Array(Type.Object({

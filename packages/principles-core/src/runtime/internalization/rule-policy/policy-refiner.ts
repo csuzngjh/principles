@@ -5,6 +5,7 @@
 import { Type } from '@sinclair/typebox';
 import { RulePolicyModelOutputSchema } from './policy-model-output-schema.js';
 import { previousPolicyReport } from './previous-policy-report.js';
+import { TRIGGER_SYNTAX_CHEAT_SHEET } from './trigger-syntax-cheatsheet.js';
 import { FACT_CATALOG, type FactId } from './fact-catalog.js';
 import { COGNITIVE_ACTS } from './cognitive-acts.js';
 import {
@@ -300,7 +301,7 @@ export function policyRefinerRevisionReportText(assessment: PolicyRevisionAssess
   return `
 
 <pd_generation_report>
-${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures: assessment.failures, warnings: assessment.warnings, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, comparison: assessment.comparison, ...previousPolicyReport(previousPolicy) }, null, 2)}
+${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures: assessment.failures, warnings: assessment.warnings, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, comparison: assessment.comparison, triggerSyntaxCheatSheet: TRIGGER_SYNTAX_CHEAT_SHEET, ...previousPolicyReport(previousPolicy) }, null, 2)}
 </pd_generation_report>`;
 }
 
@@ -320,7 +321,10 @@ export async function assessPolicyRevision(input: {
   readonly sourceEvidenceRefs?: readonly string[];
   readonly env: Omit<PolicyEnv, 'ruleId'>;
 }): Promise<PolicyRevisionAssessment> {
-  const validated = validateRulePolicyV2(input.rawPolicy);
+  const rawPolicy = rec(input.rawPolicy) && !Object.hasOwn(input.rawPolicy, 'suggestedEnforcement')
+    ? { ...input.rawPolicy, suggestedEnforcement: { ...input.currentPolicy.suggestedEnforcement } }
+    : input.rawPolicy;
+  const validated = validateRulePolicyV2(rawPolicy);
   if (!validated.ok) return { ok: false, failures: [{ kind: 'policy_invalid', summary: validated.errors.map((error) => `${error.path}: ${error.message}`).join('; '), details: validated.errors }], warnings: [] };
   const candidate = validated.policy;
   if (candidate.principleId !== input.currentPolicy.principleId) {
