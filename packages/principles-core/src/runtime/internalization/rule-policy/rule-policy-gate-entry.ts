@@ -30,7 +30,7 @@ export { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, policyKindN
 export type { PolicyTestReport, PolicyTestCaseResult, MatrixCase, MatrixCaseResult, HostPolicyDefaults, PolicyMatrixBuild } from './policy-testing.js';
 export { buildPolicyLabelCase } from './policy-testing.js';
 export type { PolicyLabelCaseExpectation } from './policy-testing.js';
-export { renderRulePolicyCard, rulePolicyCardHostFromArtifact, rulePolicyGenerationWarningsFromArtifact } from './rule-policy-card.js';
+export { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy-card.js';
 export type { RulePolicyCard, RulePolicyCardHost } from './rule-policy-card.js';
 export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from './policy-artifact.js';
 export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport } from './policy-artifact.js';

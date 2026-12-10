@@ -22,7 +22,8 @@ import {
 } from '@principles/host-runtime';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
-import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, rulePolicyGenerationWarningsFromArtifact, validateRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, validateRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { rulePolicyGenerationWarningsFromArtifact } from './rule-policy-generation-warnings.js';
 import type { ApprovalRecord, PIArtifactRecord, StrategicConflictView } from '@principles/core/runtime';
 import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';

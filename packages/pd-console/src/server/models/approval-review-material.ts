@@ -1,4 +1,5 @@
-import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, rulePolicyGenerationWarningsFromArtifact, validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport, type RulePolicyArtifactContent, type RulePolicyCard, type RulePolicyCardHost, type PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport, type RulePolicyArtifactContent, type RulePolicyCard, type RulePolicyCardHost, type PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { rulePolicyGenerationWarningsFromArtifact } from './rule-policy-generation-warnings.js';
 export interface ApprovalReviewMaterial {
   availability: 'available' | 'missing' | 'unreadable'; artifactId: string;
   statement: string | null; rationale: string | null; scope: string[]; risks: string[] | null; targetBehavior: string | null;
