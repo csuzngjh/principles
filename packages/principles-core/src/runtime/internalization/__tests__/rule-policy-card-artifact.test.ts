@@ -14,6 +14,33 @@ describe('RulePolicy artifact envelope and P-8 card', () => {
     }
   });
 
+
+  it('accepts and preserves structured activation identity evidence without opening the unknown-field boundary', () => {
+    const artifact = {
+      ...validPolicyArtifact(),
+      identityResolution: {
+        candidateId: 'b6613112-173a-4185-a5e1-1e383836ab16',
+        basis: 'owner_rule_binding',
+        principleId: 'a1100000-0000-4000-8000-000000000099',
+        bindingRevision: 1,
+        decisionId: '91729143-2a43-4132-a797-2c8300888836',
+      },
+      sourceTrace: {
+        scribeArtifactId: 'pi-art-scribe-owner-bound',
+        dreamerArtifactId: 'pi-art-dreamer-owner-bound',
+      },
+    };
+    const result = validateRulePolicyArtifactContent(artifact);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.content.identityResolution).toEqual(artifact.identityResolution);
+      expect(result.content.sourceTrace).toEqual(artifact.sourceTrace);
+    }
+    expect(validateRulePolicyArtifactContent({ ...artifact, unexpected: true }).ok).toBe(false);
+    expect(validateRulePolicyArtifactContent({ ...artifact, identityResolution: { ...artifact.identityResolution, bindingRevision: 0 } }).ok).toBe(false);
+    expect(validateRulePolicyArtifactContent({ ...artifact, sourceTrace: { scribeArtifactId: '' } }).ok).toBe(false);
+  });
+
   it('rejects an envelope whose generation report evidence is incomplete', () => {
     const artifact = validPolicyArtifact();
     const report = artifact.generationReport as Record<string, unknown>;

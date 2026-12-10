@@ -179,3 +179,70 @@ describe('resolveLedgerActivationId — the persisted candidate kind decides the
     expect(seenKinds).toEqual(['prompt']);
   });
 });
+
+
+describe('resolveLedgerActivationId — owner-bound candidate receipts', () => {
+  function ownerBoundFixture(receipt: unknown, basis: 'owner_rule_binding' | 'derived_candidate' = 'owner_rule_binding') {
+    const dreamerArtifact = makeArtifact();
+    dreamerArtifact.artifactId = 'art-dreamer-owner-bound';
+    dreamerArtifact.sourceTaskId = `dreamer-${CANDIDATE_ID}-code_tool_hook`;
+    const artifact = makeArtifact(PRINCIPLE_ID);
+    artifact.artifactKind = 'rule';
+    artifact.lineageArtifactIds = [dreamerArtifact.artifactId];
+    artifact.contentJson = JSON.stringify(receipt === undefined ? {} : { identityResolution: receipt });
+    const resolution = {
+      status: 'resolved' as const,
+      candidateId: CANDIDATE_ID,
+      principleId: PRINCIPLE_ID,
+      basis,
+      ...(basis === 'owner_rule_binding' ? { bindingRevision: 1, decisionId: '33333333-4444-4444-8444-444444444444' } : {}),
+      checkedAt: '2026-12-10T00:00:00.000Z',
+    };
+    const checker: LedgerIdentityChecker = {
+      isAvailable: () => true,
+      hasPrinciple: (id) => id === PRINCIPLE_ID,
+      listForCandidate: () => [],
+      resolveForCandidate: async () => resolution,
+    };
+    return {
+      artifact,
+      deps: {
+        ledger: checker,
+        getArtifactById: async (id: string) => (id === dreamerArtifact.artifactId ? dreamerArtifact : null),
+      } satisfies LedgerIdentityLookupDeps,
+      receipt: {
+        candidateId: CANDIDATE_ID,
+        basis: 'owner_rule_binding',
+        principleId: PRINCIPLE_ID,
+        bindingRevision: 1,
+        decisionId: '33333333-4444-4444-8444-444444444444',
+      },
+    };
+  }
+
+  it('owner_rule_binding without a receipt remains refused', async () => {
+    const { artifact, deps } = ownerBoundFixture(undefined);
+    const resolution = await resolveLedgerActivationId(artifact, deps);
+    expect(resolution).toMatchObject({ status: 'unresolved', reason: 'identity_receipt_stale_or_missing' });
+  });
+
+  it('owner_rule_binding with a stale or mismatched receipt remains refused', async () => {
+    const { artifact, deps, receipt } = ownerBoundFixture(undefined);
+    artifact.contentJson = JSON.stringify({ identityResolution: { ...receipt, bindingRevision: 2 } });
+    const resolution = await resolveLedgerActivationId(artifact, deps);
+    expect(resolution).toMatchObject({ status: 'unresolved', reason: 'identity_receipt_stale_or_missing' });
+  });
+
+  it('owner_rule_binding with the current exact receipt resolves', async () => {
+    const { artifact, deps, receipt } = ownerBoundFixture(undefined);
+    artifact.contentJson = JSON.stringify({ identityResolution: receipt });
+    const resolution = await resolveLedgerActivationId(artifact, deps);
+    expect(resolution).toEqual({ status: 'resolved', principleId: PRINCIPLE_ID, how: 'direct_validated' });
+  });
+
+  it('derived_candidate without a receipt keeps the original no-receipt behavior', async () => {
+    const { artifact, deps } = ownerBoundFixture(undefined, 'derived_candidate');
+    const resolution = await resolveLedgerActivationId(artifact, deps);
+    expect(resolution).toEqual({ status: 'resolved', principleId: PRINCIPLE_ID, how: 'direct_validated' });
+  });
+});

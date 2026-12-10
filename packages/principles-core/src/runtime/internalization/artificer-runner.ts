@@ -579,6 +579,7 @@ function modelPolicyFromPayload(value: unknown): unknown {
 
 
 function contradictedCatalogFactIds(output: UnsupportedPolicyOutput): readonly string[] {
+  if (output.reasonCode !== 'fact_unavailable') return [];
   let serialized: string;
   try { serialized = JSON.stringify({ explanation: output.explanation, factRequest: output.factRequest ?? null }); } catch { return []; }
   return Object.keys(FACT_CATALOG).filter((id) => serialized.includes(id));

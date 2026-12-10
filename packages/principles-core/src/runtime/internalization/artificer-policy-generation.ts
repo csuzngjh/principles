@@ -8,7 +8,7 @@ import { RulePolicyModelOutputSchema } from './rule-policy/policy-model-output-s
 import { previousPolicyReport } from './rule-policy/previous-policy-report.js';
 import { COGNITIVE_ACTS, COGNITIVE_ACT_REGISTRY_VERSION } from './rule-policy/cognitive-acts.js';
 import { FACT_CATALOG, FACT_CATALOG_VERSION } from './rule-policy/fact-catalog.js';
-import { validateRulePolicyV2, validatePolicyEnforcement, type PolicyEnforcement, type PolicyTestCase, type RulePolicyV2 } from './rule-policy/rule-policy.js';
+import { RULE_POLICY_LIMITS, validateRulePolicyV2, validatePolicyEnforcement, type PolicyEnforcement, type PolicyTestCase, type RulePolicyV2 } from './rule-policy/rule-policy.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, type HostPolicyDefaults } from './rule-policy/policy-testing.js';
 import { simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './rule-policy/policy-replay.js';
 import type { PolicyArtifactGenerationReport, RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
@@ -204,6 +204,9 @@ tests contract:
 - Include at least 1 source, 2 positive, and 2 negative tests.
 - PD fills the source case facts before judging; your source test may use "facts":{} but must still include the field.
 - customChecks[].id must match [a-z0-9_]{1,32}; customChecks[].act must be one of obligation.acts.
+- customChecks must contain at most ${RULE_POLICY_LIMITS.customChecksMax} entries.
+- obligation.label length must be 1-${RULE_POLICY_LIMITS.labelMax} characters.
+- Boolean facts are boolean expressions already: write {"fact":"session.hasWrites"} directly; never use cmp on a boolean fact.
 
 trigger facts:
 - session.writeTargets is a lower-bound fact. To say "at least N write targets", use only > or >= with that fact on the left.
