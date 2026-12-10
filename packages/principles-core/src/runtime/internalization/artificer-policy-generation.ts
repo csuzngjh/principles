@@ -294,7 +294,7 @@ function previousPolicyReport(policy: unknown): { readonly previousPolicyJson?: 
   return {
     previousPolicyJson: {
       text: serialized.length > PREVIOUS_POLICY_JSON_LIMIT ? `${serialized.slice(0, PREVIOUS_POLICY_JSON_LIMIT)}
-...[truncated]` : text,
+...[truncated]` : serialized,
       truncated: serialized.length > PREVIOUS_POLICY_JSON_LIMIT,
       maxCharacters: PREVIOUS_POLICY_JSON_LIMIT,
     },
