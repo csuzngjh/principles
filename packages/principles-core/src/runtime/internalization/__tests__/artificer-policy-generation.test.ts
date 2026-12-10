@@ -451,7 +451,108 @@ describe('Artificer RulePolicy generation loop', () => {
       judgementTriggerBudgetTriggeredJudgements: 2,
       judgementTriggerBudgetShare: 0.2,
     });
-    expect(assessment.warnings).toEqual([]);
+    expect(assessment.warnings).toHaveLength(1);
+    expect(assessment.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 10 });
+    expect(assessment.warnings[0]?.summary).toContain('including_source_session');
+    expect(assessment.warnings[0]?.summary).toContain('2/10');
+  });
+
+  describe('small-sample trigger budget: only gross over-breadth fails', () => {
+    const triggered = { commandClasses: ['vcs_commit'] as const, hasWrites: true };
+    const quiet = { commandClasses: [] as readonly string[], hasWrites: false };
+    type Sessions = ReturnType<typeof lowSampleBroadSessions>;
+
+    /** One source session holding every judgement: the single-session sample shape. */
+    function singleSession(triggeredCount: number, quietCount: number): Sessions {
+      const calls = [
+        ...Array.from({ length: triggeredCount }, (_unused, index) => executeCall(index + 1, triggered)),
+        ...Array.from({ length: quietCount }, (_unused, index) => executeCall(triggeredCount + index + 1, quiet)),
+      ];
+      return [{ sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls }];
+    }
+
+    /** Source session (one triggered call) plus one ordinary session per remaining judgement. */
+    function withOrdinarySessions(ordinaryTriggered: number, ordinaryQuiet: number): Sessions {
+      return [
+        { sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls: [executeCall(1, triggered)] },
+        ...Array.from({ length: ordinaryTriggered }, (_unused, index) => ({ sessionId: `t-${index}`, calls: [executeCall(index + 2, triggered)] })),
+        ...Array.from({ length: ordinaryQuiet }, (_unused, index) => ({ sessionId: `q-${index}`, calls: [executeCall(ordinaryTriggered + index + 2, quiet)] })),
+      ];
+    }
+
+    async function assess(sessions: Sessions, policyOverride?: RulePolicyV2) {
+      const rawPolicy = policyOverride ?? configReferencesPolicy();
+      const sourceCase = rawPolicy.tests.find((test) => test.origin === 'source');
+      if (sourceCase === undefined) throw new Error('source test missing');
+      return assessPolicyDraft({
+        rawPolicy,
+        evidenceProvider: evidenceProviderFor(sourceCase, sessions),
+        evidenceRefs: ['tool_call:1'],
+        strictness: 'medium',
+        env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+      });
+    }
+
+    const kinds = (assessment: Awaited<ReturnType<typeof assess>>) => assessment.failures.map((failure) => failure.kind);
+
+    it('rejects a gross over-breadth single-session sample with a too-broad summary', async () => {
+      const assessment = await assess(singleSession(9, 1));
+      expect(assessment.ok).toBe(false);
+      const summary = assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary ?? '';
+      expect(summary).toContain('9/10');
+      expect(summary).toContain('too broad');
+      expect(summary).toContain('including_source_session');
+    });
+
+    it('passes the diagnose-escalate round 2 shape (111/173 in one session) with a sample_insufficient warning', async () => {
+      const assessment = await assess(singleSession(111, 62));
+      expect(kinds(assessment)).not.toContain('trigger_budget');
+      expect(assessment.ok).toBe(true);
+      expect(assessment.replay).toMatchObject({
+        judgementTriggerApplicableJudgements: 0,
+        judgementTriggerBasis: 'including_source_session',
+        judgementTriggerBudgetApplicableJudgements: 173,
+        judgementTriggerBudgetTriggeredJudgements: 111,
+      });
+      expect(assessment.warnings).toHaveLength(1);
+      expect(assessment.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 173 });
+      expect(assessment.warnings[0]?.summary).toContain('111/173');
+    });
+
+    it('treats a share of exactly 0.75 as not gross (strictly greater is required)', async () => {
+      const assessment = await assess(singleSession(15, 5));
+      expect(kinds(assessment)).not.toContain('trigger_budget');
+      expect(assessment.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 20 });
+    });
+
+    it('only warns when fewer than 10 judgements exist, even at full share', async () => {
+      const assessment = await assess(singleSession(9, 0));
+      expect(kinds(assessment)).not.toContain('trigger_budget');
+      expect(assessment.ok).toBe(true);
+      expect(assessment.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 9 });
+    });
+
+    it('still enforces the strictness budget once the excluding-source sample has 30 judgements (over budget fails)', async () => {
+      const assessment = await assess(withOrdinarySessions(10, 20));
+      expect(assessment.replay?.judgementTriggerBasis).toBe('excluding_source_session');
+      expect(kinds(assessment)).toContain('trigger_budget');
+      expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('exceeds medium budget');
+    });
+
+    it('still enforces the strictness budget once the excluding-source sample has 30 judgements (within budget passes)', async () => {
+      const assessment = await assess(withOrdinarySessions(5, 25));
+      expect(assessment.replay?.judgementTriggerBasis).toBe('excluding_source_session');
+      expect(kinds(assessment)).not.toContain('trigger_budget');
+      expect(assessment.ok).toBe(true);
+      expect(assessment.warnings).toEqual([]);
+    });
+
+    it('rejects the rep2 broad Owner-method rule over a gross single-session sample', async () => {
+      const broad = ownerMethodBroadPolicy();
+      const calls = Array.from({ length: 12 }, (_unused, index) => executeCall(index + 1));
+      const assessment = await assess([{ sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls }], broad);
+      expect(kinds(assessment)).toContain('trigger_budget');
+    });
   });
 
   it('includes the trigger syntax cheat sheet in revision reports', () => {
