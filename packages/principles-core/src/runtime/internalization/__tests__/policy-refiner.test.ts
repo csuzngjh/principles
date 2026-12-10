@@ -250,6 +250,111 @@ describe('policy refinement trigger budget sample fallback', () => {
       judgementTriggerBudgetTriggeredJudgements: 2,
       judgementTriggerBudgetShare: 0.2,
     });
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 10 });
+    expect(result.warnings[0]?.summary).toContain('2/10');
+  });
+
+  describe('only gross over-breadth fails on a small sample', () => {
+    const triggerFacts = { 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': true };
+    const quietFacts = { 'action.commandClasses': [], 'session.hasWrites': false };
+
+    function commitPolicy(): RulePolicyV2 {
+      return basePolicy({
+        appliesTo: ['execute'],
+        trigger: {
+          and: [
+            { anyIn: { fact: 'action.commandClasses' }, list: { const: ['vcs_commit', 'vcs_publish'] } },
+            { fact: 'session.hasWrites' },
+          ],
+        },
+        tests: [
+          { id: 'source-commit', origin: 'source', description: 'source', facts: triggerFacts, expect: 'trigger' },
+          { id: 'positive-publish', origin: 'positive', description: 'positive', facts: { ...triggerFacts, 'action.commandClasses': ['vcs_publish'] }, expect: 'trigger' },
+          { id: 'positive-second-target', origin: 'positive', description: 'positive', facts: { ...triggerFacts, 'session.writeTargets': 2 }, expect: 'trigger' },
+          { id: 'negative-no-writes', origin: 'negative', description: 'negative', facts: { 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': false }, expect: 'no_trigger' },
+          { id: 'negative-ordinary-exec', origin: 'negative', description: 'negative', facts: { 'action.commandClasses': [], 'session.hasWrites': true }, expect: 'no_trigger' },
+        ],
+      });
+    }
+
+    function singleSession(triggeredCount: number, quietCount: number): readonly SessionTimeline[] {
+      const calls = Array.from({ length: triggeredCount + quietCount }, (_unused, index) => ({
+        ...(executeTimeline(2, index < triggeredCount ? triggerFacts : quietFacts).calls[0] as SessionTimeline['calls'][number]),
+        sequence: index + 1,
+        toolCallId: index + 1,
+      }));
+      return [{ sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls }];
+    }
+
+    function ordinarySessions(ordinaryTriggered: number, ordinaryQuiet: number): readonly SessionTimeline[] {
+      return [
+        executeTimeline(1, triggerFacts),
+        ...Array.from({ length: ordinaryTriggered }, (_unused, index) => executeTimeline(index + 2, triggerFacts)),
+        ...Array.from({ length: ordinaryQuiet }, (_unused, index) => executeTimeline(ordinaryTriggered + index + 2, quietFacts)),
+      ];
+    }
+
+    function assessSmallSample(sessions: readonly SessionTimeline[], candidate: RulePolicyV2 = commitPolicy()) {
+      return assessPolicyRevision({
+        currentPolicy: candidate,
+        rawPolicy: candidate,
+        labelCases: [],
+        enforcement: ENFORCEMENT,
+        evidenceProvider: provider(sessions),
+        ruleLineageId: 'lineage-1',
+        strictness: 'medium',
+        env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+      });
+    }
+
+    const kinds = (result: Awaited<ReturnType<typeof assessSmallSample>>) => result.failures.map((failure) => failure.kind);
+
+    it('rejects a gross over-breadth single-session sample with a too-broad summary', async () => {
+      const result = await assessSmallSample(singleSession(9, 1));
+      expect(result.ok).toBe(false);
+      const summary = result.failures.find((failure) => failure.kind === 'trigger_budget')?.summary ?? '';
+      expect(summary).toContain('9/10');
+      expect(summary).toContain('too broad');
+      expect(summary).toContain('including_source_session');
+    });
+
+    it('rejects the rep2 broad rule over a gross single-session sample', async () => {
+      const broad = broadOwnerMethodPolicy();
+      const result = await assessSmallSample(singleSession(12, 0), broad);
+      expect(kinds(result)).toContain('trigger_budget');
+    });
+
+    it('passes the diagnose-escalate round 2 shape (111/173 in one session) with a sample_insufficient warning', async () => {
+      const result = await assessSmallSample(singleSession(111, 62));
+      expect(kinds(result)).not.toContain('trigger_budget');
+      expect(result.ok).toBe(true);
+      expect(result.replay).toMatchObject({
+        judgementTriggerApplicableJudgements: 0,
+        judgementTriggerBasis: 'including_source_session',
+        judgementTriggerBudgetApplicableJudgements: 173,
+        judgementTriggerBudgetTriggeredJudgements: 111,
+      });
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 173 });
+      expect(result.warnings[0]?.summary).toContain('111/173');
+    });
+
+    it('only warns when fewer than 10 judgements exist, even at full share', async () => {
+      const result = await assessSmallSample(singleSession(9, 0));
+      expect(kinds(result)).not.toContain('trigger_budget');
+      expect(result.warnings[0]).toMatchObject({ kind: 'sample_insufficient', sampleSize: 9 });
+    });
+
+    it('still enforces the strictness budget at 30 excluding-source judgements (over budget fails, within budget passes)', async () => {
+      const over = await assessSmallSample(ordinarySessions(10, 20));
+      expect(over.replay?.judgementTriggerBasis).toBe('excluding_source_session');
+      expect(kinds(over)).toContain('trigger_budget');
+      const within = await assessSmallSample(ordinarySessions(5, 25));
+      expect(within.replay?.judgementTriggerBasis).toBe('excluding_source_session');
+      expect(kinds(within)).not.toContain('trigger_budget');
+      expect(within.warnings).toEqual([]);
+    });
   });
 });
 

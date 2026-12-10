@@ -145,27 +145,49 @@ export type JudgementTriggerBudgetGate =
   | { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }
   | { readonly kind: 'over_budget'; readonly summary: string };
 
+/**
+ * Heuristic limit for the small-sample fallback only: when fewer than 30 judgements exist outside
+ * the source-case session, the sample is dominated by one session whose judgements are not independent,
+ * so the strictness budget would misjudge legitimate rules. Only a trigger share above this limit
+ * (with at least 10 judgements) is rejected as grossly over-broad. Full strictness budgets apply only
+ * when the excluding-source-session sample has at least 30 judgements.
+ */
+export const SMALL_SAMPLE_GROSS_BREADTH_LIMIT = 0.75;
+
 /** Single judgement-count budget rule shared by generation and refinement. */
 export function assessJudgementTriggerBudget(replay: ReplayReport, strictness: string, budget: number): JudgementTriggerBudgetGate {
   const applicable = replay.judgementTriggerBudgetApplicableJudgements ?? replay.judgementTriggerApplicableJudgements;
+  const triggered = replay.judgementTriggerBudgetTriggeredJudgements ?? replay.judgementTriggerTriggeredJudgements;
   const triggerShare = replay.judgementTriggerBudgetShare ?? replay.judgementTriggerShare;
   const basis = replay.judgementTriggerBasis ?? 'excluding_source_session';
-  if (applicable < 10) {
-    return {
-      kind: 'sample_insufficient',
-      summary: `only ${applicable} applicable judgement(s) in the ${basis} replay sample; trigger rate is advisory`,
-      sampleSize: applicable,
-    };
+  if (basis === 'excluding_source_session') {
+    if (applicable < 10) {
+      return {
+        kind: 'sample_insufficient',
+        summary: `only ${applicable} applicable judgement(s) in the ${basis} replay sample; trigger rate is advisory`,
+        sampleSize: applicable,
+      };
+    }
+    if (triggerShare > budget) {
+      return {
+        kind: 'over_budget',
+        summary: `judgementTriggerBudgetShare ${triggerShare} exceeds ${strictness} budget ${budget} using ${basis} (${applicable} applicable judgements)`,
+      };
+    }
+    return { kind: 'within_budget' };
   }
-  if (triggerShare > budget) {
+  if (applicable >= 10 && triggerShare > SMALL_SAMPLE_GROSS_BREADTH_LIMIT) {
     return {
       kind: 'over_budget',
-      summary: `judgementTriggerBudgetShare ${triggerShare} exceeds ${strictness} budget ${budget} using ${basis} (${applicable} applicable judgements)`,
+      summary: `rule would fire on ${triggered}/${applicable} relevant actions (share ${triggerShare}, ${basis}); too broad to be a specific rule (small-sample gross-breadth limit ${SMALL_SAMPLE_GROSS_BREADTH_LIMIT})`,
     };
   }
-  return { kind: 'within_budget' };
+  return {
+    kind: 'sample_insufficient',
+    summary: `small replay sample: rule fires on ${triggered}/${applicable} applicable judgements (share ${triggerShare}, ${basis}); the ${strictness} budget ${budget} is not enforced because fewer than 30 judgements exist outside the source session`,
+    sampleSize: applicable,
+  };
 }
-
 /**
  * Replay already-read session timelines in order. The position of the first
  * enforced conclusion is exactly the first position at which the same per-call
