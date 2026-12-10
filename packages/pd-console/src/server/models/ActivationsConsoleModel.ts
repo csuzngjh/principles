@@ -17,6 +17,7 @@ import {
   PrincipleTreeLedgerAdapter,
   previewApprovedRuleRevision,
   reviseApprovedRuleOnce,
+  readPolicyShadowSummary,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { isRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
@@ -346,8 +347,14 @@ function readRuleCodeTelemetry(workspaceDir: string, activationId: string, optio
   const countCircuitTrips = (minimumTime: number, maximumTime: number) => decisions.filter(decision => decision.decision === 'safety_isolate' && isTimestampInWindow(decision.decidedAt, minimumTime, maximumTime)).length;
   const now = Date.now();
   const unavailableWindow = (minimumTime: number, maximumTime: number): RuleCodeTelemetryWindow => ({ eligible: null, matched: null, blocked: null, unhealthy: null, unhealthySignatures: null, unhealthySignatureStatus: 'unknown', circuitTrips: countCircuitTrips(minimumTime, maximumTime), toolDistribution: null });
+  if (options.policyArtifact === true) {
+    return {
+      shadowSummary: readPolicyShadowSummary({ workspaceDir, activationId }),
+      metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] },
+    };
+  }
   const collected = collectRuleCodeEventEntries(workspaceDir);
-  if (collected.sourceDirsFound === 0) return { shadowSummary: unavailableShadowSummary(options.policyArtifact === true ? 'policy_shadow_evidence_shape_unavailable' : 'rulecode_event_log_source_missing'), metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] } };
+  if (collected.sourceDirsFound === 0) return { shadowSummary: unavailableShadowSummary('rulecode_event_log_source_missing'), metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] } };
   const { entries } = collected;
   const summarizeWindow = (minimumTime: number, maximumTime: number): RuleCodeTelemetryWindow => {
     let eligible = 0; let matched = 0; let blocked = 0; const tools: Record<string, number> = {};

@@ -939,6 +939,24 @@ describe('handleRuntimeActivationPromote', () => {
     expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
+  it('refuses RulePolicy promotion from the CLI with console_promotion_required before readiness evaluation', async () => {
+    mockFeatureFlags.flags.rulecode_owner_live_decision.enabled = true;
+    vi.stubEnv('PD_OWNER_ID', 'owner-1');
+    vi.stubEnv('PD_OWNER_CREDENTIAL_ID', 'credential-1');
+    mockGetArtifactById.mockResolvedValue(makeArtifact({
+      artifactId: 'art-002',
+      contentJson: JSON.stringify({ ruleId: 'rule-policy-eval', rulePolicy: { version: 2 } }),
+    }));
+    await handleRuntimeActivationPromote({
+      workspace: WS, activationId: 'act-hook-1', confirm: true, json: true,
+      artifactId: 'art-002', artifactDigest: 'sha256:artifact', controlVersion: 1,
+      idempotencyKey: 'promote-1', reasonCode: 'owner_review', note: 'reviewed',
+    });
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+    expect(output).toMatchObject({ decision: 'refused', reasonCode: 'console_promotion_required', nextAction: '请在 Console 激活页完成上线' });
+    expect(mockPromoteActivation).not.toHaveBeenCalled();
+  });
+
   it('feature-on authenticated CLI uses the real readiness reader and reports missing artifact', async () => {
     mockFeatureFlags.flags.rulecode_owner_live_decision.enabled = true;
     vi.stubEnv('PD_OWNER_ID', 'owner-1');
@@ -1581,6 +1599,36 @@ describe('handleActivationApprove', () => {
     expect(process.exitCode).toBe(1);
     // cli-5: rollback was attempted via resetToPending
     expect(mockApprovalResetToPending).toHaveBeenCalledWith('appr-001');
+  });
+
+  it('AP-06d: dispatcher invalid_artifact diagnostics survive approve --json as activationReason/activationNextAction', async () => {
+    mockApprovalApprove.mockResolvedValue({
+      ok: true,
+      record: { approvalId: 'appr-001', artifactId: 'art-001', status: 'approved' },
+    });
+    mockCompletionComplete.mockResolvedValue({
+      ok: true,
+      decision: {
+        decision: 'invalid_artifact',
+        reason: 'ledger_identity:principle_not_in_ledger',
+        nextAction: 'bind the artifact to a ledger principle before activation',
+        activationId: 'act-none',
+      },
+    });
+
+    await handleActivationApprove({
+      workspace: WS,
+      approvalId: 'appr-001',
+      json: true,
+    });
+
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+    expect(output.ok).toBe(false);
+    expect(output.reason).toContain('activation_failed');
+    expect(output.activationReason).toBe('ledger_identity:principle_not_in_ledger');
+    expect(output.activationNextAction).toBe('bind the artifact to a ledger principle before activation');
+    expect(output.approvalRolledBack).toBe(true);
+    expect(process.exitCode).toBe(1);
   });
 
   it('AP-06b: completeApproval throw rolls back approval and returns structured error (JSON)', async () => {

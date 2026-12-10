@@ -1704,6 +1704,7 @@ export {
   validateRecoveryCapabilityCoverage,
   verifyRecoveryProbeComposition,
   summarizeRuleCodeShadowEvents,
+  readPolicyShadowSummary,
   AUTO_PROMOTION_CONFIDENCE_THRESHOLD,
   AUTO_PROMOTABLE_CHANNELS,
   ApprovalQueue,
