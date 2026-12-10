@@ -4,6 +4,7 @@
  */
 import { Type } from '@sinclair/typebox';
 import { RulePolicyModelOutputSchema } from './policy-model-output-schema.js';
+import { previousPolicyReport } from './previous-policy-report.js';
 import { FACT_CATALOG, type FactId } from './fact-catalog.js';
 import { COGNITIVE_ACTS } from './cognitive-acts.js';
 import {
@@ -293,23 +294,6 @@ function obligationWeakening(current: RulePolicyV2['obligation'], candidate: Rul
   return null;
 }
 
-
-const PREVIOUS_REFINER_POLICY_JSON_LIMIT = 20000;
-
-function previousPolicyReport(policy: unknown): { readonly previousPolicyJson?: { readonly text: string; readonly truncated: boolean; readonly maxCharacters: number } } {
-  if (policy === undefined) return {};
-  let serialized: string;
-  try { serialized = JSON.stringify(policy, null, 2); } catch { return {}; }
-  if (serialized === undefined) return {};
-  return {
-    previousPolicyJson: {
-      text: serialized.length > PREVIOUS_REFINER_POLICY_JSON_LIMIT ? `${serialized.slice(0, PREVIOUS_REFINER_POLICY_JSON_LIMIT)}
-...[truncated]` : serialized,
-      truncated: serialized.length > PREVIOUS_REFINER_POLICY_JSON_LIMIT,
-      maxCharacters: PREVIOUS_REFINER_POLICY_JSON_LIMIT,
-    },
-  };
-}
 
 /** Build the structured report appended to the next revision round. Every call uses the current round's assessment. */
 export function policyRefinerRevisionReportText(assessment: PolicyRevisionAssessment, strictness: WorkspaceStrictness, previousPolicy?: unknown): string {

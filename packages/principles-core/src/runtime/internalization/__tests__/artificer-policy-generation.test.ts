@@ -7,7 +7,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 import type { PolicyGenerationEvidenceProvider } from '../artificer-policy-generation.js';
-import { assessPolicyDraft, renderArtificerPolicyPrompt } from '../artificer-policy-generation.js';
+import { assessPolicyDraft, renderArtificerPolicyPrompt, revisionReportText } from '../artificer-policy-generation.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 import type { RulePolicyV2 } from '../rule-policy/rule-policy.js';
 import { FACT_CATALOG } from '../rule-policy/fact-catalog.js';
@@ -272,6 +272,18 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(assessment.failures.map((failure) => failure.kind)).toContain('trigger_budget');
     expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('judgementTriggerShare 1');
     expect(assessment.replay?.judgementTriggerApplicableJudgements).toBe(30);
+  });
+
+
+  it('caps the previous policy JSON at exactly 20000 characters and marks truncation', () => {
+    const report = revisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2, padding: 'x'.repeat(21000) });
+    const parsed = JSON.parse(report.slice(report.indexOf('{'), report.lastIndexOf('}') + 1)) as {
+      previousPolicyJson: { text: string; truncated: boolean; maxCharacters: number };
+    };
+    expect(parsed.previousPolicyJson.truncated).toBe(true);
+    expect(parsed.previousPolicyJson.maxCharacters).toBe(20000);
+    expect(parsed.previousPolicyJson.text).toHaveLength(20000);
+    expect(parsed.previousPolicyJson.text.endsWith('...[truncated]')).toBe(true);
   });
 
   it('revises after an invalid first output and includes that exact policy JSON in round two', async () => {

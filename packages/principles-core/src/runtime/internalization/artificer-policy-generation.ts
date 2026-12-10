@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { Type } from '@sinclair/typebox';
 import { RulePolicyModelOutputSchema } from './rule-policy/policy-model-output-schema.js';
+import { previousPolicyReport } from './rule-policy/previous-policy-report.js';
 import { COGNITIVE_ACTS, COGNITIVE_ACT_REGISTRY_VERSION } from './rule-policy/cognitive-acts.js';
 import { FACT_CATALOG, FACT_CATALOG_VERSION } from './rule-policy/fact-catalog.js';
 import { validateRulePolicyV2, validatePolicyEnforcement, type PolicyEnforcement, type PolicyTestCase, type RulePolicyV2 } from './rule-policy/rule-policy.js';
@@ -194,9 +195,10 @@ When you cannot write a faithful rule:
 
 Output exactly one JSON object, with no Markdown fence. Use this complete minimal shape:
 
-{"kind":"policy","policy":{"version":2,"principleId":"replaced by PD; you may write an empty string","appliesTo":["write","execute"],"trigger":{"cmp":">=","left":{"fact":"session.writeTargets"},"right":{"const":3}},"obligation":{"label":"verify broad changes","acts":["verify"],"customChecks":[{"id":"verification_run","act":"verify","question":"Has verification matching this change already run?"}],"freshAfter":"session","scope":{"enforce":false},"requireEvidenceCrossCheck":false},"suggestedEnforcement":{"start":"remind","escalateAfterReminders":2,"waiverQuota":1},"extraExemptPrefixes":[],"messages":{"why":"Broad changes need verification before they are committed or published."},"tests":[{"id":"source_case","origin":"source","description":"PD fills in the source facts; facts may be {} here","facts":{},"expect":"trigger"},{"id":"positive_three_files","origin":"positive","description":"three write targets trigger","facts":{"session.writeTargets":3},"expect":"trigger"},{"id":"positive_four_files","origin":"positive","description":"four write targets trigger","facts":{"session.writeTargets":4},"expect":"trigger"},{"id":"negative_one_file","origin":"negative","description":"one write target does not trigger","facts":{"session.writeTargets":1},"expect":"no_trigger"},{"id":"negative_two_files","origin":"negative","description":"two write targets do not trigger","facts":{"session.writeTargets":2},"expect":"no_trigger"}]},"rationale":"one concise paragraph"}
+{"kind":"policy","policy":{"version":2,"principleId":"owner_principle","appliesTo":["write","execute"],"trigger":{"cmp":">=","left":{"fact":"session.writeTargets"},"right":{"const":3}},"obligation":{"label":"verify broad changes","acts":["verify"],"customChecks":[{"id":"verification_run","act":"verify","question":"Has verification matching this change already run?"}],"freshAfter":"session","scope":{"enforce":false},"requireEvidenceCrossCheck":false},"suggestedEnforcement":{"start":"remind","escalateAfterReminders":2,"waiverQuota":1},"extraExemptPrefixes":[],"messages":{"why":"Broad changes need verification before they are committed or published."},"tests":[{"id":"source_case","origin":"source","description":"PD fills in the source facts; facts may be {} here","facts":{},"expect":"trigger"},{"id":"positive_three_files","origin":"positive","description":"three write targets trigger","facts":{"session.writeTargets":3},"expect":"trigger"},{"id":"positive_four_files","origin":"positive","description":"four write targets trigger","facts":{"session.writeTargets":4},"expect":"trigger"},{"id":"negative_one_file","origin":"negative","description":"one write target does not trigger","facts":{"session.writeTargets":1},"expect":"no_trigger"},{"id":"negative_two_files","origin":"negative","description":"two write targets do not trigger","facts":{"session.writeTargets":2},"expect":"no_trigger"}]},"rationale":"one concise paragraph"}
 
 tests contract:
+- PD replaces principleId with the authoritative principle identity before validation; still write a non-empty placeholder such as "owner_principle".
 - Every test must contain exactly the five required data fields id, origin, description, facts, expect.
 - origin must be "source", "positive", or "negative"; expect must be "trigger" or "no_trigger".
 - Include at least 1 source, 2 positive, and 2 negative tests.
@@ -213,7 +215,7 @@ If unsupported, output:
 If you claim a fact is unavailable but that fact id exists in the catalog, PD rejects the reason and asks for revision.
 
 Revision round (only when PD returns a report):
-PD ran your rule. The report lists validation errors, failed tests with the facts used, whether the source case triggered, the replay trigger share against the budget, and sample triggers explained in plain words.
+PD ran your rule. The report lists validation errors, failed tests with the facts used, whether the source case triggered, the replay judgement trigger share against the budget, sample triggers explained in plain words, and previousPolicyJson containing your previous policy (truncated at 20000 characters when necessary).
 Fix the cause, not the symptom. If the trigger fires too often, find what the over-triggered samples have in common that the source case does not, and exclude that. If the source case does not trigger, find which condition was false or unknown at that moment. Do not delete or weaken tests to make them pass. Return the full revised policy in the same format.
 `;
 }
@@ -283,23 +285,6 @@ ${output.factRequest.possibleSource}`)
   return JSON.stringify(diagnostic);
 }
 
-
-const PREVIOUS_POLICY_JSON_LIMIT = 20000;
-
-function previousPolicyReport(policy: unknown): { readonly previousPolicyJson?: { readonly text: string; readonly truncated: boolean; readonly maxCharacters: number } } {
-  if (policy === undefined) return {};
-  let serialized: string;
-  try { serialized = JSON.stringify(policy, null, 2); } catch { return {}; }
-  if (serialized === undefined) return {};
-  return {
-    previousPolicyJson: {
-      text: serialized.length > PREVIOUS_POLICY_JSON_LIMIT ? `${serialized.slice(0, PREVIOUS_POLICY_JSON_LIMIT)}
-...[truncated]` : serialized,
-      truncated: serialized.length > PREVIOUS_POLICY_JSON_LIMIT,
-      maxCharacters: PREVIOUS_POLICY_JSON_LIMIT,
-    },
-  };
-}
 
 /** Compact terminal reason for a draft that still fails after the fixed revision budget. */
 export function generationFailureSummary(assessment: DraftAssessment): string {
