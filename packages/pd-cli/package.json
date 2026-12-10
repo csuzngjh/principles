@@ -1,6 +1,6 @@
 {
   "name": "@principles/pd-cli",
-  "version": "4.5.0",
+  "version": "4.6.0",
   "description": "PD CLI — Pain recording, sample management, and governance tasks for Principles Disciple",
   "type": "module",
   "bin": {
@@ -22,8 +22,8 @@
   },
   "dependencies": {
     "@principles/codex-adapter": "^0.17.9",
-    "@principles/core": "^12.3.0",
-    "@principles/host-runtime": "^5.7.0",
+    "@principles/core": "^12.4.0",
+    "@principles/host-runtime": "^5.7.1",
     "@principles/install-layout": "^0.12.1",
     "@principles/workbuddy-adapter": "^0.11.8",
     "better-sqlite3": "^13.0.3",
