@@ -200,7 +200,7 @@ function extractCandidateDescription(contentJson: string, locale: 'zh-CN' | 'en'
   // RulePolicy artifact: use the same P-8 card renderer as evaluator review.
   const policy = validateRulePolicyArtifactContent(obj);
   if (policy.ok) {
-    const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale, rulePolicyGenerationWarningsFromArtifact(policy.content));
+    const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale, rulePolicyGenerationWarningsFromArtifact(policy.content, locale));
     return `${card.title} — ${card.summary}`;
   }
 

@@ -10,7 +10,7 @@ function text(value: unknown): string | null { return typeof value === 'string' 
 function policyCardFor(content: RulePolicyArtifactContent, locale: PdLocale): { card: RulePolicyCard; report: PolicyArtifactGenerationReport } {
   const host: RulePolicyCardHost = rulePolicyCardHostFromArtifact(content);
   return {
-    card: renderRulePolicyCard(content.rulePolicy, content.rulePolicy.suggestedEnforcement, host, locale, rulePolicyGenerationWarningsFromArtifact(content)),
+    card: renderRulePolicyCard(content.rulePolicy, content.rulePolicy.suggestedEnforcement, host, locale, rulePolicyGenerationWarningsFromArtifact(content, locale)),
     report: content.generationReport,
   };
 }

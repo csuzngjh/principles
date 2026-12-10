@@ -71,12 +71,6 @@ export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactConten
 }
 
 
-export function rulePolicyGenerationWarningsFromArtifact(content: RulePolicyArtifactContent): readonly string[] {
-  const report = content.generationReport as unknown as { readonly warnings?: unknown };
-  if (!Array.isArray(report.warnings)) return [];
-  return report.warnings.flatMap((warning: unknown) => isRecordValue(warning) && warning.kind === 'sample_insufficient' && typeof warning.summary === 'string' ? [warning.summary] : []);
-}
-
 /** Render the P-8 rule card. `enforcement` is null before the Owner chooses it. */
 // eslint-disable-next-line @typescript-eslint/max-params
 export function renderRulePolicyCard(

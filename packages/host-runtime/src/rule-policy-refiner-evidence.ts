@@ -169,7 +169,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
-          applicableCount: ledger.countApplicableSessions(active.ruleId, active.mode, since),
+          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, since),
           labels: metricLabels,
           appeals,
           now,

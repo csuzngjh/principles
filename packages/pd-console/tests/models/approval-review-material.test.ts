@@ -22,7 +22,7 @@ describe('approvalReviewMaterial RulePolicy artifact', () => {
     const material = approvalReviewMaterial({ artifactId: 'artifact-policy', channel: 'code_tool_hook', contentJson: JSON.stringify(artifact) });
     expect(material.availability).toBe('available');
     expect(material.exactBody?.text).toContain('证据限制');
-    expect(material.exactBody?.text).toContain('only 4 applicable judgement(s)');
+    expect(material.exactBody?.text).toContain('只有 4 次适用判断，触发率仅供参考');
   });
 
   it('keeps the legacy implementationCode exact-body path unchanged', () => {
