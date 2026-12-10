@@ -329,8 +329,23 @@ function makeCountingFetch(budget, modelKey, caseKey) {
       const parsed = new URL(typeof url === 'string' ? url : url.url);
       endpoint = `${parsed.host}${parsed.pathname}`;
     } catch { /* bounded opaque endpoint */ }
-    budget.entries.push({ count: budget.count, at: new Date().toISOString(), modelKey, caseKey, endpoint });
-    return fetch(url, init);
+    const count = budget.count;
+    const exchangeDir = path.join(OUT_ROOT, 'provider-exchanges');
+    fs.mkdirSync(exchangeDir, { recursive: true });
+    const requestBody = typeof init?.body === 'string' ? init.body : '';
+    fs.writeFileSync(path.join(exchangeDir, `${String(count).padStart(2, '0')}-${caseKey}-${modelKey}-request.body.json`), requestBody);
+    budget.entries.push({ count, at: new Date().toISOString(), modelKey, caseKey, endpoint, requestBytes: requestBody.length });
+    try {
+      const response = await fetch(url, init);
+      const responseBody = await response.clone().text();
+      fs.writeFileSync(path.join(exchangeDir, `${String(count).padStart(2, '0')}-${caseKey}-${modelKey}-response.body.txt`), responseBody);
+      budget.entries[budget.entries.length - 1].responseBytes = responseBody.length;
+      budget.entries[budget.entries.length - 1].responseStatus = response.status;
+      return response;
+    } catch (error) {
+      fs.writeFileSync(path.join(exchangeDir, `${String(count).padStart(2, '0')}-${caseKey}-${modelKey}-fetch-error.txt`), sanitizeError(error));
+      throw error;
+    }
   };
 }
 
