@@ -44,10 +44,10 @@ Cognitive acts (PD maintains their prompts; you only choose which are required):
 Presets: plan = investigate+scope; decide = clarify+investigate+weigh+anticipate; diagnose = diagnose; accept = verify; consult = escalate.
 
 Standard patterns you may start from (adapt them; do not copy blindly):
-- Large change:   appliesTo [write];   trigger session.writeTargets >= N
-- Hard to undo:   appliesTo [execute]; trigger action.bashRisk == "dangerous" or action.commandClasses contains vcs_rewrite; freshAfter session.previousHighImpactAt
-- Delivering:     appliesTo [execute]; trigger action.commandClasses contains vcs_commit or vcs_publish, and session.hasWrites; freshAfter session.lastWriteAt
-- Stuck:          appliesTo [write, execute]; trigger session.toolFailureStreak >= N; freshAfter session.toolFailureStreakStartAt
+- Large change: appliesTo ["write"]; trigger {"cmp":">=","left":{"fact":"session.writeTargets"},"right":{"const":3}}
+- Hard to undo: appliesTo ["execute"]; trigger {"or":[{"cmp":"==","left":{"fact":"action.bashRisk"},"right":{"const":"dangerous"}},{"anyIn":{"fact":"action.commandClasses"},"list":{"const":["vcs_rewrite"]}}]}
+- Delivering: appliesTo ["execute"]; trigger {"and":[{"anyIn":{"fact":"action.commandClasses"},"list":{"const":["vcs_commit","vcs_publish"]}},{"fact":"session.hasWrites"}]}
+- Stuck: appliesTo ["write","execute"]; trigger {"cmp":">=","left":{"fact":"session.toolFailureStreak"},"right":{"const":2}}
 
 How to decide:
 1. Find the observable moment where the agent should have stopped to think in the source pain. The trigger must be true at that moment (the source case) and false in routine work.

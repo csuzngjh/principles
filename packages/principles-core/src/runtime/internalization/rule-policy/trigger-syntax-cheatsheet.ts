@@ -12,7 +12,7 @@ export const TRIGGER_NODE_SHAPE_EXAMPLES: Readonly<Record<string, string>> = Obj
   anyIn: '{"anyIn":{"fact":"action.commandClasses"},"list":{"const":["vcs_commit"]}}',
   anyUnder: '{"anyUnder":{"fact":"action.targets"},"prefixes":["src/config/"]}',
   allUnder: '{"allUnder":{"fact":"action.targets"},"prefixes":["src/"]}',
-  countHistory: '{"countHistory":{"kind":["execute"],"tool":["exec"]},"window":10}',
+  countHistory: '{"cmp":">=","left":{"countHistory":{"kind":["execute"],"tool":["exec"]},"window":10},"right":{"const":3}}',
 });
 
 export interface TriggerSyntaxCheatSheetItem {
