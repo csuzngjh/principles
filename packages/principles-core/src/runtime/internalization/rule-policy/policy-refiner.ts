@@ -17,7 +17,7 @@ import {
 } from './rule-policy.js';
 import type { Expr } from './rule-expression.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, type HostPolicyDefaults, type PolicyTestReport } from './policy-testing.js';
-import { simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './policy-replay.js';
+import { assessJudgementTriggerBudget, simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './policy-replay.js';
 import type { PolicyEnv } from './policy-evaluator.js';
 import { STRICTNESS_TRIGGER_BUDGETS, type FactRequest, type WorkspaceStrictness } from '../artificer-policy-generation.js';
 
@@ -396,10 +396,11 @@ export async function assessPolicyRevision(input: {
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
   const warnings: { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }[] = [];
-  if (replay.judgementTriggerApplicableJudgements < 30) {
-    warnings.push({ kind: 'sample_insufficient', summary: `only ${replay.judgementTriggerApplicableJudgements} applicable judgement(s) after excluding the source session; trigger rate is advisory`, sampleSize: replay.judgementTriggerApplicableJudgements });
-  } else if (replay.judgementTriggerShare > budget) {
-    failures.push({ kind: 'trigger_budget', summary: `judgementTriggerShare ${replay.judgementTriggerShare} exceeds ${input.strictness} budget ${budget}` });
+  const budgetGate = assessJudgementTriggerBudget(replay, input.strictness, budget);
+  if (budgetGate.kind === 'sample_insufficient') {
+    warnings.push({ kind: 'sample_insufficient', summary: budgetGate.summary, sampleSize: budgetGate.sampleSize });
+  } else if (budgetGate.kind === 'over_budget') {
+    failures.push({ kind: 'trigger_budget', summary: budgetGate.summary });
   }
   return {
     ok: failures.length === 0,

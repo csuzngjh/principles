@@ -71,6 +71,11 @@ export interface ReplayReport {
   readonly judgementTriggerApplicableJudgements: number;
   readonly judgementTriggerTriggeredJudgements: number;
   readonly judgementTriggerExcludedSessions: number;
+  /** Denominator actually used by the generation/refinement trigger budget gate. */
+  readonly judgementTriggerBasis?: 'excluding_source_session' | 'including_source_session';
+  readonly judgementTriggerBudgetShare?: number;
+  readonly judgementTriggerBudgetApplicableJudgements?: number;
+  readonly judgementTriggerBudgetTriggeredJudgements?: number;
   readonly unknownShare: number;
   readonly targetUnprovenShare: number;
   readonly applicableJudgements: number;
@@ -134,6 +139,33 @@ function share(part: number, whole: number): number {
   return whole === 0 ? 0 : part / whole;
 }
 
+
+export type JudgementTriggerBudgetGate =
+  | { readonly kind: 'within_budget' }
+  | { readonly kind: 'sample_insufficient'; readonly summary: string; readonly sampleSize: number }
+  | { readonly kind: 'over_budget'; readonly summary: string };
+
+/** Single judgement-count budget rule shared by generation and refinement. */
+export function assessJudgementTriggerBudget(replay: ReplayReport, strictness: string, budget: number): JudgementTriggerBudgetGate {
+  const applicable = replay.judgementTriggerBudgetApplicableJudgements ?? replay.judgementTriggerApplicableJudgements;
+  const triggerShare = replay.judgementTriggerBudgetShare ?? replay.judgementTriggerShare;
+  const basis = replay.judgementTriggerBasis ?? 'excluding_source_session';
+  if (applicable < 10) {
+    return {
+      kind: 'sample_insufficient',
+      summary: `only ${applicable} applicable judgement(s) in the ${basis} replay sample; trigger rate is advisory`,
+      sampleSize: applicable,
+    };
+  }
+  if (triggerShare > budget) {
+    return {
+      kind: 'over_budget',
+      summary: `judgementTriggerBudgetShare ${triggerShare} exceeds ${strictness} budget ${budget} using ${basis} (${applicable} applicable judgements)`,
+    };
+  }
+  return { kind: 'within_budget' };
+}
+
 /**
  * Replay already-read session timelines in order. The position of the first
  * enforced conclusion is exactly the first position at which the same per-call
@@ -154,6 +186,7 @@ export function simulatePolicyReplay(
   let applicableJudgements = 0;
   let unknownJudgements = 0;
   let targetUnprovenJudgements = 0;
+  let allTriggeredJudgements = 0;
   let budgetApplicableJudgements = 0;
   let budgetTriggeredJudgements = 0;
   let budgetExcludedSessions = 0;
@@ -178,7 +211,10 @@ export function simulatePolicyReplay(
       sessionApplicableJudgements += 1;
       if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
       if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
-      if (evaluation.exprResult === 'true') sessionTriggeredJudgements += 1;
+      if (evaluation.exprResult === 'true') {
+        allTriggeredJudgements += 1;
+        sessionTriggeredJudgements += 1;
+      }
       if (firstTrigger === undefined && enforced(evaluation)) {
         firstTrigger = { call, evaluation };
       }
@@ -214,6 +250,11 @@ export function simulatePolicyReplay(
     }
   }
 
+  const useExcludedSample = budgetApplicableJudgements >= 30;
+  const budgetBasis = useExcludedSample ? 'excluding_source_session' : 'including_source_session';
+  const effectiveApplicableJudgements = useExcludedSample ? budgetApplicableJudgements : applicableJudgements;
+  const effectiveTriggeredJudgements = useExcludedSample ? budgetTriggeredJudgements : allTriggeredJudgements;
+
   return {
     sourceCaseTriggered: source.triggered,
     sourceCaseMissingFactIds: source.missingFactIds,
@@ -224,6 +265,10 @@ export function simulatePolicyReplay(
     judgementTriggerApplicableJudgements: budgetApplicableJudgements,
     judgementTriggerTriggeredJudgements: budgetTriggeredJudgements,
     judgementTriggerExcludedSessions: budgetExcludedSessions,
+    judgementTriggerBasis: budgetBasis,
+    judgementTriggerBudgetShare: share(effectiveTriggeredJudgements, effectiveApplicableJudgements),
+    judgementTriggerBudgetApplicableJudgements: effectiveApplicableJudgements,
+    judgementTriggerBudgetTriggeredJudgements: effectiveTriggeredJudgements,
     unknownShare: share(unknownJudgements, applicableJudgements),
     targetUnprovenShare: share(targetUnprovenJudgements, applicableJudgements),
     applicableJudgements,

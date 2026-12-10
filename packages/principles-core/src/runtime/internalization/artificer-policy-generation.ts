@@ -11,7 +11,7 @@ import { COGNITIVE_ACTS, COGNITIVE_ACT_REGISTRY_VERSION } from './rule-policy/co
 import { FACT_CATALOG, FACT_CATALOG_VERSION } from './rule-policy/fact-catalog.js';
 import { RULE_POLICY_LIMITS, validateRulePolicyV2, validatePolicyEnforcement, type PolicyEnforcement, type PolicyTestCase, type RulePolicyV2 } from './rule-policy/rule-policy.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix, type HostPolicyDefaults } from './rule-policy/policy-testing.js';
-import { simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './rule-policy/policy-replay.js';
+import { assessJudgementTriggerBudget, simulatePolicyReplay, type ReplayReport, type SessionTimeline } from './rule-policy/policy-replay.js';
 import type { PolicyArtifactGenerationReport, RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { PolicyEnv } from './rule-policy/policy-evaluator.js';
 import type { WorkspaceStrictnessLevel } from '../config/pd-config-types.js';
@@ -361,14 +361,11 @@ export async function assessPolicyDraft(input: {
   if (!replay.sourceCaseTriggered) failures.push({ kind: 'source_case', summary: `source case did not trigger; missing facts: ${replay.sourceCaseMissingFactIds.join(',') || '(none)'}` });
   const budget = STRICTNESS_TRIGGER_BUDGETS[input.strictness];
   const warnings: GenerationEvidenceWarning[] = [];
-  if (replay.judgementTriggerApplicableJudgements < 30) {
-    warnings.push({
-      kind: 'sample_insufficient',
-      summary: `only ${replay.judgementTriggerApplicableJudgements} applicable judgement(s) after excluding the source session; trigger rate is advisory`,
-      sampleSize: replay.judgementTriggerApplicableJudgements,
-    });
-  } else if (replay.judgementTriggerShare > budget) {
-    failures.push({ kind: 'trigger_budget', summary: `judgementTriggerShare ${replay.judgementTriggerShare} exceeds ${input.strictness} budget ${budget}` });
+  const budgetGate = assessJudgementTriggerBudget(replay, input.strictness, budget);
+  if (budgetGate.kind === 'sample_insufficient') {
+    warnings.push({ kind: 'sample_insufficient', summary: budgetGate.summary, sampleSize: budgetGate.sampleSize });
+  } else if (budgetGate.kind === 'over_budget') {
+    failures.push({ kind: 'trigger_budget', summary: budgetGate.summary });
   }
   return { ok: failures.length === 0, policy, failures, warnings, test, matrixFailures, replay, host: evidence.host };
 }

@@ -75,6 +75,110 @@ function call(sequence: number, kind: string): ReplayTimelineCall {
   };
 }
 
+function executeCall(sequence: number, overrides: { readonly kind?: 'execute' | 'agent'; readonly bashRisk?: 'safe' | 'normal' | 'dangerous' | 'unknown'; readonly commandClasses?: readonly string[]; readonly hasWrites?: boolean } = {}): ReplayTimelineCall {
+  const kind = overrides.kind ?? 'execute';
+  return {
+    sequence,
+    toolCallId: sequence,
+    input: {
+      action: { toolName: 'exec', normalizedPath: null, paramsSummary: {}, canonicalKind: kind, targetPaths: [] },
+      workspace: { isRiskPath: false },
+      session: { sessionId: `exec-s${sequence}` },
+      evolution: { epTier: 0 },
+      derived: { estimatedLineChanges: 0, bashRisk: overrides.bashRisk ?? 'normal' },
+    },
+    facts: {
+      'action.kind': kind,
+      'action.bashRisk': overrides.bashRisk ?? 'normal',
+      'action.commandClasses': overrides.commandClasses ?? [],
+      'session.hasWrites': overrides.hasWrites ?? false,
+    },
+  };
+}
+
+function factTestCase(input: { readonly id: string; readonly origin: 'source' | 'positive' | 'negative'; readonly testFacts: Record<string, unknown>; readonly expectTrigger: boolean }) {
+  return { id: input.id, origin: input.origin, description: `${input.origin} ${input.id}`, facts: input.testFacts, expect: input.expectTrigger ? 'trigger' as const : 'no_trigger' as const };
+}
+
+function ownerMethodBroadPolicy(): RulePolicyV2 {
+  const positiveFacts = { 'action.kind': 'execute', 'action.bashRisk': 'normal' };
+  return policy({
+    appliesTo: ['execute', 'agent'],
+    trigger: {
+      and: [
+        { in: { fact: 'action.kind' }, list: { const: ['execute', 'agent'] } },
+        { in: { fact: 'action.bashRisk' }, list: { const: ['normal', 'dangerous'] } },
+      ],
+    },
+    obligation: {
+      label: 'check owner method constraint',
+      acts: ['clarify'],
+      customChecks: [],
+      freshAfter: 'session',
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    tests: [
+      factTestCase({ id: 'source-exec', origin: 'source', testFacts: positiveFacts, expectTrigger: true }),
+      factTestCase({ id: 'positive-dangerous', origin: 'positive', testFacts: { 'action.kind': 'execute', 'action.bashRisk': 'dangerous' }, expectTrigger: true }),
+      factTestCase({ id: 'positive-agent', origin: 'positive', testFacts: { 'action.kind': 'agent', 'action.bashRisk': 'normal' }, expectTrigger: true }),
+      factTestCase({ id: 'negative-read', origin: 'negative', testFacts: { 'action.kind': 'read', 'action.bashRisk': 'normal' }, expectTrigger: false }),
+      factTestCase({ id: 'negative-unknown', origin: 'negative', testFacts: { 'action.kind': 'execute', 'action.bashRisk': 'unknown' }, expectTrigger: false }),
+    ],
+  });
+}
+
+function lowSampleBroadSessions(): readonly { readonly sessionId: string; readonly budgetExclusionReason?: 'source_case_session'; readonly calls: readonly ReplayTimelineCall[] }[] {
+  return [
+    { sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls: [executeCall(1)] },
+    ...Array.from({ length: 9 }, (_unused, index) => ({ sessionId: `ordinary-${index + 1}`, calls: [executeCall(index + 2)] })),
+  ];
+}
+
+function configReferencesPolicy(): RulePolicyV2 {
+  const triggerFacts = { 'action.kind': 'execute', 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': true };
+  return policy({
+    appliesTo: ['execute'],
+    trigger: {
+      and: [
+        { anyIn: { fact: 'action.commandClasses' }, list: { const: ['vcs_commit', 'vcs_publish'] } },
+        { fact: 'session.hasWrites' },
+      ],
+    },
+    obligation: {
+      label: 'inventory shared references',
+      acts: ['verify'],
+      customChecks: [],
+      freshAfter: 'session.lastWriteAt',
+      scope: { enforce: false },
+      requireEvidenceCrossCheck: false,
+    },
+    tests: [
+      factTestCase({ id: 'source-commit', origin: 'source', testFacts: triggerFacts, expectTrigger: true }),
+      factTestCase({ id: 'positive-publish', origin: 'positive', testFacts: { ...triggerFacts, 'action.commandClasses': ['vcs_publish'] }, expectTrigger: true }),
+      factTestCase({ id: 'positive-two-targets', origin: 'positive', testFacts: { ...triggerFacts, 'session.writeTargets': 2 }, expectTrigger: true }),
+      factTestCase({ id: 'negative-no-writes', origin: 'negative', testFacts: { 'action.kind': 'execute', 'action.commandClasses': ['vcs_commit'], 'session.hasWrites': false }, expectTrigger: false }),
+      factTestCase({ id: 'negative-ordinary-exec', origin: 'negative', testFacts: { 'action.kind': 'execute', 'action.commandClasses': [], 'session.hasWrites': true }, expectTrigger: false }),
+    ],
+  });
+}
+
+function configReferencesSessions(): readonly { readonly sessionId: string; readonly budgetExclusionReason?: 'source_case_session'; readonly calls: readonly ReplayTimelineCall[] }[] {
+  const triggered = { commandClasses: ['vcs_commit'] as const, hasWrites: true };
+  return [
+    { sessionId: 'source-session', budgetExclusionReason: 'source_case_session', calls: [executeCall(1, triggered)] },
+    { sessionId: 'triggered-session', calls: [executeCall(2, triggered)] },
+    ...Array.from({ length: 8 }, (_unused, index) => ({ sessionId: `quiet-${index + 1}`, calls: [executeCall(index + 3, { commandClasses: [], hasWrites: false })] })),
+  ];
+}
+
+function evidenceProviderFor(sourceCase: ReturnType<typeof factTestCase>, sessions: readonly { readonly sessionId: string; readonly budgetExclusionReason?: 'source_case_session'; readonly calls: readonly ReplayTimelineCall[] }[]): PolicyGenerationEvidenceProvider {
+  return {
+    prepareSource: () => Promise.resolve({ sourceCase }),
+    prepare: () => Promise.resolve({ sourceCase, sessions, host: { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true } }),
+  };
+}
+
 function evidenceProvider(): PolicyGenerationEvidenceProvider {
   const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: facts('write'), expect: 'trigger' as const };
   return {
@@ -255,6 +359,8 @@ describe('Artificer RulePolicy generation loop', () => {
       expect(content.content.generationReport.final.replay).toMatchObject({
         judgementTriggerApplicableJudgements: 4,
         judgementTriggerShare: 0.25,
+        judgementTriggerBasis: 'including_source_session',
+        judgementTriggerBudgetApplicableJudgements: 4,
       });
     }
     const input = starts[0] as { inputPayload: string; systemPrompt: string; outputSchemaRef: string };
@@ -296,10 +402,57 @@ describe('Artificer RulePolicy generation loop', () => {
     });
     expect(assessment.ok).toBe(false);
     expect(assessment.failures.map((failure) => failure.kind)).toContain('trigger_budget');
-    expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('judgementTriggerShare 1');
+    expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('judgementTriggerBudgetShare 1');
     expect(assessment.replay?.judgementTriggerApplicableJudgements).toBe(30);
+    expect(assessment.replay?.judgementTriggerBasis).toBe('excluding_source_session');
+    expect(assessment.replay?.judgementTriggerBudgetApplicableJudgements).toBe(30);
   });
 
+
+  it('uses the all-judgement fallback for a small sample and rejects the rep2 broad Owner-method rule', async () => {
+    const broad = ownerMethodBroadPolicy();
+    const sourceCase = broad.tests.find((test) => test.origin === 'source');
+    if (sourceCase === undefined) throw new Error('broad policy source test missing');
+    const assessment = await assessPolicyDraft({
+      rawPolicy: broad,
+      evidenceProvider: evidenceProviderFor(sourceCase, lowSampleBroadSessions()),
+      evidenceRefs: ['tool_call:1'],
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(assessment.ok).toBe(false);
+    expect(assessment.failures.map((failure) => failure.kind)).toContain('trigger_budget');
+    expect(assessment.failures.find((failure) => failure.kind === 'trigger_budget')?.summary).toContain('including_source_session');
+    expect(assessment.replay).toMatchObject({
+      judgementTriggerBasis: 'including_source_session',
+      judgementTriggerBudgetApplicableJudgements: 10,
+      judgementTriggerBudgetTriggeredJudgements: 10,
+      judgementTriggerBudgetShare: 1,
+    });
+    expect(assessment.warnings).toEqual([]);
+  });
+
+  it('still accepts the config-references rule when the all-judgement fallback share is within budget', async () => {
+    const configPolicy = configReferencesPolicy();
+    const sourceCase = configPolicy.tests.find((test) => test.origin === 'source');
+    if (sourceCase === undefined) throw new Error('config policy source test missing');
+    const assessment = await assessPolicyDraft({
+      rawPolicy: configPolicy,
+      evidenceProvider: evidenceProviderFor(sourceCase, configReferencesSessions()),
+      evidenceRefs: ['tool_call:1'],
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(assessment.failures.map((failure) => failure.kind)).not.toContain('trigger_budget');
+    expect(assessment.ok).toBe(true);
+    expect(assessment.replay).toMatchObject({
+      judgementTriggerBasis: 'including_source_session',
+      judgementTriggerBudgetApplicableJudgements: 10,
+      judgementTriggerBudgetTriggeredJudgements: 2,
+      judgementTriggerBudgetShare: 0.2,
+    });
+    expect(assessment.warnings).toEqual([]);
+  });
 
   it('includes the trigger syntax cheat sheet in revision reports', () => {
     const report = revisionReportText({ ok: false, failures: [], warnings: [] }, 'medium', { version: 2 });
@@ -385,7 +538,7 @@ describe('Artificer RulePolicy generation loop', () => {
 
 
   it('rejects an unsupported reason contradicted by the fact catalog and puts the reason code into revision', async () => {
-    const unsupported = { kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Missing action.commandClasses and action.bashRisk.', factRequest: { observe: 'command classes', why: 'needed', possibleSource: 'exec parser' } };
+    const unsupported = { kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Missing method evidence.', factRequest: { observe: 'Observe action.commandClasses and action.bashRisk.', why: 'needed', possibleSource: 'exec parser' } };
     const { runner, starts, artifactStore } = await makeRunner([unsupported, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
     expect(result.status).toBe('succeeded');
@@ -408,6 +561,61 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(result.status).toBe('failed');
     expect(result.failureReason).toBe('unsupported:fact_unavailable');
     expect(starts).toHaveLength(1);
+  });
+
+  it('accepts an unsupported output that mentions existing facts only to explain why they are insufficient', async () => {
+    const unsupported = {
+      kind: 'unsupported',
+      reasonCode: 'fact_unavailable',
+      explanation: 'Facts like action.tool and action.bashRisk exist but cannot express whether the Owner explicitly constrained the method for this task.',
+      factRequest: {
+        observe: 'Whether the current task has Owner-specified method constraints and whether the pending launch channel matches them.',
+        why: 'Needed to distinguish governed launches from routine execution.',
+        possibleSource: 'Owner instruction metadata compared with launch-time tool payload.',
+      },
+    };
+    const { runner, starts } = await makeRunner([unsupported]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toBe('unsupported:fact_unavailable');
+    expect(starts).toHaveLength(1);
+  });
+
+  it('still rejects an unsupported fact request that asks to observe an existing dotted catalog fact', async () => {
+    const unsupported = {
+      kind: 'unsupported',
+      reasonCode: 'fact_unavailable',
+      explanation: 'Need a fact.',
+      factRequest: { observe: 'Observe action.tool for every execute action.', why: 'The trigger needs it.', possibleSource: 'tool payload' },
+    };
+    const { runner, starts } = await makeRunner([unsupported, unsupported, unsupported]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('unsupported_reason_contradicted_by_catalog: action.tool');
+    expect(starts).toHaveLength(3);
+  });
+
+  it('rejects quoted history in factRequest.observe but not the unquoted ordinary word', async () => {
+    const quoted = {
+      kind: 'unsupported',
+      reasonCode: 'fact_unavailable',
+      explanation: 'Need history.',
+      factRequest: { observe: 'Observe `history` for this action.', why: 'The trigger needs it.', possibleSource: 'trajectory' },
+    };
+    const rejected = await makeRunner([quoted]);
+    const rejectedResult = await rejected.runner.run(ARTIFICER_TASK_ID);
+    expect(rejectedResult.failureReason).toContain('unsupported_reason_contradicted_by_catalog: history');
+
+    const unquoted = {
+      kind: 'unsupported',
+      reasonCode: 'fact_unavailable',
+      explanation: 'Need Owner constraints.',
+      factRequest: { observe: 'Whether prior task history contains an Owner-specified method constraint.', why: 'Needed for scoping.', possibleSource: 'instruction metadata' },
+    };
+    const accepted = await makeRunner([unquoted]);
+    const acceptedResult = await accepted.runner.run(ARTIFICER_TASK_ID);
+    expect(acceptedResult.failureReason).toBe('unsupported:fact_unavailable');
+    expect(accepted.starts).toHaveLength(1);
   });
 
   it('does not treat catalog fact mentions in non-fact_unavailable unsupported reasons as contradictions', async () => {
