@@ -582,7 +582,11 @@ function contradictedCatalogFactIds(output: UnsupportedPolicyOutput): readonly s
   if (output.reasonCode !== 'fact_unavailable') return [];
   let serialized: string;
   try { serialized = JSON.stringify({ explanation: output.explanation, factRequest: output.factRequest ?? null }); } catch { return []; }
-  return Object.keys(FACT_CATALOG).filter((id) => serialized.includes(id));
+  return Object.keys(FACT_CATALOG).filter((id) => {
+    if (id.includes('.')) return serialized.includes(id);
+    if (id === 'history') return /(^|[^\w])["'`]history["'`](?=$|[^\w])/.test(serialized);
+    return false;
+  });
 }
 
 function unsupportedContradictionAssessment(output: UnsupportedPolicyOutput): DraftAssessment | null {

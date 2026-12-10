@@ -396,6 +396,20 @@ describe('Artificer RulePolicy generation loop', () => {
     await expect(artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).resolves.toHaveLength(1);
   });
 
+  it('does not treat the ordinary English word history as the catalog fact id', async () => {
+    const unsupported = {
+      kind: 'unsupported',
+      reasonCode: 'fact_unavailable',
+      explanation: 'The source incident is indistinguishable from routine execution even when browser use appeared in history; no fact captures the Owner-declared method constraint.',
+      factRequest: { observe: 'Owner-declared method constraints', why: 'needed to separate constrained launches', possibleSource: 'Owner message metadata' },
+    };
+    const { runner, starts } = await makeRunner([unsupported]);
+    const result = await runner.run(ARTIFICER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toBe('unsupported:fact_unavailable');
+    expect(starts).toHaveLength(1);
+  });
+
   it('does not treat catalog fact mentions in non-fact_unavailable unsupported reasons as contradictions', async () => {
     const unsupported = { kind: 'unsupported', reasonCode: 'not_tool_observable', explanation: 'Even though action.commandClasses exists, this principle governs wording rather than a tool action.' };
     const { runner, starts, artifactStore } = await makeRunner([unsupported]);
