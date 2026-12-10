@@ -439,7 +439,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     expect(review.readiness.status).not.toBe('ready');
   });
 
-  it('reports policy shadow evidence as explicitly unavailable with a reason instead of zero counts', async () => {
+  it('reports fresh RulePolicy shadow evidence as measured zero decision-ledger counts instead of the legacy shape-unavailable refusal', async () => {
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     const db = conn.getDb();
     const now = '2026-08-21T06:00:00.000Z';
@@ -454,12 +454,14 @@ describe('ActivationsConsoleModel — Owner review', () => {
 
     const review = await model.getOwnerReview('act-policy-review');
     expect(review.readiness.evidenceSnapshot.shadowSummary).toMatchObject({
-      observed: null,
-      matched: null,
-      wouldBlock: null,
-      unavailableReason: 'policy_shadow_evidence_shape_unavailable',
+      observed: 0,
+      applicableJudgments: 0,
+      matched: 0,
+      wouldBlock: 0,
+      triggerRate: 0,
+      unknownRate: 0,
     });
-    expect(review.readiness.evidenceSnapshot.shadowSummary.observed).not.toBe(0);
+    expect(review.readiness.evidenceSnapshot.shadowSummary.unavailableReason).toBeUndefined();
   });
 
   it('SPEC-HOST-PROMOTION B: a Codex-declared workspace resolves its OWN evidence-backed contract — never the OpenClaw claim; wrong-host contracts still fail runtime_compatibility', async () => {

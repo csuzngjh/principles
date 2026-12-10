@@ -1,5 +1,6 @@
 import type { ActivationDecisionRecord } from './activation-control-types.js';
 import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
+import type { ChallengerTrialStatus } from '../internalization/rule-policy/policy-challenger.js';
 
 export interface PromotionEvidenceSnapshot {
   snapshotId: string;
@@ -19,6 +20,14 @@ export interface PromotionEvidenceSnapshot {
     neutralControl: number | null;
     firstObservedAt: string | null;
     lastObservedAt: string | null;
+    /** RulePolicy decision-ledger evidence: applicable judgments in the shadow trial window. */
+    applicableJudgments?: number | null;
+    /** RulePolicy decision-ledger evidence: triggered judgments / applicable judgments. */
+    triggerRate?: number | null;
+    /** RulePolicy decision-ledger evidence: unknown-expression judgments / applicable judgments. */
+    unknownRate?: number | null;
+    /** Challenger-style trial window state used for RulePolicy shadow evidence. */
+    trial?: ChallengerTrialStatus;
     /** Why a null summary is unavailable (policy shape mismatch, missing telemetry source, ...). */
     unavailableReason?: string;
   };

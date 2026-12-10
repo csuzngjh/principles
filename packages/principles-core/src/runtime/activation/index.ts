@@ -95,6 +95,7 @@ export type { RecoveryControlCapability, RecoveryControlSurface, RecoveryControl
 export { verifyRecoveryProbeComposition } from './recovery-composition.js';
 export type { RecoveryCompositionArtifact, RecoveryCompositionInput, RecoveryCompositionProbe, RecoveryCompositionResult } from './recovery-composition.js';
 export { summarizeRuleCodeShadowEvents } from './rulecode-shadow-summary.js';
+export { readPolicyShadowSummary } from './policy-shadow-summary.js';
 export type { RuleCodeShadowSummary } from './rulecode-shadow-summary.js';
 export { buildPromotionEvidenceSnapshot, computeArtifactDigest, normalizeOwnerIdentity, verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
 export type { BuildPromotionEvidenceSnapshotInput, PromotionEvidenceOwnerIdentity, ArtifactDigestCheck } from './promotion-evidence-snapshot.js';

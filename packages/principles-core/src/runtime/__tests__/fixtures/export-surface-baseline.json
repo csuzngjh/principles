@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 2056,
+      "count": 2057,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2307,6 +2307,7 @@
         "proposalNeedsDecision",
         "readDiagnosticianOutputFromEnvelope",
         "readOwnerIdentityFile",
+        "readPolicyShadowSummary",
         "readStrategicConflictView",
         "recommendFloodNextIssue",
         "recommendLifecycleRoute",

@@ -23,6 +23,7 @@ import {
   SqliteActivationSafetyStore,
   collectOpenClawPromotionChecks,
   summarizeRuleCodeShadowEvents,
+  readPolicyShadowSummary,
   buildPromotionEvidenceSnapshot,
   detectPromptReplacementTarget,
 } from '@principles/core/runtime';
@@ -137,7 +138,7 @@ export function readShadowSummaryForArtifactActivation(input: { workspaceDir: st
   if (input.artifactContentJson !== undefined) {
     try {
       const content: unknown = JSON.parse(input.artifactContentJson);
-      if (isRulePolicyArtifactContent(content)) return unavailableShadowSummary('policy_shadow_evidence_shape_unavailable');
+      if (isRulePolicyArtifactContent(content)) return readPolicyShadowSummary({ workspaceDir: input.workspaceDir, activationId: input.activationId });
     } catch { /* malformed artifacts are rejected by validateProductionArtifact before promotion readiness */ }
   }
   return readShadowSummaryForActivation(input.workspaceDir, input.activationId, input.targetHostKind);
@@ -241,6 +242,11 @@ function formatTextOutput(result: ActivationDecision): string {
 
 function isNegativeDecision(decision: ActivationDecision['decision']): boolean {
   return decision === 'refused' || decision === 'invalid_artifact';
+}
+
+function activationDecisionDiagnostic(decision: ActivationDecision, key: 'reason' | 'nextAction'): string | undefined {
+  const value: unknown = Reflect.get(decision, key);
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 export async function handleRuntimeActivationDispatch(opts: ActivationDispatchOptions): Promise<void> {
@@ -680,6 +686,21 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
       }
       return stateManager;
     };
+    const preflightOwnerAuthenticated = actor.principal.kind === 'configured_owner' && actor.authentication.method === 'cli_owner_credential';
+    if (isFeatureEnabled(flags, 'rulecode_owner_live_decision') && isFeatureEnabled(flags, 'rulecode_safety_controls') && preflightOwnerAuthenticated) {
+      const preflightManager = await getStateManager();
+      const preflightActivation = (await new SqliteActivationStateStore(preflightManager.connection).listCodeToolHookActivations(false)).find(record => record.activationId === activationId);
+      const preflightArtifact = preflightActivation === undefined ? null : await preflightManager.piArtifactStore.getArtifactById(preflightActivation.artifactId);
+      if (preflightArtifact !== null) {
+        try {
+          const content: unknown = JSON.parse(preflightArtifact.contentJson);
+          if (isRulePolicyArtifactContent(content)) {
+            refuse('console_promotion_required', '请在 Console 激活页完成上线');
+            return;
+          }
+        } catch { /* malformed artifacts are handled by readiness validation below */ }
+      }
+    }
     const service = new RuleCodeOwnerDecisionService({
       ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
       safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
@@ -1388,6 +1409,9 @@ interface ApproveResult {
   reason?: string;
   nextAction?: string;
   approvalRolledBack?: boolean;
+  /** Structured dispatcher diagnostic preserved for --json consumers. */
+  activationReason?: string;
+  activationNextAction?: string;
 }
 
 export async function handleActivationApprove(opts: ActivationApproveOptions): Promise<void> {
@@ -1711,6 +1735,8 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
           approvalRolledBack = rollbackResult.ok;
         } catch { /* best-effort rollback */ }
       }
+      const decisionReason = completionResult.ok ? activationDecisionDiagnostic(completionResult.decision, 'reason') : undefined;
+      const decisionNextAction = completionResult.ok ? activationDecisionDiagnostic(completionResult.decision, 'nextAction') : undefined;
       const result: ApproveResult = {
         ok: false,
         approvalId: opts.approvalId,
@@ -1719,6 +1745,8 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
           ? `Approval rolled back to pending. ${!completionResult.ok ? completionResult.nextAction : 'Inspect the activation refusal and retry.'}`
           : `Approval remains 'approved'. Retry with pd runtime activation approve --approval-id ${opts.approvalId} --retry-activation${opts.targetHost === undefined ? '' : ` --target-host ${opts.targetHost}`}.`,
         approvalRolledBack,
+        ...(!completionResult.ok || decisionReason !== undefined ? { activationReason: !completionResult.ok ? completionResult.reason : decisionReason } : {}),
+        ...(!completionResult.ok || decisionNextAction !== undefined ? { activationNextAction: !completionResult.ok ? completionResult.nextAction : decisionNextAction } : {}),
       };
       if (opts.json) {
         console.log(JSON.stringify(result, null, 2));

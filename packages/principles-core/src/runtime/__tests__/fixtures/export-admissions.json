@@ -4,6 +4,19 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "readPolicyShadowSummary",
+      "kind": "value",
+      "addedIn": "PRI-1343",
+      "expiresAt": "2027-12-10",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-activation.ts",
+        "packages/pd-console/src/server/models/ActivationsConsoleModel.ts"
+      ],
+      "whyNotInternal": "RulePolicy promotion readiness must use one shared decision-ledger evidence aggregator in both the CLI read model and the authenticated Console owner-review/promotion path; keeping it core-internal would force the two production consumers to duplicate SQL window, counter and rate semantics that must not drift.",
+      "alternativeConsidered": "A narrower new package subpath was rejected because this is activation promotion evidence consumed through the existing runtime activation API, not a standalone internalization primitive; duplicating the aggregation in each consumer was rejected as a second source of truth."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "createDiagnosticianRunnerBundle",
       "kind": "value",
       "addedIn": "PRI-1292",

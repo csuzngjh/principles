@@ -1,0 +1,298 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as http from 'node:http';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import Database from 'better-sqlite3';
+import {
+  applyTrajectorySchemaBase,
+  createRuntimeStateHandle,
+  SqliteActivationStateStore,
+  SqliteApprovalQueueStore,
+  SqliteDiagnosticianCommitter,
+  type RuntimeStateHandle,
+  type DiagnosticianOutputV2,
+} from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
+import { saveHostToolDeclaration } from '@principles/host-runtime';
+import { closeServices, handleRequest, initServices } from '../../src/server/index.js';
+import { validPolicyArtifact } from '../helpers/policy-artifact.js';
+
+const PRINCIPLE_ID = 'a1100000-0000-4000-8000-000000000099';
+const RULE_ID = 'rule-policy-console';
+const NOW = '2026-12-09T00:00:00.000Z';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function dataOf(body: unknown): Record<string, unknown> {
+  if (!isRecord(body) || !isRecord(body.data)) throw new Error(`unexpected response shape: ${JSON.stringify(body)}`);
+  return body.data;
+}
+
+async function fetchJson(baseUrl: string, urlPath: string, options?: RequestInit): Promise<{ status: number; body: unknown; text: string }> {
+  const response = await fetch(`${baseUrl}${urlPath}`, options);
+  const text = await response.text();
+  try {
+    return { status: response.status, body: JSON.parse(text), text };
+  } catch {
+    return { status: response.status, body: null, text };
+  }
+}
+
+function diagnosisOutput(): DiagnosticianOutputV2 {
+  return {
+    valid: true,
+    diagnosisId: 'rule-policy-live-path-diagnosis',
+    summary: 'The host edited several files and attempted to commit without verification.',
+    rootCause: 'Behavior: verification was not performed before the commit decision.',
+    violatedPrinciples: [],
+    evidence: [],
+    confidence: 0.9,
+    recommendations: [
+      {
+        kind: 'principle',
+        description: 'Verify the actual result before committing multi-file changes.',
+        abstractedPrinciple: 'Verify the actual result before committing multi-file changes.',
+        recommendationRef: 'principle-1',
+      },
+    ],
+    schemaVersion: 'diagnostician-output-v2',
+  };
+}
+
+async function seedGovernanceMaterial(workspaceDir: string, handle: RuntimeStateHandle): Promise<{ candidateId: string; artifactId: string; approvalId: string }> {
+  const diagnosis = diagnosisOutput();
+  await handle.stateManager.createTask({
+    taskId: 'diagnosis-live-path', taskKind: 'diagnostician', status: 'succeeded',
+    inputRef: 'owner-provided-evidence', attemptCount: 1, maxAttempts: 3,
+  });
+  await handle.stateManager.runStore.createRun({
+    runId: 'diagnosis-live-path-run', taskId: 'diagnosis-live-path', runtimeKind: 'test-double',
+    startedAt: NOW, attemptNumber: 1, executionStatus: 'succeeded', outputPayload: JSON.stringify(diagnosis),
+  });
+  await new SqliteDiagnosticianCommitter(handle.stateManager.connection).commit({
+    taskId: 'diagnosis-live-path', runId: 'diagnosis-live-path-run', output: diagnosis,
+    idempotencyKey: 'rule-policy-live-path-diagnosis-commit',
+  });
+  const candidates = await handle.stateManager.getCandidatesByTaskId('diagnosis-live-path');
+  const candidate = candidates.find(row => row.rawRecommendationKind === 'principle');
+  if (!candidate) throw new Error('the real diagnostician commit did not create the principle candidate');
+
+  addPrincipleToLedger(path.join(workspaceDir, '.state'), {
+    id: PRINCIPLE_ID, version: 1,
+    text: 'Verify the actual result before committing multi-file changes.',
+    triggerPattern: 'multi-file commit', action: 'verify first', status: 'candidate', priority: 'P1',
+    scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0,
+    painPreventedCount: 0, derivedFromPainIds: [candidate.candidateId], ruleIds: [], conflictsWithPrincipleIds: [],
+    createdAt: NOW, updatedAt: NOW,
+  });
+
+  const dreamerTaskId = `dreamer-${candidate.candidateId}-code_tool_hook`;
+  const dreamerArtifactId = 'pi-art-dreamer-live-path';
+  await handle.stateManager.createTask({
+    taskId: dreamerTaskId, taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+    diagnosticJson: JSON.stringify({ candidateId: candidate.candidateId }),
+  });
+  await handle.stateManager.piArtifactStore.upsertArtifact({
+    artifactId: dreamerArtifactId, artifactKind: 'principle', sourceTaskId: dreamerTaskId,
+    lineageArtifactIds: [], validationStatus: 'validated', contentJson: '{}', createdAt: NOW, updatedAt: NOW,
+  });
+
+  const artifactId = 'pi-art-rule-policy-live-path';
+  await handle.stateManager.piArtifactStore.upsertArtifact({
+    artifactId,
+    artifactKind: 'rule',
+    sourceTaskId: 'scribe-live-path',
+    sourcePrincipleId: PRINCIPLE_ID,
+    sourceRuleId: RULE_ID,
+    lineageArtifactIds: [dreamerArtifactId],
+    validationStatus: 'validated',
+    contentJson: JSON.stringify(validPolicyArtifact()),
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  const approval = await new SqliteApprovalQueueStore(handle.stateManager.connection).enqueue({
+    artifactId,
+    channel: 'code_tool_hook',
+    riskLevel: 'high',
+    confidence: 0.9,
+    summary: 'Activate the RulePolicy artifact in shadow mode.',
+    triggerReason: 'RulePolicy live-path regression fixture.',
+  }, NOW);
+  return { candidateId: candidate.candidateId, artifactId, approvalId: approval.approvalId };
+}
+
+async function seedShadowEvidence(workspaceDir: string, input: { artifactId: string; activationId: string; activatedAt: string }): Promise<void> {
+  const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+  try {
+    const ledger = new SqliteDecisionLedgerStore(handle.stateManager.connection);
+    const baseMs = Date.parse(input.activatedAt);
+    for (let index = 0; index < 5; index += 1) {
+      ledger.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'openclaw-session-live-path' }, new Date(baseMs + index));
+    }
+    const decision = (toolCallId: string, offsetMs: number, exprResult: 'true' | 'unknown', conclusion: 'observe' | 'unknown') => ledger.recordDecision({
+      ruleId: RULE_ID,
+      ruleLineageId: 'lineage-policy-console',
+      artifactId: input.artifactId,
+      activationId: input.activationId,
+      mode: 'shadow',
+      hostKind: 'openclaw',
+      projectWorkspacePath: workspaceDir,
+      hostSessionId: 'openclaw-session-live-path',
+      toolCallId,
+      exprResult,
+      conclusion,
+      missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] },
+      facts: { 'session.writeTargets': exprResult === 'true' ? 3 : { unknown: true, reason: 'fixture unknown fact' } },
+      advisoryDelivered: false,
+    }, new Date(baseMs + offsetMs));
+    decision('tool-live-path-1', 100, 'true', 'observe');
+    decision('tool-live-path-2', 200, 'true', 'observe');
+    decision('tool-live-path-3', 300, 'unknown', 'unknown');
+  } finally {
+    await handle.close();
+  }
+}
+
+describe('RulePolicy first live promotion through the real Console HTTP route', () => {
+  let server: http.Server | undefined;
+  let baseUrl = '';
+  let workspaceDir = '';
+  let priorOwnerId: string | undefined;
+  let priorCredentialId: string | undefined;
+
+  beforeAll(async () => {
+    priorOwnerId = process.env.PD_OWNER_ID;
+    priorCredentialId = process.env.PD_OWNER_CREDENTIAL_ID;
+    process.env.PD_OWNER_ID = 'owner-live-path-test';
+    process.env.PD_OWNER_CREDENTIAL_ID = 'credential-live-path-test';
+
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-rule-policy-live-path-'));
+    const declared = saveHostToolDeclaration(workspaceDir, {
+      version: 1,
+      hostKind: 'openclaw',
+      mappings: [
+        { rawToolName: 'exec', canonicalKind: 'execute' },
+        { rawToolName: 'write', canonicalKind: 'write' },
+        { rawToolName: 'edit', canonicalKind: 'write' },
+      ],
+      declaredAt: NOW,
+    });
+    if (!declared.ok) throw new Error(`host declaration save failed: ${declared.reason}`);
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(workspaceDir)), { recursive: true });
+    const trajectory = new Database(resolveTrajectoryDbPath(workspaceDir));
+    applyTrajectorySchemaBase(trajectory);
+    trajectory.close();
+
+    const handle = await createRuntimeStateHandle({ workspaceDir });
+    const seeded = await seedGovernanceMaterial(workspaceDir, handle);
+    await handle.close();
+
+    const services = await initServices(workspaceDir);
+    server = http.createServer(handleRequest(services));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('no server address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const approved = await fetchJson(baseUrl, `/api/approvals/${encodeURIComponent(seeded.approvalId)}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'Approve the RulePolicy into shadow observation.' }),
+    });
+    expect(approved.status, approved.text).toBe(200);
+
+    const readHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const activations = await new SqliteActivationStateStore(readHandle.stateManager.connection).listCodeToolHookActivations(true);
+      const activation = activations.find(record => record.artifactId === seeded.artifactId && record.action === 'code_tool_hook_shadow_activate' && record.deactivatedAt === null);
+      if (!activation) throw new Error(`shadow activation was not created through the Console approval route: ${approved.text}`);
+      await seedShadowEvidence(workspaceDir, { artifactId: seeded.artifactId, activationId: activation.activationId, activatedAt: activation.activatedAt });
+    } finally {
+      await readHandle.close();
+    }
+  }, 30_000);
+
+  afterAll(async () => {
+    if (priorOwnerId === undefined) delete process.env.PD_OWNER_ID;
+    else process.env.PD_OWNER_ID = priorOwnerId;
+    if (priorCredentialId === undefined) delete process.env.PD_OWNER_CREDENTIAL_ID;
+    else process.env.PD_OWNER_CREDENTIAL_ID = priorCredentialId;
+    const activeServer = server;
+    if (activeServer !== undefined) {
+      await new Promise<void>((resolve, reject) => activeServer.close(error => (error ? reject(error) : resolve())));
+    }
+    await closeServices();
+    if (workspaceDir !== '') fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('promotes a fresh approved shadow RulePolicy to live and persists ledger-derived evidence', { timeout: 30_000 }, async () => {
+    const readHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    let activationId = '';
+    let artifactId = '';
+    try {
+      const activation = (await new SqliteActivationStateStore(readHandle.stateManager.connection).listCodeToolHookActivations(true))
+        .find(record => record.action === 'code_tool_hook_shadow_activate' && record.deactivatedAt === null);
+      if (!activation) throw new Error('fixture shadow activation missing');
+      activationId = activation.activationId;
+      artifactId = activation.artifactId;
+    } finally {
+      await readHandle.close();
+    }
+
+    const reviewResponse = await fetchJson(baseUrl, `/api/activations/${encodeURIComponent(activationId)}/owner-review`);
+    expect(reviewResponse.status, reviewResponse.text).toBe(200);
+    const review = dataOf(reviewResponse.body);
+    const readiness = review.readiness;
+    const artifact = review.artifact;
+    const controlState = review.controlState;
+    if (!isRecord(readiness) || !isRecord(artifact) || !isRecord(controlState)) throw new Error(`owner review payload incomplete: ${reviewResponse.text}`);
+    expect(readiness.status, reviewResponse.text).toBe('evidence_insufficient');
+    const shadowSummary = isRecord(readiness.evidenceSnapshot) && isRecord(readiness.evidenceSnapshot.shadowSummary)
+      ? readiness.evidenceSnapshot.shadowSummary
+      : null;
+    expect(shadowSummary).toMatchObject({
+      observed: 5,
+      applicableJudgments: 5,
+      matched: 2,
+      neutralControl: 2,
+      triggerRate: 0.4,
+      unknownRate: 0.2,
+    });
+
+    const promoteResponse = await fetchJson(baseUrl, `/api/activations/${encodeURIComponent(activationId)}/promote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: 'rule-policy-live-path-promote',
+        reasonCode: 'controlled_rollout',
+        note: 'Controlled first-live rollout for a regression-tested RulePolicy.',
+        artifactId,
+        artifactDigest: artifact.digest,
+        controlVersion: controlState.version,
+        confirmed: true,
+        enforcement: { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 },
+      }),
+    });
+    expect(promoteResponse.status, promoteResponse.text).toBe(200);
+    expect(dataOf(promoteResponse.body)).toMatchObject({ decision: 'promoted', activationId });
+
+    const verifyHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const activation = (await new SqliteActivationStateStore(verifyHandle.stateManager.connection).listCodeToolHookActivations(true))
+        .find(record => record.activationId === activationId);
+      expect(activation).toMatchObject({ action: 'code_tool_hook_live_activate', deactivatedAt: null });
+      expect(typeof activation?.promotedAt).toBe('string');
+      const snapshotRow: unknown = verifyHandle.stateManager.connection.getDb()
+        .prepare('SELECT shadow_summary FROM activation_evidence_snapshots ORDER BY created_at DESC LIMIT 1').get();
+      if (!isRecord(snapshotRow) || typeof snapshotRow.shadow_summary !== 'string') throw new Error('promotion evidence snapshot missing');
+      const persistedSummary: unknown = JSON.parse(snapshotRow.shadow_summary);
+      expect(persistedSummary).toMatchObject({ applicableJudgments: 5, triggerRate: 0.4, unknownRate: 0.2 });
+    } finally {
+      await verifyHandle.close();
+    }
+  });
+});

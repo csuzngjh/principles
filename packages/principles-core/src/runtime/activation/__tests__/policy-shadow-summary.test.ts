@@ -1,0 +1,142 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { SqliteConnection } from '../../store/sqlite-connection.js';
+import { SqliteDecisionLedgerStore } from '../../store/rule-policy/sqlite-decision-ledger-store.js';
+import { readPolicyShadowSummary } from '../policy-shadow-summary.js';
+import { validPolicyArtifact } from '../../internalization/__tests__/policy-artifact-test-fixture.js';
+
+const ACTIVATION_ID = 'act-policy-summary';
+const ARTIFACT_ID = 'artifact-policy-summary';
+const RULE_ID = 'rule-policy-eval';
+const ACTIVATED_AT = '2026-12-09T00:00:00.000Z';
+
+function seedActivation(workspaceDir: string): SqliteConnection {
+  const connection = new SqliteConnection({ workspaceDir, readonly: false });
+  const db = connection.getDb();
+  db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-policy-summary', 'dreamer', 'succeeded', ?, ?)").run(ACTIVATED_AT, ACTIVATED_AT);
+  db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+    VALUES (?, 'rule', 'task-policy-summary', ?, '["pi-art-dreamer-policy-summary"]', 'validated', ?, ?, ?)`)
+    .run(ARTIFACT_ID, RULE_ID, JSON.stringify(validPolicyArtifact()), ACTIVATED_AT, ACTIVATED_AT);
+  db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+    VALUES (?, 'idem-policy-summary', ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-policy-eval', ?, NULL)`)
+    .run(ACTIVATION_ID, ARTIFACT_ID, ACTIVATED_AT);
+  return connection;
+}
+
+function recordEvidence(store: SqliteDecisionLedgerStore, workspaceDir: string): void {
+  const base = Date.parse(ACTIVATED_AT);
+  for (let index = 0; index < 5; index += 1) {
+    store.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-summary' }, new Date(base + index));
+  }
+  const decision = (input: { toolCallId: string; offset: number; exprResult: 'true' | 'unknown'; hostKind?: 'openclaw' | 'codex' }) => store.recordDecision({
+    ruleId: RULE_ID,
+    ruleLineageId: 'lineage-policy-eval',
+    artifactId: ARTIFACT_ID,
+    activationId: ACTIVATION_ID,
+    mode: 'shadow',
+    hostKind: input.hostKind ?? 'openclaw',
+    projectWorkspacePath: workspaceDir,
+    hostSessionId: 'session-policy-summary',
+    toolCallId: input.toolCallId,
+    exprResult: input.exprResult,
+    conclusion: input.exprResult === 'unknown' ? 'unknown' : 'observe',
+    missing: { acts: [], customChecks: [] },
+    trace: { conditions: [], unknownFacts: [], notes: [] },
+    facts: {},
+    advisoryDelivered: false,
+  }, new Date(base + input.offset));
+  decision({ toolCallId: 'tool-policy-1', offset: 1, exprResult: 'true' });
+  decision({ toolCallId: 'tool-policy-2', offset: 2, exprResult: 'true', hostKind: 'codex' });
+  decision({ toolCallId: 'tool-policy-3', offset: 3, exprResult: 'unknown' });
+}
+
+describe('readPolicyShadowSummary', () => {
+  let workspaceDir: string;
+
+  beforeEach(() => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-policy-shadow-summary-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('summarizes non-zero decision-ledger evidence and documents the counter/decision-row denominator semantics', () => {
+    const connection = seedActivation(workspaceDir);
+    const store = new SqliteDecisionLedgerStore(connection);
+    recordEvidence(store, workspaceDir);
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+
+    expect(summary).toMatchObject({
+      observed: 5,
+      applicableJudgments: 5,
+      matched: 2,
+      neutralControl: 2,
+      triggerRate: 0.4,
+      unknownRate: 0.2,
+      errors: 0,
+      firstObservedAt: ACTIVATED_AT,
+      lastObservedAt: '2026-12-09T00:00:00.004Z',
+    });
+    expect(summary.unavailableReason).toBeUndefined();
+    expect(summary.trial).toMatchObject({ complete: false, applicableJudgments: 5 });
+
+    // The measurements are not the same row count by design: counters count every
+    // applicable judgment (including not_triggered judgments the ledger deliberately
+    // does not persist); the three decision rows are the non-not_triggered evidence
+    // used for trigger/unknown numerators. The rates therefore share the broader
+    // applicable-judgment denominator rather than claiming row-count equality.
+    const verify = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const rows = verify.getDb().prepare("SELECT COUNT(*) AS n FROM policy_decisions WHERE activation_id = ? AND mode = 'shadow'").get(ACTIVATION_ID) as { n: number };
+      expect(rows.n).toBe(3);
+      expect(summary.applicableJudgments).toBe(5);
+    } finally {
+      verify.close();
+    }
+  });
+
+  it('is rule-scoped across hosts rather than host-filtered', () => {
+    const connection = seedActivation(workspaceDir);
+    recordEvidence(new SqliteDecisionLedgerStore(connection), workspaceDir);
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+
+    expect(summary.applicableJudgments).toBe(5);
+    expect(summary.matched).toBe(2);
+  });
+
+  it('documents aggregate-counter boundary overcount instead of inventing proration the schema cannot prove', () => {
+    const connection = seedActivation(workspaceDir);
+    const store = new SqliteDecisionLedgerStore(connection);
+    const activatedMs = Date.parse(ACTIVATED_AT);
+    store.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-summary' }, new Date(activatedMs - 1000));
+    store.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-summary' }, new Date(activatedMs + 1000));
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:02.000Z' });
+
+    // The same `(rule_id, mode, host_session_id)` aggregate row overlaps the
+    // activation boundary. It has no per-judgment timestamps or activation id,
+    // so the reader can only include the whole row; it must not fabricate a
+    // fractional in-window count. This is a documented measurement limitation,
+    // not proof that both judgments happened after activation.
+    expect(summary.applicableJudgments).toBe(2);
+    expect(summary.firstObservedAt).toBe('2026-12-08T23:59:59.000Z');
+  });
+
+  it('returns a measured zero summary for a fresh activation with no evidence', () => {
+    const connection = seedActivation(workspaceDir);
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+
+    expect(summary).toMatchObject({ observed: 0, applicableJudgments: 0, matched: 0, neutralControl: 0, triggerRate: 0, unknownRate: 0 });
+    expect(summary.unavailableReason).toBeUndefined();
+  });
+});
