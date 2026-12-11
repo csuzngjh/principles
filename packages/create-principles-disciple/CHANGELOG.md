@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.3
+
+### Patch Changes
+
+- 59a53c9: Retire the executable RuleCode generation and evaluation chain. Rule activation and host enforcement now admit only declarative RulePolicyV2 artifacts; historical code-bearing artifacts remain read-only evidence and are never compiled or executed.
+
 ## 1.160.2
 
 ### Patch Changes

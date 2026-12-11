@@ -1,5 +1,14 @@
 # @principles/codex-adapter
 
+## 0.17.10
+
+### Patch Changes
+
+- Updated dependencies [0353dcb]
+- Updated dependencies [59a53c9]
+  - @principles/core@13.0.0
+  - @principles/host-runtime@6.0.0
+
 ## 0.17.9
 
 ### Patch Changes

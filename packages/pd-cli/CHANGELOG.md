@@ -1,5 +1,21 @@
 # @principles/pd-cli
 
+## 5.0.0
+
+### Major Changes
+
+- 59a53c9: Retire the executable RuleCode generation and evaluation chain. Rule activation and host enforcement now admit only declarative RulePolicyV2 artifacts; historical code-bearing artifacts remain read-only evidence and are never compiled or executed.
+
+### Patch Changes
+
+- Updated dependencies [0353dcb]
+- Updated dependencies [59a53c9]
+  - @principles/core@13.0.0
+  - @principles/host-runtime@6.0.0
+  - principles-disciple@8.0.0
+  - @principles/codex-adapter@0.17.10
+  - @principles/workbuddy-adapter@0.11.9
+
 ## 4.6.0
 
 ### Minor Changes

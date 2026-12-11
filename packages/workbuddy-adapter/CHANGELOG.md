@@ -1,5 +1,14 @@
 # @principles/workbuddy-adapter
 
+## 0.11.9
+
+### Patch Changes
+
+- Updated dependencies [0353dcb]
+- Updated dependencies [59a53c9]
+  - @principles/core@13.0.0
+  - @principles/host-runtime@6.0.0
+
 ## 0.11.8
 
 ### Patch Changes

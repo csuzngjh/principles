@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 8.0.0
+
+### Major Changes
+
+- 59a53c9: Retire the executable RuleCode generation and evaluation chain. Rule activation and host enforcement now admit only declarative RulePolicyV2 artifacts; historical code-bearing artifacts remain read-only evidence and are never compiled or executed.
+
 ## 7.2.0
 
 ### Minor Changes
