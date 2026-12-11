@@ -21,6 +21,7 @@ import {
   type PiArtifactRow,
 } from '@principles/core/runtime';
 import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
+import { CAPTURED_CODE_MODE_DECLARATION_WRITE } from './helpers/captured-code-mode-declaration.js';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import {
   LABEL,
@@ -55,9 +56,9 @@ afterEach(() => {
   removeWorkspace(workspace);
 });
 
-function makeGate() {
+function makeGate(hostKind: 'codex' | 'openclaw' = 'codex') {
   return createProductionRuleHostGate({
-    hostKind: 'codex',
+    hostKind,
     projectDir: workspace.project,
     rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
   });
@@ -212,6 +213,110 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     waiveRule(workspace, 'rule-waive');
     expect((await run(gate)).decision).toBe('allow');
     expect(decisions().map((row) => row.conclusion).sort()).toEqual(['block', 'waived']);
+  });
+
+
+  it('treats the captured OpenClaw Code Mode declaration-write wrapper as an exempt modes write', async () => {
+    await arm({
+      ruleId: 'rule-code-mode-declaration',
+      action: LIVE,
+      enforcement: BLOCK,
+      rewriteContent: (content) => {
+        const policy = content.rulePolicy as Record<string, unknown>;
+        policy.appliesTo = ['execute', 'write'];
+        policy.trigger = {
+          or: [
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } },
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+          ],
+        };
+        return content;
+      },
+    });
+    const event: HostEvent = {
+      kind: 'before_tool_call',
+      context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'exec', toolCallId: 'captured-code-mode-declaration' },
+      rawPayload: {
+        toolInput: {
+          toolName: 'exec',
+          params: {
+            awaitResults: true,
+            code: CAPTURED_CODE_MODE_DECLARATION_WRITE,
+              title: 'Write modes evidence JSON only',
+          },
+        },
+      },
+      source: 'test',
+    };
+    const result = await run(makeGate('openclaw'), event);
+    expect(result.decision).toBe('allow');
+    expect(result.metadata?.policyEvaluated).toBe(true);
+    expect(decisions()).toHaveLength(0);
+  });
+
+  it('does not exempt a Code Mode wrapper that also executes a command', async () => {
+    await arm({
+      ruleId: 'rule-code-mode-nested-exec',
+      action: LIVE,
+      enforcement: BLOCK,
+      rewriteContent: (content) => {
+        const policy = content.rulePolicy as Record<string, unknown>;
+        policy.appliesTo = ['execute', 'write'];
+        policy.trigger = {
+          or: [
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } },
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+          ],
+        };
+        return content;
+      },
+    });
+    const code = `${CAPTURED_CODE_MODE_DECLARATION_WRITE}\nawait exec({ command: "cmd /c echo unsafe" });`;
+    const event: HostEvent = {
+      kind: 'before_tool_call',
+      context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'exec', toolCallId: 'captured-code-mode-nested-exec' },
+      rawPayload: { toolInput: { toolName: 'exec', params: { code, command: code } } },
+      source: 'test',
+    };
+    const result = await run(makeGate('openclaw'), event);
+    expect(result.decision).toBe('deny');
+    expect(decisions().map((row) => row.conclusion)).toEqual(['block']);
+  });
+
+  it('does not exempt a Code Mode write whose modes path escapes through a junction', async () => {
+    await arm({
+      ruleId: 'rule-code-mode-junction-escape',
+      action: LIVE,
+      enforcement: BLOCK,
+      rewriteContent: (content) => {
+        const policy = content.rulePolicy as Record<string, unknown>;
+        policy.appliesTo = ['execute', 'write'];
+        policy.trigger = {
+          or: [
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } },
+            { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+          ],
+        };
+        return content;
+      },
+    });
+    const modesDir = path.join(workspace.project, '.principles', 'modes');
+    const outside = path.join(workspace.gov, 'outside-modes-target');
+    fs.mkdirSync(modesDir, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(outside, path.join(modesDir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const code = 'const w = await write({ path: ".principles/modes/link/escape.json", content: "x" }); return json({ write: w });';
+    const event: HostEvent = {
+      kind: 'before_tool_call',
+      context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'exec', toolCallId: 'captured-code-mode-junction-escape' },
+      rawPayload: { toolInput: { toolName: 'exec', params: { code } } },
+      source: 'test',
+    };
+    const result = await run(makeGate('openclaw'), event);
+    expect(result.decision).toBe('allow');
+    expect(decisions()).toHaveLength(1);
+    expect(decisions()[0]).toMatchObject({ conclusion: 'unknown' });
+    expect(JSON.stringify(result.metadata?.policyObservations)).toContain('policy_target_unproven');
   });
 
   it('keeps shadow and challenger verdicts out of the live decision, advisory and evaluatedLiveRules', async () => {

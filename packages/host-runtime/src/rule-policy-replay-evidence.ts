@@ -11,6 +11,7 @@
 import Database from 'better-sqlite3';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
+import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
 import {
   effectiveExemptPrefixes,
   referencedFactIds,
@@ -170,8 +171,18 @@ interface ReplayCallContext {
 function replayCall(context: ReplayCallContext): ReplayTimelineCall {
   const { rows, row, sequence, policy, toolSemantics, platform } = context;
   const params = parseParams(row);
-  const canonicalKind = toolSemantics.resolve(row.toolName);
-  const action = buildRuleHostAction(row.toolName, params, row.projectDir, {
+  if (!validHost(row.hostKind)) throw new Error(`replay_host_kind_invalid:${row.id}`);
+  const { hostKind } = row;
+  const route = assessRulePolicyProductionRoute({
+    toolName: row.toolName,
+    params,
+    projectDir: row.projectDir,
+    toolSemantics,
+    hostKind,
+    platform,
+  });
+  const { canonicalKind } = route;
+  const action = route.action ?? buildRuleHostAction(row.toolName, params, row.projectDir, {
     canonicalKind,
     writePayloadFormat: toolSemantics.resolveWritePayloadFormat(row.toolName),
     platform,
@@ -202,8 +213,6 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall {
     paramsJson: entry.paramsJson,
     ...(entry.toolUseId === undefined ? {} : { toolUseId: entry.toolUseId }),
   })), prior.length > HISTORY_LIMIT, { projectDir: row.projectDir, toolSemantics, currentToolUseId: row.toolUseId ?? '' });
-  if (!validHost(row.hostKind)) throw new Error(`replay_host_kind_invalid:${row.id}`);
-  const { hostKind } = row;
   const callExemptPrefixes = effectiveExemptPrefixes(policy, {
     builtin: BUILTIN_EXEMPT_PREFIXES,
     hostDefault: defaultExemptPrefixes(hostKind),

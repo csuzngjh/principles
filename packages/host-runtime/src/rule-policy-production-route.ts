@@ -11,7 +11,8 @@ import {
   deriveToolHintsFromCanonicalKind,
   isRuleHostEvaluableKind,
 } from '@principles/core/runtime/internalization/rule-host-input-builder';
-import type { ToolSemanticRegistry } from '@principles/core/runtime';
+import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
+import { analyzeCodeModeSingleWrite } from './code-mode-write.js';
 
 export type RulePolicyProductionRouteReason =
   | 'admitted'
@@ -70,6 +71,8 @@ export function assessRulePolicyProductionRoute(input: {
   readonly params: Record<string, unknown>;
   readonly projectDir: string;
   readonly toolSemantics: ToolSemanticRegistry;
+  /** Host identity evidence: Code Mode helper reclassification is owned by OpenClaw only. */
+  readonly hostKind?: GovernanceHostKind;
   readonly trustedPdBinaries?: readonly string[];
   /** Platform used for policy path keys; defaults to the caller's process platform inside the action builder. */
   readonly platform?: string;
@@ -85,22 +88,49 @@ export function assessRulePolicyProductionRoute(input: {
       reason: 'canonical_kind_not_evaluable',
     };
   }
-  const { isBashTool, isWriteTool } = deriveToolHintsFromCanonicalKind(canonicalKind);
-  const writePayloadFormat = input.toolSemantics.resolveWritePayloadFormat(input.toolName);
-  const action = buildRuleHostAction(input.toolName, input.params, input.projectDir, {
-    isBashTool,
-    isWriteTool,
-    canonicalKind,
-    ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
-    ...(input.trustedPdBinaries !== undefined && input.trustedPdBinaries.length > 0
-      ? { trustedPdBinaries: input.trustedPdBinaries }
-      : {}),
-    ...(input.platform !== undefined ? { platform: input.platform } : {}),
-  });
-  if (action.normalizedPath === null || action.normalizedPath === '') {
+  const buildOriginalAction = () => {
+    const { isBashTool, isWriteTool } = deriveToolHintsFromCanonicalKind(canonicalKind);
+    const writePayloadFormat = input.toolSemantics.resolveWritePayloadFormat(input.toolName);
+    return buildRuleHostAction(input.toolName, input.params, input.projectDir, {
+      isBashTool,
+      isWriteTool,
+      canonicalKind,
+      ...(writePayloadFormat !== undefined ? { writePayloadFormat } : {}),
+      ...(input.trustedPdBinaries !== undefined && input.trustedPdBinaries.length > 0
+        ? { trustedPdBinaries: input.trustedPdBinaries }
+        : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
+  };
+
+  let routedCanonicalKind = canonicalKind;
+  let routedAction = buildOriginalAction();
+  if (canonicalKind === 'execute' && input.hostKind === 'openclaw') {
+    const codeModeWrite = analyzeCodeModeSingleWrite(input.params.code);
+    if (codeModeWrite.ok) {
+      const candidateAction = buildRuleHostAction(
+        input.toolName,
+        { ...input.params, path: codeModeWrite.path },
+        input.projectDir,
+        {
+          isBashTool: false,
+          isWriteTool: true,
+          canonicalKind: 'write',
+          ...(input.platform !== undefined ? { platform: input.platform } : {}),
+        },
+      );
+      const { targetPaths } = candidateAction;
+      if (targetPaths?.length === 1 && targetPaths[0]?.startsWith('.principles/modes/') === true) {
+        routedCanonicalKind = 'write';
+        routedAction = candidateAction;
+      }
+    }
+  }
+
+  if (routedAction.normalizedPath === null || routedAction.normalizedPath === '') {
     return {
       toolName: input.toolName,
-      canonicalKind,
+      canonicalKind: routedCanonicalKind,
       ruleHostEvaluableKind: true,
       actionTargetPresent: false,
       admitted: false,
@@ -109,11 +139,11 @@ export function assessRulePolicyProductionRoute(input: {
   }
   return {
     toolName: input.toolName,
-    canonicalKind,
+    canonicalKind: routedCanonicalKind,
     ruleHostEvaluableKind: true,
     actionTargetPresent: true,
     admitted: true,
     reason: 'admitted',
-    action: action as RoutedRuleHostAction,
+    action: routedAction as RoutedRuleHostAction,
   };
 }

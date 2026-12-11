@@ -220,6 +220,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       params: input.params,
       projectDir: options.projectDir ?? event.context.workspaceDir,
       toolSemantics,
+      ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
       trustedPdBinaries: policyRuntime.trustedPdBinaries(),
     });
     // PRI-1184 / F3': only the write, execute and agent families enter rule
