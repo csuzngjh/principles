@@ -9,7 +9,7 @@ import type { HostEvent } from '@principles/core/host';
 import { applyTrajectorySchemaBase, extractFilePathFromParams, TRAJECTORY_SCHEMA_VERSION } from '@principles/core/runtime';
 import { capturePreGateOpportunity, createProductionHostRuntime, recordForwardGateDecision } from '../src/index.js';
 import { recordVerifiedToolOutcomes, type PainDatabaseFactory } from '../src/production-pain-evidence.js';
-import { FORWARD_AUTHORIZATION_SCHEMA, FORWARD_REAL_SCOPE, forwardObservationScopeAuthorized, forwardObservationWorkspaceDigest } from '@principles/core/runtime/forward-observation-scope';
+import { buildForwardObservationRealAuthorization, forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
 process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
@@ -30,17 +30,14 @@ function workspaceWithTrajectory(): string {
 
 
 function writeRealAuthorization(workspaceDir: string, hostKinds: string[]): void {
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), `${JSON.stringify({
-    schema: FORWARD_AUTHORIZATION_SCHEMA,
-    synthetic: false,
-    scope: FORWARD_REAL_SCOPE,
+  fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), `${JSON.stringify(buildForwardObservationRealAuthorization({
+    workspaceDir,
     decisionId: 'E1-D01-host-runtime-test',
     purpose: 'bounded E1 production-path authorization test',
-    workspaceDigest: forwardObservationWorkspaceDigest(workspaceDir),
     hostKinds,
     effectiveAt: '2026-01-01T00:00:00.000Z',
     expiresAt: '2099-01-01T00:00:00.000Z',
-  }, null, 2)}
+  }), null, 2)}
 `);
 }
 

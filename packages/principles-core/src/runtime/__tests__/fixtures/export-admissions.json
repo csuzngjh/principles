@@ -943,6 +943,30 @@
       "alternativeConsidered": "A duplicated host-local predicate was rejected because authorization drift is a security boundary failure, not a convenience abstraction."
     },
     {
+      "entry": "./runtime/forward-observation-scope",
+      "symbol": "buildForwardObservationRealAuthorization",
+      "kind": "value",
+      "addedIn": "PRI-1343",
+      "expiresAt": "2027-12-11",
+      "consumers": [
+        "scripts/dev/pd-lab/forward-authorization.mjs"
+      ],
+      "whyNotInternal": "The operator authorization tool lives outside principles-core but must serialize the exact workspace-bound real-pilot authorization contract owned by core; duplicating field names and digest logic in the script would let the operator artifact drift from the fail-closed validator.",
+      "alternativeConsidered": "Exporting schema constants and the workspace digest separately was rejected because it widens the public surface more and still makes the script assemble the security-sensitive object itself."
+    },
+    {
+      "entry": "./runtime/forward-observation-scope",
+      "symbol": "inspectForwardObservationAuthorization",
+      "kind": "value",
+      "addedIn": "PRI-1343",
+      "expiresAt": "2027-12-11",
+      "consumers": [
+        "scripts/dev/pd-lab/forward-authorization.mjs"
+      ],
+      "whyNotInternal": "Operator validation must report the same structured reason vocabulary enforced by host writers; keeping inspection internal would force the script to duplicate filesystem, expiry, withdrawal, host-scope, and workspace-binding checks.",
+      "alternativeConsidered": "A boolean-only predicate was rejected because operators need a machine-readable reason for refusal; duplicating validation inside the script was rejected as a second security authority."
+    },
+    {
       "entry": "./runtime/trajectory-schema",
       "symbol": "migrateTrajectorySchemaV3ToV4",
       "kind": "value",

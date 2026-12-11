@@ -74,6 +74,34 @@ export function formatForwardObservationAuthorizationWithCloseRules(input: {
 `;
 }
 
+
+/** Build the canonical real-pilot authorization object for an operator tool.
+ * Validation/inspection remains fail-closed in this same module; host runtime
+ * code never calls this builder. */
+export function buildForwardObservationRealAuthorization(input: {
+  workspaceDir: string;
+  decisionId: string;
+  purpose: string;
+  hostKinds: readonly string[];
+  effectiveAt: string;
+  expiresAt: string;
+  closeRules?: readonly ForwardSyntheticCloseRuleFixture[];
+}): Record<string, unknown> {
+  const authorization: Record<string, unknown> = {
+    schema: FORWARD_AUTHORIZATION_SCHEMA,
+    synthetic: false,
+    scope: FORWARD_REAL_SCOPE,
+    decisionId: input.decisionId,
+    purpose: input.purpose,
+    workspaceDigest: forwardObservationWorkspaceDigest(input.workspaceDir),
+    hostKinds: [...input.hostKinds],
+    effectiveAt: input.effectiveAt,
+    expiresAt: input.expiresAt,
+  };
+  if (input.closeRules !== undefined && input.closeRules.length > 0) authorization.closeRules = [...input.closeRules];
+  return authorization;
+}
+
 function isRecordRow(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

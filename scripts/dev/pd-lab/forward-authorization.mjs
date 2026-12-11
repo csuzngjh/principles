@@ -6,10 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  FORWARD_AUTHORIZATION_SCHEMA,
-  FORWARD_HOST_KINDS,
-  FORWARD_REAL_SCOPE,
-  forwardObservationWorkspaceDigest,
+  buildForwardObservationRealAuthorization,
   inspectForwardObservationAuthorization,
 } from '@principles/core/runtime/forward-observation-scope';
 
@@ -70,7 +67,7 @@ function parseHosts(value) {
   if (typeof value !== 'string') return null;
   const hosts = value.split(',').map((item) => item.trim()).filter(Boolean);
   if (hosts.length === 0 || new Set(hosts).size !== hosts.length) return null;
-  if (!hosts.every((host) => FORWARD_HOST_KINDS.includes(host))) return null;
+  if (!hosts.every((host) => ['codex', 'openclaw', 'workbuddy'].includes(host))) return null;
   return hosts;
 }
 
@@ -100,19 +97,17 @@ function buildAuthorization(workspace, options) {
   if (!(Date.parse(options.effectiveAt) < Date.parse(options.expiresAt))) return { error: 'validity_window_inverted' };
   const closeRules = parseCloseRules(options.closeRules);
   if (closeRules === null) return { error: 'close_rule_invalid' };
-  const authorization = {
-    schema: FORWARD_AUTHORIZATION_SCHEMA,
-    synthetic: false,
-    scope: FORWARD_REAL_SCOPE,
-    decisionId: options.decisionId,
-    purpose: options.purpose,
-    workspaceDigest: forwardObservationWorkspaceDigest(workspace),
-    hostKinds: hosts,
-    effectiveAt: options.effectiveAt,
-    expiresAt: options.expiresAt,
+  return {
+    authorization: buildForwardObservationRealAuthorization({
+      workspaceDir: workspace,
+      decisionId: options.decisionId,
+      purpose: options.purpose,
+      hostKinds: hosts,
+      effectiveAt: options.effectiveAt,
+      expiresAt: options.expiresAt,
+      closeRules,
+    }),
   };
-  if (closeRules.length > 0) authorization.closeRules = closeRules;
-  return { authorization };
 }
 
 function commandValidate(options) {
