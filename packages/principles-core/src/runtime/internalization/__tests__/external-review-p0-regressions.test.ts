@@ -15,7 +15,6 @@ import * as os from 'node:os';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { InternalizationOrchestrator } from '../internalization-orchestrator.js';
 import { ArtificerRunner } from '../artificer-runner.js';
-import { DefaultArtificerValidator } from '../artificer-output.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import { storeEmitter } from '../../store/event-emitter.js';
@@ -240,8 +239,7 @@ describe('P1-1 — artificer 真实消费 rollout requiredChanges', () => {
 
     const runner = new ArtificerRunner({
       stateManager, runtimeAdapter: adapter, eventEmitter: storeEmitter,
-      artifactStore, validator: new DefaultArtificerValidator(),
-      behaviorExamplePack: P0_TEST_PACK,
+      artifactStore,       behaviorExamplePack: P0_TEST_PACK,
       policyEvidence: fixturePolicyEvidenceProvider(),
     }, { owner: 'p11', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
 

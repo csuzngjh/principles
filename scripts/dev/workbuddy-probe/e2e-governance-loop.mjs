@@ -32,6 +32,7 @@ import { createRequire } from 'node:module';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const require = createRequire(path.join(REPO, 'package.json'));
 const Database = require('better-sqlite3');
+const { rulePolicyArtifactContent, recordPolicyOwnerDecision } = require(path.join(REPO, 'scripts', 'dev', 'rule-policy-sqlite-fixture.cjs'));
 
 // The engine's fs-watch dies on the libuv prefix assertion
 // (src\win\fs-event.c) when any watched path contains an 8.3 short component
@@ -183,12 +184,11 @@ async function governanceSetup() {
       deactivatedAt: null,
     });
     // Deny rule (live code_tool_hook activation) for the protected path.
-    const ruleCode = `function evaluate(input) { if (input.action.normalizedPath.indexOf('e2e-protected-7a3f') >= 0) return { decision: 'block', matched: true, reason: '${DENY_REASON}' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'wb-e2e',version:'1',ruleId:'R_WB_E2E_DENY',coversCondition:'all'};`;
     connection.getDb().prepare(
       `INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run('art-e2e-rule', 'rule', 'task-e2e-rule', 'P_WB_E2E_RULE', 'R_WB_E2E_DENY', '[]', 'validated',
-      JSON.stringify({ principleId: 'P_WB_E2E_RULE', ruleId: 'R_WB_E2E_DENY', implementationCode: ruleCode }), now, now);
+      JSON.stringify(rulePolicyArtifactContent({ principleId: 'P_WB_E2E_RULE', ruleId: 'R_WB_E2E_DENY', label: DENY_REASON, targetKeys: ['e2e-protected-7a3f.txt'] })), now, now);
     await new SqliteActivationStateStore(connection).recordActivation({
       activationId: 'act-e2e-rule',
       idempotencyKey: 'art-e2e-rule::code_tool_hook',
@@ -199,6 +199,7 @@ async function governanceSetup() {
       activatedAt: now,
       deactivatedAt: null,
     });
+    recordPolicyOwnerDecision(connection, { artifactId: 'art-e2e-rule', activationId: 'act-e2e-rule', action: 'code_tool_hook_live_activate' });
   } finally {
     connection.close();
   }

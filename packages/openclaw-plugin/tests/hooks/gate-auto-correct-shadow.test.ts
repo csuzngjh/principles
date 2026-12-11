@@ -26,10 +26,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
-import { createProductionRuleHostGate, type RuleImplementationRuntime } from '@principles/host-runtime';
+import { SqliteConnection } from '@principles/core/runtime';
+import { createProductionRuleHostGate } from '@principles/host-runtime';
 import { handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 const workspaceDir = '/mock/workspace';
 const sessionId = 'test-ac-shadow';
@@ -89,21 +90,13 @@ vi.mock('../../src/core/workspace-context.js', () => ({
 
 // ── Real state.db fixture for the tests whose subject is the DECISION ───────
 // `createProductionRuleHostGate` reads live activations from the workspace's
-// state.db and evaluates them through the injected implementation runtime, so
+// state.db and evaluates Owner-approved RulePolicy artifacts, so
 // the decision tests need one seeded LIVE activation per temp workspace.
 
 const RULE_ID = 'R_ac_shadow_fixture';
 const PRINCIPLE_ID = 'P_ac_shadow_fixture';
 const ARTIFACT_ID = 'art-ac-shadow-fixture';
 const ACTIVATION_ID = 'act_code_ac-shadow-fixture';
-
-const RULE_CONTENT_JSON = JSON.stringify({
-  ruleId: RULE_ID,
-  principleId: PRINCIPLE_ID,
-  implementationCode: "function evaluate() { return { decision: 'allow', matched: false, reason: 'stub' }; }\nvar meta = { name: 'ac-shadow-fixture', version: '1', ruleId: 'R_ac_shadow_fixture', coversCondition: 'all' };",
-  ruleHostGateDecision: 'accepted_shadow',
-  affectedTools: ['write', 'read'],
-});
 
 let tempDirs: string[] = [];
 let connections: SqliteConnection[] = [];
@@ -114,30 +107,15 @@ async function seedLiveRuleWorkspace(): Promise<string> {
   connection.getDb();
   tempDirs.push(dir);
   connections.push(connection);
-  const now = new Date().toISOString();
-  connection.getDb().prepare(`
-    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES (?, 'rule', ?, ?, ?, '[]', 'validated', ?, ?, ?)
-  `).run(ARTIFACT_ID, 'task-ac-shadow', PRINCIPLE_ID, RULE_ID, RULE_CONTENT_JSON, now, now);
-  await new SqliteActivationStateStore(connection).recordActivation({
-    activationId: ACTIVATION_ID,
-    idempotencyKey: `${ARTIFACT_ID}::code_tool_hook`,
+  await seedRulePolicy(connection, {
     artifactId: ARTIFACT_ID,
-    channel: 'code_tool_hook',
-    action: 'code_tool_hook_live_activate',
-    targetRef: `impl://${RULE_ID}`,
-    activatedAt: now,
-    deactivatedAt: null,
+    activationId: ACTIVATION_ID,
+    principleId: PRINCIPLE_ID,
+    ruleId: RULE_ID,
+    label: 'AC_SHADOW_POLICY_BLOCK',
+    trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] },
   });
   return dir;
-}
-
-function makeStubRuntime(result: Record<string, unknown>): RuleImplementationRuntime {
-  return {
-    evaluateBatch(): { ok: true; results: Array<{ ok: boolean; result?: unknown }> } {
-      return { ok: true, results: [{ ok: true, result }] };
-    },
-  };
 }
 
 function makeHostEvent(dir: string, toolName: string, params: Record<string, unknown>): HostEvent {
@@ -324,14 +302,7 @@ describe('PRI-114: Gate auto_correct shadow mode', () => {
     // The precedence itself is the shared gate's merge decision: the engine's
     // `block` verdict becomes `decision: 'deny'`, never an auto_correct apply.
     const dir = await seedLiveRuleWorkspace();
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeStubRuntime({
-        decision: 'block',
-        matched: true,
-        reason: 'dangerous operation',
-        ruleId: 'R_block',
-      }),
-    });
+    const gate = createProductionRuleHostGate({ hostKind: 'openclaw' });
     const gateResult = await gate(makeHostEvent(dir, 'write', { file_path: `${dir}/src/foo.ts`, content: 'broken' }));
 
     expect(gateResult.decision).toBe('deny');
@@ -451,26 +422,19 @@ describe('PRI-114: Gate auto_correct shadow mode', () => {
   it('non-write/bash/agent tool does not trigger auto_correct evaluation', async () => {
     // PR-A F3': the shared gate restores the legacy routing contract through
     // the existing ToolSemanticRegistry authority. `read` is not in the
-    // write/execute/agent families, so the RuleCode engine is never invoked —
-    // even though this workspace has a live rule and the stub would propose an
-    // auto_correct for any input it receives.
+    // write/execute/agent families, so a write-only RulePolicy cannot enforce it —
+    // even though this workspace has a live policy activation.
     const dir = await seedLiveRuleWorkspace();
-    const stub = makeStubRuntime({
-      decision: 'auto_correct',
-      matched: true,
-      reason: 'fix',
-      correctionProposal: makeValidProposal({ applicationMode: 'live' }),
-    });
-    const evaluateBatch = vi.fn(stub.evaluateBatch);
-    const gate = createProductionRuleHostGate({ implementationRuntime: { evaluateBatch } });
+    const gate = createProductionRuleHostGate({ hostKind: 'openclaw' });
     const gateResult = await gate(makeHostEvent(dir, 'read', {
       file_path: `${dir}/src/foo.ts`,
       content: 'broken',
     }));
 
     expect(gateResult.decision).toBe('allow');
-    expect(evaluateBatch).not.toHaveBeenCalled();
-    expect(gateResult.metadata?.['evaluations'] ?? []).toHaveLength(0);
+    expect(gateResult.metadata?.['matched'] ?? false).toBe(false);
+    expect(gateResult.metadata?.['ruleDecision'] ?? 'allow').toBe('allow');
+    expect(gateResult.metadata?.['correctionProposal']).toBeUndefined();
   });
 
 });

@@ -43,6 +43,7 @@ import {
   cleanupTempDirs,
   fixturePayload,
 } from './helpers/workbench.js';
+import { rulePolicyArtifactContent } from '../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 const DENY_RULE_CODE = `function evaluate(input) { if (input.action.normalizedPath.indexOf('bdd-protected') >= 0) return { decision: 'block', matched: true, reason: 'WB_BDD_DENY' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'bdd',version:'1',ruleId:'R_WB_BDD',coversCondition:'all'};`;
 
@@ -164,7 +165,7 @@ async function seedApprovedBehavior(): Promise<void> {
   });
   await activationArtifact(state.governance!, {
     id: 'art-bdd-rule', kind: 'rule', principleId: 'P_WB_BDD_RULE', ruleId: 'R_WB_BDD',
-    content: { principleId: 'P_WB_BDD_RULE', ruleId: 'R_WB_BDD', implementationCode: DENY_RULE_CODE },
+    content: rulePolicyArtifactContent({ principleId: 'P_WB_BDD_RULE', ruleId: 'R_WB_BDD', label: 'WB_BDD_DENY', targetKeys: ['bdd-protected.txt', 'bdd-protected-loop.txt', 'bdd-protected-denyfirst.txt', 'bdd-protected-denysecond.txt'] }),
     channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_BDD',
   });
 }

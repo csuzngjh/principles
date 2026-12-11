@@ -1,11 +1,48 @@
-import { isRuleCodeVerificationCoverage } from './rulecode-verification-obligations.js';
-import type { RuleCodeVerificationCoverage } from './rulecode-verification-obligations.js';
 import { Type } from '@sinclair/typebox';
-import type { GoldenTraceDecision } from '../golden-trace.js';
-import { HOST_LIVENESS_CASE_PREFIX } from '../golden-trace.js';
 import type { RuleContextV2 } from './rule-context-v2.js';
 import { validateRuleContextV2 } from './rule-context-v2.js';
 import { isRuleHostDecision } from './rule-host-validator.js';
+
+/**
+ * Historical verification-report wire shape retained only so old evaluator
+ * artifacts remain parseable as data. No executable RuleCode verification is
+ * derived from it after retirement.
+ */
+export interface RuleCodeVerificationCoverage {
+  readonly required: readonly string[];
+  readonly executed: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly unavailable: readonly string[];
+  readonly historical: readonly { readonly caseId: string; readonly qualification: 'direct_replay' | 'historical_evidence_only' | 'invalid_input'; readonly missingFacts: readonly string[] }[];
+  readonly historicalCoverage: { readonly executed: number; readonly passed: number; readonly failed: number; readonly unavailable: number };
+  readonly contractCoverage: { readonly required: number; readonly executed: number; readonly passed: number; readonly failed: number; readonly unavailable: number };
+  readonly counterfactuals: readonly { readonly caseId: string; readonly source: 'system_counterfactual'; readonly contract: string }[];
+}
+
+function isRuleCodeVerificationCoverage(value: unknown): value is RuleCodeVerificationCoverage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const isCount = (count: unknown): boolean => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
+  const strings = (items: unknown): boolean => Array.isArray(items) && items.every((item) => typeof item === 'string' && item.trim() !== '');
+  if (!strings(Reflect.get(value, 'required')) || !strings(Reflect.get(value, 'unavailable'))) return false;
+  if (!['executed', 'passed', 'failed'].every((key) => isCount(Reflect.get(value, key)))) return false;
+  for (const key of ['historicalCoverage', 'contractCoverage']) {
+    const counts: unknown = Reflect.get(value, key);
+    if (typeof counts !== 'object' || counts === null || Array.isArray(counts)
+      || !['executed', 'passed', 'failed', 'unavailable'].every((field) => isCount(Reflect.get(counts, field)))) return false;
+    if (key === 'contractCoverage' && !isCount(Reflect.get(counts, 'required'))) return false;
+  }
+  const historical: unknown = Reflect.get(value, 'historical');
+  const synthetic: unknown = Reflect.get(value, 'counterfactuals');
+  if (!Array.isArray(historical) || !Array.isArray(synthetic)) return false;
+  return historical.every((entry) => typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+    && typeof Reflect.get(entry, 'caseId') === 'string'
+    && ['direct_replay', 'historical_evidence_only', 'invalid_input'].includes(Reflect.get(entry, 'qualification'))
+    && strings(Reflect.get(entry, 'missingFacts')))
+    && synthetic.every((entry) => typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      && typeof Reflect.get(entry, 'caseId') === 'string' && Reflect.get(entry, 'source') === 'system_counterfactual'
+      && Reflect.get(entry, 'contract') === 'DesignGateFact/v1');
+}
 
 /**
  * Attack type for adversarial cases (PRD Decision 4).
@@ -13,6 +50,9 @@ import { isRuleHostDecision } from './rule-host-validator.js';
  * - omission: satisfy all-but-one condition the code may have skipped
  * - inversion: mutate a positive case so it should become negative
  */
+type GoldenTraceDecision = 'allow' | 'block' | 'propose_correction';
+const HOST_LIVENESS_CASE_PREFIX = 'host-liveness:';
+
 export type AdversarialAttackType = 'boundary' | 'omission' | 'inversion';
 
 export interface AdversarialCase {
@@ -34,8 +74,7 @@ export interface AdversarialCase {
    * PRI-1326 trust boundary: the model-facing adversarial case contract does
    * NOT carry `actionTargetEvidence`. That provenance override is a reserved
    * system-replay field (target-evidence matrix) exercisable only through the
-   * internal trusted channel — see `SystemAdversarialCase` in
-   * adversarial-case.ts. The validator rejects it on model output, so a
+   * internal trusted channel. The validator rejects it on model output, so a
    * model-authored case can never inject target evidence the host did not
    * derive. On every model-authored case the action's evidence is derived
    * from params exactly as production derives it.

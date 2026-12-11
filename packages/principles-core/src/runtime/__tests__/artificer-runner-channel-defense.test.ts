@@ -33,7 +33,6 @@ import type { PIArtifactStore, PIArtifactRecord } from '../internalization/pi-ar
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
-import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
 import type { TaskRecord } from '../task-status.js';
@@ -195,8 +194,7 @@ async function createHarness(channel: InternalizationChannel, depsOverrides: Par
       stateManager,
       runtimeAdapter,
       eventEmitter,
-      validator: new DefaultArtificerValidator(),
-      artifactStore,
+            artifactStore,
       ...depsOverrides,
     },
   };

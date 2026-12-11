@@ -977,7 +977,7 @@ describe('worker cycle — downstream reuse (shared executor)', () => {
         stateManager: RuntimeStateManager;
       };
       self.eventEmitter.emitTelemetry({
-        eventType: 'evaluator_rule_assembled',
+        eventType: 'evaluator_rule_assembly_failed',
         traceId: 'trace-codex-ac4',
         timestamp: '2026-08-31T00:00:00.000Z',
         sessionId: 'owner-ac4',
@@ -1006,7 +1006,7 @@ describe('worker cycle — downstream reuse (shared executor)', () => {
     expect(fs.existsSync(sink)).toBe(true);
     const lines = fs.readFileSync(sink, 'utf8').trim().split('\n');
     expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ eventType: 'evaluator_rule_assembled', traceId: 'trace-codex-ac4' });
+    expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ eventType: 'evaluator_rule_assembly_failed', traceId: 'trace-codex-ac4' });
   });
 });
 

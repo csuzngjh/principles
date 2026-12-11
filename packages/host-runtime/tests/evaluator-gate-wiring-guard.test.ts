@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const CYCLE_SRC = fileURLToPath(new URL('../src/internalization-consumer-cycle.ts', import.meta.url));
 // PRI-1301: 六种 Peer Runner 的构造本体 (共享单步执行器) 已独立成模块 —
-// executor 侧断言 (构造/gateDeps 透传/治理注入) 读本模块; cycle 侧断言
+// executor 侧断言 (构造/治理注入) 读本模块; cycle 侧断言
 // (输入装配/emitter 选择) 仍读 consumer cycle。
 const EXECUTOR_SRC = fileURLToPath(new URL('../src/internalization-task-executor.ts', import.meta.url));
 const RUN_ONCE_SRC = fileURLToPath(new URL('../../pd-cli/src/commands/runtime-internalization-run-once.ts', import.meta.url));
@@ -15,7 +15,7 @@ function readSrc(p: string): string {
   return fs.readFileSync(p, 'utf8');
 }
 
-/** consumer cycle 的 evaluator 输入装配切片 (gateDeps/emitter 在此装配)。 */
+/** consumer cycle 的 evaluator 输入装配切片 (emitter/repair 在此装配)。 */
 function cycleEvaluatorInput(): string {
   const source = readSrc(CYCLE_SRC);
   const anchor = source.indexOf('repairDeps: createEvaluatorRepairDeps(workspaceDir');
@@ -26,14 +26,11 @@ function cycleEvaluatorInput(): string {
   return source.slice(start, end);
 }
 
-describe('PRI-634 A1 evaluator gateDeps wiring guard (shared cycle construction site)', () => {
-  it('Guard A: shared cycle evaluator 输入注入 gateDeps: createProductionGateDeps(...)', () => {
-    // PRI-634-F: the call now carries replay-parity options (toolSemantics
-    // when the host declared them + the workspace root for path
-    // normalization). The guarded invariant is the WIRING itself — the
-    // canonical production gateDeps must be constructed at the cycle site
-    // (PRI-1293 Phase 2B 收编后: 构造仍在 cycle, 注入经执行器透传)。
-    expect(cycleEvaluatorInput()).toContain('gateDeps: createProductionGateDeps(');
+describe('Evaluator policy-only assembly guard (shared cycle construction site)', () => {
+  it('Guard A: evaluator 输入不得重新引入 RuleCode sandbox gateDeps', () => {
+    expect(cycleEvaluatorInput()).not.toContain('gateDeps:');
+    expect(cycleEvaluatorInput()).not.toContain('createProductionGateDeps');
+    expect(readSrc(EXECUTOR_SRC)).not.toContain('createProductionGateDeps');
   });
 
   it('AC-2: Codex worker 也不得另建 EvaluatorRunner（gate wiring 由 shared cycle 统一提供）', () => {

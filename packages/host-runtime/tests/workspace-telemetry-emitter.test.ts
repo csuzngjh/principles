@@ -4,7 +4,7 @@
  * 迁移；OpenClaw 与 Codex worker 共用本实现）。
  *
  * 锁定的语义：
- *   1. allowlist（4 类 critical events）→ 落盘到 <workspaceDir>/.pd/telemetry/
+ *   1. allowlist（critical events）→ 落盘到 <workspaceDir>/.pd/telemetry/
  *      critical-events.jsonl（JSONL 一行一事件，含完整 TelemetryEvent）；
  *   2. 非 allowlist → 不落盘但照常转发 upstream（全局 storeEmitter 语义
  *      不被破坏）；
@@ -53,15 +53,15 @@ describe('WorkspaceTelemetryEmitter (PRI-634 A3, canonical host-runtime seam)', 
     upstream.onTelemetry((e) => forwarded.push(e));
     const emitter = new WorkspaceTelemetryEmitter(upstream, workspaceDir, () => undefined);
 
-    emitter.emitTelemetry(makeEvent('evaluator_adversarial_replay_skipped'));
+    emitter.emitTelemetry(makeEvent('evaluator_rule_assembly_failed'));
 
     expect(forwarded).toHaveLength(1);
-    expect(forwarded[0]?.eventType).toBe('evaluator_adversarial_replay_skipped');
+    expect(forwarded[0]?.eventType).toBe('evaluator_rule_assembly_failed');
 
     const lines = fs.readFileSync(sinkFilePath(), 'utf8').trim().split('\n');
     expect(lines).toHaveLength(1);
     const persisted = JSON.parse(lines[0] ?? '') as TelemetryEvent;
-    expect(persisted.eventType).toBe('evaluator_adversarial_replay_skipped');
+    expect(persisted.eventType).toBe('evaluator_rule_assembly_failed');
     expect(persisted.traceId).toBe('trace-sink');
     expect(persisted.payload).toEqual({ runId: 'run-sink', reason: 'test' });
   });
@@ -78,12 +78,12 @@ describe('WorkspaceTelemetryEmitter (PRI-634 A3, canonical host-runtime seam)', 
     expect(fs.existsSync(sinkFilePath())).toBe(false);
   });
 
-  it('4 类 allowlist 全部落盘，事件之间以换行分隔（JSONL）', () => {
+  it('allowlist 代表性事件全部落盘，事件之间以换行分隔（JSONL）', () => {
     const emitter = new WorkspaceTelemetryEmitter(new StoreEventEmitter(), workspaceDir, () => undefined);
     const allowlisted: readonly string[] = [
-      'evaluator_adversarial_replay_skipped',
-      'evaluator_adversarial_replay',
-      'evaluator_rule_assembled',
+      'evaluator_rule_assembly_failed',
+      'evaluator_prompt_code_artifact_ignored',
+      'artificer_blocked_on_owner_evidence',
       'evaluator_rule_assembly_failed',
     ];
 
@@ -107,19 +107,19 @@ describe('WorkspaceTelemetryEmitter (PRI-634 A3, canonical host-runtime seam)', 
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'telemetry'), 'blocking file');
 
     const emitter = new WorkspaceTelemetryEmitter(upstream, workspaceDir, (detail) => failures.push(detail));
-    const result = emitter.emitTelemetry(makeEvent('evaluator_adversarial_replay_skipped'));
+    const result = emitter.emitTelemetry(makeEvent('evaluator_rule_assembly_failed'));
 
     expect(result).toBe(true);
     expect(forwarded).toHaveLength(1);
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toContain('evaluator_adversarial_replay_skipped');
+    expect(failures[0]).toContain('evaluator_rule_assembly_failed');
     expect(failures[0]).toContain('sinkFilePath');
   });
 
   it('同一 workspace 多次 emit 追加而非覆盖（durable append）', () => {
     const emitter = new WorkspaceTelemetryEmitter(new StoreEventEmitter(), workspaceDir, () => undefined);
-    emitter.emitTelemetry(makeEvent('evaluator_adversarial_replay'));
-    emitter.emitTelemetry(makeEvent('evaluator_adversarial_replay_skipped'));
+    emitter.emitTelemetry(makeEvent('evaluator_prompt_code_artifact_ignored'));
+    emitter.emitTelemetry(makeEvent('evaluator_rule_assembly_failed'));
 
     const lines = fs.readFileSync(sinkFilePath(), 'utf8').trim().split('\n');
     expect(lines).toHaveLength(2);
@@ -131,7 +131,7 @@ describe('WorkspaceTelemetryEmitter (PRI-634 A3, canonical host-runtime seam)', 
       const emitterA = new WorkspaceTelemetryEmitter(new StoreEventEmitter(), workspaceDir, () => undefined);
       const emitterB = new WorkspaceTelemetryEmitter(new StoreEventEmitter(), workspaceB, () => undefined);
 
-      emitterA.emitTelemetry(makeEvent('evaluator_rule_assembled'));
+      emitterA.emitTelemetry(makeEvent('artificer_blocked_on_owner_evidence'));
       emitterB.emitTelemetry(makeEvent('evaluator_llm_call_started')); // 非 allowlist
 
       expect(fs.existsSync(sinkFilePath(workspaceDir))).toBe(true);

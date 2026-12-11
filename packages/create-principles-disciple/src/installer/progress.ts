@@ -28,7 +28,7 @@ const INSTALL_STEPS: InstallStep[] = [
   { name: 'Copying templates', weight: 3 },
   { name: 'Generating config.yaml', weight: 2 },
   { name: 'Creating config', weight: 2 },
-  { name: 'Verifying demo', weight: 5 },
+  { name: 'Verifying runtime chain', weight: 5 },
   { name: 'Updating host config', weight: 3 },
 ];
 

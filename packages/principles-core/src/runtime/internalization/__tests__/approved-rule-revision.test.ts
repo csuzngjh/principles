@@ -12,9 +12,18 @@ import type { CandidatePrincipleIdentityResolution } from '../../types/rule-cand
 import { InternalizationOrchestrator } from '../internalization-orchestrator.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
 import { getLedgerFilePathPublic, loadLedger, saveLedger, withLock } from '../../../principle-tree-ledger.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 const NOW = '2026-11-01T00:00:00.000Z';
 const PRINCIPLE = '11111111-1111-4111-8111-111111111111';
+
+function approvedPolicyContent(candidateId: string): Record<string, unknown> {
+  const content = validPolicyArtifact({
+    identityResolution: { candidateId, principleId: PRINCIPLE, basis: 'owner_rule_binding', bindingRevision: 1, decisionId: 'binding-decision' },
+  });
+  (content.rulePolicy as Record<string, unknown>).principleId = PRINCIPLE;
+  return content;
+}
 
 describe('approved shadow revision uses one immutable-artifact budget (real SQLite)', () => {
   let handle: RuntimeStateHandle;
@@ -63,12 +72,7 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     ledger = { resolveForCandidate: async () => identity, withLockedRuleCandidateIdentity: (_id, callback) => callback(identity) };
     await manager.piArtifactStore.createArtifact({ artifactId: 'approved-old', artifactKind: 'rule', sourceTaskId: ids.evaluator,
       sourcePrincipleId: PRINCIPLE, lineageArtifactIds: [], validationStatus: 'validated', createdAt: NOW, updatedAt: NOW,
-      // Sized like a real approved artifact: the regenerable trace material
-      // dominates (~130k in production) and must not gate or flood the revision.
-      contentJson: JSON.stringify({ identityResolution: { candidateId, principleId: PRINCIPLE, basis: 'owner_rule_binding', bindingRevision: 1,
-        decisionId: 'binding-decision' }, implementationCode: 'old-noncompliant-code',
-        intentContract: { ownerIntent: 'Require approval before governed changes.' },
-        goldenTrace: `// GENERATED-TRACE-MARKER\n${'x'.repeat(110_000)}` }) });
+      contentJson: JSON.stringify(approvedPolicyContent(candidateId)) });
     const approvals = new SqliteApprovalQueueStore(manager.connection);
     const approval = await approvals.enqueue({ artifactId: 'approved-old', channel: 'code_tool_hook', riskLevel: 'high' }, NOW);
     expect((await approvals.approve(approval.approvalId, 'owner')).ok).toBe(true);
@@ -167,11 +171,12 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     expect(pi.timeoutMs).toBe(1234);
     expect(pi.sourceCorrectionCauseId).toBe('rule-source-correction:old:1');
     const feedback = pi.revisionFeedback ?? '';
-    expect(feedback).toContain('old-noncompliant-code');
+    expect(feedback).toContain('investigate broad writes');
+    expect(feedback).toContain('session.writeTargets');
+    expect(feedback).not.toContain('"implementationCode":');
     expect(feedback).toContain(input.feedback);
-    // The previous rule's code contract travels; its generated trace does not.
-    expect(feedback).toContain('Require approval before governed changes.');
-    expect(feedback).not.toContain('GENERATED-TRACE-MARKER');
+    // The previous rule's declarative contract travels; executable code does not.
+    expect(feedback).toContain('broad writes need investigation');
     expect(feedback.length).toBeLessThan(10_000);
     expect(pi.approvedRuleRevisions).toHaveLength(1);
   });

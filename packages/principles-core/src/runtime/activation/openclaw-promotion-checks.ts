@@ -39,7 +39,7 @@ interface OpenClawPromotionCheckInput {
    * Review R3/P1: composition verification executes through the production
    * boundary (same hardened evaluator + mergeDecisions as the shared gate)
    * and needs the project root for path normalization, exactly like the
-   * golden-trace replay does.
+   * production RuleHost input assembly does.
    */
   projectDir?: string;
   toolSemantics?: ToolSemanticRegistry;
@@ -258,7 +258,7 @@ export async function collectOpenClawPromotionChecks(
   // composition boundary — every rule of the composed set compiled by the
   // same hardened evaluator production replay uses, evaluated on each
   // rule-interceptable probe input, merged by the same mergeDecisions the
-  // shared gate uses. Per-artifact golden-trace replay alone is NOT
+  // shared gate uses. Per-artifact isolated replay alone is NOT
   // "composition verification" and is no longer described or used as one.
   let composition: ReturnType<typeof verifyRecoveryProbeComposition>;
   if (contract && scopeAvoidsProtectedCapabilities) {

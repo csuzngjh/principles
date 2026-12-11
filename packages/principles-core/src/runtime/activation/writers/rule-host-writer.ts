@@ -1,13 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { PIArtifactSnapshot, CanActivateResult, ChannelWriter, WriterInput, WriterResult, ActivationRiskLevel, ApprovalEnqueueInput } from '../activation-types.js';
-import type { RefinerRuleHostGateDeps, RefinerRuleHostGateResult } from '../../internalization/refiner-rulehost-gate.js';
-import { evaluateRefinerRuleHostGate } from '../../internalization/refiner-rulehost-gate.js';
-import type { ToolSemanticRegistry } from '../../internalization/tool-semantic-registry.js';
-import { validateRuleReliability } from '../../internalization/rule-reliability-validation.js';
-import { scanEvidenceSemanticsCompatibility, evidenceSemanticsNextAction, type EvidenceSemanticsFinding } from '../../internalization/evidence-semantics-scanner.js';
-import { RECOVERY_CONTROL_SURFACES } from '../recovery-control-surfaces.js';
-import type { GoldenTrace } from '../../golden-trace.js';
-import { HOST_LIVENESS_CASE_PREFIX, materializeGoldenTrace, validateGoldenTrace } from '../../golden-trace.js';
 import { runPolicyTests, buildPolicyCaseMatrix, runPolicyCaseMatrix } from '../../internalization/rule-policy/policy-testing.js';
 import { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from '../../internalization/rule-policy/policy-artifact.js';
 import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../internalization/rule-policy/mode-declaration.js';
@@ -15,35 +7,11 @@ import { isRuleHostEvaluableKind } from '../../internalization/rule-host-input-b
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
-export interface RuleHostWriterConfig {
-  gateDeps: RefinerRuleHostGateDeps;
-  /**
-   * Retained optional config hook for backward compatibility with callers.
-   * v2 artifacts are unconditionally permitted since Wave 2I.
-   */
-  featureFlagProbe?: (flagId: string) => boolean;
-  /**
-   * PRI-634-F — ToolSemanticRegistry supplied by the constructing host.
-   * When present: (1) canActivate runs the deterministic Rule Reliability
-   * Validation (affectedTools + golden-trace toolNames must resolve —
-   * SPEC §9 Tool存在性, adapter/tool_alias_unknown on failure); (2) the
-   * activation gate replays with production-identical tool semantics.
-   * Absent → legacy behavior (no reliability check, baseline replay inputs).
-   */
-  toolSemantics?: ToolSemanticRegistry;
-  /**
-   * PRI-634-F — replay path-normalization root (the workspace the gate
-   * replays for). When present, golden-trace cases normalize exactly like
-   * the production gate. Absent → legacy null normalizedPath replay.
-   */
-  projectDir?: string;
-}
-
 /**
- * Validate a declarative RulePolicyV2 artifact for activation. Unlike executable
- * RuleCode, the policy's durable artifact is data: there is no implementationCode
- * or JavaScript golden trace. The equivalent production admission check is the
- * deterministic policy validator plus execution of every embedded trigger test.
+ * Validate a declarative RulePolicyV2 artifact for activation. The policy's
+ * durable artifact is data: there is no executable implementation and no
+ * JavaScript golden trace. The production admission check is the deterministic
+ * policy validator plus execution of every embedded trigger test.
  */
 function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): { policy: boolean; ok: boolean; reason?: string } {
   if (!isRulePolicyArtifactContent(parsed)) return { policy: false, ok: false };
@@ -95,82 +63,21 @@ function parseContentJson(contentJson: string): Record<string, unknown> | null {
   }
 }
 
-function extractImplementationCode(parsed: Record<string, unknown>): string | null {
-  const code = parsed.implementationCode;
-  if (typeof code === 'string' && code.trim().length > 0) {
-    return code;
-  }
-  return null;
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-type ExtractedGoldenTrace =
-  | { ok: true; trace: GoldenTrace }
-  | { ok: false; reason: string };
-
-/**
- * Extract and validate the goldenTrace field from parsed artifact contentJson.
- *
- * ERR-001/ERR-005 (rc-1/rc-2): the previous implementation used
- * `as unknown as GoldenTrace` to cast the parsed object without calling
- * `validateGoldenTrace()`. This bypassed schema validation, allowing
- * artifacts with illegal `expectedDecision` values (e.g. "requireApproval",
- * which is a RuleHostDecision runtime enum, not a GoldenTraceDecision test
- * expectation) to pass canActivate and only fail later inside the sandbox
- * with an opaque `gate_decision_not_accepted_shadow:rejected_validation_failed`
- * error. The owner had no way to understand the real cause.
- *
- * Now we run the canonical `validateGoldenTrace()` validator and surface a
- * clear reason pointing at the offending field when validation fails.
- */
-function extractGoldenTrace(parsed: Record<string, unknown>): ExtractedGoldenTrace {
-  const trace = parsed.goldenTrace;
-  if (typeof trace !== 'object' || trace === null || Array.isArray(trace)) {
-    return { ok: false, reason: 'no_golden_trace' };
-  }
-
-  // Once we have an object, defer ALL field-level validation to the canonical
-  // validator. The previous intermediate checks (cases non-empty, traceId
-  // non-empty) masked schema errors as 'no_golden_trace', giving the owner
-  // a less actionable reason than 'golden_trace_schema_invalid: <detail>'.
-  const validation = validateGoldenTrace(trace);
-  if (!validation.valid) {
-    const detail = validation.errors.slice(0, 3).join('; ');
-    return {
-      ok: false,
-      reason: `golden_trace_schema_invalid: ${detail}`,
-    };
-  }
-
-  // PRI-1326 (evidence trust boundary): construct a FRESH trace copying only
-  // declared keys instead of returning the parsed object by identity. The
-  // previous `trace as GoldenTrace` let undeclared extra keys on artifact
-  // contentJson ride into the activation replay input; materialization is
-  // the construction-time enforcement behind the validator's diagnostics.
-  const materialized = materializeGoldenTrace(trace);
-  if (materialized === null) {
-    return {
-      ok: false,
-      reason: 'golden_trace_schema_invalid: trace passed validation but failed declared-contract materialization',
-    };
-  }
-
-  return { ok: true, trace: materialized };
-}
-
-function extractRuleHostGateDecision(parsed: Record<string, unknown>): string | null {
-  const decision = parsed.ruleHostGateDecision;
-  if (typeof decision === 'string' && decision.trim().length > 0) {
-    return decision;
-  }
-  return null;
+function hasImplementationCode(parsed: Record<string, unknown>): boolean {
+  return typeof parsed.implementationCode === 'string' && parsed.implementationCode.trim().length > 0;
 }
 
 function assessRiskLevel(parsed: Record<string, unknown>): ActivationRiskLevel {
-  const { affectedTools } = parsed;
-  if (!Array.isArray(affectedTools)) {
+  const policyRecord = isRulePolicyArtifactContent(parsed) && objectRecord(parsed.rulePolicy) ? parsed.rulePolicy : null;
+  const policy = policyRecord !== null ? policyRecord.appliesTo : parsed.affectedTools;
+  if (!Array.isArray(policy)) {
     return 'high';
   }
-  const hasDestructive = affectedTools.some((tool: unknown) => {
+  const hasDestructive = policy.some((tool: unknown) => {
     if (typeof tool !== 'string') return false;
     const toolLower = tool.toLowerCase();
     return DESTRUCTIVE_TOOL_PREFIXES.some((prefix) => toolLower.includes(prefix));
@@ -179,15 +86,9 @@ function assessRiskLevel(parsed: Record<string, unknown>): ActivationRiskLevel {
 }
 
 /**
- * PRI-490 — extract and validate the `evidenceRefs` field from parsed artifact
+ * Extract and validate the `evidenceRefs` field from parsed artifact
  * contentJson. Returns the validated `string[]` when present and well-formed,
  * or `null` when absent / malformed. Callers treat `null` as "no evidenceRefs".
- *
- * PRI-491 — exported for reuse by CLI/Console display paths that need to show
- * evidenceRefs without reimplementing the validation logic (DRY).
- *
- * ERR-001/ERR-005 (rc-1/rc-2/rc-4): the parsed value is `unknown`; we never
- * `as`-cast. Each element is type-narrowed via `typeof` before acceptance.
  */
 export function extractEvidenceRefs(parsed: Record<string, unknown>): string[] | null {
   if (!Object.hasOwn(parsed, 'evidenceRefs')) return null;
@@ -201,61 +102,10 @@ export function extractEvidenceRefs(parsed: Record<string, unknown>): string[] |
   return valid;
 }
 
-/**
- * PRI-490 — validate v2 seed-rule content constraints BEFORE the sandbox runs.
- *
- * v2 seed rules (Owner-labelled evidence path) may only emit `allow` / `block`
- * decisions. `propose_correction` is forbidden because seed-user MVP does not
- * support auto-correct. v2 also requires `evidenceRefs` to be preserved from
- * the BehaviorExamplePack through the artifact chain.
- *
- * Returns `null` when the v2 content is valid, or a rejection reason string
- * describing the first violation (Wave 2J-2: all RuleCode artifacts are v2).
- *
- * ERR-009 (rc-3): missing required v2 fields fail loud with an actionable
- * reason rather than a silent skip.
- * ERR-089: we check BOTH the propose_correction ban AND the evidenceRefs
- * requirement; fixing one violation must not mask the other.
- */
-function validateV2SeedRuleContent(
-  parsed: Record<string, unknown>,
-  goldenTrace: GoldenTrace,
-): string | null {
-  // 1. v2 seed rules forbid propose_correction in goldenTrace.cases.
-  //    Only `allow` and `block` are permitted (seed-user MVP scope).
-  for (const c of goldenTrace.cases) {
-    if (c.expectedDecision === 'propose_correction') {
-      return 'v2_seed_rule_forbidden_decision:propose_correction';
-    }
-  }
-
-  // 2. v2 artifacts MUST carry evidenceRefs (non-empty array of non-empty
-  //    strings) preserved verbatim from BehaviorExamplePack.
-  const refs = extractEvidenceRefs(parsed);
-  if (refs === null) {
-    return Object.hasOwn(parsed, 'evidenceRefs')
-      ? 'v2_seed_rule_invalid_evidence_refs'
-      : 'v2_seed_rule_missing_evidence_refs';
-  }
-
-  return null;
-}
-
 export class RuleHostWriter implements ChannelWriter {
   readonly channel = 'code_tool_hook' as const;
 
-  private readonly gateDeps: RefinerRuleHostGateDeps;
-  private readonly featureFlagProbe?: (flagId: string) => boolean;
-  private readonly toolSemantics?: ToolSemanticRegistry;
-  private readonly projectDir?: string;
-
-  constructor(config: RuleHostWriterConfig) {
-    this.gateDeps = config.gateDeps;
-    this.featureFlagProbe = config.featureFlagProbe;
-    this.toolSemantics = config.toolSemantics;
-    this.projectDir = config.projectDir;
-  }
-
+  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
   async canActivate(artifact: PIArtifactSnapshot): Promise<CanActivateResult> {
     if (artifact.artifactKind !== 'rule') {
       return { ok: false, reason: 'artifact_kind_not_rule', riskLevel: 'high' };
@@ -270,179 +120,22 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: 'content_json_parse_failed', riskLevel: 'high' };
     }
 
-    // PRI-484 / Wave 2J-2: reject missing or non-2 context versions (v2-only admission).
     const policyAdmission = validatePolicyArtifactForActivation(parsed);
     if (policyAdmission.policy) {
       return policyAdmission.ok
-        ? { ok: true, riskLevel: 'high' }
+        ? { ok: true, riskLevel: assessRiskLevel(parsed) }
         : { ok: false, reason: policyAdmission.reason ?? 'policy_artifact_invalid', riskLevel: 'high' };
     }
 
-    if (!Object.hasOwn(parsed, 'requiresContextVersion') || parsed.requiresContextVersion !== 2) {
+    if (hasImplementationCode(parsed)) {
       return {
         ok: false,
-        reason: 'unsupported_context_version',
+        reason: 'legacy_rulecode_not_executable:historical code-bearing artifact is read-only and cannot be activated',
         riskLevel: 'high',
       };
     }
 
-    const implementationCode = extractImplementationCode(parsed);
-    if (!implementationCode) {
-      return { ok: false, reason: 'no_implementation_code', riskLevel: 'high' };
-    }
-
-    const goldenTraceResult = extractGoldenTrace(parsed);
-    if (!goldenTraceResult.ok) {
-      return { ok: false, reason: goldenTraceResult.reason, riskLevel: 'high' };
-    }
-    const goldenTrace = goldenTraceResult.trace;
-
-    const gateDecision = extractRuleHostGateDecision(parsed);
-    if (gateDecision !== 'accepted_shadow') {
-      return { ok: false, reason: 'gate_decision_not_accepted_shadow', riskLevel: 'high' };
-    }
-
-    // PRI-490 / Wave 2J-2 — v2 seed-rule content constraints (allow/block-only +
-    // evidenceRefs required) now run unconditionally for every RuleCode artifact.
-    // This runs BEFORE the sandbox so the owner sees an actionable reason
-    // rather than an opaque sandbox failure.
-    const v2Violation = validateV2SeedRuleContent(parsed, goldenTrace);
-    if (v2Violation) {
-      return { ok: false, reason: v2Violation, riskLevel: 'high' };
-    }
-
-    // PRI-1326 — evidence-semantics compatibility gate (audit F-2).
-    //
-    // RuleCode that contradicts the PRI-1324 evidence semantics frozen in
-    // rule-context-v2 (raw normalizedPath identity, paramsSummary path/command
-    // fallback as target proof, historical evidence used without
-    // callIdentityRelation, hidden input.context reads in non-v2 rules)
-    // executes without throwing: it silently converts weak evidence into
-    // positive proofs and changes owner-approved decisions. Validated status
-    // does not answer this question (audit F-1: all five historical OpenClaw
-    // artifacts were validated, one previously reached live activation), so
-    // the check runs unconditionally for v1 AND v2 artifacts, BEFORE the
-    // sandbox — reactivations and shadow→live promotion route through this
-    // same canActivate seam (validateProductionArtifact wiring), so a single
-    // choke point covers every activation entry.
-    //
-    // EP002-R4-style evidence refs are unaffected; the scan is static and
-    // cheap. Rollback = revert this commit; no flag.
-    // Unparseable RuleCode needs no explicit parse-failure branch here: the
-    // sandbox compile below rejects it with a syntax_error failed case either
-    // way, so admission stays fail-closed through the gate it already had.
-    const evidenceFindings: EvidenceSemanticsFinding[] = scanEvidenceSemanticsCompatibility([
-      {
-        artifactId: artifact.artifactId,
-        ...(typeof artifact.sourceRuleId === 'string' && artifact.sourceRuleId.trim().length > 0
-          ? { ruleId: artifact.sourceRuleId }
-          : {}),
-        ...(typeof artifact.sourcePrincipleId === 'string' && artifact.sourcePrincipleId.trim().length > 0
-          ? { principleId: artifact.sourcePrincipleId }
-          : {}),
-        implementationCode,
-        requiresContextVersion: parsed.requiresContextVersion,
-      },
-    ]).findings;
-    if (evidenceFindings.length > 0) {
-      const defectClasses = [...new Set(evidenceFindings.map((finding) => finding.defectClass))];
-      const nextActions = [...new Set(defectClasses.map((defectClass) => evidenceSemanticsNextAction(defectClass)))];
-      return {
-        ok: false,
-        reason: `evidence_semantics_incompatible:${defectClasses.join('+')} (nextAction=${nextActions.length > 0 ? nextActions.join(' | ') : 'regenerate or deactivate the rule'})`,
-        riskLevel: 'high',
-      };
-    }
-
-    // PRI-634-F Phase 3 — deterministic Rule Reliability Validation before the
-    // sandbox (SPEC §9 V1: Tool存在性). A rule referencing tools the registry
-    // cannot resolve would pass replay against fictional inputs while never
-    // matching production dispatch — fail loud at activation with the layered
-    // attribution instead. Only runs when the host supplied a registry.
-    if (this.toolSemantics) {
-      const declaredTools = Array.isArray(parsed.affectedTools)
-        ? parsed.affectedTools.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        : [];
-      // EP002-R4: host-liveness probes (caseId `host-liveness:*`) are
-      // host-control-plane SYNTHETIC cases injected by the promotion checker
-      // (openclaw-promotion-checks) — their tool names (bash,
-      // owner_review_access) are control surfaces, not business tools, and
-      // are deliberately absent from the workspace host-tool declaration.
-      // Feeding them through host-dispatch validation made every promotion
-      // permanently blocked (live-chain evidence: neutral_probe_or_live_
-      // composition_failed with all other checks green).
-      //
-      // PRI-1187 (Owner review): the exemption is dispatchability-ONLY. Every
-      // liveness tool the registry can classify is still passed to the scope
-      // check, so a `host-liveness:*` case can no longer hide a tool family
-      // that affectedTools fails to declare. The sandbox replay below still
-      // executes the probes (expected allow) so the liveness signal survives.
-      const livenessPrefix = HOST_LIVENESS_CASE_PREFIX;
-      const isLivenessCase = (c: { caseId?: unknown }): boolean =>
-        typeof c.caseId === 'string' && c.caseId.startsWith(livenessPrefix);
-      const reliabilityCaseToolNames = goldenTrace.cases
-        .filter((c) => !isLivenessCase(c))
-        .map((c) => c.toolName);
-      const livenessCaseToolNames = goldenTrace.cases
-        .filter(isLivenessCase)
-        .map((c) => c.toolName);
-      const reliability = validateRuleReliability({
-        affectedTools: declaredTools,
-        goldenTraceCaseToolNames: reliabilityCaseToolNames,
-        livenessCaseToolNames,
-        toolSemantics: this.toolSemantics,
-      });
-      if (!reliability.valid && reliability.failure) {
-        const {failure} = reliability;
-        return {
-          ok: false,
-          reason: `rule_reliability_${failure.reasonCode}:${failure.layer} — ${failure.evidence} (nextAction=${failure.nextAction})`,
-          riskLevel: 'high',
-          failure,
-        };
-      }
-    }
-
-    const gateResult: RefinerRuleHostGateResult = evaluateRefinerRuleHostGate(
-      {
-        code: implementationCode,
-        goldenTrace,
-        ...(this.toolSemantics ? { toolSemantics: this.toolSemantics } : {}),
-        ...(this.projectDir ? { projectDir: this.projectDir } : {}),
-      },
-      this.gateDeps,
-    );
-
-    if (gateResult.decision !== 'accepted_shadow') {
-      // rc-9-no-silent-fallback (EP-03, issue #1337): the gate has already
-      // computed actionable field-level failure reasons. Dropping them (the
-      // pre-#1337 behavior) left the owner an opaque
-      // `gate_decision_not_accepted_shadow:<decision>` with no way to
-      // self-serve. Surface the reasons, bounded to the first 3 — the same
-      // slice convention as extractGoldenTrace. Joining is branch-free: with
-      // zero reasons the result degrades to the exact legacy format.
-      const reasonParts = [
-        `gate_decision_not_accepted_shadow:${gateResult.decision}`,
-        ...gateResult.reasons.slice(0, 3),
-      ];
-      return {
-        ok: false,
-        reason: reasonParts.join(' — '),
-        riskLevel: 'high',
-        ...(gateResult.failure ? { failure: gateResult.failure } : {}),
-      };
-    }
-
-    const affectedTools = Array.isArray(parsed.affectedTools)
-      ? parsed.affectedTools.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-      : [];
-    const protectedCapabilities = new Set<string>(RECOVERY_CONTROL_SURFACES.map(surface => surface.capabilityId));
-    if (affectedTools.length === 0) return { ok: false, reason: 'rulecode_scope_empty', riskLevel: 'high' };
-    if (affectedTools.some(value => value === '*' || value.toLowerCase() === 'all')) return { ok: false, reason: 'rulecode_scope_wildcard_forbidden', riskLevel: 'high' };
-    if (affectedTools.some(value => protectedCapabilities.has(value))) return { ok: false, reason: 'rulecode_scope_protected_capability', riskLevel: 'high' };
-
-    const riskLevel = assessRiskLevel(parsed);
-    return { ok: true, riskLevel };
+    return { ok: false, reason: 'artifact_not_rule_policy', riskLevel: 'high' };
   }
 
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -451,35 +144,8 @@ export class RuleHostWriter implements ChannelWriter {
       ? artifact.sourceRuleId.trim()
       : input.principleId;
 
-    // PRI-489 (seed-MVP readiness): Owner approval creates a SHADOW
-    // activation first. Shadow activations are observation-only — the
-    // runtime RuleHost (rule-host.ts) records would-block/would-allow into
-    // `shadowDecisions` but never blocks or modifies the tool call. The
-    // production shadow -> live transition is the sanctioned promotion path
-    // (SqliteActivationSafetyStore.commitPromotion, driven by `pd activation
-    // promote --activation-id ... --confirm` or the Console equivalent),
-    // which swaps the persisted action to live under the safety store's
-    // guarded transaction. Note: SqliteActivationStateStore.promoteActivation
-    // also rewrites the action in a BEGIN IMMEDIATE transaction, but it has
-    // no production callers (tests only) — do not wire new code to it
-    // (PRI-818 comment correction; audited 2026-09-15).
-    //
-    // Returning `code_tool_hook_live_activate` here was the seed-MVP
-    // release blocker: a newly approved rule would immediately block
-    // production tool calls with no observation window. Shadow-first
-    // gives the owner a reversible observation phase before any live
-    // enforcement.
-    //
-    // SPEC-RULECODE-APPROVED-REVISION-001 (§A versioned identity): a bounded
-    // revision produces a NEW immutable artifact for the SAME evaluator task,
-    // so a ruleId-only identity made every version share one activation_id and
-    // one target_ref. Two live rows then collided on the primary review handle
-    // and the gate skipped the whole target_ref group. The version segment is
-    // derived from the artifact itself — the same immutable artifact always
-    // yields the same identity (idempotent re-approval), a different artifact
-    // never collides — matching PromptWriter's
-    // `act_prompt_${principleId}_sha256(artifactId)` convention rather than
-    // inventing a new scheme.
+    // Owner approval creates a SHADOW activation first. The production
+    // shadow -> live transition is the sanctioned promotion path.
     const artifactVersion = createHash('sha256').update(artifact.artifactId, 'utf8').digest('hex');
     return {
       activationId: `act_code_${ruleId}_${artifactVersion}`,
@@ -503,30 +169,30 @@ export class RuleHostWriter implements ChannelWriter {
     const painReasonSummary = typeof rawPainReason === 'string'
       ? rawPainReason.trim()
       : '';
-    const affectedTools = Array.isArray(parsed?.affectedTools)
-      ? (parsed.affectedTools as unknown[]).filter((t): t is string => typeof t === 'string')
-      : [];
-    // PRI-490 — surface evidence refs in approval context so the owner can
-    // see the provenance of the rule when reviewing the approval. Only
-    // included when the artifact carries a valid evidenceRefs array.
+    const policyRecord = parsed !== null && isRulePolicyArtifactContent(parsed) && objectRecord(parsed.rulePolicy) ? parsed.rulePolicy : null;
+    const policyAppliesTo = policyRecord?.appliesTo;
+    const legacyAffectedTools = parsed?.affectedTools;
+    const affectedTools = Array.isArray(policyAppliesTo)
+      ? policyAppliesTo.filter((t): t is string => typeof t === 'string')
+      : Array.isArray(legacyAffectedTools)
+        ? legacyAffectedTools.filter((t): t is string => typeof t === 'string')
+        : [];
     const evidenceRefs = parsed ? extractEvidenceRefs(parsed) : null;
 
     const summary = `Rule activation request for code_tool_hook: ${ruleId}`;
 
     const triggerReason = painReasonSummary.length > 0
       ? painReasonSummary
-      : 'RuleHost candidate requires human approval before activation.';
+      : 'RulePolicy candidate requires human approval before activation.';
 
     const validConfidence = typeof confidence === 'number' && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1;
     const confidenceExplanation = validConfidence
-      ? `Confidence: ${Math.round(confidence * 100)}%. Evaluated through shadow replay and sandbox gate.`
+      ? `Confidence: ${Math.round(confidence * 100)}%. Evaluated through deterministic policy validation.`
       : 'Confidence score unavailable. Manual review recommended.';
 
     const toolsClause = affectedTools.length > 0
-      ? `This rule will intercept tool calls: ${affectedTools.join(', ')}. After approval, matching calls will be evaluated against the rule logic.`
+      ? `This rule will intercept tool calls: ${affectedTools.join(', ')}. After approval, matching calls will be evaluated against the declarative policy.`
       : 'This candidate may affect code_tool_hook behavior after approval. Tool scope is not specified.';
-    // PRI-490 — append evidence refs to the effect description when present,
-    // so the owner has provenance context during approval review.
     const evidenceClause = evidenceRefs && evidenceRefs.length > 0
       ? ` Evidence backing this rule: ${evidenceRefs.join(', ')}.`
       : '';

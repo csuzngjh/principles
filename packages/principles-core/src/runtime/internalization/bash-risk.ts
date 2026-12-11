@@ -21,7 +21,7 @@
  *   - 命令替换递归深度上限 3。
  *
  * 三方共用（保持零调用方改动）：host-runtime 生产 gate（无 provider 时的
- * 确定性默认）、OpenClaw 插件 enrichment、golden-trace 回放推导。
+ * 确定性默认）、OpenClaw 插件 enrichment、生产 RuleHost 输入推导。
  */
 
 export type BashRiskLevel = 'safe' | 'normal' | 'dangerous' | 'unknown';

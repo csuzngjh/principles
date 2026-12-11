@@ -6,7 +6,6 @@ import {
   extractEvidenceRefs,
   PromotionReadinessReader,
   RuleHostWriter,
-  createProductionGateDeps,
   SqliteActivationSafetyStore,
   isFeatureEnabled,
   RuleCodeOwnerDecisionService,
@@ -800,15 +799,7 @@ export class ActivationsConsoleModel {
       // provenance degrades to the legacy readiness behavior (read-model
       // probe, not a mutation), consistent with the CLI readiness writer.
       const toolSemantics = resolveWorkspaceHostToolSemantics(this.workspaceDir);
-      const writer = new RuleHostWriter({
-        gateDeps: createProductionGateDeps({
-          projectDir: this.workspaceDir,
-          ...(toolSemantics.ok ? { toolSemantics: toolSemantics.registry } : {}),
-        }),
-        featureFlagProbe: id => isFeatureEnabled(flags, id),
-        projectDir: this.workspaceDir,
-        ...(toolSemantics.ok ? { toolSemantics: toolSemantics.registry } : {}),
-      });
+      const writer = new RuleHostWriter();
       const reader = new PromotionReadinessReader({
         listCodeToolHookActivations: () => activationStore.listCodeToolHookActivations(true),
         getArtifactById: id => artifactStore.getArtifactById(id),

@@ -34,7 +34,6 @@ import { createEvaluatorRunnerDeps } from '../services/rulehost-pipeline-runner.
 // PRI-713: same factory now also supplies dispatchActivation; the durable
 // workspace host-tool-semantics resolver is the shared provenance source.
 import { createEvaluatorRuntimeContext, createRolloutGovernanceDeps, resolveWorkspaceHostToolSemantics } from '@principles/host-runtime';
-import type { RefinerRuleHostGateDeps } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime/source-material-authorization';
 
 interface RunOnceOptions {
@@ -595,7 +594,6 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
   // provenance) — the SAME context the consumer cycle replays with. Refuse
   // BEFORE leasing any task (cli-5: no mutation on refusal) with the same
   // structured semantics as runtime-activation's code_tool_hook refusal.
-  let evaluatorGateDeps: RefinerRuleHostGateDeps | undefined;
   let evaluatorHostSemanticContext: ArtificerHostSemanticContext | undefined;
   if (runnerKind === 'evaluator') {
     const evaluatorContext = createEvaluatorRuntimeContext({ workspaceDir });
@@ -615,7 +613,6 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
       process.exitCode = 1;
       return;
     }
-    evaluatorGateDeps = evaluatorContext.gateDeps;
     // PRI-741 (review round): the projection derives from the SAME registry
     // snapshot the gateDeps were built from — never a second independent read
     // of the durable declaration (snapshot divergence would let the sandbox
@@ -801,9 +798,6 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
             // the consumer cycle. PRI-510 (DEFECT-004): repair-loop wiring
             // keeps coming from createEvaluatorRunnerDeps (EP-02), passed
             // through the executor as typed repairDeps (no third factory).
-            if (evaluatorGateDeps === undefined) {
-              throw new Error('evaluator gate deps unresolved: createEvaluatorRuntimeContext must run before dispatch');
-            }
             const evaluatorDeps = createEvaluatorRunnerDeps({
               stateManager,
               runtimeAdapter,
@@ -825,7 +819,6 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
                 isRepairLoopEnabled: evaluatorDeps.isRepairLoopEnabled,
                 seedArtificerRepairTask: evaluatorDeps.seedArtificerRepairTask,
               },
-              gateDeps: evaluatorGateDeps,
               ...(evaluatorHostSemanticContext !== undefined ? { hostSemanticContext: evaluatorHostSemanticContext } : {}),
             };
             break;

@@ -20,7 +20,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { handleActivationsRoute, disposeActivationsModels } from '../../../src/server/routes/activations.js';
 import { createProductionRuleHostGate } from '@principles/host-runtime';
-import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteConnection, computeArtifactDigest, mapPiArtifactRow, type PiArtifactRow } from '@principles/core/runtime';
 
 function createMockRequest(method: string, options?: { body?: unknown; subPath?: string }): IncomingMessage {
   const bodyStr = options?.body !== undefined ? JSON.stringify(options.body) : '';
@@ -62,19 +62,62 @@ afterEach(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-/** A deliberately BAD live rule: it blocks EVERY write tool call. */
-const BAD_RULE_CODE = 'function evaluate(input) { const w = input.action.toolName === \'write_file\'; return { decision: w ? \'block\' : \'allow\', matched: w, reason: w ? \'bad rule blocks all writes\' : \'neutral\' }; } var meta={name:\'bad\',version:\'1\',ruleId:\'R_BAD_LIVE\',coversCondition:\'all\'};';
+/** A deliberately BAD live RulePolicy: it blocks EVERY write tool call until verification is declared. */
+function badPolicyContent(): Record<string, unknown> {
+  const writeTrigger = { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } };
+  const testCase = (id: string, origin: string, kind: string, expectation: string) => ({
+    id, origin, description: id, facts: { 'action.kind': kind }, expect: expectation,
+  });
+  return {
+    ruleId: 'R_BAD_LIVE',
+    ruleLineageId: 'lineage-R_BAD_LIVE',
+    rulePolicy: {
+      version: 2,
+      principleId: 'P_BAD_LIVE',
+      appliesTo: ['write'],
+      trigger: writeTrigger,
+      obligation: {
+        label: 'bad rule blocks all writes',
+        acts: ['verify'],
+        customChecks: [],
+        freshAfter: 'session',
+        scope: { enforce: false },
+        requireEvidenceCrossCheck: false,
+      },
+      suggestedEnforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 1 },
+      extraExemptPrefixes: [],
+      messages: { why: 'bad rule blocks all writes' },
+      tests: [
+        testCase('source-case', 'source', 'write', 'trigger'),
+        testCase('positive-write', 'positive', 'write', 'trigger'),
+        testCase('positive-write-2', 'positive', 'write', 'trigger'),
+        testCase('negative-read', 'negative', 'read', 'no_trigger'),
+        testCase('negative-execute', 'negative', 'execute', 'no_trigger'),
+      ],
+    },
+    factCatalogVersion: 1,
+    actRegistryVersion: 1,
+  };
+}
 
 function seedBadLiveRule(): void {
   const conn = new SqliteConnection({ workspaceDir: tempDir, readonly: false });
   const now = '2026-10-29T00:00:00.000Z';
   const db = conn.getDb();
   db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-bad-live', 'diagnosis', 'pending', ?, ?)").run(now, now);
+  const contentJson = JSON.stringify(badPolicyContent());
   db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES ('artifact-bad-live', 'rule', 'task-bad-live', 'R_BAD_LIVE', '["parent-1"]', 'validated', ?, ?, ?)`).run(JSON.stringify({ implementationCode: BAD_RULE_CODE, affectedTools: ['write_file'] }), now, now);
+    VALUES ('artifact-bad-live', 'rule', 'task-bad-live', 'R_BAD_LIVE', '["parent-1"]', 'validated', ?, ?, ?)`).run(contentJson, now, now);
   db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
     VALUES ('act-bad-live', 'idem-bad-live', 'artifact-bad-live', 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://R_BAD_LIVE', ?, NULL)`).run(now);
   db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-bad-live', 'eligible', 1, ?)`).run(now);
+  const row = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get('artifact-bad-live') as PiArtifactRow;
+  const digest = computeArtifactDigest(mapPiArtifactRow(row));
+  db.prepare(`INSERT INTO activation_decisions (
+      decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+      decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
+    ) VALUES ('dec-bad-live', 'activation', 'act-bad-live', 'artifact-bad-live', ?, ?, 'promote_live', 'configured_owner', 'owner-recovery-test', 'local_owner_session', 'credential-recovery-test', 'test_policy_gate', ?)
+  `).run(digest, JSON.stringify({ start: 'block', escalateAfterReminders: null, waiverQuota: 1 }), now);
   conn.close();
 }
 

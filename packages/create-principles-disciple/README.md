@@ -68,7 +68,7 @@ later time `pd config doctor --workspace "<path>"` names the missing field. Full
 The installer automatically verifies the installation during setup:
 
 1. **Configuration** — `.pd/config.yaml` is generated and validated (ADR-0016: replaces the legacy `.pd/feature-flags.yaml`)
-2. **Demo verification** — `pd demo first-principle` is executed to confirm runtime integration
+2. **Runtime-chain verification** — `pd config doctor --json` is executed against the installed CLI/core chain
 3. **Console health** — `/api/health` is checked on the local console instance
 
 After a successful install, you can re-verify at any time:

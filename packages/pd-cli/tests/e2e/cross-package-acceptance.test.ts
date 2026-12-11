@@ -54,7 +54,6 @@ import {
   PromptWriter,
   DeferArchiveWriter,
   RuleHostWriter,
-  createProductionGateDeps,
   makeIdempotencyKey,
   createPITaskDiagnosticJson,
 } from '@principles/core/runtime';
@@ -483,7 +482,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
       {
         writers: [
           new PromptWriter(),
-          new RuleHostWriter({ gateDeps: createProductionGateDeps() }),
+          new RuleHostWriter(),
           new DeferArchiveWriter(),
         ],
         approvalQueueStore: approvalStore,

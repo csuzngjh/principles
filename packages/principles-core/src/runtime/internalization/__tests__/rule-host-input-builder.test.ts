@@ -457,7 +457,7 @@ describe('extractFileHeaderPatchTargets — shared native patch projection', () 
 
 describe('PRI-439 Phase 3: Golden Trace replay produces non-null normalizedPath', () => {
   it('createSyntheticRuleHostInput with projectDir produces normalized path from params', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const input = createSyntheticRuleHostInput(
       { toolName: 'write', params: { file_path: '/project/src/secrets.env' } },
       {},
@@ -468,7 +468,7 @@ describe('PRI-439 Phase 3: Golden Trace replay produces non-null normalizedPath'
   });
 
   it('createSyntheticRuleHostInput without projectDir falls back to null (backwards compat)', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const input = createSyntheticRuleHostInput(
       { toolName: 'write', params: { file_path: '/project/src/secrets.env' } },
     );
@@ -477,7 +477,7 @@ describe('PRI-439 Phase 3: Golden Trace replay produces non-null normalizedPath'
   });
 
   it('explicit normalizedPath override takes precedence over projectDir extraction', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const input = createSyntheticRuleHostInput(
       { toolName: 'write', params: { file_path: '/project/src/secrets.env' } },
       { normalizedPath: 'custom/path.ts' },
@@ -494,7 +494,7 @@ describe('PRI-1208 Stage 2: one RuleHostInput assembly for runtime and replay', 
   it('derives the same isRiskPath and estimatedLineChanges from the same action', async () => {
     const { buildRuleHostAction, buildRuleHostInput } = await import('../rule-host-input-builder.js');
     const { buildToolSemanticRegistry } = await import('../tool-semantic-registry.js');
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const { estimateLineChanges } = await import('../../risk/risk-calculator-policy.js');
 
     const built = buildToolSemanticRegistry();
@@ -526,7 +526,7 @@ describe('PRI-1208 Stage 2: one RuleHostInput assembly for runtime and replay', 
   });
 
   it('keeps isRiskPath=false for a safe path and for a pathless action', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const safe = createSyntheticRuleHostInput(
       { toolName: 'write_file', params: { file_path: '/project/src/a.ts' } },
       {},
@@ -542,7 +542,7 @@ describe('PRI-1208 Stage 2: one RuleHostInput assembly for runtime and replay', 
   });
 
   it('keeps the legacy estimatedLineChanges=0 when no shared registry is available', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const input = createSyntheticRuleHostInput(
       { toolName: 'write_file', params: { file_path: '/project/src/a.ts', content: 'a\nb' } },
       {},
@@ -552,7 +552,7 @@ describe('PRI-1208 Stage 2: one RuleHostInput assembly for runtime and replay', 
   });
 
   it('still lets an explicit replay override win', async () => {
-    const { createSyntheticRuleHostInput } = await import('../../golden-trace.js');
+    const { createSyntheticRuleHostInput } = await import('../synthetic-rule-host-input.js');
     const input = createSyntheticRuleHostInput(
       { toolName: 'write_file', params: { file_path: '/etc/passwd' } },
       { workspace: { isRiskPath: false }, derived: { estimatedLineChanges: 7 } },

@@ -32,7 +32,6 @@ import {
   L2AgentLoopAdapter,
   buildL2PrincipleReaderFromLedger,
   storeEmitter,
-  createProductionGateDeps,
   resolveRuntimeConfigFromPdConfig,
   resolveRuntimeConfigForAgent,
   AGENT_NAME_FOR_TASK_KIND,
@@ -1001,10 +1000,6 @@ async function executeConsumerCycle(
           artifactStore: stateManager.piArtifactStore,
           runnerOptions,
           repairDeps: createEvaluatorRepairDeps(workspaceDir, stateManager, logger),
-          gateDeps: createProductionGateDeps({
-            ...(toolSemantics ? { toolSemantics } : {}),
-            projectDir: workspaceDir,
-          }),
           ...(hostToolCatalog ? { hostToolCatalog } : {}),
           ...(artificerHostSemanticContext !== undefined ? { hostSemanticContext: artificerHostSemanticContext } : {}),
         };

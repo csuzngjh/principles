@@ -71,11 +71,9 @@ import {
   registerRuntimeActivationApproveCommand,
 } from './commands/runtime-activation.js';
 import { handleProvenChannelBaseline } from './commands/proven-channel-baseline.js';
-import { handleDemoStoryA } from './commands/demo-story-a.js';
 import { handleRuntimeFeaturesStatus } from './commands/runtime-features.js';
 import { handleConfigDoctor } from './commands/config-doctor.js';
 import { registerMvpCommands } from './commands/mvp-smoke.js';
-import { registerRulecodeCommand } from './commands/rulecode.js';
 import { registerRuleCommand } from './commands/rule.js';
 import { registerIntentCommand } from './commands/intent.js';
 import { registerModeCommand } from './commands/mode.js';
@@ -553,27 +551,6 @@ configCmd
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     await handleConfigDoctor({ workspace: opts.workspace, json: opts.json });
-  });
-
-const demoCmd = program
-  .command('demo', { hidden: true })
-  .description('Demo scenarios for MVP validation');
-
-demoCmd
-  .command('story-a')
-  .alias('first-principle')
-  .description('Run Story A\'s proven-channel demo (PRI-246) — full evidence→proposal→approval→activation→observation chain')
-  .option('-w, --workspace <path>', 'Workspace directory (default: temp workspace)')
-  .option('--json', 'Output raw JSON')
-  .option('--channels <channels>', 'Comma-separated channel list (prompt,code_tool_hook,defer_archive)')
-  .option('--allow-demo-write-to-existing-workspace', 'Developer override: permit writing demo artifacts into a workspace that already contains PD state (demo isolation guard)')
-  .action(async (opts) => {
-    await handleDemoStoryA({
-      workspace: opts.workspace,
-      json: opts.json,
-      channels: opts.channels,
-      allowDemoWriteToExistingWorkspace: opts.allowDemoWriteToExistingWorkspace === true,
-    });
   });
 
 registerRuntimeProbeCommand(runtimeCmd);
@@ -1365,10 +1342,10 @@ artifactCmd
 
 registerMvpCommands(program);
 
-// ─── RuleCode CLI (PRI-439 Phase 5) ─────────────────────────────────────────
-// Read-only commands: spec, validate, replay. No DB mutation, no artifact writes.
+// ─── Historical RuleCode inspection (PRI-1338) ─────────────────────────────
+// Read-only display of retained code-bearing artifacts. No validation, replay,
+// activation, mutation, or execution of implementationCode.
 
-registerRulecodeCommand(program);
 registerRuleCommand(program);
 
 // ─── Intent Engineering (PRI-466) ───────────────────────────────────────────

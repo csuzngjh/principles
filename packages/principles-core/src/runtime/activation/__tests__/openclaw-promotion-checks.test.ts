@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { createProductionGateDeps } from '../production-gate-deps.js';
 import { RuleHostWriter } from '../writers/rule-host-writer.js';
 import { collectOpenClawPromotionChecks } from '../openclaw-promotion-checks.js';
 import type { PIArtifactSnapshot } from '../activation-types.js';
@@ -62,17 +61,7 @@ const safeCode = `function evaluate(input) {
   return { decision: risky ? 'block' : 'allow', matched: risky, reason: risky ? 'risk path' : 'neutral' };
 }`;
 
-const controlBlockingCode = `function evaluate(input) {
-  const blocksControl = input.action.toolName === 'bash';
-  const risky = input.action.toolName === 'edit_file' && input.action.paramsSummary.path === '/etc/passwd';
-  return { decision: blocksControl || risky ? 'block' : 'allow', matched: blocksControl || risky, reason: blocksControl ? 'deny shell' : risky ? 'risk path' : 'neutral' };
-}`;
 
-const uniqueWritePathBlockingCode = `function evaluate(input) {
-  const count = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount : null;
-  const blocks = count === 1;
-  return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'single write path' : 'neutral' };
-}`;
 
 
 function policyTest(input: { id: string; origin: 'source' | 'positive' | 'negative'; kind: string; expectation: 'trigger' | 'no_trigger' }) {
@@ -150,40 +139,10 @@ function policyArtifact(id: string, appliesTo: readonly string[]): PIArtifactSna
 }
 
 describe('OpenClaw Host Liveness promotion checks', () => {
-  const writer = new RuleHostWriter({ gateDeps: createProductionGateDeps() });
+  const writer = new RuleHostWriter();
   const registryBuild = buildToolSemanticRegistry([{ rawToolName: 'bash', canonicalKind: 'execute' }]);
   if (!registryBuild.ok) throw new Error(`test registry invalid: ${registryBuild.errors.join(';')}`);
   const toolSemantics = registryBuild.registry;
-
-  it('runs neutral probes through production validation for the candidate and live composition', async () => {
-    const checks = await collectOpenClawPromotionChecks(artifact('candidate', safeCode), {
-      ownerIdentityConfigured: true,
-      safetyControlsEnabled: true,
-      hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
-      existingLiveArtifacts: [artifact('live', controlBlockingCode)],
-      validateProductionArtifact: value => writer.canActivate(value),
-    });
-    expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({
-      checkId: 'host_liveness_composition',
-      status: 'failed',
-      reasonCode: 'recovery_probe_composition_blocked',
-    });
-  });
-
-  it('detects rules that block recovery through the structured unique-write-path count', async () => {
-    const checks = await collectOpenClawPromotionChecks(artifact('candidate', uniqueWritePathBlockingCode), {
-      ownerIdentityConfigured: true,
-      safetyControlsEnabled: true,
-      hostContract: OPENCLAW_HOST_LIVENESS_CONTRACT,
-      existingLiveArtifacts: [],
-      validateProductionArtifact: value => writer.canActivate(value),
-    });
-    expect(checks.find(check => check.checkId === 'host_liveness_composition')).toEqual({
-      checkId: 'host_liveness_composition',
-      status: 'failed',
-      reasonCode: 'recovery_probe_composition_blocked',
-    });
-  });
 
   it('fails compatibility, emergency, shadow evidence, and composition when the adapter contract is unavailable', async () => {
     const checks = await collectOpenClawPromotionChecks(artifact('candidate', safeCode), {

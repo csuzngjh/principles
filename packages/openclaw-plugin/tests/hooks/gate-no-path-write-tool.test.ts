@@ -1,188 +1,109 @@
 /**
- * Regression test: write tools without file_path must still be EVALUATED.
+ * Write-like tools with no path are not silently skipped by the policy path.
  *
- * PRI-286 P1: After removing confirm-first gate, write tools (apply_patch, patch, etc.)
- * that have no file_path/path/file/target param must NOT be silently allowed.
- * They must use a synthetic path `<tool:${toolName}>` and still reach the engine.
- *
- * PR-1 (legacy RuleHost retirement): migrated off the legacy
- * `handleBeforeToolCall` (no production wiring) onto the shared gate
- * `createProductionRuleHostGate` (host-runtime). The shared gate is the input
- * builder the live OpenClaw path uses, so the SAME path-derivation facts are
- * asserted through the input actually handed to the RuleCode engine:
- * `evaluateBatch(rules, input)` receives `input.action.normalizedPath`.
- *
- * Difference annotation: a block is now a `decision: 'deny'` result (the host
- * blocks) instead of a legacy `{ block: true, blockReason }` object.
+ * RulePolicy deliberately cannot enforce an unproven write target. The correct
+ * production behavior is therefore not a block: the write must still reach the
+ * policy evaluator and produce a bounded `policy_target_unproven` observation.
+ * Bash is the negative control because it is not a write-like tool.
  */
-
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
-import { createProductionRuleHostGate, type RuleBatchEvaluation, type RuleImplementationRuntime } from '@principles/host-runtime';
-import type { HostEvent } from '@principles/core/host';
+import * as yaml from 'js-yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createProductionHostRuntime } from '@principles/host-runtime';
+import { getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
+import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 
-const RULE_ID = 'R_no_path_fixture';
-const PRINCIPLE_ID = 'P_no_path_fixture';
-const ARTIFACT_ID = 'art-no-path-fixture';
-const ACTIVATION_ID = 'act_code_no-path-fixture';
-
-const RULE_CONTENT_JSON = JSON.stringify({
-  ruleId: RULE_ID,
-  principleId: PRINCIPLE_ID,
-  implementationCode: "function evaluate() { return { decision: 'allow', matched: false, reason: 'stub' }; }\nvar meta = { name: 'no-path-fixture', version: '1', ruleId: 'R_no_path_fixture', coversCondition: 'all' };",
-  ruleHostGateDecision: 'accepted_shadow',
-  affectedTools: ['write'],
+const createdDirs: string[] = [];
+afterEach(() => {
+  for (const dir of createdDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
 
-/** The slice of the engine input these tests assert on. */
-interface CapturedEvaluationInput {
-  action: { toolName: string; normalizedPath: string };
-}
-
-let tempDirs: string[] = [];
-let connections: SqliteConnection[] = [];
-let capturedInputs: CapturedEvaluationInput[] = [];
-
-async function seedLiveRuleWorkspace(): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-no-path-'));
-  const connection = new SqliteConnection(dir);
-  connection.getDb();
-  tempDirs.push(dir);
-  connections.push(connection);
-  const now = new Date().toISOString();
-  connection.getDb().prepare(`
-    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES (?, 'rule', ?, ?, ?, '[]', 'validated', ?, ?, ?)
-  `).run(ARTIFACT_ID, 'task-no-path', PRINCIPLE_ID, RULE_ID, RULE_CONTENT_JSON, now, now);
-  await new SqliteActivationStateStore(connection).recordActivation({
-    activationId: ACTIVATION_ID,
-    idempotencyKey: `${ARTIFACT_ID}::code_tool_hook`,
-    artifactId: ARTIFACT_ID,
-    channel: 'code_tool_hook',
-    action: 'code_tool_hook_live_activate',
-    targetRef: `impl://${RULE_ID}`,
-    activatedAt: now,
-    deactivatedAt: null,
-  });
+function workspace(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-no-path-policy-'));
+  createdDirs.push(dir);
+  fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), yaml.dump(getDefaultPdConfig()), 'utf8');
   return dir;
 }
 
-/** Runtime stub that records the exact `input` the gate hands the engine. */
-function makeCapturingRuntime(result: Record<string, unknown>): RuleImplementationRuntime {
-  return {
-    evaluateBatch(_rules, input): RuleBatchEvaluation {
-      capturedInputs.push(input as CapturedEvaluationInput);
-      return { ok: true, results: [{ ok: true, result }] };
-    },
-  };
+async function seedPolicy(workspaceDir: string): Promise<void> {
+  const connection = new SqliteConnection(workspaceDir);
+  try {
+    await seedRulePolicy(connection, {
+      artifactId: 'art-no-path-policy',
+      activationId: 'act-no-path-policy',
+      ruleId: 'R_NO_PATH_POLICY',
+      label: 'NO_PATH_POLICY_BLOCK',
+      trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['protected/'] },
+    });
+  } finally {
+    connection.close();
+  }
 }
 
-function makeHostEvent(dir: string, toolName: string, params: Record<string, unknown>): HostEvent {
-  return {
+async function dispatch(workspaceDir: string, toolName: string, params: Record<string, unknown>) {
+  const runtime = createProductionHostRuntime({
+    hostKind: 'openclaw',
+    toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+    afterToolCall: async (event) => ({ decision: 'observe', source: event.source }),
+  });
+  return runtime.dispatch({
     kind: 'before_tool_call',
-    context: { workspaceDir: dir, sessionId: 'test-no-path', toolName },
+    context: { workspaceDir, sessionId: 's-no-path', toolName },
     rawPayload: { toolInput: { toolName, params } },
-    source: 'test',
-  };
+    source: 'test:no-path-policy',
+  });
 }
 
-describe('Write tools without file_path must go through RuleHost', () => {
-  let dir: string;
+type GateResult = Awaited<ReturnType<typeof dispatch>>;
+function policyObservations(result: GateResult): Array<Record<string, unknown>> {
+  const observations = result.metadata?.['policyObservations'];
+  return Array.isArray(observations) ? observations.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null) : [];
+}
 
-  beforeEach(async () => {
-    capturedInputs = [];
-    dir = await seedLiveRuleWorkspace();
-  });
+describe.each([
+  ['write', { content: 'x' }],
+  ['edit', { new_string: 'x' }],
+])('pathless write-like tool %s', (toolName, params) => {
+  it('reaches policy evaluation as target_unproven instead of disappearing', async () => {
+    const workspaceDir = workspace();
+    await seedPolicy(workspaceDir);
 
-  afterEach(() => {
-    for (const connection of connections) {
-      try { connection.close(); } catch { /* Windows may retain native handles */ }
-    }
-    connections = [];
-    for (const tempDir of tempDirs) {
-      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* Windows */ }
-    }
-    tempDirs = [];
-  });
+    const result = await dispatch(workspaceDir, toolName, params);
 
-  it('apply_patch with no path triggers RuleHost evaluate', async () => {
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeCapturingRuntime({ decision: 'allow', matched: false, reason: 'ok' }),
-    });
-
-    const result = await gate(makeHostEvent(dir, 'apply_patch', { patch: 'some diff content' }));
-
-    // Should not be blocked (engine returned allow)
     expect(result.decision).toBe('allow');
-    // But the engine MUST have been called
-    expect(capturedInputs).toHaveLength(1);
-    // Verify synthetic path was used
-    expect(capturedInputs[0].action.normalizedPath).toBe('<tool:apply_patch>');
-    expect(capturedInputs[0].action.toolName).toBe('apply_patch');
+    expect(result.metadata?.['evaluatedLiveRules']).toBe(1);
+    expect(policyObservations(result)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'policy_target_unproven', ruleId: 'R_NO_PATH_POLICY', reason: 'target_unproven' }),
+    ]));
   });
+});
 
-  it('apply_patch with no path: RuleHost block must return block', async () => {
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeCapturingRuntime({
-        decision: 'block',
-        matched: true,
-        reason: 'Test block: write tool without path',
-        ruleId: 'R_TEST',
-        principleId: 'P_TEST',
-      }),
+describe('write-target policy boundary', () => {
+  it('blocks a proven write target selected by the policy', async () => {
+    const workspaceDir = workspace();
+    await seedPolicy(workspaceDir);
+
+    const result = await dispatch(workspaceDir, 'write', {
+      file_path: path.join(workspaceDir, 'protected', 'blocked.txt'),
+      content: 'x',
     });
 
-    const result = await gate(makeHostEvent(dir, 'apply_patch', { patch: 'dangerous content' }));
-
-    // Difference: the shared gate blocks via `decision: 'deny'` (no legacy
-    // `{ block, blockReason }` object — the host encodes the block).
     expect(result.decision).toBe('deny');
-    expect(result.reason).toContain('Test block: write tool without path');
-    expect(capturedInputs).toHaveLength(1);
-    expect(capturedInputs[0].action.normalizedPath).toBe('<tool:apply_patch>');
-    expect(capturedInputs[0].action.toolName).toBe('apply_patch');
+    expect(result.reason).toContain('NO_PATH_POLICY_BLOCK');
+    expect(result.metadata?.['policyEvaluated']).toBe(true);
   });
 
-  it('write tool with no path still triggers RuleHost evaluate via the synthetic path', async () => {
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeCapturingRuntime({ decision: 'allow', matched: false, reason: 'ok' }),
-    });
+  it('does not manufacture write-target evidence for bash', async () => {
+    const workspaceDir = workspace();
+    await seedPolicy(workspaceDir);
 
-    const result = await gate(makeHostEvent(dir, 'write', {}));
-
-    expect(result.decision).toBe('allow');
-    expect(capturedInputs).toHaveLength(1);
-    expect(capturedInputs[0].action.normalizedPath).toBe('<tool:write>');
-    expect(capturedInputs[0].action.toolName).toBe('write');
-  });
-
-  it('Write tool with valid file_path still uses real path', async () => {
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeCapturingRuntime({ decision: 'allow', matched: false, reason: 'ok' }),
-    });
-
-    const result = await gate(makeHostEvent(dir, 'write', { file_path: `${dir}/src/app.ts`, content: 'x' }));
+    const result = await dispatch(workspaceDir, 'exec', { command: 'echo hi' });
 
     expect(result.decision).toBe('allow');
-    expect(capturedInputs).toHaveLength(1);
-    expect(capturedInputs[0].action.normalizedPath).toBe('src/app.ts');
-    expect(capturedInputs[0].action.toolName).toBe('write');
-  });
-
-  it('exec with no file target still goes through RuleHost (existing behavior)', async () => {
-    const gate = createProductionRuleHostGate({
-      implementationRuntime: makeCapturingRuntime({ decision: 'allow', matched: false, reason: 'ok' }),
-    });
-
-    const result = await gate(makeHostEvent(dir, 'exec', { command: 'echo hello' }));
-
-    expect(result.decision).toBe('allow');
-    expect(capturedInputs).toHaveLength(1);
-    // Shell without file target uses the full command as path (existing heuristic)
-    expect(capturedInputs[0].action.normalizedPath).toContain('echo hello');
-    expect(capturedInputs[0].action.toolName).toBe('exec');
+    expect(policyObservations(result).some((item) => item['kind'] === 'policy_target_unproven')).toBe(false);
   });
 });

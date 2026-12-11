@@ -773,15 +773,13 @@ export class RolloutReviewerRunner {
    *   - prompt/defer_archive 渠道的合法目标 = **scribe** 的 validated principle
    *     artifact (evaluator approved 时被 updateValidationStatus 翻 validated)。
    *   - code_tool_hook 渠道的合法目标 = evaluator assemble 的 validated **rule**
-   *     artifact (pi-rule-<evalTask>-<run>, V2 对抗通过)。
+   *     artifact，其内容必须是当前 RulePolicyV2 envelope。
    *
    * PRI-634 (内容契约): kind+validated 不足以证明产物可激活 —— 数据修复或历史
-   * 脏数据可以造出 kind='rule'+validated 但内容是 artificer schema 的伪候选
-   * (有 implementationCode / goldenTraceCases / affectedTools,无 evaluator
-   * assemble 才写入的 goldenTrace / ruleHostGateDecision)。放行它只会让失败
-   * 推迟到 RuleHostWriter.canActivate 以 no_golden_trace
-   * 爆炸,Owner 侧只剩一个无解释力的 rollout_dispatch_refused。因此 rule 候选
-   * 在此按 checkRuleActivationContent 过滤,并把被筛掉的产物与缺口字段一并返回,
+   * 脏数据可以造出 kind='rule'+validated 但内容不是当前 RulePolicyV2 envelope
+   * 的伪候选。放行它只会让失败推迟到 activation writer，Owner 侧只剩一个无
+   * 解释力的 rollout_dispatch_refused。因此 rule 候选在此按
+   * checkRuleActivationContent 过滤,并把被筛掉的产物与缺口字段一并返回,
    * 进入事件与 humanReviewContext.detail。
    *
    * 解析策略: 沿 dep 链 (rollout→evaluator→artificer→scribe) 收集各 source task
@@ -814,7 +812,7 @@ export class RolloutReviewerRunner {
       if (!artifacts) continue;
       for (const a of artifacts) {
         if (a.artifactKind === wantKind && a.validationStatus === 'validated') {
-          // PRI-634: rule 候选按内容契约过滤 —— 只接受 evaluator assemble 产物。
+          // PRI-634: rule 候选按内容契约过滤 —— 只接受当前 RulePolicyV2 产物。
           // principle 渠道不变 (其合法性已由 owner taskKind 排除保证)。
           if (wantKind === 'rule') {
             const contentCheck = checkRuleActivationContent(a.contentJson);
@@ -855,7 +853,7 @@ export class RolloutReviewerRunner {
         ? (rejected.length > 0 ? 'no_content_valid_candidate_in_lineage' : 'no_validated_candidate_in_lineage')
         : 'ambiguous_validated_candidates',
       nextAction: rejected.length > 0 && matches.length === 0
-        ? 'rejected candidates are not evaluator-assembled rule artifacts (missing goldenTrace/ruleHostGateDecision); fix artifact production or dispatch a valid artifact manually'
+        ? 'rejected candidates are not current RulePolicyV2 artifacts; fix artifact production or dispatch a valid RulePolicy artifact manually'
         : 'inspect lineage artifacts; dispatch manually via pd activation dispatch after fixing',
     });
     return { candidateId: null, ...(rejectionDetail !== undefined ? { rejectionDetail } : {}) };

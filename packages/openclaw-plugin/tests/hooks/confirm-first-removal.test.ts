@@ -87,17 +87,6 @@ describe('PRI-286: Confirm-first gate removal verification', () => {
     }
   });
 
-  it('vm helper wiring (host-runtime and core replay paths) does not expose plan helpers', () => {
-    for (const rel of [
-      'packages/host-runtime/src/rule-implementation-runtime.ts',
-      'packages/principles-core/src/runtime/internalization/refiner-sandbox-wrapper.ts',
-      'packages/principles-core/src/runtime/golden-trace-replay-validator.ts',
-    ]) {
-      const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(source, `${rel} must not expose hasPlanFile helper`).not.toContain('hasPlanFile');
-      expect(source, `${rel} must not expose getPlanStatus helper`).not.toContain('getPlanStatus');
-    }
-  });
 
   it('PROFILE defaults no longer contain gate/progressive_gate/thinking_checkpoint', async () => {
     const coreConstantsSource = fs.readFileSync(

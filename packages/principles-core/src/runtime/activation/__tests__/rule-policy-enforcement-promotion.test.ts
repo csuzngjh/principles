@@ -23,9 +23,9 @@ function artifact(contentJson = content()): PIArtifactSnapshot {
 }
 
 describe('RulePolicy activation admission', () => {
-  const writer = new RuleHostWriter({ gateDeps: { evaluateInSandbox: () => { throw new Error('policy artifacts must not enter the JavaScript sandbox'); } } });
+  const writer = new RuleHostWriter();
   it('admits a valid declarative policy without implementationCode', async () => {
-    await expect(writer.canActivate(artifact())).resolves.toEqual({ ok: true, riskLevel: 'high' });
+    await expect(writer.canActivate(artifact())).resolves.toEqual({ ok: true, riskLevel: 'critical' });
   });
   it('rejects a schema-valid communicate policy while production admission remains closed', async () => {
     const result = await writer.canActivate(artifact(content(value => {

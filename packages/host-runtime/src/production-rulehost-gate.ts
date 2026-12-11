@@ -1,20 +1,16 @@
 import fs from 'node:fs';
 import {
-  buildRuleHostAction,
   buildToolSemanticRegistry,
   estimateLineChanges,
   mergeDecisions,
-  normalizeRuleHostResult,
   SqliteConnection,
   UNAVAILABLE_RULE_CONTEXT,
   validateRuleContextV2,
   verifyPiArtifactRowDigest,
-  RECOVERY_CONTROL_SURFACES,
   type LoadedImplementation,
   type RuleContextV2,
   type RuleHostEvaluatedEventData,
   type RuleHostInput,
-  type RuleHostMeta,
   type RuleHostResult,
   type ToolSemanticRegistry,
   type GovernanceHostKind,
@@ -25,14 +21,6 @@ import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
-import {
-  createNodeRuleImplementationRuntime,
-  MAX_ACTIVE_RULES,
-  RULE_BATCH_SOURCE_BYTES,
-  RULE_SOURCE_BYTES,
-  type RuleImplementationRuntime,
-  type RuleBatchEvaluation,
-} from './rule-implementation-runtime.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {
   createPolicyRuntime,
@@ -50,6 +38,7 @@ const WARNING_LIMIT = 500;
 const MAX_WARNINGS = 16;
 const GATE_DEADLINE_MS = 3_000;
 const ARTIFACT_CONTENT_BYTES = 512 * 1024;
+const MAX_ACTIVE_RULES = 32;
 
 /**
  * Production RuleHost gate — the shared decision path for every supported host.
@@ -57,8 +46,7 @@ const ARTIFACT_CONTENT_BYTES = 512 * 1024;
  * PRI-1187 (Owner decision 2026-11-12): rules are NEVER filtered by
  * `affectedTools`. Over-blocking (a write-only rule also observing exec) is
  * accepted noise; under-blocking is not. `affectedTools` is the DECLARED
- * SCOPE used by activation (`validateRuleReliability`: golden-trace tool
- * families must be a subset of the declared families) and by approval/audit
+ * SCOPE used by activation/admission validation and by approval/audit
  * surfaces — it is NOT an execution bound.
  *
  * DO NOT re-add a runtime filter here. Three review rounds each found a way to
@@ -71,28 +59,6 @@ const ARTIFACT_CONTENT_BYTES = 512 * 1024;
  * observation-only mismatch signal below: it logs, it never changes the
  * evaluation set or the verdict.
  */
-const AFFECTED_TOOLS_OBSERVABILITY_ENV = 'PD_AFFECTED_TOOLS_OBSERVABILITY';
-
-// Check the actual imported builder, not an installed-package version string:
-// a mixed host-runtime/core deployment must not claim input-v2 support.
-// Capability self-check only: the arbitrary absolute path is trusted by the
-// test input itself, proving this core/host-runtime pair can mark every
-// registered CLI grammar without ever trusting bare `pd`. It is not environment evidence.
-const RECOVERY_CAPABILITY_PD = '/recovery-capability-probe/pd';
-const RECOVERY_INPUT_V2_AVAILABLE = RECOVERY_CONTROL_SURFACES
-  .filter(surface => surface.channel === 'cli')
-  .every(surface => {
-    if (typeof surface.cliCommand !== 'string') return false;
-    // The registry spells the logical command; the host runs it through the installed shim.
-    const command = surface.cliCommand.startsWith('pd ')
-      ? `${RECOVERY_CAPABILITY_PD}${surface.cliCommand.slice(2)}`
-      : surface.cliCommand;
-    return buildRuleHostAction('recovery-contract-probe', { command }, '/', {
-      canonicalKind: 'execute',
-      trustedPdBinaries: [RECOVERY_CAPABILITY_PD],
-    }).recoveryControl === surface.capabilityId;
-  });
-
 function boundedWarning(reason: string, nextAction: string): string {
   return `${reason}; nextAction=${nextAction}`.replace(/\s+/g, ' ').slice(0, WARNING_LIMIT);
 }
@@ -176,13 +142,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function requiresDesignGateFact(value: unknown): boolean {
-  if (!isRecord(value) || !Object.hasOwn(value, 'requiredFactKinds')) return false;
-  return Array.isArray(value.requiredFactKinds)
-    && value.requiredFactKinds.every((kind: unknown) => typeof kind === 'string')
-    && value.requiredFactKinds.includes('design_approval');
-}
-
 interface ToolInput { toolName: string; params: Record<string, unknown> }
 
 function readToolInput(rawPayload: unknown): ToolInput | null {
@@ -192,11 +151,6 @@ function readToolInput(rawPayload: unknown): ToolInput | null {
   const {params} = input;
   if (!isRecord(params)) return null;
   return { toolName: input.toolName, params };
-}
-
-function isRuleMeta(value: unknown): value is RuleHostMeta {
-  return isRecord(value) && typeof value.name === 'string' && typeof value.version === 'string'
-    && typeof value.ruleId === 'string' && typeof value.coversCondition === 'string';
 }
 
 function isRuleContext(value: unknown): value is RuleContextV2 {
@@ -225,7 +179,6 @@ export interface ProductionRuleHostGateOptions {
   hostKind?: GovernanceHostKind;
   ruleContextProvider?: RuleContextProvider;
   ruleInputEnrichmentProvider?: RuleInputEnrichmentProvider;
-  implementationRuntime?: RuleImplementationRuntime;
   /**
    * PRI-634-F: host-declared ToolSemanticRegistry. Extraction hints and
    * action.canonicalKind derive from this registry (defaults to the
@@ -236,47 +189,10 @@ export interface ProductionRuleHostGateOptions {
    */
   toolSemantics?: ToolSemanticRegistry;
   /**
-   * PRI-1187: observation-only signal for the accepted "over-block" tradeoff.
-   *
-   * When a rule declares `affectedTools` and the current action family is NOT
-   * in that declaration, the rule is still evaluated (never skipped). This
-   * sink records one structured event per such evaluation so we can measure
-   * how much over-blocking exists and which rules cause it.
-   *
-   * Defaults ON. Silence it with `{ enabled: false }` or the environment
-   * variable `PD_AFFECTED_TOOLS_OBSERVABILITY=0`. The sink is called inside a
-   * try/catch and can never alter the decision.
-   */
-  affectedToolsObservability?: AffectedToolsObservabilityOptions;
-  /**
    * RulePolicyV2 evaluation (SPEC-PD-RULE-POLICY-001 design §13). Policies are judged in-process
    * by core's `evaluatePolicy`; nothing here starts a child process. Every field has a default.
    */
   rulePolicy?: RulePolicyGateOptions;
-}
-
-/** One observation-only "declared scope does not cover the action" record. */
-export interface AffectedToolsMismatchEvent {
-  ruleId: string;
-  activationId: string;
-  activationMode: 'live' | 'shadow';
-  toolName: string;
-  /** Action family resolved by the ToolSemanticRegistry (write/execute/agent…). */
-  actionFamily: string;
-  /** Raw declaration, verbatim from the artifact. */
-  declaredTools: string[];
-  /** Resolved families of `declaredTools` (never empty when emitted). */
-  declaredFamilies: string[];
-  /** The rule's own decision for this call (not the merged verdict). */
-  decision: RuleHostResult['decision'];
-  hostKind?: GovernanceHostKind;
-}
-
-export interface AffectedToolsObservabilityOptions {
-  /** Defaults to `PD_AFFECTED_TOOLS_OBSERVABILITY !== '0' | 'false' | 'off'`. */
-  enabled?: boolean;
-  /** Defaults to one structured JSON line on `console.warn`. */
-  sink?: (event: AffectedToolsMismatchEvent) => void;
 }
 
 const baselineToolSemanticsResult = buildToolSemanticRegistry();
@@ -286,83 +202,9 @@ if (!baselineToolSemanticsResult.ok) {
 }
 const BASELINE_TOOL_SEMANTICS: ToolSemanticRegistry = baselineToolSemanticsResult.registry;
 
-/**
- * Resolve a rule's declared scope for OBSERVATION ONLY.
- *
- * Returns `null` when the declaration cannot prove a mismatch (absent, not an
- * array, empty, malformed entry, or a name the registry cannot classify). A
- * `null` declaration therefore emits nothing — the signal must never guess,
- * because a false positive would misdirect the follow-up work that decides
- * whether the no-filter tradeoff stays.
- */
-function resolveDeclaredFamilies(
-  affectedTools: unknown,
-  toolSemantics: ToolSemanticRegistry,
-): { tools: string[]; families: string[] } | null {
-  if (!Array.isArray(affectedTools) || affectedTools.length === 0) return null;
-  const tools: string[] = [];
-  const families = new Set<string>();
-  for (const declared of affectedTools) {
-    if (typeof declared !== 'string' || declared.trim().length === 0) return null;
-    const kind = toolSemantics.lookup(declared);
-    if (kind === null) return null;
-    tools.push(declared);
-    families.add(kind);
-  }
-  return families.size === 0 ? null : { tools, families: [...families] };
-}
-
-function affectedToolsObservabilityDisabledByEnv(): boolean {
-  const raw = process.env[AFFECTED_TOOLS_OBSERVABILITY_ENV]?.trim().toLowerCase();
-  return raw === '0' || raw === 'false' || raw === 'off';
-}
-
-function defaultAffectedToolsSink(event: AffectedToolsMismatchEvent): void {
-  console.warn(`[PD:RuleHost] affected_tools_mismatch ${JSON.stringify(event)}`);
-}
-
 export function createProductionRuleHostGate(options: ProductionRuleHostGateOptions = {}) {
-  const implementationRuntime = options.implementationRuntime ?? createNodeRuleImplementationRuntime();
   const toolSemantics = options.toolSemantics ?? BASELINE_TOOL_SEMANTICS;
-  const observabilityEnabled = options.affectedToolsObservability?.enabled
-    ?? !affectedToolsObservabilityDisabledByEnv();
-  const observabilitySink = options.affectedToolsObservability?.sink ?? defaultAffectedToolsSink;
   const policyRuntime = createPolicyRuntime(options.rulePolicy, options.hostKind);
-
-  /**
-   * PRI-1187 observation-only: record that a declared scope did not cover the
-   * action while the rule was still evaluated. MUST NOT skip, reorder, or
-   * mutate anything. Sink failures are swallowed for the same reason.
-   */
-  const emitAffectedToolsMismatch = (
-    candidate: {
-      ruleId: string;
-      implId: string;
-      activationMode: 'live' | 'shadow';
-      declaredTools: string[] | null;
-      declaredFamilies: string[] | null;
-    },
-    observation: { decision: RuleHostResult['decision']; actionFamily: string; toolName: string },
-  ): void => {
-    if (!observabilityEnabled) return;
-    if (candidate.declaredTools === null || candidate.declaredFamilies === null) return;
-    if (candidate.declaredFamilies.includes(observation.actionFamily)) return;
-    try {
-      observabilitySink({
-        ruleId: candidate.ruleId,
-        activationId: candidate.implId,
-        activationMode: candidate.activationMode,
-        toolName: observation.toolName,
-        actionFamily: observation.actionFamily,
-        declaredTools: candidate.declaredTools,
-        declaredFamilies: candidate.declaredFamilies,
-        decision: observation.decision,
-        ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
-      });
-    } catch {
-      // Observation must never affect enforcement.
-    }
-  };
 
   return async (event: HostEvent): Promise<HostEventResult> => {
     const startedAt = Date.now();
@@ -396,7 +238,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
      * undefined / invalid / failed / unavailable) is distinguishable in host
      * telemetry instead of merging into one opaque 'unavailable'.
      */
-    let contextFault: 'provider_absent' | 'provider_returned_undefined' | 'provider_invalid' | 'provider_failed' | undefined;
     // PRI-1047 Owner review R6 #1: the default bashRisk is the deterministic
     // shared classifier (NOT 'unknown') — hosts that wire no enrichment
     // provider (the Codex path) previously fed every rule bashRisk='unknown',
@@ -428,23 +269,18 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         const candidate: unknown = await withinGateDeadline(options.ruleContextProvider(request), startedAt);
         if (candidate === undefined) {
           context = undefined;
-          contextFault = 'provider_returned_undefined';
         } else {
         const validation = validateRuleContextV2(candidate);
         if (isRuleContext(candidate)) context = candidate;
         else {
           context = UNAVAILABLE_RULE_CONTEXT;
-          contextFault = 'provider_invalid';
           addWarning(warnings, `rule_context_invalid: ${validation.errors.join('; ')}`, 'repair the host context provider');
         }
         }
       } catch (error: unknown) {
         context = UNAVAILABLE_RULE_CONTEXT;
-        contextFault = 'provider_failed';
         addWarning(warnings, `rule_context_provider_failed: ${error instanceof Error ? error.message : String(error)}`, 'inspect the host context provider and retry');
       }
-    } else {
-      contextFault = 'provider_absent';
     }
 
     const dbPath = resolveStateDbPath(event.context.workspaceDir);
@@ -466,7 +302,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
     }
 
     const connection = new SqliteConnection({ workspaceDir: event.context.workspaceDir, readonly: true, bootstrapIfMissing: false });
-    const candidates: { implId: string; artifactId: string; ruleId: string; principleId: string; meta: RuleHostMeta; source: string; activationMode: 'live' | 'shadow'; declaredTools: string[] | null; declaredFamilies: string[] | null }[] = [];
     // RulePolicyV2 candidates (live, shadow, challenger). Judged in-process; never sent to the RuleCode runtime.
     const policyCandidates: ActivePolicy[] = [];
     try {
@@ -732,164 +567,25 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
               addFault(evaluationFaults, 'skipped', faultSource, `challenger_requires_rule_policy: ${activationId}`, 'only a RulePolicyV2 can be armed as a challenger; deactivate this activation');
               continue;
             }
-            if (!isRecord(content) || typeof content.implementationCode !== 'string' || content.implementationCode.length === 0) {
-              addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'regenerate the rule artifact with implementationCode');
-              addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'regenerate the rule artifact with implementationCode');
+            if (!isRecord(content)) {
+              addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'inspect the artifact content; active rule artifacts must be RulePolicyV2 data');
+              addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'inspect the artifact content; active rule artifacts must be RulePolicyV2 data');
               continue;
             }
-            const sourceBytes = Buffer.byteLength(content.implementationCode, 'utf8');
-            if (sourceBytes > RULE_SOURCE_BYTES) {
-              if (activationMode === 'shadow') {
-                addWarning(warnings, `rule_source_budget_exceeded: activation=${activationId} bytes=${sourceBytes}`, `reduce the shadow RuleCode source below ${RULE_SOURCE_BYTES} bytes; live enforcement is unaffected`);
-                addFault(evaluationFaults, 'skipped', faultSource, `rule_source_budget_exceeded: activation=${activationId}`, `reduce the shadow RuleCode source below ${RULE_SOURCE_BYTES} bytes`);
-                continue;
-              }
-              return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_source_budget_exceeded: activation=${activationId} bytes=${sourceBytes}`, `reduce each RuleCode source below ${RULE_SOURCE_BYTES} bytes`)], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
+            if (typeof content.implementationCode === 'string' && content.implementationCode.length > 0) {
+              const reason = `legacy_rulecode_not_executable: activation=${activationId}`;
+              const nextAction = 'historical code-bearing artifacts are read-only and cannot be executed; deactivate this activation or replace it with an Owner-approved RulePolicyV2 artifact';
+              addWarning(warnings, reason, nextAction);
+              addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
+              continue;
             }
-            if (Object.hasOwn(content, 'requiresContextVersion')) {
-              if (content.requiresContextVersion !== 2) {
-                addWarning(warnings, `unsupported_context_version: ${String(content.requiresContextVersion)}`, 'regenerate the rule artifact for context version 2');
-                addFault(evaluationFaults, 'skipped', faultSource, `unsupported_context_version: ${String(content.requiresContextVersion)}`, 'regenerate the rule artifact for context version 2');
-                continue;
-              }
-              // Codex V2 is opt-in per regenerated, Owner-approved artifact.
-              // This system-stamped contract is emitted only after current
-              // evaluator replay; merely wiring history must not revive old
-              // activations. Live execution additionally needs the existing
-              // promotion decision's binding to this exact artifact snapshot.
-              // SPEC-RULECODE-HOST-PROMOTION-001 §11.3: the SAME qualification
-              // gates every host with a V2 context path — WorkBuddy must not
-              // auto-execute historical V2 artifacts stamped for another host
-              // (the hostKinds binding below rejects them by the exact same
-              // includes() check Codex uses).
-              if (options.hostKind === 'codex' || options.hostKind === 'workbuddy') {
-                const contract = content.ruleHostInputContract;
-                const hosts = isRecord(contract) ? contract.hostKinds : undefined;
-                let contentBindingVerified = digestCheck.outcome === 'verified';
-                if (activationMode === 'shadow' && row.owner_approved === 1) {
-                  // Old databases remain readable without writing a migration
-                  // from this enforcement reader. A legacy approval without a
-                  // content digest cannot grant V2 execution eligibility.
-                  const approvalColumns: unknown[] = connection.getDb().prepare('PRAGMA table_info(approvals)').all();
-                  if (approvalColumns.some((column) => isRecord(column) && column.name === 'artifact_digest')) {
-                    const approval: unknown = connection.getDb().prepare(`
-                      SELECT artifact_digest FROM approvals
-                      WHERE artifact_id = ? AND channel = 'code_tool_hook' AND status = 'approved'
-                      ORDER BY decided_at DESC LIMIT 1
-                      `).get(artifactId);
-                    const approvalDigest = isRecord(approval) && typeof approval.artifact_digest === 'string'
-                      ? approval.artifact_digest : null;
-                    contentBindingVerified = verifyPiArtifactRowDigest(contentRow, contentJson, approvalDigest).outcome === 'verified';
-                  } else {
-                    contentBindingVerified = false;
-                  }
-                }
-                if (!isRecord(contract)
-                  || (contract.version !== 1 && !(contract.version === 2 && RECOVERY_INPUT_V2_AVAILABLE))
-                  || contract.contextVersion !== 2
-                  || !Array.isArray(hosts) || !hosts.every((host: unknown) => typeof host === 'string')
-                  || !hosts.includes(options.hostKind) || row.owner_approved !== 1
-                  || !contentBindingVerified) {
-                  addWarning(warnings, `${options.hostKind}_rule_context_v2_unqualified: activation=${activationId}`,
-                    `regenerate and replay this artifact for ${options.hostKind}, approve it for shadow observation, and use the existing Owner promotion flow for live execution`);
-                  addFault(evaluationFaults, 'skipped', faultSource, `${options.hostKind}_rule_context_v2_unqualified: activation=${activationId}`,
-                    `regenerate and replay this artifact for ${options.hostKind}, approve it for shadow observation, and use the existing Owner promotion flow for live execution`);
-                  continue;
-                }
-              }
-              // SPEC-RULECODE-QUALITY-001 A3 / §7.1 (Q10): MANDATORY runtime
-              // suspension of context-dependent rules. A v2 rule may only
-              // execute when the provider resolved a schema-valid context
-              // whose history.status is 'available'. The old check (`!context`)
-              // let the truthy UNAVAILABLE_RULE_CONTEXT sentinel (provider
-              // invalid/thrown) and schema-valid unavailable contexts through,
-              // so a v2 rule without its own self-protection still executed on
-              // untrusted input. Skipping happens per-call, per-rule — healthy
-              // sibling rules (v1 or well-fed v2) keep evaluating, and no
-              // governance state changes. Intentional behavior change vs the
-              // pre-fix "legal unavailable still executed" path.
-              //
-              // PRI-1019 exception: a rule whose ONLY declared dependence is
-              // the design_approval fact stays eligible on an actionable fact
-              // (resolution !== 'unknown') even when history is unavailable.
-              // SPEC-RULECODE-CODEX-LOCAL-CLOSURE-001 §6 requires a managed
-              // action with an authoritative not_approved to be blocked
-              // regardless of history, and the Artificer prompt contract
-              // (V2_CONTEXT_INSTRUCTION) requires history-dependent behavior
-              // to allow while the independently supplied fact stays
-              // enforceable. Without this exception the first managed action
-              // of a new session (no prior history) would never evaluate the
-              // rule, and an authoritative not_approved could not block.
-              const designGateFact = context?.facts.designGate;
-              const designGateActionable = designGateFact !== undefined && designGateFact.resolution !== 'unknown'
-                ? designGateFact
-                : undefined;
-              if ((context === undefined || context.history.status !== 'available')
-                && !(requiresDesignGateFact(content.ruleHostInputContract) && designGateActionable !== undefined)) {
-                // Reference identity against the frozen sentinel distinguishes
-                // "the provider faulted" from "the provider legitimately
-                // declared history unavailable" (same wire shape, different
-                // fault class — Q10 asserts them separately).
-                const fault = context === undefined
-                  ? (contextFault ?? 'provider_absent')
-                  : context === UNAVAILABLE_RULE_CONTEXT
-                    ? (contextFault ?? 'provider_invalid')
-                    : 'history_unavailable';
-                // SPEC-RULECODE-HOST-PROMOTION-001 R2: a schema-valid
-                // unavailable context carries the provider's precise reason
-                // (e.g. workbuddy_history_attribution_conflict) — surface it
-                // in the warning instead of collapsing every legit
-                // unavailability into one opaque class (rc-9).
-                const preciseReason = context !== undefined
-                  && context !== UNAVAILABLE_RULE_CONTEXT
-                  && typeof context.history.unavailableReason === 'string'
-                  && context.history.unavailableReason.length > 0
-                  ? `:${context.history.unavailableReason}`
-                  : '';
-                addWarning(
-                  warnings,
-                  `rule_context_v2_unavailable: ${fault}${preciseReason} (activation=${activationId})`,
-                  'enable and wire the host rule context provider, or regenerate the rule without context dependence',
-                );
-                addFault(
-                  evaluationFaults,
-                  'skipped',
-                  faultSource,
-                  `rule_context_v2_unavailable: ${fault}${preciseReason} (activation=${activationId})`,
-                  'enable and wire the host rule context provider, or regenerate the rule without context dependence',
-                );
-                continue;
-              }
-              const inputContract = content.ruleHostInputContract;
-              if (isRecord(inputContract) && Object.hasOwn(inputContract, 'requiredFactKinds')) {
-                if (!Array.isArray(inputContract.requiredFactKinds)
-                  || !inputContract.requiredFactKinds.every((kind: unknown) => typeof kind === 'string')) {
-                  addWarning(warnings, `rule_required_fact_contract_invalid: activation=${activationId}`,
-                    'regenerate the rule artifact from validated Scribe execution conditions');
-                  addFault(evaluationFaults, 'skipped', faultSource, `rule_required_fact_contract_invalid: activation=${activationId}`,
-                    'regenerate the rule artifact from validated Scribe execution conditions');
-                  continue;
-                }
-                if (requiresDesignGateFact(inputContract) && designGateActionable === undefined) {
-                  addWarning(warnings, `rule_required_fact_unavailable: design_approval (activation=${activationId})`,
-                    'verify the current Owner design declaration and scope before retrying');
-                  addFault(evaluationFaults, 'skipped', faultSource, `rule_required_fact_unavailable: design_approval (activation=${activationId})`,
-                    'verify the current Owner design declaration and scope before retrying');
-                  continue;
-                }
-              }
-            }
-            const ruleId = typeof content.ruleId === 'string' ? content.ruleId : typeof row.source_rule_id === 'string' ? row.source_rule_id : artifactId;
-            const principleId = typeof content.principleId === 'string' ? content.principleId : typeof row.source_principle_id === 'string' ? row.source_principle_id : ruleId;
-            const fallbackMeta: RuleHostMeta = { name: activationId, version: '1', ruleId, coversCondition: 'all' };
-            // PRI-1187: resolved for the observation-only mismatch signal; it
-            // is attached to the candidate but never filters the batch.
-            const declaredScope = resolveDeclaredFamilies(content.affectedTools, toolSemantics);
-            candidates.push({ implId: activationId, artifactId, ruleId, principleId, meta: isRuleMeta(content.meta) ? content.meta : fallbackMeta, source: content.implementationCode, activationMode, declaredTools: declaredScope?.tools ?? null, declaredFamilies: declaredScope?.families ?? null });
+            addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'active rule artifacts must be RulePolicyV2 data');
+            addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'active rule artifacts must be RulePolicyV2 data');
+            continue;
           } catch (error: unknown) {
-            const reason = `implementation_unhealthy: ${error instanceof Error ? error.message : String(error)}`;
-            addWarning(warnings, reason, 'fix the RuleCode and reactivate the rule');
-            addFault(evaluationFaults, 'unhealthy', faultSource, reason, 'fix the RuleCode and reactivate the rule');
+            const reason = `rule_artifact_read_failed: ${error instanceof Error ? error.message : String(error)}`;
+            addWarning(warnings, reason, 'inspect the stored artifact and replace the activation with an Owner-approved RulePolicyV2 artifact');
+            addFault(evaluationFaults, 'unhealthy', faultSource, reason, 'inspect the stored artifact and replace the activation with an Owner-approved RulePolicyV2 artifact');
           }
         }
       }
@@ -905,118 +601,9 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         estimatedLineChanges: estimateLineChanges({ toolName: input.toolName, params: input.params }, toolSemantics),
         ...(context !== undefined ? { context } : {}),
       });
-      // CodeRabbit CR-3: live and shadow evaluate in SEPARATE batches so a
-      // shadow rule's timeout/budget failure can never suppress live
-      // enforcement (shadow observes; it must not influence the live
-      // outcome). Live keeps the exact pre-PRI-813 early-return semantics;
-      // every shadow-batch failure degrades to a warning and skips the
-      // shadow observation only.
-      const liveCandidates = candidates.filter((candidate) => candidate.activationMode === 'live');
-      const shadowCandidates = candidates.filter((candidate) => candidate.activationMode === 'shadow');
-      const liveBatchBytes = liveCandidates.reduce((sum, candidate) => sum + Buffer.byteLength(candidate.source, 'utf8'), 0);
-      let liveRuleCodeSkipped = false;
-      let liveBatch: RuleBatchEvaluation = { ok: true, results: [] };
-      let remaining = remainingGateMs(startedAt);
-      if (liveBatchBytes > RULE_BATCH_SOURCE_BYTES) {
-        if (policyCandidates.length === 0) {
-          return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_source_budget_exceeded: batchBytes=${liveBatchBytes}`, `reduce total active RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes`)], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-        }
-        addWarning(warnings, `rule_source_budget_exceeded: batchBytes=${liveBatchBytes}`, `reduce total active RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes; live RuleCode was skipped while RulePolicyV2 still evaluated`);
-        liveRuleCodeSkipped = true;
-      } else if (remaining <= 0) {
-        return { decision: 'allow', source: event.source, warnings: [boundedWarning('gate_deadline_exceeded', 'reduce active RuleCode count or source size and retry')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-      } else if (liveCandidates.length > 0) {
-        liveBatch = implementationRuntime.evaluateBatch(
-          liveCandidates.map((candidate) => ({ source: candidate.source, filename: `activation-${candidate.implId}` })),
-          hostInput,
-          remaining,
-        );
-        if (!liveBatch.ok || !liveBatch.results) {
-          if (policyCandidates.length === 0) {
-            return { decision: 'allow', source: event.source, warnings: [boundedWarning(`${liveBatch.reason ?? 'rule_batch_failed'}: ${liveBatch.detail ?? 'unknown failure'}`, 'inspect active RuleCode resource use and repair or deactivate the unhealthy rule')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-          }
-          addWarning(warnings, `${liveBatch.reason ?? 'rule_batch_failed'}: ${liveBatch.detail ?? 'unknown failure'}`, 'inspect active RuleCode resource use and repair or deactivate the unhealthy rule; live RuleCode was skipped while RulePolicyV2 still evaluated');
-          liveRuleCodeSkipped = true;
-        } else {
-          const timedOutChild = liveBatch.results.find((candidate) => !candidate.ok && candidate.error?.includes('timed out'));
-          if (timedOutChild) {
-            if (policyCandidates.length === 0) {
-              return { decision: 'allow', source: event.source, warnings: [boundedWarning(`rule_batch_timeout: ${timedOutChild.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy RuleCode and retry')], metadata: withFaults({ evaluatedLiveRules: 0, evaluationStatus: 'failed' }, evaluationFaults) };
-            }
-            addWarning(warnings, `rule_batch_timeout: ${timedOutChild.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy RuleCode and retry; live RuleCode was skipped while RulePolicyV2 still evaluated');
-            liveRuleCodeSkipped = true;
-          }
-        }
-      }
-
-      // PRI-813: one canonical evaluation fact per shadow activation —
-      // observations only. Shadow results never join mergeDecisions, never
-      // block/modify/require approval: they record what a live rule WOULD
-      // have decided (ACTIVATION_CHANNELS §3.4), mirroring the legacy
-      // RuleHost report's shadowDecisions. Every failure mode below skips
-      // shadow observation without touching the live decision.
+      // Executable RuleCode evaluation is retired. Only policy shadow verdicts
+      // are collected as observations below.
       const shadowEvaluations: RuleHostEvaluatedEventData[] = [];
-      if (shadowCandidates.length > 0) {
-        const shadowBatchBytes = shadowCandidates.reduce((sum, candidate) => sum + Buffer.byteLength(candidate.source, 'utf8'), 0);
-        remaining = remainingGateMs(startedAt);
-        if (shadowBatchBytes > RULE_BATCH_SOURCE_BYTES) {
-          addWarning(warnings, `rule_source_budget_exceeded: shadowBatchBytes=${shadowBatchBytes}`, `reduce total shadow RuleCode below ${RULE_BATCH_SOURCE_BYTES} bytes; shadow observation was skipped, live enforcement is unaffected`);
-        } else if (remaining <= 0) {
-          addWarning(warnings, 'gate_deadline_exceeded', 'shadow observation was skipped after the live evaluation budget; live enforcement is unaffected');
-        } else {
-          const shadowBatch = implementationRuntime.evaluateBatch(
-            shadowCandidates.map((candidate) => ({ source: candidate.source, filename: `activation-${candidate.implId}` })),
-            hostInput,
-            remaining,
-          );
-          const shadowTimedOut = shadowBatch.ok && shadowBatch.results
-            ? shadowBatch.results.find((candidate) => !candidate.ok && candidate.error?.includes('timed out'))
-            : undefined;
-          if (!shadowBatch.ok || !shadowBatch.results) {
-            addWarning(warnings, `${shadowBatch.ok ? 'rule_batch_failed' : shadowBatch.reason ?? 'rule_batch_failed'}: ${shadowBatch.ok ? 'unknown failure' : shadowBatch.detail ?? 'unknown failure'}`, 'inspect active shadow RuleCode; the shadow observation was skipped, live enforcement is unaffected');
-          } else if (shadowTimedOut) {
-            addWarning(warnings, `rule_batch_timeout: ${shadowTimedOut.error ?? 'unknown child timeout'}`, 'fix or deactivate the unhealthy shadow RuleCode; the shadow observation was skipped, live enforcement is unaffected');
-          } else {
-            for (let index = 0; index < shadowCandidates.length; index += 1) {
-              const candidate = shadowCandidates[index];
-              const batchResult = shadowBatch.results[index];
-              if (!candidate || !batchResult || !batchResult.ok) {
-                const reason = `implementation_unhealthy: ${batchResult && !batchResult.ok ? batchResult.error ?? 'unknown child error' : 'rule_batch_result_missing'}`;
-                addWarning(warnings, reason, 'fix the shadow RuleCode and reactivate the rule; live enforcement is unaffected');
-                if (candidate) {
-                  addFault(evaluationFaults, 'unhealthy', {
-                    activationId: candidate.implId, artifactId: candidate.artifactId, ruleId: candidate.ruleId, mode: 'shadow',
-                  }, reason, 'fix the shadow RuleCode and reactivate the rule');
-                }
-                continue;
-              }
-              const normalized = normalizeRuleHostResult(batchResult.result);
-              if (normalized.degraded !== undefined) {
-                const reason = `invalid RuleHostResult: ${normalized.degraded.notes ?? 'unknown invalid result'}`;
-                addWarning(warnings, reason, 'fix the shadow RuleCode result and reactivate the rule; live enforcement is unaffected');
-                addFault(evaluationFaults, 'unhealthy', {
-                  activationId: candidate.implId, artifactId: candidate.artifactId, ruleId: candidate.ruleId, mode: 'shadow',
-                }, reason, 'fix the shadow RuleCode result and reactivate the rule');
-                continue;
-              }
-              const shadowResult = normalized.matched
-                ? { ...normalized, ruleId: candidate.ruleId, principleId: candidate.principleId }
-                : normalized;
-              emitAffectedToolsMismatch(candidate, { decision: shadowResult.decision, actionFamily: canonicalKind, toolName: input.toolName });
-              shadowEvaluations.push({
-                toolName: input.toolName,
-                filePath: action.normalizedPath,
-                matched: shadowResult.matched,
-                decision: shadowResult.decision,
-                ruleId: candidate.ruleId,
-                activationId: candidate.implId,
-                activationMode: 'shadow',
-                ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
-              });
-            }
-          }
-        }
-      }
 
       // RulePolicyV2: judged in-process with ONE fact assembly for all candidates. Live verdicts join
       // the merge below; shadow verdicts are telemetry only; challenger verdicts are ledger-only.
@@ -1058,41 +645,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
 
       const implementations: LoadedImplementation[] = [];
       const liveEvaluatedResults: RuleHostResult[] = [];
-      for (let index = 0; !liveRuleCodeSkipped && index < liveCandidates.length; index += 1) {
-        const candidate = liveCandidates[index];
-        const batchResult = liveBatch.results?.[index];
-        if (!candidate || !batchResult) {
-          addWarning(warnings, 'rule_batch_result_missing', 'inspect the RuleCode runtime result contract');
-          continue;
-        }
-        if (!batchResult.ok) {
-          const reason = `implementation_unhealthy: ${batchResult.error ?? 'unknown child error'}`;
-          addWarning(warnings, reason, 'fix the RuleCode and reactivate the rule');
-          addFault(evaluationFaults, 'unhealthy', {
-            activationId: candidate.implId, artifactId: candidate.artifactId, ruleId: candidate.ruleId, mode: 'live',
-          }, reason, 'fix the RuleCode and reactivate the rule');
-          continue;
-        }
-        // B1: one reading of unusable output. Previously this branch warned and
-        // `continue`d, so the rule silently stopped participating and another
-        // rule's allow could win the merge. Normalization keeps it in the merge
-        // as a contract-level fail-closed requireApproval marked `degraded`.
-        const normalized = normalizeRuleHostResult(batchResult.result);
-        if (normalized.degraded !== undefined) {
-          const reason = `invalid RuleHostResult: ${normalized.degraded.notes ?? 'unknown invalid result'}`;
-          const nextAction = 'fix the RuleCode result and reactivate the rule; invalid output is normalized to requireApproval (fail-closed in the contract, not enforced as a block by this gate)';
-          addWarning(warnings, reason, nextAction);
-          addFault(evaluationFaults, 'unhealthy', {
-            activationId: candidate.implId, artifactId: candidate.artifactId, ruleId: candidate.ruleId, mode: 'live',
-          }, reason, nextAction);
-        }
-        const validatedResult = normalized.matched
-          ? { ...normalized, ruleId: candidate.ruleId, principleId: candidate.principleId }
-          : normalized;
-        implementations.push({ ...candidate, evaluate: () => validatedResult });
-        liveEvaluatedResults.push(validatedResult);
-        emitAffectedToolsMismatch(candidate, { decision: validatedResult.decision, actionFamily: canonicalKind, toolName: input.toolName });
-      }
       for (const { active, result: policyResult } of livePolicyOutcomes) {
         implementations.push({
           implId: active.activationId,
@@ -1126,7 +678,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           // not a live 'allow' — enforcement statistics must not read as if a
           // live rule evaluated (the legacy writer already distinguishes
           // this; the shared path now aligns).
-          decision: liveCandidates.length + livePolicyOutcomes.length === 0 ? 'no_rules_armed' : result?.decision ?? 'allow',
+          decision: livePolicyOutcomes.length === 0 ? 'no_rules_armed' : result?.decision ?? 'allow',
           ...(result?.ruleId !== undefined ? { ruleId: result.ruleId } : {}),
           ...(liveActivationId !== undefined ? { activationId: liveActivationId } : {}),
           activationMode: 'live',
@@ -1148,7 +700,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       };
       if (result?.decision === 'block') {
         if (result.reason.trim().length === 0) {
-          addWarning(warnings, 'deny_reason_missing', 'fix the RuleCode to return a non-empty block reason');
+          addWarning(warnings, 'deny_reason_missing', 'inspect the RulePolicy artifact messages and regenerate the rule when the block copy is empty');
           return { decision: 'allow', source: event.source, warnings, metadata: withFaults({ evaluatedLiveRules: implementations.length, evaluations, ...policyMetadata }, evaluationFaults) };
         }
         return { decision: 'deny', reason: result.reason, source: event.source, ...(warnings.length ? { warnings } : {}), metadata: withFaults({ evaluatedLiveRules: implementations.length, ruleId: result.ruleId, principleId: result.principleId, evaluations, ...policyMetadata }, evaluationFaults) };

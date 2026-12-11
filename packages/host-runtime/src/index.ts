@@ -11,7 +11,6 @@ import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
-import type { RuleImplementationRuntime } from './rule-implementation-runtime.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
 import { capturePreGateOpportunity, recordForwardGateDecision } from './forward-observation.js';
 import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
@@ -42,7 +41,6 @@ export * from './pd-config.js';
 // not need a second dependency or a private home-directory resolver.
 export { resolvePdHome } from '@principles/install-layout';
 export * from './production-rulehost-gate.js';
-export * from './rule-implementation-runtime.js';
 export * from './production-pain-evidence.js';
 export * from './environment-facts.js';
 export * from './forward-observation.js';
@@ -337,7 +335,6 @@ export function createProductionHostRuntime(
     beforePromptBuild?: (event: HostEvent, prompt: Awaited<ReturnType<typeof buildActivePrinciplePromptContext>>) => HostEventResult | Promise<HostEventResult>;
     ruleContextProvider?: RuleContextProvider;
     ruleInputEnrichmentProvider?: RuleInputEnrichmentProvider;
-    ruleImplementationRuntime?: RuleImplementationRuntime;
     painEnrichmentProvider?: PainEnrichmentProvider;
     painDatabaseFactory?: PainDatabaseFactory;
     /** PRI-640: host attribution supplied by the constructing host adapter (OpenClaw / Codex). */
@@ -411,7 +408,6 @@ export function createProductionHostRuntime(
     ...(options.projectDir ? { projectDir: options.projectDir } : {}),
     ...(options.ruleContextProvider ? { ruleContextProvider: options.ruleContextProvider } : {}),
     ...(options.ruleInputEnrichmentProvider ? { ruleInputEnrichmentProvider: options.ruleInputEnrichmentProvider } : {}),
-    ...(options.ruleImplementationRuntime ? { implementationRuntime: options.ruleImplementationRuntime } : {}),
     ...(options.toolSemantics ? { toolSemantics: options.toolSemantics } : {}),
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
   });

@@ -12,6 +12,7 @@ import { createPITaskDiagnosticJson, hydratePITaskRecord, mergePITaskMetadata, t
 import { reopenApprovedRuleInConnection } from '../store/task/sqlite-approved-rule-revision.js';
 import { validateCandidateIdentityReceipt } from '../principle-tree/rule-candidate-binding.js';
 import { readCandidateIdentityReceipt } from './candidate-identity.js';
+import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 
 export const MAX_APPROVED_RULE_REVISION_FEEDBACK_LENGTH = 4000;
 export interface ApprovedRuleRevisionLedger extends CandidateIdentityPort {
@@ -34,24 +35,44 @@ const refused = (reason: string, nextAction = 'Refresh this activation revision 
  * model stale expectations instead of a fix (a real approved artifact is
  * ~130k chars, mostly regenerable trace material).
  */
-const REVISION_SOURCE_FIELDS = ['implementationCode', 'intentContract', 'affectedTools', 'ruleHostInputContract', 'painReasonSummary'] as const;
+const LEGACY_REVISION_SOURCE_FIELDS = ['implementationCode', 'intentContract', 'affectedTools', 'ruleHostInputContract', 'painReasonSummary'] as const;
+const POLICY_REVISION_SOURCE_FIELDS = ['intentContract', 'painReasonSummary'] as const;
 const MAX_REVISION_SOURCE_CHARS = 48_000;
 
 function revisionSource(artifact: { readonly contentJson: string }): { status: 'ready'; text: string } | Refused {
   let content: unknown;
   try { content = JSON.parse(artifact.contentJson); } catch { return refused('approved_artifact_content_invalid'); }
   if (typeof content !== 'object' || content === null || Array.isArray(content)) return refused('approved_artifact_content_invalid');
+  const policy = validateRulePolicyArtifactContent(content);
   const projection: Record<string, unknown> = {};
-  for (const field of REVISION_SOURCE_FIELDS) {
-    const value = Reflect.get(content, field);
-    if (value !== undefined) projection[field] = value;
-  }
-  if (typeof projection.implementationCode !== 'string' || projection.implementationCode.trim() === '') {
-    return refused('approved_artifact_implementation_missing');
+  if (policy.ok) {
+    // The declarative policy is the current enforceable contract. The
+    // generation report is deliberately not carried: it is evidence about how
+    // this revision was produced, not part of the behavior the correction must
+    // preserve, and embedding it would hand stale test/replay claims to the
+    // next generation round.
+    projection.rulePolicy = policy.content.rulePolicy;
+    projection.factCatalogVersion = policy.content.factCatalogVersion;
+    projection.actRegistryVersion = policy.content.actRegistryVersion;
+    for (const field of POLICY_REVISION_SOURCE_FIELDS) {
+      const value = Reflect.get(content, field);
+      if (value !== undefined) projection[field] = value;
+    }
+  } else {
+    // Historical code-bearing artifacts are never executed. When one is
+    // already under Owner governance, its code may be carried only as evidence
+    // for producing a declarative replacement.
+    for (const field of LEGACY_REVISION_SOURCE_FIELDS) {
+      const value = Reflect.get(content, field);
+      if (value !== undefined) projection[field] = value;
+    }
+    if (typeof projection.implementationCode !== 'string' || projection.implementationCode.trim() === '') {
+      return refused('approved_artifact_revision_source_missing');
+    }
   }
   const text = JSON.stringify(projection);
   if (text.length > MAX_REVISION_SOURCE_CHARS) {
-    return refused('revision_source_exceeds_feedback_bound', 'Inspect the approved artifact directly; this revision carries only its rule code and intent, and this one exceeds the bound.');
+    return refused('revision_source_exceeds_feedback_bound', 'Inspect the approved artifact directly; this revision carries only its enforcement contract and intent, and this one exceeds the bound.');
   }
   return { status: 'ready', text };
 }
@@ -174,7 +195,7 @@ export async function reviseApprovedRuleOnce(args: ReviseApprovedRuleOnceArgs): 
     feedback: args.feedback.trim(), consumedAt: new Date().toISOString() };
   // Existing Artificer buildContext/prompt consumes this exact validated field.
   // Evidence and implementation are data, never a replacement for the intent contract.
-  const revisionFeedback = `Owner authorized one revision of approved artifact ${target.artifact.artifactId} (${target.artifactDigest}).\n<owner_revision_feedback>\n${args.feedback.trim()}\n</owner_revision_feedback>\nPreserve the original intent, trusted facts and evidence. Official recovery controls must remain reachable across unavailable context and the rule's applicable fact states: consume the host-owned action.recoveryControl marker and action classification; do not invent a pd-prefix or command whitelist. Keep the original principle's behavior for governed actions and neutral/fault states. Run independent quality and recovery-composition checks; new artifacts require fresh Owner approval.\n<previous_approved_artifact_rule>\n${target.source}\n</previous_approved_artifact_rule>\nThis carries only the approved rule's code contract and intent. Its golden traces, adversarial results, evidence refs and approvals are NOT included: re-derive them from the original intent and evidence instead of assuming the removed versions still hold.`;
+  const revisionFeedback = `Owner authorized one revision of approved artifact ${target.artifact.artifactId} (${target.artifactDigest}).\n<owner_revision_feedback>\n${args.feedback.trim()}\n</owner_revision_feedback>\nPreserve the original intent, trusted facts and evidence. Official recovery controls must remain reachable across unavailable context and the rule's applicable fact states: consume the host-owned action.recoveryControl marker and action classification; do not invent a pd-prefix or command whitelist. Keep the original principle's behavior for governed actions and neutral/fault states. Run independent quality and recovery-composition checks; new artifacts require fresh Owner approval.\n<previous_approved_artifact_rule>\n${target.source}\n</previous_approved_artifact_rule>\nThis carries only the approved rule's enforcement contract and intent. Any implementationCode inside it is historical evidence, never executable. Generated traces, adversarial results, generation reports, evidence refs and approvals are NOT included: re-derive them from the original intent and evidence instead of assuming the removed versions still hold.`;
   // An artificer that reached this artifact through an evaluator repair round
   // still carries that round's instructions. The runner renders them into the
   // prompt (and replays old adversarial evidence when diagnosticReplay failed),

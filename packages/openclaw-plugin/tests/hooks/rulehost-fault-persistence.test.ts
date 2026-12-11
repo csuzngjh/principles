@@ -20,6 +20,7 @@ import {
 } from '@principles/core/runtime';
 import { handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { EventLogService } from '../../src/core/event-log.js';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 type HookResult = Parameters<typeof handleSharedRuleHostResult>[2];
 
@@ -91,8 +92,8 @@ describe('PRI-1208 stage 3: RuleHost evaluation faults are persisted', () => {
       artifactId: 'art-unhealthy-1',
       ruleId: 'R_UNHEALTHY_1',
       mode: 'live',
-      reason: 'implementation_unhealthy: SyntaxError',
-      nextAction: 'fix the RuleCode and reactivate the rule',
+      reason: 'artifact_unhealthy: SyntaxError',
+      nextAction: 'repair the artifact and reactivate the rule',
     };
 
     dispatch(makeResult([fault]));
@@ -104,8 +105,8 @@ describe('PRI-1208 stage 3: RuleHost evaluation faults are persisted', () => {
       activationId: 'act-unhealthy-1',
       artifactId: 'art-unhealthy-1',
       ruleId: 'R_UNHEALTHY_1',
-      reason: 'implementation_unhealthy: SyntaxError',
-      nextAction: 'fix the RuleCode and reactivate the rule',
+      reason: 'artifact_unhealthy: SyntaxError',
+      nextAction: 'repair the artifact and reactivate the rule',
     });
   });
 
@@ -134,7 +135,7 @@ describe('PRI-1208 stage 3: RuleHost evaluation faults are persisted', () => {
     const base = {
       kind: 'unhealthy' as const,
       artifactId: 'art-multi',
-      reason: 'implementation_unhealthy: broken',
+      reason: 'artifact_unhealthy: broken',
       nextAction: 'fix and reactivate',
     };
     dispatch(makeResult([
@@ -166,11 +167,10 @@ describe('PRI-1208 stage 3: RuleHost evaluation faults are persisted', () => {
  * NOT produce that event.
  */
 describe('PRI-1208 stage 3 E2E: a real gate fault reaches EventLog', () => {
-  async function seedRule(
+  async function seedLegacyRule(
     activationId: string,
     artifactId: string,
     ruleId: string,
-    implementationCode: string,
     mode: 'live' | 'shadow' = 'live',
   ): Promise<void> {
     const connection = new SqliteConnection(workspaceDir);
@@ -181,7 +181,7 @@ describe('PRI-1208 stage 3 E2E: a real gate fault reaches EventLog', () => {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         artifactId, 'rule', `task-${artifactId}`, `P_${ruleId}`, ruleId, '[]', 'validated',
-        JSON.stringify({ principleId: `P_${ruleId}`, ruleId, implementationCode }),
+        JSON.stringify({ principleId: `P_${ruleId}`, ruleId, implementationCode: 'function evaluate(input) { return { decision: "allow", matched: false, reason: "legacy" }; }' }),
         now, now,
       );
       await new SqliteActivationStateStore(connection).recordActivation({
@@ -221,61 +221,50 @@ describe('PRI-1208 stage 3 E2E: a real gate fault reaches EventLog', () => {
     EventLogService.get(stateDir).flush();
   }
 
-  it('persists rulehost_unhealthy for a rule that fails to compile, and not for a healthy rule', async () => {
-    await seedRule('act-e2e-broken', 'art-e2e-broken', 'R_E2E_BROKEN', 'function evaluate(input) {');
-    const broken = await dispatchGate('write_file', { file_path: '/tmp/e2e-broken.txt', content: 'x' });
-    expect(broken.metadata?.['evaluationFaults']).toEqual([
+  it('persists rulehost_skipped for a historical code-bearing artifact, and not for a valid policy', async () => {
+    await seedLegacyRule('act-e2e-legacy', 'art-e2e-legacy', 'R_E2E_LEGACY');
+    const legacy = await dispatchGate('write_file', { file_path: '/tmp/e2e-legacy.txt', content: 'x' });
+    expect(legacy.metadata?.['evaluationFaults']).toEqual([
       expect.objectContaining({
-        kind: 'unhealthy',
-        activationId: 'act-e2e-broken',
-        artifactId: 'art-e2e-broken',
-        ruleId: 'R_E2E_BROKEN',
+        kind: 'skipped',
+        activationId: 'act-e2e-legacy',
+        artifactId: 'art-e2e-legacy',
+        ruleId: 'R_E2E_LEGACY',
         mode: 'live',
       }),
     ]);
-    dispatchAdapter(broken);
+    dispatchAdapter(legacy);
 
-    const unhealthy = readEvents().filter((entry) => entry['type'] === 'rulehost_unhealthy');
-    expect(unhealthy).toHaveLength(1);
-    expect(unhealthy[0]?.['data']).toMatchObject({
-      activationId: 'act-e2e-broken',
-      artifactId: 'art-e2e-broken',
-      ruleId: 'R_E2E_BROKEN',
+    const skipped = readEvents().filter((entry) => entry['type'] === 'rulehost_skipped');
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]?.['data']).toMatchObject({
+      activationId: 'act-e2e-legacy',
+      artifactId: 'art-e2e-legacy',
+      ruleId: 'R_E2E_LEGACY',
+      mode: 'live',
     });
-    expect(String((unhealthy[0]?.['data'] as Record<string, unknown>)['reason'])).toContain('implementation_unhealthy');
-    expect(String((unhealthy[0]?.['data'] as Record<string, unknown>)['nextAction'])).toContain('fix the RuleCode');
+    expect(String((skipped[0]?.['data'] as Record<string, unknown>)['reason'])).toContain('legacy_rulecode_not_executable');
+    expect(String((skipped[0]?.['data'] as Record<string, unknown>)['nextAction'])).toContain('RulePolicyV2');
 
-    // Reverse assertion in a fresh workspace: a healthy rule compiles and
-    // produces no unhealthy event at all.
     freshWorkspace();
-    await seedRule('act-e2e-healthy', 'art-e2e-healthy', 'R_E2E_HEALTHY',
-      'function evaluate() { return { decision: "allow", matched: false, reason: "ok" }; }');
-    const healthy = await dispatchGate('write_file', { file_path: '/tmp/e2e-healthy.txt', content: 'x' });
+    const connection = new SqliteConnection(workspaceDir);
+    try {
+      await seedRulePolicy(connection, {
+        artifactId: 'art-e2e-healthy',
+        activationId: 'act-e2e-healthy',
+        ruleId: 'R_E2E_HEALTHY',
+        label: 'E2E_HEALTHY_POLICY',
+      });
+    } finally {
+      connection.close();
+    }
+    const healthy = await dispatchGate('write_file', { file_path: path.join(workspaceDir, 'e2e-healthy.txt'), content: 'x' });
     expect(healthy.metadata?.['evaluationFaults']).toBeUndefined();
     dispatchAdapter(healthy);
-    expect(readEvents().filter((entry) => entry['type'] === 'rulehost_unhealthy')).toHaveLength(0);
+    expect(readEvents().filter((entry) => entry['type'] === 'rulehost_skipped')).toHaveLength(0);
   });
 
-  it('records evaluation_failed instead of allow when the live batch degrades', async () => {
-    // A top-level infinite loop makes the VM child hit the gate deadline, which
-    // is the live-path form of the legacy `evaluationStatus: 'failed'`.
-    await seedRule('act-e2e-timeout', 'art-e2e-timeout', 'R_E2E_TIMEOUT',
-      'function evaluate() { while (true) { /* burn the child deadline */ } }');
-    const degraded = await dispatchGate('write_file', { file_path: '/tmp/e2e-timeout.txt', content: 'x' });
-    expect(degraded.decision).toBe('allow');
-    expect(degraded.metadata?.['evaluationStatus']).toBe('failed');
-    expect(Array.isArray(degraded.metadata?.['evaluations'])).toBe(false);
-    dispatchAdapter(degraded);
-
-    const evaluated = readEvents().filter((entry) => entry['type'] === 'rulehost_evaluated');
-    expect(evaluated.some((entry) => (entry['data'] as Record<string, unknown>)['decision'] === 'evaluation_failed')).toBe(true);
-    expect(evaluated.some((entry) => (entry['data'] as Record<string, unknown>)['decision'] === 'allow')).toBe(false);
-  }, 15_000);
-
   it('records evaluation_failed when the activation store cannot be read', async () => {
-    // A zero-byte state.db opens but has no schema, so the gate's first query
-    // throws and takes the `activation_read_failed` branch — the degradation
-    // path most likely to regress silently.
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'state.db'), '');
     const degraded = await dispatchGate('write_file', { file_path: '/tmp/e2e-read-failed.txt', content: 'x' });
     expect(degraded.decision).toBe('allow');

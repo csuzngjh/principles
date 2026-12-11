@@ -1,9 +1,7 @@
-import { compileHardenedRuleEvaluator } from './production-gate-deps.js';
 import { SYNTHETIC_TRUSTED_PD_BINARY, syntheticTrustedPdProbeCommand } from './recovery-control-surfaces.js';
-import { createSyntheticRuleHostInput } from '../golden-trace.js';
+import { createSyntheticRuleHostInput } from '../internalization/synthetic-rule-host-input.js';
 import { mergeDecisions } from '../internalization/rule-host-evaluator.js';
 import { validateRuleHostResult } from '../internalization/rule-host-validator.js';
-import { createRuleHostHelpers } from '../internalization/rule-host-helpers.js';
 import type { LoadedImplementation, RuleHostInput, RuleHostResult } from '../internalization/rule-host-contracts.js';
 import { computeConservativeBehaviorFacts, UNAVAILABLE_RULE_CONTEXT, type RuleContextV2, type RuleHistoryWindow } from '../internalization/rule-context-v2.js';
 import type { DesignGateFact } from '../internalization/design-gate-facts.js';
@@ -56,25 +54,6 @@ export interface RecoveryCompositionInput {
 export type RecoveryCompositionResult =
   | { ok: true }
   | { ok: false; probeId: string; blockerArtifactId?: string; reason: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseImplementationCode(artifact: RecoveryCompositionArtifact): string | null {
-  if (typeof artifact.implementationCode === 'string' && artifact.implementationCode.trim().length > 0) return artifact.implementationCode;
-  if (typeof artifact.contentJson === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(artifact.contentJson);
-      if (isRecord(parsed) && typeof parsed.implementationCode === 'string') {
-        return parsed.implementationCode;
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
 
 /** Synthetic control-safety scenarios, never production or historical approvals. */
 function recoveryContexts(probeInput: RuleHostInput): readonly { name: string; context?: RuleContextV2 }[] {
@@ -227,16 +206,12 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
       });
       continue;
     }
-    const code = parseImplementationCode(artifact);
-    if (code === null || code.trim().length === 0) {
-      return { ok: false, probeId: '__compile__', blockerArtifactId: artifact.artifactId, reason: `artifact ${artifact.artifactId} carries no implementationCode` };
-    }
-    try {
-      const evaluator = compileHardenedRuleEvaluator(code, `recovery-composition:${artifact.artifactId}`);
-      compiled.push({ artifactId: artifact.artifactId, implId: artifact.artifactId, policy: false, evaluate: probeInput => evaluator(probeInput, createRuleHostHelpers(probeInput)) });
-    } catch (error: unknown) {
-      return { ok: false, probeId: '__compile__', blockerArtifactId: artifact.artifactId, reason: `artifact ${artifact.artifactId} failed to compile: ${error instanceof Error ? error.message : String(error)}` };
-    }
+    return {
+      ok: false,
+      probeId: '__legacy_rulecode__',
+      blockerArtifactId: artifact.artifactId,
+      reason: `artifact ${artifact.artifactId} is not a RulePolicyV2 artifact; historical implementationCode is read-only and cannot be executed`,
+    };
   }
   if (compiled.length === 0) return { ok: true };
   const hasPolicyArtifact = input.artifacts.some(artifact => parsePolicyArtifact(artifact) !== null);

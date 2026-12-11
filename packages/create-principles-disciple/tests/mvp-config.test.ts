@@ -278,7 +278,7 @@ describe('validateOpenClawConfig', () => {
 });
 
 describe('buildSuccessOutput', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed' };
 
   it('returns success true when plugin+cli verified and console configured', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured', consoleEntrypoint: 'http://localhost:3100' };
@@ -494,7 +494,7 @@ describe('CLI wiring: --json implies non-interactive', () => {
 });
 
 describe('Install success output exposes plugin/cli/console status', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed' };
 
   it('full success output has all component fields', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured', consoleEntrypoint: 'http://localhost:3100' };
@@ -506,7 +506,7 @@ describe('Install success output exposes plugin/cli/console status', () => {
     expect(result.components!.consoleEntrypoint).toBe('http://localhost:3100');
     expect(result.enabledChannels).toEqual(['prompt', 'code_tool_hook', 'defer_archive']);
     expect(result.verification!.features).toBe('passed');
-    expect(result.verification!.storyA).toBe('passed');
+    expect(result.verification!.runtimeChain).toBe('passed');
   });
 
   it('partial success (console skipped) returns success false', () => {
@@ -517,7 +517,7 @@ describe('Install success output exposes plugin/cli/console status', () => {
 });
 
 describe('Console delivery contract', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'skipped', storyASkipReason: 'Console not available' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'skipped', runtimeChainSkipReason: 'Console not available' };
 
   it('skipped console means success=false', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'skipped' };
@@ -585,7 +585,7 @@ describe('Invalid --channels JSON output contract', () => {
 describe('CLI verification contract', () => {
   it('cli: verified (global) — nextAction uses bare pd', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'skipped' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     expect(result.components!.cli).toBe('verified');
     expect(result.nextAction).toContain('pd runtime canary');
     expect(result.nextAction).not.toContain('global pd not on PATH');
@@ -593,7 +593,7 @@ describe('CLI verification contract', () => {
 
   it('cli: verified_local_only — nextAction uses local shim path', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified_local_only', console: 'skipped', cliLocalPath: '/home/.openclaw/extensions/principles-disciple/bin/pd' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     expect(result.components!.cli).toBe('verified_local_only');
     expect(result.nextAction).toContain('/home/.openclaw/extensions/principles-disciple/bin/pd');
     expect(result.nextAction).toContain('global pd not on PATH');
@@ -602,13 +602,13 @@ describe('CLI verification contract', () => {
 
   it('cli: verified_local_only counts as CLI working for isComplete', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified_local_only', console: 'configured', consoleEntrypoint: 'http://localhost:3100', cliLocalPath: '/local/pd' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     expect(result.success).toBe(true);
   });
 
   it('cli: failed means success=false even if plugin is verified', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'failed', console: 'skipped' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     expect(result.success).toBe(false);
   });
 
@@ -656,7 +656,7 @@ describe('openclaw.json null vs undefined (P2 fix)', () => {
 });
 
 describe('Install output never implies partial core channel disabling', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed' };
 
   it('success output always exposes all three core channels', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured', consoleEntrypoint: 'http://localhost:3100' };
@@ -865,7 +865,7 @@ describe('Bundle integration test (requires sibling build)', () => {
 });
 
 describe('verified_local_only nextAction quoting (P2 fix)', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed' };
 
   it('path without spaces is not quoted', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified_local_only', console: 'configured', consoleEntrypoint: 'http://localhost:3100', cliLocalPath: '/home/.openclaw/extensions/principles-disciple/bin/pd' };
@@ -897,7 +897,7 @@ describe('verified_local_only nextAction quoting (P2 fix)', () => {
 });
 
 describe('Structured failure reason reflects actual failure (P2 fix)', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed' };
 
   it('plugin failed → reason contains plugin_failed, not console gap', () => {
     const components: ComponentStatus = { plugin: 'failed', cli: 'verified', console: 'configured', consoleEntrypoint: 'http://localhost:3100' };
@@ -942,33 +942,33 @@ describe('Structured failure reason reflects actual failure (P2 fix)', () => {
   });
 });
 
-describe('Story A verification uses a parameterized subprocess, not shell (P1-1 fix)', () => {
-  it('installer.ts uses process.execPath for story-a verification', () => {
+describe('Runtime chain verification uses a parameterized subprocess, not shell (P1-1 fix)', () => {
+  it('installer.ts uses process.execPath for runtime-chain verification', () => {
     const content = readInstallerSource();
     expect(content).toContain('process.execPath');
-    expect(content).toContain("'demo', 'story-a', '--json'");
+    expect(content).toContain("'config', 'doctor', '--json', '--workspace'");
   });
 
-  it('installer.ts runs story-a WITHOUT --workspace (demo isolation, P0-1 fix)', () => {
+  it('installer.ts runs runtime-chain against the install target workspace', () => {
     const content = readInstallerSource();
-    const startMarker = "updateProgress(spinner, stepIndex, 'Verifying demo...'";
-    const storyASection = content.substring(content.indexOf(startMarker), content.indexOf('verification.storyA'));
-    // The install target already holds PD state at verification time; the
-    // demo must run in pd-cli's own throwaway workspace, never the target.
-    expect(storyASection).not.toContain("'--workspace'");
-    expect(storyASection).not.toContain('options.workspaceDir');
+    const startMarker = "updateProgress(spinner, stepIndex, 'Verifying runtime chain...'";
+    const runtimeChainSection = content.substring(content.indexOf(startMarker), content.indexOf('verification.runtimeChain'));
+    // The probe validates the installed chain against the actual install target;
+    // it is read-only and must not create a throwaway workspace.
+    expect(runtimeChainSection).toContain("'--workspace'");
+    expect(runtimeChainSection).toContain('options.workspaceDir');
   });
 
-  it('installer.ts does not use shell:cmd for story-a', () => {
+  it('installer.ts does not use shell:cmd for runtime-chain', () => {
     const content = readInstallerSource();
-    const startMarker = "updateProgress(spinner, stepIndex, 'Verifying demo...'";
-    const storyASection = content.substring(content.indexOf(startMarker), content.indexOf('verification.storyA'));
-    expect(storyASection).not.toContain("shell: 'cmd'");
-    expect(storyASection).not.toContain('execSync');
+    const startMarker = "updateProgress(spinner, stepIndex, 'Verifying runtime chain...'";
+    const runtimeChainSection = content.substring(content.indexOf(startMarker), content.indexOf('verification.runtimeChain'));
+    expect(runtimeChainSection).not.toContain("shell: 'cmd'");
+    expect(runtimeChainSection).not.toContain('execSync');
     // Parameterized argv-array invocation (promisified execFile), no shell.
-    expect(storyASection).toContain('execFile');
+    expect(runtimeChainSection).toContain('execFile');
     // Boundary-checked entry path before it becomes the subprocess target.
-    expect(storyASection).toContain('startsWith(pdCliRoot + path.sep)');
+    expect(runtimeChainSection).toContain('startsWith(pdCliRoot + path.sep)');
   });
 
   it('CLI verification uses process.execPath for localOk', () => {
@@ -1125,13 +1125,13 @@ describe('Console launch path (F.4 / C)', () => {
 
   it('buildSuccessOutput includes pd console in nextAction when configured', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     expect(result.nextAction).toContain('pd console');
   });
 });
 
 describe('Complete install success (F.6)', () => {
-  const verification: VerificationResult = { features: 'passed', storyA: 'passed', manifestActivation: 'verified' };
+  const verification: VerificationResult = { features: 'passed', runtimeChain: 'passed', manifestActivation: 'verified' };
 
   it('plugin verified + cli verified + console configured = success true', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured' };
@@ -1158,7 +1158,7 @@ describe('Complete install success (F.6)', () => {
 describe('JSON output remains one parseable object (F.7)', () => {
   it('success output is valid JSON', () => {
     const components: ComponentStatus = { plugin: 'verified', cli: 'verified', console: 'configured' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'passed' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'passed' } });
     const json = JSON.stringify(result);
     const parsed = JSON.parse(json);
     expect(parsed.success).toBe(true);
@@ -1166,7 +1166,7 @@ describe('JSON output remains one parseable object (F.7)', () => {
 
   it('failure output is valid JSON', () => {
     const components: ComponentStatus = { plugin: 'failed', cli: 'verified', console: 'configured' };
-    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', storyA: 'skipped' } });
+    const result = buildSuccessOutput({ workspace: '/tmp/ws', components, channels: [...MVP_CHANNELS], verification: { features: 'passed', runtimeChain: 'skipped' } });
     const json = JSON.stringify(result);
     const parsed = JSON.parse(json);
     expect(parsed.success).toBe(false);
@@ -1190,7 +1190,7 @@ describe('Hook activation contract preserved after merge (F.8)', () => {
   });
 });
 
-describe('Atomic install: console/story-a fail triggers rollback', () => {
+describe('Atomic install: console/runtime-chain fail triggers rollback', () => {
   it('installer.ts throws on console verify failure (not not_deliverable)', () => {
     const content = readInstallerSource();
     const consoleVerifySection = content.substring(content.indexOf('verifyConsole'));
@@ -1198,26 +1198,26 @@ describe('Atomic install: console/story-a fail triggers rollback', () => {
     expect(consoleVerifySection).not.toContain('not_deliverable');
   });
 
-  it('installer.ts throws on story-a failure (not skipped)', () => {
+  it('installer.ts throws on runtime-chain failure (not skipped)', () => {
     const content = readInstallerSource();
     // Boundary must use the call site ('await runHostInstallers('), not the
     // function declaration. indexOf('runHostInstallers') matches the function
-    // declaration which appears BEFORE 'story-a' in the file, so substring
+    // declaration which appears BEFORE 'runtime-chain' in the file, so substring
     // would swap the args and extract the wrong range — silently breaking the
     // assertion (EP-09 Test Reality Gap: test passes on unintended path).
-    const storyASection = content.substring(
-      content.indexOf('story-a'),
+    const runtimeChainSection = content.substring(
+      content.indexOf('runtime-chain'),
       content.indexOf('await runHostInstallers('),
     );
-    expect(storyASection).toContain('throw new Error');
-    expect(storyASection).not.toContain("verification.storyA = 'skipped'");
+    expect(runtimeChainSection).toContain('throw new Error');
+    expect(runtimeChainSection).not.toContain("verification.runtimeChain = 'skipped'");
   });
 
   it('runHostInstallers runs after all verification', () => {
     const content = readInstallerSource();
-    const storyALastIndex = content.lastIndexOf("verification.storyA = 'passed'");
+    const runtimeChainLastIndex = content.lastIndexOf("verification.runtimeChain = 'passed'");
     const hostInstallersIndex = content.indexOf('await runHostInstallers(');
-    expect(hostInstallersIndex).toBeGreaterThan(storyALastIndex);
+    expect(hostInstallersIndex).toBeGreaterThan(runtimeChainLastIndex);
   });
 
   it('retainSupersededBackup runs after runHostInstallers (PRI-853: retention replaces deletion)', () => {

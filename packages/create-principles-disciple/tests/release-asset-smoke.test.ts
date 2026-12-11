@@ -278,7 +278,7 @@ describe('production self-contained release asset', () => {
     if (typeof result === 'object' && result !== null && Object.hasOwn(result, 'success') && Reflect.get(result, 'success') !== true) {
       throw new Error(`Self-contained asset install failed: ${JSON.stringify(result)}`);
     }
-    expect(result).toMatchObject({ success: true, components: { plugin: 'verified', console: 'configured' }, verification: { storyA: 'passed' } });
+    expect(result).toMatchObject({ success: true, components: { plugin: 'verified', console: 'configured' }, verification: { runtimeChain: 'passed' } });
     expect(fs.existsSync(npmMarker)).toBe(false);
     // Gate 4 (PRI-1071): the installed runtime exposes the canonical MCP entry.
     expect(fs.existsSync(path.join(homeDir, '.pd', 'runtime', 'pd-mcp-server', 'dist', 'index.js'))).toBe(true);

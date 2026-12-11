@@ -27,10 +27,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import * as sessionTracker from '../../src/core/session-tracker.js';
-import { SqliteConnection, SqliteActivationStateStore, type RuleHostInput } from '@principles/core/runtime';
+import { SqliteConnection } from '@principles/core/runtime';
 import { createProductionRuleHostGate } from '@principles/host-runtime';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 const workspaceDir = '/mock/workspace';
 const sessionId = 'test-session-rh';
@@ -147,45 +148,16 @@ function makeAllowResult(metadata: Record<string, unknown>): HostEventResult {
 
 const GATE_RULE_ID = 'R_SESSION_PROBE';
 
-async function seedLiveRuleWorkspace(
-  dir: string,
-  implementationCode = "function evaluate(input, helpers) { return { decision: 'allow', matched: false, reason: 'no opinion' }; }",
-): Promise<SqliteConnection> {
+async function seedLiveRuleWorkspace(dir: string): Promise<SqliteConnection> {
   const conn = new SqliteConnection({ workspaceDir: dir });
-  const db = conn.getDb();
-  const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    'art-session-probe',
-    'rule',
-    'task-session-probe',
-    'P_SESSION_PROBE',
-    GATE_RULE_ID,
-    '[]',
-    'validated',
-    JSON.stringify({
-      principleId: 'P_SESSION_PROBE',
-      ruleId: GATE_RULE_ID,
-      implementationCode,
-      goldenTrace: { traceId: 'trace-session-probe', cases: [], createdAt: now, version: 1 },
-      ruleHostGateDecision: 'accepted_shadow',
-      affectedTools: ['write'],
-      painReasonSummary: 'session identity probe',
-    }),
-    now,
-    now,
-  );
-  await new SqliteActivationStateStore(conn).recordActivation({
-    activationId: 'act-session-probe',
-    idempotencyKey: 'art-session-probe::code_tool_hook',
+  conn.getDb();
+  await seedRulePolicy(conn, {
     artifactId: 'art-session-probe',
-    channel: 'code_tool_hook',
-    action: 'code_tool_hook_live_activate',
-    targetRef: `impl://${GATE_RULE_ID}`,
-    activatedAt: now,
-    deactivatedAt: null,
+    activationId: 'act-session-probe',
+    principleId: 'P_SESSION_PROBE',
+    ruleId: GATE_RULE_ID,
+    label: 'SESSION_PROBE_POLICY',
+    trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['protected/'] },
   });
   return conn;
 }
@@ -388,101 +360,17 @@ describe('Gate Rule Host Only Pipeline', () => {
       );
     });
 
-    it('contract-only/unverified host effect: a real production requireApproval is recorded but returns no OpenClaw pause or block object', async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-require-approval-'));
-      const implementationCode = `
-function evaluate(input) {
-  return { decision: 'requireApproval', matched: true, reason: 'High-risk operation needs approval' };
-}
-var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_ID}', coversCondition: 'all' };
-`;
-      const conn = await seedLiveRuleWorkspace(dir, implementationCode);
-      try {
-        // No implementationRuntime injection: the production OpenClaw runtime
-        // composition uses the OpenClaw semantic registry and the default Node
-        // RuleCode runtime. The shared result is captured at the production
-        // adapter seam before the native continuation decision is returned.
-        let sharedResult: HostEventResult | undefined;
-        const host = createOpenClawHostRuntime({
-          beforePromptBuild: async () => undefined,
-          onBeforeToolResult(event, context, result) {
-            if (!context.workspaceDir) throw new Error('test requires workspaceDir');
-            sharedResult = result;
-            return handleSharedRuleHostResult(event, { ...context, workspaceDir: context.workspaceDir }, result);
-          },
-        });
-        const adapterResult = await host.dispatchBeforeToolCall(
-          { toolName: 'exec', params: { command: 'rm -rf node_modules' } },
-          { workspaceDir: dir, sessionId, logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } },
-        );
-
-        // Layer separation: the ruleDecision is requireApproval, but the
-        // shared HostEventResult.decision remains allow and therefore cannot
-        // be treated as evidence of a host pause.
-        expect(sharedResult?.decision).toBe('allow');
-        expect(sharedResult?.metadata?.['ruleDecision']).toBe('requireApproval');
-        expect(sharedResult?.metadata?.['evaluatedLiveRules']).toBe(1);
-
-        // Contract-only characterization: undefined is the adapter-native
-        // continuation value. Whether the OpenClaw host itself pauses is not
-        // probe-verified here; the proven fact is that PD returns no block,
-        // no modified input and no pause object.
-        expect(adapterResult).toBeUndefined();
-        expect(mockEventLogInstance.recordRuleHostEvaluated).toHaveBeenCalledWith(
-          expect.objectContaining({
-            toolName: 'exec',
-            filePath: 'node_modules',
-            decision: 'requireApproval',
-            activationMode: 'live',
-          }),
-        );
-        expect(mockEventLogInstance.recordRuleEnforced).toHaveBeenCalledWith(
-          expect.objectContaining({
-            enforcement: 'requireApproval',
-            toolName: 'exec',
-            filePath: 'node_modules',
-            // Current production characterization: a requireApproval aggregate
-            // carries no winning rule attribution, so the enforced row degrades
-            // to unknown rather than inventing the seeded rule id.
-            ruleId: 'unknown',
-            principleId: 'unknown',
-          }),
-        );
-        expect(mockEventLogInstance.recordRuleHostRequireApproval).toHaveBeenCalledWith(
-          expect.objectContaining({
-            toolName: 'exec',
-            filePath: 'node_modules',
-            reason: 'High-risk operation needs approval',
-            // Same unattributable aggregate fact, preserved as undefined here.
-            ruleId: undefined,
-          }),
-        );
-        // Negative controls: recording approval telemetry must not become a
-        // host-blocking side effect or a block receipt.
-        expect(mockEventLogInstance.recordRuleHostBlocked).not.toHaveBeenCalled();
-        expect(mockEventLogInstance.recordGateBlock).not.toHaveBeenCalled();
-        expect(sessionTracker.trackBlock).not.toHaveBeenCalled();
-      } finally {
-        conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    });
   });
 
   describe('Tool-specific entry filtering (canonicalKind gate contract)', () => {
     it('should allow read tool without calling Rule Host', async () => {
-      // PR-A F3': restored to the legacy strength. The shared gate derives the
-      // canonical kind from the same ToolSemanticRegistry the host declares;
-      // read is not write/execute/agent, so the RuleCode engine is never
-      // called — even with a live rule armed in this workspace.
+      // The shared gate derives the canonical kind from the ToolSemanticRegistry;
+      // read is not write/execute/agent, so a write-scoped RulePolicy cannot
+      // enforce it even with a live activation armed in this workspace.
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-entry-'));
       const conn = await seedLiveRuleWorkspace(dir);
       try {
-        const evaluateBatch = vi.fn(() => ({
-          ok: true as const,
-          results: [{ ok: true, result: { decision: 'block', matched: true, reason: 'must not run' } }],
-        }));
-        const gate = createProductionRuleHostGate({ implementationRuntime: { evaluateBatch } });
+        const gate = createProductionRuleHostGate({ hostKind: 'openclaw' });
 
         const gateResult = await gate({
           kind: 'before_tool_call',
@@ -492,8 +380,8 @@ var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_
         });
 
         expect(gateResult.decision).toBe('allow');
-        expect(evaluateBatch).not.toHaveBeenCalled();
-        expect(gateResult.metadata?.['evaluations'] ?? []).toHaveLength(0);
+        expect(gateResult.metadata?.['correctionProposal']).toBeUndefined();
+        expect(gateResult.metadata?.['ruleDecision'] ?? 'allow').toBe('allow');
       } finally {
         conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -501,14 +389,12 @@ var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_
     });
 
     it('should allow an agent tool that carries no resolvable target path', async () => {
-      // PR-A F3': agent remains an evaluable family, but this call carries no
-      // path-like param, so the action snapshot has no target and the engine is
-      // not called (the old `=== null` guard could not see the empty string).
+      // Agent remains an evaluable family, but this call carries no target path.
+      // A write-scoped RulePolicy cannot enforce it.
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-entry-'));
       const conn = await seedLiveRuleWorkspace(dir);
       try {
-        const evaluateBatch = vi.fn(() => ({ ok: true as const, results: [] }));
-        const gate = createProductionRuleHostGate({ implementationRuntime: { evaluateBatch } });
+        const gate = createProductionRuleHostGate({ hostKind: 'openclaw' });
 
         const gateResult = await gate({
           kind: 'before_tool_call',
@@ -518,7 +404,7 @@ var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_
         });
 
         expect(gateResult.decision).toBe('allow');
-        expect(evaluateBatch).not.toHaveBeenCalled();
+        expect(gateResult.metadata?.['ruleDecision'] ?? 'allow').toBe('allow');
       } finally {
         conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -615,28 +501,21 @@ var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_
   // GFI-COMPLETE-REMOVAL-001: 2bae37491 (SPEC §3.8) removed
   // RuleHostInput.session.currentGfi, so GFI propagation can no longer be the
   // protected object here. The surviving contract is that the production rule
-  // VM still receives the host session identity. Enrichment parity
+  // context request still receives the host session identity. Enrichment parity
   // (evolution.epTier / derived.bashRisk) is covered by
   // tests/integration/rulehost-seed-mvp-e2e.test.ts and the host-runtime
   // production-host-runtime.test.ts enrichment test.
   describe('Session context', () => {
-    it('should pass the session identity into the shared production gate', async () => {
+    it('should pass the session identity into the production rule-context request', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-gate-session-'));
       const conn = await seedLiveRuleWorkspace(dir);
       try {
-        const captured: RuleHostInput[] = [];
+        const requestedSessions: Array<string | undefined> = [];
         const gate = createProductionRuleHostGate({
-          implementationRuntime: {
-            evaluateBatch: (rules, input) => {
-              captured.push(input as RuleHostInput);
-              return {
-                ok: true,
-                results: rules.map(() => ({
-                  ok: true,
-                  result: { decision: 'allow', matched: false, reason: 'no opinion' },
-                })),
-              };
-            },
+          hostKind: 'openclaw',
+          ruleContextProvider(request) {
+            requestedSessions.push(request.sessionId);
+            return undefined;
           },
         });
 
@@ -650,8 +529,8 @@ var meta = { name: 'require-approval-probe', version: '1', ruleId: '${GATE_RULE_
         const gateResult = await gate(hostEvent);
 
         expect(gateResult.decision).toBe('allow');
-        expect(captured).toHaveLength(1);
-        expect(captured[0]?.session).toEqual({ sessionId });
+        expect(gateResult.metadata?.['evaluatedLiveRules']).toBe(1);
+        expect(requestedSessions).toEqual([sessionId]);
       } finally {
         conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

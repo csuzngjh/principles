@@ -114,9 +114,10 @@ export const ALLOWED_TOOL_NAME_LITERALS = [
  * `normalizeRuleHostResult`, verified individually.
  */
 export const ALLOWED_RAW_RULE_RESULT_CONSUMERS = [
-  // No raw-result consumers outside core remain: the retired RuleHost dead path
-  // in openclaw-plugin/src/hooks/gate.ts was deleted (PRI-1208), so every
-  // non-core consumer now routes through normalizeRuleHostResult.
+  {
+    file: 'packages/host-runtime/src/production-rulehost-gate.ts',
+    reason: 'RulePolicy outcomes are already normalized policy decisions; executable RuleCode output no longer exists to normalize.',
+  },
 ];
 
 const SOURCE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;

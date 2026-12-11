@@ -14,6 +14,11 @@ test('authenticated Owner promotes and rejects exact shadow activations without 
   await expect(promotionReview).toContainText('可以推进');
   await expect(promotionReview).toContainText(/Owner Identity Configuration|拥有者身份配置/);
   await expect(promotionReview).toContainText(/Passed|已通过/);
+  // RulePolicy promotion requires an explicit Owner enforcement choice; the
+  // fixture's suggested value is block / never escalate / one waiver.
+  const enforcementChoice = promotionReview.getByTestId('policy-enforcement-choice');
+  await enforcementChoice.locator('select').nth(0).selectOption('block');
+  await enforcementChoice.locator('select').nth(2).selectOption('1');
   const promoteResponse = page.waitForResponse(response => response.url().endsWith('/act-rule-shadow-e2e/promote'));
   await promotionReview.getByRole('button', { name: /Confirm Live|确认上线/ }).click();
   expect((await promoteResponse).status()).toBe(200);
@@ -34,6 +39,10 @@ test('authenticated Owner promotes and rejects exact shadow activations without 
     authentication: { method: 'local_owner_session', credentialId: 'credential-e2e' },
   });
 
+  // Owner panels are intentionally lazy: the review body is only fetched after
+  // its activation card approaches the viewport. Bring the second card into
+  // view instead of assuming both panels are eagerly mounted.
+  await page.getByTestId('activation-card-act-rule-reject-e2e').scrollIntoViewIfNeeded();
   const rejectReview = page.getByTestId('owner-review-act-rule-reject-e2e');
   await expect(rejectReview).toBeVisible();
   const rejectResponse = page.waitForResponse(response => response.url().endsWith('/act-rule-reject-e2e/reject-after-shadow'));

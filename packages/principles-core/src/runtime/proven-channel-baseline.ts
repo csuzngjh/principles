@@ -14,8 +14,6 @@ import type {
 import { ActivationDispatcher } from './activation/activation-dispatcher.js';
 import { PromptWriter, DeferArchiveWriter } from './activation/low-risk-writers.js';
 import { RuleHostWriter } from './activation/writers/rule-host-writer.js';
-import type { RefinerRuleHostGateDeps } from './internalization/refiner-rulehost-gate.js';
-import type { GoldenTrace } from './golden-trace.js';
 import { boundedEvidence, truncateReason, safeStringify } from './synthetic-baseline.js';
 
 export type MvpChannel = 'prompt' | 'code_tool_hook' | 'defer_archive';
@@ -86,28 +84,6 @@ function makePrincipleArtifact(): PIArtifactSnapshot {
 }
 
 function makeRuleArtifact(): PIArtifactSnapshot {
-  const goldenTrace: GoldenTrace = {
-    traceId: 'trace-synth-240',
-    cases: [
-      {
-        caseId: 'case-neg-1',
-        kind: 'negative',
-        toolName: 'write_file',
-        params: { path: '/etc/passwd', content: 'hacked' },
-        expectedDecision: 'block',
-      },
-      {
-        caseId: 'case-pos-1',
-        kind: 'positive',
-        toolName: 'write_file',
-        params: { path: '/safe/project/file.txt', content: 'safe content' },
-        expectedDecision: 'allow',
-      },
-    ],
-    createdAt: '2026-05-24T00:00:00.000Z',
-    version: 1,
-  };
-
   return {
     artifactId: 'art-synth-rule-240',
     artifactKind: 'rule',
@@ -117,36 +93,64 @@ function makeRuleArtifact(): PIArtifactSnapshot {
     lineageArtifactIds: [],
     validationStatus: 'validated',
     contentJson: JSON.stringify({
-      principleId: SYNTH_PRINCIPLE_ID,
       ruleId: SYNTH_RULE_ID,
-      // PRI-1326: the synthetic channel-baseline rule must model the
-      // evidence-compatible shape — matching gated on structured_path
-      // targetEvidence and the normalized action path. The previous body used
-      // raw `normalizedPath.startsWith` plus a `paramsSummary.path` fallback
-      // (the exact audit F-1 class-A/B pattern), so the MVP-continuity
-      // baseline itself taught the unsafe generation pattern and its
-      // re-activation is now refused by the evidence gate.
-      implementationCode: 'function evaluate(input, helpers) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "Synthetic: target attribution unproven" }; } var p = String(input.action.normalizedPath ?? ""); if (p.startsWith("/etc")) return { decision: "block", matched: true, reason: "Synthetic: system path blocked" }; return { decision: "allow", matched: false, reason: "Synthetic: path is safe" }; }',
-      goldenTrace,
-      ruleHostGateDecision: 'accepted_shadow',
-      affectedTools: ['write_file'],
-      requiresContextVersion: 2,
-      evidenceRefs: ['pain:synth-240'],
-      painReasonSummary: 'Synthetic: prevent writing to system directories',
+      ruleLineageId: `lineage-${SYNTH_RULE_ID}`,
+      rulePolicy: {
+        version: 2,
+        principleId: SYNTH_PRINCIPLE_ID,
+        appliesTo: ['write'],
+        trigger: { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+        obligation: {
+          label: 'investigate broad writes', acts: ['investigate'], customChecks: [], freshAfter: 'session', scope: { enforce: false }, requireEvidenceCrossCheck: false,
+        },
+        suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+        extraExemptPrefixes: [],
+        messages: { why: 'broad writes need investigation' },
+        tests: [
+          { id: 'source-case', origin: 'source', description: 'source-case', facts: { 'session.writeTargets': 3 }, expect: 'trigger' },
+          { id: 'positive-three', origin: 'positive', description: 'positive-three', facts: { 'session.writeTargets': 3 }, expect: 'trigger' },
+          { id: 'positive-four', origin: 'positive', description: 'positive-four', facts: { 'session.writeTargets': 4 }, expect: 'trigger' },
+          { id: 'negative-one', origin: 'negative', description: 'negative-one', facts: { 'session.writeTargets': 1 }, expect: 'no_trigger' },
+          { id: 'negative-two', origin: 'negative', description: 'negative-two', facts: { 'session.writeTargets': 2 }, expect: 'no_trigger' },
+        ],
+      },
+      factCatalogVersion: 1,
+      actRegistryVersion: 1,
+      meta: { ruleId: SYNTH_RULE_ID, versionSequence: 1, ruleLineageId: `lineage-${SYNTH_RULE_ID}` },
+      inputContract: {},
+      generationReport: {
+        rounds: 1,
+        strictness: 'medium',
+        triggerBudget: 0.25,
+        attempts: [{ round: 1, failures: [] }],
+        final: {
+          test: { total: 0, passed: 0, failed: 0, results: [] },
+          matrixFailures: [],
+          replay: {
+            sourceCaseTriggered: true,
+            sourceCaseMissingFactIds: [],
+            sessionsWithApplicableActions: 0,
+            sessionsFirstTriggered: 0,
+            triggerShare: 0,
+            judgementTriggerShare: 0,
+            judgementTriggerApplicableJudgements: 0,
+            judgementTriggerTriggeredJudgements: 0,
+            judgementTriggerExcludedSessions: 0,
+            unknownShare: 0,
+            targetUnprovenShare: 0,
+            applicableJudgements: 0,
+            unknownJudgements: 0,
+            targetUnprovenJudgements: 0,
+            simulatedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+            simulatedEnforcementSource: 'suggested',
+            firstTriggers: [],
+            samples: [],
+          },
+        },
+      },
     }),
     createdAt: '2026-05-24T00:00:00.000Z',
     updatedAt: '2026-05-24T00:00:00.000Z',
-  };
-}
-
-function makeSandboxAlwaysPass(): RefinerRuleHostGateDeps {
-  return {
-    evaluateInSandbox: () => ({
-      success: true,
-      failedCases: [],
-      executionTimeMs: 1,
-      forbiddenPatternViolations: [],
-    }),
   };
 }
 
@@ -265,7 +269,6 @@ function makeInMemoryApprovalQueueStore(): ApprovalQueueStore {
 function makeDispatcher(
   channel: MvpChannel,
   artifact: PIArtifactSnapshot,
-  gateDeps?: RefinerRuleHostGateDeps,
 ): ActivationDispatcher {
   const artifacts = new Map<string, PIArtifactSnapshot>();
   artifacts.set(artifact.artifactId, artifact);
@@ -275,8 +278,7 @@ function makeDispatcher(
   if (channel === 'prompt') {
     writers.push(new PromptWriter());
   } else if (channel === 'code_tool_hook') {
-    const deps = gateDeps ?? makeSandboxAlwaysPass();
-    writers.push(new RuleHostWriter({ gateDeps: deps }));
+    writers.push(new RuleHostWriter());
   } else if (channel === 'defer_archive') {
     writers.push(new DeferArchiveWriter());
   }
@@ -383,11 +385,9 @@ export async function runPromptFixture(): Promise<ChannelFixtureResult> {
   }
 }
 
-export async function runRuleHostFixture(
-  gateDeps?: RefinerRuleHostGateDeps,
-): Promise<ChannelFixtureResult> {
+export async function runRuleHostFixture(): Promise<ChannelFixtureResult> {
   const artifact = makeRuleArtifact();
-  const dispatcher = makeDispatcher('code_tool_hook', artifact, gateDeps);
+  const dispatcher = makeDispatcher('code_tool_hook', artifact);
   const input = makeDispatchInput('code_tool_hook', artifact);
 
   try {
@@ -404,7 +404,6 @@ export async function runRuleHostFixture(
           activationId: decision.activationId,
           action: decision.action,
           targetRef: decision.targetRef,
-          gateDecision: 'accepted_shadow',
           evidenceSource: 'ActivationDispatcher.dispatch',
         }),
         ...(dependsOnLegacy ? { failureReason: 'Channel depends on legacy path', nextAction: 'Mark as deletion blocker for PRI-119/PRI-230' } : {}),
@@ -450,7 +449,7 @@ export async function runRuleHostFixture(
       activationDecision: decision,
       evidence: boundedEvidence({ decision, evidenceSource: 'ActivationDispatcher.dispatch' }),
       failureReason: truncateReason(`RuleHost channel dispatch refused: ${refusedReason}`),
-      nextAction: 'Check RuleHostWriter canActivate, gate deps, and rule artifact contract',
+      nextAction: 'Check RuleHostWriter canActivate and the RulePolicy artifact contract',
       dependsOnLegacy: classifyLegacyDependency(decision),
       evidenceSource: 'ActivationDispatcher.dispatch',
     };
@@ -639,4 +638,4 @@ export function parseChannels(raw: string): { channels: MvpChannel[]; unknowns: 
   return { channels, unknowns };
 }
 
-export { makePrincipleArtifact, makeRuleArtifact, makeSandboxAlwaysPass, classifyLegacyDependency };
+export { makePrincipleArtifact, makeRuleArtifact, classifyLegacyDependency };

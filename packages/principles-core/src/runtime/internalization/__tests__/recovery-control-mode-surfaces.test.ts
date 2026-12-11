@@ -13,8 +13,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import { RECOVERY_CONTROL_SURFACES, SYNTHETIC_TRUSTED_PD_BINARY, syntheticTrustedPdProbeCommand } from '../../activation/recovery-control-surfaces.js';
-import { verifyRecoveryProbeComposition } from '../../activation/recovery-composition.js';
-import { buildToolSemanticRegistry } from '../tool-semantic-registry.js';
 import { classifyCommandRisk, identifyRecoveryControl, renderPdRecoveryCommand } from '../bash-risk.js';
 import { buildRuleHostAction } from '../rule-host-input-builder.js';
 
@@ -350,58 +348,6 @@ describe('R1: the two pd activation surfaces follow the same trust rule as mode'
   ])('does not recognise %s', (_label, command, trusted) => {
     expect(identifyRecoveryControl(command, [trusted])).toBeUndefined();
     expect(buildRuleHostAction('Bash', { command }, '/workspace', { canonicalKind: 'execute', trustedPdBinaries: [trusted] }).recoveryControl).toBeUndefined();
-  });
-});
-
-describe('stock rules written before the mode surfaces existed', () => {
-  const built = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
-  if (!built.ok) throw new Error(built.errors.join('; '));
-  const toolSemantics = built.registry;
-  const LEGACY_CODE = `function evaluate(input) {
-    var action = input.action || {};
-    if (action.recoveryControl === 'pd_status' || action.recoveryControl === 'rulecode_deactivate') {
-      return { decision: 'allow', matched: false, reason: 'official recovery control' };
-    }
-    var gate = (input.context && input.context.facts && input.context.facts.designGate) || {};
-    if (gate.resolution === 'approved' || gate.resolution === 'not_required') return { decision: 'allow', matched: false, reason: 'approved' };
-    if (action.toolName === 'Bash') return { decision: 'block', matched: true, reason: 'no approval' };
-    return { decision: 'allow', matched: false, reason: 'not a shell call' };
-  }`;
-  const CURRENT_CODE = LEGACY_CODE.replace(
-    "action.recoveryControl === 'rulecode_deactivate'",
-    "action.recoveryControl === 'rulecode_deactivate' || action.recoveryControl === 'mode_declare' || action.recoveryControl === 'mode_waive'",
-  );
-  const cliSurfaces = RECOVERY_CONTROL_SURFACES.filter((surface) => surface.channel === 'cli' && surface.cliCommand !== undefined);
-  // The invocation a host really makes: the registered command through the installer-owned shim.
-  const trustedProbes = cliSurfaces.map((surface) => ({ probeId: surface.capabilityId, toolName: 'Bash', params: { command: syntheticTrustedPdProbeCommand(String(surface.cliCommand)) } }));
-  const bareProbes = cliSurfaces.map((surface) => ({ probeId: surface.capabilityId, toolName: 'Bash', params: { command: String(surface.cliCommand) } }));
-
-  it('the live legacy rule keeps allowing its own two controls but is named as the blocker of the mode controls', () => {
-    const activationOnly = trustedProbes.filter((probe) => probe.probeId === 'pd_status' || probe.probeId === 'rulecode_deactivate');
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'legacy-live', implementationCode: LEGACY_CODE }], probes: activationOnly, projectDir: '/workspace', toolSemantics })).toEqual({ ok: true });
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'legacy-live', implementationCode: LEGACY_CODE }], probes: trustedProbes, projectDir: '/workspace', toolSemantics });
-    expect(result).toMatchObject({ ok: false, blockerArtifactId: 'legacy-live' });
-    expect(result.ok === false && ['mode_declare', 'mode_waive'].includes(result.probeId)).toBe(true);
-  });
-
-  it('a rule that honours every recovery control allows all four through the trusted shim', () => {
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'current', implementationCode: CURRENT_CODE }], probes: trustedProbes, projectDir: '/workspace', toolSemantics })).toEqual({ ok: true });
-  });
-
-  it('a contract spells the registered LOGICAL command; composition replays it as the trusted invocation a host really runs', () => {
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'current', implementationCode: CURRENT_CODE }], probes: bareProbes, projectDir: '/workspace', toolSemantics })).toEqual({ ok: true });
-  });
-
-  it('a rule that exempts only the bare registered text still blocks the real invocation, so composition names it', () => {
-    const textMatch = `function evaluate(input) {
-      var params = (input.action && input.action.paramsSummary) || {};
-      if (params.command === 'pd activation list --json') return { decision: 'allow', matched: false, reason: 'official recovery control' };
-      if (input.action.toolName === 'Bash') return { decision: 'block', matched: true, reason: 'no approval' };
-      return { decision: 'allow', matched: false, reason: 'not a shell call' };
-    }`;
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'text-match', implementationCode: textMatch }], probes: bareProbes, projectDir: '/workspace', toolSemantics });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.probeId).toBe('pd_status');
   });
 });
 

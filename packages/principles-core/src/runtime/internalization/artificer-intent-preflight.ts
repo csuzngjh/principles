@@ -1,4 +1,3 @@
-import { unsupportedRequiredRuleCodeFacts } from './rulecode-verification-obligations.js';
 /**
  * SPEC-RULECODE-QUALITY-001 A1 (PRI-995) — artificer intent-basis preflight.
  *
@@ -74,6 +73,10 @@ import {
   type PITaskMetadata,
   type SourceFaultBackoffRecordV1,
 } from './pitask-metadata.js';
+
+function unsupportedRequiredRuleCodeFacts(conditions: { readonly requiredFacts: readonly { readonly required: boolean; readonly factKind: string }[] }): string[] {
+  return [...new Set(conditions.requiredFacts.filter((fact) => fact.required && fact.factKind !== 'design_approval').map((fact) => fact.factKind))];
+}
 
 /** SPEC 7.2 four-state resolution, fixed field meanings (see pitask-metadata.ts). */
 export type { TrustedFactResolutionKind } from './pitask-metadata.js';

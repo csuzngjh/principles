@@ -111,31 +111,13 @@ describe('CLI command tree structure', () => {
     expect(output).toMatch(/edit\s/);
   });
 
-  it('rulecode command exists with spec/validate/replay subcommands (pd rulecode --help)', () => {
-    const output = runPdHelp(['rulecode', '--help']);
-    expect(output).toContain('spec');
-    expect(output).toContain('validate');
-    expect(output).toContain('replay');
-  });
-
-  it('rulecode spec subcommand has --json and --workspace (pd rulecode spec --help)', () => {
-    const output = runPdHelp(['rulecode', 'spec', '--help']);
-    expect(output).toContain('--json');
-    expect(output).toContain('--workspace');
-  });
-
-  it('rulecode validate subcommand has --code, --code-file, --json (pd rulecode validate --help)', () => {
-    const output = runPdHelp(['rulecode', 'validate', '--help']);
-    expect(output).toContain('--code');
-    expect(output).toContain('--code-file');
-    expect(output).toContain('--json');
-  });
-
-  it('rulecode replay subcommand has --golden-trace (required), --code, --json (pd rulecode replay --help)', () => {
-    const output = runPdHelp(['rulecode', 'replay', '--help']);
-    expect(output).toContain('--golden-trace');
-    expect(output).toContain('--code');
-    expect(output).toContain('--json');
+  it('retired rulecode command is not registered', () => {
+    const result = spawnSync(process.execPath, [getBuiltPdCliPath(), 'rulecode'], {
+      encoding: 'utf8',
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/unknown command ['"]rulecode['"]/i);
   });
 
   // cli-7-test-wiring (PR #1358 known gap 补齐): retry 是 INV-03 的核心 Owner

@@ -25,11 +25,9 @@ import {
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
-  DefaultArtificerValidator,
   DefaultEvaluatorValidator,
   DefaultRolloutReviewerValidator,
   StoreEventEmitter,
-  createProductionGateDeps,
   buildArtificerHostSemanticContext,
   buildToolSemanticRegistry,
   RuntimeStateManager,
@@ -151,7 +149,6 @@ function consumerInput(kind: ExecuteSelectedInternalizationTaskInput['taskKind']
         taskKind: kind, ...common,
         eventEmitter: new WorkspaceTelemetryEmitter(storeEmitterProbe(), workspaceDir, () => undefined),
         repairDeps,
-        gateDeps: createProductionGateDeps({ toolSemantics: registry, projectDir: workspaceDir }),
         hostToolCatalog: { readOnlyTools: ['Read'], writeTools: ['Write'] },
         hostSemanticContext: hostSemantics,
       };
@@ -177,7 +174,7 @@ function runOnceInput(kind: ExecuteSelectedInternalizationTaskInput['taskKind'],
       };
     }
     case 'evaluator':
-      return { taskKind: kind, ...common, repairDeps, gateDeps: createProductionGateDeps({ projectDir: workspaceDir }) };
+      return { taskKind: kind, ...common, repairDeps };
     case 'rollout_reviewer':
       return {
         taskKind: kind, ...common,
@@ -276,9 +273,7 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     // run-once: 本 CLI 无 evidence 装配端口 — runner 绝不被无据构造出 pack。
     expect(runOnce.behaviorExamplePack).toBeUndefined();
     expect(runOnce.trustedFacts).toBeUndefined();
-    // 两入口的 validator / ledgerIdentity.resolveForCandidate 同契约。
-    expect(consumer.validator).toBeInstanceOf(DefaultArtificerValidator);
-    expect(runOnce.validator).toBeInstanceOf(DefaultArtificerValidator);
+    // 两入口的 ledgerIdentity.resolveForCandidate 同契约。
     expect(typeof (consumer.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     expect(typeof (runOnce.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     // Requirement 21: both production entries must assemble the durable Fact_Request write port;
@@ -287,14 +282,14 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     expect(typeof (runOnce.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
   });
 
-  it('EvaluatorRunner: gateDeps 必在、repair 接线必在、ledgerIdentity 含 hasPrinciple、host 目录/语义透传', async () => {
+  it('EvaluatorRunner: 不再装配 RuleCode sandbox gateDeps；repair 接线必在、ledgerIdentity 含 hasPrinciple、host 目录/语义透传', async () => {
     await runExecutor(consumerInput('evaluator', 'task-e1'));
     await runExecutor(runOnceInput('evaluator', 'task-e2'));
     const consumer = capturedAt('evaluator', 0);
     const runOnce = capturedAt('evaluator', 1);
     for (const runner of [consumer, runOnce]) {
-      // gateDeps 属于 evaluator production semantics — 缺失即装配错误。
-      expect(runner.gateDeps).toBeDefined();
+      // RuleCode sandbox replay is retired: policy evaluation must never reacquire gateDeps.
+      expect(runner.gateDeps).toBeUndefined();
       expect(runner.repairTaskSeeder).toBeTypeOf('function');
       expect(runner.repairLoopEnabledResolver).toBeTypeOf('function');
       expect(runner.validator).toBeInstanceOf(DefaultEvaluatorValidator);

@@ -1,3 +1,5 @@
+export type { FailureLayer, RuleReliabilityFailure, FailureAttribution } from './failure-attribution.js';
+export { attributionFromLayer } from './failure-attribution.js';
 /**
  * Internalization module barrel — RuleHost contracts and helpers
  *
@@ -34,8 +36,6 @@ export type { ToolSemanticMappingV1, ToolSemanticRegistry, ToolSemanticMappingVa
 export { buildToolSemanticRegistry, validateToolSemanticMappings } from './tool-semantic-registry.js';
 
 // Rule reliability validation & failure attribution (PRI-634-F Phase 3; PRI-705/PRI-703 Phase 2)
-export type { FailureLayer, RuleReliabilityFailure, RuleReliabilityValidationInput, RuleReliabilityValidationResult } from './rule-reliability-validation.js';
-export { validateRuleReliability, classifyReplayFailure } from './rule-reliability-validation.js';
 
 // Owner-intent contract (PRI-703 Phase 1; SIA v1.2 V2 extension)
 export type {
@@ -70,15 +70,10 @@ export type { InternalizationRouteKind, InternalizationRouteDecision } from './i
 export { decideInternalizationRoute } from './internalization-route.js';
 
 // Template generation (PRI-44)
-export type { PainPattern } from './template-generator.js';
-export { generateFromTemplate } from './template-generator.js';
 
 // Code validation (PRI-44, PRI-439 Phase 2)
-export type { ValidationResult } from './rule-code-validator.js';
-export { checkForbiddenPatterns, checkReturnStatementsMissingFields, checkMatchedFalseDecisions } from './rule-code-validator.js';
 
 // Compile result (PRI-44)
-export type { CompileResult } from './compile-result.js';
 
 // Decision merge (PRI-45)
 export type { DecisionMergeLogger, RuleHostLogger } from './rule-host-evaluator.js';
@@ -91,7 +86,6 @@ export { validateRuleHostResult } from './rule-host-validator.js';
 export { normalizeRuleHostResult } from './rule-host-result-normalizer.js';
 
 // Adapter interface (PRI-45)
-export type { RuleHostImplementationProvider } from './rule-host-adapter.js';
 
 // Lifecycle read model types (PRI-51)
 export type {
@@ -274,20 +268,6 @@ export {
 // ── Artificer Runner (PRI-111) ────────────────────────────────────────────────
 
 export type {
-  ArtificerRuleOutput,
-  ArtificerSourceTrace,
-  ArtificerValidationResult,
-  ArtificerValidator,
-  GoldenTraceCaseInput,
-} from './artificer-output.js';
-
-export {
-  DefaultArtificerValidator,
-  ArtificerRuleOutputSchema,
-  ArtificerSourceTraceSchema,
-} from './artificer-output.js';
-
-export type {
   ArtificerRunnerResultStatus,
   ArtificerRunnerResult,
   ArtificerRunnerOptions,
@@ -314,7 +294,7 @@ export type {
 export { PolicyRefinerRunner } from './policy-refiner-runner.js';
 
 // PRI-741: host semantic projection DTO builder (sanitized for prompt use).
-export { buildArtificerHostSemanticContext } from './artificer-prompt-builder.js';
+export { buildArtificerHostSemanticContext } from './artificer-context.js';
 
 // ── Evaluator Runner (PRI-EVAL) — MVP-Quiet: de-surfaced from internal barrel (PRI-458) ──
 // Types/classes remain in evaluator-output.ts, evaluator-runner.ts, and evaluator-prompt-builder.ts.
@@ -322,7 +302,6 @@ export { buildArtificerHostSemanticContext } from './artificer-prompt-builder.js
 
 // PRI-634 A2 (authority migration): code-bearing Artificer artifact 判定 —
 // deterministic gate 的执行 authority（durable artifact，非 LLM output shape）。
-export { assessArtificerCodeBearing } from './artificer-code-bearing.js';
 
 // ── Rollout Reviewer Runner (PRI-RR) — MVP-Quiet: de-surfaced from internal barrel (PRI-458) ──
 // Types/classes remain in rollout-reviewer-output.ts, rollout-reviewer-runner.ts, and rollout-reviewer-prompt-builder.ts.
@@ -364,8 +343,7 @@ export type {
 } from './intake-to-internalization-bridge.js';
 
 // RuleHost MVP Activation (PRI-421..428, ADR-0014 Amendment 2026-06-17)
-// Adversarial case → GoldenTrace conversion + feedback formatter.
-export { adversarialCasesToGoldenTrace } from './adversarial-case.js';
+// Adversarial feedback formatter retained for policy revision-loop diagnostics.
 export { formatAdversarialFeedback } from './adversarial-feedback.js';
 
 export {

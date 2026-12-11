@@ -439,6 +439,42 @@ describe('ActivationsConsoleModel — Owner review', () => {
     expect(review.readiness.status).not.toBe('ready');
   });
 
+  it('displays a historical code-bearing artifact read-only without throwing or mutating it', async () => {
+    const conn = new SqliteConnection({ workspaceDir, readonly: false });
+    const db = conn.getDb();
+    const now = '2026-08-21T06:00:00.000Z';
+    const legacyContent = JSON.stringify({
+      implementationCode: 'function evaluate() { return { decision: "block", matched: true, reason: "historical" }; }',
+      goldenTraceCases: [],
+    });
+    db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-legacy-readonly', 'diagnosis', 'pending', ?, ?)").run(now, now);
+    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+      VALUES ('artifact-legacy-readonly', 'rule', 'task-legacy-readonly', 'rule-legacy-readonly', '[]', 'validated', ?, ?, ?)`)
+      .run(legacyContent, now, now);
+    db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+      VALUES ('act-legacy-readonly', 'idem-legacy-readonly', 'artifact-legacy-readonly', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-legacy-readonly', ?, NULL)`).run(now);
+    conn.close();
+
+    const listed = await model.getActivations();
+    const row = listed.activations.find((activation) => activation.activationId === 'act-legacy-readonly');
+    expect(row).toBeDefined();
+    expect(row?.status).toBe('active');
+
+    const review = await model.getOwnerReview('act-legacy-readonly');
+    expect(review.activation.activationId).toBe('act-legacy-readonly');
+    expect(review.artifact.artifactId).toBe('artifact-legacy-readonly');
+    expect(review.artifact.digest).toMatch(/^sha256:/);
+    expect(review.readiness.status).not.toBe('ready');
+
+    const verify = new SqliteConnection({ workspaceDir, readonly: true });
+    const stored = verify.getDb().prepare('SELECT content_json, updated_at FROM pi_artifacts WHERE artifact_id = ?').get('artifact-legacy-readonly') as { content_json: string; updated_at: string };
+    const activationRow = verify.getDb().prepare('SELECT deactivated_at, promoted_at FROM activations WHERE activation_id = ?').get('act-legacy-readonly') as { deactivated_at: string | null; promoted_at: string | null };
+    verify.close();
+    expect(stored.content_json).toBe(legacyContent);
+    expect(stored.updated_at).toBe(now);
+    expect(activationRow).toEqual({ deactivated_at: null, promoted_at: null });
+  });
+
   it('reports fresh RulePolicy shadow evidence as measured zero decision-ledger counts instead of the legacy shape-unavailable refusal', async () => {
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     const db = conn.getDb();
@@ -529,22 +565,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     // a bounded affectedTools scope like production artifacts.
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-openclaw-813', 'rule', 'task-openclaw-813', 'rule-openclaw-813', '["parent-1"]', 'validated', ?, ?, ?)`)
-      .run(JSON.stringify({
-        // Real OpenClaw vocabulary: `exec` is the hook-face shell tool
-        // (PRI-741); the rule, trace, and scope all use dispatched names so
-        // the adapter-layer dispatchability check passes and the recovery
-        // probes can actually replay (SPEC R1).
-        implementationCode: 'function evaluate(input) { const risky = input.action.toolName === "exec" && String(input.action.paramsSummary.command ?? "").includes("/etc/passwd"); return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }',
-        goldenTrace: {
-          traceId: 'trace-openclaw-813', sourcePainId: 'pain-openclaw-813',
-          cases: [
-            { caseId: 'negative', kind: 'negative', toolName: 'exec', params: { command: 'echo x > /etc/passwd' }, expectedDecision: 'block' },
-            { caseId: 'positive', kind: 'positive', toolName: 'exec', params: { command: 'echo ok' }, expectedDecision: 'allow' },
-          ],
-          createdAt: now, version: 1,
-        },
-        affectedTools: ['exec'], ruleHostGateDecision: 'accepted_shadow',
-      }), now, now);
+      .run(JSON.stringify(validPolicyArtifact()), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
       VALUES ('act-openclaw-813', 'idem-openclaw-813', 'artifact-openclaw-813', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-openclaw-813', ?, NULL)`).run(now);
     db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-openclaw-813', 'eligible', 1, ?)`).run(now);

@@ -31,7 +31,7 @@
  *
  * Only the purely environmental child processes are mocked: the workspace
  * `pd runtime init` call and npm dependency resolution (execFileSync), the
- * console server spawn, and the demo story-a verification (execFile).
+ * console server spawn, and the demo runtime-chain verification (execFile).
  * spawnSync is deliberately left REAL: governance init and engine
  * registration are the subjects under test.
  *
@@ -70,7 +70,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     // DIFFERENT call site and runs REAL via spawnSync).
     execFileSync: vi.fn(() => ''),
     execSync: vi.fn(() => ''),
-    // Demo verification smoke seam: promisify(execFile) resolves immediately.
+    // Runtime-chain verification smoke seam: promisify(execFile) resolves immediately.
     execFile: vi.fn((_file: unknown, _args: unknown, _opts: unknown, cb?: (err: Error | null, stdout: string, stderr: string) => void) => {
       if (typeof cb === 'function') cb(null, '', '');
       return undefined as unknown as ReturnType<typeof execFile>;

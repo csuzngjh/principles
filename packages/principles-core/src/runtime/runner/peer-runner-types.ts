@@ -179,7 +179,7 @@ export interface PeerRunnerResult<TOutput> {
  * Replaces the per-runner validation result interfaces.
  *
  * Note: named PeerRunnerValidationResult to avoid collision with
- * ValidationResult from rule-code-validator.ts.
+ * ValidationResult from the runner output validators.
  */
 export interface PeerRunnerValidationResult {
   readonly valid: boolean;

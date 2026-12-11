@@ -24,7 +24,6 @@ import {
   PromptWriter,
   DeferArchiveWriter,
   RuleHostWriter,
-  createProductionGateDeps,
 } from '../../index.js';
 import type {
   PIArtifactSnapshot,
@@ -88,61 +87,84 @@ export function createPrincipleArtifact(overrides: Partial<PIArtifactSnapshot> =
 }
 
 export function createRuleArtifact(overrides: Partial<PIArtifactSnapshot> = {}): PIArtifactSnapshot {
+  const principleId = 'a0000000-0000-4000-8000-000000000001';
+  const ruleId = 'rule-001';
+  const policyCase = (input: { id: string; origin: 'source' | 'positive' | 'negative'; count: number; expectation: 'trigger' | 'no_trigger' }) => ({
+    id: input.id,
+    origin: input.origin,
+    description: input.id,
+    facts: { 'session.writeTargets': input.count },
+    expect: input.expectation,
+  });
   return {
     artifactId: 'art-rule-001',
     artifactKind: 'rule',
     sourceTaskId: 'task-pain-001',
-    sourcePrincipleId: 'a0000000-0000-4000-8000-000000000001',
-    sourceRuleId: 'rule-001',
+    sourcePrincipleId: principleId,
+    sourceRuleId: ruleId,
     lineageArtifactIds: ['art-principle-001'],
     validationStatus: 'validated',
     contentJson: JSON.stringify({
-      // PRI-1326: the canonical fixture must model the evidence-compatible
-      // shape — matching gated on structured_path targetEvidence and the
-      // normalized action path. The previous body matched the raw
-      // paramsSummary.filePath string (the exact audit F-1 class-B pattern),
-      // so every dispatcher/baseline case built on this helper silently
-      // taught the unsafe generation pattern.
-      implementationCode: `
-function evaluate(input, helpers) {
-  if (input.action.targetEvidence !== 'structured_path') {
-    return { decision: 'allow', matched: false, reason: 'target attribution unproven' };
-  }
-  if (helpers.getToolName() === 'edit' && input.action.normalizedPath === '/etc/passwd') {
-    return { decision: 'block', matched: true, reason: 'system path blocked' };
-  }
-  return { decision: 'allow', matched: false, reason: 'safe path' };
-}
-`,
-      goldenTrace: {
-        traceId: 'trace-001',
-        version: 1,
-        createdAt: '2026-06-18T00:00:00.000Z',
-        cases: [
-          {
-            caseId: 'negative-1',
-            kind: 'negative',
-            toolName: 'edit',
-            // PRI-1326: `path` (not `filePath`) — the shared action builder's
-            // extractor recognizes file_path/path/file/target, so only these
-            // keys produce structured_path evidence in replay. The old
-            // `filePath` key silently relied on the raw-params fallback.
-            params: { path: '/etc/passwd' },
-            expectedDecision: 'block',
-          },
-          {
-            caseId: 'positive-1',
-            kind: 'positive',
-            toolName: 'edit',
-            params: { path: '/src/index.ts' },
-            expectedDecision: 'allow',
-          },
+      ruleId,
+      ruleLineageId: `lineage-${ruleId}`,
+      rulePolicy: {
+        version: 2,
+        principleId,
+        appliesTo: ['write'],
+        trigger: { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 3 } },
+        obligation: {
+          label: 'investigate broad writes',
+          acts: ['investigate'],
+          customChecks: [],
+          freshAfter: 'session',
+          scope: { enforce: false },
+          requireEvidenceCrossCheck: false,
+        },
+        suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+        extraExemptPrefixes: [],
+        messages: { why: 'broad writes need investigation' },
+        tests: [
+          policyCase({ id: 'source-case', origin: 'source', count: 3, expectation: 'trigger' }),
+          policyCase({ id: 'positive-three', origin: 'positive', count: 3, expectation: 'trigger' }),
+          policyCase({ id: 'positive-four', origin: 'positive', count: 4, expectation: 'trigger' }),
+          policyCase({ id: 'negative-one', origin: 'negative', count: 1, expectation: 'no_trigger' }),
+          policyCase({ id: 'negative-two', origin: 'negative', count: 2, expectation: 'no_trigger' }),
         ],
       },
-      ruleHostGateDecision: 'accepted_shadow',
-      affectedTools: ['edit'],
-      requiresContextVersion: 2,
-      evidenceRefs: ['pain:1'],
+      factCatalogVersion: 1,
+      actRegistryVersion: 1,
+      meta: { ruleId, versionSequence: 1, ruleLineageId: `lineage-${ruleId}` },
+      inputContract: {},
+      generationReport: {
+        rounds: 1,
+        strictness: 'medium',
+        triggerBudget: 0.25,
+        attempts: [{ round: 1, failures: [] }],
+        final: {
+          test: { total: 0, passed: 0, failed: 0, results: [] },
+          matrixFailures: [],
+          replay: {
+            sourceCaseTriggered: true,
+            sourceCaseMissingFactIds: [],
+            sessionsWithApplicableActions: 0,
+            sessionsFirstTriggered: 0,
+            triggerShare: 0,
+            judgementTriggerShare: 0,
+            judgementTriggerApplicableJudgements: 0,
+            judgementTriggerTriggeredJudgements: 0,
+            judgementTriggerExcludedSessions: 0,
+            unknownShare: 0,
+            targetUnprovenShare: 0,
+            applicableJudgements: 0,
+            unknownJudgements: 0,
+            targetUnprovenJudgements: 0,
+            simulatedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+            simulatedEnforcementSource: 'suggested',
+            firstTriggers: [],
+            samples: [],
+          },
+        },
+      },
     }),
     createdAt: '2026-06-18T00:00:00.000Z',
     updatedAt: '2026-06-18T00:00:00.000Z',
@@ -161,7 +183,7 @@ export function createProductionDispatcher(
     {
       writers: [
         new PromptWriter(),
-        new RuleHostWriter({ gateDeps: createProductionGateDeps() }),
+        new RuleHostWriter(),
         new DeferArchiveWriter(),
       ],
       approvalQueueStore: approvalStore,

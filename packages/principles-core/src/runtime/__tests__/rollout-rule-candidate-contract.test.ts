@@ -2,18 +2,17 @@
  * PRI-634 — rollout activation 候选解析的内容契约回归测试（code_tool_hook 渠道）。
  *
  * 复现 PRI-634 取证场景：血缘上存在一个 kind='rule' + validated 的伪候选
- * （artificer 原始产物被数据修复改标），内容是 artificer schema 全字段
- * （implementationCode / goldenTraceCases / affectedTools），只缺 evaluator
- * assemble 才写入的 goldenTrace / ruleHostGateDecision。
+ * （artificer 原始产物被数据修复改标），内容是历史 executable schema
+ * （implementationCode / goldenTraceCases / affectedTools），不是当前 RulePolicyV2 envelope。
  *
  * 修复前：resolver 只按 kind+validated 过滤 → 伪候选被 dispatch →
- *         RuleHostWriter.canActivate 以 no_golden_trace 拒绝 →
+ *         activation writer 拒绝 →
  *         Owner 只看到 rollout_dispatch_refused，无从判断根因。
  * 修复后：resolver 在候选解析阶段就按内容契约筛掉伪候选 → 不 dispatch →
  *         needs_human_review + humanReviewContext.detail 说明缺口字段。
  *
  * 同时锁定两个反向用例，证明该修复不是"一刀切拒所有"：
- *   - 合法 evaluator assemble 产物仍然正常 dispatch；
+ *   - 合法 RulePolicyV2 产物仍然正常 dispatch；
  *   - dispatch 被拒时 outcome.reason 透传到 detail。
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -21,12 +20,11 @@ import { RolloutReviewerRunner } from '../internalization/rollout-reviewer-runne
 import type { RolloutReviewerRunnerDeps, RolloutAutoDispatchOutcome } from '../internalization/rollout-reviewer-runner.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle } from '../runtime-protocol.js';
-import type { StoreEventEmitter } from '../store/event-emitter.js';
 import type { RolloutReviewerOutputV1 } from '../internalization/rollout-reviewer-output.js';
 import { DefaultRolloutReviewerValidator } from '../internalization/rollout-reviewer-output.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
-import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
+import { validPolicyArtifact } from '../internalization/__tests__/policy-artifact-test-fixture.js';
 import type { TaskRecord } from '../task-status.js';
 import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
 
@@ -69,43 +67,17 @@ function makeOutput(decision: 'approve_rollout'): RolloutReviewerOutputV1 {
   };
 }
 
-function validGoldenTrace() {
-  const built = buildGoldenTraceFromArtificer({
-    cases: [
-      { caseId: 'p1', kind: 'positive', toolName: 'edit', params: { path: 'a.ts' }, expectedDecision: 'allow' },
-      { caseId: 'n1', kind: 'negative', toolName: 'bash', params: { command: 'rm -rf /' }, expectedDecision: 'block' },
-    ],
-    sourceArtifactId: 'pi-art-artificer-pri634',
-  });
-  if (!built.ok) throw new Error(`fixture trace build failed: ${built.reason}`);
-  return built.trace;
-}
-
-/**
- * 伪候选 (PRI-634 实测形态,与 state.db 取证记录一致): artificer 产物被改标
- * rule + validated。artificer schema 全字段都在 —— implementationCode /
- * goldenTraceCases / affectedTools;缺的是 evaluator assemble 才写入的
- * goldenTrace 与 ruleHostGateDecision。
- */
 function pseudoCandidateContentJson(): string {
   return JSON.stringify({
     implementationCode: 'export function evaluate() { return { decision: "allow" }; }',
-    goldenTraceCases: validGoldenTrace().cases,
+    goldenTraceCases: [],
     affectedTools: ['edit'],
     sourceArtifactId: 'pi-art-artificer-pri634',
   });
 }
 
 function validCandidateContentJson(): string {
-  const trace = validGoldenTrace();
-  return JSON.stringify({
-    implementationCode: 'export function evaluate() { return { decision: "allow" }; }',
-    goldenTrace: trace,
-    goldenTraceCases: trace.cases,
-    affectedTools: ['edit'],
-    ruleHostGateDecision: 'accepted_shadow',
-    sourceArtificerArtifactId: 'pi-art-artificer-pri634',
-  });
+  return JSON.stringify(validPolicyArtifact());
 }
 
 async function makeDeps(opts: {
@@ -182,7 +154,7 @@ async function makeDeps(opts: {
   const deps: RolloutReviewerRunnerDeps = {
     stateManager: fenced(stateManager),
     runtimeAdapter,
-    eventEmitter: { emitTelemetry: vi.fn() } as unknown as StoreEventEmitter,
+    eventEmitter: { emitTelemetry: vi.fn() },
     validator: new DefaultRolloutReviewerValidator(),
     artifactStore,
     dispatchActivation: dispatch,
@@ -230,9 +202,8 @@ describe('PRI-634: rollout activation 候选内容契约', () => {
     const ctx = readHumanReviewContext(stateManager);
     expect(ctx?.reasonCode).toBe('rollout_activation_candidate_unresolved');
     expect(ctx?.detail).toContain(PSEUDO_CANDIDATE_ID);
-    // 缺口精确锁定为真实形态的两项 —— implementationCode 存在,不在缺口里
-    expect(ctx?.detail).toContain('goldenTrace');
-    expect(ctx?.detail).toContain('ruleHostGateDecision:accepted_shadow');
+    // 缺口精确锁定为 RulePolicyV2 —— implementationCode 只是历史证据,不是可执行契约
+    expect(ctx?.detail).toContain('rulePolicyV2');
     expect(ctx?.detail).not.toContain('implementationCode');
 
     const unresolved = emittedEvents(deps).find((e) => e.eventType === 'rollout_activation_candidate_unresolved');
@@ -240,11 +211,11 @@ describe('PRI-634: rollout activation 候选内容契约', () => {
     expect(unresolved?.payload.reason).toBe('no_content_valid_candidate_in_lineage');
     expect(unresolved?.payload.rejectedCandidates).toEqual([{
       artifactId: PSEUDO_CANDIDATE_ID,
-      missingFields: ['goldenTrace', 'ruleHostGateDecision:accepted_shadow'],
+      missingFields: ['rulePolicyV2'],
     }]);
   });
 
-  it('合法 evaluator assemble 产物 → 正常 dispatch (修复不是一刀切拒所有)', async () => {
+  it('合法 RulePolicyV2 产物 → 正常 dispatch (修复不是一刀切拒所有)', async () => {
     const { deps, stateManager, dispatch } = await makeDeps({
       ruleContentJson: validCandidateContentJson(),
       ruleArtifactId: VALID_CANDIDATE_ID,
@@ -263,15 +234,15 @@ describe('PRI-634: rollout activation 候选内容契约', () => {
     const { deps, stateManager } = await makeDeps({
       ruleContentJson: validCandidateContentJson(),
       ruleArtifactId: VALID_CANDIDATE_ID,
-      dispatchOutcome: { decision: 'refused', reason: 'no_golden_trace' },
+      dispatchOutcome: { decision: 'refused', reason: 'policy_tests_failed:source-case' },
     });
     const result = await makeRunner(deps).run(ROLLOUT_ID);
 
     expect(result.status).toBe('succeeded');
     const ctx = readHumanReviewContext(stateManager);
-    // 修复前 detail 缺失:Owner 只看到规范化 reasonCode,拿不到 no_golden_trace
+    // 修复前 detail 缺失:Owner 只看到规范化 reasonCode,拿不到 writer refusal reason
     expect(ctx?.reasonCode).toBe('rollout_dispatch_refused');
-    expect(ctx?.detail).toBe('no_golden_trace');
+    expect(ctx?.detail).toBe('policy_tests_failed:source-case');
     expect(stateManager.markTaskSucceeded).not.toHaveBeenCalled();
   });
 });

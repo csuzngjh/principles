@@ -99,7 +99,7 @@ describe('self-contained bundled component dependency contract', () => {
       configYamlPath: '/workspace/.pd/config.yaml',
       templatesCount: 0,
       components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
-      verification: { features: 'skipped', storyA: 'skipped' },
+      verification: { features: 'skipped', runtimeChain: 'skipped' },
       enabledChannels: [],
       nextAction: 'Install the matching asset.',
       reason: 'self_contained_runtime_dependency_missing',

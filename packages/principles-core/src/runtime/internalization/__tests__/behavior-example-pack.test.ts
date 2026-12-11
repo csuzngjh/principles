@@ -23,7 +23,7 @@ import type {
   BehaviorExamplePack,
 } from '../behavior-example-pack.js';
 import type { RuleContextV2 } from '../rule-context-v2.js';
-import type { GoldenTraceCaseInput } from '../artificer-output.js';
+import type { GoldenTraceCaseInput } from '../behavior-example-pack.js';
 
 // ── helpers ───────────────────────────────────────────────────────────────
 

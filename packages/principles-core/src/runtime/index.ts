@@ -722,27 +722,10 @@ export {
   parseChannels,
   makePrincipleArtifact,
   makeRuleArtifact,
-  makeSandboxAlwaysPass,
   classifyLegacyDependency,
   MVP_CHANNELS,
 } from './proven-channel-baseline.js';
 export type { MvpChannel, ChannelFixtureResult, ProvenChannelBaselineSummary, ContinuityMatrixEntry, InputValidationFailure } from './proven-channel-baseline.js';
-
-// Story A' demo scenario (PRI-246) — pure types + helpers; I/O runner lives in pd-cli
-export {
-  STORY_A_CHANNELS,
-  makeRunId,
-  makePrincipleArtifactRecord,
-  makeRuleArtifactRecord,
-  computeDemoStatus,
-  buildFollowUpObservation,
-  buildDemoNarrative,
-  validateDemoChannels,
-  createDemoSandboxEvaluate,
-  evaluateDemoGoldenTrace,
-  type DemoNarrativeInput,
-} from './story-a-demo.js';
-export type { StoryADemoResult, StoryADemoStage, StoryADemoStageName, StoryADemoChannelOutcome, StoryADemoInputValidationFailure, StoryADemoOptions } from './story-a-demo.js';
 
 // RuleHost MVP Activation — multi-round adversarial loop (PRI-428)
 export { runAdversarialLoop, DEFAULT_MAX_ROUNDS } from './adversarial-loop.js';
@@ -792,13 +775,7 @@ export { buildToolSemanticRegistry, validateToolSemanticMappings } from './inter
 
 // Rule reliability validation & failure attribution (PRI-634-F Phase 3):
 // deterministic tool-existence validation + failure layer classification.
-export type {
-  FailureLayer,
-  RuleReliabilityFailure,
-  RuleReliabilityValidationInput,
-  RuleReliabilityValidationResult,
-} from './internalization/rule-reliability-validation.js';
-export { validateRuleReliability, classifyReplayFailure } from './internalization/rule-reliability-validation.js';
+export type { FailureLayer, RuleReliabilityFailure } from './internalization/failure-attribution.js';
 
 // RuleContext v2 — Phase 1 Core ABI (PRI-480): pure-logic types + canonicalize +
 // validators + behavior-facts computation + the frozen unavailable sentinel.
@@ -901,11 +878,6 @@ export type { InternalizationRouteKind, InternalizationRouteDecision } from './i
 export { decideInternalizationRoute } from './internalization/internalization-route.js';
 
 // Principle compiler core contracts (PRI-44)
-export type { PainPattern } from './internalization/template-generator.js';
-export { generateFromTemplate } from './internalization/template-generator.js';
-export type { ValidationResult } from './internalization/rule-code-validator.js';
-export { checkForbiddenPatterns, checkReturnStatementsMissingFields, checkMatchedFalseDecisions } from './internalization/rule-code-validator.js';
-export type { CompileResult } from './internalization/compile-result.js';
 
 // L1 Hard Cap & LRU Eviction (PRI-139)
 export { enforceL1HardCap, validateL1CapConfig, DEFAULT_L1_HARD_CAP, MAX_L1_HARD_CAP } from './l1-hard-cap.js';
@@ -919,7 +891,6 @@ export type { RuleHostResultValidationResult } from './internalization/rule-host
 export { validateRuleHostResult } from './internalization/rule-host-validator.js';
 // RuleHost result normalization (B1): one fail-closed reading of unusable output
 export { normalizeRuleHostResult } from './internalization/rule-host-result-normalizer.js';
-export type { RuleHostImplementationProvider } from './internalization/rule-host-adapter.js';
 
 // Principle tree domain types (PRI-51)
 export type {
@@ -1279,19 +1250,7 @@ export {
 
 // ── Artificer Runner (PRI-111) ────────────────────────────────────────────────
 
-export type {
-  ArtificerRuleOutput,
-  ArtificerSourceTrace,
-  ArtificerValidationResult,
-  ArtificerValidator,
-  GoldenTraceCaseInput,
-} from './internalization/artificer-output.js';
-
-export {
-  DefaultArtificerValidator,
-  ArtificerRuleOutputSchema,
-  ArtificerSourceTraceSchema,
-} from './internalization/artificer-output.js';
+export type { GoldenTraceCaseInput } from './internalization/behavior-example-pack.js';
 
 // PRI-966 G2 — Learning Lab real-actor round contract (research-only consumer;
 // registered in OUTPUT_SCHEMA_REGISTRY so PiAiRuntimeAdapter serves the ref).
@@ -1326,7 +1285,7 @@ export type {
 export { PolicyRefinerRunner } from './internalization/policy-refiner-runner.js';
 
 // PRI-741: host semantic projection DTO builder (sanitized for prompt use).
-export { buildArtificerHostSemanticContext } from './internalization/artificer-prompt-builder.js';
+export { buildArtificerHostSemanticContext } from './internalization/artificer-context.js';
 
 // ── Evaluator Runner (PRI-EVAL) ────────────────────────────────────────────────
 
@@ -1736,8 +1695,6 @@ export {
   resolveTotalInjectionBudgetChars,
   classifySingleItemBudgetTier,
   resolvePromptBudget,
-  createProductionGateDeps,
-  compileHardenedRuleEvaluator,
   ApprovalCompletionService,
   detectPromptReplacementTarget,
   detectRuleReplacementTarget,
@@ -1823,34 +1780,9 @@ export type {
 export { classifyCanaryFindings } from './control-plane-triage.js';
 export type { TriageCategory, TriageCategoryName, TriagePlan } from './control-plane-triage.js';
 
-// ── GoldenTrace L2 artifact model (PRI-113) ────────────────────────────────
+export { createSyntheticRuleHostInput } from './internalization/synthetic-rule-host-input.js';
+export type { ToolCallSnapshot, SyntheticRuleHostInputOverrides } from './internalization/synthetic-rule-host-input.js';
 
-export {
-  GoldenTraceCaseSchema,
-  GoldenTraceSchema,
-  CorrectionApplicationModeSchema,
-  GoldenTraceDecisionSchema,
-  GoldenTraceCaseKindSchema,
-  validateGoldenTraceCase,
-  validateGoldenTrace,
-  createSyntheticRuleHostInput,
-  createGoldenTraceFixture,
-  buildGoldenTraceFromArtificer,
-} from './golden-trace.js';
-
-export type {
-  CorrectionApplicationMode,
-  GoldenTraceDecision,
-  GoldenTraceCaseKind,
-  GoldenTraceCase,
-  GoldenTrace,
-  GoldenTraceValidationResult,
-  ToolCallSnapshot,
-  SyntheticRuleHostInputOverrides,
-  GoldenTraceFixtureInput,
-  BuildGoldenTraceFromArtificerInput,
-  BuildGoldenTraceResult,
-} from './golden-trace.js';
 // ── Trajectory Schema (PRI-774 canonical DDL owner) ───────────────────────
 
 export {
@@ -1906,20 +1838,8 @@ export type {
   TrajectoryRetentionRunResult,
   RetentionIndexReport,
 } from './trajectory-retention.js';
-// ── GoldenTrace Replay Validator (PRI-115) ────────────────────────────────
 
-export {
-  replayGoldenTrace,
-  diffParams,
-  DEFAULT_REPLAY_VALIDATOR_CONFIG,
-} from './golden-trace-replay-validator.js';
 
-export type {
-  ReplayValidatorCaseResult,
-  ReplayValidatorResult,
-  ReplayValidatorConfig,
-  ReplayEvaluateFn,
-} from './golden-trace-replay-validator.js';
 
 // ── Evolution Types (migrated from openclaw-plugin) ────────────────────────
 
@@ -1961,35 +1881,6 @@ export type {
   LegacyImportData,
   EvolutionLoopEvent,
 } from './evolution/evolution-types.js';
-
-// ── Refiner Sandbox Wrapper (PRI-172) ────────────────────────────────────
-
-export {
-  evaluateInRefinerSandbox,
-  DEFAULT_TIMEOUT_MS,
-  MAX_TIMEOUT_MS,
-} from './internalization/refiner-sandbox-wrapper.js';
-
-export type {
-  RefinerSandboxErrorType,
-  RefinerSandboxFailedCase,
-  RefinerSandboxResult,
-  RefinerSandboxOptions,
-  RefinerSandboxDependencies,
-} from './internalization/refiner-sandbox-wrapper.js';
-
-// ── Refiner RuleHost Gate (PRI-173) ──────────────────────────────────────
-
-export {
-  evaluateRefinerRuleHostGate,
-} from './internalization/refiner-rulehost-gate.js';
-
-export type {
-  RefinerRuleHostGateDecision,
-  RefinerRuleHostGateInput,
-  RefinerRuleHostGateResult,
-  RefinerRuleHostGateDeps,
-} from './internalization/refiner-rulehost-gate.js';
 
 // ── Correction Cue Keyword Types (migrated from openclaw-plugin) ──────────
 

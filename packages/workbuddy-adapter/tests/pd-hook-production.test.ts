@@ -41,6 +41,7 @@ import {
   makeProjectDir,
   makeTrajectory,
 } from './helpers/workbench.js';
+import { rulePolicyArtifactContent } from '../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 afterAll(() => { cleanupTempDirs(); });
 
@@ -155,14 +156,14 @@ describe('three MVP paths through the real production runtime', () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-601', kind: 'rule', principleId: 'P_WB_RULE_601', ruleId: LIVE_RULE,
-      content: { principleId: 'P_WB_RULE_601', ruleId: LIVE_RULE, implementationCode: liveRuleCode },
+      content: rulePolicyArtifactContent({ principleId: 'P_WB_RULE_601', ruleId: LIVE_RULE, label: 'WB_RULE_DENY_601', targetKeys: ['wb-protected-601.txt'] }),
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: `impl://${LIVE_RULE}`,
     });
     const project = makeProjectDir(home, 'deny');
     const deniedPath = path.join(project, 'wb-protected-601.txt');
     const denied = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', { cwd: project, tool_input: { file_path: deniedPath, content: 'must not exist' } })), 'PreToolUse');
     expect(denied.status).toBe(0);
-    expect(JSON.parse(denied.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'WB_RULE_DENY_601' } });
+    expect(JSON.parse(denied.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('WB_RULE_DENY_601') } });
     // The hook itself never performs the tool; the deny JSON is the P02-verified
     // signal the HOST enforces (probe: target file not written).
     expect(fs.existsSync(deniedPath)).toBe(false);
@@ -177,7 +178,7 @@ describe('three MVP paths through the real production runtime', () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-602', kind: 'rule', principleId: 'P_WB_RULE_602', ruleId: 'R_WB_LIVE_602',
-      content: { principleId: 'P_WB_RULE_602', ruleId: 'R_WB_LIVE_602', implementationCode: liveRuleCode.replace(/601/g, '602') },
+      content: rulePolicyArtifactContent({ principleId: 'P_WB_RULE_602', ruleId: 'R_WB_LIVE_602', label: 'WB_RULE_DENY_602', targetKeys: ['wb-protected-602.txt'] }),
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_LIVE_602',
     });
     // Real fs failure at the events writer: the file path is a DIRECTORY.
@@ -186,7 +187,7 @@ describe('three MVP paths through the real production runtime', () => {
     const project = makeProjectDir(home, 'persist');
     const result = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', { cwd: project, tool_input: { file_path: path.join(project, 'wb-protected-602.txt'), content: 'x' } })), 'PreToolUse');
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'WB_RULE_DENY_602' } });
+    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('WB_RULE_DENY_602') } });
     expect(result.stderr).toContain('rulehost_evaluation_persist_failed');
   });
 
@@ -363,7 +364,7 @@ describe('three MVP paths through the real production runtime', () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-604', kind: 'rule', principleId: 'P_WB_RULE_604', ruleId: 'R_WB_LIVE_604',
-      content: { principleId: 'P_WB_RULE_604', ruleId: 'R_WB_LIVE_604', implementationCode: liveRuleCode.replace(/601/g, '604') },
+      content: rulePolicyArtifactContent({ principleId: 'P_WB_RULE_604', ruleId: 'R_WB_LIVE_604', label: 'WB_RULE_DENY_604', targetKeys: ['wb-protected-604.txt'] }),
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_LIVE_604',
     });
     const project = makeProjectDir(home, 'evdeny');
@@ -371,7 +372,7 @@ describe('three MVP paths through the real production runtime', () => {
     expect(result.status).toBe(0);
     // The deny is the real blocking signal (P02). Evidence now appends
     // cleanly (post schema migration); nothing degrades the decision.
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'WB_RULE_DENY_604' } });
+    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('WB_RULE_DENY_604') } });
     expect(result.stderr).not.toContain('append degraded');
   });
 });
@@ -495,104 +496,11 @@ describe('degraded / unsupported never masquerade as healthy', () => {
     expect(fs.existsSync(path.join(project, '.pd'))).toBe(false);
   });
 
-  it('SPEC §11.3/H13: a v2 artifact NOT stamped for WorkBuddy stays suspended with the structured qualification warning (cross-host artifact refusal)', async () => {
-    const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true });
-    const v2Code = liveRuleCode.replace(/601/g, '606').replace('wb-protected-601', 'wb-v2ctx-606');
-    await activationArtifact(governance, {
-      id: 'art-v2-606', kind: 'rule', principleId: 'P_WB_V2_606', ruleId: 'R_WB_V2_606',
-      content: { principleId: 'P_WB_V2_606', ruleId: 'R_WB_V2_606', requiresContextVersion: 2, implementationCode: v2Code },
-      channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_V2_606',
-    });
-    const project = makeProjectDir(home, 'v2');
-    const result = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', { cwd: project, tool_input: { file_path: path.join(project, 'wb-v2ctx-606.txt'), content: 'x' } })), 'PreToolUse');
-    // The v2 rule would DENY if loaded; allow + the precise qualification
-    // warning proves the WorkBuddy gate refuses to auto-execute a historical
-    // V2 artifact that was never issued for this host (SPEC §11.3) — the
-    // pre-SPEC behavior (context suspension) masked the sharper reason.
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('workbuddy_rule_context_v2_unqualified: activation=act-art-v2-606');
-  });
-
-  it('SPEC §6/H08: a WorkBuddy-stamped, Owner-approved v2 artifact with no session history suspends via the provider unavailable context — never context-blind', async () => {
-    const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true });
-    makeTrajectory(governance);
-    const v2Code = liveRuleCode.replace(/601/g, '607').replace('wb-protected-601', 'wb-v2ctx-607');
-    const artifactId = 'art-v2-607';
-    await activationArtifact(governance, {
-      id: artifactId, kind: 'rule', principleId: 'P_WB_V2_607', ruleId: 'R_WB_V2_607',
-      content: {
-        principleId: 'P_WB_V2_607', ruleId: 'R_WB_V2_607', requiresContextVersion: 2,
-        implementationCode: v2Code,
-        ruleHostInputContract: { version: 1, contextVersion: 2, hostKinds: ['workbuddy'] },
-      },
-      channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_WB_V2_607',
-    });
-    // Same-artifact Owner approval + digest-bound promotion — the same
-    // qualification inputs the Codex V2 gate requires (P4: one gate, no
-    // WorkBuddy-specific trust rule).
-    const connection = new SqliteConnection(governance);
-    try {
-      const approvals = new SqliteApprovalQueueStore(connection);
-      const approval = await approvals.enqueue({ artifactId, channel: 'code_tool_hook', riskLevel: 'high' }, new Date().toISOString());
-      const decision = await approvals.approve(approval.approvalId, 'owner-test', 'WorkBuddy v2 qualification fixture');
-      if (!decision.ok) throw new Error(`test approval fixture failed: ${decision.error}`);
-      const artifactRow: unknown = connection.getDb().prepare('SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
-      if (typeof artifactRow !== 'object' || artifactRow === null) throw new Error('fixture artifact row missing');
-      // P4: reuse the production digest helpers (same authority the gate
-      // verifies against) instead of hand-building the digest (rc-2).
-      const digest = computeArtifactDigest(mapPiArtifactRow(artifactRow));
-      await new SqliteActivationSafetyStore(connection).commitPromotion({
-        decision: {
-          decisionId: 'decision-art-v2-607',
-          subject: { kind: 'activation', activationId: `act-${artifactId}`, artifactId, artifactDigest: digest },
-          decision: 'promote_live',
-          principal: { kind: 'configured_owner', ownerId: 'owner-test' },
-          authentication: { method: 'console_token', credentialId: 'credential-test' },
-          reasonCode: 'workbuddy_v2_test_promotion',
-          note: 'Test fixture for a digest-bound live activation.',
-          evidenceSnapshotId: 'snapshot-wb-v2-607',
-          decidedAt: new Date().toISOString(),
-        },
-        evidenceSnapshot: {
-          snapshotId: 'snapshot-wb-v2-607', snapshotDigest: 'sha256:snapshot-wb-v2-607', artifactDigest: digest,
-          lineageRefs: [`task-${artifactId}`], hostRuntimeVersion: 'host-runtime-test',
-          safetyGateResults: [{ checkId: 'wb-v2-test', status: 'passed' }],
-          shadowSummary: {
-            observed: 2, matched: 1, wouldBlock: 1, wouldAllow: 1, requireApproval: 0,
-            autoCorrect: 0, errors: 0, neutralControl: 0,
-            firstObservedAt: new Date().toISOString(), lastObservedAt: new Date().toISOString(),
-          },
-          configurationVersion: 'test-config-v1', redaction: { version: 'test-redaction-v1', rawParametersStored: false },
-          createdAt: new Date().toISOString(),
-        },
-        readinessEvaluationId: 'readiness-wb-v2-607',
-        evidenceSnapshotDigest: 'sha256:snapshot-wb-v2-607',
-        expectedControlVersion: 1,
-        idempotencyKey: 'promotion-wb-v2-607',
-      });
-    } finally {
-      connection.close();
-    }
-    const project = makeProjectDir(home, 'v2h');
-    const result = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', { cwd: project, tool_input: { file_path: path.join(project, 'wb-v2ctx-607.txt'), content: 'x' } })), 'PreToolUse');
-    // Qualified artifact, but the provider honestly reports no prior session
-    // history → the shared gate suspends the rule with the structured
-    // unavailable warning; the WorkBuddy boundary note annotates it. The v2
-    // rule would DENY if executed context-blind; allow proves suspension.
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('rule_context_v2_unavailable');
-    expect(result.stderr).toContain('workbuddy_runtime_context_limited');
-  });
-
   it('an undeliverable deny (stdout serialization failure) escalates to blocking exit 2 — never silent {} + exit 0 (SPEC §4.4)', async () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-607', kind: 'rule', principleId: 'P_WB_RULE_607', ruleId: 'R_WB_LIVE_607',
-      content: { principleId: 'P_WB_RULE_607', ruleId: 'R_WB_LIVE_607', implementationCode: liveRuleCode.replace(/601/g, '607') },
+      content: rulePolicyArtifactContent({ principleId: 'P_WB_RULE_607', ruleId: 'R_WB_LIVE_607', label: 'WB_RULE_DENY_607', targetKeys: ['wb-protected-607.txt'] }),
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_LIVE_607',
     });
     const project = makeProjectDir(home, 'ser');
@@ -617,7 +525,7 @@ describe('degraded / unsupported never masquerade as healthy', () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {
       id: 'art-rule-608', kind: 'rule', principleId: 'P_WB_RULE_608', ruleId: 'R_WB_LIVE_608',
-      content: { principleId: 'P_WB_RULE_608', ruleId: 'R_WB_LIVE_608', implementationCode: liveRuleCode.replace(/601/g, '608') },
+      content: rulePolicyArtifactContent({ principleId: 'P_WB_RULE_608', ruleId: 'R_WB_LIVE_608', label: 'WB_RULE_DENY_608', targetKeys: ['wb-protected-608.txt'] }),
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_WB_LIVE_608',
     });
     const project = makeProjectDir(home, 'wrfail');
@@ -633,238 +541,3 @@ describe('degraded / unsupported never masquerade as healthy', () => {
 });
 
 // ── Review finding 2 wiring: producer → storage → provider → shared gate ──
-
-/** Seed a WorkBuddy-stamped V2 artifact with Owner approval + digest-bound live promotion. */
-async function qualifiedWorkbuddyV2Artifact(governance: string, artifactId: string, code: string): Promise<void> {
-  await activationArtifact(governance, {
-    id: artifactId, kind: 'rule', principleId: `P_${artifactId}`, ruleId: `R_${artifactId}`,
-    content: {
-      principleId: `P_${artifactId}`, ruleId: `R_${artifactId}`, requiresContextVersion: 2,
-      implementationCode: code,
-      ruleHostInputContract: { version: 1, contextVersion: 2, hostKinds: ['workbuddy'] },
-    },
-    channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: `impl://R_${artifactId}`,
-  });
-  const connection = new SqliteConnection(governance);
-  try {
-    const approvals = new SqliteApprovalQueueStore(connection);
-    const approval = await approvals.enqueue({ artifactId, channel: 'code_tool_hook', riskLevel: 'high' }, new Date().toISOString());
-    const decision = await approvals.approve(approval.approvalId, 'owner-test', 'WorkBuddy v2 wiring fixture');
-    if (!decision.ok) throw new Error(`test approval fixture failed: ${decision.error}`);
-    const artifactRow: unknown = connection.getDb().prepare('SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
-    if (typeof artifactRow !== 'object' || artifactRow === null) throw new Error('fixture artifact row missing');
-    const digest = computeArtifactDigest(mapPiArtifactRow(artifactRow));
-    await new SqliteActivationSafetyStore(connection).commitPromotion({
-      decision: {
-        decisionId: `decision-${artifactId}`,
-        subject: { kind: 'activation', activationId: `act-${artifactId}`, artifactId, artifactDigest: digest },
-        decision: 'promote_live',
-        principal: { kind: 'configured_owner', ownerId: 'owner-test' },
-        authentication: { method: 'console_token', credentialId: 'credential-test' },
-        reasonCode: 'workbuddy_v2_wiring_fixture',
-        note: 'Test fixture for a digest-bound live activation.',
-        evidenceSnapshotId: `snapshot-${artifactId}`,
-        decidedAt: new Date().toISOString(),
-      },
-      evidenceSnapshot: {
-        snapshotId: `snapshot-${artifactId}`, snapshotDigest: `sha256:snapshot-${artifactId}`, artifactDigest: digest,
-        lineageRefs: [`task-${artifactId}`], hostRuntimeVersion: 'host-runtime-test',
-        safetyGateResults: [{ checkId: 'wb-v2-wiring', status: 'passed' }],
-        shadowSummary: {
-          observed: 2, matched: 1, wouldBlock: 1, wouldAllow: 1, requireApproval: 0,
-          autoCorrect: 0, errors: 0, neutralControl: 0,
-          firstObservedAt: new Date().toISOString(), lastObservedAt: new Date().toISOString(),
-        },
-        configurationVersion: 'test-config-v1', redaction: { version: 'test-redaction-v1', rawParametersStored: false },
-        createdAt: new Date().toISOString(),
-      },
-      readinessEvaluationId: `readiness-${artifactId}`,
-      evidenceSnapshotDigest: `sha256:snapshot-${artifactId}`,
-      expectedControlVersion: 1,
-      idempotencyKey: `promotion-${artifactId}`,
-    });
-  } finally {
-    connection.close();
-  }
-}
-
-describe('R2 wiring — real producer stamps attribution, provider consumes it, shared gate executes', () => {
-  const v2DenyCode = (marker: string, reason: string) => `function evaluate(input) { if (input.action.normalizedPath.indexOf('${marker}') >= 0) return { decision: 'block', matched: true, reason: '${reason}' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'wb',version:'1',ruleId:'R_WB_V2_WIRE',coversCondition:'all'};`;
-
-  function runRealWorkbuddyRead(home: string, project: string, session: string, callId: string): { status: number; stdout: string; stderr: string } {
-    // A REAL PostToolUse through the production entry: the shared afterToolCall
-    // writer is the producer under test (it must stamp host_kind='workbuddy').
-    return runEntry(home, JSON.stringify(fixturePayload('post-tool-use-read-success.json', {
-      cwd: project,
-      session_id: session,
-      tool_input: { file_path: path.join(project, 'readme-wire.txt') },
-      call_id: callId,
-      tool_use_id: callId,
-    })), 'PostToolUse');
-  }
-
-  it('positive: attributed history from the REAL producer lets a qualified v2 rule EXECUTE (deny, not suspension)', async () => {
-    const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true });
-    makeTrajectory(governance);
-    const project = makeProjectDir(home, 'r2wire');
-    const session = 'wb-r2-wiring-session';
-
-    const observed = runRealWorkbuddyRead(home, project, session, 'wb-r2-call-a');
-    expect(observed.status).toBe(0);
-
-    // Producer proof: the durable row carries the WorkBuddy stamp.
-    const trajectory = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
-    try {
-      const rows = trajectory.prepare('SELECT host_kind, project_dir FROM tool_calls WHERE session_id = ?').all(session) as { host_kind: string | null; project_dir: string | null }[];
-      expect(rows.length).toBe(1);
-      expect(rows[0]?.host_kind).toBe('workbuddy');
-      expect(rows[0]?.project_dir).toBe(path.resolve(project));
-    } finally {
-      trajectory.close();
-    }
-
-    await qualifiedWorkbuddyV2Artifact(governance, 'art-v2-wire-610', v2DenyCode('wb-v2ctx-610', 'WB_V2_DENY_610'));
-    const result = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', {
-      cwd: project,
-      session_id: session,
-      tool_input: { file_path: path.join(project, 'wb-v2ctx-610.txt'), content: 'x' },
-      call_id: 'wb-r2-call-b',
-      tool_use_id: 'wb-r2-call-b',
-    })), 'PreToolUse');
-    // Deny proves the whole chain: provider resolved PROVEN WorkBuddy history
-    // (available context) → the qualified v2 rule executed live. An
-    // attribution failure would instead suspend with allow + warnings.
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'WB_V2_DENY_610' } });
-    expect(result.stderr).not.toContain('rule_context_v2_unavailable');
-  });
-
-  it('missing ids persist NULL and cannot scope a later id-less call; fallback tool_use_id can become valid attributed history', async () => {
-    const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true });
-    makeTrajectory(governance);
-    const project = makeProjectDir(home, 'r2ids');
-    await qualifiedWorkbuddyV2Artifact(governance, 'art-v2-wire-612', v2DenyCode('wb-v2ctx-612', 'WB_V2_DENY_612'));
-
-    // Both identity fields absent on PostToolUse: the decoder must not invent
-    // one, so the production writer persists a real WorkBuddy row with NULL
-    // tool_use_id.
-    const missingSession = 'wb-r2-missing-id-session';
-    const missingPostPayload = fixturePayload('post-tool-use-read-success.json', {
-      cwd: project,
-      session_id: missingSession,
-      tool_input: { file_path: path.join(project, 'missing-id-read.txt') },
-    });
-    delete missingPostPayload['call_id'];
-    delete missingPostPayload['tool_use_id'];
-    // Measured in this Linux/WSL worktree, even a neutral real-child
-    // SessionStart can take about 17.5s wall-clock; the runner's 15s default
-    // would test the harness timeout rather than governance behavior. Keep an
-    // explicit larger bound for this multi-invocation characterization.
-    const missingPost = runEntry(home, JSON.stringify(missingPostPayload), 'PostToolUse', { timeoutMs: 30_000 });
-    expect(missingPost.status).toBe(0);
-    expect(missingPost.stdout).toBe('');
-
-    const trajectory = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
-    try {
-      const rows = trajectory.prepare('SELECT session_id, tool_use_id, host_kind, outcome, project_dir FROM tool_calls WHERE session_id = ?').all(missingSession) as {
-        session_id: string; tool_use_id: string | null; host_kind: string | null; outcome: string; project_dir: string | null;
-      }[];
-      expect(rows).toEqual([{
-        session_id: missingSession,
-        tool_use_id: null,
-        host_kind: 'workbuddy',
-        outcome: 'success',
-        project_dir: path.resolve(project),
-      }]);
-    } finally {
-      trajectory.close();
-    }
-
-    // The same identity absence on the next PreToolUse becomes the provider's
-    // empty-current-id shape. Even though a WorkBuddy row exists, the provider
-    // cannot scope the in-flight call, so the otherwise-denying v2 rule suspends.
-    const missingPrePayload = fixturePayload('pre-tool-use-write.json', {
-      cwd: project,
-      session_id: missingSession,
-      tool_input: { file_path: path.join(project, 'wb-v2ctx-612.txt'), content: 'x' },
-    });
-    delete missingPrePayload['call_id'];
-    delete missingPrePayload['tool_use_id'];
-    const missingPre = runEntry(home, JSON.stringify(missingPrePayload), 'PreToolUse', { timeoutMs: 30_000 });
-    expect(missingPre.status).toBe(0);
-    expect(missingPre.stdout).toBe('');
-    expect(missingPre.stderr).toContain('workbuddy_pre_tool_scope_mismatch');
-    expect(missingPre.stderr).not.toContain('WB_V2_DENY_612');
-
-    // Fallback identity is different: with call_id absent and tool_use_id
-    // present, that fallback is decoded, persisted, and can later prove the
-    // history window for a separate current call id.
-    const fallbackSession = 'wb-r2-fallback-id-session';
-    const fallbackPostPayload = fixturePayload('post-tool-use-read-success.json', {
-      cwd: project,
-      session_id: fallbackSession,
-      tool_input: { file_path: path.join(project, 'fallback-read.txt') },
-      tool_use_id: 'wb-fallback-history-call',
-    });
-    delete fallbackPostPayload['call_id'];
-    const fallbackPost = runEntry(home, JSON.stringify(fallbackPostPayload), 'PostToolUse', { timeoutMs: 30_000 });
-    expect(fallbackPost.status).toBe(0);
-    const fallbackRows = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
-    try {
-      expect(fallbackRows.prepare('SELECT tool_use_id, host_kind, outcome FROM tool_calls WHERE session_id = ?').all(fallbackSession)).toEqual([
-        { tool_use_id: 'wb-fallback-history-call', host_kind: 'workbuddy', outcome: 'success' },
-      ]);
-    } finally {
-      fallbackRows.close();
-    }
-
-    const fallbackPre = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', {
-      cwd: project,
-      session_id: fallbackSession,
-      tool_input: { file_path: path.join(project, 'wb-v2ctx-612.txt'), content: 'x' },
-      call_id: 'wb-current-call-after-fallback',
-      tool_use_id: 'wb-current-call-after-fallback',
-    })), 'PreToolUse', { timeoutMs: 30_000 });
-    expect(fallbackPre.status).toBe(0);
-    expect(JSON.parse(fallbackPre.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'WB_V2_DENY_612' } });
-    expect(fallbackPre.stderr).not.toContain('rule_context_v2_unavailable');
-  }, 150_000);
-
-  it('negative: a codex-attributed row in the same session suspends the v2 rule with the precise conflict reason', async () => {
-    const home = makeHome();
-    const governance = makeGovernance(home, { workbuddyFlag: true });
-    makeTrajectory(governance);
-    const project = makeProjectDir(home, 'r2conf');
-    const session = 'wb-r2-conflict-session';
-
-    // REAL WorkBuddy row first, then a FOREIGN-host row (what the Codex
-    // producer writes into a shared workspace) in the same session/project.
-    const observed = runRealWorkbuddyRead(home, project, session, 'wb-r2-call-c');
-    expect(observed.status).toBe(0);
-    const trajectory = new Database(path.join(governance, '.state', 'trajectory.db'));
-    try {
-      trajectory.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, tool_use_id, project_dir, host_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(session, 'Read', 'success', JSON.stringify({ file_path: path.join(project, 'codex-read.txt') }), '2026-10-28T11:15:00.000Z', 'codex-call-1', path.resolve(project), 'codex');
-    } finally {
-      trajectory.close();
-    }
-
-    await qualifiedWorkbuddyV2Artifact(governance, 'art-v2-wire-611', v2DenyCode('wb-v2ctx-611', 'WB_V2_DENY_611'));
-    const result = runEntry(home, JSON.stringify(fixturePayload('pre-tool-use-write.json', {
-      cwd: project,
-      session_id: session,
-      tool_input: { file_path: path.join(project, 'wb-v2ctx-611.txt'), content: 'x' },
-      call_id: 'wb-r2-call-d',
-      tool_use_id: 'wb-r2-call-d',
-    })), 'PreToolUse');
-    // Same workspace + same session id + same project — the mixed window is a
-    // collision the provider must NOT resolve by guessing: the rule suspends
-    // (allow) with the structured attribution-conflict reason.
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('rule_context_v2_unavailable: history_unavailable:workbuddy_history_attribution_conflict (activation=act-art-v2-wire-611)');
-    expect(result.stderr).toContain('workbuddy_history_attribution_conflict');
-  });
-});

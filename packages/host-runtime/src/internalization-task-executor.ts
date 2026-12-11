@@ -20,7 +20,7 @@
  * 以同一装配导出 — 此前 consumer 与 run-once 各自内联同一段闭包 (重复实现)。
  * 两个入口的有意差异 (§2.5) 由输入类型表达：artificer 的 evidence pack /
  * trustedFacts 仅由具备 preflight 能力的入口传入；evaluator 的 repair deps /
- * gateDeps / hostToolCatalog / hostSemanticContext 必需显式提供，不存在缺省
+ * hostToolCatalog / hostSemanticContext 显式提供，不存在缺省
  * 掩盖 (类型层面不可缺失)。
  */
 import {
@@ -34,7 +34,6 @@ import {
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
-  DefaultArtificerValidator,
   DefaultEvaluatorValidator,
   DefaultRolloutReviewerValidator,
   PrincipleTreeLedgerAdapter,
@@ -44,7 +43,6 @@ import {
   type PIArtifactStore,
   type EffectivePdConfig,
   type OutputLanguage,
-  type RefinerRuleHostGateDeps,
   type RolloutAutoDispatchInput,
   type RolloutAutoDispatchOutcome,
   type RolloutRevisionRoutingInput,
@@ -138,8 +136,6 @@ export type ExecuteSelectedInternalizationTaskInput =
       readonly taskKind: 'evaluator';
       /** repair 轮宿主接线 — 缺失即是装配错误，不允许缺省掩盖。 */
       readonly repairDeps: SelectedEvaluatorRepairDeps;
-      /** 对抗重放 gate — 两个入口都必须显式提供各自权威解析结果。 */
-      readonly gateDeps: RefinerRuleHostGateDeps;
       readonly hostToolCatalog?: EvaluatorRunnerOptions['hostToolCatalog'];
       readonly hostSemanticContext?: ArtificerHostSemanticContext;
     } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
@@ -236,7 +232,6 @@ export async function executeSelectedInternalizationTask(
       return new ArtificerRunner(
         {
           stateManager, runtimeAdapter, eventEmitter, artifactStore,
-          validator: new DefaultArtificerValidator(),
           ledgerIdentity,
           ...(input.behaviorExamplePack !== undefined ? { behaviorExamplePack: input.behaviorExamplePack } : {}),
           ...(input.trustedFacts !== undefined ? { trustedFacts: input.trustedFacts } : {}),
@@ -267,7 +262,6 @@ export async function executeSelectedInternalizationTask(
         },
         {
           ...runnerOptions,
-          gateDeps: input.gateDeps,
           ...(input.hostToolCatalog !== undefined
             ? { hostToolCatalog: { readOnlyTools: [...input.hostToolCatalog.readOnlyTools], writeTools: [...input.hostToolCatalog.writeTools] } }
             : {}),

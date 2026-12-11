@@ -20,9 +20,27 @@
  * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §7.2
  */
 
-import type { GoldenTraceCaseInput } from './artificer-output.js';
+import type { RuleContextV2 } from './rule-context-v2.js';
 
 // ── public types ───────────────────────────────────────────────────────────
+
+/** Historical behavior-example decision vocabulary retained as data-only evidence. */
+type BehaviorExampleDecision = 'allow' | 'block' | 'propose_correction';
+
+/**
+ * One bounded behavior example used as generation evidence. This is data only:
+ * it is never compiled or executed as a golden-code replay case.
+ */
+export interface GoldenTraceCaseInput {
+  readonly caseId: string;
+  readonly kind: 'positive' | 'negative';
+  readonly toolName: string;
+  readonly params: Record<string, unknown>;
+  readonly expectedDecision: BehaviorExampleDecision;
+  readonly expectedProposedParams?: Record<string, unknown>;
+  readonly expectedApplicationMode?: 'shadow' | 'live';
+  readonly ruleContext?: RuleContextV2;
+}
 
 /**
  * BehaviorExamplePack — bounded, validated evidence pack for Artificer.
@@ -83,9 +101,7 @@ function isNonEmptyString(value: unknown): boolean {
 
 /**
  * Validate a single GoldenTraceCaseInput structurally.
- * Mirrors the structural invariants of `validateGoldenTraceCase` in
- * golden-trace.ts and `validateGoldenTraceCasesInput` in artificer-output.ts,
- * but operates on a single case (not an array) and enforces `expectedKind`.
+ * Validates one behavior-example case structurally and enforces `expectedKind`.
  */
 function validateSingleCase(
   value: unknown,

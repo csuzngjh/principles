@@ -33,17 +33,13 @@ import type {
   EvaluatorOutputV1,
   EvaluatorOutputV2,
   EvaluatorValidator,
-  EvaluatorAdversarialResult,
-  AdversarialFailedCase,
-  AdversarialCase,
 } from './evaluator-output.js';
-import { isEvaluatorOutputV2, MAX_FAILED_CASE_INPUT_LENGTH } from './evaluator-output.js';
+import { isEvaluatorOutputV2 } from './evaluator-output.js';
 // PRI-911A: the identity shape gate is the SAME authority the activation
 // boundary uses (PR #1856) — never re-implement a UUID parser here.
 import { canonicalLedgerPrincipleId } from '../activation/low-risk-writers.js';
 // PRI-634 A2 (authority migration): gate necessity derives from the durable
 // Artificer artifact, not from optional LLM output shape.
-import { assessArtificerCodeBearing } from './artificer-code-bearing.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata, artificerRepairTaskId, parseLastValidatorErrors, isFreshForNextAttempt, type RepairPayload, type PITaskMetadata, type RunnerDecision, type RunnerCompletionIntent, type HumanReviewContext, type LastValidatorErrors } from './pitask-metadata.js';
@@ -59,7 +55,7 @@ import { EvaluatorPromptBuilder, deriveRequirementLedger, type PreviousEvaluatio
 import { resolveFormationContext } from './formation-context.js';
 import type { FormationContext, FormationTaskView } from './formation-context.js';
 import type { OwnerEvidenceSelection } from './evidence-readiness.js';
-import type { ArtificerHostSemanticContext } from './artificer-prompt-builder.js';
+import type { ArtificerHostSemanticContext } from './artificer-context.js';
 import { reconcileLineageEcho, type InternalizationChannel, type PipelineTopologyMode, type ArtifactRef, type PITaskRecord } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
@@ -71,32 +67,12 @@ import type {
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { recoverSucceededPeerRunnerResult, type SucceededRunnerRecovery } from '../runner/succeeded-result-recovery.js';
 import type { OutputLanguage } from '../language-directive.js';
-import { extractExecutionConditions, extractIntentContract, type IntentContractV1 } from './intent-contract.js';
+import { extractIntentContract } from './intent-contract.js';
 // PRI-426: single-round adversarial sandbox replay in succeedTask.
-import { evaluateRefinerRuleHostGate, type RefinerRuleHostGateDeps } from './refiner-rulehost-gate.js';
-import { attributionFromLayer } from './rule-reliability-validation.js';
-import { adversarialCasesToGoldenTrace, systemAdversarialCasesToGoldenTrace } from './adversarial-case.js';
-import type { SystemAdversarialCase } from './adversarial-case.js';
-import { buildGoldenTraceFromArtificer } from '../golden-trace.js';
-import type { GoldenTrace, GoldenTraceCase } from '../golden-trace.js';
+import { attributionFromLayer } from './failure-attribution.js';
 // PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
 // alias/path/combination) to defend against false-positive blocks.
-import { generateV2ContextAdversarialCases, generateTargetEvidenceAdversarialMatrix, type TargetEvidenceMatrixSkippedDimension } from './v2-adversarial-cases.js';
-import { deriveRuleCodeVerification } from './rulecode-verification-obligations.js';
-import { SYNTHETIC_TRUSTED_PD_BINARY } from '../activation/recovery-control-surfaces.js';
-import { extractFileHeaderPatchTargets } from './rule-host-input-builder.js';
-import { canonicalizeToolKind, validateRuleContextV2 } from './rule-context-v2.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
-import type { ToolSemanticMappingV1 } from './tool-semantic-registry.js';
-
-/** PRI-741: length of the shared case-insensitive prefix of two tool names. */
-function commonPrefixLength(a: string, b: string): number {
-  const x = a.toLowerCase();
-  const y = b.toLowerCase();
-  let i = 0;
-  while (i < x.length && i < y.length && x[i] === y[i]) i += 1;
-  return i;
-}
 
 /** Drop any model-shaped replay claim when this run did not execute the gate. */
 function withoutAdversarialResult(output: EvaluatorOutputV1): EvaluatorOutputV1 {
@@ -196,60 +172,6 @@ function hasPrinciplePainMismatchFinding(output: EvaluatorOutputV1): boolean {
 }
 
 /**
- * PRI-634: resolve a golden-trace case's target path across the host tool
- * schemas actually observed on real chains.
- *
- * Golden-trace params are echoed verbatim from the host trajectory
- * (behavior-example-pack-assembler `params: parsedParams`), so the field name
- * follows whatever the host tool used — the dominant write-tool schema spells
- * it `file_path` (OpenClaw / Claude Code), while PRI-485's v2 generator only
- * read `path`. Reading a single spelling made v2 auto-generation structurally
- * unreachable: the merged adversarial set stayed empty, the deterministic gate
- * never ran, and an LLM-declared `adversarialResult.passed = true` silently
- * stood in for a real replay (chain 48371236).
- *
- * Returns null when neither spelling yields a non-empty string.
- */
-function resolveCasePathParam(params: unknown): string | null {
-  if (!isRecordValue(params)) return null;
-  for (const key of ['path', 'file_path']) {
-    const raw = params[key];
-    if (typeof raw === 'string' && raw.trim() !== '') return raw;
-  }
-  return null;
-}
-
-/**
- * Resolve the ONE target usable for system evidence-probe construction. Direct
- * path params win because they are the action schema's structured target. A
- * host-declared native file-header patch may supply its single lexical target
- * through the same core projection the Codex production design-gate context
- * uses; the format is never guessed from the tool name or payload text, and a
- * multi-file or malformed patch has no single probe target and returns null.
- */
-function resolveCaseTemplateTargetParam(params: unknown, fileHeaderPatchDeclared: boolean): string | null {
-  const direct = resolveCasePathParam(params);
-  if (direct !== null || !isRecordValue(params) || !fileHeaderPatchDeclared) return direct;
-  const patchTargets = extractFileHeaderPatchTargets(params);
-  return patchTargets?.length === 1 ? patchTargets[0] ?? null : null;
-}
-
-/**
- * PRI-634 PR-A (SPEC §16): first duplicated real trace case ID in the merged
- * replay set, or null. System sentinels (`__*__`) are not real trace identity
- * — callers pass only merged golden-trace cases, which by construction carry
- * no sentinels — so no sentinel exclusion is applied here.
- */
-function findDuplicateRealCaseId(cases: readonly { readonly caseId: string }[]): string | null {
-  const seen = new Set<string>();
-  for (const traceCase of cases) {
-    if (seen.has(traceCase.caseId)) return traceCase.caseId;
-    seen.add(traceCase.caseId);
-  }
-  return null;
-}
-
-/**
  * PRI-634 PR-A (review P1 2026-09-02): the `__*__` namespace is RESERVED for
  * sandbox system sentinels (__compile__ / __return_shape__ / …). The
  * GoldenTrace schema only requires a non-empty string, so an
@@ -257,15 +179,6 @@ function findDuplicateRealCaseId(cases: readonly { readonly caseId: string }[]):
  * be mis-partitioned as a system failure by every downstream reader. Real
  * cases must not enter the reserved namespace — enforced pre-sandbox.
  */
-const RESERVED_SYSTEM_CASE_ID = /^__.*__$/;
-
-function findReservedSystemCaseId(cases: readonly { readonly caseId: string }[]): string | null {
-  for (const traceCase of cases) {
-    if (RESERVED_SYSTEM_CASE_ID.test(traceCase.caseId)) return traceCase.caseId;
-  }
-  return null;
-}
-
 /**
  * P0-B (verdict drift 完整性): rule assembly 的稳定输入。fresh 路径来自
  * buildContext 的内存结果;resume 路径从 durable lineage 重建 (store 按
@@ -348,7 +261,6 @@ export interface EvaluatorRunnerResult {
  * sandbox (e.g. V1-only test fixtures, pre-Phase-6 assembly).
  */
 export interface EvaluatorRunnerOptions extends PeerRunnerOptions {
-  readonly gateDeps?: RefinerRuleHostGateDeps;
   /**
    * PRI-630 工具目录权威: runtime-authoritative host tool facts (readOnly /
    * write 工具名)。由宿主装配层注入;缺失时 prompt 声明 degraded 规则 —
@@ -514,7 +426,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    * is V2, succeedTask runs a single adversarial sandbox replay. Absent = no
    * replay (backward compatible).
    */
-  private readonly gateDeps: RefinerRuleHostGateDeps | null;
   /**
    * PRI-509: feature flag resolver for the evaluator→artificer repair loop.
    * Null when the deps did not inject the resolver (= disabled, legacy path).
@@ -551,7 +462,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
-    this.gateDeps = options.gateDeps ?? null;
     this.repairLoopEnabledResolver = deps.isRepairLoopEnabled ?? null;
     this.repairTaskSeeder = deps.seedArtificerRepairTask ?? null;
     this.hostToolCatalog = options.hostToolCatalog ?? null;
@@ -740,25 +650,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         getArtifactById: id => this.artifactStore.getArtifactById(id),
         getTaskDiagnosticJson: async id => (await this.stateManager.getTask(id))?.diagnosticJson ?? null,
       });
-    }
-    if (context.scribeArtifact !== null) {
-      let scribe: unknown;
-      try { scribe = JSON.parse(context.scribeArtifact); } catch { throw new PDRuntimeError('input_invalid', 'scribe_artifact_unparseable'); }
-      let material = deriveRuleCodeVerification(scribe, [], this.hostSemanticContext?.tools ?? []);
-      if (material.required.length > 0 && material.unavailable.length === 0) {
-        const ownerCases = context.artificerArtifact === null ? undefined
-          : this.parseArtificerArtifact(context.artificerArtifact)?.ownerGoldenTraceCases;
-        const ownerBuild = Array.isArray(ownerCases) ? buildGoldenTraceFromArtificer({ cases: ownerCases }) : undefined;
-        if (!ownerBuild?.ok) material.unavailable.push('owner_verification_cases_unavailable');
-        else if (ownerBuild.trace.cases.some((entry) => entry.ruleContext !== undefined && !validateRuleContextV2(entry.ruleContext).valid)) {
-          material.unavailable.push('historical_fact_invalid');
-        } else material = deriveRuleCodeVerification(scribe, ownerBuild.trace.cases, this.hostSemanticContext?.tools ?? []);
-      }
-      if (material.unavailable.length > 0) {
-        this.emitEvent('adversarial_replay_skipped', taskId, { reason: 'required_fact_verification_unavailable', required: material.required,
-          executed: 0, passed: 0, failed: 0, unavailable: material.unavailable, nextAction: 'restore_supported_valid_fact_contract_before_model_request' });
-        throw new PDRuntimeError('input_invalid', `required_fact_verification_unavailable:${material.unavailable.join(',')}`);
-      }
     }
     // Single-stage evaluation is the only path — the two-stage
     // progressive_evaluator branch was retired with PRI-819 R-06.
@@ -1318,317 +1209,42 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       });
     }
 
-    // ── PRI-426: single-round adversarial sandbox replay ──
-    // PRI-634 A2 (authority migration): gate necessity is decided by the
-    // DURABLE Artificer artifact — assessArtificerCodeBearing() mirrors
-    // assembleRuleArtifact()'s static preconditions exactly — never by
-    // whether the LLM happened to emit optional V2 fields
-    // (isEvaluatorOutputV2). A V2-shaped output over a non-code-bearing
-    // Artificer keeps the legacy behavior (attempt replay, degrade with
-    // telemetry) so the old path stays observable.
-    //
-    // PRI-423 contract: adversarialCasesToGoldenTrace yields an all-negative
-    // trace. We MUST merge ≥1 positive case from the Artificer golden trace
-    // before replaying, otherwise the merged trace fails validateGoldenTrace.
-    //
-    // The replay itself never throws into the caller — a sandbox/gate failure
-    // degrades to adversarialResult.passed=false with a structured reason
-    // (ERR-018). The principle artifact is already persisted, so
-    // prompt-channel fallback remains available regardless of replay outcome
-    // (PRD Decision 11d §h). The ONE deliberate exception is the R2 wiring
-    // guard below: a code-bearing artifact without gateDeps fails loud
-    // (capability_missing, permanent) instead of succeeding un-gated.
+    // Legacy executable RuleCode admission is retired. RulePolicyV2 artifacts
+    // continue through the deterministic policy path; historical or malformed
+    // code-bearing artifacts fail closed with a structured permanent error
+    // instead of entering a JavaScript sandbox.
     let finalOutput: EvaluatorOutputV1 = output;
     const artificerRecordForPolicy = context.artificerArtifact ? parseArtificerArtifactRecord(context.artificerArtifact) : null;
     const policyArtifact = artificerRecordForPolicy === null ? null : validateRulePolicyArtifactContent(artificerRecordForPolicy);
     const policyArtifactOk = policyArtifact?.ok === true;
     if (policyArtifactOk) finalOutput = withoutAdversarialResult(finalOutput);
 
-    // PRI-634 R4 (P1 provenance): diagnostic replay evidence is an
-    // EXECUTION-TIME authoritative fact — set only when the deterministic
-    // replay actually ran in THIS succeedTask invocation (see needs_revision
-    // branch below). It is never derived from the LLM-supplied optional
-    // `adversarialResult` field on the evaluator output, which a V2-shaped
-    // output can carry without any sandbox ever running. Passing the fact
-    // explicitly through applyEvaluatorDecisionEffects → maybeSeedArtificerRepair
-    // keeps provenance structural rather than inferred.
-    let diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined;
-    let ownerStampRecoveryRequired = false;
+    const diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined = undefined;
+    const ownerStampRecoveryRequired = false;
 
-    const gateAssessment = assessArtificerCodeBearing(context.artificerArtifact);
-    const outputWantsGate = !policyArtifactOk && isEvaluatorOutputV2(output);
-    const evaluatorDecision = output.evaluation.decision;
-
-    if (evaluatorDecision !== 'approved') {
-      // PRI-634 R3: For code-bearing artifacts with needs_revision (not
-      // rejected), run the adversarial replay as DIAGNOSTIC evidence only.
-      // The replay result is recorded in the artifact but does NOT override
-      // the evaluator verdict — semantic review and deterministic replay
-      // are complementary evidence sources, not a parent-child authority
-      // chain (PRI-629 review 2026-08-31).
-      //
-      // PRI-634 R4 (review 2026-08-31 P1-1): the diagnostic replay MUST
-      // actually run here. executeDeterministicReplay is the verdict-agnostic
-      // core — runAdversarialReplay short-circuits on decision !== 'approved'
-      // and would silently skip, making this branch a no-op.
-      const wantsGate = gateAssessment.codeBearing || outputWantsGate;
-      if (evaluatorDecision === 'needs_revision' && wantsGate) {
-        if (this.gateDeps) {
-          let replaySucceeded = false;
-          try {
-            const replayOutcome = await this.executeDeterministicReplay(output, taskId, runId, context);
-            if (replayOutcome.updatedOutput) {
-              finalOutput = replayOutcome.updatedOutput;
-              // Execution-time provenance: executeDeterministicReplay wrote
-              // this adversarialResult in THIS invocation — record it as the
-              // authoritative diagnostic evidence for the repair round.
-              // Read from replayOutcome directly (which is EvaluatorOutputV2)
-              // rather than finalOutput (which is typed as EvaluatorOutputV1).
-              const replayAr = replayOutcome.updatedOutput.adversarialResult;
-              if (replayAr) {
-                diagnosticReplayEvidence = {
-                  ran: true,
-                  passed: replayAr.passed === true,
-                  failedCaseCount: Array.isArray(replayAr.failedCases) ? replayAr.failedCases.length : 0,
-                };
-              }
-              await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-              try {
-                // Re-persist with the canonical envelope (same as the
-                // approved-path re-persist below) — the replay carries the
-                // deterministic evidence that downstream consumers read.
-                await this.artifactStore.upsertArtifact({
-                  artifactId,
-                  artifactKind: 'principle',
-                  sourceTaskId: taskId,
-                  lineageArtifactIds,
-                  validationStatus: 'pending',
-                  contentJson: JSON.stringify(finalOutput),
-                  createdAt: now,
-                  updatedAt: new Date().toISOString(),
-                });
-              } catch { /* best-effort persist */ }
-              const v2 = finalOutput as { adversarialResult?: { passed?: boolean } };
-              replaySucceeded = v2.adversarialResult?.passed === true;
-            }
-          } catch (replayError) {
-            this.emitEvent('adversarial_replay_error', taskId, {
-              runId,
-              reason: replayError instanceof Error ? replayError.message : String(replayError),
-            });
-          }
-          if (replaySucceeded) {
-            this.emitEvent('adversarial_replay_diagnostic_passed', taskId, {
-              runId,
-              reason: 'diagnostic_replay_passed_despite_needs_revision',
-              nextAction: 'repair_loop_continues_with_replay_evidence',
-            });
-          } else {
-            this.emitEvent('adversarial_replay_diagnostic_failed', taskId, {
-              runId,
-              reason: 'diagnostic_replay_ran_but_did_not_fully_pass',
-              nextAction: 'repair_loop_or_next_review_round',
-            });
-          }
-        } else {
-          // needs_revision is not a rule-assembly terminal: missing gateDeps
-          // only costs the diagnostic evidence, never the verdict. Keep
-          // observable (A3) but do not fail-loud (R2's fail-loud is scoped to
-          // the approved binding path where success would otherwise be a lie).
-          this.emitEvent('adversarial_replay_skipped', taskId, {
-            runId,
-            reason: 'gate_deps_not_injected',
-            nextAction: 'wire_gateDeps_createProductionGateDeps_into_evaluator_runner_assembly',
-          });
-        }
-      } else if (wantsGate) {
-        this.emitEvent('adversarial_replay_skipped', taskId, {
-          runId,
-          reason: 'evaluation_not_approved',
-          nextAction: 'repair_loop_or_next_review_round',
-        });
-      }
-    } else if (!this.gateDeps) {
+    const artificerParsedForRetirement = context.artificerArtifact ? this.parseArtificerArtifact(context.artificerArtifact) : null;
+    const legacyCodeBearing = artificerParsedForRetirement !== null
+      && typeof artificerParsedForRetirement.implementationCode === 'string'
+      && artificerParsedForRetirement.implementationCode.trim().length > 0;
+    const outputWantsLegacyGate = !policyArtifactOk && isEvaluatorOutputV2(output);
+    if (!policyArtifactOk && (legacyCodeBearing || outputWantsLegacyGate)) {
       const taskChannel = hydratePITaskRecord(task)?.channel;
-      const sourceArtificer = context.artificerArtifact
-        ? this.parseArtificerArtifact(context.artificerArtifact)
-        : null;
-      const promptHasUnstampedV2Code = taskChannel === 'prompt'
-        && sourceArtificer?.requiresContextVersion === 2
-        && !Array.isArray(sourceArtificer.ownerGoldenTraceCases);
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'gate_deps_not_injected',
-        nextAction: 'wire_gateDeps_createProductionGateDeps_into_evaluator_runner_assembly',
-      });
-      if (promptHasUnstampedV2Code) {
-        // An accidental prompt-channel V2 artifact is not a RuleCode request.
-        // Keep the ordinary prompt verdict, but drop any model-shaped replay
-        // claim so it cannot be mistaken for executed gate evidence.
+      if (taskChannel === 'prompt') {
         finalOutput = withoutAdversarialResult(finalOutput);
         await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-        try {
-          await this.artifactStore.upsertArtifact({
-            artifactId,
-            artifactKind: 'principle',
-            sourceTaskId: taskId,
-            lineageArtifactIds,
-            validationStatus: 'pending',
-            contentJson: JSON.stringify(finalOutput),
-            createdAt: now,
-            updatedAt: new Date().toISOString(),
-          });
-        } catch (persistErr) {
-          this.emitEvent('adversarial_result_persist_failed', taskId, {
-            runId,
-            errorMessage: persistErr instanceof Error ? persistErr.message : String(persistErr),
-          });
-        }
         this.emitEvent('prompt_code_artifact_ignored', taskId, {
           runId,
           sourceArtificerArtifactId: context.sourceArtificerArtifactId,
-          reason: 'owner_golden_trace_stamp_missing',
-          nextAction: 'prompt_channel_does_not_create_rulecode_without_an_explicit_code_tool_hook_request',
+          reason: 'legacy_rulecode_not_executable',
+          nextAction: 'prompt channel output remains a prompt artifact; executable RuleCode is retired',
         });
-      } else if (gateAssessment.codeBearing) {
-        // PRI-634 R2 (wiring regression guard): a code-bearing Artificer
-        // artifact REQUIRES the deterministic gate. Proceeding would yield
-        // succeeded + adversarialResult=null — the exact state that broke
-        // chain 48371236. capability_missing is a permanent error: the task
-        // fails loud (markTaskFailed) instead of retry-burning LLM budget —
-        // a missing gateDeps is an assembly defect, not a transient fault.
-        return this.retryOrFail({
-          taskId,
-          task,
-          errorCategory: 'capability_missing',
-          failureReason: `PRI-634 R2: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is code-bearing but EvaluatorRunner was assembled without gateDeps — deterministic adversarial replay cannot run. Fix: inject gateDeps: createProductionGateDeps() into the EvaluatorRunner assembly.`,
-        });
-      }
-    } else if (gateAssessment.codeBearing || outputWantsGate) {
-      const replayOutcome = await this.runAdversarialReplay(output, taskId, runId, context);
-      if (replayOutcome.updatedOutput) {
-        finalOutput = replayOutcome.updatedOutput;
-        await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-        // PRI-758: capture execution-time replay provenance on the approved
-        // path too — the approved+failed routing below forwards it into the
-        // repair payload (same provenance discipline as the needs_revision
-        // diagnostic branch at the top of this function).
-        const approvedReplayAr = replayOutcome.updatedOutput.adversarialResult;
-        if (approvedReplayAr) {
-          diagnosticReplayEvidence = {
-            ran: true,
-            passed: approvedReplayAr.passed === true,
-            failedCaseCount: Array.isArray(approvedReplayAr.failedCases) ? approvedReplayAr.failedCases.length : 0,
-          };
-        }
-        // Re-persist the artifact with the populated adversarialResult so
-        // downstream readers (Phase 6 assembly, orchestrator retry) see it.
-        try {
-          await this.artifactStore.upsertArtifact({
-            artifactId,
-            artifactKind: 'principle',
-            sourceTaskId: taskId,
-            lineageArtifactIds,
-            validationStatus: 'pending',
-            contentJson: JSON.stringify(finalOutput),
-            createdAt: now,
-            updatedAt: new Date().toISOString(),
-          });
-        } catch (replayPersistErr) {
-          // Non-fatal: the principle artifact is already written. Log and
-          // continue — adversarialResult is still on finalOutput in memory.
-          this.emitEvent('adversarial_result_persist_failed', taskId, {
-            runId,
-            errorMessage: replayPersistErr instanceof Error ? replayPersistErr.message : String(replayPersistErr),
-          });
-        }
-      } else if (gateAssessment.codeBearing) {
-        const missingOwnerStamp = replayOutcome.skipReason === 'owner_golden_trace_stamp_missing_or_invalid';
-        const taskChannel = hydratePITaskRecord(task)?.channel;
-        if (missingOwnerStamp && taskChannel === 'prompt') {
-          // Prompt-channel artifacts are not eligible to create RuleCode.
-          // Preserve the ordinary prompt result, but discard any model-shaped
-          // replay claim so it cannot masquerade as executed gate evidence.
-          finalOutput = withoutAdversarialResult(finalOutput);
-          await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-          try {
-            await this.artifactStore.upsertArtifact({
-              artifactId,
-              artifactKind: 'principle',
-              sourceTaskId: taskId,
-              lineageArtifactIds,
-              validationStatus: 'pending',
-              contentJson: JSON.stringify(finalOutput),
-              createdAt: now,
-              updatedAt: new Date().toISOString(),
-            });
-          } catch (persistErr) {
-            this.emitEvent('adversarial_result_persist_failed', taskId, {
-              runId,
-              errorMessage: persistErr instanceof Error ? persistErr.message : String(persistErr),
-            });
-          }
-          this.emitEvent('adversarial_replay_skipped', taskId, {
-            runId,
-            reason: replayOutcome.skipReason,
-            channel: 'prompt',
-            nextAction: 'prompt_channel_result_kept_without_rulecode_eligibility',
-          });
-        } else if (missingOwnerStamp && this.isRepairLoopEnabled()) {
-          // Missing system-owned provenance is recoverable through the existing
-          // bounded Artificer repair loop. Do not fabricate a gate result.
-          ownerStampRecoveryRequired = true;
-          finalOutput = withoutAdversarialResult(finalOutput);
-          await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-          try {
-            await this.artifactStore.upsertArtifact({
-              artifactId,
-              artifactKind: 'principle',
-              sourceTaskId: taskId,
-              lineageArtifactIds,
-              validationStatus: 'pending',
-              contentJson: JSON.stringify(finalOutput),
-              createdAt: now,
-              updatedAt: new Date().toISOString(),
-            });
-          } catch (persistErr) {
-            this.emitEvent('adversarial_result_persist_failed', taskId, {
-              runId,
-              errorMessage: persistErr instanceof Error ? persistErr.message : String(persistErr),
-            });
-          }
-          this.emitEvent('artificer_owner_stamp_repair_required', taskId, {
-            runId,
-            sourceArtificerArtifactId: context.sourceArtificerArtifactId,
-            nextAction: 'regenerate_artificer_from_current_validated_owner_behavior_example_pack',
-          });
-        } else {
-        // ── PRI-634 R3 (terminal-state invariant) ──
-        // A code-bearing Artificer artifact that reached `approved` MUST leave
-        // this block carrying an adversarialResult. Anything else reproduces
-        // the chain-48371236 terminal state — approved with the deterministic
-        // gate never executed, adversarialResult=null, and therefore no
-        // pi-rule-* downstream — regardless of WHICH cause prevented the
-        // replay (zero adversarial cases, no positive case, unparseable
-        // artifact, conversion drift…). Telemetry is not recovery: a task that
-        // ends `succeeded` here is indistinguishable from the original defect.
-        //
-        // errorCategory is `input_invalid` (already listed in
-        // permanentErrorCategories) rather than `capability_missing`: the gate
-        // IS wired correctly (R2 owns the wiring case) — the upstream
-        // Artificer content simply cannot be turned into gate input. Permanent
-        // because retrying the LLM cannot make the Artificer emit the missing
-        // affectedTools / positive-case path.
-        const recoveryAction = replayOutcome.skipReason?.startsWith('template_derivation_failed:')
-          ? 'have the Artificer emit a complete positive write-kind golden-trace case with a string path or file_path; required templates cannot be replaced by LLM adversarialCases.'
-          : 'have the Artificer emit affectedTools plus at least one positive golden-trace case carrying a path, or supply LLM adversarialCases.';
+      } else {
         return this.retryOrFail({
           taskId,
           task,
           errorCategory: 'input_invalid',
-          failureReason: `PRI-634 R3: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is code-bearing and the evaluator approved it, but the deterministic adversarial replay did not run (reason: ${replayOutcome.skipReason ?? 'unknown'}). Refusing to report succeeded with adversarialResult=null — that is the chain-48371236 terminal state. Fix: ${recoveryAction}`,
+          failureReason: `legacy_rulecode_not_executable: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is code-bearing, but executable RuleCode generation and replay are retired. Regenerate the rule as a RulePolicyV2 artifact.`,
         });
-        }
       }
     }
 
@@ -2886,476 +2502,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   // ── PRI-426: adversarial sandbox replay ─────────────────────────────────────
 
   /**
-   * Run a single-round adversarial sandbox replay (PRD Decision 11d).
-   * PRI-634 A2/R1: the `output` is accepted in V1 shape too — a code-bearing
-   * Artificer artifact requires the gate regardless of whether the evaluator
-   * LLM emitted optional V2 fields. Only V2-shaped outputs can contribute
-   * LLM-supplied adversarialCases (checked via isEvaluatorOutputV2 below).
-   * Pure orchestration of pure functions:
-   *   1. Skip if passive review failed (decision !== 'approved' is the LLM's
-   *      short-circuit signal — no code to defend). Now observable (R9).
-   *   2. Convert adversarialCases → GoldenTrace (all negative, PRI-423).
-   *   3. Merge ≥1 positive case from the Artificer golden trace. If the
-   *      artificer artifact has no goldenTraceCases (V1 mismatch), degrade:
-   *      skip replay with telemetry — do NOT crash.
-   *   4. Invoke evaluateRefinerRuleHostGate via injected gateDeps.
-   *   5. Populate adversarialResult from the gate result.
-   *
-   * Never throws — all failure modes degrade to a returned result with a
-   * structured reason (ERR-018). The caller persists the updated output.
-   */
-  // eslint-disable-next-line @typescript-eslint/max-params
-  private async runAdversarialReplay(
-    output: EvaluatorOutputV1,
-    taskId: string,
-    runId: string,
-    context: EvaluatorContext,
-  ): Promise<{
-    readonly updatedOutput: EvaluatorOutputV2 | null;
-    /**
-     * Non-null when the deterministic gate did NOT run (degraded path).
-     * PRI-634 R3: the caller converts this into a permanent fail-loud when the
-     * Artificer artifact is code-bearing — `succeeded` + adversarialResult=null
-     * is the chain-48371236 terminal state and must never be reachable.
-     */
-    readonly skipReason: string | null;
-  }> {
-    // (1) Passive review short-circuit: the LLM emits decision='needs_revision'
-    // when any of intentConsistency/scopePrecision/traceCoverage fails. Only
-    // replay when the LLM judged the code worth defending. The needs_revision
-    // diagnostic path invokes executeDeterministicReplay directly (PRI-634 R4),
-    // so this guard stays scoped to the approved binding path.
-    if (output.evaluation.decision !== 'approved') {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'evaluation_not_approved',
-        nextAction: 'repair_loop_or_next_review_round',
-      });
-      return { updatedOutput: null, skipReason: 'evaluation_not_approved' };
-    }
-    return this.executeDeterministicReplay(output, taskId, runId, context);
-  }
-
-  /**
-   * PRI-634 R4: verdict-agnostic deterministic replay core. Runs the sandbox
-   * gate against the Artificer implementation code and returns the updated
-   * output carrying `adversarialResult`. Unlike runAdversarialReplay this does
-   * NOT short-circuit on decision !== 'approved' — the caller decides when a
-   * replay is useful (approved → binding; needs_revision → diagnostic
-   * evidence). Never throws — all failure modes degrade to a returned result
-   * with a structured reason (ERR-018). The caller persists the updated output.
-   */
-  // eslint-disable-next-line @typescript-eslint/max-params
-  private async executeDeterministicReplay(
-    output: EvaluatorOutputV1,
-    taskId: string,
-    runId: string,
-    context: EvaluatorContext,
-  ): Promise<{
-    readonly updatedOutput: EvaluatorOutputV2 | null;
-    readonly skipReason: string | null;
-  }> {
-    // gateDeps is non-null here — the callers only invoke this method when
-    // this.gateDeps is set. Bind to a local to avoid re-asserting.
-    // eslint-disable-next-line @typescript-eslint/prefer-destructuring
-    const gateDeps = this.gateDeps;
-    if (!gateDeps) {
-      // Defensive — unreachable via the current callers (R2 fails loud before
-      // this point). Kept observable so a future caller cannot silently
-      // reintroduce the un-gated path (PRI-634 A3).
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'gate_deps_not_injected',
-        nextAction: 'wire_gateDeps_createProductionGateDeps_into_evaluator_runner_assembly',
-      });
-      return { updatedOutput: null, skipReason: 'gate_deps_not_injected' };
-    }
-    // (2) Resolve the Artificer artifact early — we need it both to derive
-    // the v2 adversarial spec (PRI-485) and to merge positive cases (PRI-423).
-    if (!context.artificerArtifact) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'no_artificer_artifact_in_context',
-        nextAction: 'verify_buildContext_resolves_artificer_artifact',
-      });
-      return { updatedOutput: null, skipReason: 'no_artificer_artifact_in_context' };
-    }
-
-    const artificerParsed = this.parseArtificerArtifact(context.artificerArtifact);
-    if (!artificerParsed) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'artificer_artifact_unparseable',
-        nextAction: 'verify_artificer_artifact_contentJson',
-      });
-      return { updatedOutput: null, skipReason: 'artificer_artifact_unparseable' };
-    }
-
-    const { implementationCode, ownerGoldenTraceCases, affectedTools, requiresContextVersion } = artificerParsed;
-    if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
-      // Artificer output is V1 (no code) but the evaluator emitted V2. This is
-      // a mismatch — degrade rather than replay against missing code.
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'artificer_artifact_has_no_implementation_code',
-        nextAction: 'verify_artificer_l2_adapter_emitted_v2',
-      });
-      return { updatedOutput: null, skipReason: 'artificer_artifact_has_no_implementation_code' };
-    }
-
-    // Wave 2J-3: deterministic replay requires v2 context contract (no v1 fallback).
-    if (requiresContextVersion !== 2) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'unsupported_context_version',
-        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
-      });
-      return { updatedOutput: null, skipReason: 'unsupported_context_version' };
-    }
-
-    // Validate the system-stamped Owner-labelled cases. buildGoldenTraceFromArtificer
-    // validates each case structurally (Runtime Contract Rule 4).
-    if (!Array.isArray(ownerGoldenTraceCases)) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'owner_golden_trace_stamp_missing_or_invalid',
-        nextAction: 'regenerate_artificer_artifact_from_the_current_validated_owner_behavior_example_pack',
-      });
-      return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_missing_or_invalid' };
-    }
-    const ownerBuild = buildGoldenTraceFromArtificer({ cases: ownerGoldenTraceCases });
-    const ownerPositives = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'positive') : [];
-    let ownerNegativeCases: GoldenTraceCase[] = ownerBuild.ok ? ownerBuild.trace.cases.filter((c) => c.kind === 'negative') : [];
-    if (!ownerBuild.ok || ownerPositives.length === 0 || ownerNegativeCases.length === 0
-      || ownerBuild.trace.cases.some((c) => c.expectedDecision === 'propose_correction')
-      || ownerNegativeCases.some((c) => c.expectedDecision !== 'block')) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair',
-        nextAction: 'restore_a_validated_owner_pack_with_at_least_one_allow_positive_and_one_block_negative_case',
-      });
-      return { updatedOutput: null, skipReason: 'owner_golden_trace_stamp_invalid_or_missing_positive_negative_pair' };
-    }
-    let positiveCases: GoldenTraceCase[] = ownerPositives;
-    let scribe: unknown = null;
-    try { scribe = context.scribeArtifact === null ? null : JSON.parse(context.scribeArtifact); } catch { /* the declaration extraction below fails closed on malformed content */ }
-    const verification = deriveRuleCodeVerification(scribe, [...positiveCases, ...ownerNegativeCases], this.hostSemanticContext?.tools ?? []);
-    if (context.scribeArtifact !== null && scribe === null) verification.unavailable.push('scribe_artifact_unparseable');
-    if (verification.unavailable.length > 0) {
-      this.emitEvent('adversarial_replay_skipped', taskId, { runId, reason: 'required_fact_verification_unavailable',
-        required: verification.required, unavailable: verification.unavailable, historical: verification.historical,
-        nextAction: 'restore_valid_declared_fact_contract_and_supported_host_projection_before_replay' });
-      return { updatedOutput: null, skipReason: `required_fact_verification_unavailable:${verification.unavailable.join(',')}` };
-    }
-    positiveCases = verification.replayCases.filter((entry) => entry.kind === 'positive');
-    ownerNegativeCases = verification.replayCases.filter((entry) => entry.kind === 'negative');
-    // Explicit system contract positives can establish replay eligibility;
-    // historical evidence-only labels are preserved but never counted as pass.
-    if (positiveCases.length === 0 && verification.counterfactuals.length > 0) {
-      positiveCases = verification.counterfactuals.filter((entry) => entry.expectedDecision === 'allow').map((entry) => ({
-        caseId: entry.caseId, kind: 'positive', toolName: entry.toolName, params: entry.params,
-        expectedDecision: 'allow', ruleContext: entry.ruleContext,
-      }));
-    }
-    if (positiveCases.length === 0) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'no_positive_case_in_artificer_golden_trace',
-        nextAction: 'verify_artificer_emitted_at_least_one_positive_case',
-      });
-      return { updatedOutput: null, skipReason: 'no_positive_case_in_artificer_golden_trace' };
-    }
-
-    // Derive context availability cases from one complete positive write case.
-    // Business decisions come from the Owner pack, not generic path policies.
-    // Degrade with telemetry (rc-9) if the spec
-    // cannot be derived for a write target — auxiliary cases cannot replace them.
-    // PRI-634 R1: V1-shaped outputs carry no adversarialCases — the merged
-    // set below then relies entirely on the auto-generated v2 cases.
-    const llmCases = isEvaluatorOutputV2(output) ? (output.adversarialCases ?? []) : [];
-    // PRI-1326 remediation: the target-evidence matrix must NOT be skipped
-    // wholesale when declaration-required facts exist. Required facts change
-    // which Owner/system cases establish replay eligibility (positiveCases
-    // above already reflects that), but the evidence-semantics matrix is
-    // orthogonal evidence verification and integrates with whatever positive
-    // baseline the verification derivation produced. The existing designGate
-    // filtering below still governs which MODEL-authored cases may join.
-    let v2Cases: SystemAdversarialCase[] = [];
-    let v2CoverageUnavailable: readonly string[] = [];
-    const v2Derivation = this.generateV2CasesFromArtificer(affectedTools, positiveCases, verification.replayCases, taskId, runId);
-    if (!v2Derivation.ok) {
-      this.emitEvent('v2_adversarial_cases_skipped', taskId, {
-        runId,
-        reason: v2Derivation.reason,
-        nextAction: v2Derivation.nextAction,
-        replayContinuation: verification.counterfactuals.length > 0 ? 'declared_fact_counterfactuals_continue' : 'replay_aborted',
-      });
-      // Evidence-matrix construction and declared-fact replay eligibility are
-      // separate concerns. If no single Owner target can be constructed (for
-      // example a malformed or multi-file patch body), the executable approval
-      // counterfactuals and Owner baselines still run; the matrix itself is
-      // recorded unavailable and the final result remains fail-closed. Only
-      // when there is no independently executable declared-fact verification
-      // does template failure retain the legacy whole-replay abort.
-      if (verification.counterfactuals.length === 0) {
-        this.emitEvent('adversarial_replay_skipped', taskId, { runId, ...v2Derivation });
-        return { updatedOutput: null, skipReason: `template_derivation_failed:${v2Derivation.reason}` };
-      }
-      v2CoverageUnavailable = [`target_evidence_matrix_unverifiable:${v2Derivation.reason}`];
-    } else {
-      v2Cases = [...v2Derivation.cases];
-      if (v2Derivation.skippedDimensions.length > 0) {
-        this.emitEvent('v2_adversarial_cases_skipped', taskId, {
-          runId,
-          reason: 'target_evidence_probe_dimensions_undecidable',
-          dimensions: v2Derivation.skippedDimensions,
-          nextAction: 'owner_baseline_does_not_isolate_this_target_evidence_dimension; no static independent-write oracle was invented',
-        });
-      }
-    }
-    // PRI-741: host-name parity case — the rule must reach the same decision
-    // under the REAL host tool name as under the author's vocabulary.
-    const hostAliasCase = this.generateHostAliasCase(
-      verification.required.length > 0 ? verification.replayCases : ownerGoldenTraceCases,
-      taskId,
-      runId,
-    );
-    const ownerNegativeAdversarial: AdversarialCase[] = ownerNegativeCases.map((ownerCase) => ({
-      caseId: `owner:${ownerCase.caseId}`,
-      attackType: 'boundary',
-      toolName: ownerCase.toolName,
-      params: ownerCase.params,
-      expectedDecision: 'block',
-      rationale: 'System-restored Owner-labelled negative behavior example; expected decision comes from the validated BehaviorExamplePack.',
-      ...(ownerCase.ruleContext !== undefined ? { ruleContext: ownerCase.ruleContext } : {}),
-    }));
-    // PRI-1326 trust boundary: the merge is split into a SYSTEM batch and a
-    // MODEL batch. The system batch carries cases generated inside this
-    // runner (Owner-restored negatives, design-gate counterfactuals, the
-    // target-evidence matrix, the host-alias parity case) and is converted
-    // through the TRUSTED channel that honors the reserved
-    // actionTargetEvidence override. The model batch (LLM-authored
-    // adversarialCases, already validated by DefaultEvaluatorValidator) is
-    // converted through the STRICT channel — defense in depth: even if a
-    // future caller bypassed output validation, a model-authored case can
-    // never reach the sandbox carrying a provenance override or undeclared
-    // keys. The batches are contiguous in the merged ordering, so strict
-    // concatenation after per-batch conversion preserves the exact legacy
-    // case order.
-    const systemCases: SystemAdversarialCase[] = [
-      ...ownerNegativeAdversarial,
-      ...verification.counterfactuals.filter((entry) => !positiveCases.some((positive) => positive.caseId === entry.caseId)),
-      ...v2Cases,
-      ...(hostAliasCase !== null ? [hostAliasCase] : []),
-    ];
-    const modelCases: AdversarialCase[] = llmCases.filter((entry) => verification.required.length === 0 || entry.ruleContext?.facts.designGate !== undefined);
-    const mergedAdversarialCases: SystemAdversarialCase[] = [...systemCases, ...modelCases];
-
-    // (4) No adversarial cases (neither v2-generated nor LLM-supplied) →
-    // nothing to replay. codeReview may still be present (passive review only).
-    // Previously a silent return (PRI-634 A3 hole #3); now observable (R9).
-    //
-    // PRI-634 R3: for a code-bearing Artificer artifact this is NOT a benign
-    // degradation — it reproduces the chain-48371236 terminal state (approved
-    // with no gate executed, adversarialResult=null, no pi-rule-* ever
-    // emitted). The caller fails loud on this skipReason instead of reporting
-    // succeeded. Non-code-bearing artifacts keep the legacy degrade (R1's
-    // authority is the durable Artificer content, and only code-bearing
-    // content can reach rule assembly).
-    if (mergedAdversarialCases.length === 0) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: 'no_adversarial_cases_after_merge',
-        nextAction: 'verify_artificer_affectedTools_or_positive_case_path_derivable',
-      });
-      return { updatedOutput: null, skipReason: 'no_adversarial_cases_after_merge' };
-    }
-
-    // EP002-R4: deduplicate case IDs BEFORE conversion. The prompt forbids
-    // the v2-* namespace for Artificer-supplied cases, but the merge can
-    // still collide (live evidence: the model echoed 'v2-unavailable' as its
-    // own case id despite the warning) — and a duplicate id degraded the
-    // WHOLE replay to case_id_conflict, refusing an otherwise-clean
-    // approval. Disambiguate Artificer/LLM-supplied duplicates
-    // deterministically (owner: prefix) instead of burning the round; the
-    // sandbox only needs unique ids for evidence attribution, and the
-    // prefix keeps the provenance visible in the replay report.
-    const seenCaseIds = new Set<string>();
-    for (let caseIndex = 0; caseIndex < mergedAdversarialCases.length; caseIndex += 1) {
-      const adversarialCase = mergedAdversarialCases[caseIndex];
-      if (adversarialCase !== undefined && seenCaseIds.has(adversarialCase.caseId)) {
-        mergedAdversarialCases[caseIndex] = { ...adversarialCase, caseId: `owner:${adversarialCase.caseId}` };
-      }
-      const current = mergedAdversarialCases[caseIndex];
-      if (current !== undefined) seenCaseIds.add(current.caseId);
-    }
-
-    // (5) Convert the merged adversarial cases to an all-negative GoldenTrace,
-    // per trust channel (see the boundary note above). Empty batches skip
-    // conversion — both converters require at least one case.
-    const systemBatch = mergedAdversarialCases.slice(0, systemCases.length);
-    const modelBatch = mergedAdversarialCases.slice(systemCases.length);
-    const convertBatch = (
-      batch: readonly SystemAdversarialCase[],
-      converter: typeof adversarialCasesToGoldenTrace,
-    ): { readonly ok: true; readonly cases: GoldenTrace['cases'] } | { readonly ok: false; readonly reason: string } => {
-      if (batch.length === 0) return { ok: true, cases: [] };
-      const result = converter(batch);
-      return result.ok ? { ok: true, cases: result.trace.cases } : { ok: false, reason: result.reason };
-    };
-    const systemConversion = convertBatch(systemBatch, systemAdversarialCasesToGoldenTrace);
-    if (!systemConversion.ok) {
-      // System-generated cases failing conversion is an internal contract
-      // drift — degrade loud with the system channel named in the reason.
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: `system_adversarial_conversion_failed: ${systemConversion.reason}`,
-        nextAction: 'verify_system_case_generator_contract_alignment',
-      });
-      return { updatedOutput: null, skipReason: `system_adversarial_conversion_failed: ${systemConversion.reason}` };
-    }
-    const modelConversion = convertBatch(modelBatch, adversarialCasesToGoldenTrace);
-    if (!modelConversion.ok) {
-      // Validator already accepted adversarialCases, so a conversion failure
-      // here is a contract drift between validator and converter. Degrade loud.
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: `adversarial_conversion_failed: ${modelConversion.reason}`,
-        nextAction: 'verify_adversarial_case_validator_alignment',
-      });
-      return { updatedOutput: null, skipReason: `adversarial_conversion_failed: ${modelConversion.reason}` };
-    }
-
-    const mergedTrace: GoldenTrace = {
-      traceId: `golden-trace-evaluator-replay-${taskId}-${Date.now().toString(36)}`,
-      sourceArtifactId: context.sourceArtificerArtifactId ?? undefined,
-      version: 1,
-      createdAt: new Date().toISOString(),
-      cases: [...positiveCases, ...systemConversion.cases, ...modelConversion.cases],
-    };
-
-    // PRI-634 PR-A (SPEC §16/§17): merged REAL trace case IDs must be unique
-    // before the sandbox runs — a duplicate (e.g. an LLM-supplied adversarial
-    // case colliding with a runtime-generated v2 case or an Artificer golden
-    // case) would let the evidence Maps silently overwrite and mis-attribute
-    // failures. Real case IDs must also stay OUT of the reserved `__*__`
-    // system-sentinel namespace (review P1 2026-09-02: the schema alone does
-    // not prevent a real case from naming itself `__compile__`, which would
-    // be mis-partitioned as a system failure downstream). Degrade LOUD: on
-    // the approved binding path the R3 terminal-state guard turns this
-    // skipReason into a permanent fail (approved + no adversarialResult is
-    // unreachable); on the needs_revision diagnostic path the verdict stands
-    // and the conflict is observable while diagnosticReplay stays absent
-    // (fail-closed provenance).
-    const reservedCaseId = findReservedSystemCaseId(mergedTrace.cases);
-    if (reservedCaseId !== null) {
-      this.emitEvent('adversarial_replay_case_id_conflict', taskId, {
-        runId,
-        caseId: reservedCaseId,
-        violationKind: 'reserved_system_namespace',
-        nextAction: 'verify_artificer_or_llm_cases_do_not_use_the_reserved___system___case_id_namespace',
-      });
-      return {
-        updatedOutput: null,
-        skipReason: `case_id_conflict: real caseId '${reservedCaseId}' uses the reserved __*__ system namespace`,
-      };
-    }
-    const duplicateCaseId = findDuplicateRealCaseId(mergedTrace.cases);
-    if (duplicateCaseId !== null) {
-      this.emitEvent('adversarial_replay_case_id_conflict', taskId, {
-        runId,
-        caseId: duplicateCaseId,
-        violationKind: 'duplicate',
-        nextAction: 'verify_llm_adversarial_cases_do_not_collide_with_artificer_or_v2_case_ids',
-      });
-      return {
-        updatedOutput: null,
-        skipReason: `case_id_conflict: duplicate real caseId '${duplicateCaseId}' in merged golden trace`,
-      };
-    }
-
-    // (6) Invoke the gate. evaluateRefinerRuleHostGate is a pure function that
-    // catches its own sandbox throws internally (rejected_runtime_error), so
-    // this await cannot throw on sandbox failure — but we guard anyway for
-    // defense-in-depth (ERR-018: trust boundary at injected deps).
-    let gateResult;
-    try {
-      gateResult = evaluateRefinerRuleHostGate(
-        { code: implementationCode, goldenTrace: mergedTrace, trustedPdBinaries: [SYNTHETIC_TRUSTED_PD_BINARY] },
-        gateDeps,
-      );
-    } catch (gateErr) {
-      this.emitEvent('adversarial_replay_skipped', taskId, {
-        runId,
-        reason: `gate_invocation_threw: ${gateErr instanceof Error ? gateErr.message : String(gateErr)}`,
-        nextAction: 'verify_gate_deps_implementation',
-      });
-      const failedResult: EvaluatorAdversarialResult = {
-        passed: false,
-        failedCases: [],
-      };
-      return {
-        updatedOutput: { ...output, adversarialResult: failedResult },
-        skipReason: null,
-      };
-    }
-
-    this.emitEvent('adversarial_replay', taskId, {
-      runId,
-      gateDecision: gateResult.decision,
-      caseCount: mergedTrace.cases.length,
-      failedCaseCount: gateResult.sandboxResult.failedCases.length,
-      // PRI-634-F R2: structured layer attribution rides the telemetry event
-      // (review P2 — the repair/observability path must answer 哪一层负责).
-      ...(gateResult.failure ? { failureLayer: gateResult.failure.layer, reasonCode: gateResult.failure.reasonCode } : {}),
-    });
-
-    // (7) Populate adversarialResult from the gate result.
-    const accepted = gateResult.decision === 'accepted_shadow';
-    const failedCases: AdversarialFailedCase[] = accepted
-      ? []
-      : this.mapFailedCases(gateResult, mergedAdversarialCases, mergedTrace.cases);
-
-    const failedIds = new Set(gateResult.sandboxResult.failedCases.map((entry) => entry.caseId));
-    const runtimeUnavailable = gateResult.sandboxResult.forbiddenPatternViolations.length > 0
-      || (!gateResult.sandboxResult.success && gateResult.sandboxResult.failedCases.length === 0)
-      || gateResult.sandboxResult.failedCases.some((entry) => RESERVED_SYSTEM_CASE_ID.test(entry.caseId));
-    const historyExecuted = runtimeUnavailable ? 0 : verification.replayCases.length;
-    const historyFailed = verification.replayCases.filter((entry) => failedIds.has(entry.caseId) || failedIds.has(`owner:${entry.caseId}`)).length;
-    const contractExecuted = runtimeUnavailable ? 0 : verification.counterfactuals.length;
-    const contractFailed = verification.counterfactuals.filter((entry) => failedIds.has(entry.caseId)).length;
-    const adversarialResult: EvaluatorAdversarialResult = {
-      // A declared-fact replay may execute even when no single target can be
-      // constructed for the evidence matrix. Those probes must remain visible
-      // as unavailable coverage and cannot silently count as pass evidence.
-      passed: accepted && v2CoverageUnavailable.length === 0,
-      failedCases,
-      ...(gateResult.failure ? { failure: { layer: gateResult.failure.layer, reasonCode: gateResult.failure.reasonCode } } : {}),
-      verificationCoverage: {
-        required: verification.required,
-        executed: runtimeUnavailable ? 0 : mergedTrace.cases.length,
-        passed: runtimeUnavailable ? 0 : mergedTrace.cases.length - gateResult.sandboxResult.failedCases.length,
-        failed: runtimeUnavailable ? 0 : gateResult.sandboxResult.failedCases.length,
-        unavailable: runtimeUnavailable
-          ? [...verification.unavailable, ...v2CoverageUnavailable, 'sandbox_execution_unavailable']
-          : [...verification.unavailable, ...v2CoverageUnavailable],
-        historicalCoverage: { executed: historyExecuted, passed: Math.max(0, historyExecuted - historyFailed), failed: historyFailed,
-          unavailable: verification.historical.length - historyExecuted },
-        contractCoverage: { required: verification.counterfactuals.length, executed: contractExecuted,
-          passed: Math.max(0, contractExecuted - contractFailed), failed: contractFailed,
-          unavailable: verification.counterfactuals.length - contractExecuted },
-        historical: verification.historical,
-        counterfactuals: verification.counterfactuals.map((entry) => ({ caseId: entry.caseId, source: 'system_counterfactual', contract: 'DesignGateFact/v1' })),
-      },
-    };
-
-    return {
-      updatedOutput: { ...output, adversarialResult },
-      skipReason: null,
-    };
-  }
-
-  /**
    * Parse the Artificer artifact contentJson defensively (Runtime Contract
    * Rule 1/2/5). Returns null on any structural issue — the caller degrades.
    */
@@ -3432,409 +2578,12 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     return { ok: true, principleId };
   }
 
-  /**
-   * PRI-741: host-name parity case. The author's golden trace uses their own
-   * tool-name vocabulary (often generic LLM baseline names); the rule must
-   * reach the SAME decision when the real host dispatches one of ITS names
-   * with the same canonicalKind. The base case is the first NEGATIVE (block)
-   * case — a rule matching by author tool-NAME equality silently never fires
-   * under the host's real name, which shows up exactly as a missed block;
-   * an allow-expectation variant would pass trivially. The host name comes
-   * from the host semantic projection (options.hostSemanticContext — the same
-   * registry provenance as gateDeps); the author kind comes from the core
-   * baseline canonicalizer, so no second semantic truth is introduced.
-   *
-   * Returns null when no variant applies. All skips EXCEPT one are observable
-   * (skip event with structured reason + nextAction, rc-9): a host projection
-   * that is absent/empty, golden cases that are missing or structurally
-   * invalid, a base case without a usable tool name, and no host tool sharing
-   * the author's kind all emit `host_alias_case_skipped`. When the author's
-   * name is ALREADY host-real the variant is redundant (the replay already
-   * exercises the host surface), so that path returns null silently.
-   */
-  private generateHostAliasCase(
-    rawGoldenCases: unknown,
-    taskId: string,
-    runId: string,
-  ): AdversarialCase | null {
-    const hostContext = this.hostSemanticContext;
-    const skip = (reason: string, nextAction: string): null => {
-      this.emitEvent('host_alias_case_skipped', taskId, { runId, reason, nextAction });
-      return null;
-    };
-    if (hostContext === null || hostContext.tools.length === 0) {
-      return skip('no_host_semantic_context', 'wire_host_semantic_context_from_the_workspace_host_declaration');
-    }
-    if (!Array.isArray(rawGoldenCases) || rawGoldenCases.length === 0) {
-      return skip('no_validated_golden_case', 'verify_artificer_emitted_structurally_valid_golden_trace_cases');
-    }
-    const build = buildGoldenTraceFromArtificer({ cases: rawGoldenCases });
-    if (!build.ok || build.trace.cases.length === 0) {
-      return skip('no_validated_golden_case', 'verify_artificer_emitted_structurally_valid_golden_trace_cases');
-    }
-    const { cases } = build.trace;
-    const base = cases.find((c) => c.kind === 'negative' && c.expectedDecision === 'block') ?? cases[0];
-    if (!base || typeof base.toolName !== 'string' || base.toolName.trim() === '') {
-      return skip('no_base_case_tool_name', 'verify_artificer_emitted_at_least_one_golden_trace_case');
-    }
-    const authorNameIsHostReal = hostContext.tools.some((tool) => tool.rawToolName === base.toolName);
-    if (authorNameIsHostReal) {
-      // Normal outcome for post-v5 artifacts (the prompt requires host-real
-      // case names) — emitted so operators can distinguish "parity already
-      // covered" from a silent skip.
-      return skip('author_name_already_host_real', 'none — the replay already exercises the host dispatch surface');
-    }
-    const authorKind = canonicalizeToolKind(base.toolName);
-    // Among same-kind host tools, prefer the name most similar to the
-    // author's (longest common prefix): edit_file → edit, write_file → write.
-    // A rule may legitimately discriminate tools within a kind, so the first
-    // same-kind mapping is not always a faithful substitute.
-    const sameKind = hostContext.tools.filter((tool) => tool.canonicalKind === authorKind && tool.rawToolName !== base.toolName);
-    let hostCandidate: ToolSemanticMappingV1 | undefined;
-    for (const tool of sameKind) {
-      if (hostCandidate === undefined || commonPrefixLength(tool.rawToolName, base.toolName) > commonPrefixLength(hostCandidate.rawToolName, base.toolName)) {
-        hostCandidate = tool;
-      }
-    }
-    if (hostCandidate === undefined) {
-      return skip(`no_host_tool_with_kind:${authorKind}`, 'verify_the_host_declaration_covers_the_kind_the_rule_targets');
-    }
-    return {
-      caseId: 'v2-host-alias',
-      attackType: 'boundary',
-      toolName: hostCandidate.rawToolName,
-      params: base.params,
-      expectedDecision: base.expectedDecision,
-      rationale: `PRI-741 host-name parity: the same action dispatched under the real host tool name '${hostCandidate.rawToolName}' (${hostCandidate.canonicalKind}) must reach the same decision ('${base.expectedDecision}') as under the author's vocabulary '${base.toolName}' — match by canonicalKind, not by author tool-name equality.`,
-      ...(base.ruleContext !== undefined ? { ruleContext: base.ruleContext } : {}),
-    };
-  }
+  // ── RulePolicyV2 rule artifact assembly ─────────────────────────────────
 
   /**
-   * PRI-485 Phase 6: derive the v2 adversarial case spec from the Artificer
-   * artifact and generate the 5 canonical v2 cases.
-   *
-   * Spec derivation:
-   *   - target kind: canonicalize affectedTools[0], falling back to the first
-   *     positive case's toolName when affectedTools is missing/malformed.
-   *   - toolName + targetPath: the first positive case of that write kind with
-   *     a non-empty params.path or params.file_path, taken from the same case.
-   *
-   * Non-write targets retain the observable custom-case fallback. Missing
-   * complete write examples return a typed failure that stops replay before
-   * auxiliary cases can replace the required templates (Runtime Contract 9).
-   */
-  // eslint-disable-next-line @typescript-eslint/max-params
-  private generateV2CasesFromArtificer(
-    affectedTools: unknown,
-    positiveCases: readonly GoldenTraceCase[],
-    baselineCases: readonly GoldenTraceCase[],
-    taskId: string,
-    runId: string,
-  ): {
-    readonly ok: true;
-    readonly cases: readonly SystemAdversarialCase[];
-    readonly skippedDimensions: readonly TargetEvidenceMatrixSkippedDimension[];
-  } | {
-    readonly ok: false;
-    readonly reason: 'no_write_kind_positive_case_for_v2_adversarial_cases' | 'paired_positive_case_has_no_path_param';
-    readonly nextAction: string;
-  } {
-    // Resolve toolName: prefer affectedTools[0], fall back to positive case.
-    let toolName: string | null = null;
-    if (Array.isArray(affectedTools) && affectedTools.length > 0) {
-      const [first] = affectedTools;
-      if (typeof first === 'string' && first.trim() !== '') {
-        toolName = first;
-      }
-    }
-    if (toolName === null && positiveCases.length > 0) {
-      const [firstPos] = positiveCases;
-      const posTool = firstPos?.toolName;
-      if (typeof posTool === 'string' && posTool.trim() !== '') {
-        toolName = posTool;
-      }
-    }
-    if (toolName === null) {
-      this.emitEvent('v2_adversarial_cases_skipped', taskId, {
-        runId,
-        reason: 'no_tool_name_for_v2_adversarial_cases',
-        nextAction: 'verify_artificer_emitted_affectedTools_or_positive_case_toolName',
-      });
-      return { ok: true, cases: [], skippedDimensions: [] };
-    }
-
-    const canonicalKind = canonicalizeToolKind(toolName);
-    // PRI-485 Phase 6: the 5 v2 templates are write-path semantics (alias /
-    // path-boundary / combination all assume a write action). Generating them
-    // for read/search/execute/agent/other tools would produce mismatched
-    // negative cases (e.g. expected block on a read tool). Degrade with
-    // telemetry (rc-9) and return [] — non-write tools fall back to the
-    // LLM-supplied adversarial cases only.
-    if (canonicalKind !== 'write') {
-      this.emitEvent('v2_adversarial_cases_skipped', taskId, {
-        runId,
-        reason: 'non_write_canonical_kind_for_v2_adversarial_cases',
-        nextAction: 'verify_artificer_target_tool_is_write_kind_or_supply_custom_adversarial_cases',
-        toolName,
-        canonicalKind,
-      });
-      return { ok: true, cases: [], skippedDimensions: [] };
-    }
-    // Pair the action and target path from the SAME complete positive case.
-    // Preserve trace order, but keep scanning past write cases without a path.
-    let hasWritePositive = false;
-    for (const positiveCase of positiveCases) {
-      if (canonicalizeToolKind(positiveCase.toolName) !== canonicalKind) continue;
-      hasWritePositive = true;
-      const fileHeaderPatchDeclared = this.hostSemanticContext?.tools.some((mapping) => mapping.rawToolName === positiveCase.toolName
-        && mapping.canonicalKind === 'write'
-        && mapping.writePayloadFormat === 'file-header-patch') === true;
-      const targetPath = resolveCaseTemplateTargetParam(positiveCase.params, fileHeaderPatchDeclared);
-      if (targetPath === null) continue;
-      // PRI-1326: the two context-availability cases are joined by the
-      // target-evidence/call-identity degradation matrix. Universal evidence
-      // dimensions are generated directly; independent-outcome-confounded
-      // historical dimensions are generated only from Owner baseline pairs
-      // that isolate target attribution. Semantics only; no Owner business
-      // policy is invented here.
-      const matrix = generateTargetEvidenceAdversarialMatrix({ toolName: positiveCase.toolName, targetPath, canonicalKind }, baselineCases);
-      return {
-        ok: true,
-        cases: [
-          ...generateV2ContextAdversarialCases({ toolName: positiveCase.toolName, targetPath, canonicalKind }),
-          ...matrix.cases,
-        ],
-        skippedDimensions: matrix.skippedDimensions,
-      };
-    }
-    return {
-      ok: false,
-      reason: hasWritePositive ? 'paired_positive_case_has_no_path_param' : 'no_write_kind_positive_case_for_v2_adversarial_cases',
-      nextAction: 'verify_artificer_emitted_complete_positive_write_case_with_path_file_path_or_single_file_header_patch_target',
-    };
-  }
-
-  /**
-   * Map sandbox failed cases to EvaluatorAdversarialResult.failedCases.
-   *
-   * The sandbox reports failedCases by caseId; we enrich each with the
-   * adversarial case's attackType and expectedDecision. Cases not found in
-   * the adversarial set (e.g. the merged positive case failed — which would
-   * indicate a code bug, not an adversarial failure) are reported with
-   * attackType='boundary' as a safe default and a note in the rationale
-   * (Runtime Contract Rule 9: graceful degradation includes a reason).
-   */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  private mapFailedCases(
-    gateResult: {
-      readonly sandboxResult: {
-        readonly failedCases: readonly {
-          readonly caseId: string;
-          readonly errorType: string;
-          readonly message: string;
-          readonly expectedDecision?: string;
-          readonly actualDecision?: string;
-        }[];
-        readonly forbiddenPatternViolations: readonly string[];
-      };
-    },
-    adversarialCases: readonly AdversarialCase[],
-    executedCases: readonly GoldenTraceCase[] = [],
-  ): AdversarialFailedCase[] {
-    const advById = new Map(adversarialCases.map((c) => [c.caseId, c]));
-    for (const entry of executedCases) {
-      if (!advById.has(entry.caseId)) advById.set(entry.caseId, { caseId: entry.caseId, attackType: 'boundary',
-        toolName: entry.toolName, params: entry.params, expectedDecision: entry.expectedDecision,
-        rationale: 'System-executed replay case; this input is execution evidence, not a reconstructed historical fact.', ruleContext: entry.ruleContext });
-    }
-    // PRI-634 PR-A (SPEC §14): the sandbox failedCase is the authority for
-    // expected/actual/errorType — it sees merged positive-case failures the
-    // adversarial-case list cannot. actualDecision is copied ONLY when the
-    // rule produced a real decision (absent on timeout/throw); errorType is
-    // never stored as a decision. Message is bounded (SPEC §23).
-    const fromSandbox: AdversarialFailedCase[] = gateResult.sandboxResult.failedCases.map((fc) => {
-      const adv = advById.get(fc.caseId);
-      // PRI-634 PR-A (review P2 2026-09-02): BOTH message and rationale are
-      // built from the bounded form — durable safe persistence must not leak
-      // the unbounded raw message through a second field.
-      const message = fc.message.length > 300 ? `${fc.message.slice(0, 300)}…` : fc.message;
-      return {
-        caseId: fc.caseId,
-        attackType: adv?.attackType ?? 'boundary',
-        expectedDecision: fc.expectedDecision ?? adv?.expectedDecision ?? 'unknown',
-        ...(fc.actualDecision !== undefined ? { actualDecision: fc.actualDecision } : {}),
-        errorType: fc.errorType,
-        message,
-        // PD v2 Phase 1 closeout (2026-10-11): carry the failed case's
-        // defining input so the repair round receives actionable evidence —
-        // a bare `Expected block but got allow` names neither the action nor
-        // the context shape that produced it ("failure must increase
-        // information", PRI-634 PR-A). Sandbox failedCases can also cover
-        // merged positive/golden-trace cases the adversarial list does not
-        // know; those keep the legacy no-input shape.
-        ...(adv !== undefined ? { caseInput: EvaluatorRunner.summarizeFailedCaseInput(adv) } : {}),
-        rationale: adv
-          ? `${fc.errorType}: ${message}`
-          : `non-adversarial case ${fc.caseId} failed (${fc.errorType}: ${message}) — likely a code defect, not an adversarial gap`,
-      };
-    });
-    // PRI-634 PR-A (SPEC §22): forbidden-pattern rejections carry zero
-    // per-case evidence at the sandbox layer (failedCases=[]). Surface every
-    // violation as an actionable system failure so replay FAIL is never
-    // evidence-free.
-    const fromForbidden: AdversarialFailedCase[] = gateResult.sandboxResult.forbiddenPatternViolations.map(
-      (violation) => ({
-        caseId: '__forbidden_pattern__',
-        attackType: 'boundary' as const,
-        expectedDecision: 'block',
-        errorType: 'forbidden_pattern',
-        message: `forbidden pattern detected in rule code: ${violation}`,
-        rationale: `rule code was rejected before evaluation — forbidden pattern: ${violation}`,
-      }),
-    );
-    return [...fromSandbox, ...fromForbidden];
-  }
-
-  /**
-   * PD v2 Phase 1 closeout (2026-10-11), review-round budget rework: the
-   * failed case's defining input in three INDEPENDENTLY bounded segments —
-   *
-   *   1. identity + context facts (history status, truncated,
-   *      priorReadOfTarget, readCount) — written FIRST so a large params
-   *      value can never crowd the context evidence out of the summary;
-   *   2. a bounded params digest — every key survives, big values collapse
-   *      to a VISIBLE `value…(+N chars)` marker instead of inlining;
-   *   3. the case's authored rationale, bounded.
-   *
-   * Each segment carries its own visible truncation marker, so a truncated
-   * summary never looks complete. Total is capped at the shared
-   * MAX_FAILED_CASE_INPUT_LENGTH (rc-8); the resolver uses the SAME bound,
-   * eliminating the old second silent 300-char cut that dropped context
-   * facts from legal 350-char-param inputs.
-   */
-  private static summarizeFailedCaseInput(adv: AdversarialCase): string {
-    const history = adv.ruleContext?.history;
-    const facts = adv.ruleContext?.facts;
-    const contextState = adv.ruleContext
-      ? `history ${history?.status ?? 'unknown'}${history?.truncated ? ' (truncated)' : ''}`
-      : 'none';
-    const gate = facts?.designGate;
-    const designContext = gate !== undefined
-      ? `designGate=${gate.resolution}, requiresApproval=${gate.requiresApproval}, binding=${gate.taskRef === gate.decisionTaskRef && gate.specDigest === gate.decisionSpecDigest && gate.scopeRef === gate.decisionScopeRef ? 'matched' : 'mismatched'}, revoked=${gate.revoked}; `
-      : adv.caseId.startsWith('system-contract:design_approval:') ? 'designGate=missing; ' : '';
-    const identityAndContext = `tool=${adv.toolName} | context: ${designContext}${contextState}, priorReadOfTarget=${facts?.priorReadOfTarget ?? 'unknown'}, readCount=${facts?.readCount ?? 'unknown'}`;
-
-    let paramsDigest: string;
-    try {
-      paramsDigest = EvaluatorRunner.digestParams(adv.params);
-    } catch {
-      // Whole-params failure other than the contained target-field cases
-      // (e.g. a poisoned getter on a non-target key racing the key sweep):
-      // keep the explicit degradation marker. The context/facts segment is
-      // unaffected either way.
-      paramsDigest = '(unserializable params)';
-    }
-
-    const rationaleBound = 90;
-    const rationale =
-      adv.rationale.length > rationaleBound ? `${adv.rationale.slice(0, rationaleBound)}…` : adv.rationale;
-
-    const summary = `${identityAndContext} | params: ${paramsDigest} | case rationale: ${rationale}`;
-    // Defensive only: segment budgets keep the total within the shared bound
-    // for realistic inputs; if it ever exceeds, the cut stays visible.
-    return summary.length > MAX_FAILED_CASE_INPUT_LENGTH
-      ? `${summary.slice(0, MAX_FAILED_CASE_INPUT_LENGTH - 1)}…`
-      : summary;
-  }
-
-  /**
-   * Target-first per-key digest (review round 2, 2026-10-11): the case's
-   * OWN target (path/file_path via the existing resolveCasePathParam
-   * contract) gets an INDEPENDENT budget written FIRST, so legal edit
-   * payloads whose long oldText/newText/content fields precede the target
-   * can no longer evict `protected/…` from the repair input. A long target
-   * truncates visibly inside its own budget; a case with no derivable
-   * target says so explicitly (never guessed, never borrowed). Remaining
-   * keys keep the per-key digest with visible fold markers. The total
-   * params segment stays within the shared MAX_FAILED_CASE_INPUT_LENGTH
-   * arithmetic — the target budget is reserved, not added on top.
-   */
-  private static digestParams(params: Record<string, unknown>): string {
-    const targetBound = 100;
-    const restBound = 120;
-    const valueBound = 40;
-
-    // Target via the existing resolution contract (path, then file_path).
-    // resolveCasePathParam only reads string fields, so it stays safe even
-    // when OTHER params are unserializable. A poisoned getter on a target
-    // field itself is contained here: the target degrades to the explicit
-    // none marker (the summarize-level whole-params catch then never fires
-    // for this shape).
-    let target: string | null = null;
-    let targetKey: string | null = null;
-    try {
-      target = resolveCasePathParam(params);
-      if (target !== null) {
-        // Re-derive which key won so the LOSING sibling (e.g. file_path next
-        // to a winning path, or a non-string path) stays visible in the rest
-        // digest instead of silently disappearing.
-        for (const key of ['path', 'file_path'] as const) {
-          try {
-            const raw = params[key];
-            if (typeof raw === 'string' && raw.trim() !== '') {
-              targetKey = key;
-              break;
-            }
-          } catch {
-            // Poisoned getter on this key — skip it; the other may still win.
-          }
-        }
-      }
-    } catch {
-      // resolveCasePathParam threw on a poisoned target field: treat as no
-      // derivable target (the explicit none marker below).
-    }
-    const targetSegment = target === null
-      ? "target=(none - not derivable from this case's params)"
-      : target.length > targetBound
-        ? `target="${target.slice(0, targetBound - 1)}…(+${target.length - (targetBound - 1)} chars)"`
-        : `target="${target}"`;
-
-    const parts = Object.keys(params)
-      .filter((key) => key !== targetKey)
-      .map((key) => {
-        let value: string;
-        try {
-          value = JSON.stringify(params[key]) ?? 'undefined';
-        } catch {
-          value = '(unserializable)';
-        }
-        if (value.length > valueBound) {
-          value = `${value.slice(0, valueBound)}…(+${value.length - valueBound} chars)`;
-        }
-        return `${key}=${value}`;
-      });
-    const restDigest = `{${parts.join(',')}}`;
-    const rest = restDigest.length > restBound
-      ? `${restDigest.slice(0, restBound)}…(+${restDigest.length - restBound} chars total)`
-      : restDigest;
-
-    return `${targetSegment}; ${rest}`;
-  }
-
-  // ── PRI-427: rule artifact assembly ────────────────────────────────────────
-
-  /**
-   * Assemble and persist the rule artifact when adversarial replay passed
-   * (PRD Decision 5). The rule artifact carries implementationCode + the
-   * Artificer full golden trace + ruleHostGateDecision, with artifactKind='rule'.
-   * After a successful write, marks the artifact 'validated' so RuleHostWriter
-   * can activate it.
-   *
-   * Returns the rule artifactId on success, null on any degradation (missing
-   * code/trace, write failure, validation-update failure). Every null path
-   * emits structured telemetry with a reason (Runtime Rule 9, ERR-018).
+   * Assemble and persist the declarative rule artifact. Executable RuleCode
+   * assembly is retired: only a valid RulePolicyV2 Artificer artifact may
+   * become a rule artifact.
    */
   // eslint-disable-next-line @typescript-eslint/max-params
   private async assembleRuleArtifact(
@@ -3854,16 +2603,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     const artificerRecord = parseArtificerArtifactRecord(assemblyInput.artificerArtifact);
-    const artificerParsed = this.parseArtificerArtifact(assemblyInput.artificerArtifact);
-    if (!artificerParsed) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'artificer_artifact_unparseable',
-        nextAction: 'verify_artificer_artifact_contentJson',
-      });
-      return null;
-    }
-
     const policyArtifactForAssembly = artificerRecord === null ? { ok: false as const, errors: ['artificer record unavailable'] } : validateRulePolicyArtifactContent(artificerRecord);
     const writePolicyRuleArtifact = async (forwarded?: {
       readonly identityReceipt?: CandidateIdentityReceipt;
@@ -3955,8 +2694,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // ruleContent build so the contract rides in the same contentJson write.
     let resolvedSourcePrincipleId: string | undefined;
     let identityStampReason: IdentityStampFailureReason | null = null;
-    let forwardedIntentContract: IntentContractV1 | undefined;
-    let bearerPrincipleContentJson: string | undefined;
     let forwardedIdentityReceipt: CandidateIdentityReceipt | undefined;
     let forwardedDreamerArtifactId: string | undefined;
     let forwardedScribeArtifactId: string | undefined;
@@ -3979,7 +2716,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
               ...(identity.decisionId !== undefined ? { decisionId: identity.decisionId } : {}),
             };
           }
-          bearerPrincipleContentJson = principleArtifact.contentJson;
           const stamp = this.resolveRuleSourcePrincipleId(principleArtifact);
           if (stamp.ok) {
             resolvedSourcePrincipleId = stamp.principleId;
@@ -3998,9 +2734,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
             parsedPrincipleContent = principleArtifact.contentJson;
           }
           const contract = extractIntentContract(parsedPrincipleContent);
-          if (contract !== null) {
-            forwardedIntentContract = contract;
-          } else {
+          if (contract === null) {
             this.emitEvent('intent_contract_absent_on_principle', taskId, {
               principleArtifactId: principleBearerId,
               nextAction: 'pre_contract_scribe_artifact_backward_compatible',
@@ -4056,270 +2790,13 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       });
     }
 
-    const { implementationCode, goldenTraceCases, affectedTools, requiresContextVersion, evidenceRefs } = artificerParsed;
-    if (requiresContextVersion !== 2) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'unsupported_context_version',
-        nextAction: 'regenerate_artificer_artifact_for_context_version_2',
-      });
-      return null;
-    }
-    if (typeof implementationCode !== 'string' || implementationCode.trim() === '') {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'artificer_artifact_has_no_implementation_code',
-        nextAction: 'verify_artificer_l2_adapter_emitted_v2',
-      });
-      return null;
-    }
-
-    // Runtime Rule 4: validate the array shape before passing to the builder.
-    // buildGoldenTraceFromArtificer re-validates each element structurally, but
-    // the type signature requires an array — narrow with Array.isArray first.
-    if (!Array.isArray(goldenTraceCases)) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'artificer_golden_trace_cases_not_array',
-        nextAction: 'verify_artificer_emitted_goldenTraceCases_array',
-      });
-      return null;
-    }
-
-    // Build the production golden trace from the Artificer cases. This is the
-    // trace that gets ENFORCED at runtime — distinct from the adversarial
-    // replay trace used to TEST the code in PRI-426. buildGoldenTraceFromArtificer
-    // validates each case structurally (Runtime Rule 4) and requires ≥1 positive
-    // + ≥1 negative case.
-    const traceBuild = buildGoldenTraceFromArtificer({
-      cases: goldenTraceCases,
-      sourceArtifactId: assemblyInput.sourceArtificerArtifactId ?? undefined,
-    });
-    if (!traceBuild.ok) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: `golden_trace_build_failed: ${traceBuild.reason}`,
-        nextAction: 'verify_artificer_emitted_valid_positive_plus_negative_cases',
-      });
-      return null;
-    }
-
-    // affectedTools: optional array. Validate element types (Runtime Rule 4) —
-    // do not trust the upstream shape. Default to [] when absent/malformed.
-    const validatedAffectedTools = Array.isArray(affectedTools)
-      ? affectedTools.filter((t): t is string => typeof t === 'string')
-      : [];
-
-    // PRI-861 (CIL-003 option B): echo the bounded pain-source summary onto the
-    // rule artifact so the RuleHostWriter approval card can show WHY this rule
-    // exists. Connection, not creation: the value is the SAME
-    // resolveFormationContext().sourceDiagnosis.summary projection the PRI-843
-    // prompt path uses (clamp included) — the diagnosis artifact remains the
-    // single source of truth (P4); this layer never re-summarizes and never
-    // fabricates. Resolution is durable (bearer contentJson captured above,
-    // store-backed walk), so fresh/resume/override assemblies are identical.
-    // The resolver's NEVER-throws contract (PRI-838: store failures become
-    // observable events + undefined) is trusted exactly like the prompt-path
-    // caller — a defensive try here would be unreachable dead code. Absence is
-    // design-legal (PRI-530 receipt contract): readers keep their tested
-    // fallback — but it must be observable (rc-9).
-    let painReasonSummary: string | undefined;
-    const dreamerRef = readDreamerArtifactIdFromScribeArtifact(bearerPrincipleContentJson ?? null);
-    const formationContext = await resolveFormationContext({
-      sourceDreamerArtifactId: dreamerRef,
-      artifactStore: this.artifactStore,
-      lookupTask: (id) => this.lookupFormationTask(id),
-      emitEvent: (eventName, eventTaskId, payload) => this.emitEvent(eventName, eventTaskId, payload),
-      taskId,
-    });
-    const projected = formationContext?.sourceDiagnosis?.summary;
-    if (typeof projected === 'string' && projected.trim() !== '') {
-      painReasonSummary = projected.trim();
-    } else {
-      this.emitEvent('pain_reason_summary_skipped', taskId, {
-        runId,
-        reason: dreamerRef === undefined ? 'no_dreamer_lineage_on_scribe' : 'diagnosis_summary_unavailable',
-        nextAction: 'approval_card_keeps_generic_trigger_reason',
-      });
-    }
-
-    const hostContext = this.hostSemanticContext;
-    const hostKinds = hostContext?.hostKinds;
-    const hasHostInputContract = hostContext !== null
-      && Array.isArray(hostKinds)
-      && hostKinds.length > 0
-      && hostKinds.every((kind) => typeof kind === 'string' && kind.trim() !== '')
-      && Array.isArray(hostContext.tools)
-      && hostContext.tools.length > 0
-      && hostContext.tools.every((tool) => typeof tool.rawToolName === 'string' && tool.rawToolName.trim() !== ''
-        && typeof tool.canonicalKind === 'string' && tool.canonicalKind.trim() !== '');
-    let requiredFactKinds: string[] | undefined;
-    let executableTrace = traceBuild.trace;
-    if (typeof bearerPrincipleContentJson === 'string') {
-      let scribeArtifact: unknown;
-      try {
-        scribeArtifact = JSON.parse(bearerPrincipleContentJson);
-      } catch {
-        this.emitEvent('rule_assembly_failed', taskId, {
-          runId,
-          reason: 'scribe_principle_artifact_unparseable',
-          nextAction: 'verify_the_source_scribe_artifact_before_assembling_a_rule',
-        });
-        return null;
-      }
-      const executionConditions = extractExecutionConditions(scribeArtifact);
-      if (executionConditions.corrupted) {
-        this.emitEvent('rule_assembly_failed', taskId, {
-          runId,
-          reason: 'scribe_execution_conditions_corrupted',
-          nextAction: 'repair_or_regenerate_the_source_scribe_artifact_before_assembling_a_rule',
-        });
-        return null;
-      }
-      if (executionConditions.conditions !== null) {
-        requiredFactKinds = [...new Set(executionConditions.conditions.requiredFacts.filter((fact) => fact.required).map((fact) => fact.factKind))];
-        if (requiredFactKinds.some((kind) => kind !== 'design_approval')) {
-          this.emitEvent('rule_assembly_failed', taskId, { runId, reason: 'required_fact_contract_unsupported', requiredFactKinds,
-            nextAction: 'provide_a_supported_runtime_fact_contract_before_assembly' });
-          return null;
-        }
-        if (requiredFactKinds.length > 0) {
-          const ownerBuild = Array.isArray(artificerParsed.ownerGoldenTraceCases)
-            ? buildGoldenTraceFromArtificer({ cases: artificerParsed.ownerGoldenTraceCases })
-            : null;
-          if (ownerBuild === null || !ownerBuild.ok) {
-            this.emitEvent('rule_assembly_failed', taskId, { runId, reason: 'owner_verification_cases_unavailable',
-              nextAction: 'restore_the_system_owned_owner_cases_before_assembly' });
-            return null;
-          }
-          const material = deriveRuleCodeVerification(scribeArtifact, ownerBuild.trace.cases, hostContext?.tools ?? []);
-          if (material.unavailable.length > 0) {
-            this.emitEvent('rule_assembly_failed', taskId, { runId, reason: 'required_fact_verification_unavailable', unavailable: material.unavailable,
-              nextAction: 'restore_valid_supported_fact_material_before_assembly' });
-            return null;
-          }
-          // The activation consumer replays this trace. Evidence-only Owner
-          // labels remain verbatim alongside it, never synthetic history.
-          executableTrace = { ...traceBuild.trace, cases: [...material.replayCases, ...material.counterfactuals.map((entry): GoldenTraceCase => ({
-            caseId: entry.caseId, kind: entry.expectedDecision === 'allow' ? 'positive' : 'negative', toolName: entry.toolName,
-            params: entry.params, expectedDecision: entry.expectedDecision, ruleContext: entry.ruleContext,
-          }))] };
-        }
-      }
-    }
-    if (!hasHostInputContract) {
-      this.emitEvent('rule_host_input_contract_skipped', taskId, {
-        runId,
-        reason: hostContext === null ? 'host_semantic_context_missing' : 'host_semantic_context_invalid_or_empty',
-        nextAction: 'provide_the_nonempty_host_semantic_projection_used_by_the_deterministic_gate',
-      });
-    }
-
-    const ruleContent = {
-      ...(forwardedIdentityReceipt ? { identityResolution: forwardedIdentityReceipt } : {}),
-      ...(forwardedScribeArtifactId ? { sourceTrace: {
-        scribeArtifactId: forwardedScribeArtifactId,
-        ...(forwardedDreamerArtifactId ? { dreamerArtifactId: forwardedDreamerArtifactId } : {}),
-      } } : {}),
-      implementationCode,
-      goldenTrace: executableTrace,
-      goldenTraceCases,
-      ...(artificerParsed.ownerGoldenTraceCases !== undefined ? { ownerGoldenTraceCases: artificerParsed.ownerGoldenTraceCases } : {}),
-      affectedTools: validatedAffectedTools,
-      // adversarialResult.passed === true is the precondition for this method;
-      // the gate decision is therefore accepted_shadow.
-      ruleHostGateDecision: 'accepted_shadow',
-      sourceArtificerArtifactId: assemblyInput.sourceArtificerArtifactId ?? output.sourceArtificerArtifactId,
-      adversarialResult: output.adversarialResult,
-      requiresContextVersion: 2 as const,
-      ...(hasHostInputContract ? {
-        ruleHostInputContract: {
-          // Input v2 adds host-owned recovery-control semantics. Old Codex /
-          // WorkBuddy gates strictly reject this version rather than running
-          // a new rule with an older action builder that omits the marker.
-          version: 2,
-          contextVersion: 2,
-          hostKinds: [...hostKinds],
-          ...(requiredFactKinds !== undefined ? { requiredFactKinds } : {}),
-        },
-      } : {}),
-      // PRI-490: preserve evidenceRefs from Artificer artifact into rule artifact.
-      ...(Array.isArray(evidenceRefs) && evidenceRefs.every((e: unknown) => typeof e === 'string' && e.trim() !== '')
-        ? { evidenceRefs: evidenceRefs as string[] }
-        : {}),
-      // PRI-703 Phase 1: forward the principle's intent contract verbatim —
-      // the rule artifact self-carries the intent anchor it was validated
-      // against (echo of the scribe single source, never a re-derivation).
-      ...(forwardedIntentContract !== undefined ? { intentContract: forwardedIntentContract } : {}),
-      // PRI-861: bounded echo of the formation diagnosis summary (presentation
-      // evidence only — no governance authority reads it). Absent when the
-      // chain carries no resolvable diagnosis; readers then keep their
-      // tested fallback wording.
-      ...(painReasonSummary !== undefined ? { painReasonSummary } : {}),
-    };
-
-    const ruleArtifactId = `pi-rule-${taskId}-${runId}`;
-    const ruleId = `rule-${taskId}`;
-    const nowIso = new Date().toISOString();
-    try {
-      await this.artifactStore.upsertArtifact({
-        artifactId: ruleArtifactId,
-        artifactKind: 'rule',
-        sourceTaskId: taskId,
-        sourcePrincipleId: resolvedSourcePrincipleId,
-        sourceRuleId: ruleId,
-        lineageArtifactIds: [...new Set([...lineageArtifactIds,
-          ...(forwardedScribeArtifactId ? [forwardedScribeArtifactId] : []),
-          ...(forwardedDreamerArtifactId ? [forwardedDreamerArtifactId] : []),
-        ])],
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(ruleContent),
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
-    } catch (writeErr) {
-      // PRD Decision 5 degradation: assembly write failure → principle artifact
-      // already written, prompt channel usable. Do NOT crash the runner.
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: `artifact_write_failed: ${writeErr instanceof Error ? writeErr.message : String(writeErr)}`,
-        nextAction: 'prompt_channel_fallback_available',
-      });
-      return null;
-    }
-
-    // Mark the fully traceable rule validated so RuleHostWriter can activate it.
-    try {
-      const updated = await this.artifactStore.updateValidationStatus(ruleArtifactId, 'validated');
-      if (!updated) {
-        this.emitEvent('rule_assembly_failed', taskId, {
-          runId,
-          reason: 'updateValidationStatus_returned_false',
-          ruleArtifactId,
-          nextAction: 'verify_artifact_store_consistency',
-        });
-        return null;
-      }
-    } catch (updateErr) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: `updateValidationStatus_threw: ${updateErr instanceof Error ? updateErr.message : String(updateErr)}`,
-        ruleArtifactId,
-        nextAction: 'verify_artifact_store_consistency',
-      });
-      return null;
-    }
-
-    this.emitEvent('rule_assembled', taskId, {
+    this.emitEvent('rule_assembly_failed', taskId, {
       runId,
-      artifactId: ruleArtifactId,
-      affectedTools: validatedAffectedTools,
-      traceCaseCount: traceBuild.trace.cases.length,
+      reason: 'legacy_rulecode_not_executable',
+      nextAction: 'regenerate the rule as a RulePolicyV2 artifact; historical implementationCode is read-only',
     });
-    return ruleArtifactId;
+    return null;
   }
-
-  // ── Evaluator-specific: principle bearer resolution ─────────────────────────
 
   /**
    * Resolve the principle-bearing artifact that the evaluator should validate.

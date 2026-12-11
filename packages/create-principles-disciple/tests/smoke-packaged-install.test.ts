@@ -357,7 +357,7 @@ describe('Real packaged install smoke test', () => {
       expect(['verified', 'verified_local_only']).toContain(components['cli']);
       expect(components['console']).toBe('configured');
       const verification = obj['verification'] as Record<string, unknown>;
-      expect(verification['storyA']).toBe('passed');
+      expect(verification['runtimeChain']).toBe('passed');
     }
 
     // Gate 4 (PRI-1071): the installed runtime carries the canonical MCP
@@ -471,6 +471,12 @@ describe('Real packaged install smoke test', () => {
           USERPROFILE: tempHomeDir,
           PD_INSTALL_PLUGIN_DIR: hermeticPublicationDir,
           PD_CONSOLE_PORT_BASE: String(consolePortBaseForThisRun),
+          // Keep the installer's OpenClaw-gateway probe hermetic on developer
+          // machines where the real gateway is already running on 18789. The
+          // codex install under test does not need that gateway; it only needs
+          // the probe not to confuse the operator's live process with this
+          // isolated temp-HOME installation.
+          OPENCLAW_GATEWAY_PORT: String(freeLoopbackPort()),
           PD_SKIP_NPM_UPGRADE: '1',
           PD_SKIP_GLOBAL_SHIM: '1',
         },
@@ -558,10 +564,9 @@ describe('Real packaged install smoke test', () => {
     }
   }, 120_000);
 
-  it('installer demo verification does not pollute the user workspace', () => {
-    // P0-1 anti-regression: the installer's Story A verification must run in
-    // a throwaway temp workspace (pd-cli's own), never against the install
-    // target. After a successful install, the user's workspace must contain
+  it('installer runtime-chain verification does not pollute the user workspace', () => {
+    // P0-1 anti-regression: the installer runtime-chain verification is read-only;
+    // the install target. After a successful install, the user's workspace must contain
     // zero demo-provenance rows (demo principle/rule/task ids, origin=demo).
     const markers = [
       'demo-principle-',

@@ -7,7 +7,6 @@ import {
   PromptWriter,
   DeferArchiveWriter,
   RuleHostWriter,
-  createProductionGateDeps,
   SqliteActivationStateStore,
   SqliteApprovalQueueStore,
   SqlitePIArtifactStore,
@@ -289,8 +288,6 @@ export async function handleRuntimeActivationDispatch(opts: ActivationDispatchOp
     process.exitCode = 1;
     return;
   }
-  const workspaceToolSemantics = toolSemanticsResolution.ok ? toolSemanticsResolution.registry : undefined;
-
   try {
     await stateManager.initialize();
     const artifactRecord = await stateManager.piArtifactStore.getArtifactById(opts.artifactId);
@@ -341,7 +338,6 @@ export async function handleRuntimeActivationDispatch(opts: ActivationDispatchOp
 
     const activationStateStore = new SqliteActivationStateStore(stateManager.connection);
     const approvalQueueStore = new SqliteApprovalQueueStore(stateManager.connection);
-    const featureFlags = computeFlagsFromLoadResult(loadPdConfig(workspaceDir));
     // Wire all three MVP-Core writers, including RuleHostWriter for code_tool_hook.
     // PRI-408: fixes P0 breakpoint where code_tool_hook channel could not activate.
     const dispatcher = new ActivationDispatcher(
@@ -350,19 +346,7 @@ export async function handleRuntimeActivationDispatch(opts: ActivationDispatchOp
       {
         writers: [
           new PromptWriter(),
-          new RuleHostWriter({
-            // PRI-634-F R2: registry from durable host provenance (the host
-            // declaration persisted in the workspace) + the real workspace
-            // root — production-identical replay and tool-existence
-            // validation. No host is guessed (review P1).
-            gateDeps: createProductionGateDeps({
-              projectDir: workspaceDir,
-              ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-            }),
-            featureFlagProbe: (flagId) => featureFlags.flags[flagId]?.enabled === true,
-            projectDir: workspaceDir,
-            ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-          }),
+          new RuleHostWriter(),
           new DeferArchiveWriter(),
         ],
         approvalQueueStore,
@@ -707,17 +691,7 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
       evaluateReadiness: async request => {
         const manager = await getStateManager();
         const activationStore = new SqliteActivationStateStore(manager.connection);
-        const writer = new RuleHostWriter({
-          // PRI-634-F R2: readiness replay uses workspace-provenance registry
-          // + real workspace root, matching the dispatch path exactly.
-          gateDeps: createProductionGateDeps({
-            projectDir: workspaceDir,
-            ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-          }),
-          featureFlagProbe: flagId => isFeatureEnabled(flags, flagId),
-          projectDir: workspaceDir,
-          ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-        });
+        const writer = new RuleHostWriter();
         const reader = new PromotionReadinessReader({
           listCodeToolHookActivations: () => activationStore.listCodeToolHookActivations(false),
           getArtifactById: artifactId => manager.piArtifactStore.getArtifactById(artifactId),
@@ -946,7 +920,7 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
 
     // F9-1: Validate artifact_id → pi_artifacts.artifact_id reference for each
     // activation. A dangling reference means the activation cannot function
-    // (RuleHost cannot load implementationCode, dispatcher cannot verify
+    // (the host cannot load policy data, dispatcher cannot verify
     // lineage). Emit degraded status with reason + nextAction instead of
     // silently returning corrupted records (rc-9-no-silent-fallback,
     // rc-6-lineage-consistency; related ERR: ERR-002).
@@ -1488,7 +1462,6 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       process.exitCode = 1;
       return;
     }
-    const workspaceToolSemantics = approveToolSemantics.ok ? approveToolSemantics.registry : undefined;
     // R-B3: set when the approved artifact is a revision of a live prompt
     // activation (version replacement); consumed by the completion service.
     let supersedeActivationId: string | undefined;
@@ -1654,27 +1627,13 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
         return rec ? toSnapshot(rec) : null;
       },
     };
-    // PRI-489: inject workspace feature flags into RuleHostWriter.
-    const featureFlags = computeFlagsFromLoadResult(loadPdConfig(workspaceDir));
     const dispatcher = new ActivationDispatcher(
       artifactReadModel,
       activationStateStore,
       {
         writers: [
           new PromptWriter(),
-          new RuleHostWriter({
-            // PRI-634-F R2: registry from durable host provenance (the host
-            // declaration persisted in the workspace) + the real workspace
-            // root — production-identical replay and tool-existence
-            // validation. No host is guessed (review P1).
-            gateDeps: createProductionGateDeps({
-              projectDir: workspaceDir,
-              ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-            }),
-            featureFlagProbe: (flagId) => featureFlags.flags[flagId]?.enabled === true,
-            projectDir: workspaceDir,
-            ...(workspaceToolSemantics ? { toolSemantics: workspaceToolSemantics } : {}),
-          }),
+          new RuleHostWriter(),
           new DeferArchiveWriter(),
         ],
         approvalQueueStore,

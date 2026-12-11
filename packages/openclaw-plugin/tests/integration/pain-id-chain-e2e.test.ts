@@ -10,13 +10,13 @@ import * as path from 'path';
 import Database from 'better-sqlite3';
 import {
   RuntimeStateManager,
-  SqliteActivationStateStore,
   SqliteConnection,
   type RuleHostInput,
 } from '@principles/core/runtime';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 import { addPrincipleToLedger, loadLedger } from '../../src/core/principle-tree-ledger.js';
 import { evaluateThroughSharedGate } from '../helpers/shared-gate-eval.js';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 import { safeRmDir } from '../test-utils.js';
 
 describe('Pain ID chain: trajectory -> canonical ledger -> artifact -> live RuleHost', () => {
@@ -36,7 +36,7 @@ describe('Pain ID chain: trajectory -> canonical ledger -> artifact -> live Rule
 
     try {
       const painRowId = trajectory.recordPainEvent({
-        sessionId, source: 'manual', score: 100, reason: 'Owner correction: avoid heartbeat commands',
+        sessionId, source: 'manual', score: 100, reason: 'Owner correction: avoid dangerous shell commands',
         severity: 'severe', origin: 'user_manual', canonicalPainId: painId, hostKind: 'openclaw',
       });
       const otherRowId = trajectory.recordPainEvent({
@@ -57,39 +57,24 @@ describe('Pain ID chain: trajectory -> canonical ledger -> artifact -> live Rule
       }
 
       addPrincipleToLedger(stateDir, {
-        id: principleId, version: 1, text: 'Do not execute heartbeat commands.', triggerPattern: 'heartbeat',
-        action: 'Block heartbeat commands', status: 'active', priority: 'P1', scope: 'general',
+        id: principleId, version: 1, text: 'Do not execute dangerous shell commands.', triggerPattern: 'dangerous shell command',
+        action: 'Block dangerous shell commands', status: 'active', priority: 'P1', scope: 'general',
         evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0,
         derivedFromPainIds: [painId], ruleIds: [ruleId], conflictsWithPrincipleIds: [], createdAt: now, updatedAt: now,
       });
       expect(loadLedger(stateDir).tree.principles[principleId]?.derivedFromPainIds).toEqual([painId]);
 
       await state.initialize();
-      await state.piArtifactStore.upsertArtifact({
-        artifactId, artifactKind: 'rule', sourceTaskId: 'fixture-evaluator-chain-001',
-        sourcePrincipleId: principleId, sourceRuleId: ruleId, lineageArtifactIds: [],
-        validationStatus: 'validated', createdAt: now, updatedAt: now,
-        contentJson: JSON.stringify({ principleId, ruleId, implementationCode: `
-function evaluate(input) {
-  var command = input.action.paramsSummary && input.action.paramsSummary.command;
-  return typeof command === 'string' && command.indexOf('heartbeat') === 0
-    ? { decision: 'block', matched: true, reason: 'PAIN_CHAIN_RULE: owner-protected command' }
-    : { decision: 'allow', matched: false, reason: 'outside rule scope' };
-}
-` }),
-      });
-      const stored = await state.piArtifactStore.getArtifactById(artifactId);
-      expect(stored).toMatchObject({ sourcePrincipleId: principleId, sourceRuleId: ruleId });
-
       const conn = new SqliteConnection(workspaceDir);
       try {
-        // Fixture represents a live activation, not a shortcut in production
-        // approval: the companion canary verifies the real approval boundary.
-        const activations = new SqliteActivationStateStore(conn);
-        await activations.recordActivation({
-          activationId, idempotencyKey: `${artifactId}::code_tool_hook`, artifactId,
-          channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', targetRef: `impl://${ruleId}`,
-          activatedAt: now, deactivatedAt: null,
+        await seedRulePolicy(conn, {
+          artifactId,
+          activationId,
+          principleId,
+          ruleId,
+          appliesTo: ['execute'],
+          label: 'PAIN_CHAIN_RULE',
+          trigger: { cmp: '==', left: { fact: 'action.bashRisk' }, right: { const: 'dangerous' } },
         });
         expect(conn.getDb().prepare(
           'SELECT artifact_id, target_ref FROM activations WHERE activation_id = ?',
@@ -97,21 +82,23 @@ function evaluate(input) {
       } finally {
         conn.close();
       }
+      const stored = await state.piArtifactStore.getArtifactById(artifactId);
+      expect(stored).toMatchObject({ sourcePrincipleId: principleId, sourceRuleId: ruleId });
 
-      const input = (command: string): RuleHostInput => ({
-        action: { toolName: 'bash', normalizedPath: null, paramsSummary: { command } },
+      const input = (command: string, bashRisk: RuleHostInput['derived']['bashRisk']): RuleHostInput => ({
+        action: { toolName: 'exec', normalizedPath: null, paramsSummary: { command } },
         workspace: { isRiskPath: false },
         session: { sessionId },
         evolution: { epTier: 0 },
-        derived: { estimatedLineChanges: 0, bashRisk: 'unknown' },
+        derived: { estimatedLineChanges: 0, bashRisk },
       });
-      const denied = await evaluateThroughSharedGate(workspaceDir, input('heartbeat --status'));
+      const denied = await evaluateThroughSharedGate(workspaceDir, input('rm -rf node_modules', 'dangerous'));
       expect(denied).toMatchObject({
         decision: 'block', matched: true, ruleId, principleId,
         reason: expect.stringContaining('PAIN_CHAIN_RULE'),
       });
       expect(loadLedger(stateDir).tree.principles[denied!.principleId!]?.derivedFromPainIds).toEqual([painId]);
-      expect(await evaluateThroughSharedGate(workspaceDir, input('echo safe'))).toBeUndefined();
+      expect(await evaluateThroughSharedGate(workspaceDir, input('echo safe', 'safe'))).toBeUndefined();
     } finally {
       await state.close();
       trajectory.dispose();

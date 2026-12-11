@@ -19,6 +19,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const require = createRequire(path.join(REPO, 'package.json'));
 require('better-sqlite3');
 const { SqliteConnection, SqliteActivationStateStore } = require('@principles/core/runtime');
+const { rulePolicyArtifactContent, recordPolicyOwnerDecision } = require(path.join(REPO, 'scripts', 'dev', 'rule-policy-sqlite-fixture.cjs'));
 // Top-level import: the engine-turn section was promoted out of a
 // fire-and-forget IIFE into main()'s await chain (review P2-1).
 
@@ -176,16 +177,16 @@ async function main() {
       activationId: 'act-inst-prompt', idempotencyKey: 'art-inst-prompt::prompt', artifactId: 'art-inst-prompt',
       channel: 'prompt', action: 'prompt_activate', targetRef: 'ledger://P_WB_INST_PROMPT', activatedAt: now, deactivatedAt: null,
     });
-    const ruleCode = `function evaluate(input) { if (input.action.normalizedPath.indexOf('installed-protected-9f2') >= 0) return { decision: 'block', matched: true, reason: '${DENY_REASON}' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'wb-inst',version:'1',ruleId:'R_WB_INST_DENY',coversCondition:'all'};`;
     connection.getDb().prepare(
       `INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run('art-inst-rule', 'rule', 'task-inst-rule', 'P_WB_INST_RULE', 'R_WB_INST_DENY', '[]', 'validated',
-      JSON.stringify({ principleId: 'P_WB_INST_RULE', ruleId: 'R_WB_INST_DENY', implementationCode: ruleCode }), now, now);
+      JSON.stringify(rulePolicyArtifactContent({ principleId: 'P_WB_INST_RULE', ruleId: 'R_WB_INST_DENY', label: DENY_REASON, targetKeys: ['installed-protected-9f2.txt'] })), now, now);
     await new SqliteActivationStateStore(connection).recordActivation({
       activationId: 'act-inst-rule', idempotencyKey: 'art-inst-rule::code_tool_hook', artifactId: 'art-inst-rule',
       channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', targetRef: 'impl://R_WB_INST_DENY', activatedAt: now, deactivatedAt: null,
     });
+    recordPolicyOwnerDecision(connection, { artifactId: 'art-inst-rule', activationId: 'act-inst-rule', action: 'code_tool_hook_live_activate' });
   } finally {
     connection.close();
   }
