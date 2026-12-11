@@ -18,6 +18,10 @@
  * explicit layout homes) per test — the injection keeps protecting every
  * package that does not pin.
  *
+ * An opt-out suite must ALSO register sandbox-user-home.setup.mjs after this file,
+ * otherwise production-default resolution lands on the real user home;
+ * scripts/check-vitest-home-isolation.cjs (verify:merge) enforces the pairing.
+ *
  * Usage (package vitest config):
  *   setupFiles: ['../../scripts/test/production-pd-home.setup.mjs'],
  */

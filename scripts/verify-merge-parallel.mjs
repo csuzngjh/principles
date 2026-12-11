@@ -31,6 +31,7 @@ const PRE_BUILD_TASKS = [
   { name: 'check-runtime-writers', cmd: nodeCmd, args: ['scripts/check-runtime-writers.mjs'] },
   { name: 'check-naming-policy', cmd: nodeCmd, args: ['scripts/check-naming-policy.mjs', '--strict'] },
   { name: 'check-tool-semantics-authority', cmd: nodeCmd, args: ['scripts/check-tool-semantics-authority.mjs'] },
+  { name: 'check-vitest-home-isolation', cmd: nodeCmd, args: ['scripts/check-vitest-home-isolation.cjs'] },
 ];
 
 const POST_BUILD_LIGHT_TASKS = [
