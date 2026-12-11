@@ -1,25 +1,26 @@
 /**
- * Conservative OpenClaw Code Mode write-shape analysis.
+ * Conservative OpenClaw Code Mode helper-program analysis.
  *
  * Code Mode presents JavaScript helper programs through the outer `exec` tool.
  * Arbitrary JavaScript is an execute action. This module recognises only a
- * small side-effect-free subset whose sole mutation is one literal write helper
- * call. Everything unrecognised remains execute/unproven; recognition never
- * bypasses policy evaluation.
+ * small side-effect-free subset whose sole mutation is either one literal
+ * write helper call or one literal exec helper call. Everything unrecognised
+ * remains execute/unproven; recognition never bypasses policy evaluation.
  */
 import { parse } from 'acorn';
 
 const MAX_CODE_BYTES = 32 * 1024;
-const EFFECTLESS_HELPERS = new Set(['write', 'read', 'json']);
+const CODE_MODE_HELPERS = new Set(['write', 'read', 'json', 'exec']);
 const SAFE_GLOBALS = new Set(['undefined', 'NaN', 'Infinity']);
-const RESERVED_BINDINGS = new Set(['write', 'read', 'json', 'JSON', ...SAFE_GLOBALS]);
+const RESERVED_BINDINGS = new Set(['write', 'read', 'json', 'exec', 'JSON', ...SAFE_GLOBALS]);
 
 type Ast = { type: string; [key: string]: unknown };
 
-type Analysis = { ok: true; path: string } | { ok: false };
+type Analysis<T extends string> = { ok: true; value: T } | { ok: false };
 
 interface AnalyzerState {
   readonly writeCalls: Ast[];
+  readonly execCalls: Ast[];
   readonly scope: Set<string>;
 }
 
@@ -98,9 +99,10 @@ function validExpression(node: Ast, state: AnalyzerState): boolean {
     case 'CallExpression': {
       if (node.optional === true) return false;
       const name = calleeName(node.callee);
-      if (name === null || (name !== 'JSON.stringify' && !EFFECTLESS_HELPERS.has(name))) return false;
+      if (name === null || (name !== 'JSON.stringify' && !CODE_MODE_HELPERS.has(name))) return false;
       if (!Array.isArray(node.arguments)) return false;
       if (name === 'write') state.writeCalls.push(node);
+      if (name === 'exec') state.execCalls.push(node);
       return node.arguments.every((arg) => {
         const expression = asAst(arg);
         return expression !== null && validExpression(expression, state);
@@ -142,16 +144,13 @@ function validStatement(node: Ast, state: AnalyzerState): boolean {
   }
 }
 
-function literalWritePath(call: Ast): string | null {
-  if (!Array.isArray(call.arguments) || call.arguments.length !== 1) return null;
-  const object = asAst(call.arguments[0]);
-  if (object?.type !== 'ObjectExpression' || !Array.isArray(object.properties)) return null;
+function literalStringProperty(object: Ast, wantedKey: string): string | null {
+  if (!Array.isArray(object.properties)) return null;
   let target: string | null = null;
   for (const item of object.properties) {
     const property = asAst(item);
     if (property === null || property.type !== 'Property') return null;
-    const name = keyName(property.key);
-    if (name !== 'path' && name !== 'file_path') continue;
+    if (keyName(property.key) !== wantedKey) continue;
     if (target !== null) return null;
     const value = asAst(property.value);
     if (value?.type !== 'Literal' || typeof value.value !== 'string' || value.value.length === 0 || value.value.includes('\0')) return null;
@@ -160,8 +159,32 @@ function literalWritePath(call: Ast): string | null {
   return target;
 }
 
-/** Returns the one literal write target only when the whole program is in the accepted effectless subset. */
-export function analyzeCodeModeSingleWrite(code: unknown): Analysis {
+function objectKeysExactly(call: Ast, allowedKeys: readonly string[]): Ast | null {
+  if (!Array.isArray(call.arguments) || call.arguments.length !== 1) return null;
+  const object = asAst(call.arguments[0]);
+  if (object?.type !== 'ObjectExpression' || !Array.isArray(object.properties)) return null;
+  const seen = new Set<string>();
+  for (const item of object.properties) {
+    const property = asAst(item);
+    if (property === null || property.type !== 'Property') return null;
+    const name = keyName(property.key);
+    if (name === null || !allowedKeys.includes(name) || seen.has(name)) return null;
+    seen.add(name);
+  }
+  return seen.size === allowedKeys.length ? object : null;
+}
+
+function literalWritePath(call: Ast): string | null {
+  const object = objectKeysExactly(call, ['path', 'content']);
+  return object === null ? null : literalStringProperty(object, 'path');
+}
+
+function literalExecCommand(call: Ast): string | null {
+  const object = objectKeysExactly(call, ['command']);
+  return object === null ? null : literalStringProperty(object, 'command');
+}
+
+function analyzeProgram(code: unknown): { ok: true; state: AnalyzerState } | { ok: false } {
   if (typeof code !== 'string' || code.length === 0 || utf8Length(code) > MAX_CODE_BYTES) return { ok: false };
   let program: Ast;
   try {
@@ -175,12 +198,26 @@ export function analyzeCodeModeSingleWrite(code: unknown): Analysis {
     return { ok: false };
   }
   if (program.type !== 'Program' || !Array.isArray(program.body)) return { ok: false };
-  const state: AnalyzerState = { writeCalls: [], scope: new Set() };
+  const state: AnalyzerState = { writeCalls: [], execCalls: [], scope: new Set() };
   for (const item of program.body) {
     const statement = asAst(item);
     if (statement === null || !validStatement(statement, state)) return { ok: false };
   }
-  if (state.writeCalls.length !== 1) return { ok: false };
-  const target = literalWritePath(state.writeCalls[0] as Ast);
-  return target === null ? { ok: false } : { ok: true, path: target };
+  return { ok: true, state };
+}
+
+/** Returns the one literal write target only when the whole program is in the accepted subset and has no exec call. */
+export function analyzeCodeModeSingleWrite(code: unknown): Analysis<string> {
+  const analyzed = analyzeProgram(code);
+  if (!analyzed.ok || analyzed.state.writeCalls.length !== 1 || analyzed.state.execCalls.length !== 0) return { ok: false };
+  const target = literalWritePath(analyzed.state.writeCalls[0] as Ast);
+  return target === null ? { ok: false } : { ok: true, value: target };
+}
+
+/** Returns the one literal exec command only when the whole program is in the accepted subset and has no write call. */
+export function analyzeCodeModeSingleExec(code: unknown): Analysis<string> {
+  const analyzed = analyzeProgram(code);
+  if (!analyzed.ok || analyzed.state.execCalls.length !== 1 || analyzed.state.writeCalls.length !== 0) return { ok: false };
+  const command = literalExecCommand(analyzed.state.execCalls[0] as Ast);
+  return command === null ? { ok: false } : { ok: true, value: command };
 }

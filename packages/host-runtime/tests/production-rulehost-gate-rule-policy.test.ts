@@ -254,6 +254,35 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(decisions()).toHaveLength(0);
   });
 
+  it.each([
+    ['declare', 'mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json'],
+    ['waive', 'mode waive --workspace /gov --project /project --session s --rule rule-code-mode-recovery --reason-file .principles/modes/reason.txt'],
+  ])('treats one literal Code Mode trusted pd mode %s call as recovery control', async (_name, suffix) => {
+      await arm({
+        ruleId: 'rule-code-mode-recovery',
+        action: LIVE,
+        enforcement: BLOCK,
+        rewriteContent: (content) => {
+          const policy = content.rulePolicy as Record<string, unknown>;
+          policy.appliesTo = ['execute'];
+          policy.trigger = { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'execute' } };
+          return content;
+        },
+      });
+      const command = `${TRUSTED_PD} ${suffix}`;
+      const code = `const out = await exec({ command: ${JSON.stringify(command)} }); return out;`;
+      const event: HostEvent = {
+        kind: 'before_tool_call',
+        context: { workspaceDir: workspace.gov, sessionId: SESSION, toolName: 'exec', toolCallId: `code-mode-recovery-${_name}` },
+        rawPayload: { toolInput: { toolName: 'exec', params: { awaitResults: true, code, title: 'Run mode recovery control' } } },
+        source: 'test',
+      };
+      const result = await run(makeGate('openclaw'), event);
+      expect(result.decision).toBe('allow');
+      expect(result.metadata?.policyEvaluated).toBe(true);
+      expect(decisions()).toHaveLength(0);
+  });
+
   it('does not exempt a Code Mode wrapper that also executes a command', async () => {
     await arm({
       ruleId: 'rule-code-mode-nested-exec',

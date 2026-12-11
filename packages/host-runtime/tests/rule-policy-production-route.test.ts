@@ -86,6 +86,71 @@ return json({ write: w });`;
   });
 
   it.each([
+    ['declare', 'mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json', 'mode_declare'],
+    ['waive', 'mode waive --workspace /gov --project /project --session s --rule rule-a --reason-file .principles/modes/reason.txt', 'mode_waive'],
+  ])('recognizes one literal OpenClaw Code Mode trusted pd %s recovery command', (_name, suffix, recoveryControl) => {
+    const trusted = '/opt/pd-test/bin/pd';
+    const command = `${trusted} ${suffix}`;
+    const code = `const out = await exec({ command: ${JSON.stringify(command)} }); return out;`;
+    const route = assessRulePolicyProductionRoute({
+      toolName: 'exec',
+      params: { awaitResults: true, code, title: 'Run mode recovery control' },
+      projectDir: '/project',
+      toolSemantics: registry,
+      hostKind: 'openclaw',
+      trustedPdBinaries: [trusted],
+      platform: 'linux',
+    });
+    expect(route.admitted).toBe(true);
+    expect(route.canonicalKind).toBe('execute');
+    expect(route.action?.canonicalKind).toBe('execute');
+    expect(route.action?.normalizedPath).toBe(command);
+    expect(route.action?.recoveryControl).toBe(recoveryControl);
+  });
+
+  it.each([
+    ['target alias', 'await write({ target: ".principles/modes/a.json", content: "x" });'],
+    ['file alias', 'await write({ file: ".principles/modes/a.json", content: "x" });'],
+    ['filePath alias', 'await write({ filePath: ".principles/modes/a.json", content: "x" });'],
+    ['file_path alias', 'await write({ file_path: ".principles/modes/a.json", content: "x" });'],
+    ['duplicate path keys', 'await write({ path: ".principles/modes/a.json", path: ".principles/modes/a.json", content: "x" });'],
+    ['unknown write key', 'await write({ path: ".principles/modes/a.json", content: "x", encoding: "utf8" });'],
+  ])('does not reclassify a write object outside the exact key whitelist: %s', (_name, code) => {
+    const route = assessRulePolicyProductionRoute({
+      toolName: 'exec',
+      params: { code },
+      projectDir: '/project',
+      toolSemantics: registry,
+      hostKind: 'openclaw',
+      platform: 'linux',
+    });
+    expect(route.canonicalKind).toBe('execute');
+    expect(route.action?.canonicalKind ?? 'execute').toBe('execute');
+  });
+
+  it.each([
+    ['nested multiple exec calls', 'await exec({ command: "/opt/pd-test/bin/pd mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json" }); await exec({ command: "echo x" });'],
+    ['dynamic command', 'const c = "/opt/pd-test/bin/pd mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json"; await exec({ command: c });'],
+    ['pd activation', 'await exec({ command: "/opt/pd-test/bin/pd activation list --workspace /gov" });'],
+    ['concatenated command', 'await exec({ command: "/opt/pd-test/bin/pd mode declare" + " --workspace /gov --project /project --session s --file .principles/modes/m.json" });'],
+    ['redirection', 'await exec({ command: "/opt/pd-test/bin/pd mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json > out.txt" });'],
+    ['bare pd', 'await exec({ command: "pd mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json" });'],
+    ['write plus recovery exec', 'await write({ path: ".principles/modes/m.json", content: "{}" }); await exec({ command: "/opt/pd-test/bin/pd mode declare --workspace /gov --project /project --session s --file .principles/modes/m.json" });'],
+  ])('does not grant recovery exemption outside the exact trusted single-exec shape: %s', (_name, code) => {
+    const route = assessRulePolicyProductionRoute({
+      toolName: 'exec',
+      params: { code },
+      projectDir: '/project',
+      toolSemantics: registry,
+      hostKind: 'openclaw',
+      trustedPdBinaries: ['/opt/pd-test/bin/pd'],
+      platform: 'linux',
+    });
+    expect(route.canonicalKind).toBe('execute');
+    expect(route.action?.recoveryControl).toBeUndefined();
+  });
+
+  it.each([
     ['nested exec', 'const w = await write({ path: ".principles/modes/a.json", content: "x" }); await exec({ command: "echo x" }); return json({ write: w });'],
     ['two writes', 'await write({ path: ".principles/modes/a.json", content: "x" }); await write({ path: ".principles/modes/b.json", content: "x" });'],
     ['outside modes', 'await write({ path: "docs/a.json", content: "x" });'],

@@ -12,7 +12,7 @@ import {
   isRuleHostEvaluableKind,
 } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
-import { analyzeCodeModeSingleWrite } from './code-mode-write.js';
+import { analyzeCodeModeSingleExec, analyzeCodeModeSingleWrite } from './code-mode-write.js';
 
 export type RulePolicyProductionRouteReason =
   | 'admitted'
@@ -110,7 +110,7 @@ export function assessRulePolicyProductionRoute(input: {
     if (codeModeWrite.ok) {
       const candidateAction = buildRuleHostAction(
         input.toolName,
-        { ...input.params, path: codeModeWrite.path },
+        { ...input.params, path: codeModeWrite.value },
         input.projectDir,
         {
           isBashTool: false,
@@ -123,6 +123,27 @@ export function assessRulePolicyProductionRoute(input: {
       if (targetPaths?.length === 1 && targetPaths[0]?.startsWith('.principles/modes/') === true) {
         routedCanonicalKind = 'write';
         routedAction = candidateAction;
+      }
+    } else {
+      const codeModeExec = analyzeCodeModeSingleExec(input.params.code);
+      if (codeModeExec.ok) {
+        const candidateAction = buildRuleHostAction(
+          input.toolName,
+          { ...input.params, command: codeModeExec.value },
+          input.projectDir,
+          {
+            isBashTool: true,
+            isWriteTool: false,
+            canonicalKind: 'execute',
+            ...(input.trustedPdBinaries !== undefined && input.trustedPdBinaries.length > 0
+              ? { trustedPdBinaries: input.trustedPdBinaries }
+              : {}),
+            ...(input.platform !== undefined ? { platform: input.platform } : {}),
+          },
+        );
+        if (candidateAction.recoveryControl === 'mode_declare' || candidateAction.recoveryControl === 'mode_waive') {
+          routedAction = candidateAction;
+        }
       }
     }
   }
