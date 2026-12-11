@@ -32,6 +32,7 @@
     "check:runtime-contract": "node scripts/check-runtime-contract.js",
     "check:runtime-writers": "node scripts/check-runtime-writers.mjs",
     "check:tool-semantics-authority": "node scripts/check-tool-semantics-authority.mjs",
+    "check:vitest-home-isolation": "node scripts/check-vitest-home-isolation.cjs",
     "check:naming-policy": "node scripts/check-naming-policy.mjs --strict",
     "check:runtime-pin": "node plugins/principles-disciple/scripts/verify-pinned-runtime-capability.cjs --install",
     "check:docs-structure": "node scripts/check-docs-structure.cjs",
