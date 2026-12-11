@@ -14,6 +14,11 @@ test('authenticated Owner promotes and rejects exact shadow activations without 
   await expect(promotionReview).toContainText('可以推进');
   await expect(promotionReview).toContainText(/Owner Identity Configuration|拥有者身份配置/);
   await expect(promotionReview).toContainText(/Passed|已通过/);
+  // RulePolicy promotion requires an explicit Owner enforcement choice; the
+  // fixture's suggested value is block / never escalate / one waiver.
+  const enforcementChoice = promotionReview.getByTestId('policy-enforcement-choice');
+  await enforcementChoice.locator('select').nth(0).selectOption('block');
+  await enforcementChoice.locator('select').nth(2).selectOption('1');
   const promoteResponse = page.waitForResponse(response => response.url().endsWith('/act-rule-shadow-e2e/promote'));
   await promotionReview.getByRole('button', { name: /Confirm Live|确认上线/ }).click();
   expect((await promoteResponse).status()).toBe(200);

@@ -365,6 +365,32 @@ insertRuleActivation.run(
 );
 recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-owner-shadow', activationId: 'act-rule-shadow-e2e', action: 'code_tool_hook_shadow_activate' });
 recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-owner-live', activationId: 'act-rule-live-e2e', action: 'code_tool_hook_live_activate' });
+// RulePolicy promotion readiness reads policy-native shadow evidence from the
+// Decision_Ledger, not the legacy rulehost event log below. Seed enough real
+// ledger rows for the Owner journey to exercise the ready/promote path: twenty
+// applicable judgments, three triggering decisions, all inside the seven-day
+// challenger window anchored at the eight-day-old activation.
+const policyEvidenceFirstAt = new Date(Date.now() - 49 * 60 * 60 * 1000).toISOString();
+const policyEvidenceLastAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+stateDb.prepare(`
+  INSERT INTO policy_session_counters (rule_id, mode, host_session_id, applicable_count, first_at, last_at)
+  VALUES ('rule-owner-shadow', 'shadow', 'session-e2e-policy-shadow', 20, ?, ?)
+`).run(policyEvidenceFirstAt, policyEvidenceLastAt);
+const insertPolicyShadowDecision = stateDb.prepare(`
+  INSERT INTO policy_decisions (
+    decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind,
+    project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion,
+    missing_json, trace_json, facts_json, advisory_delivered
+  ) VALUES (?, 'rule-owner-shadow', 'lineage-rule-owner-shadow', 'artifact-rule-owner-shadow',
+    'act-rule-shadow-e2e', 'shadow', 'openclaw', ?, 'session-e2e-policy-shadow', ?, ?, 'true', 'block',
+    '{"acts":[],"customChecks":[]}', '{"conditions":[],"unknownFacts":[],"notes":[]}', '{}', 0)
+`);
+for (const [index, hoursAgo] of [48, 47, 46].entries()) {
+  insertPolicyShadowDecision.run(
+    `policy-shadow-decision-${index + 1}`, workspaceDir, `tool-shadow-${index + 1}`,
+    new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString(),
+  );
+}
 // SPEC-PD-EXAMINER-001 v0.10.1 §7.2 browser-level negative: a live rulecode
 // activation bound to p-003 makes every Examiner study on p-003 refuse with
 // INTERVENTION_NOT_IDENTIFIABLE at creation time (runtime-sourced evidence).
