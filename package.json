@@ -89,7 +89,8 @@
     "version:patch": "cd packages/openclaw-plugin && npm version patch --no-git-tag-version",
     "version:minor": "cd packages/openclaw-plugin && npm version minor --no-git-tag-version",
     "version:major": "cd packages/openclaw-plugin && npm version major --no-git-tag-version",
-    "check:release-artifact-hygiene": "node scripts/check-release-artifact-hygiene.mjs"
+    "check:release-artifact-hygiene": "node scripts/check-release-artifact-hygiene.mjs",
+    "lab:forward-auth": "node scripts/dev/pd-lab/forward-authorization.mjs"
   },
   "lint-staged": {
     "*.ts": [

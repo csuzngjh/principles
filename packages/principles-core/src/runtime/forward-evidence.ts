@@ -546,7 +546,7 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   const approvedExactClose = input.closeEvidenceKind !== 'codex_stop_candidate'
     && input.workspaceDir !== undefined
     && input.closeRuleId !== undefined
-    && forwardObservationCloseRuleApproved(input.workspaceDir, input.closeRuleId, input.closeEvidenceKind);
+    && forwardObservationCloseRuleApproved({ workspaceDir: input.workspaceDir, ruleId: input.closeRuleId, closeEvidenceKind: input.closeEvidenceKind, hostKind: input.hostKind });
   const sameSessionPainExists = input.sessionId !== undefined && input.sessionId !== null
     && db.prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1').get(input.hostKind, input.sessionId) !== undefined;
   if (approvedExactClose && row.pain_state !== 'ambiguous') {

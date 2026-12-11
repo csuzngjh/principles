@@ -4,7 +4,28 @@ import { createHash } from 'node:crypto';
 import { resolveTrajectoryDbPath } from './storage-paths.js';
 
 export const FORWARD_SYNTHETIC_NONCE_ENV = 'PD_FORWARD_SYNTHETIC_FIXTURE_NONCE';
-export const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v3';
+export const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v4';
+export const FORWARD_REAL_SCOPE = 'bounded_forward_observation_pilot';
+export const FORWARD_SYNTHETIC_SCOPE = 'synthetic_fixture';
+export const FORWARD_HOST_KINDS = ['codex', 'openclaw', 'workbuddy'] as const;
+export type ForwardAuthorizationHostKind = typeof FORWARD_HOST_KINDS[number];
+
+export interface ForwardSyntheticCloseRuleFixture {
+  ruleId: string;
+  closeEvidenceKinds: readonly string[];
+  painSettlement: 'close_boundary';
+}
+
+export interface ForwardObservationAuthorizationInspection {
+  ok: boolean;
+  mode: 'synthetic_fixture' | 'real_pilot' | 'invalid' | 'absent';
+  reason: string;
+  decisionId?: string;
+  purpose?: string;
+  hostKinds?: string[];
+  effectiveAt?: string;
+  expiresAt?: string;
+}
 
 function canonicalFilesystemPath(value: string): string {
   const real = fs.realpathSync.native(path.resolve(value));
@@ -23,23 +44,16 @@ export function forwardObservationWorkspaceDigest(workspaceDir: string): string 
 }
 
 /** Test-fixture serialization helper. Production code must not mint authorization. */
-export interface ForwardSyntheticCloseRuleFixture {
-  ruleId: string;
-  closeEvidenceKinds: readonly string[];
-  painSettlement: 'close_boundary';
-}
-
 export function formatForwardObservationAuthorizationFixture(workspaceDir: string, nonce: string, expiresAt: string): string {
   return `${JSON.stringify({
     schema: FORWARD_AUTHORIZATION_SCHEMA,
     synthetic: true,
-    scope: 'synthetic_fixture',
+    scope: FORWARD_SYNTHETIC_SCOPE,
     nonce,
     expiresAt,
     workspaceDigest: forwardObservationWorkspaceDigest(workspaceDir),
   }, null, 2)}\n`;
 }
-
 
 /** Test-fixture serialization helper for authorization-bound synthetic close rules. */
 export function formatForwardObservationAuthorizationWithCloseRules(input: {
@@ -51,13 +65,41 @@ export function formatForwardObservationAuthorizationWithCloseRules(input: {
   return `${JSON.stringify({
     schema: FORWARD_AUTHORIZATION_SCHEMA,
     synthetic: true,
-    scope: 'synthetic_fixture',
+    scope: FORWARD_SYNTHETIC_SCOPE,
     nonce: input.nonce,
     expiresAt: input.expiresAt,
     workspaceDigest: forwardObservationWorkspaceDigest(input.workspaceDir),
     closeRules: input.closeRules,
   }, null, 2)}
 `;
+}
+
+
+/** Build the canonical real-pilot authorization object for an operator tool.
+ * Validation/inspection remains fail-closed in this same module; host runtime
+ * code never calls this builder. */
+export function buildForwardObservationRealAuthorization(input: {
+  workspaceDir: string;
+  decisionId: string;
+  purpose: string;
+  hostKinds: readonly string[];
+  effectiveAt: string;
+  expiresAt: string;
+  closeRules?: readonly ForwardSyntheticCloseRuleFixture[];
+}): Record<string, unknown> {
+  const authorization: Record<string, unknown> = {
+    schema: FORWARD_AUTHORIZATION_SCHEMA,
+    synthetic: false,
+    scope: FORWARD_REAL_SCOPE,
+    decisionId: input.decisionId,
+    purpose: input.purpose,
+    workspaceDigest: forwardObservationWorkspaceDigest(input.workspaceDir),
+    hostKinds: [...input.hostKinds],
+    effectiveAt: input.effectiveAt,
+    expiresAt: input.expiresAt,
+  };
+  if (input.closeRules !== undefined && input.closeRules.length > 0) authorization.closeRules = [...input.closeRules];
+  return authorization;
 }
 
 function isRecordRow(value: unknown): value is Record<string, unknown> {
@@ -68,9 +110,9 @@ function regularNonLink(file: string): boolean {
   try {
     const stat = fs.statSync(file);
     // realpath cannot detect a hard-linked alias: every hard link has its own
-    // canonical pathname while all names share one physical file. Synthetic
-    // authorization must never write through such an alias into a DB or marker
-    // shared with another workspace.
+    // canonical pathname while all names share one physical file. Authorization
+    // must never write through such an alias into a DB or marker shared with
+    // another workspace.
     return stat.isFile() && stat.nlink <= 1 && !fs.lstatSync(file).isSymbolicLink();
   } catch {
     return false;
@@ -87,70 +129,134 @@ function directoryInsideWorkspace(workspaceDir: string, directory: string): bool
   }
 }
 
-/**
- * Read and validate the E0 fixture authorization exactly once. Callers that
- * need additional authorization claims (for example close rules) must consume
- * this same parsed object; validating one read and then re-reading the file
- * would create a filesystem replacement race.
- */
-function readValidForwardObservationAuthorization(workspaceDir: string): Record<string, unknown> | null {
+function nonEmptyString(value: unknown, maxLength = 500): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength;
+}
+
+function validIsoTime(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function closeRulesValid(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length > 50) return false;
+  return value.every((rule) => {
+    if (!isRecordRow(rule)) return false;
+    const keys = Object.keys(rule).sort();
+    if (keys.join(',') !== 'closeEvidenceKinds,painSettlement,ruleId') return false;
+    return nonEmptyString(rule.ruleId, 200)
+      && Array.isArray(rule.closeEvidenceKinds)
+      && rule.closeEvidenceKinds.length > 0
+      && rule.closeEvidenceKinds.length <= 10
+      && rule.closeEvidenceKinds.every((kind) => nonEmptyString(kind, 100))
+      && rule.painSettlement === 'close_boundary';
+  });
+}
+
+function authorizationKeysValid(parsed: Record<string, unknown>, synthetic: boolean): boolean {
+  const common = ['schema', 'synthetic', 'scope', 'expiresAt', 'workspaceDigest', 'closeRules', 'withdrawn', 'withdrawnAt'];
+  const allowed = new Set(synthetic ? [...common, 'nonce'] : [...common, 'decisionId', 'purpose', 'effectiveAt', 'hostKinds']);
+  return Object.keys(parsed).every((key) => allowed.has(key));
+}
+
+function invalid(reason: string): ForwardObservationAuthorizationInspection {
+  return { ok: false, mode: 'invalid', reason };
+}
+
+function inspectParsedAuthorization(parsed: Record<string, unknown>, workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
+  if (parsed.schema !== FORWARD_AUTHORIZATION_SCHEMA) return invalid('schema_mismatch');
+  if (parsed.workspaceDigest !== forwardObservationWorkspaceDigest(workspaceDir)) return invalid('workspace_digest_mismatch');
+  if (!validIsoTime(parsed.expiresAt)) return invalid('expires_at_invalid');
+  const expiresAtMs = Date.parse(parsed.expiresAt);
+  if (expiresAtMs <= Date.now()) return invalid('authorization_expired');
+  if (parsed.withdrawn === true || parsed.withdrawnAt !== undefined) return invalid('authorization_withdrawn');
+  if (!closeRulesValid(parsed.closeRules)) return invalid('close_rules_invalid');
+  if (parsed.synthetic === true) {
+    if (!authorizationKeysValid(parsed, true)) return invalid('unexpected_or_missing_synthetic_fields');
+    if (parsed.scope !== FORWARD_SYNTHETIC_SCOPE) return invalid('synthetic_scope_mismatch');
+    const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];
+    if (!nonEmptyString(parsed.nonce, 200) || parsed.nonce.length < 16 || nonce === undefined || parsed.nonce !== nonce) return invalid('synthetic_nonce_unavailable');
+    return { ok: true, mode: 'synthetic_fixture', reason: 'synthetic_fixture_authorized', expiresAt: parsed.expiresAt };
+  }
+  if (parsed.synthetic !== false) return invalid('synthetic_flag_invalid');
+  if (!authorizationKeysValid(parsed, false)) return invalid('unexpected_or_missing_real_fields');
+  if (parsed.scope !== FORWARD_REAL_SCOPE) return invalid('real_scope_mismatch');
+  if (!nonEmptyString(parsed.decisionId, 200)) return invalid('decision_id_required');
+  if (!nonEmptyString(parsed.purpose, 500)) return invalid('purpose_required');
+  if (!validIsoTime(parsed.effectiveAt)) return invalid('effective_at_invalid');
+  const effectiveAtMs = Date.parse(parsed.effectiveAt);
+  if (!(effectiveAtMs <= Date.now())) return invalid('authorization_not_yet_effective');
+  if (!(effectiveAtMs < expiresAtMs)) return invalid('validity_window_inverted');
+  if (!Array.isArray(parsed.hostKinds) || parsed.hostKinds.length === 0 || parsed.hostKinds.length > FORWARD_HOST_KINDS.length) return invalid('host_kinds_required');
+  const hosts = parsed.hostKinds;
+  if (new Set(hosts).size !== hosts.length || !hosts.every((host) => typeof host === 'string' && (FORWARD_HOST_KINDS as readonly string[]).includes(host))) return invalid('host_kinds_invalid');
+  if (hostKind === undefined || !hosts.includes(hostKind)) return invalid('host_not_in_authorized_scope');
+  return {
+    ok: true,
+    mode: 'real_pilot',
+    reason: 'real_pilot_authorized',
+    decisionId: parsed.decisionId,
+    purpose: parsed.purpose,
+    hostKinds: [...hosts],
+    effectiveAt: parsed.effectiveAt,
+    expiresAt: parsed.expiresAt,
+  };
+}
+
+function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { status: 'invalid'; reason: string } | { status: 'present'; parsed: Record<string, unknown> } {
   const stateDir = path.join(workspaceDir, '.state');
   const file = path.join(stateDir, 'forward-observation-authorization.json');
   try {
-    if (!regularNonLink(file)) return null;
-    if (!directoryInsideWorkspace(workspaceDir, stateDir)) return null;
+    if (!fs.existsSync(file)) return { status: 'absent' };
+    if (!regularNonLink(file)) return { status: 'invalid', reason: 'authorization_file_not_regular_nonlink' };
+    if (!directoryInsideWorkspace(workspaceDir, stateDir)) return { status: 'invalid', reason: 'state_dir_not_canonical_inside_workspace' };
     const dbPath = resolveTrajectoryDbPath(workspaceDir);
     try {
       const dbEntry = fs.lstatSync(dbPath);
-      if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) return null;
+      if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) return { status: 'invalid', reason: 'trajectory_db_not_regular_nonlink_inside_workspace' };
     } catch (error) {
-      if ((error as { code?: unknown }).code !== 'ENOENT') return null;
+      if ((error as { code?: unknown }).code !== 'ENOENT') return { status: 'invalid', reason: 'trajectory_db_stat_failed' };
     }
     const parsedRow: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!isRecordRow(parsedRow)) return null;
-    const parsed = parsedRow;
-    const nonce = process.env[FORWARD_SYNTHETIC_NONCE_ENV];
-    const expiresAtMs = typeof parsed.expiresAt === 'string' ? Date.parse(parsed.expiresAt) : Number.NaN;
-    const valid = parsed.schema === FORWARD_AUTHORIZATION_SCHEMA
-      && parsed.synthetic === true
-      && parsed.scope === 'synthetic_fixture'
-      && typeof parsed.nonce === 'string'
-      && parsed.nonce.length >= 16
-      && nonce !== undefined
-      && parsed.nonce === nonce
-      && parsed.workspaceDigest === forwardObservationWorkspaceDigest(workspaceDir)
-      && Number.isFinite(expiresAtMs)
-      && expiresAtMs > Date.now();
-    return valid ? parsed : null;
+    if (!isRecordRow(parsedRow)) return { status: 'invalid', reason: 'authorization_not_object' };
+    return { status: 'present', parsed: parsedRow };
+  } catch {
+    return { status: 'invalid', reason: 'authorization_unreadable_or_malformed' };
+  }
+}
+
+export function inspectForwardObservationAuthorization(workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
+  const loaded = readAuthorizationFile(workspaceDir);
+  if (loaded.status === 'absent') return { ok: false, mode: 'absent', reason: 'authorization_file_absent' };
+  if (loaded.status === 'invalid') return invalid(loaded.reason);
+  return inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind);
+}
+
+function readValidForwardObservationAuthorization(workspaceDir: string, hostKind?: string): Record<string, unknown> | null {
+  try {
+    const loaded = readAuthorizationFile(workspaceDir);
+    if (loaded.status !== 'present') return null;
+    return inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind).ok ? loaded.parsed : null;
   } catch {
     return null;
   }
 }
 
-/** E0 fixture scope guard. The workspace file declares intent and is bound to
- * the canonical workspace path; the process environment supplies the nonce
- * capability. The file is read on every event so deletion/corruption/expiry/
- * replacement takes effect immediately. */
-export function forwardObservationScopeAuthorized(workspaceDir: string): boolean {
-  return readValidForwardObservationAuthorization(workspaceDir) !== null;
+/** Forward scope guard. Synthetic fixtures are host-agnostic; real pilot authorization is host-scoped and fails closed without a matching hostKind. */
+export function forwardObservationScopeAuthorized(workspaceDir: string, hostKind?: string): boolean {
+  return readValidForwardObservationAuthorization(workspaceDir, hostKind) !== null;
 }
 
-/** Verify that a synthetic-fixture close rule is explicitly approved by the
- * currently valid workspace authorization. The authorization file is read again
- * for each decision so replacement/expiry/revocation is immediate. */
-export function forwardObservationCloseRuleApproved(workspaceDir: string, ruleId: string, closeEvidenceKind: string): boolean {
-  const parsed = readValidForwardObservationAuthorization(workspaceDir);
+/** Verify that a close rule is explicitly approved by the currently valid workspace authorization. */
+export function forwardObservationCloseRuleApproved(input: { workspaceDir: string; ruleId: string; closeEvidenceKind: string; hostKind?: string }): boolean {
+  const { workspaceDir, ruleId, closeEvidenceKind, hostKind } = input;
+  const parsed = readValidForwardObservationAuthorization(workspaceDir, hostKind);
   if (parsed === null || !Array.isArray(parsed.closeRules)) return false;
   return parsed.closeRules.some((rule) => {
-    if (typeof rule !== 'object' || rule === null || Array.isArray(rule)) return false;
-    const record = rule as Record<string, unknown>;
-    return typeof record.ruleId === 'string'
-      && record.ruleId.length > 0
-      && record.ruleId.length <= 200
-      && record.ruleId === ruleId
-      && Array.isArray(record.closeEvidenceKinds)
-      && record.closeEvidenceKinds.every((kind) => typeof kind === 'string')
-      && record.closeEvidenceKinds.includes(closeEvidenceKind)
-      && record.painSettlement === 'close_boundary';
+    if (!isRecordRow(rule)) return false;
+    return rule.ruleId === ruleId
+      && Array.isArray(rule.closeEvidenceKinds)
+      && rule.closeEvidenceKinds.includes(closeEvidenceKind)
+      && rule.painSettlement === 'close_boundary';
   });
 }

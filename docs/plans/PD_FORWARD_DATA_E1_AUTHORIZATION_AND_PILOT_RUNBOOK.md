@@ -55,14 +55,14 @@ E1 要做的不是“拼命多录数据”，而是用 **5 个工作日的真实
 
 在写这份方案时，还有两个工程现实必须明说：
 
-1. **E0 的授权实现目前只承认 synthetic fixture。** 也就是说，光在这份文档里勾选“同意”还不够；真实试点前还必须实现或启用一个明确的真实数据授权边界。没有这一步，host 侧仍应按 fail-closed 处理。
+1. **真实授权机制已经由 PRI-1343 实现，但机制存在不等于已获授权。** 也就是说，光在这份文档里勾选“同意”还不够；必须由 Owner 明确做出 decision id 授权的 real-scope 授权文件，host 侧才会写入 forward evidence。没有有效文件、文件过期/撤回、host 或 workspace 不匹配时仍应 fail-closed。
 2. **2.9.0 的发布/安装状态必须先确认。** PR 合入 main 不等于你的 Codex/OpenClaw/WorkBuddy 当前运行的 PD 已经更新。schema、备份和宿主 hook 必须先做 preflight。
 
 所以当前状态是：
 
 ```text
 PLAN_READY_FOR_OWNER_DECISION
-REAL_PILOT_BLOCKED_UNTIL_AUTHORIZATION_AND_DEPLOYMENT_PREFLIGHT_PASS
+REAL_PILOT_BLOCKED_UNTIL_OWNER_AUTHORIZATION_AND_DEPLOYMENT_PREFLIGHT_PASS
 ```
 
 ---
@@ -241,18 +241,30 @@ pd runtime init --workspace <workspace> --dry-run --json
 
 #### P0-2 确认真实授权机制已经存在
 
-当前 E0 代码只承认 synthetic fixture scope。真实试点前必须有一个明确的 real-scope 授权机制，至少包含：
+PRI-1343 已实现 real-scope 授权合同 `pd-forward-observation-authorization.v4`。真实授权文件必须包含：
 
+- `synthetic: false`；
+- `scope: bounded_forward_observation_pilot`；
 - decision id；
 - purpose；
-- scope；
-- host/workspace 范围；
+- hostKinds；
+- workspaceDigest；
 - effectiveAt / expiresAt；
 - withdrawal 状态；
-- close rule id / close evidence kind；
-- real vs synthetic 隔离。
+- 可选 close rule id / close evidence kind。
 
-如果没有这个机制：**停止，不进入试点。** 不能用 synthetic 授权文件冒充真实授权。
+操作员可用仓库内工具做 dry-run、创建、验证和撤回：
+
+```powershell
+npm run lab:forward-auth -- create --workspace <workspace> --decision-id <Owner-decision-id> --purpose "<purpose>" --hosts codex --effective-at <iso> --expires-at <iso>
+npm run lab:forward-auth -- create --workspace <workspace> --decision-id <Owner-decision-id> --purpose "<purpose>" --hosts codex --effective-at <iso> --expires-at <iso> --confirm
+npm run lab:forward-auth -- validate --workspace <workspace> --host codex
+npm run lab:forward-auth -- withdraw --workspace <workspace> --confirm
+```
+
+默认是 dry-run；只有 `--confirm` 才写文件。这个工具只是**记录 Owner 已经做出的决定**，它本身不是 Owner 批准，也不会验证 decision id 是否真的被批准。 synthetic 授权仍要求 fixture nonce；real 授权没有 nonce，不能用于 synthetic fixture。缺文件、复制到其他 workspace、host 不在范围内、未生效、过期、撤回或 close rule 未明确列出时，host 写入都必须 fail-closed。
+
+如果 validate 不通过：**停止，不进入试点。** 不能用 synthetic 授权文件冒充真实授权。
 
 #### P0-3 冻结授权卡和指标合同
 
@@ -306,14 +318,14 @@ pd runtime init --workspace <workspace> --dry-run --json
 
 1. 确认该 host 在 E1-D02 中被明确纳入；
 2. 确认该 host 的 PD hook/plugin 来自当前 approved release，而不是旧版本或手工补丁；
-3. 在该 host 对应 workspace 放入真实授权记录；
+3. 用 `npm run lab:forward-auth -- create ... --confirm` 在该 host 对应 workspace 创建真实授权记录，并用 `validate` 确认；
 4. 按 host 的正式机制启用 hook/plugin；
 5. 跑一次 P0-5 smoke；
 6. 把启用时间、版本、workspace、smoke 结果记入 pilot log。
 
 #### 停用一个 host
 
-1. 先撤销/删除该 workspace 的真实授权，使写入 fail-closed；
+1. 先用 `npm run lab:forward-auth -- withdraw --workspace <workspace> --confirm` 撤销该 workspace 的真实授权，使写入 fail-closed；
 2. 再通过同一个正式机制停用 hook/plugin；
 3. 必要时重启 host；
 4. 确认停用后不再产生新的 opportunity；
@@ -525,4 +537,4 @@ PRI-1336 要求的交付物覆盖如下：
 
 这份方案的目的不是让 PD“开始偷偷记数据”，而是让你在完全知道边界的情况下，用 5 个正常工作日验证：**这套系统值不值得被信任。**
 
-只要授权卡还有空白、真实授权机制还没实现、部署 preflight 没通过，正确动作就只有一个：**不要开始。**
+只要授权卡还有空白、真实授权文件还没创建并 validate 通过、部署 preflight 没通过，正确动作就只有一个：**不要开始。**

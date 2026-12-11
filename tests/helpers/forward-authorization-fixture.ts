@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 export const FORWARD_SYNTHETIC_NONCE_ENV = 'PD_FORWARD_SYNTHETIC_FIXTURE_NONCE';
-const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v3';
+const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v4';
 
 function canonicalFilesystemPath(value: string): string {
   const real = fs.realpathSync.native(path.resolve(value));

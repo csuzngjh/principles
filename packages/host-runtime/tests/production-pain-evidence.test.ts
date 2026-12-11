@@ -9,7 +9,7 @@ import type { HostEvent } from '@principles/core/host';
 import { applyTrajectorySchemaBase, extractFilePathFromParams, TRAJECTORY_SCHEMA_VERSION } from '@principles/core/runtime';
 import { capturePreGateOpportunity, createProductionHostRuntime, recordForwardGateDecision } from '../src/index.js';
 import { recordVerifiedToolOutcomes, type PainDatabaseFactory } from '../src/production-pain-evidence.js';
-import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { buildForwardObservationRealAuthorization, forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-e0-fixture-nonce-012345';
 process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE = forwardFixtureNonce;
@@ -26,6 +26,19 @@ function workspaceWithTrajectory(): string {
   applyTrajectorySchemaBase(db);
   db.close();
   return workspaceDir;
+}
+
+
+function writeRealAuthorization(workspaceDir: string, hostKinds: string[]): void {
+  fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), `${JSON.stringify(buildForwardObservationRealAuthorization({
+    workspaceDir,
+    decisionId: 'E1-D01-host-runtime-test',
+    purpose: 'bounded E1 production-path authorization test',
+    hostKinds,
+    effectiveAt: '2026-01-01T00:00:00.000Z',
+    expiresAt: '2099-01-01T00:00:00.000Z',
+  }), null, 2)}
+`);
 }
 
 function failedWrite(workspaceDir: string): HostEvent {
@@ -737,7 +750,7 @@ describe('PRI-1333 forward evidence: environment capture cutover', () => {
   });
 });
 
-describe('PRI-1333 synthetic authorization boundary (production writers)', () => {
+describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)', () => {
   it('marker-free live Post writes legacy evidence but no forward provenance or coverage diagnostics', async () => {
     const workspaceDir = workspaceWithTrajectory();
     fs.rmSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'));
@@ -850,6 +863,32 @@ describe('PRI-1333 synthetic authorization boundary (production writers)', () =>
       const provenance = db.prepare('SELECT * FROM evidence_write_provenance WHERE session_id = ?').get('session-resumed') as Record<string, unknown>;
       expect(provenance).toMatchObject({ first_writer_kind: 'verified_outcome_ingestion', inception_status: 'UNKNOWN' });
       expect(typeof provenance.earliest_observed_write).toBe('string');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('real authorization enables only the approved host on the production pre-gate seam', () => {
+    const workspaceDir = workspaceWithTrajectory();
+    writeRealAuthorization(workspaceDir, ['codex']);
+    const event: HostEvent = {
+      kind: 'before_tool_call',
+      context: { workspaceDir, sessionId: 'session-real-auth', turnId: 'turn-real-auth', toolCallId: 'call-real-auth', toolName: 'write_file', toolInput: { file_path: 'real.txt' } },
+      rawPayload: { host: 'fixture' },
+      source: 'codex:pre_tool_use',
+    };
+
+    const deniedHost = capturePreGateOpportunity(event, { hostKind: 'workbuddy' });
+    expect(deniedHost.opportunityId).toBeNull();
+    const allowedHost = capturePreGateOpportunity(event, { hostKind: 'codex' });
+    expect(allowedHost.opportunityId).toMatch(/^pd-opp-v1:/);
+
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM observation_opportunities').get()).toEqual({ n: 1 });
+      expect(db.prepare('SELECT host_kind, host_session_id, turn_id, native_tool_call_id FROM observation_opportunities').get()).toEqual({
+        host_kind: 'codex', host_session_id: 'session-real-auth', turn_id: 'turn-real-auth', native_tool_call_id: 'call-real-auth',
+      });
     } finally {
       db.close();
     }

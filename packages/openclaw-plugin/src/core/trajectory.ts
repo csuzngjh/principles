@@ -421,7 +421,7 @@ export class TrajectoryDatabase {
   }
 
   private forwardEvidenceAuthorized(): boolean {
-    return forwardObservationScopeAuthorized(this.workspaceDir);
+    return forwardObservationScopeAuthorized(this.workspaceDir, 'openclaw');
   }
 
   recordUserTurn(input: TrajectoryUserTurnInput): number {

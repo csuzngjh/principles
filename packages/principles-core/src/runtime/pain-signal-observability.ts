@@ -180,7 +180,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
           data.hostKind ?? null,
         );
         const id = Number(result.lastInsertRowid);
-        if (typeof data.sessionId === 'string' && data.sessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+        if (typeof data.sessionId === 'string' && data.sessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir, data.hostKind)) {
           claimFirstWriterProvenance(db, {
             hostKind: data.hostKind ?? 'unknown',
             sessionId,
@@ -223,7 +223,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
             if (data.hostKind && typeof durableHostKind === 'string' && durableHostKind !== data.hostKind) {
               warnings.push(`host_kind_conflict:kept=${durableHostKind},rejected=${data.hostKind}`);
             }
-            if (typeof durableSessionId === 'string' && durableSessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir)) {
+            if (typeof durableSessionId === 'string' && durableSessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir, typeof durableHostKind === 'string' ? durableHostKind : data.hostKind)) {
               invalidateSessionNoPainLabelsAfterPain(db, {
                 hostKind: typeof durableHostKind === 'string' ? durableHostKind : data.hostKind ?? 'unknown',
                 sessionId: durableSessionId,

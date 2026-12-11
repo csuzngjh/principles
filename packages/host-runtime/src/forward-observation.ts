@@ -34,8 +34,8 @@ export interface ForwardObservationOptions {
 }
 
 
-export function forwardObservationScopeAuthorized(workspaceDir: string): boolean {
-  return coreForwardObservationScopeAuthorized(workspaceDir);
+export function forwardObservationScopeAuthorized(workspaceDir: string, hostKind?: string): boolean {
+  return coreForwardObservationScopeAuthorized(workspaceDir, hostKind);
 }
 
 function bounded(error: unknown): string {
@@ -78,7 +78,7 @@ function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
  */
 export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[] } {
   const warnings: string[] = [];
-  if (!forwardObservationScopeAuthorized(event.context.workspaceDir)) {
+  if (!forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind)) {
     return { opportunityId: null, warnings: [] };
   }
   const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
@@ -98,7 +98,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
       // Authorization must survive lock acquisition, not merely the earlier
       // hook-entry check. If it is revoked while another writer holds the DB,
       // this transaction observes the revocation before any forward row is written.
-      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
+      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind);
       if (!authorizationAtWrite) return;
       const opportunity = recordObservationOpportunity(database, {
         hostKind: options.hostKind ?? 'unknown',
@@ -166,7 +166,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
     warnings.push(`forward_opportunity_write_failed:${bounded(error)}; nextAction=inspect_trajectory_storage`);
     opportunityId = null;
     try {
-      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir)) {
+      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind)) {
         recordCoverageDiagnostic(db, {
           hostKind: options.hostKind ?? null,
           sessionId: event.context.sessionId,
@@ -193,8 +193,8 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
 export function recordForwardGateDecision(input: { event: HostEvent; result: HostEventResult; opportunityId: string; hostKind?: string }): string[] {
   const { event, result, opportunityId, hostKind } = input;
   const warnings: string[] = [];
-  if (!forwardObservationScopeAuthorized(event.context.workspaceDir)) {
-    return ['forward_gate_decision_not_recorded:synthetic_scope_unavailable'];
+  if (!forwardObservationScopeAuthorized(event.context.workspaceDir, hostKind)) {
+    return ['forward_gate_decision_not_recorded:scope_unavailable'];
   }
   const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
   let db: Database.Database | undefined;
@@ -209,7 +209,7 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
       // The gate is asynchronous host work. The decision write must revalidate
       // after acquiring the write lock so expiry/revocation during evaluation
       // cannot authorize a late forward row.
-      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
+      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir, hostKind);
       if (!authorizationAtWrite) return;
       recordOpportunityGateDecision(database, opportunityId, {
         action: gateAction(result, hostKind),
@@ -225,7 +225,7 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
   } catch (error) {
     warnings.push(`forward_gate_decision_write_failed:${bounded(error)}`);
     try {
-      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir)) {
+      if (db !== undefined && forwardObservationScopeAuthorized(event.context.workspaceDir, hostKind)) {
         recordCoverageDiagnostic(db, {
           hostKind: hostKind ?? null,
           sessionId: event.context.sessionId,
@@ -249,7 +249,7 @@ export function observeForwardTurnClose(args: {
   sessionId: string;
   turnId?: string;
 }): string[] {
-  if (!forwardObservationScopeAuthorized(args.workspaceDir)) return [];
+  if (!forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind)) return [];
   if (args.turnId === undefined || args.turnId.trim().length === 0) {
     return ['forward_close_incomplete:turn_id_missing'];
   }
@@ -263,7 +263,7 @@ export function observeForwardTurnClose(args: {
     const database = db;
     database.transaction(() => {
       // Close evidence is forward-only: validate inside the write-lock boundary.
-      if (!forwardObservationScopeAuthorized(args.workspaceDir)) return;
+      if (!forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind)) return;
       markTurnCloseObserved(database, {
         hostKind: args.hostKind,
         sessionId: args.sessionId,

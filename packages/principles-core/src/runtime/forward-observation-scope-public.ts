@@ -1,5 +1,6 @@
-/**
- * Public synthetic-fixture authorization predicate for cross-package E0 writers.
- * Test-fixture minting helpers remain internal to the owning test suites.
- */
-export { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
+/** Public forward authorization predicates and operator inspection contract. */
+export {
+  buildForwardObservationRealAuthorization,
+  forwardObservationScopeAuthorized,
+  inspectForwardObservationAuthorization,
+} from './forward-observation-scope.js';

@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
+import { closeObservationOpportunity, recordObservationOpportunity } from '../forward-evidence.js';
+import {
+  FORWARD_AUTHORIZATION_SCHEMA,
+  FORWARD_REAL_SCOPE,
+  forwardObservationCloseRuleApproved,
+  forwardObservationScopeAuthorized,
+  forwardObservationWorkspaceDigest,
+  inspectForwardObservationAuthorization,
+} from '../forward-observation-scope.js';
+
+function workspace(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-forward-real-auth-'));
+  fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  return dir;
+}
+
+function writeAuthorization(workspaceDir: string, value: Record<string, unknown>): void {
+  fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'), `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function realAuthorization(workspaceDir: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema: FORWARD_AUTHORIZATION_SCHEMA,
+    synthetic: false,
+    scope: FORWARD_REAL_SCOPE,
+    decisionId: 'E1-D01-test-decision',
+    purpose: 'bounded E1 quality pilot fixture',
+    workspaceDigest: forwardObservationWorkspaceDigest(workspaceDir),
+    hostKinds: ['codex'],
+    effectiveAt: '2026-01-01T00:00:00.000Z',
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('forward observation real authorization scope', () => {
+  it('authorizes only the approved host inside the validity window', () => {
+    const dir = workspace();
+    try {
+      writeAuthorization(dir, realAuthorization(dir));
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: true,
+        mode: 'real_pilot',
+        decisionId: 'E1-D01-test-decision',
+      });
+      expect(forwardObservationScopeAuthorized(dir, 'codex')).toBe(true);
+      expect(forwardObservationScopeAuthorized(dir, 'workbuddy')).toBe(false);
+      expect(forwardObservationScopeAuthorized(dir)).toBe(false);
+      expect(inspectForwardObservationAuthorization(dir, 'workbuddy').reason).toBe('host_not_in_authorized_scope');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed for copied, expired, not-yet-effective, withdrawn, and malformed real authorizations', () => {
+    const dir = workspace();
+    const copied = workspace();
+    try {
+      const valid = realAuthorization(dir);
+      writeAuthorization(copied, valid);
+      expect(forwardObservationScopeAuthorized(copied, 'codex')).toBe(false);
+      expect(inspectForwardObservationAuthorization(copied, 'codex').reason).toBe('workspace_digest_mismatch');
+
+      writeAuthorization(dir, realAuthorization(dir, { expiresAt: '2000-01-01T00:00:00.000Z' }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_expired');
+
+      writeAuthorization(dir, realAuthorization(dir, { effectiveAt: '2099-01-01T00:00:00.000Z', expiresAt: '2099-01-02T00:00:00.000Z' }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_not_yet_effective');
+
+      writeAuthorization(dir, realAuthorization(dir, { withdrawnAt: '2026-01-02T00:00:00.000Z' }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_withdrawn');
+
+      writeAuthorization(dir, realAuthorization(dir, { decisionId: '' }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('decision_id_required');
+
+      writeAuthorization(dir, realAuthorization(dir, { hostKinds: ['not-a-host'] }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('host_kinds_invalid');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(copied, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects synthetic-looking fields in real authorization and malformed close rules', () => {
+    const dir = workspace();
+    try {
+      writeAuthorization(dir, realAuthorization(dir, { nonce: '0123456789abcdef' }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('unexpected_or_missing_real_fields');
+      writeAuthorization(dir, realAuthorization(dir, {
+        closeRules: [{ ruleId: 'bad', closeEvidenceKinds: [], painSettlement: 'close_boundary' }],
+      }));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('close_rules_invalid');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses real authorization to approve only explicit close rules and still never emits confirmed Non-Pain', () => {
+    const dir = workspace();
+    const db = new Database(':memory:');
+    try {
+      applyTrajectorySchemaBase(db);
+      writeAuthorization(dir, realAuthorization(dir, {
+        closeRules: [{ ruleId: 'real-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }],
+      }));
+      expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'codex' })).toBe(true);
+      expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'workbuddy' })).toBe(false);
+      const created = recordObservationOpportunity(db, {
+        hostKind: 'codex', sessionId: 's1', turnId: 't1', toolCallId: 'call-1', toolName: 'Read', params: {}, preReceivedAt: '2026-01-01T00:00:00.000Z',
+      });
+      const closed = closeObservationOpportunity(db, {
+        hostKind: 'codex', sessionId: 's1', turnId: 't1', toolCallId: 'call-1', closeEvidenceKind: 'host_close_exact', workspaceDir: dir, closeRuleId: 'real-close-rule.v1',
+      });
+      expect(closed.status).toBe('closed');
+      const row = db.prepare('SELECT close_state, behavior_classification FROM observation_opportunities WHERE opportunity_id = ?').get(created.opportunityId) as Record<string, unknown>;
+      expect(row).toMatchObject({ close_state: 'CLOSED', behavior_classification: 'NO_PAIN_SIGNAL' });
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
