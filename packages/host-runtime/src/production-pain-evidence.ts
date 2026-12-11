@@ -360,7 +360,7 @@ export function recordVerifiedToolOutcomes(args: {
       // Authorization is part of the durable write boundary. Checking it only
       // before schema convergence would leave a revocation/expiry window while
       // the database is opened and migrated.
-      const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(args.workspaceDir);
+      const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind);
       for (const input of args.outcomes) {
         if (typeof input.exitCode !== 'number' || !Number.isInteger(input.exitCode)) continue;
         const finalOutcome = input.exitCode === 0 ? 'success' : 'failure';
@@ -633,7 +633,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // time the durable write begins. Forward evidence must follow the
         // authorization state at the write boundary, not the earlier hook
         // entry point.
-        const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir);
+        const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind);
         // CR-01: the host tool-call id is the stable join key for the
         // consent-gated transcript upgrade (recordVerifiedToolOutcomes);
         // content-shape probing stays the fallback for hosts without ids.

@@ -606,7 +606,7 @@ function insertCorrectionPain({ db, candidate, workspaceDir, painId, reason, now
     const result = db.prepare(`INSERT INTO pain_events (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(candidate.rootSessionId, 'user_correction', GOVERNANCE_STRONG_PAIN_SCORE, reason.slice(0, MAX_REASON_BOUND), 'severe', 'system_infer', null, excerpt, painId, null, candidate.hostKind, nowIso);
-    if (forwardObservationScopeAuthorized(workspaceDir)) {
+    if (forwardObservationScopeAuthorized(workspaceDir, candidate.hostKind)) {
       claimFirstWriterProvenance(db, {
         hostKind: candidate.hostKind,
           sessionId: candidate.rootSessionId,
