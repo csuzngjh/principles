@@ -53,12 +53,12 @@ No automatic routing match; manual Pattern Index review is still required.
 Read docs/process/error-management/ERROR_PATTERN_INDEX.md before implementing.
 ```
 
-This PR is docs-only, so the router has nothing to match. The code changes of phases 1 to 6 were routed in their own PRs.
+Rerun after committing this report (diff = this one document): one hit, `EP-02` MEDIUM (score 2), matched only on the diff words "new" and "resolve" in the report prose. No HIGH hits. Exclusion reason: EP-02 requires production-path evidence for a changed mechanism, and this diff changes no mechanism. The code changes of phases 1 to 6 were routed in their own PRs.
 
 ### Task Risk Contract (this PR)
 
 - Scope: one new audit document. No code, schema, CLI, or flag change.
-- Router result: no automatic match (output above, rerun after commit is quoted in the PR body).
+- Router result: empty diff, no match; after commit, EP-02 MEDIUM lexical hit, excluded with reason (above).
 - Manual Pattern Index review: no pattern applies to a docs-only change.
 - Complexity Delta: all eight items NO.
 - Emotional value: N/A, no direct Owner-facing behavior.
