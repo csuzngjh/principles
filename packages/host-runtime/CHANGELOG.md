@@ -1,5 +1,17 @@
 # @principles/host-runtime
 
+## 6.0.0
+
+### Major Changes
+
+- 59a53c9: Retire the executable RuleCode generation and evaluation chain. Rule activation and host enforcement now admit only declarative RulePolicyV2 artifacts; historical code-bearing artifacts remain read-only evidence and are never compiled or executed.
+
+### Patch Changes
+
+- Updated dependencies [0353dcb]
+- Updated dependencies [59a53c9]
+  - @principles/core@13.0.0
+
 ## 5.7.1
 
 ### Patch Changes

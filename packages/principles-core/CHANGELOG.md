@@ -1,5 +1,12 @@
 # Changelog
 
+## 13.0.0
+
+### Major Changes
+
+- 0353dcb: Complete the executable RuleCode public-surface retirement by removing the remaining `FailureLayer` and `RuleReliabilityFailure` type exports from `@principles/core/runtime`.
+- 59a53c9: Retire the executable RuleCode generation and evaluation chain. Rule activation and host enforcement now admit only declarative RulePolicyV2 artifacts; historical code-bearing artifacts remain read-only evidence and are never compiled or executed.
+
 ## 12.4.1
 
 ### Patch Changes
