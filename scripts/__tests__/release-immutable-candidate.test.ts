@@ -202,10 +202,13 @@ function runCandidateStep(root: string, fixture: Fixture, suffix: string, option
   return { result, output, tarball, sha512Hex, runnerTemp };
 }
 
-function createFakeNpm(root: string, options: { signProvenance?: boolean } = {}) {
+function createFakeNpm(root: string, options: { signProvenance?: boolean; tlogFailures?: number; permanentFailure?: boolean } = {}) {
   const fakeNpmBin = path.join(root, 'fake-npm-bin');
   const fakeNpmMarker = path.join(root, 'npm-publish-must-not-run.txt');
   const fakeNpmArgs = path.join(root, 'npm-publish-args.txt');
+  const fakeNpmCount = path.join(root, 'npm-publish-count.txt');
+  const fakeSleepCalls = path.join(root, 'fake-sleep-calls.txt');
+  const fakeNodeCalls = path.join(root, 'fake-node-calls.txt');
   fs.mkdirSync(fakeNpmBin, { recursive: true });
   const fakeNpm = path.join(fakeNpmBin, 'npm');
   // A successful `npm publish --provenance` authenticated through OIDC emits
@@ -216,12 +219,43 @@ function createFakeNpm(root: string, options: { signProvenance?: boolean } = {})
     options.signProvenance === false
       ? ''
       : 'printf "npm notice publish Signed provenance statement with source and build information from GitHub Actions\\n"\n';
-  fs.writeFileSync(
-    fakeNpm,
-    '#!/bin/sh\nprintf "%s\\n" "$@" > "' + fakeNpmArgs + '"\nprintf called > "' + fakeNpmMarker + '"\n' + provenanceNotice + 'exit 0\n',
-  );
+  const tlogFailures = options.tlogFailures ?? 0;
+  const script = [
+    '#!/bin/sh',
+    'count=0',
+    'if [ -f "' + fakeNpmCount + '" ]; then count=$(cat "' + fakeNpmCount + '"); fi',
+    'count=$((count + 1))',
+    'printf "%s" "$count" > "' + fakeNpmCount + '"',
+    'printf "%s\\n" "$@" > "' + fakeNpmArgs + '"',
+    'printf called > "' + fakeNpmMarker + '"',
+    ...(options.permanentFailure === true
+      ? [
+        'printf "npm error code E403\\n"',
+        'printf "npm error 403 forbidden\\n"',
+        'exit 1',
+      ]
+      : []),
+    'if [ "$count" -le ' + String(tlogFailures) + ' ]; then',
+    '  printf "npm error code TLOG_CREATE_ENTRY_ERROR\\n"',
+    '  printf "npm error error creating tlog entry - (500) unexpected result from transparency log\\n"',
+    '  exit 1',
+    'fi',
+    provenanceNotice.replace(/\n$/, ''),
+    'exit 0',
+    '',
+  ].join('\n');
+  fs.writeFileSync(fakeNpm, script);
   fs.chmodSync(fakeNpm, 0o755);
-  return { fakeNpmBin, fakeNpmMarker, fakeNpmArgs };
+  const fakeSleep = path.join(fakeNpmBin, 'sleep');
+  fs.writeFileSync(fakeSleep, '#!/bin/sh\nprintf "%s\\n" "$@" >> "' + fakeSleepCalls + '"\nexit 0\n');
+  fs.chmodSync(fakeSleep, 0o755);
+  const fakeNode = path.join(fakeNpmBin, 'node');
+  fs.writeFileSync(
+    fakeNode,
+    '#!/bin/sh\nprintf "%s\\n" "$@" >> "' + fakeNodeCalls + '"\nprintf "fixture verify-publish-outcome failure\\n"\nexit 1\n',
+  );
+  fs.chmodSync(fakeNode, 0o755);
+  return { fakeNpmBin, fakeNpmMarker, fakeNpmArgs, fakeNpmCount, fakeSleepCalls, fakeNodeCalls };
 }
 
 function runPublishStep(
@@ -230,6 +264,7 @@ function runPublishStep(
   fake: ReturnType<typeof createFakeNpm>,
   options: { dryRun: boolean; pkgDir: string; name: string; cohort: string },
 ) {
+  const runnerTemp = fs.mkdtempSync(path.join(path.dirname(tarball), 'publish-runner-'));
   return spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', publishStep!.run!], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
@@ -245,6 +280,7 @@ function runPublishStep(
       CANDIDATE_TARBALL: tarball,
       CANDIDATE_SHA512_HEX: sha512Hex,
       NODE_AUTH_TOKEN: '',
+      RUNNER_TEMP: runnerTemp,
     },
   });
 }
@@ -368,6 +404,84 @@ describeWithGnuTools('immutable candidate production path', () => {
       expect(publishedArgs).toContain('--provenance');
       expect(publishedArgs.join(' ')).not.toContain('packages/principles-core');
       expect(String(real.stdout)).toContain('OIDC trusted publishing proven');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('retries two transparency-log publish failures before succeeding with provenance', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-g31a-tlog-retry-'));
+    try {
+      const fixture = createFixture(root, { packageName: CORE_NAME });
+      const candidate = runCandidateStep(root, fixture, 'core', {
+        pkgDir: 'principles-core',
+        packageName: CORE_NAME,
+      });
+      expect(candidate.result.status, String(candidate.result.stderr)).toBe(0);
+      const fake = createFakeNpm(root, { tlogFailures: 2 });
+      const real = runPublishStep(candidate.tarball!, candidate.sha512Hex!, fake, {
+        dryRun: false,
+        pkgDir: 'principles-core',
+        name: CORE_NAME,
+        cohort: fixture.cohort,
+      });
+      expect(real.status, String(real.stderr) + String(real.stdout)).toBe(0);
+      expect(fs.readFileSync(fake.fakeNpmCount, 'utf8')).toBe('3');
+      expect(String(real.stdout)).toContain('transparency-log failure (attempt 1/4); retrying in 15s');
+      expect(String(real.stdout)).toContain('transparency-log failure (attempt 2/4); retrying in 45s');
+      expect(String(real.stdout)).toContain('OIDC trusted publishing proven');
+      expect(fs.readFileSync(fake.fakeSleepCalls, 'utf8').trim().split(/\r?\n/)).toEqual(['15', '45']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('stops at the bounded fourth attempt when every transparency-log publish fails', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-g31a-tlog-bound-'));
+    try {
+      const fixture = createFixture(root, { packageName: CORE_NAME });
+      const candidate = runCandidateStep(root, fixture, 'core', {
+        pkgDir: 'principles-core',
+        packageName: CORE_NAME,
+      });
+      expect(candidate.result.status, String(candidate.result.stderr)).toBe(0);
+      const fake = createFakeNpm(root, { tlogFailures: 4 });
+      const real = runPublishStep(candidate.tarball!, candidate.sha512Hex!, fake, {
+        dryRun: false,
+        pkgDir: 'principles-core',
+        name: CORE_NAME,
+        cohort: fixture.cohort,
+      });
+      expect(real.status).not.toBe(0);
+      expect(fs.readFileSync(fake.fakeNpmCount, 'utf8')).toBe('4');
+      expect(String(real.stdout)).toContain('transparency-log failure (attempt 3/4); retrying in 120s');
+      expect(fs.readFileSync(fake.fakeSleepCalls, 'utf8').trim().split(/\r?\n/)).toEqual(['15', '45', '120']);
+      expect(fs.readFileSync(fake.fakeNodeCalls, 'utf8')).toContain('verify-publish-outcome.mjs');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('does not retry a non-transparency-log npm publish failure', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-g31a-non-tlog-'));
+    try {
+      const fixture = createFixture(root, { packageName: CORE_NAME });
+      const candidate = runCandidateStep(root, fixture, 'core', {
+        pkgDir: 'principles-core',
+        packageName: CORE_NAME,
+      });
+      expect(candidate.result.status, String(candidate.result.stderr)).toBe(0);
+      const fake = createFakeNpm(root, { permanentFailure: true });
+      const real = runPublishStep(candidate.tarball!, candidate.sha512Hex!, fake, {
+        dryRun: false,
+        pkgDir: 'principles-core',
+        name: CORE_NAME,
+        cohort: fixture.cohort,
+      });
+      expect(real.status).not.toBe(0);
+      expect(fs.readFileSync(fake.fakeNpmCount, 'utf8')).toBe('1');
+      expect(fs.existsSync(fake.fakeSleepCalls)).toBe(false);
+      expect(fs.readFileSync(fake.fakeNodeCalls, 'utf8')).toContain('verify-publish-outcome.mjs');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
