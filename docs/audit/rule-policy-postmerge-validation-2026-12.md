@@ -87,32 +87,33 @@ The explanation correctly states that the current catalog cannot distinguish an 
 
 ## B. Real-host short-window retest
 
-**Not executed; stopped before any real write.**
+**Executed after the supported 8.0.0 release/update. Result: core interception and post-waiver recovery are proven; strict same-model-turn retry is not proven; the run exposed a real declaration-path defect.**
 
-The required precondition — the real OpenClaw interception entry running the freshly-built post-#3023 code — was not satisfied:
+Precondition evidence:
 
-- freshly-built plugin bundle SHA256: `06BAF61B64DE2C261D0F43931D176E559C65531187B15F439D1D0847E27AE047`
-- installed OpenClaw plugin bundle SHA256: `50A9BD93CC6051AADF875906E001E38AF37D5695DC7A03A937CA0825AB66B572`
-- installed bundle timestamp: 2026-12-09, before the RuleCode-chain retirement merge
-- hashes differ; the installed real host is therefore not evidence for the rewritten interception entry
+- running OpenClaw gateway loaded `principles-disciple@8.0.0`;
+- installed bundle SHA256 was `06BAF61B64DE2C261D0F43931D176E559C65531187B15F439D1D0847E27AE047`, the post-#3023 bundle;
+- `state.db`, `-wal`, `-shm`, and the trajectory database files were copied before mutation;
+- a temporary Console was started from a terminal carrying `PD_OWNER_ID` and `PD_OWNER_CREDENTIAL_ID`; `/api/owner-identity` returned `resolved.source = "env"`.
 
-I did not patch or replace files under `~/.openclaw/extensions` or `~/.pd/runtime`. Those paths are owned by the installer/running system. Temporarily installing an unreleased local build into the real host would be a real system configuration change, not a neutral validation step, so I stopped instead of treating it as a bypass.
+Executed sequence and evidence:
 
-Read-only precheck evidence:
+1. The existing manual-approximation approval was reopened and approved through Console HTTP. This created the shadow activation `act_code_rule-owner-method-manual-approx-v1_fd4c21429d81412afe29eb436d117df988f09f76e03713b4966ce7791618938d`.
+2. The authenticated owner-review showed all hard checks passed but shadow evidence insufficient. The Owner-controlled promotion was then submitted through Console HTTP with `reasonCode=controlled_rollout` and an explicit bounded-validation note. Promotion decision: `decision-a090f282-5029-4206-ab9a-248910e35b35` at `2026-12-11T13:54:30.702Z`.
+3. A real OpenClaw session `pd-post3023-validation` first wrote `.pd-rule-post3023-trigger.txt`, then attempted `cmd /c echo pd-post3023-trigger`. The action was blocked. `policy_decisions` contains the post-#3023 `block` row at `2026-12-11T13:57:16.300Z`; `gate_blocks` id 2 contains the complete rewritten interception text, including declare and waive instructions.
+4. The agent twice attempted the instructed declaration artifact path. Both attempts were also blocked (`13:58:16.380Z` and `13:59:02.606Z`). This is a real host finding: in OpenClaw Code Mode the declaration write is wrapped in an `execute` action, so the `.principles/modes` direct-write exemption does not make the documented declare path executable. The interception copy and actual tool wrapping are therefore inconsistent.
+5. The supported `pd mode waive` command succeeded at `13:59:09.965Z`; the persisted waiver has `actor_kind=host_agent` and remaining quota 0.
+6. In the same OpenClaw session, a subsequent user turn retried the exact echo command. `policy_decisions` contains `conclusion="waived"` and the command succeeded with stdout `pd-post3023-trigger`. This proves post-waiver same-session re-execution. It does **not** strictly prove same-model-turn re-execution, because the waiver was inserted between user turns after the first agent invocation became unreliable.
+7. The activation was deactivated at `2026-12-11T14:01:10.242Z`. Final `pd activation list` exactly matched the original two active `prompt` activations. `~/.pd/enforcement-health` remained at 26 marker files; no new marker was added. No `emergency_controls` operation was performed.
 
-- `pd activation list --workspace D:\.openclaw\workspace --json`, run from the freshly built worktree CLI, returned `status: ok` with exactly the original two active `prompt` activations (`8352bbaa…` and `69ed8780…`).
-- `~/.pd/enforcement-health` already contained 26 degraded-marker files before the test. They are pre-existing test-workspace pollution noted in the phase-6 checkpoint; none was added by this validation because no real write phase started.
-- No backup copy was needed because no mutation phase was entered; no Console approval, promotion, waiver, agent probe, deactivation, or `emergency_controls` operation was performed.
-
-Next step required before B can be run honestly: Owner-approved installation/update of the post-#3023 runtime through the supported installer/update path, or explicit Owner authorization for a bounded temporary local-plugin installation and restoration plan. After that, repeat the exact requested window including post-waiver same-turn re-execution.
+Raw evidence is retained in `.tmp/postmerge-validation/b-real-run/`, including Console responses, agent output, waiver output, database snapshots, full gate-block text, deactivation output, and the final activation list.
 
 ## Explicitly still unverified
 
 - Codex real-host behavior.
 - WorkBuddy real-host behavior.
 - The remind channel on a real host.
-- Post-waiver same-turn re-execution on a real host.
-- The rewritten post-#3023 interception entry on a real host.
+- Strict post-waiver same-model-turn re-execution; only same-session, later-user-turn re-execution is proven.
 - Manual rules remain approximations only; they do not faithfully encode the Owner-method principle.
 
 ## Validation boundary
