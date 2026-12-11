@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1980,
+      "count": 1978,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -819,7 +819,6 @@
         "FailedTaskSummary",
         "FailureCategory",
         "FailureContext",
-        "FailureLayer",
         "FeatureCategory",
         "FeatureFlagCategory",
         "FeatureFlagDefinition",
@@ -1604,7 +1603,6 @@
         "RuleMetricResult",
         "RulePromotionEventData",
         "RulePromotionEventDataSchema",
-        "RuleReliabilityFailure",
         "RuleReplayEvidence",
         "RuleSchema",
         "RuleSourceCorrectionPreview",
